@@ -13,12 +13,26 @@
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Look};
+use wick_core::{Allow, Change, Command, Look};
 
 use crate::net::parse_mac;
 
 pub const READ_STATUS: Allow = Allow::Program { program: "hostapd_cli", args: &["-i", "*", "status"] };
 pub const READ_STATIONS: Allow = Allow::Program { program: "hostapd_cli", args: &["-i", "*", "all_sta"] };
+
+/// Restarting hostapd for one access point. On the board hostapd also puts
+/// the radio into the home bridge itself, so every job that brings the home
+/// network up again restarts its access points with this (rated the same
+/// everywhere, because it is the same constant).
+pub const RESTART: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
+    "restarts the access point: every Wi-Fi device drops and must rejoin",
+);
+
+/// `systemctl restart hostapd@<interface>.service`
+pub fn restart(interface: &str) -> Command {
+    Command::program_with("systemctl", vec!["restart".into(), format!("hostapd@{interface}.service")])
+}
 
 pub fn status(interface: &str) -> Look {
     Look::command("hostapd_cli", &["-i", interface, "status"])

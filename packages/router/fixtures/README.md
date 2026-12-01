@@ -38,3 +38,16 @@ board (and two of them hold private values). Each says **synthetic** in its firs
 | `ss-tuanp.txt` | `ss -H -t -u -a -n -p` as root (process names need root): the listeners of the recorded `ss-tulpn.txt`, plus wickd on 10.77.0.1:8088 and 100.64.0.10:8088, the owner's phone (10.77.0.203) on the admin page, an SSH session over Tailscale from 100.71.1.33, and one connection of the router's own |
 
 `ip-link-stats.json` (`ip -j -s link`) and `timedatectl.txt` (`timedatectl show`) are recorded, not synthetic.
+
+## Hand-written answers inside tests
+
+Some questions were never asked on the board, because they leave the router,
+need root, or show state the board does not have yet: `ping`, `tracepath`,
+`resolvectl query`, `nmcli -t networking connectivity`, `modinfo`, a
+blocklist download, `tc` with wick's own queues in place, and wick's own
+files (the dnsmasq drop-ins, resolved's drop-in). Their tests answer them
+with short texts written in the programs' documented shapes, each marked
+**synthetic** in a comment beside it, on top of the recordings above. The
+jobs that use `resolvectl status`, `timedatectl show` and `tc -j qdisc show`
+read the real recordings `resolvectl.txt`, `timedatectl.txt` and
+`tc-qdisc.json`.

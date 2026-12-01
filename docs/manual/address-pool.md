@@ -42,15 +42,32 @@ Two ways do this job. The board runs the first.
 ### NetworkManager shared mode (dnsmasq)
 
 Trade-off: nothing extra to install, and it follows the home network's
-profile; every change restarts the home network for a few seconds, and before
-NetworkManager 1.52 the range and the lease time are NetworkManager's own.
+profile; a new fixed address needs no restart, but changing or removing one
+restarts the home network for a few seconds, and before NetworkManager 1.52
+the range and the lease time are NetworkManager's own.
 
 On the board, the home network is the NetworkManager profile `wick-lan`
 (bridge `br-wick`, address 10.77.0.1/24) in "shared" mode. NetworkManager
 starts its own dnsmasq for the bridge, and that dnsmasq is the pool. Fixed
-addresses go in a dnsmasq file,
-`/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`, which the
-dnsmasq of every shared profile reads when it starts.
+addresses go in one file of wick's shared folder,
+`/etc/wick/dnsmasq/dhcp-hosts.d/address-pool`, one line per device. One wick
+drop-in, `/etc/NetworkManager/dnsmasq-shared.d/wick.conf`, tells dnsmasq to
+watch that folder (`dhcp-hostsdir=`); name lookup, the blocklist and hosting
+use its sister folder for names (`hostsdir=`). dnsmasq(8) says new or changed
+files in the folder "are read automatically, without the need to send
+SIGHUP", but a record from a file that is "deleted or changed after it has
+been read" stays "until dnsmasq receives a SIGHUP, or is restarted". So:
+
+- **adding** a fixed address is one file write: nobody drops;
+- **changing or removing** one also restarts the home network, so dnsmasq
+  forgets the old line;
+- the **first** plan that needs the folder also writes the drop-in, which
+  dnsmasq reads only when it starts: the home network restarts once.
+
+An older wick kept fixed addresses in
+`/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`; this way
+still reads it, and removes it (with one restart) the next time the pool
+changes.
 
 The range and the lease time: NetworkManager 1.46 (the board's) has no
 setting for them. It lends a range it works out from the profile's address
@@ -67,9 +84,10 @@ way is refused with a sentence that points to the dnsmasq way. NetworkManager
   interface, method and address
   (`nmcli -t -f connection.interface-name,ipv4.method,ipv4.addresses connection show wick-lan`),
   the pool fields only from 1.52 on, `ip -j addr` and `iw dev` (to find the
-  access points that are ports of the bridge), the fixed-address file, the
-  lease file `/var/lib/NetworkManager/dnsmasq-br-wick.leases` and
-  `/etc/hostname` (the router's own name, which no device may take).
+  access points that are ports of the bridge), wick's drop-in, the
+  fixed-address file (and the older one, if it is there), the lease file
+  `/var/lib/NetworkManager/dnsmasq-br-wick.leases` and `/etc/hostname` (the
+  router's own name, which no device may take).
 - Its own setting: the profile's name, kept in `address-pool.json` under
   `way_settings` (`profile`); it is not on the page.
 
@@ -205,24 +223,44 @@ range 1 to 4096.
 
 ### With NetworkManager shared mode
 
-One step: "Change the address pool and restart the home network (wick-lan)".
-It holds only the parts that change:
+Up to two steps, holding only the parts that change. First, when the fixed
+list changed (low impact):
 
 ```
-write /etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf   (only if the fixed list changed)
+write /etc/wick/dnsmasq/dhcp-hosts.d/address-pool
+```
+
+with one `<mac>,<address>[,<name>]` line per device, nothing else:
+
+```
+02:00:00:00:00:0d,10.77.0.50,pixel-9
+```
+
+Then, only when dnsmasq must start again (a fixed address changed or was
+removed, the range or lease changed, the folders are not on yet, or the older
+file is still there), one high-impact step, "Restart the home network
+(wick-lan) so its dnsmasq reads the pool again":
+
+```
+write /etc/wick/dnsmasq/hosts.d/wick-folder           (the first time: an empty file)
+write /etc/wick/dnsmasq/dhcp-hosts.d/wick-folder      (the first time: an empty file)
+write /etc/NetworkManager/dnsmasq-shared.d/wick.conf  (the first time)
+remove /etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf   (only if an older wick left it)
 nmcli connection modify wick-lan ipv4.shared-dhcp-range 10.77.0.100,10.77.0.200 ipv4.shared-dhcp-lease-time 3600   (NetworkManager 1.52 or later, only if the range or lease changed)
 nmcli connection up wick-lan
 systemctl restart hostapd@wlp3s0.service
 ```
 
-The fixed-address file has a header line, the two `wpad` lines, and one line
-per device:
+The drop-in turns on both folders and keeps the two `wpad` lines for every
+job:
 
 ```
-# Written by wick-router (address pool). Fixed addresses for the home network.
+# Written by wick-router (docs/architecture.md, A24). wickd rewrites it.
+# dnsmasq re-reads the files in these two folders by itself; each wick job writes one file there.
+hostsdir=/etc/wick/dnsmasq/hosts.d
+dhcp-hostsdir=/etc/wick/dnsmasq/dhcp-hosts.d
 dhcp-name-match=set:wpad-ignore,wpad
 dhcp-ignore-names=tag:wpad-ignore
-dhcp-host=02:00:00:00:00:0d,10.77.0.50,pixel-9
 ```
 
 Why hostapd is restarted too: on the board, hostapd adds the radio to
@@ -230,9 +268,11 @@ Why hostapd is restarted too: on the board, hostapd adds the radio to
 without the radio. Restarting hostapd for every access point in the bridge
 puts it back.
 
-Undo: put back the old fixed-address file (or remove it, if there was none),
-set the old range and lease again (1.52 and later), then
+Undo: put back the old files (or remove them, if there were none), set the
+old range and lease again (1.52 and later), then
 `nmcli connection up wick-lan` and `systemctl restart hostapd@wlp3s0.service`.
+To verify on the board (NetworkManager 1.46, dnsmasq 2.90): that the shared
+dnsmasq reads the drop-in and watches the folder, before apply mode is used.
 
 ### With dnsmasq of its own
 
@@ -252,9 +292,12 @@ Impact is not chosen by the plan: each command a way may run is rated in its
 declaration (shown on this page), and a step is as risky as its riskiest
 command.
 
-- With NetworkManager shared mode every plan is **high impact**, a fixed
-  address too: `nmcli connection up` restarts the whole home network. An
-  agent's plan waits for your approval.
+- With NetworkManager shared mode, a **new** fixed address is **low
+  impact** (once the folders are on): the file write is rated low, dnsmasq
+  reads the new line by itself, and an address another device holds is
+  refused. Changing or removing one, a new range or lease, and the first
+  plan are **high impact**: `nmcli connection up` restarts the whole home
+  network, and an agent's plan waits for your approval.
 - With dnsmasq of its own, a fixed-address change is **low impact** (the
   write and the reload are rated low: nobody is dropped, and an address
   another device holds is refused). A new range or lease is **high impact**:
@@ -263,9 +306,9 @@ command.
   for an agent too, even though nothing runs: parameters are the limits the
   checks use.
 
-You will notice (NetworkManager shared mode): the home network restarts.
-Every device drops for a few seconds, and Wi-Fi devices too, because the
-access point is restarted to rejoin the bridge. Devices keep their addresses
+You will notice (NetworkManager shared mode, when it restarts): every device
+drops for a few seconds, and Wi-Fi devices too, because the access point is
+restarted to rejoin the bridge. A new fixed address alone is not noticed. Devices keep their addresses
 until their lease ends. (dnsmasq of its own: a restart makes devices that ask
 for an address wait a few seconds; a reload is not noticed.)
 
@@ -279,13 +322,14 @@ for an address wait a few seconds; a reload is not noticed.)
 - **The bridge and the radio.** Never bring `wick-lan` up by hand without
   restarting `hostapd@wlp3s0.service` afterwards; the Wi-Fi may fall out of
   the bridge. The plan always does both.
-- **Shared file.** Files in `/etc/NetworkManager/dnsmasq-shared.d/` are read
-  by every shared profile, not only `wick-lan`.
+- **Shared folder.** Files in `/etc/NetworkManager/dnsmasq-shared.d/` and
+  wick's two folders are read by every shared profile's dnsmasq, not only
+  `wick-lan`'s. Each wick job writes only its own file there.
 - **Untrusted names.** The names devices give themselves come from the
   network. They are shown escaped and cut to 63 characters, and they are
   never written into a configuration file: only the names you type in the
   fixed list are, after checking. A device that calls itself `wpad` is
   ignored by dnsmasq (the two `wpad` lines above).
 - **Agents.** An AI agent using MCP goes through the same checks and plans.
-  With NetworkManager shared mode every pool change waits for you; with
-  dnsmasq of its own, an agent may add a fixed address itself (low impact).
+  With either way an agent may add a fixed address itself (low impact);
+  every other pool change waits for you.

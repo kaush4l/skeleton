@@ -12,6 +12,8 @@
 //! - [`nm_shared`]: NetworkManager's "shared" mode runs dnsmasq for the home
 //!   bridge (what the board runs). NetworkManager before 1.52 chooses the
 //!   range and lease itself, so with it only fixed addresses can change.
+//!   Fixed addresses live in wick's shared `dhcp-hosts.d` folder
+//!   (docs/architecture.md, A24), so a new one needs no restart.
 //! - [`dnsmasq`]: a standalone dnsmasq that wickd configures, for machines
 //!   without NetworkManager's shared mode, or to choose the range.
 //!
@@ -118,23 +120,16 @@ impl Fixed {
         }
     }
 
-    /// The value of a dnsmasq `dhcp-host=` line: `<mac>,<address>[,<name>]`.
+    /// The value of a dnsmasq `dhcp-host=` line, and one line of a
+    /// `dhcp-hostsdir` file: `<mac>,<address>[,<name>]`.
     pub fn dhcp_host(&self) -> String {
-        match &self.name {
-            Some(name) => format!("{},{},{name}", self.mac, self.address),
-            None => format!("{},{}", self.mac, self.address),
-        }
+        crate::programs::dnsmasq::dhcp_host_line(self.mac, self.address, self.name.as_ref())
     }
 
     /// Read back a `dhcp-host=` value this job wrote; anything else is `None`.
     pub fn from_dhcp_host(value: &str) -> Option<Fixed> {
-        let parts: Vec<&str> = value.trim().split(',').collect();
-        let (mac, address, name) = match parts.as_slice() {
-            [mac, address] => (mac, address, None),
-            [mac, address, name] => (mac, address, Some(HostName::parse(name).ok()?)),
-            _ => return None,
-        };
-        Some(Fixed { mac: Mac::parse(mac).ok()?, address: address.parse().ok()?, name })
+        let (mac, address, name) = crate::programs::dnsmasq::parse_dhcp_host_line(value)?;
+        Some(Fixed { mac, address, name })
     }
 }
 

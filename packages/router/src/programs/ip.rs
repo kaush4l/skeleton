@@ -126,6 +126,13 @@ pub fn parse_routes(text: &str, ipv6: bool) -> Result<Vec<Route>, String> {
     Ok(routes)
 }
 
+/// The road to the internet: the main table's IPv4 default route with the
+/// lowest metric (no metric counts as 0, as the kernel does). Its `dev` is
+/// the uplink (A7 in docs/architecture.md uses the same rule).
+pub fn default_route(routes: &[Route]) -> Option<&Route> {
+    routes.iter().filter(|r| r.dst == "default" && r.table() == "main" && !r.ipv6 && r.dev.is_some()).min_by_key(|r| r.metric.unwrap_or(0))
+}
+
 pub fn parse_neighbours(text: &str) -> Result<Vec<Neighbour>, String> {
     serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j neigh`: {e}."))
 }
@@ -223,5 +230,12 @@ mod tests {
     #[test]
     fn output_that_is_not_json_is_a_sentence_not_a_crash() {
         assert!(parse_routes("Error: ipv4: FIB table does not exist.", false).is_err_and(|e| e.starts_with("Could not read")));
+    }
+
+    #[test]
+    fn the_uplink_is_the_device_of_the_main_default_route() {
+        let routes = parse_routes(&fixture("ip4-route-all.json"), false).unwrap_or_default();
+        assert_eq!(default_route(&routes).and_then(|r| r.dev.as_deref()), Some("wlx020000000a90"));
+        assert_eq!(default_route(&[]), None);
     }
 }

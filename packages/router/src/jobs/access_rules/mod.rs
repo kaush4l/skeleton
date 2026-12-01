@@ -363,7 +363,7 @@ impl Job for AccessRules {
             }
         }
         let timed = s.rules.iter().any(|r| r.window.is_some());
-        if timed && seen.clock.as_ref().is_some_and(|c| !c.synchronised) {
+        if timed && seen.clock.as_ref().is_some_and(|c| !c.is_set()) {
             problems.push(Problem::general(
                 "The router's clock has not been set from the network yet (it has no battery clock, so until then it may think it is 1970). Time windows would start at the wrong time; wait until the clock is set (System page), then plan again.",
             ));
@@ -447,7 +447,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Some(c) => format!(
             "The router's clock: {}, {}.",
             c.zone.clone().unwrap_or_else(|| "zone unknown".into()),
-            if c.synchronised { "set from the network" } else { "not set from the network yet" }
+            if c.is_set() { "set from the network" } else { "not set from the network yet" }
         ),
         None => "The router's clock could not be read.".to_string(),
     };
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn time_windows_wait_for_a_set_clock() {
         let s = Settings { rules: vec![rule("x 02:00:00:00:00:0e mon 10:00-11:00")], ..Settings::default() };
-        let unset = Seen { clock: Some(Clock { zone: Some("Etc/UTC".into()), synchronised: false }), ..Seen::default() };
+        let unset = Seen { clock: Some(Clock { zone: Some("Etc/UTC".into()), synchronised: Some(false) }), ..Seen::default() };
         assert!(AccessRules.check(&s, &unset).iter().any(|p| p.says.contains("1970")));
         let always = Settings { rules: vec![rule("x 02:00:00:00:00:0e always")], ..Settings::default() };
         assert!(AccessRules.check(&always, &unset).is_empty(), "always needs no clock");

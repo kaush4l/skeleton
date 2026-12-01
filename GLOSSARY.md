@@ -101,3 +101,11 @@ learners can look it up.
 | **software and updates** | OS package updates, missing programs, wick self-update | Take the fixes safely, install what a chosen way needs, and have a way back. |
 | **backup** | save, restore, factory reset | Keep a copy of the settings, put it back, or wipe everything before giving the router away. |
 | **admin access** | admin login, listen addresses, HTTPS, SSH, MCP tokens | Only the owner may change the router: a strong password, and a page that answers only at home. |
+| **shared dnsmasq folders** | `hostsdir=` and `dhcp-hostsdir=` in NetworkManager's shared dnsmasq (architecture A24) | Two folders, `/etc/wick/dnsmasq/hosts.d` (names) and `/etc/wick/dnsmasq/dhcp-hosts.d` (fixed addresses), turned on once by `/etc/NetworkManager/dnsmasq-shared.d/wick.conf`; each job writes one file there, which dnsmasq re-reads by itself (`programs/dnsmasq.rs`). |
+| **local domain** | local DNS zone, `home.arpa` (RFC 8375) | The domain home names live under (`printer.home.arpa`); the router answers it itself and never asks the internet. |
+| **rebinding protection** | DNS rebinding protection (dnsmasq `stop-dns-rebind`, `rebind-domain-ok`) | The router drops answers from the internet that point at a home address, so a web page cannot use a name to reach the router or a printer. |
+| **sinkhole** | DNS sinkhole (answers `0.0.0.0` and `::`) | How the blocklist blocks: a listed name is answered with "nothing here". |
+| **ingress device** | IFB (`wick-ifb`), with an `ingress` qdisc and a `mirred` redirect | Linux can only queue what leaves, so traffic shaping sends what arrives through this device to slow it down there. |
+| **network doctor** | connectivity checks (access point, default route, resolver, connectivity check, double NAT) | The diagnostics page's own checks, each explained in plain words. |
+| **public name** | dynamic DNS (DDNS) host name | A name on the internet (`myhome.duckdns.org`) that a provider keeps pointing at the home's changing internet address. |
+| **double NAT** | NAT behind NAT (private RFC 1918 or shared RFC 6598 uplink address) | Another router in front shares one internet address; the internet works, but doors from outside cannot reach home. |

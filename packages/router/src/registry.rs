@@ -11,7 +11,8 @@ use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
 use crate::jobs::{
-    access_rules, address_pool, address_sharing, devices, door_forwarding, gatekeeper, guest_network, road_map, usage, wireless_network,
+    access_rules, address_pool, address_sharing, blocklist, devices, diagnostics, door_forwarding, gatekeeper, guest_network, hosting,
+    name_lookup, road_map, traffic_shaping, usage, wireless_network,
 };
 
 /// Every built job, each with its ways, in the order the overview lists them.
@@ -27,6 +28,11 @@ pub fn built() -> Vec<Concept> {
         access_rules::concept(),
         usage::concept(),
         guest_network::concept(),
+        name_lookup::concept(),
+        blocklist::concept(),
+        traffic_shaping::concept(),
+        hosting::concept(),
+        diagnostics::concept(),
     ]
 }
 
@@ -41,30 +47,12 @@ pub const PLANNED: &[About] = &[
     ),
     About::planned("uplink", "Uplink", "WAN", "The connection from the router to the internet (a cable, or another Wi-Fi)."),
     About::planned(
-        "name-lookup",
-        "Name lookup",
-        "DNS forwarder and cache (dnsmasq)",
-        "Turns names like example.com into addresses, and remembers answers.",
-    ),
-    About::planned(
-        "blocklist",
-        "Blocklist",
-        "DNS sinkhole ad blocking",
-        "Names on a list get \"no such place\", so ads and trackers don't load.",
-    ),
-    About::planned(
         "road-rules",
         "Road rules",
         "policy routing (ip rule, tables, fwmark)",
         "Pick a different road map by who is sending or what kind of traffic it is.",
     ),
     About::planned("tunnel", "Tunnel", "VPN (WireGuard)", "A private, encrypted road between two places over the internet."),
-    About::planned(
-        "traffic-shaping",
-        "Traffic shaping",
-        "QoS, SQM, CAKE/fq_codel",
-        "Keeps the line from clogging so calls and games stay smooth while big downloads run.",
-    ),
     About::planned(
         "load-balancing",
         "Load balancing",
@@ -78,18 +66,11 @@ pub const PLANNED: &[About] = &[
         "Repeated small tests that say whether a link or service is up.",
     ),
     About::planned(
-        "hosting",
-        "Hosting",
-        "local services, reverse proxy, dynamic DNS",
-        "Give a service at home a name and a way to reach it.",
-    ),
-    About::planned(
         "schedules",
         "Schedules",
         "cron, access-restriction times",
         "Do something at set times (Wi-Fi off at night, a device off the internet at bedtime).",
     ),
-    About::planned("diagnostics", "Diagnostics", "ping, traceroute, DNS lookup", "Tools to find out where a connection breaks."),
     About::planned(
         "system",
         "System",

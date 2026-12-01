@@ -80,23 +80,23 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 2 | [home-network](#home-network) | Home network | LAN, Linux bridge | T2 | planned | high | 2 |
 | 3 | [uplink](#uplink) | Uplink | WAN | T1 | planned | high | 2 |
 | 4 | [address-pool](#address-pool) | Address pool | DHCP server, static leases | T2 | in progress | high | 0 |
-| 5 | [name-lookup](#name-lookup) | Name lookup | DNS forwarder/cache | T2 | planned | high | 3 |
-| 6 | [blocklist](#blocklist) | Blocklist | DNS sinkhole | T2 | planned | low | 3 |
+| 5 | [name-lookup](#name-lookup) | Name lookup | DNS forwarder/cache | T2 | built | high | 3 |
+| 6 | [blocklist](#blocklist) | Blocklist | DNS sinkhole | T2 | built | low | 3 |
 | 7 | [road-map](#road-map) | Road map | routing table, static routes | T3 | in progress | high | 0 |
 | 8 | [road-rules](#road-rules) | Road rules | policy routing | T3 | planned | high | 2 |
 | 9 | [gatekeeper](#gatekeeper) | Gatekeeper | zone firewall (nftables) | T3 (T2 "is it on") | built | high | 1 |
 | 10 | [address-sharing](#address-sharing) | Address sharing | NAT, masquerade | T3 | built | high | 1 |
 | 11 | [door-forwarding](#door-forwarding) | Door forwarding | port forwarding, DMZ, UPnP/PCP | T1 | built | high | 1 |
 | 12 | [tunnel](#tunnel) | Tunnel | VPN (WireGuard, Tailscale) | T2 | planned | high | 2 |
-| 13 | [traffic-shaping](#traffic-shaping) | Traffic shaping | SQM (CAKE, fq_codel) | T2 | planned | low | 3 |
+| 13 | [traffic-shaping](#traffic-shaping) | Traffic shaping | SQM (CAKE, fq_codel) | T2 | built | high | 3 |
 | 14 | [load-balancing](#load-balancing) | Load balancing | multi-WAN (mwan3 model) | T3 | planned | high | 2 |
 | 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | planned | high | 4 |
-| 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | planned | high | 3 |
+| 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | built | high | 3 |
 | 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | in progress | low | 0 |
 | 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | partly built | low | 1 |
 | 19 | [schedules](#schedules) | Schedules | timed actions | T2/T3 | planned | high | 4 |
 | 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | partly built | high | 1 |
-| 21 | [diagnostics](#diagnostics) | Diagnostics | ping, traceroute, lookup, doctor | T2 | planned | low | 3 |
+| 21 | [diagnostics](#diagnostics) | Diagnostics | ping, traceroute, lookup, doctor | T2 | built | low | 3 |
 | 22 | [system](#system) | System | hostname, time, status, logs, reboot | T1 | planned | high | 4 |
 | 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | partly built | high | 1 |
 | 24 | [ipv6](#ipv6) | Next-generation addresses | IPv6: RA, SLAAC, DHCPv6, PD, ULA | T2 | planned | high | 2 |
@@ -203,7 +203,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### name-lookup
 
-**Name lookup** · DNS forwarder and cache · T2 · planned · impact high
+**Name lookup** · DNS forwarder and cache · T2 · built · impact high
 
 - **Issue.** People type names; computers need numbers. The router asks the internet's phone book for every device, remembers recent answers, answers for home names itself, and refuses tricks that point public names at home devices.
 - **DD-WRT today.** Setup > Basic Setup (Static DNS, Use dnsmasq for DNS, Recursive DNS via Unbound, Forced DNS Redirection incl. DoT) [dd-dhcp-c]; Services > Services > Dnsmasq Infrastructure (cache, DNSSEC, encrypt DNS, rebind protection), SmartDNS [dd-mod-dhcpd].
@@ -222,11 +222,11 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** cache 150 names (dnsmasq default); local domain `home.arpa` (RFC 8375); DNSSEC only after NTP sync (networking §6); query-log retention 24 h when on (proposed).
 - **Impact.** High: the standard counts DNS upstreams and rebinding protection as high-impact; a wrong upstream breaks every lookup.
 - **Security.** H-01, H-02, H-03, H-04, H-05, H-09, A-08 (the board already binds 10.77.0.1:53 only), K-02, L-08, L-09, C-09.
-- **Status.** Planned, batch 3.
+- **Status.** Built (batch 3): `jobs/name_lookup/` with two ways, `upstream` (NM's dnsmasq, `server=`/`no-resolv` in its own drop-in `wick-name-lookup.conf`, checked with `dnsmasq --test`, high impact) and `resolved-dot` (resolved drop-in `DNSOverTLS=yes`, `Domains=~.`, refused until the clock is synced). Local names are one low-impact file in the shared hosts folder (A24). Sections built: upstream, local-names, cache, rebind; not yet: dnssec, forced-dns, records, log, per-domain servers. Not run on the board.
 
 ### blocklist
 
-**Blocklist** · DNS sinkhole ad and tracker blocking · T2 · planned · impact low
+**Blocklist** · DNS sinkhole ad and tracker blocking · T2 · built · impact low
 
 - **Issue.** Many ads and trackers come from known names. If the router answers "no such place" for those names, they never load, on every device at once.
 - **DD-WRT today.** Setup > Basic Setup "Block ads using DNS" [dd-dhcp-c]; Services > Ad Blocking, which is the Privoxy filtering proxy [dd-mod-privoxy]; country lists in Security > Firewall [dd-firewall].
@@ -244,7 +244,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** update every 24 h (proposed); answer = null address (networking §7, StevenBlack's reason); largest download 50 MB and 1,000,000 names (proposed; measure memory on the board); fetch timeout 60 s (proposed).
 - **Impact.** Low: the router's own needs (NTP, update source, portal probes, list sources, DoT upstream, local names) are never blocked, and the allowlist wins.
 - **Security.** H-06, D-11 (HTTPS only, no private or loopback targets, size and time caps), K-02, K-03, C-07 and D-09 (list entries are network-sourced). Lists are fetched at runtime, never bundled: StevenBlack mixes non-commercial sources, Hagezi is GPL-3.0, OISD's terms are unclear (networking §7).
-- **Status.** Planned, batch 3.
+- **Status.** Built (batch 3): `jobs/blocklist/`, one way `dnsmasq-hosts` (a hosts file in the shared folder, A24). Catalogue: StevenBlack, OISD small, Hagezi Light, each fetched by a fully declared `curl` command (HTTPS only, size cap, time limit), read with the strict domain grammar, the IP column ignored, allowlist and router needs taken out; answers `0.0.0.0` and `::`. Sections built: lists, allow, block; refresh shows "needs schedules"; not yet: pause, report, ip-sets. Default cap about 85,000 names (the server's 4 MiB file limit). Not run on the board.
 
 ### road-map
 
@@ -380,7 +380,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### traffic-shaping
 
-**Traffic shaping** · QoS, SQM (CAKE, fq_codel, IFB) · T2 · planned · impact low
+**Traffic shaping** · QoS, SQM (CAKE, fq_codel, IFB) · T2 · built · impact high
 
 - **Issue.** When a big download fills the line, a queue builds up in the provider's box and video calls stutter. The router sends just under the line speed and gives every conversation a small, fair turn.
 - **DD-WRT today.** NAT / QoS > QoS (HTB/HFSC with fq_codel, cake, pie; priorities by service, interface, netmask, MAC, port; per-user limits) [dd-qos] [dd-qos-c].
@@ -398,7 +398,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** rates: no default (must be below the measured line rate; margin unverified, networking §12); overhead per link type, 0 for plain Ethernet; `wash` on ingress; `ack-filter` off (proposed); CoDel target 5 ms, interval 100 ms (RFC 8289).
 - **Impact.** Low: a too-low rate slows everything but cuts nobody off.
 - **Security.** O-06 (validate rates; refuse rather than apply half when a module is missing), M-08, L-09. Re-apply when the uplink device is re-created (PPPoE). The board's uplink is Wi-Fi with a varying rate.
-- **Status.** Planned, batch 3. Two ways now, picked by which modules the kernel has.
+- **Status.** Built (batch 3): `jobs/traffic_shaping/`, ways `cake` and `htb-fq-codel`, adopted by whether `modinfo` finds `sch_cake`; ingress through `wick-ifb`. Impact raised to high: the declaration rates every `tc` command high (a redirect or a rate that went wrong would stop the internet for every device). Sections built: line, queue; not yet: per-device, priorities. Queues do not survive a restart: re-applying at start needs a start-up hook. The board's modules were not recorded, so the simulated board plans nothing.
 
 ### load-balancing
 
@@ -445,7 +445,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### hosting
 
-**Hosting** · dynamic DNS, ACME certificates, reverse proxy, inbound tunnels · T2 (public name) / T3 (rest) · planned · impact high
+**Hosting** · dynamic DNS, ACME certificates, reverse proxy, inbound tunnels · T2 (public name) / T3 (rest) · built · impact high
 
 - **Issue.** A service at home (photos, a game server) needs a name, and maybe a safe way to be reached from outside. The router keeps a public name pointing home, and never puts its own settings page on the internet.
 - **DD-WRT today.** Setup > DDNS (inadyn) [dd-ddns] [dd-ddns-svc]; Services > Services > Lighttpd [dd-mod-lighttpd].
@@ -465,7 +465,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** check the address every 300 s (proposed); update only on change, with back-off (O-07); forced refresh 72 h (ddns-scripts default, unverified).
 - **Impact.** High: publishing a service widens exposure.
 - **Security.** O-07, O-08, A-01 (never publish admin or MCP), F-04, F-06, F-07, K-03. Public certificates publish names to Certificate Transparency logs (networking §15).
-- **Status.** Planned, batch 3.
+- **Status.** Built (batch 3): `jobs/hosting/`, one way `nm-dnsmasq-curl`. Service names in the shared hosts folder (A24, low impact); public name over HTTPS (DuckDNS, deSEC) with the token only in a 0600 curl config (`curl --disable --config`), high impact. Reach-from-outside compares door forwarding and tunnel ("needs door-forwarding", "needs tunnel", A23) and detects double NAT and Tailscale. Automatic updates show "needs schedules". Not yet: certificates, reverse-proxy, RFC 2136 updates. Not run on the board.
 
 ### devices
 
@@ -558,7 +558,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### diagnostics
 
-**Diagnostics** · ping, traceroute, DNS lookup, speed test, network doctor · T2 · planned · impact low
+**Diagnostics** · ping, traceroute, DNS lookup, speed test, network doctor · T2 · built · impact low
 
 - **Issue.** When "the internet is broken", find where: the cable, the router, the provider, the phone book, or the far end.
 - **DD-WRT today.** No point-and-click page; Administration > Commands is a shell [dd-diag]; Status > WAN > Speedtest, Services > SpeedChecker [dd-st-inet] [dd-speedchecker].
@@ -577,7 +577,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** at most 10 pings, 30 hops, 30 s per run, one run at a time per session (L-04; values proposed).
 - **Impact.** Low.
 - **Security.** L-04, P-01, P-02 (a target like `-f` never becomes a flag), D-11 (no broadcast or multicast targets), C-07, K-03.
-- **Status.** Planned, batch 3.
+- **Status.** Built (batch 3): `jobs/diagnostics/`, one way `tools` that declares no change. Network doctor (access point, default route, double NAT, resolver and one lookup, NetworkManager's connectivity check incl. portal) and ping, tracepath, lookup as declared looks with the target after `--`. Sections built: ping, trace, lookup, doctor; not yet: speed. Choosing a tool saves settings, which needs apply mode (observe mode saves nothing); the doctor runs in both.
 
 ### system
 

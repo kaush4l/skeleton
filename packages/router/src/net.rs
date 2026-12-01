@@ -16,6 +16,10 @@
 //!   RFC 952 / RFC 1123 label, and never a name with a meaning of its own on
 //!   a home network (`wpad` makes Windows send web traffic through whoever
 //!   has it; `localhost` and `isatap` are taken; see [`RESERVED_NAMES`]).
+//! - A [`DomainName`] is a whole DNS name (`dns.quad9.net`,
+//!   `printer.home.arpa`): labels of letters, digits and `-` joined by
+//!   dots (RFC 1035, RFC 1123). Name lookup, the blocklist, hosting and
+//!   diagnostics write these into files and command arguments.
 //!
 //! Everything here reads strictly: anything that is not exactly the expected
 //! shape is `None` (or a sentence saying why), never a guess. The newtypes
@@ -250,6 +254,85 @@ impl From<HostName> for String {
     }
 }
 
+/// The longest DNS name as text: 255 octets on the wire (RFC 1035, section
+/// 2.3.4) less the first length byte and the final root byte.
+pub const NAME_MOST: usize = 253;
+
+/// A DNS name: `example.com`, `printer.home.arpa`, `dns.quad9.net`. Written
+/// lower case, without the final dot.
+///
+/// The grammar is strict on purpose, because these names end up in
+/// dnsmasq files, in resolved's file and as one argument of `ping` or
+/// `resolvectl`: RFC 1035 section 2.3.1's "preferred name syntax" as RFC
+/// 1123 section 2.1 relaxed it (a label may start with a digit):
+///
+/// - labels of 1 to 63 letters, digits and `-`, never starting or ending
+///   with `-` (so a name can never start with `-` and become an option);
+/// - at most [`NAME_MOST`] characters in all, ASCII only (an international
+///   name is written in its `xn--` form);
+/// - the last label is not only digits (RFC 3696, section 2), so
+///   `10.77.0.1` is an address, never a name.
+///
+/// One final dot is allowed when reading (`example.com.`) and dropped.
+/// Underscores, spaces, `*`, `/`, `#` and every control character are
+/// refused.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct DomainName(String);
+
+impl DomainName {
+    pub fn parse(text: &str) -> Result<DomainName, String> {
+        let shown: String = text.chars().filter(|c| !c.is_control()).take(80).collect();
+        let name = text.strip_suffix('.').unwrap_or(text).to_ascii_lowercase();
+        let bad = || format!("\"{shown}\" is not a domain name like example.com (letters, digits, - and dots).");
+        if name.is_empty() || name.len() > NAME_MOST || !name.is_ascii() {
+            return Err(bad());
+        }
+        let labels: Vec<&str> = name.split('.').collect();
+        if !labels.iter().all(|label| is_host_name(label)) {
+            return Err(bad());
+        }
+        if labels.last().is_some_and(|last| last.chars().all(|c| c.is_ascii_digit())) {
+            return Err(format!("\"{shown}\" ends in a number, so it reads like an address, not a name."));
+        }
+        Ok(DomainName(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// How many labels: `ads.example.com` has three.
+    pub fn labels(&self) -> usize {
+        self.0.split('.').count()
+    }
+
+    /// Is this name `other`, or a name under it (`ads.example.com` is under
+    /// `example.com`; `badexample.com` is not)?
+    pub fn is_within(&self, other: &DomainName) -> bool {
+        self.0 == other.0 || self.0.strip_suffix(other.as_str()).is_some_and(|rest| rest.ends_with('.'))
+    }
+}
+
+impl fmt::Display for DomainName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for DomainName {
+    type Error = String;
+    fn try_from(text: String) -> Result<DomainName, String> {
+        DomainName::parse(&text)
+    }
+}
+
+impl From<DomainName> for String {
+    fn from(name: DomainName) -> String {
+        name.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +414,47 @@ mod tests {
         assert!(!is_interface_name("../etc"));
         assert!(!is_interface_name("-x"));
         assert!(!is_interface_name("a-very-long-interface-name"));
+    }
+
+    #[test]
+    fn domain_names_are_read_strictly_and_written_lower_case() {
+        assert_eq!(DomainName::parse("Ads.Example.COM.").map(|n| n.to_string()), Ok("ads.example.com".to_string()));
+        assert_eq!(DomainName::parse("xn--bcher-kva.example").map(|n| n.labels()), Ok(2));
+        assert!(DomainName::parse("printer").is_ok(), "one label is a name; jobs that need two say so");
+        for bad in [
+            "",
+            ".",
+            "-f",
+            "a..b",
+            "-x.example.com",
+            "x-.example.com",
+            "a_b.example.com",
+            "*.example.com",
+            "a b.example",
+            "a/b",
+            "x.example.com\nserver=1.1.1.1",
+            "bücher.example",
+            "10.77.0.1",
+            "example.123",
+            &format!("{}.com", "a".repeat(64)),
+            &format!("{}com", "abcdefghi.".repeat(26)),
+        ] {
+            assert!(DomainName::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_within_itself_and_its_parents_only() {
+        let name = |text: &str| DomainName::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        assert!(name("ads.example.com").is_within(&name("example.com")));
+        assert!(name("example.com").is_within(&name("example.com")));
+        assert!(!name("badexample.com").is_within(&name("example.com")));
+        assert!(!name("example.com").is_within(&name("ads.example.com")));
+    }
+
+    #[test]
+    fn a_hand_edited_file_with_a_bad_domain_does_not_load() {
+        assert!(serde_json::from_str::<DomainName>("\"-rf.example\"").is_err());
+        assert!(serde_json::from_str::<DomainName>("\"dns.quad9.net\"").is_ok());
     }
 }

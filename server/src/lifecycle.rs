@@ -799,7 +799,7 @@ mod tests {
         let proposal =
             &t.life.plan(&plan).map(|p| p.proposal.clone()).unwrap_or_else(|| Proposal::refused(wick_core::Problem::general("none")));
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
-        assert!(proposal.plan().steps[0].commands.iter().any(|c| c.shown() == "nmcli connection up wick-lan"));
+        assert!(proposal.plan().steps.iter().flat_map(|s| &s.commands).any(|c| c.shown() == "nmcli connection up wick-lan"));
         assert_eq!(proposal.impact(), Impact::High);
         assert_eq!(t.life.apply(&plan, Actor::Agent, secs(2)), Ok(Outcome::WaitingForOwner));
         assert!(t.life.in_flight(secs(2)).is_none(), "the home network was not restarted");

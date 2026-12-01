@@ -45,6 +45,8 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["ss", "-H", "-t", "-u", "-a", "-n", "-p"], include_str!("../fixtures/board/ss-tuanp.txt")),
     (&["ip", "-j", "-s", "link"], include_str!("../fixtures/board/ip-link-stats.json")),
     (&["timedatectl", "show"], include_str!("../fixtures/board/timedatectl.txt")),
+    (&["resolvectl", "status"], include_str!("../fixtures/board/resolvectl.txt")),
+    (&["tc", "-j", "qdisc", "show"], include_str!("../fixtures/board/tc-qdisc.json")),
 ];
 
 /// Files the pretend board starts with.
