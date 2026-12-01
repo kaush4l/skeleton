@@ -247,7 +247,7 @@ fn metrics(items: &[wick_core::Metric], out: &mut String) {
         let (status, term, plain, value) =
             (status_class(metric.status()), escape(&metric.term), escape(&metric.plain), escape(&metric.reading.text()));
         out.push_str(&format!(
-            "<div class=\"metric {status}\"><dt title=\"{term}\">{plain} <small>{term}</small></dt><dd>{value}</dd></div>"
+            "<div class=\"metric {status}\"><dt title=\"{plain}: {term}\"><span class=\"name\">{plain}</span> <small>{term}</small></dt><dd>{value}</dd></div>"
         ));
     }
     out.push_str("</dl>");
@@ -2439,6 +2439,13 @@ mod tests {
         assert!(rules_for("dl.metrics .metric").contains("min-block-size: 104px"));
         let term = rules_for("dl.metrics dt small");
         assert!(term.contains("white-space: nowrap") && term.contains("text-overflow: ellipsis"), "{term}");
+        // UX-23: a tile's name is at most two lines; the whole name stays in
+        // the page for a screen reader and in the tile's title.
+        assert!(out.contains("<dt title=\"Up: link state\"><span class=\"name\">Up</span> <small>link state</small></dt>"), "{out}");
+        let name = rules_for("dl.metrics dt .name");
+        for part in ["-webkit-line-clamp: 2", "line-clamp: 2", "-webkit-box-orient: vertical", "overflow: hidden"] {
+            assert!(name.contains(part), "{part} in {name}");
+        }
     }
 
     /// UX-24: the live speeds' pace is one track of equal segments that

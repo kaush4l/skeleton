@@ -361,7 +361,7 @@ mod tests {
         ]);
         let mut html = String::new();
         crate::html::node(&page, "t", &mut html);
-        assert!(html.contains("<dl class=\"metrics\"><div class=\"metric ok\"><dt title=\"link state\">Up &lt;now&gt; <small>link state</small></dt><dd>up</dd></div>"));
+        assert!(html.contains("<dl class=\"metrics\"><div class=\"metric ok\"><dt title=\"Up &lt;now&gt;: link state\"><span class=\"name\">Up &lt;now&gt;</span> <small>link state</small></dt><dd>up</dd></div>"));
         assert!(html.contains("<div class=\"metric warning\">") && html.contains("<dd>not known: needs root</dd>"));
         assert!(html.contains("<details class=\"fold\"><summary>All 2 options</summary><p>inside</p></details>"));
     }

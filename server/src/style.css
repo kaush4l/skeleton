@@ -899,6 +899,8 @@ dl.metrics .metric {
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 dl.metrics dt { font-size: var(--small); font-weight: 600; color: var(--text); line-height: 1.3; letter-spacing: var(--small-tracking) }
+/* A tile's name is two lines at most (UX-23); the whole name is in its title. */
+dl.metrics dt .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
 dl.metrics dt small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--caption); font-weight: 400; letter-spacing: var(--caption-tracking); color: var(--muted) }
 dl.metrics dd {
   margin: 0;
@@ -915,7 +917,7 @@ dl.metrics .problem dd { color: var(--problem) }
    stay for screen readers, and why is written once under the tiles. */
 dl.metrics .warning dd { font-size: 0 }
 dl.metrics .warning dd::before { content: "—" / ""; font-size: var(--heading-lg); color: var(--muted) }
-dl.metrics .metric:is(.ok, .problem, .warning) dt::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
+dl.metrics .metric:is(.ok, .problem, .warning) dt .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }
 dl.metrics .warning { --m: var(--warning) }
