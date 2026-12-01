@@ -494,13 +494,6 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         out.push_str(&format!(" <small class=\"beside\">{}</small>", escape(beside)));
     }
     out.push_str(if named { "</span>" } else { "</label>" });
-    let guide_link = if f.in_guide { format!("<a href=\"#{}\">More in the guide</a>", slug(&f.label)) } else { String::new() };
-    out.push_str(&format!(
-        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><div class=\"help-body\"><p>{}</p><p class=\"muted\">{}</p>{guide_link}</div></details>",
-        escape(&f.label),
-        escape(&f.help),
-        escape(&f.expert),
-    ));
     match &f.kind {
         FieldKind::Text { max_len } => {
             out.push_str(&format!(
@@ -562,14 +555,21 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             ));
         }
     }
+    // The "?" after its control, as it is drawn: the Tab key goes name,
+    // control, help.
+    let guide_link = if f.in_guide { format!("<a href=\"#{}\">More in the guide</a>", slug(&f.label)) } else { String::new() };
+    out.push_str(&format!(
+        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><div class=\"help-body\"><p>{}</p><p class=\"muted\">{}</p>{guide_link}</div></details>",
+        escape(&f.label),
+        escape(&f.help),
+        escape(&f.expert),
+    ));
     if !notes.is_empty() {
         out.push_str(&format!("<p class=\"muted\" id=\"{id}-note\">{}</p>", notes.join(" ")));
     }
+    // A dot and red words; the field says it is invalid to a screen reader.
     if let Some(problem) = &f.problem {
-        out.push_str(&format!(
-            "<p class=\"problem\" id=\"{id}-problem\"><span class=\"badge problem\">problem</span> {}</p>",
-            escape(problem)
-        ));
+        out.push_str(&format!("<p class=\"problem\" id=\"{id}-problem\">{}</p>", escape(problem)));
     }
     out.push_str("</div>");
 }
@@ -2044,6 +2044,34 @@ mod tests {
 
     /// Every declaration wick's look gives a selector written exactly so
     /// (in any rule whose selector list holds it, at any media), joined.
+    #[test]
+    fn the_tab_key_goes_name_control_help_and_notes_sit_under_the_control() {
+        // The "?" comes after its control, where it is drawn, and an error
+        // is small red words after a dot (UX-11).
+        let mut name = field("ssid", "Network name");
+        name.problem = Some("At most 32 letters.".into());
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![name], submit: "Go".into() });
+        let control = out.find("<input type=\"text\"").unwrap_or(usize::MAX);
+        let help = out.find("<details class=\"help\">").unwrap_or(0);
+        assert!(control < help, "{out}");
+        assert!(out.contains("<p class=\"problem\" id=\"f-ssid-problem\">At most 32 letters.</p>"), "{out}");
+        // From 720 px: name, control and "?" in three columns, the "?" 12 px
+        // from a text field; notes and errors only under the control.
+        let columns = rules_for(".field.is-toggle").replace(' ', "");
+        for part in ["grid-template-columns:minmax(9rem,15rem)minmax(0,34rem)28px", "justify-content:start", "column-gap:12px"] {
+            assert!(columns.contains(part), "{part} in {columns}");
+        }
+        assert!(rules_for(".field > :is(p, .problem, details.lines)").replace(' ', "").contains("grid-column:2/3"));
+        let error = rules_for(".field .problem").replace(' ', "");
+        assert!(error.contains("font-size:var(--small)") && error.contains("color:var(--problem)"), "{error}");
+        assert!(rules_for(".field .problem::before").replace(' ', "").contains("width:6px"));
+        let marked = rules_for(".field.has-problem :is(input, select, textarea)").replace(' ', "");
+        assert!(
+            marked.contains("border:1.5pxsolidvar(--problem)") && marked.contains("box-shadow:0003pxrgb(var(--problem-rgb)/.14)"),
+            "{marked}"
+        );
+    }
+
     #[test]
     fn a_button_is_as_wide_as_its_words_and_a_rows_actions_are_quiet() {
         // A row's actions are the accent's words, 28 px tall, no fill; a
