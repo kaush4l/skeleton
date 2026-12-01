@@ -91,4 +91,43 @@ turn away that holds the address of someone talking to an admin door is refused.
 
 ## 4. Gates, size, memory
 
-Filled at the last commit (section below).
+Run on macOS (Apple Silicon), 2026-12-01, at the last commit on `dev/parity-4`:
+
+| Gate | Result |
+|---|---|
+| `scripts/check.sh` 0. compiler | rustc 1.100.0 |
+| 1. `cargo fmt --all --check` | pass |
+| 2. `cargo clippy --workspace --all-targets -- -D warnings` | pass |
+| 3. `cargo test --workspace --locked` | pass: core 82, router package 871 (846 at the start), wickd 190 |
+| 4. board binary, `aarch64-unknown-linux-musl` | pass: **6,904,528 bytes** (6,734,376 at `a647d4d`; **+170,152**; budget 7,000,000) |
+| 5. supply chain | NOT CHECKED here (cargo-deny and cargo-audit not installed; CI requires them) |
+
+New crates: none.
+
+**Size.** Of the +170 KB, about 118 KB is code (from an unstripped build's symbol table,
+compared with `a647d4d`'s: the gatekeeper's `check` 11 KB, `body` 9 KB, its `see` and `page`
+8 KB each, the six forms and proposals, the line parsers) and about 50 KB text (the manual
+chapters, which are built into the program, and the pages' sentences). Keeping the owner's lines
+as text in the settings files instead of struct serde saved about 30 KB. This leaves about 95 KB
+of the budget for the other five builders, which is likely not enough: the integrator should
+expect to raise `BOARD_BINARY_MOST` with the batch, as a decision (`scripts/check.sh`). Not
+done to save bytes: IPv6 route costs in load balancing (row 78), NW-11.
+
+**Memory** (release, macOS, `--machine simulated --dev`, 127.0.0.1:8254, settings in the
+scratchpad): 12.1 MB resident after start and one page; 14.2 MB after all 27 job pages (all 200).
+Budget 20 MB. The server was stopped by its PID. Shared files changed only by adding:
+`simulated.rs` (one recording), `fixtures/README.md` (one row), the three layouts (four entries:
+tabs "Firewall: Log Management", "WAN Access: Website Blocking by URL Address (one device)";
+sidebar "Firewall › Logged drops (kernel log)", "Policy Routing › Rules by port or protocol
+(marks)"), `parity.md` (my jobs' lines and a batch-5 paragraph), `server/systemd/wick-helper.service`
+(one path in two lines).
+
+### What only the board can prove
+
+- That nft 1.0.9 takes `meta mark set meta mark & 0xf8ffffff | 0x02000000`, `ct mark &
+  0x08000000 == 0x08000000`, interval sets with `auto-merge`, timeout sets, and `log prefix`
+  behind `limit rate` (every load runs `nft -c` first, so a refusal stops the plan safely).
+- That NetworkManager's dnsmasq keeps `CAP_NET_ADMIN` with `nftset=` lines and fills
+  `inet wick_access` sets; that the shared dnsmasq reads `wick-access.conf`.
+- That `journalctl -k` is readable by the `wick` user (group `systemd-journal` or `adm`).
+- That a road mark set at prerouting/mangle is seen by `ip rule fwmark` with `rp_filter` 2.
