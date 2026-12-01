@@ -927,7 +927,7 @@ chapter says what each option does in full.
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| Native probes | `native-probes` | TCP, HTTP and DNS tests need no helper program and have exact time limits; they follow the main routing table and HTTPS is not tested (no TLS library). Ping and service checks start a small program each time. | no | `packages/router/src/jobs/health_checks/native.rs` |
+| Native probes | `native-probes` | TCP, HTTP and DNS tests need no helper program and have exact time limits; they follow the main routing table. HTTPS, ping and service checks start a small program each time (curl, ping, systemctl): the build carries no TLS library. | no | `packages/router/src/jobs/health_checks/native.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|

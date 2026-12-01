@@ -160,4 +160,30 @@ mod tests {
         assert_eq!(link_at(&folder.join("mine.service")), None, "a plain file is no link");
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    /// What `systemctl mask` leaves, as the simulated board takes a write.
+    const MASKS: wick_core::WayAbout = wick_core::WayAbout {
+        job: "test",
+        id: "mask",
+        title: "test",
+        trade_off: "",
+        reads: &[],
+        changes: &[wick_core::Change::low(wick_core::Allow::File { path: UNITS[0].path }, "the owner's mask")],
+        needs: &[],
+        source: "",
+    };
+
+    /// The owner masked the first guard by hand after install: both of
+    /// systemd's starters are still there, the unit reads as empty (a link
+    /// to /dev/null), and no kept table. The boot loads no first guard over
+    /// the mask, and its words say it was the owner's mask.
+    #[test]
+    fn a_boot_never_loads_a_first_guard_the_owner_masked() {
+        use wick_router::machine::Machine;
+        let board = wick_router::simulated::Simulated::new();
+        assert!(board.run(&MASKS, &wick_core::Command::write_file(UNITS[0].path, "")).is_ok());
+        let (said, journal) = super::super::tests::boot_with_no_kept_table(board, "masked-boot");
+        assert!(!journal.contains("nft -f /usr/lib/wick/first-guard"), "a masked first guard is never loaded at boot: {journal}");
+        assert!(said[0].contains("masked by the owner") && said[0].contains("--first-guard-on"), "{said:#?}");
+    }
 }

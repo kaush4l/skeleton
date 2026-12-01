@@ -109,8 +109,10 @@
   --chip-height: 36px;
   /* The phone bar's row of mode badges, which scrolls away above it. */
   --modes-row: 32px;
-  /* Where sticky things stop under the top bar. */
+  /* Where the top bar ends once scrolled, and where sticky things stop
+     under it: 16 px lower (UX-30). */
   --bar-h: 0px;
+  --bar-bottom: 53px;
   --sticky-top: 12px;
   --gutter: 14px;
 }
@@ -317,11 +319,11 @@ header.top::before { background: var(--bar-rim) }
 
 .modes { grid-area: modes; display: flex; flex-wrap: wrap; gap: 6px }
 .modes .badge { white-space: normal }
-/* Where the bar is short of room (a phone; the one-row bar of a wide
-   screen) a mode badge is its dot and one word; its sentence stays for
-   screen readers, and in its title. */
+/* Where the bar is short of room (a phone; the one-row bar from 1024 px)
+   a mode badge is its dot and one word; its sentence stays for screen
+   readers, and in its title. */
 .badge .short { display: none }
-@media (max-width: 719px), (min-width: 1440px) {
+@media (max-width: 719px), (min-width: 1024px) {
   .modes .badge .short { display: inline }
   .modes .badge .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
@@ -346,9 +348,9 @@ header.top::before { background: var(--bar-rim) }
     radial-gradient(circle, currentColor 0 2.2px, transparent 2.6px) 8px 5.5px / 6px 6px no-repeat;
 }
 .display-tab:has(+ form.prefs:popover-open) { background: rgb(var(--accent-rgb) / .14); color: var(--accent) }
-/* Below a laptop's width the button is its sign alone (the tools need the
-   room); its words stay for screen readers. */
-@media (max-width: 1023px) {
+/* Below 1280 px the button is its sign alone (the tools and the page's
+   title need the room); its words stay for screen readers. */
+@media (max-width: 1279px) {
   .display-tab { width: var(--btn-height); padding: 0 }
   .display-tab > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
@@ -369,9 +371,8 @@ header.top::before { background: var(--bar-rim) }
     border: 1px solid var(--bar-edge);
     border-radius: var(--radius-card);
     corner-shape: var(--corner);
+    /* 86 % solid: a blur under it would change nothing to see (UX-36). */
     background: var(--bar-sheen), var(--sheet-fill);
-    -webkit-backdrop-filter: var(--bar-filter);
-    backdrop-filter: var(--bar-filter);
     box-shadow: var(--float-shadow);
     transform-origin: top right;
     opacity: 0;
@@ -414,7 +415,9 @@ header.top::before { background: var(--bar-rim) }
 }
 form.prefs::backdrop, nav.menu.simple::backdrop { background: rgb(0 0 0 / var(--scrim, .32)) }
 form.prefs::before { background: var(--bar-rim) }
-form.prefs label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
+/* The names of the two choices are small and quiet; the choices themselves
+   are the form's own segments, in the text colour (UX-34). */
+form.prefs > label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
 form.prefs select { font-weight: 400; color: var(--text) }
 form.prefs fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 6px }
 form.prefs legend { padding: 0; margin-bottom: 6px }
@@ -478,10 +481,12 @@ nav.tools .sign-menu { --sign: linear-gradient(#000 0 0) 3.5px 3.5px / 7.5px 7.5
 header.top .page-title {
   grid-area: brand;
   align-self: center;
-  justify-self: stretch;
-  /* It takes the brand's room, never widens it. */
-  contain: inline-size;
+  /* As wide as its words, up to 24 characters, then an ellipsis; never
+     wider than the brand's cell, which is half of what the tools leave
+     (UX-29). */
+  justify-self: start;
   min-width: 0;
+  max-width: min(24ch, calc(100% - 38px));
   margin-left: 38px;
   overflow: hidden;
   white-space: nowrap;
@@ -497,6 +502,15 @@ header.top .page-title {
 @supports (animation-timeline: scroll()) {
   header.top .page-title { animation: bar-title-in linear both; animation-timeline: scroll(root); animation-range: 80px 140px }
   header.top .brand .name { animation: bar-name-out linear both; animation-timeline: scroll(root); animation-range: 60px 110px }
+}
+/* Where the browser can follow the large title itself, the hand-over
+   follows it: the bar's title is whole by the time half the large one is
+   under the bar, so at no moment are both faint (UX-29). */
+@supports (timeline-scope: --a) {
+  body { timeline-scope: --page-title }
+  main h1 { view-timeline: --page-title block; view-timeline-inset: var(--bar-bottom) 0 }
+  header.top .page-title { animation-timeline: --page-title; animation-range: exit 0% exit 50% }
+  header.top .brand .name { animation-timeline: --page-title; animation-range: exit 0% exit 40% }
 }
 @keyframes edge-in { to { opacity: 1 } }
 @keyframes bar-title-in { from { opacity: 0; visibility: hidden } to { opacity: 1; visibility: visible } }
@@ -725,8 +739,7 @@ nav.simple ul.after:empty { display: none }
       border-radius: var(--radius-sheet);
       corner-shape: var(--corner);
       background: var(--bar-sheen), var(--sheet-fill);
-      -webkit-backdrop-filter: var(--bar-filter);
-      backdrop-filter: var(--bar-filter);
+      /* 86 % solid: a blur under it would change nothing to see (UX-36). */
       box-shadow: var(--float-shadow);
       opacity: 0;
       translate: 0 24px;
@@ -765,14 +778,34 @@ nav.sidebar details[open] > summary::after, nav.simple details[open] > summary::
 summary::-webkit-details-marker { display: none }
 summary { list-style: none }
 
-/* Folding open and shut, smoothly (where the browser can). */
+/* Folding open and shut, smoothly, in every engine (UX-28): a fold's one
+   child (html.rs: `.folded`, a help note, a menu section's list) sits in
+   one grid row that grows from 0fr to its own height, which WebKit
+   animates as Chromium does, by the same spring. */
 details::details-content {
-  block-size: 0;
-  overflow-y: clip;
-  overflow-clip-margin: 6px;
-  transition: block-size var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete;
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete;
 }
-details[open]::details-content { block-size: auto }
+details[open]::details-content { grid-template-rows: 1fr }
+details > :not(summary) { min-height: 0; overflow-y: clip; overflow-clip-margin: 6px }
+/* Safari's engine hides a fold's slot the moment it shuts (it cannot hold
+   content-visibility for the motion): there the slot stays drawn and the
+   shut child is hidden by visibility, after the motion, so it still leaves
+   the keyboard's path and a screen reader's. Its help note is laid out in
+   the field's own grid, so it folds by a height cap. */
+/* The help note's slot is laid out by the field (its details is
+   `display: contents`): where the browser can, it folds by its height. */
+@supports (interpolate-size: allow-keywords) {
+  details.help::details-content { display: block; block-size: 0; overflow-y: clip; overflow-clip-margin: 6px; transition: block-size var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete }
+  details.help[open]::details-content { block-size: auto }
+}
+@supports not (interpolate-size: allow-keywords) {
+  details::details-content { content-visibility: visible }
+  details:not([open]) > :not(summary) { visibility: hidden; transition: visibility 0s linear var(--spring-ms) }
+  details.help > .help-body { max-height: 16rem; transition: max-height var(--spring-ms) cubic-bezier(.45, 0, .85, .55), padding-block var(--spring-ms) var(--spring), margin-top var(--spring-ms) var(--spring) }
+  details.help:not([open]) > .help-body { max-height: 0; padding-block: 0; margin-top: 0; transition: max-height var(--spring-ms) var(--spring), padding-block var(--spring-ms) var(--spring), margin-top var(--spring-ms) var(--spring), visibility 0s linear var(--spring-ms) }
+}
 
 /* One left edge for words: a page's title, the lines between its cards
    and its folds' names start where the words in a card start. */
@@ -873,7 +906,11 @@ details.fold[open] > summary { margin-bottom: 4px }
 .column > details.fold:last-child { border-bottom: 1px solid var(--hairline) }
 .column > details.fold > summary { min-height: 48px; padding-inline: calc(var(--card-pad) + 1px); color: var(--text); font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600 }
 .column > details.fold > summary::before { color: var(--muted) }
-.column > details.fold[open] > .card { margin-bottom: var(--gap-md) }
+.column > details.fold[open] > .folded > .card { margin-bottom: var(--gap-md) }
+/* Rows that fold, each in a column with its anchor (Concepts' jobs): one
+   line between two rows, as in a grouped list (UX-35). */
+.card > .column > details.fold:last-child { border-bottom: 0 }
+.card > .column:has(> details.fold) + .column:has(> details.fold) { margin-top: -10px }
 
 /* A job's numbers: tiles of one size, with the plain name, the expert term
    in small print on one line, and the value large at the bottom; good or
@@ -1018,7 +1055,7 @@ td :is(button, .button).destructive { color: var(--problem) }
 /* Forms */
 
 form.settings { display: flex; flex-direction: column; gap: 0 }
-form.settings > .field, details.advanced > .field {
+form.settings > .field, details.advanced > .folded > .field {
   padding: 14px 0;
   border-top: 1px solid var(--hairline);
 }
@@ -1345,8 +1382,75 @@ table.pairs > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2 
 th p, td p { margin: 0 }
 .num { text-align: right }
 /* (`text-wrap: pretty` on a paragraph would wrap it again: say it there too.) */
-:is(td.num, th.num, td.time), :is(td.num, td.time) > * { white-space: nowrap }
+:is(td.num, td.time), :is(td.num, td.time) > * { white-space: nowrap }
 td.num, td.num * { font-variant-numeric: tabular-nums }
+/* A column's name may take two lines, broken between words in balance
+   ("Slowest, / 1 in 100"); its numbers never do. */
+thead th { text-wrap: balance }
+
+/* A table of records (html.rs: six columns or more, mostly words) is a
+   list of records wherever its card is under 1,100 px: each record its
+   name, then its facts in even columns, each under its column's name, a
+   sentence across the whole width, its actions last. Nothing is out of
+   sight and no word breaks (UX-27). */
+.table-wrap:has(> table.records) { container-type: inline-size }
+@container (max-width: 1099px) {
+  .records, .records > tbody { display: block; width: 100% }
+  .records > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+  .records tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+    grid-auto-flow: row dense;
+    gap: 8px 16px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .records tr:first-child { padding-top: 4px }
+  .records tr:last-child { border-bottom: 0 }
+  .records tr > * { display: block; min-width: 0; padding: 0; border: 0 }
+  .records tr > th { grid-column: 1 / -1; font-size: var(--heading); letter-spacing: var(--heading-tracking) }
+  .records tr > td::before {
+    content: attr(data-label) / "";
+    display: block;
+    margin-bottom: 2px;
+    font-size: var(--caption);
+    letter-spacing: var(--caption-tracking);
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .records .num { text-align: start }
+  .records tr > td:is(:has(> p:not(.nowrap):not(.muted)), :has(> .column > p:not(.nowrap):not(.muted))) { grid-column: span 2 }
+  .records tr > :is(th, td) > .column { gap: 2px }
+  /* A record's actions: their own row on a phone; beside its name where
+     two columns are free for them. */
+  /* (Its quiet buttons reach 8 px past their words; the wrap would clip that.) */
+  .records tr > td:has(> .row > :is(button, .button)) { grid-column: 1 / -1; order: 1; padding-inline: 8px }
+  .records tr > td:has(> .row > :is(button, .button))::before { content: none }
+  @container (min-width: 520px) {
+    .records tr:has(> td > .row > :is(button, .button)) > th { grid-column: 1 / -3 }
+    .records tr > td:has(> .row > :is(button, .button)) { grid-column: -3 / -1; grid-row: 1; order: 0; justify-self: end; align-self: center; width: max-content; max-width: 100%; padding-inline-end: 8px }
+  }
+  .records tr > th > p { overflow: hidden; text-overflow: ellipsis }
+}
+
+/* A table that must scroll sideways fades on the side where it goes on
+   (24 px, as the chips do): where the browser can follow the scroll, the
+   fade comes and goes with it; a table that fits has none (K-15). */
+@property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px }
+@property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px }
+@supports (animation-timeline: scroll()) {
+  .table-wrap {
+    -webkit-mask: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+    mask: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+    animation: table-edges linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+@keyframes table-edges {
+  0% { --fade-start: 0px; --fade-end: 24px }
+  4%, 96% { --fade-start: 24px; --fade-end: 24px }
+  100% { --fade-start: 24px; --fade-end: 0px }
+}
 
 /* A plan's "What changes": what goes, and what comes. */
 table.diff td :is(pre) { padding: 8px 10px }
@@ -1371,6 +1475,46 @@ aside.banners > .card:has(.badge.problem) { --tint: var(--problem-rgb) }
 aside.banners > .card:has(.badge.ok) { --tint: var(--ok-rgb) }
 aside.banners .row > p { flex: 1 1 18em }
 aside.banners .badge { background: var(--lens) }
+
+/* A change waiting for Keep: one line of the bar's glass that floats in
+   sight for the whole window, on every page and at every width (UX-26):
+   the question with its seconds (in figures of one width, so the line
+   does not shimmer as they count), the job's page, Keep, and Undo 16 px
+   away. Nothing else sticks with it. On a phone it floats 8 px over the
+   tab bar; from 720 px it stops 8 px under the bar. What happens if
+   nobody answers is said to screen readers (UX-39). */
+aside.keep { position: fixed; inset: auto 10px calc(84px + env(safe-area-inset-bottom)); z-index: 25 }
+body:has(.keep) { padding-bottom: calc(160px + env(safe-area-inset-bottom)) }
+aside.keep > .card {
+  --card-edge: var(--bar-edge);
+  --card-rim: var(--bar-rim);
+  padding: 8px 8px 8px 18px;
+  border-radius: var(--radius-sheet);
+  background: var(--bar-sheen), var(--bar-fill);
+  -webkit-backdrop-filter: var(--bar-filter);
+  backdrop-filter: var(--bar-filter);
+  box-shadow: var(--float-shadow);
+}
+aside.keep .row { flex-wrap: nowrap; align-items: center; column-gap: 16px }
+aside.keep .row > p { flex: 1 1 auto; min-width: 0; font-size: var(--small); font-weight: 600; font-variant-numeric: tabular-nums; text-wrap: balance }
+aside.keep .row > a:not(.button) { display: none }
+aside.keep .row > form { flex: none }
+aside.keep .row button { padding-inline: 14px }
+aside.keep > .card > p { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+@media (min-width: 720px) {
+  aside.keep { position: sticky; inset: auto; top: calc(var(--bar-bottom) + 8px) }
+  body:has(.keep) { padding-bottom: 0 }
+  aside.keep > .card { padding: 6px 6px 6px 22px; border-radius: 999px; box-shadow: var(--shadow-card) }
+  aside.keep .row > p { font-size: var(--body) }
+  /* The job's page, where the line has room for it beside the seconds. */
+  @media (min-width: 1024px) { aside.keep .row > a:not(.button) { display: inline; flex: none; white-space: nowrap } }
+  aside.keep .row button { padding-inline: 18px }
+  /* It casts the floating shadow only once the page moves under it. */
+  @supports (animation-timeline: scroll()) {
+    aside.keep > .card { animation: keep-lifts linear both; animation-timeline: scroll(root); animation-range: 0 40px }
+  }
+}
+@keyframes keep-lifts { to { box-shadow: var(--float-shadow) } }
 
 /* A row of three or more links (a page's "On this page") is one quiet line
    of chips that scrolls sideways; a fade at its right end says there is
@@ -1409,6 +1553,8 @@ aside.banners .badge { background: var(--lens) }
 .row:has(> a ~ a ~ a) > a:not(.button):active { transform: scale(.97) }
 /* A row's own buttons (Wake, Pause) stay on one line in a table. */
 td .row:has(> :is(button, .button, form.inline)) { flex-wrap: nowrap; gap: 12px }
+/* Three of them are not a strip of chips: no fade, nothing scrolls (UX-27). */
+td .row:has(> .button ~ .button ~ .button) { overflow: visible; mask: none }
 .row:has(> a ~ a ~ a) > .muted:first-child { margin-right: 2px; align-self: center; scroll-snap-align: start }
 
 /* The guide: a reading view. */
@@ -1540,6 +1686,11 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption) }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2; text-align: right }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) .row { justify-content: flex-end }
+  /* A sentence in the third column starts on its own line under the
+     name, flush left, the whole width (UX-27). */
+  .card table:not(.rows, .diff) > tbody > tr:has(> :nth-child(3):last-child p:not(.nowrap)) > :nth-child(3) { grid-row: 3; grid-column: 1 / -1; margin-top: 4px; text-align: start }
+  .card table:not(.rows, .diff) > tbody > tr:has(> :nth-child(3):last-child p:not(.nowrap)) > :nth-child(3) .row { justify-content: flex-start }
+  .card table:not(.rows, .diff) > tbody > tr:has(> :nth-child(3):last-child p:not(.nowrap)) > :first-child { grid-column: 1 / -1 }
 }
 
 /* ---------- Wider screens ---------- */
@@ -1552,13 +1703,18 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   /* A finger's room for what stands alone, and nothing moves for it: a
      card's name, a link on its own line, the brand, a switch. A link
      inside a sentence stays a word. */
-  :is(.card, .column) > a:not(.button), .card > .row:not(:has(> a ~ a ~ a)) > a:not(.button) { padding-block: 10px; margin-block: -10px }
+  :is(.card, .column) > a:not(.button), .card > .row:not(:has(> a ~ a ~ a)) > a:not(.button) { padding-block: 10px; margin-block: -10px; position: relative; z-index: 1 }
+  /* (Above its own row: the sentence the row wraps under it would take
+     the lower part of its reach, UX-37.) The pace, a file to send. */
+  .pace a, input[type=file] { min-height: 44px }
   .brand { min-height: 44px; margin-block: -4px }
   input.switch::after { content: ""; position: absolute; inset: -7px 0 }
 }
 
 @media (min-width: 720px) {
-  :root { --gutter: 24px; --bar-h: 76px; --sticky-top: 88px }
+  /* The bar is two rows here (92 px from 10 px down): sticky things stop
+     16 px under it (UX-30). */
+  :root { --gutter: 24px; --bar-h: 92px; --bar-bottom: 102px; --sticky-top: 118px }
   body { padding-bottom: 0 }
   /* A floating bar: 10 px from the window all round, its ends on the
      cards' edges (13 px in, plus its 1 px edge). */
@@ -1568,7 +1724,10 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     width: min(calc(100% - 20px), calc(var(--content) + 28px));
     max-width: none;
     margin: 10px auto 0;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    /* The brand (or the page's title) takes what the tools and the
+       account leave: where room is short the title comes first. From
+       1024 px, with room to spare, the tools stand in the middle. */
+    grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-areas: "brand tools account" "modes modes modes";
     padding: 8px 13px;
     padding-inline: 13px;
@@ -1579,10 +1738,9 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     view-transition-name: wick-bar;
   }
   .modes .badge { white-space: nowrap }
-  /* Where five tools barely fit, the mark stands for the name (still read
-     out) and the tools are a little tighter. */
-  @media (max-width: 799px) { .brand { font-size: 0; gap: 0 } }
-  @media (max-width: 1023px) { nav.tools :is(a, .menu-tab) { padding-inline: 9px; font-size: var(--small); letter-spacing: var(--small-tracking) } }
+  /* Where five tools barely fit, they and the bar's gaps are a little
+     tighter. */
+  @media (max-width: 1023px) { header.top { column-gap: 10px } nav.tools :is(a, .menu-tab) { padding-inline: 9px; font-size: var(--small); letter-spacing: var(--small-tracking) } }
   /* Content scrolling up fades out above the floating bar. */
   /* It appears only as content scrolls under the bar (a fade driven by
      the scroll); at rest, and where a browser cannot drive it, it is not
@@ -1629,10 +1787,6 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
-  /* What waits for you stays in sight while you read the page: then it
-     floats, so it is glass. */
-  aside.banners:has(form) { position: sticky; top: var(--sticky-top); z-index: 15 }
-  aside.banners:has(form) > .card { --card-shadow: var(--float-shadow) }
 }
 
 /* From 1024 px Simple's menu is a sticky glass rail at the left of the page. */
@@ -1657,18 +1811,22 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     border: 1px solid var(--bar-edge);
     border-radius: var(--radius-card);
     corner-shape: var(--corner);
+    /* Nothing ever passes under the rail: no blur (UX-36). */
     background: var(--bar-sheen), var(--bar-fill);
-    -webkit-backdrop-filter: var(--bar-filter);
-    backdrop-filter: var(--bar-filter);
     box-shadow: var(--bar-shadow);
   }
   nav.tools .menu-tab { display: none }
 }
 
+/* From 1024 px the bar is one row, 62 px (UX-30): the modes are a word
+   each and sit before the tools. */
+@media (min-width: 1024px) {
+  :root { --bar-h: 62px; --bar-bottom: 72px; --sticky-top: 88px }
+  header.top { grid-template-columns: minmax(0, 1fr) auto auto minmax(max-content, 1fr); grid-template-areas: "brand modes tools account" }
+  .modes { flex-wrap: nowrap }
+}
 @media (min-width: 1440px) {
   :root { --content: 1240px }
-  header.top { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "brand modes tools account" }
-  .modes { flex-wrap: nowrap }
 }
 
 /* Corners: continuous where the browser can draw them (a squircle's
@@ -1693,19 +1851,31 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     transition: rotate var(--spring-ms) var(--spring), translate var(--spring-ms) var(--spring);
   }
   select:open::picker-icon { rotate: 225deg; translate: 0 2px }
+  /* Long words end in an ellipsis inside the field, and the chevron always
+     keeps its room (UX-33): the chosen words are drawn in the select's
+     own button (html.rs), which can clip them. */
+  select::picker-icon { flex: none }
+  select > button { all: unset; display: flex; flex: 1 1 auto; min-width: 0; align-items: center }
+  select selectedcontent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   ::picker(select) {
     appearance: base-select;
     margin-top: 6px;
     padding: 6px;
     border: 1px solid var(--bar-edge);
     border-radius: 14px;
-    background: var(--bar-fill);
+    /* A sheet's fill, so its words read over anything without leaning on
+       a blur this list may not get (UX-32). */
+    background: var(--bar-sheen), var(--sheet-fill);
     -webkit-backdrop-filter: var(--bar-filter);
     backdrop-filter: var(--bar-filter);
     box-shadow: var(--float-shadow);
-    max-block-size: min(62vh, 440px);
-    /* Below its button whenever it fits there; its motion has no side. */
+    /* Below its button whenever it fits there, never past the screen (12
+       px clear of its edge); a long list with less than 16 rem below
+       opens above instead. Its motion has no side. */
+    margin-bottom: 12px;
+    max-block-size: max(min(440px, calc(100% - 18px)), 16rem);
     position-try-order: normal;
+    position-try-fallbacks: flip-block;
     opacity: 0;
     scale: .98;
     transform-origin: center;
@@ -1723,6 +1893,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   select option:is(:hover, :focus-visible) { background: rgb(var(--accent-rgb) / .12); outline: none }
   select option:checked { font-weight: 600 }
   select option::checkmark { color: var(--accent) }
+  @media (pointer: coarse) { select option { min-height: 44px } }
 }
 
 /* Pages: the bar, the menu and the title stay put while the content

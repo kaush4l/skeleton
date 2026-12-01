@@ -222,11 +222,12 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
         }
         Node::Metrics { items } => metrics(items, out),
         Node::Fold { summary, children } => {
-            out.push_str(&format!("<details class=\"fold\"><summary>{}</summary>", escape(summary)));
+            // One child after the summary, so every engine can fold it (UX-28).
+            out.push_str(&format!("<details class=\"fold\"><summary>{}</summary><div class=\"folded\">", escape(summary)));
             for child in children {
                 draw(child, pen, out);
             }
-            out.push_str("</details>");
+            out.push_str("</div></details>");
         }
     }
 }
@@ -332,10 +333,17 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     // Names and their values (what, expert term, now) are drawn as a list:
     // the name with its expert term under it, the value beside it.
     let pairs = columns.len() == 3 && columns[1].expert == "term";
+    // A table of records (many columns, most of them words: devices, every
+    // option) reads as a list of records where its card is narrow
+    // (style.css); each cell then says its column's name (UX-27).
+    let numbers = looks.iter().filter(|look| **look == "num").count();
+    let records = columns.len() >= RECORD_COLUMNS && numbers * 2 < columns.len();
     let class = if looks.contains(&"was") && looks.contains(&"will") {
         " class=\"diff\""
     } else if pairs {
         " class=\"pairs\""
+    } else if records {
+        " class=\"records\""
     } else {
         ""
     };
@@ -351,7 +359,10 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
         for (index, cell) in row.iter().enumerate() {
             // The first cell names the row: a header for screen readers.
             let look = looks.get(index).copied().unwrap_or("");
-            let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+            let mut class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+            if let Some(column) = columns.get(index).filter(|_| records) {
+                class.push_str(&format!(" data-label=\"{}\"", escape(&column.plain)));
+            }
             if index == 0 {
                 out.push_str("<th scope=\"row\">");
                 draw(cell, pen, out);
@@ -389,6 +400,10 @@ fn timestamp(text: &str) -> bool {
 
 /// The longest text a table's cell keeps on one line, in characters.
 const SHORT_VALUE: usize = 16;
+
+/// From this many columns, a table whose columns are mostly words is a
+/// table of records: a list of them where its card is narrow (UX-27).
+const RECORD_COLUMNS: usize = 6;
 
 /// A number and the short word after it ("-111 dBm", "3600 s", "2 more")
 /// joined by a space that never breaks, so a narrow column cannot leave a
@@ -445,11 +460,11 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
         // A problem must be seen where it is (docs/judging UI3-05): the
         // section opens when a field inside it has one.
         let open = if advanced.iter().any(|f| f.problem.is_some()) { " open" } else { "" };
-        out.push_str(&format!("<details class=\"advanced\"{open}><summary>Advanced details</summary>"));
+        out.push_str(&format!("<details class=\"advanced\"{open}><summary>Advanced details</summary><div class=\"folded\">"));
         for f in advanced {
             field(f, pen, out);
         }
-        out.push_str("</details>");
+        out.push_str("</div></details>");
     }
     // The button bar under a form (a wrapper the skins draw as a bar).
     let class = if destructive(action) { "primary destructive" } else { "primary" };
@@ -546,7 +561,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             out.push_str("</div>");
         }
         FieldKind::Choice { options } => {
-            out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}>"));
+            out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}><button><selectedcontent></selectedcontent></button>"));
             for option in options {
                 let selected = if option.value == f.value { " selected" } else { "" };
                 out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&option.value), escape(&option.label)));
@@ -563,7 +578,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         FieldKind::Lines { max_lines, .. } if as_rows => {
             rows::draw(f, &id, &described, *max_lines, out);
             out.push_str(&format!(
-                "<details class=\"lines\"><summary>Type the lines instead</summary><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></details>",
+                "<details class=\"lines\"><summary>Type the lines instead</summary><div class=\"folded\"><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></div></details>",
                 escape(&f.value)
             ));
         }
@@ -923,9 +938,12 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     // The layout's skin (A145, `look.rs`): a class every rule of its
     // stylesheet starts with, and the stylesheet after wick's own.
     // `data-skin` says a skin draws this page, so wick's own look stands
-    // aside (`html::stylesheet`); `data-layout` names the frame's shape.
+    // aside (`html::stylesheet`); a page no skin draws has the class
+    // `wick`, which wick's own look is kept to; `data-layout` names the
+    // frame's shape.
     let skin = Skin::of(frame.layout);
-    let skin_attributes = skin.map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
+    let skin_attributes =
+        skin.map_or_else(|| " class=\"wick\"".to_string(), |s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name()));
     out.push_str(&format!(
         "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
         shape_class(frame.layout.frame),
@@ -957,19 +975,8 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
-    let mut notes = String::new();
-    if !frame.banners.is_empty() {
-        notes.push_str("<aside class=\"banners\" aria-label=\"Waiting for you\">");
-        if frame.countdown {
-            notes.push_str(&format!(
-                "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
-            ));
-        }
-        for banner in &frame.banners {
-            draw(banner, &mut pen, &mut notes);
-        }
-        notes.push_str("</aside>");
-    }
+    let (keep, mut notes) = banners(frame, &mut pen);
+    out.push_str(&keep);
     // The simulated machine says what it remembers and what it answers as recorded.
     if frame.machine == "simulated" {
         notes.push_str(&format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS)));
@@ -983,6 +990,33 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     }
     out.push_str("</main></div></body></html>");
     out
+}
+
+/// The banners, drawn in two places. A change waiting for Keep is one line
+/// of its own, first in the page, so it can float in sight for the whole
+/// page and a keyboard meets Keep early (UX-26); with it, the polite live
+/// region that warns before the time is up. Every other banner (an agent's
+/// plan, a warning) stays in the page under its title and scrolls with it.
+fn banners(frame: &Frame, pen: &mut Pen) -> (String, String) {
+    let (mut keep, mut others) = (String::new(), String::new());
+    for banner in &frame.banners {
+        let mut drawn = String::new();
+        draw(banner, pen, &mut drawn);
+        let into = if drawn.contains("action=\"/keep\"") { &mut keep } else { &mut others };
+        into.push_str(&drawn);
+    }
+    if !keep.is_empty() || frame.countdown {
+        let warning = if frame.countdown {
+            format!("<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>")
+        } else {
+            String::new()
+        };
+        keep = format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{warning}{keep}</aside>");
+    }
+    if !others.is_empty() {
+        others = format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{others}</aside>");
+    }
+    (keep, others)
 }
 
 /// The theme the visitor chose (`wick_theme`: auto, light or dark), for a
@@ -1001,7 +1035,7 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> St
         _ => String::new(),
     };
     format!(
-        "<!doctype html><html lang=\"en\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
+        "<!doctype html><html lang=\"en\" class=\"wick\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
         escape(title),
         crate::assets::asset_url("/style.css")
     )
@@ -1312,9 +1346,11 @@ const STYLE: &str = include_str!("style.css");
 /// The plain base the skins were drawn on: `server/src/base.css`.
 const BASE: &str = include_str!("base.css");
 
-/// A page a skin draws, and a page it does not (`page` writes `data-skin`).
+/// A page a skin draws, and a page it does not (`page` writes `data-skin`,
+/// or the class `wick`). Every rule of wick's look starts with the second,
+/// so it is short: `:root.wick` weighs what `:root:not([data-skin])` did.
 const SKINNED: &str = ":root[data-skin]";
-const UNSKINNED: &str = ":root:not([data-skin])";
+const UNSKINNED: &str = ":root.wick";
 
 /// Every rule of (minified) `css`, kept to pages where `root` holds.
 /// `html` and `:root` become `root` itself, and a view transition's parts
@@ -1745,7 +1781,7 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        let scope = ":where(:root:not([data-skin])) ";
+        let scope = ":where(:root.wick) ";
         let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
             .iter()
             .map(|s| format!("{scope}{s}"))
@@ -1813,7 +1849,8 @@ mod tests {
                 glance: None,
             };
             let out = page("Guide", &frame, &Node::column(vec![Node::title("Guide")]));
-            let skin = Skin::of(layout).map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
+            let skin = Skin::of(layout)
+                .map_or_else(|| " class=\"wick\"".to_string(), |s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name()));
             let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
             assert!(out.contains(&opening), "{opening}\n{out}");
             let marked = if Skin::of(layout).is_some() {
@@ -1856,7 +1893,7 @@ mod tests {
     fn the_skins_base_and_wicks_look_never_reach_each_other() {
         let css = stylesheet();
         assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
-        assert!(css.contains(":where(:root:not([data-skin])) .card{"), "the glass reaches the other pages only");
+        assert!(css.contains(":where(:root.wick) .card{"), "the glass reaches the other pages only");
         let look = scoped(&minify(STYLE), UNSKINNED);
         for kept_out in [".glance", ".help-column", "skin-"] {
             assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
@@ -2045,6 +2082,30 @@ mod tests {
         assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
     }
 
+    /// UX-26, UX-39: a change waiting for Keep is one line of its own,
+    /// first in the page (so it can float in sight for the whole page),
+    /// fixed over the tab bar on a phone and stuck under the bar from
+    /// 720 px; the other banners stay under the title and never stick; the
+    /// line lifts its shadow only once the page moves under it.
+    #[test]
+    fn a_change_waiting_for_keep_stays_in_sight() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/c/wireless-network");
+        frame.banners =
+            vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
+        let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
+        assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
+        assert!(out.contains("</h1><aside class=\"banners\" aria-label=\"Waiting for you\"><section class=\"card\"><p>development mode</p></section></aside>"), "{out}");
+        let line = rules_for("aside.keep");
+        assert!(
+            line.contains("position: fixed") && line.contains("position: sticky") && line.contains("top: calc(var(--bar-bottom) + 8px)"),
+            "{line}"
+        );
+        assert!(!minify(STYLE).contains("aside.banners:has(form){position: sticky"), "no other banner sticks");
+        assert!(rules_for("aside.keep > .card").contains("animation-timeline: scroll(root)"), "the float shadow only while it floats");
+        assert!(rules_for("aside.keep .row > p").contains("font-variant-numeric: tabular-nums"));
+    }
+
     /// UI-30 (WCAG 2.2.1): the countdown is quiet, but once, near its end,
     /// a polite live region says how long is left; at zero the page comes
     /// back at its title, not at the top of the bar.
@@ -2053,12 +2114,12 @@ mod tests {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let mut frame = simple_frame(&layouts, "/");
         frame.countdown = true;
-        frame.banners = vec![Node::card(vec![Node::body("Keep the change to Gatekeeper? 89 s left")])];
+        frame.banners = vec![wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
         let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
         let region = format!(
             "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
         );
-        assert!(out.contains(&format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{region}")), "{out}");
+        assert!(out.contains(&format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{region}")), "{out}");
         frame.countdown = false;
         assert!(!page("Status", &frame, &Node::column(vec![Node::title("Status")])).contains("keep-warning"), "no countdown, no warning");
         for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null, '', '#main')"] {
@@ -2122,7 +2183,6 @@ mod tests {
             "position:fixed",
             "inset:auto8pxcalc(8px+env(safe-area-inset-bottom))",
             "border-radius:var(--radius-sheet)",
-            "backdrop-filter:var(--bar-filter)",
             "var(--sheet-fill)",
         ] {
             assert!(sheet.contains(part), "{part} in {sheet}");
@@ -2512,6 +2572,28 @@ mod tests {
         assert!(rules_for("nav.tools").contains("overflow: visible"), "the tools never scroll");
     }
 
+    /// UX-29, UX-30: the bar's title is as wide as its words (24 characters
+    /// at most), never boxed to the brand's width; it takes over as the
+    /// large title leaves; the bar is one row from 1024 px; and whatever
+    /// sticks stops 16 px under the bar's end at every width.
+    #[test]
+    fn the_bars_title_is_whole_and_nothing_sticks_under_the_bar() {
+        let title = rules_for("header.top .page-title");
+        assert!(!title.contains("contain: inline-size"), "the title is not boxed to the brand: {title}");
+        assert!(title.contains("max-width: min(24ch,calc(100% - 38px))"), "{title}");
+        assert!(rules_for("main h1").contains("view-timeline: --page-title block"));
+        assert!(title.contains("animation-timeline: --page-title"), "{title}");
+        let root = rules_for(":root");
+        for (bottom, top) in [("53px", "12px"), ("102px", "118px"), ("72px", "88px")] {
+            assert!(root.contains(&format!("--bar-bottom: {bottom}")), "{root}");
+            assert!(root.contains(&format!("--sticky-top: {top}")), "{root}");
+        }
+        let bar = rules_for("header.top");
+        assert!(bar.contains("grid-template-areas: \"brand modes tools account\""), "{bar}");
+        assert!(!minify(STYLE).contains("@media (min-width: 1440px){:root{--content: 1240px}header.top"), "one row from 1024, not 1440");
+        assert!(minify(STYLE).contains("@media (max-width: 719px),(min-width: 1024px){.modes .badge .short"), "a mode is a word from 1024");
+    }
+
     /// UX-6: no card, menu card or banner blurs what is behind it (there is
     /// nothing behind them to bend); a banner is glass only while it sticks.
     #[test]
@@ -2539,6 +2621,34 @@ mod tests {
         assert!(rules_for(".nowrap").contains("white-space: nowrap"));
     }
 
+    /// UX-27, K-15: a table of records (devices, every option) is a list of
+    /// records where its card is narrow, each cell naming its column, its
+    /// actions never out of sight; a table of numbers keeps its columns,
+    /// and where it must scroll it fades on the side where it goes on. In
+    /// the skins, an address or a moment is never set on two lines.
+    #[test]
+    fn a_wide_table_fits_its_card_or_shows_that_it_goes_on() {
+        let names = ["name", "address", "how", "signal", "hardware address", "until", "on other pages"];
+        let columns: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
+        let row: Vec<Node<Action>> = names.iter().map(|n| Node::body(*n)).collect();
+        let out = draw(&Node::Table { columns, rows: vec![row] });
+        assert!(out.contains("<table class=\"records\">"), "{out}");
+        assert!(out.contains("<td data-label=\"hardware address\"><p class=\"nowrap\">hardware address</p></td>"), "{out}");
+        let numbers: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
+        let figures: Vec<Node<Action>> = (0..names.len()).map(|n| Node::body(format!("{n} ms"))).collect();
+        assert!(!draw(&Node::Table { columns: numbers, rows: vec![figures] }).contains("records"), "numbers keep their columns");
+        assert!(minify(STYLE).contains("@container (max-width: 1099px){.records,.records>tbody{display: block"));
+        assert!(rules_for(".table-wrap:has(> table.records)").contains("container-type: inline-size"));
+        assert!(minify(STYLE).contains(".records tr>td::before{content: attr(data-label) / \"\";"), "each cell names its column");
+        assert!(rules_for(".table-wrap").contains("animation-timeline: scroll(self inline)"), "a table that scrolls fades on its cut side");
+        assert!(rules_for("td .row:has(> .button ~ .button ~ .button)").contains("mask: none"), "a row's actions are not a strip of chips");
+        assert!(
+            !rules_for(":is(td.num, th.num, td.time), :is(td.num, td.time) > *").contains("nowrap"),
+            "a column's name may take two lines"
+        );
+        assert!(minify(BASE).contains(".nowrap,td.time>*,:is(td,th) :is(pre,code){white-space:nowrap"), "the skins keep an address whole");
+    }
+
     /// UX-4: a help note folds in place: its words always take the row
     /// under the field (shut or open), so neither opening nor closing moves
     /// the label, the control or the "?"; the space above the words folds
@@ -2562,6 +2672,85 @@ mod tests {
         for wanted in ["opacity: 0", "animation-timeline: scroll(root)", "animation-range: 0 40px"] {
             assert!(edge.contains(wanted), "the edge has {wanted}: {edge}");
         }
+    }
+
+    /// UX-28: a fold moves in Safari's engine too: each fold has one child
+    /// after its summary, in one grid row that grows from 0fr to 1fr (which
+    /// WebKit animates); where `interpolate-size` is missing the slot stays
+    /// drawn and the shut child is hidden after the motion, and the help
+    /// note folds by a height cap.
+    #[test]
+    fn a_fold_moves_in_every_engine() {
+        let fold = draw(&Node::Fold { summary: "More".into(), children: vec![Node::body("a"), Node::body("b")] });
+        assert_eq!(fold, "<details class=\"fold\"><summary>More</summary><div class=\"folded\"><p>a</p><p>b</p></div></details>");
+        let slot = rules_for("details::details-content");
+        assert!(slot.contains("grid-template-rows: 0fr") && slot.contains("transition: grid-template-rows"), "{slot}");
+        assert!(slot.contains("content-visibility: visible"), "Safari's engine keeps the slot drawn: {slot}");
+        assert!(rules_for("details[open]::details-content").contains("grid-template-rows: 1fr"));
+        assert!(rules_for("details > :not(summary)").contains("min-height: 0"));
+        assert!(rules_for("details:not([open]) > :not(summary)").contains("visibility: hidden"), "shut, nothing in it takes focus");
+        assert!(rules_for("details.help:not([open]) > .help-body").contains("max-height: 0"));
+        assert!(minify(STYLE)
+            .contains("@supports not (interpolate-size: allow-keywords){details::details-content{content-visibility: visible}"));
+    }
+
+    /// UX-32, UX-33: an open list reads over anything (a sheet's fill) and
+    /// stays 12 px clear of the screen's edge, its rows 44 px on touch; a
+    /// select's chosen words are drawn in its own button, which ends them in
+    /// an ellipsis and always leaves the chevron its room.
+    #[test]
+    fn a_select_and_its_list_read_whole() {
+        use wick_core::Choice;
+        let words = "WPA2 + WPA3 (old and new devices; WPA3 where they can)";
+        let options = vec![Choice::new("a", words), Choice::new("b", "WPA3 only"), Choice::new("c", "WPA2 only"), Choice::new("d", "none")];
+        let security = Field::new("security", "Security", "", "help", FieldKind::Choice { options }, "a");
+        let mut pen = Pen::new("t");
+        let mut out = String::new();
+        super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![security], submit: "Go".into() }, &mut pen, &mut out);
+        assert!(out.contains("name=\"security\"><button><selectedcontent></selectedcontent></button><option"), "{out}");
+        let list = rules_for("::picker(select)");
+        for wanted in [
+            "var(--sheet-fill)",
+            "margin-bottom: 12px",
+            "max-block-size: max(min(440px,calc(100% - 18px)),16rem)",
+            "position-try-fallbacks: flip-block",
+        ] {
+            assert!(list.contains(wanted), "the list has {wanted}: {list}");
+        }
+        assert!(minify(STYLE).contains("@media (pointer: coarse){select option{min-height: 44px}}"));
+        assert!(rules_for("select::picker-icon").contains("flex: none"));
+        assert!(rules_for("select selectedcontent").contains("text-overflow: ellipsis"));
+    }
+
+    /// UX-34: the sheet's segments are the form's segments: only the names
+    /// of its two choices (a label right in the form, a legend) are small
+    /// and quiet, never the words of a choice.
+    #[test]
+    fn the_sheets_segments_are_the_forms() {
+        assert!(rules_for("form.prefs label").is_empty(), "a choice's words are not muted");
+        assert!(rules_for("form.prefs > label").contains("color: var(--muted)"));
+    }
+
+    /// UX-36: glass only where something passes under it: the bars blur;
+    /// the rail (nothing passes under it) and the two sheets (86 % solid)
+    /// do not.
+    #[test]
+    fn only_a_layer_with_something_under_it_blurs() {
+        for idle in [".frame.simple > nav.menu.simple", "form.prefs[popover]", "nav.menu.simple[popover]"] {
+            assert!(!rules_for(idle).contains("backdrop-filter"), "{idle} has no blur: {}", rules_for(idle));
+        }
+        assert!(rules_for("nav.tools").contains("backdrop-filter: var(--bar-filter)"), "the tab bar keeps its glass");
+    }
+
+    /// UX-37: with a finger, a link that stands alone answers across its
+    /// whole 44 px (above the sentence its row wraps under it), and the
+    /// pace and a file to send are 44 px tall.
+    #[test]
+    fn a_finger_reaches_a_links_whole_height() {
+        let css = minify(STYLE);
+        let coarse = &css[css.find("@media (pointer: coarse){").unwrap_or(0)..];
+        assert!(coarse.contains("margin-block: -10px;position: relative;z-index: 1}"), "{coarse}");
+        assert!(coarse.contains(".pace a,input[type=file]{min-height: 44px}"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the

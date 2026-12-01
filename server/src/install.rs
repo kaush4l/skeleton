@@ -1392,7 +1392,7 @@ mod tests {
     /// `wickd apply-kept --stage before-network` on a simulated board, as at
     /// boot, with no kept table of the gatekeeper's: what it said, and its
     /// journal (every command it runs is journaled).
-    fn boot_with_no_kept_table(board: wick_router::simulated::Simulated, name: &str) -> (Vec<String>, String) {
+    pub(super) fn boot_with_no_kept_table(board: wick_router::simulated::Simulated, name: &str) -> (Vec<String>, String) {
         use crate::lifecycle::{Lifecycle, Rules};
         use std::time::Duration;
         let folder = scratch(name);
