@@ -460,3 +460,211 @@ reach, of 337.
 `scripts/check.sh` was not run: Markdown under `docs/board/` and `docs/judging/` changed, and
 `scripts/board-count.py` (already committed) did not. Step 0b by hand: no path under a home
 folder in any tracked or new file. `scripts/board-count.py`: no problems, exit 0.
+
+# Third pass: sixteen lanes merged, the second designs, what the builders asked, storage and hosting
+
+Asked by the lead with `dev/firmware` at `8e71689`. While the pass ran, eight more lanes merged
+(health, structure, machine, rest, install, the first half of pages, links, and ux, the last
+of wave 1), the joins lane started, the lead recorded decisions A161 to A173, and the owner
+put storage and hosting in scope (A164). The board was rebuilt after each of the lead's notes
+and after each merge I saw, and stands at `16ff8a0`. Documents only, and one small change to
+`scripts/board-count.py` (section 31). Nothing was pushed.
+
+## 25. What changed
+
+| Asked | Done |
+|---|---|
+| The lead's rows kept | The lead's 94 moved rows and its notes on the part-done ones are kept as written; what I added to a row comes after its own words. The page is rebuilt from the lead's copy by scripts, so no row of the lead's was typed again |
+| Lanes merged while the pass ran | 154 tickets are in Testing: 99 after wave 1's first eight lanes (with S-1 and F-31), then NET-3, NET-4, CR-1, CR-2, ARCH-14; the machine lane's eleven; RUN-7, UI-10, BB-L7, RQ-M5 and K-44; F-55; BB-M2, BB-L6, K-20, K-12; K-4, F-35 and F-20; and the ux lane's 25 with K-65. Twelve more are merged in part and stay in Doing |
+| Lanes as they run | Doing holds one: joins. Its second table holds ten tickets merged in part whose rest no running lane has; UX-1, a High, is one of them |
+| The builders' records | All sixteen read: "Needs from others", "Seen" and the proposals. 34 tickets, K-41 to K-74 (three of them from the architect's second record: K-45 in part, K-56, K-57), each in the lane that holds its file. Needs the lead gave to a running lane at a merge are not tickets (the pages builder's eight), but for K-70, kept in case the lane leaves it |
+| The steady builder's 411 | BB-7 is Ready in steady's second round. It waits for the lead's number for that builder's P-2, which is in the decisions table with what BB should try first |
+| Pictures under the monitor's lock | K-41, Medium, Ready. `server/src/monitor.rs` is the joins lane's now, and the ticket is not on its list |
+| Proposals that are work | Tickets: K-71 (the rest builder's P-2), K-72 (the links builder's P-2), F-93 (its P-3), K-69 (its P-4), F-87 (the install builder's uninstall), K-70 (the pages builder's need 8) |
+| The architect's second record | Rows for ARCH-13 to ARCH-19. Seventeen stories as tickets under F-83, F-84 and F-85, with what each waits for from its build table; the six stories that are an `ARCH` ticket ride on that row. P-21 to P-31 in a table. Its section 7 as Owner questions |
+| One Owner list | 44 questions in one table: the study's nine choices, wave 2's nine, three from the second designs, the hosting study's choices, sixteen older, six for later. A paragraph on top says which block work today |
+| Storage and hosting (A164) | Five epics in Backlog: F-88 hosted services, F-89 storage, F-90 add-ons, F-91 known servers, F-92 reach over the owner's own tailnet or mesh. One Owner item, OW-26. A section in "Lanes and order" with the owner's words and the order. In the catalogue, five rows that read "not planned" are planned, and fourteen rows were added to section 13 |
+| The order from here | Six steps in "Lanes and order", with where ARCH-13 with ARCH-9, ARCH-17 and ARCH-3 fit, and where storage and hosting comes |
+| Scores | Code structure 7.0 with its five parts and its shortest list. A new column says where each area's list stands now. A table of the code rule's nine numbers, as the gate holds them |
+| Round 5's scope | Who looks again at each of the 154 tickets in Testing; what round 4 could not reach; what only the board can show, with what the builders could not check |
+| `features.md` | 25 features moved to built and one to partly; 44 rows say "in Testing"; every reference checked again on the running program, last on a build of `16ff8a0`; recounted |
+| `scripts/board-count.py` ends with "No problems" | It does. One change to it: section 31 |
+
+## 26. How each new ticket was checked
+
+No builder's sentence became a ticket on its word alone, where it could be checked. "Read" is
+the code in the tree; "run" is a copy of the built program with `--machine simulated --dev`.
+
+| Ticket | Checked by |
+|---|---|
+| K-41 | read: `server/src/monitor.rs` `with_pictures` takes the monitor's lock, then calls `registry::picture` with the machine inside it |
+| K-42 | run: Uplink's "On this page" says "The road to the internet now" three times; still so on the build of `16ff8a0` |
+| K-43 | read: `dropin/dd_wrt.rs:922` still says wick cannot limit a door to some senders; `:624` says there is nothing to set for the country |
+| K-44 | read at `8e71689`: `server/src/dropin.rs` printed the impact as it was. Mended since by the rest lane: in Testing |
+| K-45 | read: `mcp.rs:278` "All six tools"; `helper.rs:121` |
+| K-46 | run: a pasted text that is not a backup is answered with two problems under "Paste a backup" |
+| K-47 | read: `pages.rs` copies the chosen layout for each view of the Status page; `chain_facts_for`; `registry.rs` `find_way` builds every job |
+| K-48 | read: `registry.rs` `SHOWS_PEOPLE` |
+| K-49 | read: `programs/nft.rs:249` keeps a rule's body as JSON values |
+| K-50 | read: `jobs/gatekeeper/nftables.rs:567` `chains_in` |
+| K-51 | not run: the shield builder's own statement of what its check does not catch |
+| K-52 | read: `boot.rs:1024` and `:1041` split at the first `#[cfg(test)]`; `main.rs` has one near its top |
+| K-53 | read: `GLOSSARY.md` has neither row |
+| K-54 | run: in the channel map's picture, "Hotel-Staff" starts at x 85 and "Hotel-Guest" at x 75, three pixels apart in height; still so on the build of `16ff8a0` |
+| K-55 | read: `jobs/wireless_network/pictures.rs:62` reads the settings file with `std::fs`, and line 35 names the machine; the structure test lists two rows for the file with "none yet" |
+| K-56 | not checked beyond the architect's own reading |
+| K-57 | not checked: the architect says it was not measured |
+| K-58 | read: `cli.rs` has no `--people`; `account.rs` reads `people` from a form that `jobs/admin_access/mod.rs` draws without it; `main.rs:302` says so in a comment |
+| K-59 | run: on the build of `16ff8a0` the timeline says "slow or lossy", and the Status card still says "slowdowns (answers took much longer than usual)" |
+| K-60 | read: `jobs/health_checks/mod.rs:1183` `utc_now` reads the clock; called from `server/src/health.rs` |
+| K-61, K-62 | the structure builder's own statements; `core/src/declare.rs` is in the tree |
+| K-63 | read: `core/src/metric.rs` has no `Microseconds` |
+| K-64 | a test that is not there: the machine builder's ask |
+| K-65 | read, then run: the list was on no page; since the ux lane merged it is a line under the banners. In Testing |
+| K-66 | run: a form saved unchanged plans "Check and write the name server's settings, then restart the home network" for name lookup, and "Arm 0 health check(s)" for health checks, both high impact |
+| K-67 | read: no file under `docs/engineering/` or `docs/learn/` names `wickd install`; the units' comments list the commands |
+| K-68 | read: `jobs/hosting/mod.rs:516` `is_an_admin_name`, and the same two lines in `jobs/name_lookup/mod.rs:630` |
+| K-69, K-71, K-72, F-87, F-93 | the builders' own proposals, as the lead named them |
+| K-70 | read: `jobs/backup/carry.rs:35` `PASTED_LINES_MOST` is 50,000 |
+| K-73, K-74 | the ux builder's own needs; its record says what is not done and why |
+
+One need was already done and got no ticket: the steady builder asked for `ANSWER_SEND` in
+`config.rs`'s list of parameters, and it is there.
+
+## 27. Choices of mine the lead may want to undo
+
+- **Ids.** The stories keep the architect's own ids (ST, MS, CR), because the lead's lane
+  briefs already use them. Each has its epic's tier, so six `MS` rows count as T1 tickets.
+  The study's choices are rows Q1 to Q9, as the study and the architect name them; OW-22 is
+  retired. The count script learned one more shape of id for this.
+- **The Owner list's order.** The groups are in the order the lead gave, with the hosting
+  study after the second designs' questions. Inside a group the count decides. By the count
+  alone, OW-15 (12 tickets), OW-7 (10) and O25 (9) would stand above Q1 (3).
+- **Two tickets left Doing though the lead's rows were to be kept.** BB-7, which the lead asked
+  to be placed, and UI-16, which was never started and which nobody builds. Both are Ready.
+- **Ready or Backlog.** A ticket whose only wait is the merge of a running lane is Ready, by
+  the board's own words. So ARCH-1 and ARCH-17 are Ready and can start now; ARCH-13 with
+  ARCH-9 is Ready and waits for the joins lane; ARCH-3, ARCH-4 and ARCH-2 stay in Backlog
+  behind them.
+- **ARCH-2 after ARCH-13.** Mine, not the architect's: both change `monitor.rs`, `health.rs`
+  and `auto_check.rs`, and ARCH-13 with ARCH-9 makes the seam the monitor should land on.
+- **ARCH-19 (MS-3) is Ready.** The architect's build table says "after MS-1"; its 2.8 and its
+  section 4 say it can start now. I followed the latter two.
+- **ARCH-18 moved to Ready**, first in the jobs' sweep, on the structure builder's finding that
+  lines written twice stand at the gate's limit. Its four pairs are in folders no lane holds.
+- **Severities that are mine**: K-41 Medium (slow work under a lock the health tick needs, of
+  one family with RQ-H2; RUN has not measured it); K-58 Medium (until it lands, no agent can
+  see Devices or Usage at all, so a merged feature cannot be used).
+- **Tiers for storage and hosting.** The five epics and the new rows are T2, by the catalogue's
+  own legend, though the owner calls them "basic expected features". Row 13.2 went from T3 to
+  T2, because the owner named a streaming server among the add-ons.
+- **Rows the lead did not ask for.** Four rows of section 13 beside the ten named: quotas
+  (13.22), a server already at home (13.23), reach for each service and person (13.24), and a
+  service kept apart from the router's own work (13.25). Each anchors an epic or the owner's
+  own question. "Media to a TV" is row 13.2, which was there; no second row was made.
+- **Feature 7.33 is half opened.** A164 keeps "hosting opens no door to the internet" (A86),
+  so the row says: shown to the tailnet, planned; shown to the internet, still decided against.
+- **Things the architect or the study wrote that a merge has since changed**, and how the
+  board says them: a token is no longer hashed on every call (BB-H1), so Q3 is about one
+  login; an agent no longer reads the device list through `look` without the owner's word
+  (K-1), so OW-23's second choice names that word; the first block list is no longer refused,
+  because the shield lane raised the default to 150,000 names, which the study's "small:
+  85,000" (Q6) did not know.
+- **The lead's "111 in Testing".** The board counted 99 at `8e71689` after S-1 and F-31 moved,
+  with ten more merged in part. It is 154 now, with twelve in part.
+- **UX-1 stays a High in Doing.** The ux lane's record and the lead's merge line both say "in
+  part". The pages are four to eight times shorter; what is left is for the critic to judge
+  in round 5. So two Highs are open, not one.
+
+## 28. What I could not place, or placed with doubt
+
+- **Six second rounds are new on this page** and have no branch: flow (K-43, K-46, F-61),
+  shield (K-51, F-34), wifi (K-54, K-55, NET-15 with F-14, F-15, F-16), health (UI-17 with
+  F-82, F-53), machine (K-30, K-66, K-68), links (K-69, F-93). The lead may fold them into
+  other lanes. With ux merged, about a dozen second rounds can start, and ARCH-1 with them:
+  more places would be wanted at once than the rule of six gives. "The order from here" says
+  which two go first.
+- **Tickets that sit in the joins lane's files and not on its list**: K-41 (`monitor.rs`) and
+  the rests of UX-20 (`monitor.rs`) and UX-24 (`backups.rs`). They say "the lead's word", or
+  that the lane holds the file.
+- **The joins lane's files.** The lead named three; the page adds the files its tickets reach
+  and says the lead's brief is what holds.
+- **BB-L3's rest needs a design** (seven output schemas, a contract test each). No ticket
+  asks the architect for it yet.
+- **K-57** (the order of the locks) waits for a measurement nobody is asked to make.
+- **K-61** is the structure builder's proposed story. It has a `K` id until the architect
+  gives it a `CR` one, or says no.
+- **K-33 and K-34** are still unverified sightings with no lane.
+- **NET-17 and F-81** are one root with two rows: NET-17 is merged in part, F-81 holds what is
+  left, with the health builder's design note.
+- **What the hosting epics stand on** is my reading, and the table says so: the study and the
+  architect's third designs replace it. F-64 (certificates, one front door) moved under
+  hosting; the study may give it back to another lane.
+- **Seen in the records, and not made a ticket**: a parsed ruleset changed in place is copied
+  first now, which would surprise in code that is not a test (firewall; a note for review); a
+  link that loses half its tests goes down and up often (health; by design today);
+  `nft::Element` has no `expires` (shield; an idea, not a defect); `programs/sshd.rs` as a
+  home for the SSH door's number, and `no_links::text_from` as better placed in `machine.rs`
+  (structure, machine); the range rule would want a typed unit if units grow (pages); the
+  units' comments in `server/systemd/` cannot change without every installed machine seeing
+  an upgrade (install). For the lead: the merge commit `e9b5847` in the firewall lane has no
+  Co-Authored-By line, because the builder's safety hook refused the amend; it holds
+  documents only.
+
+## 29. Changes proposed to documents that are the lead's
+
+- `docs/architecture.md`: K-62 (A16, A17 and the sketch at line 59 name `core/src/reach.rs`;
+  the types are in `core/src/declare.rs`). Numbers still owed: the architect's P-1 to P-28,
+  P-30 and P-31 when each is built, and wave 1's merged proposals (docs P-1 and P-2, door P-1
+  to P-6, firewall P-1 to P-3, flow P-1 and P-2, shield P-2 to P-6, steady P-1 and P-3, wifi
+  P-1 to P-3), of which steady's P-1 amends A157.
+- `docs/parity.md`: one line for the firewall builder's P-3 (the flood limit counts each
+  sender, where firewall4 counts all together); the Status lines of door forwarding (a door
+  for chosen senders), wireless network (the country, a join code, the channel map), blocklist
+  (lists by address, a pause, IPv6 exemptions), gatekeeper (a cap for each home device) and
+  health checks (loss, a named status, jitter), where the lead has not mended them yet.
+- `docs/plan.md`: "The order from here" in the board's lanes section is what I propose for it.
+- `GLOSSARY.md`: K-53.
+- The builders' rules: a lane that merges `dev/firmware` runs `cargo test -p wickd structure`
+  (the structure builder asks it of every lane). The board says so at the top of "Lanes and
+  order", with the gate's new step 0c.
+
+## 30. Counts at `16ff8a0`
+
+| Column | Tickets | High | Medium | Low | With a tier | Questions |
+|---|---|---|---|---|---|---|
+| Owner | 44 | | | | | 44 |
+| Doing | 16 | 1 | 6 | 9 | 0 | |
+| Testing | 154 | 21 | 51 | 70 | 12 | |
+| Ready | 64 | 0 | 8 | 45 | 11 | |
+| Backlog | 145 | 1 | 9 | 35 | 100 | |
+| Done | 20 | | | | | |
+| Won't do | 3 | | | | | |
+| Open (Owner, Backlog, Ready, Doing) | 269 | 2 | 23 | 89 | 111 | 44 |
+
+Nothing is Critical. The two open Highs are UX-1 (Doing: merged in part) and UI-3 (Backlog:
+it waits for the recipes and OW-19).
+
+New rows in this pass: 7 `ARCH` (13 to 19), 9 `ST`, 6 `MS`, 2 `CR`, 34 `K` (41 to 74), 7 `F`
+(87 to 93), 9 `Q`, 4 `OW` (23 to 26); OW-22 went. Features: 180 built, 31 partly, 103 missing,
+36 not planned, 2 out of reach, of 352; of the 60 nearly everyone expects, 47 built, 5 partly,
+6 missing.
+
+## 31. The script, the program and the gate
+
+- `scripts/board-count.py`: an id may now be `Q` and a number, and such rows are counted as
+  "the space study's choices (Q)". Nothing else changed. `python3 -I scripts/board-count.py`
+  exits 0 and ends with "No problems".
+- The built program was not built by me. A copy of the lead's debug build was run four times
+  on `127.0.0.1:8339` with `--machine simulated --dev` and settings under
+  `scratchpad/board/plan/`: a build of `8e71689`, one of `eb716bf`, one that has `wickd
+  install`, and one of `16ff8a0`. Each was stopped by its PID. Pages were fetched with curl;
+  eight forms were posted in observe mode on the simulated machine (a bad backup paste,
+  twice; a first block list, twice; four forms saved unchanged), which changes nothing
+  outside the scratch folder.
+- `scripts/check.sh` was not run: Markdown under `docs/board/` and `docs/judging/` changed,
+  and one Python file that no gate step runs. Steps 0b and 0c by hand: no path under a home
+  folder, and no marker of a merge conflict, in any tracked file.
+- The board was rebuilt from the lead's own copy of the page by scratch scripts
+  (`scratchpad/board/plan/tools/pass4_*.py`), so every row the lead wrote is carried by its
+  id, never typed again.
