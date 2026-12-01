@@ -246,12 +246,24 @@ restarts the home network once (see Name lookup).
 A public name is one high-impact step per record:
 
 ```
-write /etc/wick/hosting/ddns.curl      (mode 0600: it holds the token)
-curl --disable --config /etc/wick/hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt
+write /etc/wick-hosting/ddns.curl      (mode 0600: it holds the token)
+curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt
 ```
 
-and, with an IPv6 record, the same with `/etc/wick/hosting/ddns6.curl`,
+and, with an IPv6 record, the same with `/etc/wick-hosting/ddns6.curl`,
 `--ipv6` and `/var/lib/wick-hosting/ddns6-answer.txt`.
+
+curl runs as root, and an option in its file wins over the command line
+(an `output` line would send the answer anywhere root may write). So the
+root helper writes a curl file only when it holds exactly these lines: the
+header, one `url` over HTTPS, at most one `user`, the user agent; any other
+option, however curl could spell it, is refused. The files live in
+`/etc/wick-hosting`, root's folder (mode 0700), not inside `/etc/wick`,
+which wickd's own user owns. `wickd install` makes that folder, and on an
+upgrade removes the curl files an older wick kept in `/etc/wick/hosting`;
+the next apply writes them anew and sends one update. The helper runs curl
+with an empty environment: no proxy, `CURL_HOME` or certificate variable
+reaches it.
 
 The curl file holds the update address (and for every provider but DuckDNS,
 `user = "<user>:<token>"`, the token as the password) and the user agent;

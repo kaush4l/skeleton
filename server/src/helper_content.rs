@@ -22,6 +22,7 @@
 //! | rsyslog files | one forwarding action a line, nothing else |
 //! | hostapd files | only the options the wireless way writes (none names a file, certificate, key or script); its control socket only in `/run/hostapd`, for root's group |
 //! | nftables files | no `include` (nft would read, and quote, any file) |
+//! | curl files (`/etc/wick-hosting/`) | exactly the hosting way's lines: its header, one `url` over HTTPS, at most one `user`, its `user-agent`; never `output`, `upload-file`, `insecure`, `proxy`, `config` or any other option, however curl could spell it |
 //! | apt files (`/etc/apt/`) | only `APT::Periodic::<name> "<number>";` lines and `//` comments (the software job's switch, F-35): never `DPkg::Pre-Invoke` or another hook that runs a program, never `#include` |
 //!
 //! And for programs ([`command_problem`]): an upgrade (`apt-get install
@@ -33,6 +34,7 @@
 //! `ExecStart`), privilege-escalation hardening of a privileged helper.
 
 use wick_core::{Command, WayAbout};
+use wick_router::jobs::hosting::nm_dnsmasq_curl;
 use wick_router::machine::admit_command;
 
 /// This file, for the lifecycle view.
@@ -99,6 +101,8 @@ pub fn content_problem(about: &WayAbout, path: &str, content: &str, accounts: &A
         nft_problem(content)
     } else if path.starts_with("/etc/apt/") {
         apt_problem(content)
+    } else if path.starts_with(&format!("{}/", nm_dnsmasq_curl::CURL_FOLDER)) {
+        nm_dnsmasq_curl::curl_file_problem(content)
     } else {
         None
     };
@@ -515,6 +519,53 @@ mod tests {
             "/* */ DPkg::Pre-Invoke \"x\";\n",
         ] {
             assert!(refused(file, bad), "{bad:?}");
+        }
+    }
+
+    /// SEC-9: root's curl reads every option in its `--config` file, and
+    /// one there beats the command line's (`output` sends the answer
+    /// anywhere root may write, `upload-file` sends any root file out). So
+    /// the file holds exactly the hosting way's lines, however curl's own
+    /// syntax (curl(1), `--config`) could spell another option.
+    #[test]
+    fn a_curl_file_holds_only_the_lines_the_hosting_way_writes() {
+        let file = "/etc/wick-hosting/ddns.curl";
+        let ours = "# Written by wick-router (hosting). Holds the provider's token: owner-only, never shown.\nurl = \"https://update.dedyn.io/?hostname=myhome.dedyn.io&myipv6=\"\nuser = \"myhome.dedyn.io:0123abcd-4567\"\nuser-agent = \"wick-router-hosting/1\"\n";
+        assert!(!refused(file, ours), "{:?}", content_problem(&hostapd::WAY, file, ours, &people()));
+        let duckdns = "# Written by wick-router (hosting). Holds the provider's token: owner-only, never shown.\nurl = \"https://www.duckdns.org/update?domains=myhome&token=0123abcd\"\nuser-agent = \"wick-router-hosting/1\"\n";
+        assert!(!refused(file, duckdns));
+        for added in [
+            "output = \"/etc/apt/apt.conf.d/99x\"\n",
+            "upload-file = \"/var/lib/wick-helper/journal.key\"\n",
+            "insecure\n",
+            "proxy = \"http://10.0.0.9:3128\"\n",
+            "url = \"https://evil.example/\"\n",
+            "config = \"/tmp/more.curl\"\n",
+            "next\n",
+            "-o /etc/systemd/system/x.service\n",
+            "--output /etc/x\n",
+            "output: /etc/x\n",
+            "output=/etc/x\n",
+            "  output = \"/etc/x\"\n",
+            "OUTPUT = \"/etc/x\"\n",
+            "-k\n",
+            "user-agent = \"wick-router-hosting/1\"\n",
+            "user = \"other:pw\"\n",
+            "output\n\"/etc/x\"\n",
+        ] {
+            assert!(refused(file, &format!("{ours}{added}")), "{added:?}");
+        }
+        for changed in [
+            ours.replace("https://update", "http://update"),
+            ours.replace("myipv6=\"", "myipv6=\" -o /etc/x"),
+            ours.replace("myipv6=", "myipv6=\\\"\\noutput = \\\"/etc/x"),
+            ours.replace("myhome.dedyn.io&", "{a,b}.example/&"),
+            ours.replace('\n', "\r\n"),
+            ours.replace("url = \"", "url = \"\t"),
+            ours.replace("user-agent = \"wick-router-hosting/1\"\n", ""),
+            ours.replace("url = \"https://update.dedyn.io/?hostname=myhome.dedyn.io&myipv6=\"\n", ""),
+        ] {
+            assert!(refused(file, &changed), "{changed:?}");
         }
     }
 

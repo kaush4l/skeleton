@@ -39,6 +39,15 @@ pub const HOME_BRIDGE: &str = "br-wick";
 pub const NFT: &str = "/usr/sbin/nft";
 /// The settings folder and the state folder, wick's own.
 const OWN_FOLDERS: [&str; 2] = ["/etc/wick", "/var/lib/wick"];
+/// root's folder for the public name's curl files, which hold the token and
+/// which root's curl reads (round-5 SEC-9): outside `/etc/wick`, which the
+/// user `wick` owns and could swap. Only root may read it.
+const CURL_FOLDER: &str = wick_router::jobs::hosting::nm_dnsmasq_curl::CURL_FOLDER;
+const CURL_FOLDER_MODE: u32 = 0o700;
+/// Where the curl files were before round 5. An upgrade removes them: they
+/// hold the token, and the hosting way writes them anew in [`CURL_FOLDER`]
+/// at its next apply.
+const OLD_CURL_FILES: [&str; 2] = ["/etc/wick/hosting/ddns.curl", "/etc/wick/hosting/ddns6.curl"];
 /// Where the first guard's two files go (root's, read at boot).
 const GUARD_FOLDER: &str = "/usr/lib/wick";
 /// Where the units go.
@@ -180,6 +189,8 @@ pub enum Action {
     Run { program: &'static str, args: Vec<String> },
     /// A whole file, written beside its place then moved over it.
     Write { path: PathBuf, contents: Contents, mode: u32, owner: Owner },
+    /// A file removed, never through a link someone else could have made.
+    Remove { path: PathBuf },
 }
 
 /// Whether a step is to be done.
@@ -220,6 +231,8 @@ pub trait Hands {
     fn run(&mut self, program: &str, args: &[String]) -> Result<(), String>;
     /// Write a whole file with its mode and owner.
     fn write(&mut self, path: &Path, contents: &Contents, mode: u32, owner: Owner) -> Result<(), String>;
+    /// Remove a file (nothing to do when it is not there).
+    fn remove(&mut self, path: &Path) -> Result<(), String>;
 }
 
 /// Why install cannot go on here, before any step; `None` when it can.
@@ -245,6 +258,8 @@ pub fn plan(facts: &Facts, wish: Wish) -> Plan {
     for folder in OWN_FOLDERS {
         plan.steps.push(folder_step(facts, folder, OWN_FOLDER_MODE, facts.account));
     }
+    plan.steps.push(folder_step(facts, CURL_FOLDER, CURL_FOLDER_MODE, Some(ROOT)));
+    plan.steps.push(old_curl_files_step(facts));
     plan.steps.push(binary_step(facts));
     plan.steps.push(folder_step(facts, GUARD_FOLDER, ROOT_FOLDER_MODE, Some(ROOT)));
     let guard_files: Vec<Step> = GUARD_FILES.iter().map(|file| file_step(facts, file)).collect();
@@ -311,6 +326,15 @@ fn folder_step(facts: &Facts, folder: &str, mode: u32, owner: Option<Owner>) -> 
         Some(_) => vec![command("chown", &[&format!("{name}:{name}"), folder]), command("chmod", &[&mode_word, folder])],
     };
     Step { says, todo: Todo::Do(actions) }
+}
+
+/// The curl files of an older wick, removed (an upgrade): they hold the
+/// token in a folder inside `/etc/wick`.
+fn old_curl_files_step(facts: &Facts) -> Step {
+    let says = format!("no curl file with the token is left in /etc/wick/hosting (they live in {CURL_FOLDER} now)");
+    let removes: Vec<Action> =
+        OLD_CURL_FILES.iter().filter(|path| facts.found.contains_key(**path)).map(|path| Action::Remove { path: path.into() }).collect();
+    Step { says, todo: if removes.is_empty() { Todo::Already } else { Todo::Do(removes) } }
 }
 
 /// The running program, copied to [`BINARY`] unless it already is that file.
@@ -452,6 +476,7 @@ fn act(action: &Action, hands: &mut dyn Hands) -> Result<(), String> {
     match action {
         Action::Run { program, args } => hands.run(program, args),
         Action::Write { path, contents, mode, owner } => hands.write(path, contents, *mode, *owner),
+        Action::Remove { path } => hands.remove(path),
     }
 }
 
@@ -485,6 +510,7 @@ fn action_words(action: &Action) -> String {
             format!("copy {} to {} (mode {mode:04o})", from.display(), path.display())
         }
         Action::Write { path, mode, .. } => format!("write {} (mode {mode:04o}, root's)", path.display()),
+        Action::Remove { path } => format!("remove {}", path.display()),
     }
 }
 
@@ -567,8 +593,8 @@ pub fn look() -> Facts {
         ..Facts::default()
     };
     facts.binary_installed = same_bytes(&facts.running, Path::new(BINARY));
-    let folders = OWN_FOLDERS.into_iter().chain([GUARD_FOLDER, DROP_IN_FOLDER]);
-    let files = GUARD_FILES.iter().chain([&DROP_IN]).chain(UNITS.iter()).map(|f| f.path);
+    let folders = OWN_FOLDERS.into_iter().chain([CURL_FOLDER, GUARD_FOLDER, DROP_IN_FOLDER]);
+    let files = GUARD_FILES.iter().chain([&DROP_IN]).chain(UNITS.iter()).map(|f| f.path).chain(OLD_CURL_FILES);
     for path in folders.chain(files) {
         if let Some(found) = found_at(Path::new(path)) {
             facts.found.insert(path.to_string(), found);
@@ -663,6 +689,10 @@ impl Hands for RealHands {
         std::os::unix::fs::chown(&beside, Some(owner.user), Some(owner.group)).map_err(failed)?;
         std::fs::rename(&beside, path).map_err(|e| format!("could not move {} to {}: {e}", beside.display(), path.display()))
     }
+
+    fn remove(&mut self, path: &Path) -> Result<(), String> {
+        wick_router::no_links::remove_without_links(path)
+    }
 }
 
 #[cfg(test)]
@@ -685,6 +715,7 @@ mod tests {
         for folder in [GUARD_FOLDER, DROP_IN_FOLDER] {
             facts.found.insert(folder.into(), Found { mode: ROOT_FOLDER_MODE, owner: ROOT, text: String::new() });
         }
+        facts.found.insert(CURL_FOLDER.into(), Found { mode: CURL_FOLDER_MODE, owner: ROOT, text: String::new() });
         for file in GUARD_FILES.iter().chain([&DROP_IN]).chain(UNITS.iter()) {
             facts.found.insert(file.path.into(), Found { mode: SHIPPED_FILE_MODE, owner: ROOT, text: file.text.into() });
         }
@@ -721,6 +752,10 @@ mod tests {
             self.did.push(format!("write {} {mode:o}", path.display()));
             Ok(())
         }
+        fn remove(&mut self, path: &Path) -> Result<(), String> {
+            self.did.push(format!("remove {}", path.display()));
+            Ok(())
+        }
     }
 
     #[test]
@@ -732,6 +767,7 @@ mod tests {
             "useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick",
             "install -d -o wick -g wick -m 0700 /etc/wick",
             "install -d -o wick -g wick -m 0700 /var/lib/wick",
+            "install -d -o root -g root -m 0700 /etc/wick-hosting",
             "copy /home/owner/wickd to /usr/local/bin/wickd (mode 0755)",
             "install -d -o root -g root -m 0755 /usr/lib/wick",
             "write /usr/lib/wick/first-guard-fallback.nft (mode 0644, root's)",
@@ -784,6 +820,24 @@ mod tests {
             commands(&plan),
             ["write /etc/systemd/system/wickd.service (mode 0644, root's)", "systemctl daemon-reload", "systemctl restart wickd.service"]
         );
+    }
+
+    /// SEC-9: an upgrade from before round 5 removes the curl files that
+    /// hold the token from /etc/wick (wick's), and root's own folder for
+    /// them is only root's.
+    #[test]
+    fn an_upgrade_removes_the_old_curl_files_and_keeps_roots_folder_for_them() {
+        let mut facts = installed();
+        facts.found.insert(OLD_CURL_FILES[0].into(), Found { mode: 0o600, owner: ROOT, text: String::new() });
+        facts.found.insert(CURL_FOLDER.into(), Found { mode: ROOT_FOLDER_MODE, owner: ROOT, text: String::new() });
+        let plan = plan(&facts, Wish::default());
+        assert_eq!(
+            commands(&plan),
+            ["chown root:root /etc/wick-hosting", "chmod 0700 /etc/wick-hosting", "remove /etc/wick/hosting/ddns.curl"]
+        );
+        let mut hands = Recorder::default();
+        assert!(run(&plan, &mut hands).failed.is_none());
+        assert_eq!(hands.did.last().map(String::as_str), Some("remove /etc/wick/hosting/ddns.curl"));
     }
 
     #[test]
@@ -842,7 +896,7 @@ mod tests {
         let plan = plan(&fresh(), Wish::default());
         let mut hands = Recorder { fail_on: Some(NFT), ..Recorder::default() };
         let report = run(&plan, &mut hands);
-        assert_eq!(report.done.len(), 8, "{:?}", report.done);
+        assert_eq!(report.done.len(), 9, "{:?}", report.done);
         let (step, words) = report.failed.clone().unwrap_or_default();
         assert!(step.contains("first-guard-fallback.nft") && words.contains("the machine said no"), "{step}: {words}");
         assert_eq!(report.not_tried.len(), 10, "{:?}", report.not_tried);
