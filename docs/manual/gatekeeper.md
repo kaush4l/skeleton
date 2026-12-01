@@ -82,7 +82,7 @@ rules (`docs/standard.md` A-05).
   and pings are rate-limited. Everything else from the uplink, IPv4 and IPv6
   alike, is turned away: one `inet` table, so the two families cannot
   drift apart, and nothing new is forwarded from the uplink (RFC 6092).
-- **Shields.** `ct state invalid drop`; a SYN-flood limit on new TCP
+- **Spoofing guards.** `ct state invalid drop`; a SYN-flood limit on new TCP
   connections from the uplink (firewall4's 25 per second, burst 50),
   counted for each sender on its own in a dynamic set per family
   (`update @syn_senders_v4 { ip saddr limit rate over 25/second burst 50
@@ -149,7 +149,7 @@ door), so no typed word can become a rule of its own:
   address and names, then the internet only). They get the same source
   check as home and guests (`fib saddr . iif oif missing drop`).
 - **Rules for traffic passing through.** `from to protocol doors decision`,
-  read in order in `forward`, after the shields and before the zones: the
+  read in order in `forward`, after the spoofing guards and before the zones: the
   first that fits decides. A rule may turn traffic from the uplink away but
   never let it in: doors in are Door forwarding's (IPv4 doors, and IPv6
   pinholes that pass by their connection mark `ct mark & 0x08000000`).
@@ -226,13 +226,13 @@ Where their rules go, so the zones and the lock-out check stay in charge:
 
 - **Out** rules (home devices to the internet: home, guest and your own
   zones' connections, out through the uplink) sit in `forward` after
-  replies, the shields and your own rules for traffic passing through (so a
+  replies, the spoofing guards and your own rules for traffic passing through (so a
   rule of yours can let one device through:
   `mail 10.77.0.9 uplink tcp 25 accept`), and before door forwarding and the
   zones. They answer `reject with icmpx admin-prohibited`, so a program fails
   at once.
 - **In** rules (from the internet) sit in `input` after the admin doors,
-  replies and the shields and before any door you opened, and in `forward`
+  replies and the spoofing guards and before any door you opened, and in `forward`
   before door forwarding. They drop without a word.
 - The admin doors' rule comes before every preset, and no preset names an
   admin door or the tunnel's door: the tests check both, and that with every
@@ -243,7 +243,7 @@ Where their rules go, so the zones and the lock-out check stay in charge:
 Always on, not a preset: addresses that cannot come from the internet
 (bogons and reserved ranges, RFC 6890, RFC 6092 REC-3) are turned away on
 the uplink, and home devices may send only from their own addresses (BCP
-38). Turning those off would only weaken the router, so they are shields,
+38). Turning those off would only weaken the router, so they are guards,
 not switches.
 
 Every base chain of this table, as the tests check it:
@@ -432,7 +432,7 @@ both lines.
   switch.
 - **Turned away lately**: the newest logged drops (UTC time, which rule,
   the connections, the addresses, protocol and door).
-- **Shields**, in one place.
+- **Spoofing guards**, in one place.
 - **The gatekeeper's own rules, as they run**, each with its reason.
 
 Nothing is concluded from what could not be read (round-2 board run,

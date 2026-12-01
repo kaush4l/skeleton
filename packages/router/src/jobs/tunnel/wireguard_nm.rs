@@ -893,7 +893,7 @@ fn new_end_config(own: &Own, facts: &Facts, router: &PublicKey) -> Option<(Strin
     let address = *peer.allowed.first()?;
     let endpoint = own.reached_at.as_ref()?.to_string();
     let tunnel = address_plan::network(own.address?.cidr());
-    let homes = facts.claims.iter().filter(|c| c.interface.as_deref() == Some(nmcli::HOME_BRIDGE)).map(|c| c.range);
+    let homes = facts.claims.iter().filter(|c| c.interface.as_deref() == Some(crate::networks::MAIN.bridge)).map(|c| c.range);
     let reaches: Vec<Cidr> = std::iter::once(tunnel).chain(homes).collect();
     let name = peer.name.to_string();
     let config = EndConfig { name: &name, address, router, endpoint: &endpoint, reaches: &reaches };

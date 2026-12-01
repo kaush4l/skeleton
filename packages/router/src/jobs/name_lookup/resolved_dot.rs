@@ -55,14 +55,13 @@
 //! Not run on the board yet (it runs the plain way); tested with hand-written
 //! answers, and through the handover from the recorded board.
 
-use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::dnsmasq_common::{self as common, DnsmasqFacts, ROOT_ANCHORS};
+use super::dnsmasq_common::{self as common, DnsmasqFacts, Own, ROOT_ANCHORS};
 use super::{forced, NameLookup, Seen, Server, Settings};
 use crate::net::DomainName;
 use crate::programs::{dnsmasq, dnsmasq_build, nft};
-use crate::programs::{hostapd, ip, iw, nmcli, resolvectl, timedatectl};
+use crate::programs::{ip, iw, nmcli, resolvectl, timedatectl};
 
 /// Where this way's dnsmasq sends what it cannot answer: no lines of its
 /// own, so dnsmasq asks the router's resolver (`/etc/resolv.conf`, the stub
@@ -79,6 +78,31 @@ const RESTART_RESOLVED: Change = Change::high(
     Allow::Program { program: "systemctl", args: &["restart", "systemd-resolved.service"] },
     "restarts the router's resolver: lookups stop for a moment",
 );
+
+/// This way's own changes around the ones every dnsmasq way makes.
+const CHANGES: [Change; 20] = crate::programs::join(&[
+    &[
+        common::WRITE_TIME_FILE,
+        common::RESTART_TIMESYNCD,
+        Change::high(
+            Allow::File { path: RESOLVED_FILE },
+            "sets the servers the router asks over TLS, and whether it checks signatures; a server without TLS breaks every lookup",
+        ),
+        Change::high(
+            Allow::File { path: ANCHORS_FILE },
+            "sets the root keys signatures are checked against; a wrong key fails every name while signatures are checked",
+        ),
+        RESTART_RESOLVED,
+        common::WRITE_HOSTS,
+        common::WRITE_CHECK_COPY,
+        common::CHECK_THE_COPY,
+        Change::high(
+            Allow::File { path: super::DROP_IN },
+            "sets the per-domain servers, the rebinding protection and the cache of the home network's name server",
+        ),
+    ],
+    common::DNSMASQ_CHANGES,
+]);
 
 pub const WAY: WayAbout = WayAbout {
     job: "name-lookup",
@@ -98,39 +122,9 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq_build::READ_VERSION,
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
-        dnsmasq::READ_NETWORK_LIST,
+        crate::networks::READ_NETWORK_LIST,
     ],
-    changes: &[
-        common::WRITE_TIME_FILE,
-        common::RESTART_TIMESYNCD,
-        Change::high(
-            Allow::File { path: RESOLVED_FILE },
-            "sets the servers the router asks over TLS, and whether it checks signatures; a server without TLS breaks every lookup",
-        ),
-        Change::high(
-            Allow::File { path: ANCHORS_FILE },
-            "sets the root keys signatures are checked against; a wrong key fails every name while signatures are checked",
-        ),
-        RESTART_RESOLVED,
-        common::WRITE_HOSTS,
-        common::WRITE_CHECK_COPY,
-        common::CHECK_THE_COPY,
-        Change::high(
-            Allow::File { path: super::DROP_IN },
-            "sets the per-domain servers, the rebinding protection and the cache of the home network's name server",
-        ),
-        dnsmasq::MAKE_HOSTS_DIR,
-        dnsmasq::MAKE_DHCP_HOSTS_DIR,
-        dnsmasq::WRITE_DROP_IN,
-        nmcli::BRING_UP,
-        hostapd::RESTART,
-        dnsmasq::RESTART_POOL_UNIT,
-        forced::WRITE_CHECK,
-        forced::CHECK,
-        forced::WRITE_TABLE,
-        forced::LOAD,
-        forced::REMOVE,
-    ],
+    changes: &CHANGES,
     needs: &[
         Need { thing: Thing::Program("resolvectl"), why: "is systemd-resolved, which speaks DNS over TLS", install: "apt install systemd-resolved" },
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the home network's dnsmasq", install: "apt install network-manager" },
@@ -140,24 +134,6 @@ pub const WAY: WayAbout = WayAbout {
 };
 
 pub struct ResolvedDot;
-
-/// This way's own setting: the home network's NetworkManager profile. Kept
-/// in `name-lookup.json` under `way_settings`; empty means `wick-lan`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Own {
-    pub profile: String,
-}
-
-impl Own {
-    fn profile(&self) -> &str {
-        if self.profile.is_empty() {
-            dnsmasq::DEFAULT_PROFILE
-        } else {
-            &self.profile
-        }
-    }
-}
 
 /// What only this way needs: the dnsmasq facts, resolved's drop-in and
 /// trust anchors, and whether `/etc/resolv.conf` points at resolved's stub.

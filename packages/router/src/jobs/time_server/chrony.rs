@@ -114,7 +114,7 @@ impl Way<TimeServer> for Chrony {
     }
 
     fn adopt(&self, seen: &Seen, _facts: &Option<String>) -> (Settings, ()) {
-        let home = crate::programs::nmcli::HOME_BRIDGE;
+        let home = crate::networks::MAIN.bridge;
         (Settings { serve: seen.serving, networks: crate::net::IfName::parse(home).into_iter().collect() }, ())
     }
 
