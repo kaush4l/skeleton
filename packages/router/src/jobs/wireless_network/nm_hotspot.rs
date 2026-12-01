@@ -34,8 +34,8 @@ use std::collections::BTreeMap;
 use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{
-    air_looks, channel_check_step, check_alone, interface, notice, radio_rules, see_air, Band, OnAir, Security, Seen, Settings, Ssid,
-    WirelessNetwork, WIDTHS_MHZ,
+    air_looks, channel_check_step, check_alone, interface, notice, radio_rules, see_air, see_country, see_hardware, Band, OnAir, Security,
+    Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ,
 };
 use crate::programs::{iw, nmcli};
 
@@ -64,6 +64,9 @@ fn cannot_do(old: &Settings, new: &Settings) -> Vec<Problem> {
     if new.survey {
         refuse("survey", "A survey is not written for this way");
     }
+    if new.country != old.country {
+        refuse("country", "A NetworkManager hotspot has no country setting (the radio keeps the kernel's)");
+    }
     problems
 }
 
@@ -85,6 +88,7 @@ pub const WAY: WayAbout = WayAbout {
         iw::READ_DEVICES,
         iw::READ_STATIONS,
         iw::READ_RADIOS,
+        iw::READ_REGULATORY,
         iw::READ_SURVEY,
         iw::READ_CHANNEL_LOAD,
         Allow::Program { program: "nmcli", args: &["-t", "-f", FIELDS, "connection", "show", "wick-ap-*"] },
@@ -171,7 +175,7 @@ impl Way<WirelessNetwork> for NmHotspot {
     }
 
     fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, _profile: &Option<Profile>) -> Vec<Look> {
-        let mut looks = vec![iw::devices(), iw::radios()];
+        let mut looks = vec![iw::devices(), iw::radios(), iw::regulatory()];
         if let Some(interface) = interface(settings, seen) {
             looks.push(show(&interface));
             looks.extend(air_looks(&interface));
@@ -185,6 +189,8 @@ impl Way<WirelessNetwork> for NmHotspot {
         let mut seen = Seen { access_points, source: "NetworkManager and iw".into(), ..Seen::default() };
         let Some(interface) = interface(settings, &seen) else { return (seen, None) };
         seen.radio = radio_rules(settings, &seen, answers.text(&iw::devices()), answers.text(&iw::radios()));
+        see_country(&mut seen, answers);
+        see_hardware(&mut seen, answers);
         seen.on_air = radios.iter().find(|r| r.interface == interface && r.is_access_point()).map(|r| OnAir {
             interface: r.interface.clone(),
             name: r.ssid.clone(),
@@ -295,7 +301,7 @@ impl Way<WirelessNetwork> for NmHotspot {
             .run(Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]))
             .undo(modify(&name, &before))
             .undo(Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]))
-            .notice(notice(old, new));
+            .notice(notice(old, new, seen.radio.as_ref()));
         Plan::new(vec![step])
     }
 }

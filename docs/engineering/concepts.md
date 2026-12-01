@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 301 options on the job pages (117 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 302 options on the job pages (117 of them
 numbers; 33 belong to a way, not to the job), 40 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -374,7 +374,7 @@ chapter says what each option does in full.
 | `password` | Password | secret, up to 63 bytes, never shown | (none) | (none) | basic | job | What people type to join. Leave empty to keep the current one. At least 8 characters; longer is safer. |
 | `security` | Security | choice: `wpa2-wpa3`, `wpa3`, `wpa2`, `enterprise` | `wpa2-wpa3` | as default | basic | job | How joining is protected. WPA2 + WPA3 lets new devices use the stronger WPA3 while old ones still join, but an attacker nearby can make a device fall back to WPA2 and try passwords against it. WPA3 only closes that door and tells devices never to fall back for this network again; choose it once every device has WPA3. |
 | `band` | Band | choice: `5`, `2.4` | `5` | as default | basic | job | 5 GHz is faster but reaches less far through walls. 2.4 GHz reaches further but is slower and busier. |
-| `channel` | Channel | choice: `36`, `40`, `44`, `48`, `52`, `56`, ... (36 in all) | `36` | `149` | basic | job | Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait a minute before sending. |
+| `channel` | Channel | choice: `36`, `40`, `44`, `48`, `52`, `56`, ... (38 in all) | `36` | `149` | basic | job | Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait at least a minute before sending. The country decides which channels may be used; one it does not allow is refused, saying why. |
 | `width` | Channel width | choice: `80`, `40`, `20` | `80` | as default | basic | job | Wider is faster, but uses more of the air and needs a 5 GHz channel inside one block. |
 | `hidden` | Hide the network name | on or off | `off` | as default | basic | job | Devices must type the name to join. This hides nothing from anyone who looks, and some devices struggle with it. |
 | `isolation` | Keep devices apart | on or off | `off` | as default | basic | job | Devices on this Wi-Fi can reach the internet but not each other. Good for guests; breaks casting to a TV. |
@@ -394,6 +394,7 @@ chapter says what each option does in full.
 | `radius_port` | RADIUS port | number, 1 to 65535 port | `1812` | as default | advanced | job | With Enterprise security: the server's port for logins. 1812 unless the server says otherwise. |
 | `radius_backup_server` | Second RADIUS server | text, up to 45 bytes | (empty) | as default | advanced | job | With Enterprise security: a second server, asked when the first does not answer. Same port and secret. Leave empty for none. |
 | `radius_accounting` | Tell the RADIUS servers who joined | on or off | `off` | as default | advanced | job | With Enterprise security: the servers are told when each person joins and leaves, and how much they sent, on port 1813 with the same secret. |
+| `country` | Country | text, up to 2 bytes | `US` | as default | advanced | job | The two letters of the country the router is in (US, DE, JP). Each country allows its own channels, power and radar waits. Change it on its own: the radio learns the new country's channels when the Wi-Fi restarts, and this page then offers them. |
 | `transmit_power` | Transmit power | choice: `auto`, `30`, `29`, `28`, `27`, `26`, ... (31 in all) | `auto` | as default | advanced | job | How loud the radio may send. As the radio decides is the most its legal limit allows on this channel. Lower reaches less far: fewer neighbours hear it, and devices at the far end may lose the Wi-Fi. |
 | `planner_faint_dbm` | Networks count from | number, -100 to -40 dBm | `-90` | as default | advanced | job | A network heard this faintly or fainter counts for nothing when channels are compared; louder ones count more, up to "Networks count fully from". |
 | `planner_loud_dbm` | Networks count fully from | number, -90 to -20 dBm | `-60` | as default | advanced | job | A network heard this loudly or louder counts fully when channels are compared (from -62 dBm a radio waits for any signal, IEEE 802.11 CCA). |
