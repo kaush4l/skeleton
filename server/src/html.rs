@@ -1001,13 +1001,14 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
     header(title, frame, &mut out);
     let shape = frame.layout.frame;
-    // Simple's menu is the index of every page; the page comes first and
-    // the menu follows it, in the order it is read and tabbed. On the
+    // The menu comes before the page in every layout, so the keyboard and
+    // a screen reader meet it where the eye does (UI-22): Simple's rail
+    // sits left of the page at a desk, and is a sheet in the top layer
+    // below that. The skip link, the first stop, goes past it. On the
     // status page (`home`) every section of it is open.
-    let menu_after = shape == Shape::Simple;
     let home = if shape == Shape::Simple && frame.path == "/" { " home" } else { "" };
     out.push_str(&format!("<div class=\"frame {}{home}\">", shape_class(shape)));
-    if !skin.is_some_and(Skin::menu_on_top) && !menu_after {
+    if !skin.is_some_and(Skin::menu_on_top) {
         menu(frame, &mut out);
     }
     out.push_str("<main id=\"main\">");
@@ -1035,11 +1036,7 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     if skin.is_some_and(Skin::has_help_column) {
         crate::look::help_column(body, &mut out);
     }
-    out.push_str("</main>");
-    if menu_after {
-        menu(frame, &mut out);
-    }
-    out.push_str("</div></body></html>");
+    out.push_str("</main></div></body></html>");
     out
 }
 
@@ -2061,6 +2058,21 @@ mod tests {
         // The rail's column only where there is a rail (a page with no
         // menu, such as the live speeds, keeps the whole width: UX-24).
         assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
+    }
+
+    /// UI-22: the keyboard meets things in the order the eye does. At a
+    /// desk Simple's rail is left of the page, so it comes before `main` in
+    /// the page, right after the bar; the skip link is the first stop.
+    #[test]
+    fn the_menu_comes_before_the_page_it_sits_beside() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Wireless network", &simple_frame(&layouts, "/c/wireless-network"), &Node::column(vec![Node::title("Wireless network")]));
+        let (Some(skip), Some(menu), Some(main)) = (out.find("class=\"skip\""), out.find("<nav class=\"menu simple\""), out.find("<main")) else {
+            panic!("a skip link, a menu and a page: {out}");
+        };
+        assert!(skip < menu && menu < main, "skip link, then the menu, then the page: {out}");
+        // A narrow browser with no popovers draws the sheet in place: under the page, as before.
+        assert!(rules_for(".frame.simple > nav.menu.simple").contains("order: 1"), "the in-place menu stays last");
     }
 
     /// UX-14, UI-15: layout and theme is a sheet in the top layer (a

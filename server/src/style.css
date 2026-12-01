@@ -733,6 +733,14 @@ nav.simple ul.after:empty { display: none }
   }
 }
 
+/* A narrow browser with no popovers draws the sheet in place: under the
+   page, though it comes first in the page (UI-22). */
+@supports not selector(:popover-open) {
+  @media (max-width: 1023px) {
+    .frame.simple > nav.menu.simple { order: 1 }
+  }
+}
+
 /* A disclosure's chevron, turning as it opens. */
 nav.sidebar summary::after, nav.simple summary::after, details.advanced > summary::before, details.lines > summary::before, details.fold > summary::before {
   content: "";
