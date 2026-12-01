@@ -1020,6 +1020,11 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     let mut notes = String::new();
     if !frame.banners.is_empty() {
         notes.push_str("<aside class=\"banners\" aria-label=\"Waiting for you\">");
+        if frame.countdown {
+            notes.push_str(&format!(
+                "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
+            ));
+        }
         for banner in &frame.banners {
             draw(banner, &mut pen, &mut notes);
         }
@@ -1482,14 +1487,23 @@ fn minify(css: &str) -> String {
 
 /// The countdown on the keep banner. Without it the page still shows the
 /// seconds left when it was drawn; with it, the number counts down and the
-/// page reloads at zero to show the undo. The banner sits in a labelled
-/// `<aside>` with no live region, so a screen reader is not told the number
-/// every second.
+/// page reloads at zero to show the undo, at its title (`#main`). The
+/// banner sits in a labelled `<aside>` with no live region, so a screen
+/// reader is not told the number every second; once, at
+/// [`KEEP_WARNING_SECONDS`] left, the polite region `#keep-warning` says
+/// what is about to happen (UI-30, WCAG 2.2.1).
 pub const KEEP_SCRIPT: &str = "\
 document.addEventListener('DOMContentLoaded',function(){\
 var p=[].slice.call(document.querySelectorAll('aside.banners p')).filter(function(e){return /\\? \\d+ s left$/.test(e.textContent)})[0];\
 if(!p){return}var n=parseInt(p.textContent.match(/(\\d+) s left$/)[1],10);\
-setInterval(function(){n=Math.max(0,n-1);p.textContent=p.textContent.replace(/\\d+ s left$/,n+' s left');if(n===0){setTimeout(function(){location.reload()},1500)}},1000);});";
+var w=document.getElementById('keep-warning'),said=false;\
+setInterval(function(){n=Math.max(0,n-1);p.textContent=p.textContent.replace(/\\d+ s left$/,n+' s left');\
+if(w&&!said&&n<=+w.dataset.at){said=true;w.textContent=w.dataset.say}\
+if(n===0){setTimeout(function(){history.replaceState(null,'','#main');location.reload()},1500)}},1000);});";
+
+/// How many seconds before the keep window ends a screen reader is told,
+/// once, that time is nearly up (UI-30): long enough to find Keep.
+pub const KEEP_WARNING_SECONDS: u64 = 20;
 
 #[cfg(test)]
 mod tests {
@@ -2058,6 +2072,30 @@ mod tests {
         // The rail's column only where there is a rail (a page with no
         // menu, such as the live speeds, keeps the whole width: UX-24).
         assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
+    }
+
+    /// UI-30 (WCAG 2.2.1): the countdown is quiet, but once, near its end,
+    /// a polite live region says how long is left; at zero the page comes
+    /// back at its title, not at the top of the bar.
+    #[test]
+    fn the_keep_countdown_warns_once_before_it_ends() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/");
+        frame.countdown = true;
+        frame.banners = vec![Node::card(vec![Node::body("Keep the change to Gatekeeper? 89 s left")])];
+        let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
+        let region = format!(
+            "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
+        );
+        assert!(out.contains(&format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{region}")), "{out}");
+        frame.countdown = false;
+        assert!(!page("Status", &frame, &Node::column(vec![Node::title("Status")])).contains("keep-warning"), "no countdown, no warning");
+        for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null,'','#main')"] {
+            assert!(KEEP_SCRIPT.contains(part), "the script has {part}");
+        }
+        for css in [STYLE, BASE] {
+            assert!(css.contains(".spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }"));
+        }
     }
 
     /// UI-22: the keyboard meets things in the order the eye does. At a

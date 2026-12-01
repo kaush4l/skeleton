@@ -228,6 +228,9 @@ pre code { padding: 0; background: none; font-size: inherit; border-radius: 0 }
 
 ::selection { background: rgb(var(--accent-rgb) / .22) }
 
+/* Words for a screen reader only (the keep warning, UI-30). */
+.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+
 /* The skip link: hidden until a keyboard reaches it. */
 .skip {
   position: fixed;
