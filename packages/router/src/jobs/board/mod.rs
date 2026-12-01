@@ -219,7 +219,6 @@ fn page(settings: &Settings, board: &Board) -> Node<Action> {
         temperatures_card(settings, board),
         Node::not_here(&[
             ("change", "Changing the hardware: wick reads which antenna config.txt chooses but never writes it, because the firmware reads it only at start and a wrong choice silences the Wi-Fi until the card is edited by hand."),
-            ("top-speed", "The top speed of a port on a board wick does not know: the kernel reports only the speed both ends agreed; ethtool would tell it, and wick does not run it."),
             ("wifi-7", "Wi-Fi 7 (EHT) widths such as 320 MHz: iw lists them, and wick does not read them yet."),
         ]),
     ])
@@ -383,6 +382,7 @@ fn ports_card(board: &Board) -> Node<Action> {
             ColumnName::new("where", "naming scheme"),
             ColumnName::new("cable", "carrier"),
             ColumnName::new("speed now", "negotiated speed"),
+            ColumnName::new("top speed", "fastest supported link mode"),
             ColumnName::new("driver", "driver"),
             ColumnName::new("found by", "source"),
         ];
@@ -392,8 +392,10 @@ fn ports_card(board: &Board) -> Node<Action> {
         let most = ethernet.most_mbit.map_or_else(String::new, |most| format!(", carrying at most about {most} Mbit/s"));
         card.push(Node::body(format!("The board's own port talks at up to {} Mbit/s{most}: {}.", ethernet.link_mbit, ethernet.how)));
     }
-    card.push(Node::muted("\"Speed now\" is what both ends agreed; a port's top speed is not something the kernel reports."));
-    card.push(Node::muted("Read from: ip -j link, and each device's files in /sys/class/net."));
+    card.push(Node::muted(
+        "\"Speed now\" is what both ends agreed; \"top speed\" is the fastest link mode the port supports, as ethtool lists it.",
+    ));
+    card.push(Node::muted("Read from: ip -j link, each device's files in /sys/class/net, and ethtool <port>."));
     Node::card(card)
 }
 
@@ -407,6 +409,10 @@ fn port_row(port: &Port) -> Vec<Node<Action>> {
         Ok(mbit) => Node::body(format!("{mbit} Mbit/s")),
         Err(why) => Node::muted(why.clone()),
     };
+    let top = match &port.top_mbit {
+        Ok(mbit) => Node::body(format!("{mbit} Mbit/s")),
+        Err(why) => Node::muted(why.clone()),
+    };
     let source = match port.source {
         PortSource::Kernel => "the kernel's files",
         PortSource::Name => "its name only",
@@ -416,6 +422,7 @@ fn port_row(port: &Port) -> Vec<Node<Action>> {
         Node::body(port.where_from_name.unwrap_or("-")),
         cable,
         speed,
+        top,
         Node::body(port.driver.clone().unwrap_or_else(|| "-".into())),
         Node::muted(source),
     ]

@@ -237,7 +237,7 @@ settings. Nothing is read from a file on the store.
 
 - **A full store cannot fill the system drive,** because it is another file system. On a machine with only one drive, the store is a file of fixed size on it, mounted as its own file system, so its size is its quota.
 - **A missing or dying drive cannot stop the boot.** The store is mounted by a unit of wick's own that nothing of the base system waits for (never a line in `/etc/fstab`, never wanted by `local-fs.target`), with a time limit. Rooms that need it wait or fail; routing does not.
-- **A dying drive cannot stall wick.** No job of the router reads anything under the store (a test reads every declaration). The store's own job asks about it only through programs, which have the 20 s time limit [c: README, `command_time_limit_seconds`]. One gap found in the code must be closed first: a program that will not die when stopped holds one of the root helper's 8 places for ever [c: packages/router/src/linux.rs `wait_within`; README, `helper_requests_at_once`]. It is ticket ARCH-22 in the record.
+- **A dying drive cannot stall wick.** No job of the router reads anything under the store (a test reads every declaration). The store's own job asks about it only through programs, which have the 20 s time limit [c: README, `command_time_limit_seconds`]. One gap found in the code must be closed first: a program that will not die when stopped holds one of the root helper's 8 places for ever [c: packages/router/src/linux.rs `wait_within`; README, `helper_requests_at_once`]. It is ticket ARCH-22 in the record. (Closed later the same day: a child that will not die is handed to a reaper after at most 2 s and gives its place back; `docs/judging/b5-machine.md`.)
 
 **File system** (choice H7).
 

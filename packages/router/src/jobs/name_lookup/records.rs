@@ -179,10 +179,13 @@ pub fn read_line(line: &str) -> Option<Record> {
 /// What is wrong with the records, against the local domain and the
 /// local names (full names, `printer.home.arpa`): each record is about a
 /// name in the local domain, a CNAME points at a local name and is not one,
-/// and no name has two CNAMEs.
+/// no name has two CNAMEs, and a CNAME stands alone ([`alias_problems`]).
 pub fn problems(records: &[Record], local: &DomainName, local_names: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
+    let aliases: Vec<&DomainName> =
+        records.iter().filter_map(|r| if let Record::Cname { alias, .. } = r { Some(alias) } else { None }).collect();
     for (index, record) in records.iter().enumerate() {
+        problems.extend(alias_problems(record, &aliases, local));
         let line = record.line();
         let owner_domain = match record {
             Record::Srv { service, .. } => service.splitn(3, '.').nth(2).and_then(|d| DomainName::parse(d).ok()),
@@ -214,6 +217,37 @@ pub fn problems(records: &[Record], local: &DomainName, local_names: &[String]) 
         if records[..index].contains(record) {
             problems.push(format!("{line}: listed twice."));
         }
+    }
+    problems
+}
+
+/// A CNAME stands alone (round-5 NET-26): a name that is another name for
+/// one has no other record (RFC 1034 section 3.6.2, RFC 2181 section 10.1),
+/// so no other record of it, and none at the local domain itself, which
+/// holds the domain's own records; and mail and services name a host, never
+/// an alias (RFC 2181 section 10.3 for MX, RFC 2782's "Target" for SRV).
+fn alias_problems(record: &Record, aliases: &[&DomainName], local: &DomainName) -> Vec<String> {
+    let line = record.line();
+    let is_alias = |name: &str| aliases.iter().any(|a| a.as_str() == name);
+    let mut problems = Vec::new();
+    match record {
+        Record::Cname { alias, .. } if alias == local => problems.push(format!(
+            "{line}: {local} is the local domain itself, which holds the domain's own records; a cname is for a name below it (RFC 1034 section 3.6.2)."
+        )),
+        Record::Cname { .. } => {}
+        _ if is_alias(&record.owner()) => problems.push(format!(
+            "{line}: {} has a cname line, and a name that is another name for one has no other records (RFC 1034 section 3.6.2, RFC 2181 section 10.1).",
+            record.owner()
+        )),
+        _ => {}
+    }
+    match record {
+        Record::Mx { host, .. } if is_alias(host.as_str()) => {
+            problems.push(format!("{line}: {host} is another name (a cname line); mail must name the host itself (RFC 2181 section 10.3)."))
+        }
+        Record::Srv { target, .. } if is_alias(target.as_str()) => problems
+            .push(format!("{line}: {target} is another name (a cname line); a service must name the host itself (RFC 2782, \"Target\").")),
+        _ => {}
     }
     problems
 }
@@ -277,5 +311,29 @@ mod tests {
         let twice = [parse("cname nas.home.arpa printer.home.arpa"), parse("cname nas.home.arpa printer.home.arpa")];
         let twice: Vec<Record> = twice.into_iter().flatten().collect();
         assert!(problems(&twice, &home(), &names).join(" ").contains("listed twice"));
+    }
+
+    /// NET-26: what may stand beside a CNAME, and what MX and SRV may point
+    /// at. RFC 1034 section 3.6.2 and RFC 2181 section 10.1: a name with a
+    /// CNAME has no other data, so no other record of that name, in either
+    /// order, and none at the local domain itself (it holds the domain's
+    /// own records). RFC 2181 section 10.3: an MX host must not be an
+    /// alias. RFC 2782 ("Target"): an SRV target must not be an alias.
+    #[test]
+    fn a_cname_stands_alone_and_mail_and_services_never_point_at_one() {
+        let names = vec!["printer.home.arpa".to_string()];
+        let check = |lines: &[&str]| {
+            let records: Vec<Record> = lines.iter().map(|l| parse(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect();
+            problems(&records, &home(), &names).join(" | ")
+        };
+        let nas = "cname nas.home.arpa printer.home.arpa";
+        assert!(check(&[nas, "txt nas.home.arpa hello"]).contains("RFC 1034 section 3.6.2"));
+        assert!(check(&["txt nas.home.arpa hello", nas]).contains("RFC 1034 section 3.6.2"), "in either order");
+        assert!(check(&["cname home.arpa printer.home.arpa"]).contains("the local domain itself"));
+        let apex = check(&["cname home.arpa printer.home.arpa", "mx home.arpa printer.home.arpa"]);
+        assert!(apex.contains("the local domain itself") && apex.contains("RFC 1034 section 3.6.2"), "{apex}");
+        assert!(check(&[nas, "mx home.arpa nas.home.arpa"]).contains("RFC 2181 section 10.3"));
+        assert!(check(&[nas, "srv _ldap._tcp.home.arpa nas.home.arpa 389"]).contains("RFC 2782"));
+        assert!(check(&[nas, "mx home.arpa printer.home.arpa", "srv _ldap._tcp.home.arpa printer.home.arpa 389"]).is_empty());
     }
 }
