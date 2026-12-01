@@ -308,7 +308,7 @@ mod tests {
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 
-    const WIRED_LIST: &str = "# synthetic: a cable in end0, its profile active with the road to the internet\nWired connection 1:e881caf2-0948-3f26-ae3e-afe7d5699538:802-3-ethernet:end0:yes:\nwick-lan:5efa33c4-9941-492d-bf2e-bc0134d01416:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\n";
+    const WIRED_LIST: &str = "# synthetic: a cable in end0, its profile active with the road to the internet\nWired connection 1:00000000-0000-4000-8000-000000000008:802-3-ethernet:end0:yes:\nwick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\n";
     const WIRED_FIELDS: &str = "# synthetic\nconnection.id:wired-uplink\nconnection.type:802-3-ethernet\nconnection.interface-name:end0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n";
     const WIRED_DEVICE: &str = "# synthetic\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:wired-uplink\nIP4.ADDRESS[1]:198.51.100.20/24\nIP4.GATEWAY:198.51.100.1\nIP4.DNS[1]:198.51.100.1\nDHCP4.OPTION[1]:dhcp_lease_time = 86400\n";
     const WIRED_ROUTES: &str = r#"[{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":100,"flags":[]},{"dst":"10.77.0.0/24","dev":"br-wick","protocol":"kernel","scope":"link","flags":[]}]"#;

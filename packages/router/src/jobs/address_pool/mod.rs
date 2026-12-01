@@ -410,7 +410,7 @@ mod tests {
         };
         Seen {
             home: Cidr::parse("10.77.0.1/24"),
-            router_names: vec!["ventunoq".into()],
+            router_names: vec!["wick-board".into()],
             leases: Some(vec![
                 lease("02:00:00:00:00:0d", "10.77.0.203", Some("pixel-9")),
                 lease("00:00:5e:00:53:01", "10.77.0.150", Some("printer")),
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn the_routers_name_and_another_devices_name_are_refused() {
-        let s = Settings { fixed: vec![fixed("02:00:00:00:00:0e 10.77.0.50 VentunoQ")], ..Settings::default() };
+        let s = Settings { fixed: vec![fixed("02:00:00:00:00:0e 10.77.0.50 Wick-Board")], ..Settings::default() };
         assert!(says(&check_settings(&s, &seen())).contains("router's own name"));
         let s = Settings { fixed: vec![fixed("02:00:00:00:00:0e 10.77.0.50 printer")], ..Settings::default() };
         assert!(says(&check_settings(&s, &seen())).contains("uses the name printer now"));

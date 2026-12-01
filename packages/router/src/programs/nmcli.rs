@@ -366,7 +366,7 @@ mod tests {
     fn the_board_lists_its_profiles_with_the_uplink_active_on_the_usb_radio() {
         let real = fixture("nmcli-connections.txt");
         let first = real.lines().next().map(split_terse).unwrap_or_default();
-        assert_eq!(first, ["wick-lan", "5efa33c4-9941-492d-bf2e-bc0134d01416", "bridge", "br-wick", "no", "yes"]);
+        assert_eq!(first, ["wick-lan", "00000000-0000-4000-8000-000000000001", "bridge", "br-wick", "no", "yes"]);
         let profiles = parse_list(&fixture("nmcli-connections-files.txt"));
         let uplink = profiles.iter().find(|p| p.name == "guest-a9000");
         assert!(uplink.is_some_and(|p| p.kind == "802-11-wireless" && p.active && p.device.as_deref() == Some("wlx020000000a90")));

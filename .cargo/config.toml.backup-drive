@@ -1,4 +1,0 @@
-# Build output lives off the main disk. Change or delete this line on
-# another machine (or override it with CARGO_TARGET_DIR).
-[build]
-target-dir = "/Volumes/Backup/dry-build/skeleton/target"

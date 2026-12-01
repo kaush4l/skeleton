@@ -605,7 +605,7 @@ mod tests {
         assert!(shown[0].starts_with("write /etc/NetworkManager/system-connections/guest-a9000.nmconnection:"));
         for line in [
             "id=guest-a9000",
-            "uuid=95fd8661-45de-4cb1-82af-a2202272fc7d",
+            "uuid=00000000-0000-4000-8000-000000000002",
             "interface-name=wlx020000000a90",
             "ssid=Cafe Free",
             "key-mgmt=wpa-psk",

@@ -494,7 +494,7 @@ mod tests {
     }
 
     fn seen() -> Seen {
-        Seen { domain: "home.arpa".into(), taken: vec!["printer".into()], router_names: vec!["ventunoq".into()], ..Seen::default() }
+        Seen { domain: "home.arpa".into(), taken: vec!["printer".into()], router_names: vec!["wick-board".into()], ..Seen::default() }
     }
 
     #[test]
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_name_name_lookup_or_the_router_already_has_is_refused() {
-        let services = ["printer 10.77.0.9 631", "VentunoQ 10.77.0.1 80", "photos 10.77.0.20 80", "photos 10.77.0.21 80"];
+        let services = ["printer 10.77.0.9 631", "Wick-Board 10.77.0.1 80", "photos 10.77.0.20 80", "photos 10.77.0.21 80"];
         let s = Settings { services: services.iter().filter_map(|l| parse_service(l).ok()).collect(), ..Settings::default() };
         let all = says(&check_settings(&s, &seen()));
         assert!(all.contains("already a local name") && all.contains("router's own name") && all.contains("photos is listed twice"));

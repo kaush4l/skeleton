@@ -131,7 +131,8 @@ mod tests {
         let status = parse_status(&fixture("tailscale-status.json")).unwrap_or_default();
         assert_eq!(status.state, "Running");
         let me = status.me.clone().unwrap_or_default();
-        assert_eq!((me.name(), me.ipv4()), ("ventunoq".to_string(), Some("100.64.0.10")));
+        let board_name = fixture("hostname.txt").trim().to_string();
+        assert_eq!((me.name(), me.ipv4()), (board_name, Some("100.64.0.10")), "the board's own name, as /etc/hostname says");
         let peer = status.peers.values().next().cloned().unwrap_or_default();
         assert_eq!((peer.name(), peer.ipv4(), peer.offers_exit, peer.exit_node), ("studio".to_string(), Some("100.71.1.33"), true, false));
     }
