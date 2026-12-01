@@ -469,3 +469,10 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
 | **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
 | **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |
+
+## Words added by the install builder (wave 1, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **install** (`wickd install`) | idempotent installer (plan, then apply) | Puts wick on a Linux machine with systemd in one step: the account, the folders, the program, the first guard's files, NetworkManager's drop-in and the five units, enabled and started (`server/src/install.rs`). Alone it shows the plan and changes nothing; `--apply`, as root, takes the steps. Run again, it skips what is already true; with a newer binary it is the **upgrade**. |
+| **held** (an install step) | skipped by policy | A step install leaves out on purpose and says why: the first guard and its drop-in on a machine with no `br-wick` (they would cut off SSH), or with no `nft`. `--first-guard-anyway` turns the first on all the same. |
