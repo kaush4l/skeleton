@@ -6,7 +6,7 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` after the compare merge (`aa847bf`) and the C1 fix.
+Last update: 2026-12-01, `dev/firmware` after the look merge (`5528b94`) and the C1 fix.
 
 ## How work is split
 
@@ -25,7 +25,6 @@ Last update: 2026-12-01, `dev/firmware` after the compare merge (`aa847bf`) and 
 |---|---|---|---|
 | shield | `dev/swarm-shield` | network-wide ad block, known threat lists, metrics | "the network-wide ad block, [known] security rules" |
 | ux builder | `dev/swarm-ux` | glass look, fluid motion, metrics grid, phone widths | "a UX focussed group that is never satisfied" |
-| look | `dev/swarm-look` (finished, waiting to merge) | Tabs layout that looks like DD-WRT, Side menu like LuCI (A145) | "100% look parity" |
 | monitor | `dev/swarm-monitor` | p50/p95/p99 and drops on pages, timeline, auto check, `wickd check` (A148) | "the p99, or the drop in speed or service should be visible" |
 | web | `dev/swarm-web` | named limits, panic safety, wickd's own p99, soak test (A147); RQ-H2, RQ-M4, RQ-L5 | "actix web … a stability expectation" |
 | dropin | `dev/swarm-dropin` | DD-WRT drop-in plan, settings import as plans (A146), flash-ready install proposal | "a drop in replacement … just required to flash for the hardware specific" |
@@ -33,7 +32,8 @@ Last update: 2026-12-01, `dev/firmware` after the compare merge (`aa847bf`) and 
 
 Done and merged: learn (kids' course, `docs/learn/`), ui (`/concepts`, every option, metrics),
 engineer (`docs/engineering/`, the concept test), wifi (channel planner, survey), compare
-(`docs/comparison/dd-wrt.md`), research (standards, quality, black-box reports).
+(`docs/comparison/dd-wrt.md`), look (DD-WRT and LuCI skins, A149, A150), research (standards,
+quality, black-box reports).
 
 ## Wave B: merges (sequential, lead)
 
@@ -84,7 +84,7 @@ most files:
 | Kids' networking course; engineer manual | built | [learn/](learn/), [engineering/](engineering/) |
 | Wi-Fi channel planner | built; the channel map picture waits for a way to put pictures on pages (W-1) | Wireless network page |
 | Ad block and known threat lists | Wave A (shield) | — |
-| Liquid-glass look; DD-WRT and LuCI look parity | Wave A (ux); look finished, merging | — |
+| Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look Wave A (ux) | Tabs and Side menu layouts |
 | p99, drops, auto check | Wave A (monitor) | — |
 | Web server stability promise | Wave A (web) | — |
 | DD-WRT drop-in, settings import | Wave A (dropin) | — |
