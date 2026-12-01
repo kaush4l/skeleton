@@ -209,10 +209,14 @@ impl Job for Usage {
                 "list_connections",
                 "Show the connection list",
                 "conntrack entries (/proc/net/nf_conntrack)",
-                "On: this page lists every conversation passing the router now: which device talks to which address. It is personal, so it is off until you turn it on; nothing is stored.",
+                "On: this page lists every conversation passing the router now: which device talks to which address. It is personal, so it is off until you turn it on; nothing is stored. Changing it is high impact, so an agent's change waits for your approval.",
                 FieldKind::Toggle,
                 if s.list_connections { "on" } else { "off" },
-            ),
+            )
+            // Personal data: an advanced field, so changing it is high
+            // impact and an agent cannot turn it on by itself and then read
+            // who talks to whom (round-3 judging WB3-08, docs/standard.md K-02).
+            .advanced(),
             Field::new(
                 "snapshot",
                 "Add the counters to the history now",
@@ -591,6 +595,7 @@ mod tests {
         assert!(text.contains("The list is off") && !text.contains("198.51.100.14"));
         let proposal = concept.propose(&[("list_connections".to_string(), "on".to_string())]);
         assert!(proposal.is_ready() && proposal.plan().is_empty(), "showing the list runs nothing");
+        assert_eq!(proposal.impact(), wick_core::Impact::High, "personal data: an agent's change waits for the owner (WB3-08)");
     }
 
     #[test]
