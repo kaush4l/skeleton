@@ -161,7 +161,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | Part | Plain meaning | Expert note | File |
 |---|---|---|---|
 | `main`, `Wick` | starts everything; `Wick` is everything a handler can reach | `web::Data<Wick>` (an `Arc`); `serve_forever`, `apply_kept_once`, `tick_forever`, `adopt_in_background`, `Wick::look_first` | `server/src/main.rs` |
-| command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
+| command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `uninstall`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
 | `wickd.json` | the server's own settings: mode, tokens' hashes, listen addresses, parameters | `Config`, `Mode` (`Observe`, `Apply`), `Scope` (`Read`, `Plan`, `Apply`), `Autonomy`, `TokenEntry` | `server/src/config.rs` |
 | guard | the doors every connection and request passes: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits, body in time | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `guard::gate` | `server/src/guard.rs` |
 | TLS | HTTPS on every listener but loopback; the owner's certificate or a self-signed one kept | `tls::given`, `tls::served`; rustls with graviola | `server/src/tls.rs` |
@@ -189,6 +189,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | skins | the old products' looks drawn over the same pages (A145) | `look::Skin`, `look::stylesheet`, `/skins/{name}` | `server/src/look.rs` |
 | DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
 | install | `wickd install`: the README's dozen commands as one plan, taken with `--apply` (F-55) | `install::plan`, `install::run`, `install::look` | `server/src/install.rs` |
+| uninstall | `wickd uninstall`: install backwards, as one plan taken with `--apply`; keeps wick's stores unless `--erase` and a typed word (F-87) | `uninstall::plan`, `uninstall::main` | `server/src/install/uninstall.rs` |
 | load generator (tests only) | many clients, and slow ones, against wickd's own web server | `load::hammer`, `load::trickle` | `server/src/load.rs` |
 | structure test (tests only) | "no spaghetti" as numbers the gate holds (F-85) | `LONGEST_FUNCTION`, `LONGEST_FILE`, `DEEPEST_NESTING` | `server/src/structure.rs` |
 | boot runs | `wickd apply-kept`: the guard and firewall tables before the network, the rest after | `boot::apply_kept`, `boot::Stage`, `boot::guard_on_machine`, `boot::put_back_watched` | `server/src/boot.rs` |
@@ -683,7 +684,7 @@ chapter says what each option does in full.
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| Route costs through NetworkManager | `route-metric` | Simple and built from what is there: failover happens in the kernel the moment a link goes down, with nothing to install; an uplink whose link stays up while its internet is dead is taken out by the next plan its health checks lead to, not by the kernel, and a shared road must be planned again when an uplink's next router changes. | no | `packages/router/src/jobs/load_balancing/route_metric.rs` |
+| Route costs through NetworkManager | `route-metric` | Simple and built from what is there: failover happens in the kernel the moment a link goes down, and a shared road skips that uplink at once (sharing turns on the kernel's ignore_routes_with_linkdown), with nothing to install; an uplink whose link stays up while its internet is dead is taken out by the next plan its health checks lead to, not by the kernel, and a shared road must be planned again when an uplink's next router changes. | no | `packages/router/src/jobs/load_balancing/route_metric.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
@@ -718,7 +719,7 @@ chapter says what each option does in full.
 | `link` | Line type | choice: `ethernet`, `atm`, `ptm` | `ethernet` | as default | advanced | job | Ethernet for cable, fibre and Wi-Fi uplinks; ATM for ADSL; PTM for VDSL. |
 | `limits` | Device speed limits | list, up to 64 lines | (empty) | as default | basic | job | One device a line: its address, then its download and upload limit in kbit/s (0: none), like 10.77.0.50 20000 5000. Give the device a fixed address first. |
 | `priorities` | Priority rules | list, up to 64 lines | (empty) | as default | basic | job | One rule a line: voice, video or bulk, then a device's address or a door (udp 3478-3481). Voice and video go first; bulk waits. They sort uploads only: downloads are queued as they arrive, before the router labels them. |
-| `overhead_bytes` | Bytes added per packet | number, from 0 to 256 bytes | `0` | as default | advanced | job | What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual (CAKE counts Ethernet's 38 bytes of preamble, gap and checksum on an Ethernet line). Set it only when you know the line's own (DOCSIS 18, PPPoE over VDSL 30). A value too small shapes small packets too late. |
+| `overhead_bytes` | Bytes added per packet | number, from 0 to 256 bytes | `0` | as default | advanced | job | What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual, as CAKE names it: Ethernet 38 (header, preamble, gap and checksum), ATM 48 (more than any ADSL line adds), PTM 30 (PPPoE over VDSL). Set it when you know the line's own (DOCSIS 18, PPPoA 10). A value too small shapes small packets too late. |
 | `slowest_kbit` | Slowest speed allowed | number, from 64 to 100000 kbit/s | `256` | as default | advanced | job | The lowest speed this page accepts, so a typo cannot make the internet unusable. |
 | `way` | Way | choice: `cake`, `htb-fq-codel` | `cake` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 | `priority_classes` | Priority classes | choice: `four`, `three`, `one` | `three` | `four` | basic | cake | How many queues CAKE sorts traffic into by its priority label: four puts calls and video before downloads and bulk last. |

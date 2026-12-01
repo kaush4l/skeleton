@@ -11,10 +11,14 @@
 //!
 //! It never locks the owner out (DOC-2): the first guard lets in only
 //! loopback, the home bridge `br-wick` and Tailscale. On a machine with no
-//! `br-wick` its files are put in place but it is not enabled, and the words
-//! say why and how to enable it later; `--first-guard-anyway` enables it
-//! anyway, after the warning. It never asks for, reads or prints the admin
-//! password or a token: it ends by saying how to set the password.
+//! `br-wick` its files are put in place but it is **held**: nothing starts
+//! it at boot (not its unit, not NetworkManager's drop-in, not `wickd
+//! apply-kept`, which reads the same two places: [`GUARD_STARTERS`]), and
+//! the words say why and the one command that turns it on,
+//! `--first-guard-on`. `--first-guard-off` holds it again. Only a first
+//! install turns it on by itself, so an upgrade never cuts off SSH. It never
+//! asks for, reads or prints the admin password or a token: it ends by
+//! saying how to set the password.
 //!
 //! Shape: [`look`] gathers the [`Facts`] (read-only); [`plan`] is a pure
 //! function from the facts to the [`Step`]s; [`run`] takes each step's
@@ -28,6 +32,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+use wick_router::firewall;
+use wick_router::programs::nft;
+
+mod uninstall;
+pub use uninstall::Uninstall;
 
 /// Where the program goes: the path every unit names in `ExecStart=`.
 pub const BINARY: &str = "/usr/local/bin/wickd";
@@ -83,6 +93,9 @@ const KEPT: &str = "wick-old";
 const KEPT_MODE: u32 = 0o600;
 /// The first guard's unit.
 const GUARD_UNIT: &str = "wick-first-guard.service";
+/// The one command that turns the first guard on, and the one that holds it.
+pub const TURN_ON: &str = "sudo wickd install --apply --first-guard-on";
+pub const TURN_OFF: &str = "sudo wickd install --apply --first-guard-off";
 /// The units that run the wickd program and are started at install.
 const PROGRAM_UNITS: [&str; 2] = ["wick-helper.service", "wickd.service"];
 /// Where the pages answer when `wickd.json` names no address (cli.rs, --listen).
@@ -118,6 +131,18 @@ pub const DROP_IN: Shipped = Shipped {
     text: include_str!("../systemd/NetworkManager.service.d/wick-first-guard.conf"),
 };
 
+/// The first guard's unit's `[Install]` link: what `systemctl enable` makes
+/// (`WantedBy=sysinit.target`; a test keeps it equal to the unit).
+pub const GUARD_LINK: &str = "/etc/systemd/system/sysinit.target.wants/wick-first-guard.service";
+
+/// What makes systemd start the first guard at a boot: its unit's link and
+/// NetworkManager's drop-in (`Wants=`, which starts it enabled or not).
+/// When neither is there the first guard is **held**, and `wickd apply-kept`
+/// does not load it either (boot.rs, `first_guard_held`). Both are root's
+/// places, and the very state systemd obeys: no second switch that could
+/// disagree with it, and none the user `wick` can write.
+pub const GUARD_STARTERS: [&str; 2] = [GUARD_LINK, DROP_IN.path];
+
 /// The five units, the first guard first.
 pub const UNITS: [Shipped; 5] = [
     Shipped {
@@ -148,8 +173,26 @@ pub const UNITS: [Shipped; 5] = [
 pub struct Wish {
     /// `--apply`: take the steps (needs root). Without it: only show them.
     pub apply: bool,
-    /// `--first-guard-anyway`: enable the first guard with no `br-wick`.
-    pub first_guard_anyway: bool,
+    /// `--first-guard-on` or `--first-guard-off`; neither leaves it as it is.
+    pub first_guard: GuardWish,
+    /// `wickd uninstall`: take wick off instead (`install/uninstall.rs`).
+    /// main.rs has one arm for both directions.
+    pub uninstall: Option<Uninstall>,
+}
+
+/// The first guard, as the owner asked for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuardWish {
+    /// No word: a guard that starts at boot stays on; one that does not
+    /// stays held. Only a first install with a home bridge turns it on.
+    #[default]
+    AsItIs,
+    /// `--first-guard-on`: on at every boot and now, even with no
+    /// `br-wick`, after the warning (never with no `nft`).
+    On,
+    /// `--first-guard-off`: held. Nothing starts it at boot any more, and
+    /// when what runs now is exactly the first guard, it is taken out.
+    Off,
 }
 
 /// A file's or folder's owner, as numbers.
@@ -188,6 +231,22 @@ pub struct Facts {
     pub active: BTreeSet<String>,
     /// `/etc/wick/wickd.json` exists (never read: it holds the password's hash).
     pub settings_file: bool,
+    /// What runs in the kernel under the guard's table name now.
+    pub guard_table: GuardTable,
+}
+
+/// What runs now under the guard's table name (`inet wick_gatekeeper`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuardTable {
+    /// The rules could not be read (not root, or no `nft`).
+    #[default]
+    Unknown,
+    /// No such table.
+    Absent,
+    /// Exactly the first guard or its fallback, comment for comment.
+    FirstGuard,
+    /// Other rules: the gatekeeper's own, which the owner applied and kept.
+    GatekeepersOwn,
 }
 
 /// What a step writes: built-in text, or a copy of a file (the program).
@@ -291,25 +350,40 @@ pub fn plan(facts: &Facts, wish: Wish) -> Plan {
     let guard_changes = guard_files_change || units.first().is_some_and(|s| matches!(s.todo, Todo::Do(_)));
     plan.steps.extend(units);
     plan.steps.extend(systemctl_steps(facts, guard.as_deref(), &plan.steps));
-    plan.notes.extend(guard_notes(facts, guard, guard_changes));
+    if wish.first_guard == GuardWish::Off && facts.guard_table == GuardTable::FirstGuard {
+        plan.steps.push(take_out_the_first_guard());
+    }
+    plan.notes.extend(guard_notes(facts, wish, guard, guard_changes));
     plan
 }
 
-/// Why the first guard stays off (DOC-2), or `None` when it may go on.
-/// Once enabled (an earlier run or the owner), it is never held.
+/// Something in systemd starts the first guard at boot: its unit's link
+/// (enabled) or NetworkManager's drop-in (its `Wants=`).
+fn starts_at_boot(facts: &Facts) -> bool {
+    facts.enabled.contains(GUARD_UNIT) || facts.found.contains_key(DROP_IN.path)
+}
+
+/// Why the first guard is held (DOC-2), or `None` when it is on. Install
+/// turns it on by itself only on a first install that finds the home
+/// bridge: on any later run a held guard stays held until the owner says
+/// `--first-guard-on`, so an upgrade never cuts off SSH (the guard's hold).
 fn guard_held(facts: &Facts, wish: Wish) -> Option<String> {
-    if facts.enabled.contains(GUARD_UNIT) {
-        return None;
+    let first_install = !facts.found.contains_key(UNITS[0].path);
+    match wish.first_guard {
+        GuardWish::Off => Some("you turned it off (--first-guard-off)".to_string()),
+        GuardWish::AsItIs if starts_at_boot(facts) => None,
+        _ if !facts.nft => Some(format!(
+            "there is no {NFT} on this machine, so the first guard could not load. Install nftables, then run: {TURN_ON}"
+        )),
+        GuardWish::On => None,
+        GuardWish::AsItIs if first_install && facts.home_bridge => None,
+        GuardWish::AsItIs if !facts.home_bridge => Some(format!(
+            "this machine has no home bridge {HOME_BRIDGE}. The first guard lets in only {HOME_BRIDGE}, Tailscale and the machine itself, so SSH and the pages would stop answering from every other network, now and at every boot. Its files are in place. Once you reach this machine from {HOME_BRIDGE}, over Tailscale or at its console, turn it on with: {TURN_ON}"
+        )),
+        GuardWish::AsItIs => Some(format!(
+            "its unit is in place but nothing starts it at boot (an earlier install held it, or it was turned off), and install never turns it on by itself after the first install. Once you reach this machine from {HOME_BRIDGE}, over Tailscale or at its console, turn it on with: {TURN_ON}"
+        )),
     }
-    if !facts.nft {
-        return Some(format!("there is no {NFT} on this machine, so the first guard could not load. Install nftables, then run sudo wickd install --apply again."));
-    }
-    if facts.home_bridge || wish.first_guard_anyway {
-        return None;
-    }
-    Some(format!(
-        "this machine has no home bridge {HOME_BRIDGE}. The first guard lets in only {HOME_BRIDGE}, Tailscale and the machine itself, so SSH and the pages would stop answering from every other network, now and at every boot. Its files are in place. Once the home network is {HOME_BRIDGE}, enable it with: sudo wickd install --apply (or, if you reach this machine over Tailscale or its console, sudo wickd install --apply --first-guard-anyway)"
-    ))
 }
 
 /// The group and the user `wick`.
@@ -395,13 +469,17 @@ fn nft_check(file: &Shipped) -> Step {
 }
 
 /// NetworkManager's drop-in. Its `Wants=` starts the first guard whenever
-/// NetworkManager starts, enabled or not, so it goes in only with the guard.
+/// NetworkManager starts, enabled or not, so it goes in only with the guard,
+/// and a guard turned off takes it away.
 fn drop_in_step(facts: &Facts, guard: Option<&str>) -> Step {
     if guard.is_some() {
         let why =
-            "NetworkManager's drop-in wants the first guard (Wants=), so it would start the guard at every boot: it goes in with the guard"
-                .to_string();
-        return Step { says: DROP_IN.path.to_string(), todo: Todo::Held(why) };
+            "NetworkManager's drop-in wants the first guard (Wants=), so it would start the guard at every boot: it goes with the guard";
+        if facts.found.contains_key(DROP_IN.path) {
+            let says = format!("{}: taken away, since {why}", DROP_IN.path);
+            return Step { says, todo: Todo::Do(vec![Action::Remove { path: DROP_IN.path.into() }]) };
+        }
+        return Step { says: DROP_IN.path.to_string(), todo: Todo::Held(why.to_string()) };
     }
     let mut step = file_step(facts, &DROP_IN);
     if let Todo::Do(actions) = &mut step.todo {
@@ -430,11 +508,13 @@ fn systemctl_steps(facts: &Facts, guard: Option<&str>, before: &[Step]) -> Vec<S
         .copied()
         .filter(|u| facts.active.contains(*u) && (!facts.binary_installed || unit_changed(&format!("{UNIT_FOLDER}/{u}"))))
         .collect();
+    let to_disable: Vec<&str> = [GUARD_UNIT].into_iter().filter(|u| guard.is_some() && facts.enabled.contains(*u)).collect();
     let units_written = before.iter().any(|s| s.says.starts_with(UNIT_FOLDER) && matches!(s.todo, Todo::Do(_)));
-    let reload = units_written || !to_enable.is_empty() || !to_start.is_empty() || !to_restart.is_empty();
+    let reload = units_written || !to_disable.is_empty() || !to_enable.is_empty() || !to_start.is_empty() || !to_restart.is_empty();
     let says = "systemd reads the units again".to_string();
     vec![
         Step { says, todo: if reload { Todo::Do(vec![command(SYSTEMCTL, &["daemon-reload"])]) } else { Todo::Already } },
+        systemctl("the first guard no longer starts at boot (never stopped: stopping unloads nothing)", "disable", to_disable),
         systemctl("the units start at every boot", "enable", to_enable),
         systemctl("the services run", "start", to_start),
         systemctl("the services that changed start again", "restart", to_restart),
@@ -452,11 +532,38 @@ fn systemctl(says: &str, verb: &'static str, units: Vec<&str>) -> Step {
     Step { says, todo: Todo::Do(vec![Action::Run { program: SYSTEMCTL, args }]) }
 }
 
+/// `--first-guard-off` when what runs now is exactly the first guard (or
+/// its fallback): its table is taken out, last. Never the gatekeeper's own
+/// rules: those the owner applied and kept.
+fn take_out_the_first_guard() -> Step {
+    Step {
+        says: "the first guard's rules, loaded at this boot, are taken out now (what runs is exactly the first guard, not rules you kept)"
+            .to_string(),
+        todo: Todo::Do(vec![command(NFT, &["delete", "table", "inet", firewall::GUARD_TABLE])]),
+    }
+}
+
+/// What holding the first guard means for the rules in the kernel now.
+fn held_rules_note(facts: &Facts, wish: Wish) -> String {
+    let held = "Held means nothing loads the first guard at boot: not its unit, not NetworkManager's drop-in, not wickd apply-kept (the journal says so at each boot). Holding it unloads nothing:";
+    let now = match (facts.guard_table, wish.first_guard) {
+        (GuardTable::FirstGuard, GuardWish::Off) => "the first guard runs now, so it is taken out as the last step; then the router's own doors answer every network until you apply and keep the gatekeeper.".to_string(),
+        (GuardTable::FirstGuard, _) => format!("the first guard runs now (loaded at this boot) and stays until the next boot. To take it out now: {TURN_OFF}"),
+        (GuardTable::GatekeepersOwn, _) => "the gatekeeper's own rules run now and stay: you applied and kept them, and they load at every boot whether the first guard is held or not.".to_string(),
+        (GuardTable::Absent, _) => "no guard table runs now.".to_string(),
+        (GuardTable::Unknown, _) => "what runs now could not be read (run it with sudo); rules already loaded stay until the next boot.".to_string(),
+    };
+    format!("{held} {now}")
+}
+
 /// What the owner should read before saying yes.
-fn guard_notes(facts: &Facts, guard: Option<String>, guard_files_change: bool) -> Vec<String> {
+fn guard_notes(facts: &Facts, wish: Wish, guard: Option<String>, guard_files_change: bool) -> Vec<String> {
     let mut notes = Vec::new();
     match guard {
-        Some(why) => notes.push(format!("The first guard is not enabled: {why}.")),
+        Some(why) => {
+            notes.push(format!("The first guard is held: {why}."));
+            notes.push(held_rules_note(facts, wish));
+        }
         None if !facts.active.contains(GUARD_UNIT) => notes.push(format!(
             "Read this before the first guard starts: from then on, and at every boot, nothing new comes in from the uplink. SSH answers only from {HOME_BRIDGE}, Tailscale or the console (README, \"Run it on the board\")."
         )),
@@ -575,8 +682,11 @@ pub fn left_to_do(facts: &Facts) -> String {
     )
 }
 
-/// `wickd install [--apply] [--first-guard-anyway]` on this machine.
+/// `wickd install [--apply] [--first-guard-on | --first-guard-off]` on this machine.
 pub fn main(wish: Wish) -> Result<(), String> {
+    if let Some(uninstall) = wish.uninstall {
+        return uninstall::main(wish.apply, uninstall);
+    }
     let facts = look();
     if let Some(why) = refusal(&facts, wish) {
         return Err(why);
@@ -631,6 +741,9 @@ pub fn look() -> Facts {
             facts.found.insert(path.to_string(), found);
         }
     }
+    if systemd && facts.nft {
+        facts.guard_table = guard_table_now();
+    }
     if systemd {
         for unit in UNITS.iter().map(|u| u.source) {
             if systemctl_says("is-enabled", unit, "enabled") {
@@ -683,6 +796,36 @@ fn found_at(path: &Path) -> Option<Found> {
     }
     let text = if meta.is_file() { std::fs::read_to_string(path).unwrap_or_default() } else { String::new() };
     Some(Found { mode: meta.mode() & PERMISSION_BITS, owner: Owner { user: meta.uid(), group: meta.gid() }, text })
+}
+
+/// What runs under the guard's table name now (`nft -j list ruleset`, read-only).
+fn guard_table_now() -> GuardTable {
+    let Ok(out) = clean_command(NFT).args(["-j", "list", "ruleset"]).output() else { return GuardTable::Unknown };
+    match nft::parse_ruleset(&String::from_utf8_lossy(&out.stdout)) {
+        Ok(ruleset) if out.status.success() => guard_table_in(&ruleset),
+        _ => GuardTable::Unknown,
+    }
+}
+
+/// The guard's table in these rules: none, exactly one of the two guard
+/// files install ships (comment for comment, as the gatekeeper tells them
+/// apart), or the gatekeeper's own rules.
+fn guard_table_in(ruleset: &nft::Ruleset) -> GuardTable {
+    if !ruleset.has_table("inet", firewall::GUARD_TABLE) {
+        return GuardTable::Absent;
+    }
+    let mut running: Vec<String> = ruleset.rules_of("inet", firewall::GUARD_TABLE).filter_map(|r| r.comment.clone()).collect();
+    running.sort();
+    let shipped = |file: &Shipped| {
+        let mut comments = nft::comments_in(file.text);
+        comments.sort();
+        comments == running
+    };
+    if GUARD_FILES.iter().any(shipped) {
+        GuardTable::FirstGuard
+    } else {
+        GuardTable::GatekeepersOwn
+    }
 }
 
 /// `systemctl VERB UNIT` printed this word (read-only questions).
@@ -767,7 +910,7 @@ mod tests {
     }
 
     /// The same machine after a good install.
-    fn installed() -> Facts {
+    pub(super) fn installed() -> Facts {
         let mut facts = Facts { group: true, account: Some(WICK), binary_installed: true, ..fresh() };
         for folder in OWN_FOLDERS {
             facts.found.insert(folder.into(), Found { mode: OWN_FOLDER_MODE, owner: WICK, text: String::new() });
@@ -788,15 +931,15 @@ mod tests {
         plan.steps.iter().filter(|s| matches!(s.todo, Todo::Do(_))).map(|s| s.says.as_str()).collect()
     }
 
-    fn commands(plan: &Plan) -> Vec<String> {
+    pub(super) fn commands(plan: &Plan) -> Vec<String> {
         let actions = plan.steps.iter().filter_map(|s| if let Todo::Do(a) = &s.todo { Some(a) } else { None }).flatten();
         actions.map(action_words).collect()
     }
 
     /// Hands that write down what they were asked, and fail on one program.
     #[derive(Default)]
-    struct Recorder {
-        did: Vec<String>,
+    pub(super) struct Recorder {
+        pub(super) did: Vec<String>,
         fail_on: Option<&'static str>,
     }
 
@@ -851,7 +994,7 @@ mod tests {
 
     #[test]
     fn an_installed_machine_has_nothing_to_do() {
-        let plan = plan(&installed(), Wish { apply: true, first_guard_anyway: false });
+        let plan = plan(&installed(), Wish { apply: true, first_guard: GuardWish::AsItIs, uninstall: None });
         assert!(plan.is_done(), "{:?}", to_do(&plan));
         assert!(plan.notes.is_empty(), "{:?}", plan.notes);
         assert!(run(&plan, &mut Recorder::default()).done.is_empty());
@@ -940,7 +1083,7 @@ mod tests {
         upgraded.found.insert(OWN_FOLDERS[0].into(), Found { mode: 0o755, owner: ROOT, text: String::new() });
         machines.push(upgraded);
         for facts in machines {
-            let plan = plan(&facts, Wish { apply: true, first_guard_anyway: true });
+            let plan = plan(&facts, Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
             for step in &plan.steps {
                 if let Todo::Do(actions) = &step.todo {
                     for action in actions {
@@ -1022,14 +1165,14 @@ mod tests {
 
     #[test]
     fn the_anyway_word_enables_the_guard_after_the_warning() {
-        let plan = plan(&Facts { home_bridge: false, ..fresh() }, Wish { apply: true, first_guard_anyway: true });
+        let plan = plan(&Facts { home_bridge: false, ..fresh() }, Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
         assert!(commands(&plan).iter().any(|c| c.starts_with("/usr/bin/systemctl start wick-first-guard.service")));
         assert!(plan.notes.iter().any(|n| n.contains("Read this before the first guard starts")));
     }
 
     #[test]
     fn without_nft_the_guard_is_held_even_with_the_anyway_word() {
-        let plan = plan(&Facts { nft: false, ..fresh() }, Wish { apply: true, first_guard_anyway: true });
+        let plan = plan(&Facts { nft: false, ..fresh() }, Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
         assert!(!commands(&plan).iter().any(|c| c.contains("nft -c") || c.contains("start wick-first-guard")));
         assert!(show(&plan).contains("there is no /usr/sbin/nft"));
     }
@@ -1037,7 +1180,7 @@ mod tests {
     #[test]
     fn without_root_applying_is_refused_before_any_step() {
         let facts = Facts { root: false, ..fresh() };
-        let why = refusal(&facts, Wish { apply: true, first_guard_anyway: false });
+        let why = refusal(&facts, Wish { apply: true, first_guard: GuardWish::AsItIs, uninstall: None });
         assert!(why.is_some_and(|w| w.contains("needs root") && w.contains("Nothing was changed")));
         assert_eq!(refusal(&facts, Wish::default()), None, "showing the plan needs no root");
     }
@@ -1097,5 +1240,170 @@ mod tests {
         let mut built_in: Vec<String> = shipped.iter().map(|f| f.source.to_string()).collect();
         built_in.sort();
         assert_eq!(in_folder, built_in, "every file in server/systemd/ is installed");
+    }
+
+    /// `nft -j list ruleset` with the guard's table holding rules with
+    /// these comments.
+    fn ruleset_with(comments: &[String]) -> nft::Ruleset {
+        let mut items = vec![serde_json::json!({"table": {"family": "inet", "name": firewall::GUARD_TABLE, "handle": 1}})];
+        for (handle, comment) in comments.iter().enumerate() {
+            let rule = serde_json::json!({"family": "inet", "table": firewall::GUARD_TABLE, "chain": "input", "handle": handle + 2, "expr": [], "comment": comment});
+            items.push(serde_json::json!({ "rule": rule }));
+        }
+        nft::parse_ruleset(&serde_json::json!({ "nftables": items }).to_string()).unwrap_or_else(|why| panic!("{why}"))
+    }
+
+    #[test]
+    fn the_first_guard_and_its_fallback_are_told_apart_from_the_gatekeepers_own_rules() {
+        for file in GUARD_FILES {
+            assert_eq!(guard_table_in(&ruleset_with(&nft::comments_in(file.text))), GuardTable::FirstGuard, "{}", file.source);
+        }
+        assert_eq!(guard_table_in(&ruleset_with(&["your door to the printer".to_string()])), GuardTable::GatekeepersOwn);
+        let none = nft::parse_ruleset(r#"{"nftables": []}"#).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(guard_table_in(&none), GuardTable::Absent);
+    }
+
+    /// The guard's unit, installed but held: the state after a first
+    /// install on a machine with no home bridge.
+    fn held() -> Facts {
+        let mut facts = Facts { home_bridge: false, ..installed() };
+        facts.found.remove(DROP_IN.path);
+        facts.enabled.remove(GUARD_UNIT);
+        facts.active.remove(GUARD_UNIT);
+        facts.guard_table = GuardTable::Absent;
+        facts
+    }
+
+    /// (c) `--first-guard-off`: the unit's link and the drop-in go, systemd
+    /// reads the units again, nothing is stopped, and a first guard that
+    /// runs now is taken out last.
+    #[test]
+    fn first_guard_off_takes_away_both_starters_and_then_the_first_guard_that_runs() {
+        let facts = Facts { guard_table: GuardTable::FirstGuard, ..installed() };
+        let off = plan(&facts, Wish { apply: true, first_guard: GuardWish::Off, uninstall: None });
+        assert_eq!(
+            commands(&off),
+            [
+                "remove /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf",
+                "/usr/bin/systemctl daemon-reload",
+                "/usr/bin/systemctl disable wick-first-guard.service",
+                "/usr/sbin/nft delete table inet wick_gatekeeper",
+            ]
+        );
+        let words = show(&off);
+        assert!(words.contains("The first guard is held: you turned it off") && words.contains("taken out as the last step"), "{words}");
+        let kept = plan(
+            &Facts { guard_table: GuardTable::GatekeepersOwn, ..installed() },
+            Wish { apply: true, first_guard: GuardWish::Off, uninstall: None },
+        );
+        assert!(
+            !commands(&kept).iter().any(|c| c.contains("nft delete")),
+            "the gatekeeper's own rules are the owner's: {:?}",
+            commands(&kept)
+        );
+        assert!(show(&kept).contains("the gatekeeper's own rules run now and stay"));
+        for wish in [GuardWish::Off, GuardWish::On, GuardWish::AsItIs] {
+            let all = commands(&plan(&facts, Wish { apply: true, first_guard: wish, uninstall: None })).join("\n");
+            assert!(!all.contains("stop"), "a loaded guard is never stopped to hold it: {all}");
+        }
+        assert!(plan(&held(), Wish { apply: true, first_guard: GuardWish::Off, uninstall: None }).is_done(), "held already: nothing to do");
+    }
+
+    /// (e) The guard's hold: a later run (an upgrade) on a held machine
+    /// never turns the guard on by itself, even once the home bridge is
+    /// there, and says the one command that does.
+    #[test]
+    fn a_held_guard_stays_held_on_an_upgrade_and_the_words_say_how_to_turn_it_on() {
+        for facts in [held(), Facts { home_bridge: true, binary_installed: false, ..held() }] {
+            let plan = plan(&facts, Wish { apply: true, first_guard: GuardWish::AsItIs, uninstall: None });
+            let all = commands(&plan).join("\n");
+            assert!(!all.contains("wick-first-guard"), "{all}");
+            let words = show(&plan);
+            assert!(words.contains("The first guard is held") && words.contains(TURN_ON), "{words}");
+            assert!(words.contains("Holding it unloads nothing"), "{words}");
+        }
+    }
+
+    /// (c) `--first-guard-on` on a held machine: the nft check, the drop-in,
+    /// the unit's link, and the guard started, after the warning.
+    #[test]
+    fn first_guard_on_turns_a_held_guard_on_with_both_starters() {
+        let plan = plan(&held(), Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
+        let all = commands(&plan);
+        for expected in [
+            "/usr/sbin/nft -c -f /usr/lib/wick/first-guard.nft",
+            "write /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf (mode 0644, root's)",
+            "/usr/bin/systemctl enable wick-first-guard.service",
+            "/usr/bin/systemctl start wick-first-guard.service",
+        ] {
+            assert!(all.iter().any(|c| c == expected), "{expected} in {all:#?}");
+        }
+        assert!(plan.notes.iter().any(|n| n.contains("Read this before the first guard starts")));
+    }
+
+    /// The link `systemctl enable` makes is where the unit's `WantedBy=`
+    /// says, and the drop-in is the one that wants the guard: the two
+    /// places boot reads to tell a held guard.
+    #[test]
+    fn the_guards_starters_are_its_units_link_and_the_drop_in_that_wants_it() {
+        let wanted_by = UNITS[0].text.lines().find_map(|l| l.strip_prefix("WantedBy=")).unwrap_or_default();
+        assert_eq!(GUARD_LINK, format!("{UNIT_FOLDER}/{wanted_by}.wants/{GUARD_UNIT}"));
+        assert!(DROP_IN.text.lines().any(|l| l == format!("Wants={GUARD_UNIT}")));
+        assert_eq!(GUARD_STARTERS, [GUARD_LINK, DROP_IN.path]);
+    }
+
+    /// `wickd apply-kept --stage before-network` on a simulated board, as at
+    /// boot, with no kept table of the gatekeeper's: what it said, and its
+    /// journal (every command it runs is journaled).
+    fn boot_with_no_kept_table(board: wick_router::simulated::Simulated, name: &str) -> (Vec<String>, String) {
+        use crate::lifecycle::{Lifecycle, Rules};
+        use std::time::Duration;
+        let folder = scratch(name);
+        let rules = Rules {
+            mode: crate::config::Mode::Apply,
+            keep_window: Duration::from_secs(90),
+            plan_lifetime: Duration::from_secs(900),
+            most_plans: 8,
+            look_cache: Duration::ZERO,
+            agent_autonomy: crate::config::Autonomy::Low,
+            agent_pause: Duration::from_secs(300),
+            without_wicks_firewall: false,
+            answers_kept_most: crate::lifecycle::ANSWERS_KEPT_MOST,
+            survey_kept: crate::lifecycle::SURVEY_KEPT,
+        };
+        let pending = wick_router::applier::Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let journal = wick_router::journal::Journal::in_memory();
+        let started = Lifecycle::start_at_boot(Box::new(board), folder.join("settings"), journal, pending, layouts, rules);
+        let mut life = started.unwrap_or_else(|why| panic!("{why}"));
+        let said = crate::boot::apply_kept(&mut life, &[], Duration::ZERO, crate::boot::Stage::BeforeNetwork);
+        let journal = life.recent(400).join("\n");
+        let _ = std::fs::remove_dir_all(&folder);
+        (said, journal)
+    }
+
+    /// The guard's hold (b4-docs, need 1): install held the first guard (its
+    /// unit is not enabled and NetworkManager's drop-in is not there), and
+    /// the gatekeeper has no kept table. The boot loads no first guard, so
+    /// SSH still answers after a reboot, and the journal says it is held,
+    /// why, and the one command that turns it on.
+    #[test]
+    fn a_boot_where_install_held_the_first_guard_never_loads_it() {
+        use wick_core::Thing;
+        let held = wick_router::simulated::Simulated::new()
+            .without(Thing::File("/etc/systemd/system/sysinit.target.wants/wick-first-guard.service"))
+            .without(Thing::File(DROP_IN.path));
+        let (said, journal) = boot_with_no_kept_table(held, "held-boot");
+        assert!(!journal.contains("nft -f /usr/lib/wick/first-guard"), "a held first guard is never loaded at boot: {journal}");
+        assert!(said[0].contains("the first guard is held") && said[0].contains("--first-guard-on"), "{said:#?}");
+        assert!(journal.contains("apply-kept: gatekeeper: the first guard is held"), "{journal}");
+        let (said, journal) = boot_with_no_kept_table(wick_router::simulated::Simulated::new(), "not-held-boot");
+        assert!(journal.contains("nft -f /usr/lib/wick/first-guard.nft"), "a guard systemd starts is loaded again: {journal}");
+        assert!(said[0].contains("wick's first guard stays"), "{said:#?}");
+        let one = wick_router::simulated::Simulated::new().without(Thing::File(GUARD_LINK));
+        assert!(
+            boot_with_no_kept_table(one, "drop-in-only").1.contains("nft -f /usr/lib/wick/first-guard.nft"),
+            "the drop-in alone starts it"
+        );
     }
 }

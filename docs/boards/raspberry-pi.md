@@ -172,16 +172,25 @@ fresh Pi is not. Do these in this order (unverified: not tried on a Pi).
    by hand moves the Pi's own address. Leave it to the home network's page.
 2. **Install wickd**: copy it to the Pi, then `sudo ./wickd install` (the plan, nothing
    changes) and `sudo ./wickd install --apply` (README, "Run it on the board"). On a Pi with
-   no `br-wick` it puts the first guard's files in place but does not enable or start it,
-   and says why. Then set the password, and start wickd again so it reads it:
+   no `br-wick` it puts the first guard's files in place but **holds** it, and says why:
+   nothing starts it at boot. Then set the password, and start wickd again so it reads it:
    ```sh
    sudo -u wick wickd password --settings /etc/wick
    sudo systemctl restart wickd.service
    ```
-   **The next boot loads the first guard anyway.** Once the password is set, `wickd.json`
-   exists, and at every boot `wick-apply-kept.service` loads the first guard when the
-   gatekeeper has no kept rules, enabled or not (`server/src/boot.rs`, `put_back_guard`).
-   So before you restart the Pi, your way in from step 1 must work.
+   **A held guard stays held across a reboot.** Held means neither of the two things that
+   start the first guard at boot is there: the unit's link
+   (`/etc/systemd/system/sysinit.target.wants/wick-first-guard.service`) and NetworkManager's
+   drop-in (`wick-first-guard.conf`). `wick-apply-kept.service` reads the same two places
+   and, when both are missing, loads no first guard either; its journal says "the first
+   guard is held" at every boot (`server/src/boot.rs`, `put_back_guard`). Both places are
+   root's, so wickd cannot hold the guard by itself. Check it before you go on:
+   ```sh
+   sudo systemctl reboot
+   ssh pi@<the Pi's home address> true        # still answers
+   journalctl -b -u wick-apply-kept.service | grep "first guard is held"
+   sudo nft list tables                       # no inet wick_gatekeeper
+   ```
 3. **Choose the listen address by model** (`listen` and `tls` in `/etc/wick/wickd.json`).
    - **Pi 5 or CM5:** the Tailscale address (or a home address, once `br-wick` exists), with
      `"tls": "auto"`. The pages are served over HTTPS.
@@ -192,48 +201,45 @@ fresh Pi is not. Do these in this order (unverified: not tried on a Pi).
      in clear.
 
    Then `sudo systemctl restart wickd.service`: wickd reads `wickd.json` only when it starts.
-4. **Turn the first guard on** once your way in from step 1 works: `sudo wickd install
-   --apply` once the home network is `br-wick`, or `sudo wickd install --apply
-   --first-guard-anyway` when you reach the Pi over Tailscale or its console. Install checks
-   both guard files with `nft -c -f` before it enables the guard.
+4. **Turn the first guard on** once your way in from step 1 works, whether that is
+   `br-wick`, Tailscale or the console: `sudo wickd install --apply --first-guard-on`.
+   Install checks both guard files with `nft -c -f`, puts the drop-in back, enables the unit
+   and starts it. Only a first install turns it on by itself (when it finds `br-wick`): a
+   later `sudo wickd install --apply`, an upgrade say, leaves a held guard held and says so.
 5. **Check you are still in**: open a new SSH session over the way in from step 1 before you
    close the old one. A session already open keeps working (the guard lets replies through),
    so an open session proves nothing.
-6. **If you are locked out**, at the console (or over Tailscale, if it still answers). The
-   first guard is loaded at boot from three places, so the way back undoes all three:
-   - its own unit, enabled for every boot (`WantedBy=sysinit.target`);
-   - NetworkManager's drop-in, which wants the unit (`Wants=`). It starts the unit at every
-     boot even when the unit is disabled;
-   - `wick-apply-kept.service`, which loads the first guard's file itself when the
-     gatekeeper has no kept rules.
-
-   Paste these, in this order:
+6. **If you are locked out**, at the console (or over Tailscale, if it still answers), run
+   the one command:
    ```sh
-   sudo systemctl disable wick-first-guard.service
-   sudo rm /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf
-   sudo systemctl daemon-reload
-   sudo mv /usr/lib/wick/first-guard-fallback.nft /usr/lib/wick/first-guard-fallback.nft.off
-   sudo mv /usr/lib/wick/first-guard.nft /usr/lib/wick/first-guard.nft.off
-   sudo nft delete table inet wick_gatekeeper
+   sudo wickd install --apply --first-guard-off
    ```
-   The first five make the next boot safe. The last one opens the Pi now. None of them adds a
-   rule, so a session that is open stays open. If the last one says the table does not
-   exist, no guard was loaded: go on. `systemctl mask` is not a way back here: install puts
-   the unit in `/etc/systemd/system`, and `mask` refuses a unit whose file is there.
+   It holds the first guard, and so reaches all three things that load it at boot:
+   - its own unit, enabled for every boot (`WantedBy=sysinit.target`): `systemctl disable
+     wick-first-guard.service` takes away its link in `sysinit.target.wants`;
+   - NetworkManager's drop-in `wick-first-guard.conf`, which wants the unit (`Wants=`) and
+     starts it at every boot even when the unit is disabled: removed, then `systemctl
+     daemon-reload`;
+   - `wick-apply-kept.service`, which loaded the first guard's file itself when the
+     gatekeeper had no kept rules: it now finds both places empty and loads nothing.
+
+   Then, as the last step and only when what runs now is exactly the first guard (or its
+   fallback), it takes it out (`nft delete table inet wick_gatekeeper`), so the Pi answers
+   now, not only after a restart. It never stops the unit: stopping it would unload nothing.
+   If the gatekeeper's own rules run (you applied and kept them), they stay, and they load at
+   every boot from `/etc/wick/nftables/wick_gatekeeper.nft` whether the first guard is held or
+   not: turn the gatekeeper off on its page, or move that file aside. Nothing here adds a
+   rule, so a session that is open stays open.
 
    **Check it after a restart.** `sudo systemctl reboot`, then `sudo nft list tables` shows
-   no `inet wick_gatekeeper`, and SSH answers on the Pi's home address again. The journal of
-   `wick-apply-kept.service` then says the first guard "could not be loaded again": that is
-   the moved file, as wanted.
+   no `inet wick_gatekeeper`, SSH answers on the Pi's home address again, and `journalctl -b
+   -u wick-apply-kept.service` says "the first guard is held".
 
-   **To turn the guard on again later**, run `sudo wickd install --apply` (with
-   `--first-guard-anyway` if there is still no `br-wick`). It puts both files back, and the
-   drop-in and the unit's link with them.
+   **To turn the guard on again later**, `sudo wickd install --apply --first-guard-on`.
 
    **Not tried on a Pi.** These steps are read from `server/src/install.rs`,
-   `server/src/boot.rs`, the units in `server/systemd/` and systemd.unit(5). If you had
-   applied and kept the gatekeeper's own rules, they load at boot too, from
-   `/etc/wick/nftables/wick_gatekeeper.nft`: move that file aside the same way.
+   `server/src/boot.rs`, the units in `server/systemd/` and systemd.unit(5), and shown by
+   install's tests on the recorder and on the simulated machine.
 
 ## 5. The antenna on a Compute Module
 

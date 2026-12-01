@@ -128,6 +128,7 @@ Two answers come from `simulated.rs` itself, not from a file here:
 | `date -u +%Y-%m-%dT%H:%M:%SZ` | `2026-12-01T00:35:58Z`, the board's clock in `timedatectl.txt` when the recordings were made (synthetic) |
 | `ls -1 -- <folder>` | the names of the files the simulated machine keeps in that folder (written by plans or tests), or `ls`'s "No such file or directory" failure when there are none |
 | `/proc/sys/net/netfilter/nf_conntrack_count` and `_max` | `4` and `262144` (the kernel's default limit on a board with this much memory), matching `proc-net-nf-conntrack.txt` (synthetic) |
+| `/proc/sys/net/ipv4/conf/all/ignore_routes_with_linkdown` | `0`, the kernel's default (`Documentation/networking/ip-sysctl.rst`); not recorded on the board (synthetic) |
 | `/etc/rsyslog.conf` | two lines: a synthetic note and Ubuntu's `$IncludeConfig /etc/rsyslog.d/*.conf`; rsyslog 8.2312 is installed on the board (recorded 2026-12-01), the file was not recorded |
 | `/etc/ssh/sshd_config` | two lines: a synthetic note and Ubuntu's `Include /etc/ssh/sshd_config.d/*.conf`; sshd listens on port 22 in `ss-tuanp.txt`, the file was not recorded (round-4 LN-5) |
 | `/etc/passwd` | a synthetic note, `root` and `ubuntu` (the first user of Ubuntu's images), so the lab can plan SSH keys; not the board's accounts |

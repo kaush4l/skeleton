@@ -15,7 +15,9 @@
 //! (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric,
 //! ipv6.route-metric connection show <profile>`), the IPv4 routes (each uplink's road to the
 //! internet, and the shared road), the multipath hash setting
-//! (`/proc/sys/net/ipv4/fib_multipath_hash_policy`) and, when the owner
+//! (`/proc/sys/net/ipv4/fib_multipath_hash_policy`), whether a road whose
+//! link is down is skipped (`/proc/sys/net/ipv4/conf/all/ignore_routes_with_linkdown`)
+//! and, when the owner
 //! turns it on, the internet check through each uplink.
 //!
 //! What Apply does: one step per uplink whose cost changes, `nmcli connection
@@ -26,9 +28,13 @@
 //! down); undo sets the cost back as it was read (`""` for NetworkManager's
 //! default) and reapplies. Sharing is one step: `sysctl -w
 //! net.ipv4.fib_multipath_hash_policy=1` (conversations told apart by ports
-//! too) and `ip route replace default proto static metric <cost> nexthop via
-//! <gw> dev <if> weight <w> ...`; undo deletes that road (or puts back the
-//! one that was there) and the hash setting as it was. Never per packet.
+//! too), `sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=1` (new
+//! conversations skip an uplink whose link is down: the shared road is
+//! wick's, NetworkManager does not take it away, and the kernel only flags
+//! that next hop `linkdown`; NET-20) and `ip route replace default proto
+//! static metric <cost> nexthop via <gw> dev <if> weight <w> ...`; undo
+//! deletes that road (or puts back the one that was there) and both settings
+//! as they were. Never per packet.
 //! With two or more uplinks listed, one more step gives each its own road
 //! back ([`super::roads_back`]): `ip route replace default via <gw> dev <if>
 //! table <n> proto static` and `ip rule add priority <n> from <address>
@@ -49,16 +55,22 @@ use crate::programs::{ip, nmcli, wickd};
 /// 0 addresses only, 1 addresses and ports.
 const HASH_POLICY: &str = "/proc/sys/net/ipv4/fib_multipath_hash_policy";
 
+/// Whether the kernel skips a road whose link is down (no carrier) when it
+/// chooses one: 0 no (the kernel's default), 1 yes. `all` is enough: the
+/// kernel takes it or the interface's own (`IN_DEV_ORCONF`).
+const LINKDOWN: &str = "/proc/sys/net/ipv4/conf/all/ignore_routes_with_linkdown";
+
 pub const WAY: WayAbout = WayAbout {
     job: "load-balancing",
     id: "route-metric",
     title: "Route costs through NetworkManager",
-    trade_off: "Simple and built from what is there: failover happens in the kernel the moment a link goes down, with nothing to install; an uplink whose link stays up while its internet is dead is taken out by the next plan its health checks lead to, not by the kernel, and a shared road must be planned again when an uplink's next router changes.",
+    trade_off: "Simple and built from what is there: failover happens in the kernel the moment a link goes down, and a shared road skips that uplink at once (sharing turns on the kernel's ignore_routes_with_linkdown), with nothing to install; an uplink whose link stays up while its internet is dead is taken out by the next plan its health checks lead to, not by the kernel, and a shared road must be planned again when an uplink's next router changes.",
     reads: &[
         nmcli::READ_DEVICE_LIST,
         nmcli::READ_METRIC,
         ip::READ_ROUTES_V4,
         Allow::File { path: HASH_POLICY },
+        Allow::File { path: LINKDOWN },
         curl::READ_PROBE,
         Allow::File { path: wickd::HEALTH_RESULTS },
         ip::READ_ADDRESSES,
@@ -87,6 +99,10 @@ pub const WAY: WayAbout = WayAbout {
         Change::high(
             Allow::Program { program: "sysctl", args: &["-w", "net.ipv4.fib_multipath_hash_policy=*"] },
             "chooses whether ports count when spreading conversations; open ones may move once",
+        ),
+        Change::high(
+            Allow::Program { program: "sysctl", args: &["-w", "net.ipv4.conf.all.ignore_routes_with_linkdown=*"] },
+            "chooses whether new conversations skip an uplink whose link is down (its cable out, its Wi-Fi gone)",
         ),
         Change::high(
             Allow::Program { program: "ip", args: &["route", "replace", "default", "via", "?", "dev", "*", "table", "*", "proto", "static"] },
@@ -176,6 +192,7 @@ impl Way<LoadBalancing> for RouteMetric {
             nmcli::device_list(),
             ip::routes_v4(),
             Look::file(HASH_POLICY),
+            Look::file(LINKDOWN),
             Look::file(wickd::HEALTH_RESULTS),
             ip::addresses(),
             ip::rules_v4(),
@@ -280,7 +297,7 @@ impl Way<LoadBalancing> for RouteMetric {
             Some(SharedRoad { cost: r.metric.unwrap_or(0), hops: r.nexthops.iter().map(hop).collect::<Option<Vec<_>>>()? })
         });
         seen.shared = facts.shared.clone();
-        seen.hash_policy = answers.text(&Look::file(HASH_POLICY)).and_then(|t| t.trim().parse().ok());
+        read_kernel_settings(&mut seen, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
         for uplink in &seen.uplinks {
             let first = interfaces.iter().filter(|i| i.ifname == uplink.interface).flat_map(|i| &i.addr_info).find(|a| a.family == "inet");
@@ -331,6 +348,12 @@ impl Way<LoadBalancing> for RouteMetric {
             problems.push(Problem::about(
                 "share",
                 format!("The multipath hash setting ({HASH_POLICY}) could not be read, so a change to the shared road could not be undone exactly."),
+            ));
+        }
+        if new.share && seen.ignore_linkdown.is_none() {
+            problems.push(Problem::about(
+                "share",
+                format!("The setting that skips an uplink whose link is down ({LINKDOWN}) could not be read, so turning it on for the shared road could not be undone exactly."),
             ));
         }
         for member in &new.uplinks {
@@ -482,6 +505,14 @@ fn upstream_of(checks: &[BoundCheck], interface: &str) -> Option<super::Upstream
     })
 }
 
+/// The two kernel settings sharing changes, as read: the multipath hash and
+/// whether a road whose link is down is skipped. Not known when unreadable.
+fn read_kernel_settings(seen: &mut Seen, answers: &Answers) {
+    let number = |path: &str| answers.text(&Look::file(path)).and_then(|t| t.trim().parse().ok());
+    seen.hash_policy = number(HASH_POLICY);
+    seen.ignore_linkdown = number(LINKDOWN);
+}
+
 /// The step that puts in, changes or removes the shared road.
 fn sharing(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
     let hops: Vec<Hop> = if new.share {
@@ -528,6 +559,8 @@ fn sharing(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
         Command::program_with("ip", ["route", "del", "default", "proto", "static", "metric", &cost.to_string()].map(String::from).to_vec())
     };
     let hash = |value: u8| Command::program_with("sysctl", vec!["-w".into(), format!("net.ipv4.fib_multipath_hash_policy={value}")]);
+    let linkdown =
+        |value: u8| Command::program_with("sysctl", vec!["-w".into(), format!("net.ipv4.conf.all.ignore_routes_with_linkdown={value}")]);
     match (&wanted, &facts.shared) {
         (Some(road), before) => {
             let names: Vec<&str> = road.hops.iter().map(|h| h.interface.as_str()).collect();
@@ -536,12 +569,22 @@ fn sharing(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
             if hash_was != Some(1) {
                 step = step.run(hash(1));
             }
+            // The kernel weighs a multipath road's next hops when the road
+            // is made and when a link goes down or up, not when this setting
+            // is written (fib_rebalance), so it is turned on first (NET-20).
+            let linkdown_was = seen.ignore_linkdown;
+            if linkdown_was != Some(1) {
+                step = step.run(linkdown(1));
+            }
             step = step.run(replace(road));
             step = match before {
                 Some(old) if old.cost == road.cost => step.undo(replace(old)),
                 Some(old) => step.undo(delete(road.cost)).undo(replace(old)),
                 None => step.undo(delete(road.cost)),
             };
+            if let (Some(old), true) = (linkdown_was, linkdown_was != Some(1)) {
+                step = step.undo(linkdown(old));
+            }
             if let (Some(old), true) = (hash_was, hash_was != Some(1)) {
                 step = step.undo(hash(old));
             }
@@ -659,15 +702,41 @@ mod tests {
     /// Two uplinks (synthetic), with the health results file given, and the
     /// multipath hash setting readable or not.
     fn two_uplinks_on(shared: bool, health: Option<String>, hash_readable: bool) -> Concept {
-        let devices = "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:connected:wired-uplink\nwlp3s0:wifi:unmanaged:\n";
-        let mut routes = String::from(
-            r#"[{"dst":"default","gateway":"192.168.8.1","dev":"wlx020000000a90","protocol":"dhcp","metric":100,"flags":[]},{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":101,"flags":[]}"#,
-        );
+        two_uplinks_seen(shared, health, hash_readable, End0::Up, None)
+    }
+
+    /// Whether end0's cable is in, as NetworkManager and the kernel show it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum End0 {
+        Up,
+        /// The cable is out: NetworkManager says "unavailable", and the
+        /// kernel flags the shared road's next hop through end0 `linkdown`
+        /// (its own road through end0 is gone).
+        LinkDown,
+    }
+
+    /// Two uplinks (synthetic), with end0's link up or down, and the
+    /// linkdown setting answering `linkdown` (the simulated machine's when
+    /// none is given).
+    fn two_uplinks_seen(shared: bool, health: Option<String>, hash_readable: bool, end0: End0, linkdown: Option<Answer>) -> Concept {
+        let down = end0 == End0::LinkDown;
+        let devices = if down {
+            "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:unavailable:wired-uplink\nwlp3s0:wifi:unmanaged:\n"
+        } else {
+            "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:connected:wired-uplink\nwlp3s0:wifi:unmanaged:\n"
+        };
+        let mut routes =
+            String::from(r#"[{"dst":"default","gateway":"192.168.8.1","dev":"wlx020000000a90","protocol":"dhcp","metric":100,"flags":[]}"#);
+        if !down {
+            routes.push_str(r#",{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":101,"flags":[]}"#);
+        }
         if shared {
-            routes.push_str(r#",{"dst":"default","protocol":"static","metric":50,"flags":[],"nexthops":[{"gateway":"192.168.8.1","dev":"wlx020000000a90","weight":1,"flags":[]},{"gateway":"198.51.100.1","dev":"end0","weight":2,"flags":[]}]}"#);
+            let end0_flags = if down { r#"["linkdown"]"# } else { "[]" };
+            routes.push_str(&format!(r#",{{"dst":"default","protocol":"static","metric":50,"flags":[],"nexthops":[{{"gateway":"192.168.8.1","dev":"wlx020000000a90","weight":1,"flags":[]}},{{"gateway":"198.51.100.1","dev":"end0","weight":2,"flags":{end0_flags}}}]}}"#));
         }
         routes.push(']');
         let answer = move |way: &WayAbout, look: &Look| match look {
+            _ if look == &Look::file(LINKDOWN) && linkdown.is_some() => linkdown.clone().unwrap_or(Answer::NoSuchFile),
             _ if look == &nmcli::device_list() => Answer::Text(devices.into()),
             _ if look == &ip::routes_v4() => Answer::Text(routes.clone()),
             _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => {
@@ -814,12 +883,17 @@ mod tests {
             shown(&steps[5].commands),
             [
                 "sysctl -w net.ipv4.fib_multipath_hash_policy=1",
+                "sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=1",
                 "ip route replace default proto static metric 50 nexthop via 192.168.8.1 dev wlx020000000a90 weight 1 nexthop via 198.51.100.1 dev end0 weight 2",
             ]
         );
         assert_eq!(
             shown(&steps[5].undo),
-            ["ip route del default proto static metric 50", "sysctl -w net.ipv4.fib_multipath_hash_policy=0"]
+            [
+                "ip route del default proto static metric 50",
+                "sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=0",
+                "sysctl -w net.ipv4.fib_multipath_hash_policy=0",
+            ]
         );
         assert_eq!(proposal.impact(), Impact::High, "sharing is an advanced switch and moves traffic");
     }
@@ -842,5 +916,44 @@ mod tests {
         let said: String =
             propose(&adopted(), &[("uplinks", "wlx020000000a90"), ("share", "on")]).problems().iter().map(|p| p.says.clone()).collect();
         assert!(said.contains("at least two uplinks"), "{said}");
+    }
+
+    /// NET-20: a shared road is one route wick adds, so when an uplink's
+    /// cable is pulled the kernel only flags that next hop `linkdown`; with
+    /// `ignore_routes_with_linkdown` at its default 0 it keeps sending new
+    /// conversations there. Sharing turns it on, before the road is made,
+    /// and undo puts it back as it was.
+    #[test]
+    fn sharing_skips_an_uplink_whose_link_is_down_and_undo_puts_the_setting_back() {
+        let typed = [("uplinks", "wlx020000000a90\nend0 weight 2"), ("share", "on")];
+        let proposal = propose(&two_uplinks(false), &typed);
+        let step = proposal.plan().steps.last().cloned().unwrap_or_else(|| Step::new("none"));
+        let commands = shown(&step.commands);
+        let at = |c: &str| commands.iter().position(|x| x == c);
+        let on = "sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=1";
+        assert!(at(on).is_some(), "the sharing step turns the setting on: {commands:?}");
+        assert!(at(on) < commands.iter().position(|c| c.starts_with("ip route replace")), "before the road is made: {commands:?}");
+        assert!(shown(&step.undo).contains(&"sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=0".to_string()), "{:?}", step.undo);
+        for command in step.commands.iter().chain(&step.undo) {
+            assert!(Simulated::new().run(&WAY, command).is_ok(), "declared: {}", command.short());
+        }
+
+        let already = two_uplinks_seen(false, None, true, End0::Up, Some(Answer::Text("1\n".into())));
+        let step = propose(&already, &typed).plan().steps.last().cloned().unwrap_or_else(|| Step::new("none"));
+        assert!(!shown(&step.commands).iter().chain(&shown(&step.undo)).any(|c| c.contains("linkdown")), "already on: nothing to write");
+
+        let unread = two_uplinks_seen(false, None, true, End0::Up, Some(Answer::Failed("Permission denied".into())));
+        let said: String = propose(&unread, &typed).problems().iter().map(|p| p.says.clone()).collect();
+        assert!(said.contains("ignore_routes_with_linkdown") && said.contains("undone exactly"), "{said}");
+    }
+
+    #[test]
+    fn the_page_says_a_shared_uplink_whose_link_is_down_is_skipped() {
+        let on = two_uplinks_seen(true, None, true, End0::LinkDown, Some(Answer::Text("1\n".into())));
+        let page = on.page().labels().join("\n");
+        assert!(page.contains("end0's link is down: new conversations skip it"), "{page}");
+        let off = two_uplinks_seen(true, None, true, End0::LinkDown, Some(Answer::Text("0\n".into())));
+        let page = off.page().labels().join("\n");
+        assert!(page.contains("end0's link is down, but new conversations still go to it"), "{page}");
     }
 }
