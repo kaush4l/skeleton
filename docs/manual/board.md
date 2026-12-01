@@ -100,15 +100,14 @@ which is not a job: any job may use the same facts the same way.
 The only way. It asks in two rounds: first the machine's name, `iw phy`,
 `iw dev`, `ip -j link`, the folders of lights and heat sensors (`ls -1`)
 and `config.txt`; then, from those answers, each radio's, port's, light's
-and sensor's own files. It needs nothing installed: without `iw` (Ubuntu
-Server for Raspberry Pi does not install it) the radios card says why the
-radios are not known, and the rest of the page still works. It changes
-nothing.
+and sensor's own files, and each port's link modes (`ethtool <port>`). It
+needs nothing installed: without `iw` (Ubuntu Server for Raspberry Pi does
+not install it) the radios card says why the radios are not known, without
+`ethtool` each port's top speed says why it is not known, and the rest of
+the page still works. It changes nothing.
 
 What it cannot do: tell whether a cable is on an antenna socket (no radio
-can); tell the top speed of a port on a board wick does not know (the
-kernel reports only the agreed speed); read Wi-Fi 7 (EHT) widths such as
-320 MHz.
+can); read Wi-Fi 7 (EHT) widths such as 320 MHz.
 
 ## What this page shows
 
@@ -122,14 +121,15 @@ kernel reports only the agreed speed); read Wi-Fi 7 (EHT) widths such as
   radar, the widths). For a known board, its own Wi-Fi chip and antenna,
   and for a Compute Module the antenna `config.txt` chooses.
 - **Cable ports**: each port, where it sits, whether a cable is in, the
-  speed agreed now, its driver, and whether it was found by the kernel's
-  files or by its name. For a known board, its own port's top speed.
+  speed agreed now, its top speed (the fastest link mode ethtool lists for
+  it, like `1000baseT/Full`: 1000 Mbit/s), its driver, and whether it was
+  found by the kernel's files or by its name. For a known board, also its
+  own port's top speed from the board's papers.
 - **Little lights (LEDs)**: each light, on or off, and what makes it light
   up.
 - **Heat sensors**: each sensor, what it measures and how hot it is, marked
   hot from "Hot from".
-- **Not here**: changing the antenna, the top speed of an unknown board's
-  port, Wi-Fi 7 widths.
+- **Not here**: changing the antenna, Wi-Fi 7 widths.
 
 ## What this job measures
 

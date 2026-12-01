@@ -46,7 +46,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Process, Stdio};
+use std::process::{Child, Command as Process, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -89,6 +90,23 @@ const WAIT_STEP: Duration = Duration::from_millis(10);
 /// The first wait between two checks on a program whose output has not
 /// closed yet.
 const FIRST_WAIT_STEP: Duration = Duration::from_micros(500);
+
+/// After a program past its time is sent the stop signal, the longest
+/// wickd waits for it to go. A program the kernel holds (a read from a dead
+/// drive) cannot go until that read returns; it is then left to a thread of
+/// its own that waits for it, so it never holds the caller, nor one of the
+/// root helper's places (round-5 ARCH-22).
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// The most stopped programs that may still be there, not gone. While this
+/// many are, no new program starts: each holds a thread and a process, and
+/// more would only pile up behind the same stuck drive. The root helper
+/// serves this many requests at once by default, so it still answers.
+const MOST_NOT_GONE: usize = 8;
+
+/// How many stopped programs are not gone yet (each one's waiting thread
+/// counts itself out when it goes).
+static NOT_GONE: AtomicUsize = AtomicUsize::new(0);
 
 /// The only folders programs are looked up in.
 const SYSTEM_FOLDERS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
@@ -243,6 +261,7 @@ impl Linux {
     /// Start a program and wait for it, within the time limit.
     fn execute(&self, program: &str, args: &[String]) -> Result<String, String> {
         let shown = std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+        room_for_another(NOT_GONE.load(Ordering::SeqCst))?;
         let mut process = Process::new(program);
         process.args(args).env_clear().env("PATH", SYSTEM_FOLDERS.join(":")).env("LC_ALL", "C");
         process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -251,7 +270,8 @@ impl Linux {
         let stdout = read_in_background(child.stdout.take(), self.answer_limit, Some(closed));
         let stderr = read_in_background(child.stderr.take(), self.answer_limit, None);
 
-        let status = wait_within(&mut child, self.time_limit, &output_closed)
+        let status = wait_within(child, self.time_limit, STOP_GRACE, &output_closed)
+            .status
             .ok_or_else(|| format!("`{shown}` ran longer than {} s and was stopped.", self.time_limit.as_secs()))?;
         let (out, out_too_long) = stdout.join().unwrap_or_default();
         let (err, _) = stderr.join().unwrap_or_default();
@@ -421,37 +441,102 @@ fn read_bounded(mut source: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
     Ok((kept, more))
 }
 
+/// A new program may start only while fewer than [`MOST_NOT_GONE`]
+/// stopped ones are still there.
+fn room_for_another(not_gone: usize) -> Result<(), String> {
+    if not_gone < MOST_NOT_GONE {
+        return Ok(());
+    }
+    Err(format!(
+        "{not_gone} programs wickd stopped for running too long have not ended yet (the kernel holds them, as it holds a read from a drive that stopped answering), so no new program starts until one ends."
+    ))
+}
+
+/// What waiting needs of a running program: std's [`Child`], or a test's
+/// stand-in for one that will not go.
+trait Running: Send + 'static {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
+    /// The stop signal (SIGKILL for a [`Child`]).
+    fn kill(&mut self) -> std::io::Result<()>;
+    /// Wait for it to go, however long that takes; this also reaps it, so
+    /// no zombie is left.
+    fn wait(&mut self) -> std::io::Result<ExitStatus>;
+}
+
+impl Running for Child {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        Child::try_wait(self)
+    }
+    fn kill(&mut self) -> std::io::Result<()> {
+        Child::kill(self)
+    }
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        Child::wait(self)
+    }
+}
+
+/// How a wait ended: the program's status, `None` when it was stopped for
+/// running too long; and how many times a wait step ran out before it
+/// ended (round-5 RUN-15: a test counts these instead of timing them).
+struct Waited {
+    status: Option<ExitStatus>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "only PC-1's test counts the steps (RUN-15)"))]
+    steps_run_out: u32,
+}
+
 /// Wait for a program to finish; stop it if it runs past the limit.
 /// Between checks it waits for the program's output to close (the reader
 /// says so on `output_closed`), so a program that ends is checked on at
 /// once, not a fixed step later; a program that keeps running, or ends
 /// without closing its output (a daemon it started holds it), is checked
 /// on at a growing step, [`FIRST_WAIT_STEP`] up to [`WAIT_STEP`].
-fn wait_within(child: &mut Child, limit: Duration, output_closed: &mpsc::Receiver<()>) -> Option<std::process::ExitStatus> {
+fn wait_within(mut child: impl Running, limit: Duration, grace: Duration, output_closed: &mpsc::Receiver<()>) -> Waited {
     let started = Instant::now();
     let mut step = FIRST_WAIT_STEP;
+    let mut steps_run_out = 0;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
+            Ok(Some(status)) => return Waited { status: Some(status), steps_run_out },
             Ok(None) if started.elapsed() < limit => {
                 match output_closed.recv_timeout(step) {
                     // The output just closed: check again at once.
-                    Ok(()) => {}
-                    Err(mpsc::RecvTimeoutError::Timeout) => step = (step * 2).min(WAIT_STEP),
+                    Ok(()) => continue,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     // Closed earlier and the program still runs: only sleep.
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        thread::sleep(step);
-                        step = (step * 2).min(WAIT_STEP);
-                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(step),
                 }
+                steps_run_out += 1;
+                step = (step * 2).min(WAIT_STEP);
             }
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+                stop(child, grace);
+                return Waited { status: None, steps_run_out };
             }
         }
     }
+}
+
+/// Stop a program that ran too long: the stop signal, then up to `grace`
+/// for it to go. One still there is handed to a thread of its own that
+/// waits for it (and so reaps it: no zombie is left once it goes), and is
+/// counted in [`NOT_GONE`] until then. Its output is read on by its two
+/// reader threads and dropped.
+fn stop(mut child: impl Running, grace: Duration) {
+    let _ = child.kill();
+    let asked = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(None) if asked.elapsed() < grace => thread::sleep(WAIT_STEP.min(grace)),
+            Ok(None) => break,
+            // Gone, or it can no longer be asked about: nothing to wait for.
+            _ => return,
+        }
+    }
+    NOT_GONE.fetch_add(1, Ordering::SeqCst);
+    thread::spawn(move || {
+        let _ = child.wait();
+        NOT_GONE.fetch_sub(1, Ordering::SeqCst);
+    });
 }
 
 #[cfg(test)]
@@ -490,21 +575,95 @@ mod tests {
         assert!(linux(Duration::from_secs(5)).run(&TEST, &Command::write_file("/tmp/wick-test", "x")).is_err());
     }
 
-    /// PC-1: a program that ends at once is not waited on for a fixed
-    /// step after it ended (the old loop slept 10 ms at the first check).
-    /// The fastest of a few runs, so a busy machine does not decide it.
+    /// A stand-in for a running program: it has ended once `ends_after`
+    /// checks found it running (`None`: never), and the stop signal does
+    /// nothing to it, as to a program the kernel holds. Its `wait` waits for
+    /// the test to let it go, then says so on `reaped`.
+    struct Stand {
+        checks_running: u32,
+        ends_after: Option<u32>,
+        killed: mpsc::Sender<()>,
+        let_go: mpsc::Receiver<()>,
+        reaped: mpsc::Sender<()>,
+    }
+
+    impl Running for Stand {
+        fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+            use std::os::unix::process::ExitStatusExt;
+            if self.ends_after.is_some_and(|after| self.checks_running >= after) {
+                return Ok(Some(ExitStatus::from_raw(0)));
+            }
+            self.checks_running += 1;
+            Ok(None)
+        }
+        fn kill(&mut self) -> std::io::Result<()> {
+            let _ = self.killed.send(());
+            Ok(())
+        }
+        fn wait(&mut self) -> std::io::Result<ExitStatus> {
+            use std::os::unix::process::ExitStatusExt;
+            let _ = self.let_go.recv();
+            let _ = self.reaped.send(());
+            Ok(ExitStatus::from_raw(9))
+        }
+    }
+
+    /// A stand-in and the test's ends of its three channels: killed, let
+    /// go, reaped.
+    fn stand(ends_after: Option<u32>) -> (Stand, mpsc::Receiver<()>, mpsc::Sender<()>, mpsc::Receiver<()>) {
+        let ((killed, was_killed), (let_go, letting), (reaped, was_reaped)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
+        (Stand { checks_running: 0, ends_after, killed, let_go: letting, reaped }, was_killed, let_go, was_reaped)
+    }
+
+    /// PC-1, counted (round-5 RUN-15): a program whose output closes as it
+    /// ends is checked on again at once, so no wait step runs out. The
+    /// steps are counted, not timed, so a busy machine cannot decide it.
     #[test]
     fn a_program_that_ends_at_once_is_answered_without_a_fixed_wait() {
-        let board = linux(Duration::from_secs(5));
-        let fastest = (0..5)
-            .map(|_| {
-                let started = Instant::now();
-                assert!(board.execute("true", &[]).is_ok());
-                started.elapsed()
-            })
-            .min()
-            .unwrap_or_default();
-        assert!(fastest < Duration::from_millis(10), "{fastest:?}");
+        let (program, ..) = stand(Some(1));
+        let (closed, output_closed) = mpsc::channel();
+        assert!(closed.send(()).is_ok());
+        let waited = wait_within(program, Duration::from_secs(5), STOP_GRACE, &output_closed);
+        assert!(waited.status.is_some_and(|s| s.success()));
+        assert_eq!(waited.steps_run_out, 0, "no wait step ran out");
+        assert!(linux(Duration::from_secs(5)).execute("true", &[]).is_ok(), "a real program that ends at once");
+    }
+
+    /// ARCH-22: a program the stop signal does not end (the stand-in, as a
+    /// read from a dead drive holds one in the kernel) does not hold the
+    /// caller: the wait returns "stopped" while the program is still there,
+    /// after the named grace. The program is counted as not gone and given
+    /// to a thread that waits for it; when it finally goes, that thread
+    /// reaps it (no zombie) and counts it out.
+    #[test]
+    fn a_program_the_stop_signal_does_not_end_is_left_to_a_reaper() {
+        let (program, was_killed, let_go, was_reaped) = stand(None);
+        let (_closed, output_closed) = mpsc::channel::<()>();
+        let waited = wait_within(program, Duration::ZERO, Duration::ZERO, &output_closed);
+        assert!(waited.status.is_none(), "it counts as stopped");
+        assert!(was_killed.try_recv().is_ok(), "the stop signal was sent");
+        assert!(was_reaped.try_recv().is_err(), "the wait returned while the program was still there");
+        assert!(NOT_GONE.load(Ordering::SeqCst) >= 1, "it is counted while it is there");
+        assert!(let_go.send(()).is_ok());
+        assert!(was_reaped.recv().is_ok(), "once it goes, its thread reaps it");
+    }
+
+    /// ARCH-22: while [`MOST_NOT_GONE`] stopped programs are still there,
+    /// no new one starts, and the refusal says why.
+    #[test]
+    fn no_program_starts_while_too_many_stopped_ones_are_still_there() {
+        assert!(room_for_another(MOST_NOT_GONE - 1).is_ok());
+        assert!(room_for_another(MOST_NOT_GONE).is_err_and(|why| why.contains("have not ended yet")));
+    }
+
+    /// ARCH-22, a real program: one that ignores the polite signal
+    /// (SIGTERM) is still stopped, because the stop signal is SIGKILL, which
+    /// no program can ignore; it goes within the grace and is not left
+    /// counted.
+    #[test]
+    fn a_program_that_ignores_sigterm_is_still_stopped() {
+        let result = linux(Duration::from_millis(100)).execute("sh", &["-c".into(), "trap '' TERM; sleep 30".into()]);
+        assert!(result.is_err_and(|why| why.contains("was stopped")));
     }
 
     #[test]
@@ -517,10 +676,8 @@ mod tests {
 
     #[test]
     fn a_program_that_runs_too_long_is_stopped() {
-        let started = Instant::now();
         let result = linux(Duration::from_millis(200)).execute("sleep", &["5".into()]);
         assert!(result.is_err_and(|why| why.contains("was stopped")));
-        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

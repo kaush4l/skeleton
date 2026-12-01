@@ -32,8 +32,8 @@
 //! from the thermal zones (`/sys/class/thermal/thermal_zone*/{type,temp}`,
 //! millidegrees Celsius, Documentation/ABI/testing/sysfs-class-thermal).
 //!
-//! What is read: only files and the two read-only programs `iw phy`, `iw
-//! dev`, `ip -j link` and `ls`, as [`READS`] lists them. What it changes:
+//! What is read: only files and the read-only programs `iw phy`, `iw
+//! dev`, `ip -j link`, `ls` and `ethtool <port>`, as [`READS`] lists them. What it changes:
 //! nothing. A Compute Module's antenna choice is read from `config.txt`,
 //! never written.
 
@@ -78,6 +78,7 @@ pub const READS: &[Allow] = &[
     ports::READ_NET_UEVENT,
     ports::READ_NET_DEVICE,
     ports::READ_NET_SPEED,
+    ports::READ_LINK_MODES,
     sensors::READ_LED_LIST,
     sensors::READ_LED_BRIGHTNESS,
     sensors::READ_LED_TRIGGER,
