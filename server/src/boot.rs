@@ -925,24 +925,79 @@ mod tests {
         assert!(!ids.iter().any(|id| ["system", "software", "backup", "blocklist"].contains(id)));
     }
 
-    /// The server keeps no list of job ids of its own (round-2 judging,
-    /// CD-01): whether a job's work survives a restart, which card of
-    /// wickd's facts its page shows and what wickd does after its plan is
-    /// kept are all in the job's declaration (`About::wickd`). This fails
-    /// if a job's id comes back as a string in the code of the three files
-    /// that used to keep such lists (a page link, `Action::open("...")`, is
-    /// navigation, not a fact about the job, and is allowed).
+    /// The server keeps no list of job ids of its own (round-2 judging
+    /// CD-01, round-3 CD3-11): whether a job's work survives a restart,
+    /// which card of wickd's facts its page shows and what wickd does after
+    /// its plan is kept are all in the job's declaration (`About::wickd`).
+    /// Every server file is read (not three, as before), outside its tests;
+    /// a page link (`Action::open("...")`) is navigation, not a fact about
+    /// the job. What still names a job is listed below, each with why, so
+    /// the list can only shrink: a new mention fails here.
     #[test]
     fn the_server_keeps_no_list_of_job_ids_of_its_own() {
-        let files =
-            [("boot.rs", include_str!("boot.rs")), ("lifecycle.rs", include_str!("lifecycle.rs")), ("pages.rs", include_str!("pages.rs"))];
+        // (file, what it names, how often, why it may)
+        let known: &[(&str, &str, usize, &str)] = &[
+            ("account.rs", "\"admin-access\"", 2, "the account forms are shown inside the Admin access page (page ids)"),
+            ("listen.rs", "\"admin-access\"", 2, "wickd's own reads (the listen check) run as admin access's ways"),
+            (
+                "schedule.rs",
+                "\"schedules\"",
+                1,
+                "schedule::JOB, still read by pages.rs; schedule.rs itself finds the job by its declaration",
+            ),
+            ("reset.rs", "\"usage\"", 1, "a state folder's name (/var/lib/wick/usage), not the job"),
+            ("reset.rs", "\"schedules\"", 1, "a state folder's name (/var/lib/wick/schedules), not the job"),
+            ("reset.rs", "\"hosting\"", 1, "a settings folder's name (/etc/wick/hosting), not the job"),
+            ("backups.rs", "\"backup\"", 2, "the upload form's field name, not the job"),
+        ];
         let ids: Vec<&str> = wick_router::registry::built().iter().map(|c| c.about().id).collect();
-        for (name, text) in files {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<_> = std::fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        files.sort();
+        assert!(files.len() > 20, "every server file is read: {files:?}");
+        // The job modules the server still reaches into, each for a card or
+        // a route of wickd's own (CD3-11: to become an interface the job
+        // provides). The list can only shrink.
+        let reaches: &[(&str, &str)] = &[
+            ("account.rs", "admin_access"),
+            ("account.rs", "devices"),
+            ("account.rs", "system"),
+            ("backups.rs", "backup"),
+            ("graphs.rs", "usage"),
+            ("health.rs", "health_checks"),
+            ("listen.rs", "admin_access"),
+            ("new_end.rs", "tunnel"),
+            ("pages.rs", "system"),
+            ("schedule.rs", "schedules"),
+        ];
+        let mut found: Vec<(String, String)> = Vec::new();
+        for path in files.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for module in code.split("wick_router::jobs::").skip(1) {
+                let module: String = module.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+                if name != "handler_tests.rs" && !module.is_empty() && !found.contains(&(name.clone(), module.clone())) {
+                    found.push((name.clone(), module));
+                }
+            }
+        }
+        found.sort();
+        let pinned: Vec<(String, String)> = reaches.iter().map(|(f, m)| (f.to_string(), m.to_string())).collect();
+        assert_eq!(found, pinned, "a server file reaches into a job module it did not before: give the job an interface instead");
+        for path in files.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if name == "handler_tests.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap_or_default();
             let code = text.split("#[cfg(test)]").next().unwrap_or_default();
             for id in &ids {
                 let quoted = format!("\"{id}\"");
                 let links = code.matches(&format!("Action::open({quoted})")).count();
-                assert_eq!(code.matches(&quoted).count(), links, "{name} names the job {id}: put the fact in its About::wickd instead");
+                let allowed = known.iter().filter(|(f, q, _, _)| *f == name && *q == quoted).map(|(_, _, n, _)| *n).sum::<usize>();
+                let found = code.matches(&quoted).count() - links;
+                assert_eq!(found, allowed, "{name} names the job {id}: put the fact in its About::wickd instead, or say why here");
             }
         }
     }

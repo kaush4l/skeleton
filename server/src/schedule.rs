@@ -51,8 +51,20 @@ use crate::lifecycle::{Actor, Lifecycle, Outcome};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// The schedules job's id.
+/// The schedules job's id, for pages.rs's timetable preview only (it is
+/// the ui fixer's file; round-3 judging CD3-11 asks it to use
+/// [`timetable_way`]'s declaration instead). This file finds the job by
+/// what it declares, never by this name.
 pub const JOB: &str = "schedules";
+
+/// The timetable's way in use: the way of the job that declares wickd
+/// must keep its lines' approvals once its plan is kept
+/// (`AfterKeep::StoreTimetableApprovals`), found by that declaration, not
+/// by the job's name (round-3 judging CD3-11).
+fn timetable_way(life: &Lifecycle) -> Option<wick_core::WayAbout> {
+    let timetable = |c: &&Concept| c.about().wickd.after_keep == wick_core::AfterKeep::StoreTimetableApprovals;
+    life.concepts().iter().find(timetable).and_then(Concept::way)
+}
 
 /// How often wickd's own clock reads the local time: less than a minute,
 /// so no minute is missed, and each minute is acted on once.
@@ -282,7 +294,7 @@ pub struct Runner {
 /// every [`CLOCK_READ_SECONDS`] for wickd's clock.
 pub fn tick(life: &mut Lifecycle, runner: &mut Runner, now: Duration) {
     let seconds = now.as_secs();
-    let Some(way) = life.concept(JOB).and_then(|c| c.way()) else { return };
+    let Some(way) = timetable_way(life) else { return };
     let clock = way.id == wickd_clock::WAY.id;
     let next = if clock { &mut runner.next_clock_read } else { &mut runner.next_due_check };
     if seconds < *next {
@@ -345,7 +357,7 @@ fn run(life: &mut Lifecycle, entry: &Entry, edge: Edge, now: Duration) {
     let Some(approval) = life.approval(&entry.line()).cloned() else {
         return refuse(life, "this line was never approved (keep the timetable's plan to approve it)".into());
     };
-    let way = match life.concept(JOB).and_then(|c| c.way()) {
+    let way = match timetable_way(life) {
         Some(way) => way,
         None => return refuse(life, "the schedules job has no way that can run here".into()),
     };
