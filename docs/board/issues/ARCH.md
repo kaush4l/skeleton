@@ -139,7 +139,7 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
   `monitoring.rs`); `server/src/health.rs`, `monitor.rs`, `auto_check.rs`.
 - **Deletion test:** delete `monitoring.rs`: only re-exports go (a pass-through). Delete the
   `Monitor`'s sixteen methods: their order comes back in every caller. Today that is one caller;
-  the numbers door, the heartbeat, limits and news out (the record, area 4) would each be one
+  the numbers door, the heartbeat, limits and news told (the record, area 4) would each be one
   more.
 - **Gain:** locality: how a drop is noticed, kept and shown is one module, not eight files.
   Leverage: a new door reads the monitor's memory and nothing else. Tests: the rules, the
@@ -182,7 +182,7 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 - **Gain:** locality: the invariant has one home. Leverage: boot and the clock stop spelling the
   protocol. Tests: crash, panic, late Keep and failed save are tested where they are decided.
 - **Strength:** Strong
-- **Touches decisions:** A8, A18 (kept). The record's P-17 (news out) would add a sixth place
+- **Touches decisions:** A8, A18 (kept). The record's P-17 (news told) would add a sixth place
   that runs a command by itself unless this lands first.
 
 ### ARCH-4 · Medium · The board in a test has no module: one helper copied 33 times, 46 hand-made boards, one central list
@@ -190,8 +190,8 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 - **Where:** `packages/router/src/simulated.rs:37-147` (`RECORDED`: 57 recordings found by exact
   argument list), `:73` (the adapter names `crate::jobs::uplink::PROFILE_FIELDS`), `:366-381`
   (`looked_at`, for tests); every way's test module.
-- **Seen:** `fn adopted()` (probe, adopt, look) is written 33 times; the three-line triple
-  appears 76 times; 46 closures in 20 files overlay answers and fall through to
+- **Seen:** `fn adopted()` (probe, adopt, look) is written 33 times; the first line of that
+  triple appears 76 times; 46 closures in 20 files overlay answers and fall through to
   `Simulated::new().look(way, look)`. A new reader needs a line in `simulated.rs`, which is why
   that file changed in 12 of the last 300 commits (`git log -300 --format= --name-only`) and is on the "add lines only" list. The
   header says what it does not pretend: a command changes no later answer, so a plan cannot be
@@ -427,12 +427,10 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 
 ## The standards pass (Wave D): is its order right?
 
-Mostly. Tests and lints first is right, and ARCH-4 belongs with it, since both rewrite the same
-test code. Two changes: bring "memory and speed" (group 4) forward to second, because the
-ruleset copies and unbounded answers (RQ-H3, RQ-H4, RQ-M1) are settled by where shared facts
-live (ARCH-1, ARCH-7) and they are what stands between today and the flash-ready checklist's
-20 MB line; and split the documentation gate, with `cargo doc`'s broken links as errors early
-and `missing_docs` after the architecture lane, or the pass will document about 80 public items
-of `programs/dnsmasq.rs` and the monitor's sixteen calls just before they go. Readability last
-stays right, and group 3's error types should be done together with ARCH-11, which touches the
-same 49 types.
+Mostly: tests and lints first and readability last are right, and ARCH-4 belongs with the first
+group and ARCH-11 with the third, since each rewrites the same code. Move "memory and speed" up
+to second, because the ruleset copies and unbounded answers (RQ-H3, RQ-H4, RQ-M1) are settled
+by where shared facts live (ARCH-1, ARCH-7), and they stand between today and the flash-ready
+checklist's 20 MB line. Split the documentation gate: `cargo doc` with broken links as errors
+early, `missing_docs` after the architecture lane, or the pass documents about 80 public items
+of `programs/dnsmasq.rs` and the monitor's sixteen calls just before they go.
