@@ -89,7 +89,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_BACKUPS, LARGEST_BACKUP, SHORTEST_PASSPHRASE],
     guide: include_str!("../../../../../docs/manual/backup.md"),
     source: file!(),
-    wickd: wick_core::FromWickd::NOTHING,
+    wickd: wick_core::FromWickd { card: Some(wick_core::WickdCard::BackupFiles), ..wick_core::FromWickd::NOTHING },
 };
 
 pub const MOST_BACKUPS: Parameter = Parameter {
@@ -816,6 +816,12 @@ fn see_shown(settings: &Settings, seen: &Seen, answers: &Answers) -> Option<Show
 /// `ls -1` of the backups folder: copies this page made, and how many
 /// other files are there. Strict: a name that is not a backup name is not a
 /// copy.
+/// The copies a listing of the backups folder names (`ls -1`), for wickd's
+/// download links.
+pub fn kept_in(listing: &str) -> Vec<Kept> {
+    parse_list(listing).0
+}
+
 fn parse_list(text: &str) -> (Vec<Kept>, usize) {
     let mut kept = Vec::new();
     let mut others = 0;

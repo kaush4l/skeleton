@@ -35,6 +35,7 @@
 
 mod account;
 mod api;
+mod backups;
 mod boot;
 mod cli;
 mod config;
@@ -541,6 +542,7 @@ fn app(
         .wrap(middleware::from_fn(guard::gate))
         .configure(pages::routes)
         .configure(account::routes)
+        .configure(backups::routes)
         .configure(api::routes)
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))
@@ -687,9 +689,24 @@ mod tests {
     #[test]
     fn every_file_the_jobs_keep_for_wickd_is_in_its_two_folders() {
         use wick_router::jobs::{admin_access, backup, health_checks, schedules, system};
-        for path in [admin_access::wickd::WICKD_JSON, backup::SETTINGS_FOLDER] {
+        for path in [admin_access::wickd::WICKD_JSON, backup::SETTINGS_FOLDER, backup::RESTORED_FOLDER] {
             assert!(path.starts_with(SETTINGS_FOLDER), "{path}");
         }
+        // Declarations are fixed patterns written out in full (a static
+        // pattern cannot be built from a constant), so each one the backup
+        // job keeps for wickd is tied to the settings folder here: the 27
+        // settings files it reads by name, and the restored settings it
+        // leaves for each job's own plan (docs/judging CD-02, WB2-03).
+        let settings_files = backup::READS.iter().filter_map(|allow| match allow {
+            wick_core::Allow::File { path } => Some(*path),
+            _ => None,
+        });
+        for path in settings_files {
+            assert!(path.starts_with(&format!("{SETTINGS_FOLDER}/")) && path.ends_with(".json"), "{path}");
+        }
+        let restored = backup::WRITE_RESTORED.allow;
+        assert_eq!(restored, wick_core::Allow::File { path: "/etc/wick/restored/*.json" });
+        assert_eq!(format!("{}/*.json", backup::RESTORED_FOLDER), format!("{SETTINGS_FOLDER}/restored/*.json"));
         let state_files = [
             system::CHANGE_JOURNAL,
             health_checks::ARMED,

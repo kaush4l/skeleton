@@ -592,6 +592,7 @@ fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) 
             life.clear_schedule_note();
             Some(card)
         }
+        WickdCard::BackupFiles => Some(crate::backups::card(life, job, wick.now())),
     }
 }
 

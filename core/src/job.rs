@@ -310,6 +310,9 @@ pub enum WickdCard {
     JournalChain,
     /// What each timetable line was approved to run, and what ran.
     TimetableApprovals,
+    /// Download links for the kept copies, and the way to bring one back
+    /// from a file (wickd's own routes, `/backups`).
+    BackupFiles,
 }
 
 /// What wickd does once a job's plan is kept, besides saving its settings.

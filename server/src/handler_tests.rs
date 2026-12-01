@@ -324,3 +324,40 @@ fn in_apply_mode_every_page_says_while_wicks_gatekeeper_is_not_running() {
         let _ = std::fs::remove_dir_all(folder);
     }
 }
+
+#[test]
+fn a_backup_file_comes_back_only_with_the_owners_token_and_only_as_a_plan() {
+    let (wick, folder) = wick("backup-files");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let plain = r#"{"format": "wick-backup", "version": 1, "made": "unknown", "files": {}}"#;
+        let body = |csrf: &str| {
+            format!(
+                "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nfrom-laptop\r\n--b\r\nContent-Disposition: form-data; name=\"backup\"; filename=\"x.json\"\r\n\r\n{plain}\r\n--b--\r\n"
+            )
+        };
+        let send = |csrf: &str| {
+            post("/backups")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "multipart/form-data; boundary=b"))
+                .set_payload(body(csrf))
+                .to_request()
+        };
+        assert_eq!(call_service(&app, send("0000")).await.status(), StatusCode::FORBIDDEN, "without its CSRF token");
+        let answer = call_service(&app, send(&csrf)).await;
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+        let plan = answer.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        assert!(plan.starts_with("/plans/p-"), "a plan to read and apply, nothing more: {plan}");
+        let form = call_service(&app, get("/backups").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(form.status(), StatusCode::OK);
+        let missing = call_service(&app, get("/backups/nightly").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let nobody = call_service(&app, get("/backups/nightly").to_request()).await;
+        assert_eq!(nobody.status(), StatusCode::SEE_OTHER, "to the login page");
+        let agent =
+            call_service(&app, get("/backups/nightly").insert_header(("authorization", format!("Bearer {TOKEN}"))).to_request()).await;
+        assert_eq!(agent.status(), StatusCode::SEE_OTHER, "an agent's token never reaches the owner's files");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
