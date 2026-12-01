@@ -152,7 +152,7 @@ fn a_page_without_a_login_goes_to_the_login_page_with_every_hardening_header() {
         let app = init_service(app(wick, REQUEST_LIMIT)).await;
         let answer = call_service(&app, get("/c/system").to_request()).await;
         assert_eq!(answer.status(), StatusCode::SEE_OTHER);
-        assert_eq!(answer.headers().get("location").and_then(|v| v.to_str().ok()), Some("/login"));
+        assert_eq!(answer.headers().get("location").and_then(|v| v.to_str().ok()), Some("/login?next=/c/system"));
         for header in ["content-security-policy", "x-frame-options", "x-content-type-options", "cache-control"] {
             assert!(answer.headers().get(header).is_some(), "{header}");
         }
@@ -520,6 +520,221 @@ fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
         assert_ne!(none.status(), StatusCode::OK);
         let unknown = call_service(&app, get("/skins/glitter.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Where a redirect sends the browser.
+fn location<B>(answer: &actix_web::dev::ServiceResponse<B>) -> String {
+    answer.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string()
+}
+
+/// UI-2, BB-10: Apply, Keep and Undo answer with 303 to the change's own
+/// page (post, redirect, get), so a reload, a double click or the keep
+/// timer's reload never sends the form again; that page reads the state of
+/// the change; a refusal is 409, not 200.
+#[test]
+fn apply_keep_and_undo_answer_with_the_changes_own_page_and_a_refusal_is_409() {
+    let (wick, folder) = wick("post-redirect-get");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let form = |path: &str, body: String| {
+            post(path)
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(body)
+                .to_request()
+        };
+        let proposed = call_service(&app, form("/c/wireless-network", format!("channel=36&csrf={csrf}"))).await;
+        let plan_page = location(&proposed);
+        assert!(plan_page.starts_with("/plans/p-"), "{plan_page}");
+        let apply = format!("{plan_page}/apply");
+        let applied = call_service(&app, form(&apply, format!("csrf={csrf}"))).await;
+        assert_eq!(applied.status(), StatusCode::SEE_OTHER, "Apply answers with a redirect");
+        assert_eq!(location(&applied), plan_page, "to the change's own page");
+        let shown = call_service(&app, get(&plan_page).insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(shown.status(), StatusCode::OK);
+        let shown = String::from_utf8_lossy(&read_body(shown).await).into_owned();
+        assert!(shown.contains("<title>Applied: waiting for Keep"), "not titled Done: {shown}");
+        assert!(shown.contains("keep.js"), "the countdown runs on the page read by GET");
+        let again = call_service(&app, form(&apply, format!("csrf={csrf}"))).await;
+        assert_eq!((again.status(), location(&again)), (StatusCode::SEE_OTHER, plan_page.clone()), "a second Apply shows the same change");
+        let kept = call_service(&app, form("/keep", format!("csrf={csrf}"))).await;
+        assert_eq!((kept.status(), location(&kept)), (StatusCode::SEE_OTHER, plan_page.clone()));
+        let shown = call_service(&app, get(&plan_page).insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let shown = String::from_utf8_lossy(&read_body(shown).await).into_owned();
+        assert!(shown.contains("<title>Kept") && !shown.contains("Keep the change to"), "{shown}");
+        let late = call_service(&app, form(&apply, format!("csrf={csrf}"))).await;
+        assert_eq!(late.status(), StatusCode::SEE_OTHER, "Back and Apply again after Keep only shows that it was kept");
+        let second_keep = call_service(&app, form("/keep", format!("csrf={csrf}"))).await;
+        assert_eq!(second_keep.status(), StatusCode::CONFLICT, "nothing to keep: refused");
+        let undo = call_service(&app, form("/undo", format!("csrf={csrf}"))).await;
+        assert_eq!(undo.status(), StatusCode::CONFLICT, "nothing to undo: refused");
+        let unknown = call_service(&app, form("/plans/p-00/apply", format!("csrf={csrf}"))).await;
+        assert_eq!(unknown.status(), StatusCode::CONFLICT, "no such plan: refused");
+        let body = String::from_utf8_lossy(&read_body(unknown).await).into_owned();
+        assert!(!body.contains("keep.js"), "a form's answer never runs the countdown");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// UI-11, BB-8: a good login goes back to the page asked for, only when it
+/// is one of wickd's own paths; logging out says so; a login form's token
+/// logs in once.
+#[test]
+fn a_login_goes_back_to_the_page_asked_for_once_and_logging_out_says_so() {
+    let (wick, folder) = wick("login-next");
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for (next, lands) in [
+            ("/c/wireless-network", "/c/wireless-network"),
+            ("/c/uplink?at=3", "/c/uplink?at=3"),
+            ("//evil.example/x", "/"),
+            ("https://evil.example", "/"),
+            ("/\\evil.example", "/"),
+            ("/login", "/"),
+        ] {
+            let form = call_service(&app, get(&format!("/login?next={}", html::query_value(next))).to_request()).await;
+            let cookie = form.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap_or_default();
+            let cookie = cookie.split(';').next().unwrap_or_default().to_string();
+            let page = String::from_utf8_lossy(&read_body(form).await).into_owned();
+            let csrf = page.split("name=\"csrf\" value=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string();
+            let login = |csrf: &str| {
+                post("/login")
+                    .insert_header(("cookie", cookie.as_str()))
+                    .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                    .set_payload(format!("csrf={csrf}&next={}&password=copper+kettle+river+lamp", html::query_value(next)))
+                    .to_request()
+            };
+            let answer = call_service(&app, login(&csrf)).await;
+            assert_eq!((answer.status(), location(&answer)), (StatusCode::SEE_OTHER, lands.to_string()), "next={next}");
+            let again = call_service(&app, login(&csrf)).await;
+            assert_eq!(again.status(), StatusCode::OK, "the same login form a second time: no second session");
+            let again = String::from_utf8_lossy(&read_body(again).await).into_owned();
+            assert!(again.contains("The login form had expired"), "{again}");
+        }
+        let out = call_service(&app, get("/login?out=1").to_request()).await;
+        let out = String::from_utf8_lossy(&read_body(out).await).into_owned();
+        assert!(out.contains("You are logged out."));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// UI-5, BB-11: a file that is not a backup is answered on the upload form,
+/// the problem under the file field in the words of what was done, the
+/// name kept; a post that is not multipart names the form it came from.
+#[test]
+fn a_file_that_is_not_a_backup_is_answered_on_the_upload_form() {
+    let (wick, folder) = wick("backup-wrong-file");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let body = format!(
+            "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nold-one\r\n--b\r\nContent-Disposition: form-data; name=\"backup\"; filename=\"old.json\"\r\n\r\n{{\"made\":\"up\"}}\r\n--b--\r\n"
+        );
+        let request = post("/backups")
+            .insert_header(("cookie", cookie.as_str()))
+            .insert_header(("content-type", "multipart/form-data; boundary=b"))
+            .set_payload(body)
+            .to_request();
+        let answer = call_service(&app, request).await;
+        assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+        assert!(page.contains("id=\"file\" name=\"backup\"") && page.contains("aria-describedby=\"file-problem\""), "{page}");
+        assert!(page.contains("This file is not a wick-router backup") && !page.contains("line 1 column"), "{page}");
+        assert!(page.contains("value=\"old-one\""), "the name is kept");
+        for form in ["/backups", "/import/dd-wrt"] {
+            let plain = post(form)
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("csrf={csrf}&pasted=a=b"))
+                .to_request();
+            let answer = call_service(&app, plain).await;
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+            let says = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            assert!(says.contains(&format!("the form on {form} ")), "{form}: {says}");
+        }
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// UI-6: every control the Backup page names in quotes is on the page (a
+/// label, a choice, a link or a heading), and the file upload is named.
+/// Quoted examples (with a colon or a number) and words of a file (in small
+/// letters) are not names of controls.
+#[test]
+fn every_control_the_backup_page_names_is_on_it() {
+    let (wick, folder) = wick("backup-names");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let page = call_service(&app, get("/c/backup").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
+        let quoted: Vec<&str> = page
+            .split("&quot;")
+            .skip(1)
+            .step_by(2)
+            .filter(|q| q.starts_with(|c: char| c.is_ascii_uppercase()))
+            .filter(|q| q.len() < 60 && !q.contains(['<', ':']) && !q.chars().any(|c| c.is_ascii_digit()))
+            .collect();
+        assert!(!quoted.is_empty());
+        // wickd's own setting (wickd.json), named where the paste box's size is said.
+        let elsewhere = ["Largest request"];
+        for name in quoted.into_iter().filter(|q| !elsewhere.contains(q)) {
+            assert!(page.contains(&format!(">{name}")), "\"{name}\" is named on the Backup page but is no control on it");
+        }
+        assert!(page.contains("href=\"/backups\""), "the file upload is linked");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// UI-9, the page's part: a changed password is a row of "What changes",
+/// hidden on both sides.
+#[test]
+fn a_changed_password_is_a_row_of_what_changes_hidden_on_both_sides() {
+    let (wick, folder) = wick("password-row");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let proposed = post("/c/wireless-network")
+            .insert_header(("cookie", cookie.as_str()))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(format!("password=a-made-up-new-one&csrf={csrf}"))
+            .to_request();
+        let plan = location(&call_service(&app, proposed).await);
+        assert!(plan.starts_with("/plans/p-"), "{plan}");
+        let page = call_service(&app, get(&plan).insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
+        let changes = page.split("What changes").nth(1).unwrap_or_default();
+        assert!(changes.contains("Password") && changes.contains("(hidden)"), "{page}");
+        assert!(!page.contains("a-made-up-new-one"));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// P-L1, K-9: the Guide links the course and "Moving from DD-WRT", and no
+/// link on them points at a file the program does not serve.
+#[test]
+fn the_guide_links_the_course_and_moving_from_dd_wrt_with_no_link_to_an_unserved_file() {
+    let (wick, folder) = wick("guide-course");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let page = |path: &'static str| get(path).insert_header(("cookie", cookie.as_str())).to_request();
+        let guide = String::from_utf8_lossy(&read_body(call_service(&app, page("/guide")).await).await).into_owned();
+        for path in ["/guide/course", "/guide/moving-from-dd-wrt"] {
+            assert!(guide.contains(&format!("href=\"{path}\"")), "the Guide links {path}");
+        }
+        for path in ["/guide/course", "/guide/moving-from-dd-wrt"] {
+            let answer = call_service(&app, page(path)).await;
+            assert_eq!(answer.status(), StatusCode::OK, "{path}");
+            let html = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            let hrefs: Vec<&str> = html.split("href=\"").skip(1).filter_map(|r| r.split('"').next()).collect();
+            assert!(hrefs.iter().all(|h| !h.contains(".md")), "{path}: {hrefs:?}");
+        }
+        let course = String::from_utf8_lossy(&read_body(call_service(&app, page("/guide/course")).await).await).into_owned();
+        assert!(course.contains("docs/learn/01-what-is-a-network.md") && course.contains("href=\"/guide/glossary\""), "{course}");
     });
     let _ = std::fs::remove_dir_all(folder);
 }

@@ -59,7 +59,7 @@
 use serde::{Deserialize, Serialize};
 use wick_core::{Parameter, Tuning};
 
-use super::{check_channel, check_radio, Band, Settings, BLOCKS_80, CHANNELS_2_4, CHANNELS_5, HT_40_MHZ, RADAR_CHANNELS};
+use super::{check_channel, check_radio, radar_wait_seconds, Band, Settings, BLOCKS_80, CHANNELS_5};
 use crate::programs::iw::{channel_frequency, ChannelLoad, Neighbour, RadioRules, CHANNEL_MHZ};
 
 // ---------------------------------------------------------------------------
@@ -474,6 +474,10 @@ pub struct Candidate {
     pub noise_dbm: Option<i32>,
     /// Any part is shared with radar.
     pub radar: bool,
+    /// How long the radio listens before it sends on this block, in
+    /// seconds (the longest `DFS CAC time` of its parts, else
+    /// [`super::RADAR_LISTEN_SECONDS`]); only read when `radar`.
+    pub radar_wait_seconds: u32,
     /// The most power the rules allow on every part, in mBm.
     pub most_power_mbm: Option<i32>,
     /// How far below the band's strongest allowed power, width included, in mBm.
@@ -528,7 +532,8 @@ impl Air<'_> {
             overlapping,
             busy_per_mille: loads.iter().filter_map(|l| l.busy_per_mille()).max(),
             noise_dbm: loads.iter().filter_map(|l| l.noise_dbm).max(),
-            radar: five && parts.iter().any(|c| RADAR_CHANNELS.contains(c)),
+            radar: five && rules.iter().any(|rule| rule.radar),
+            radar_wait_seconds: radar_wait_seconds(Some(self.radio), block.band, block.channel, block.width),
             most_power_mbm,
             range_lost_mbm: short + SPREAD_PER_DOUBLING_MBM * i64::from(block.doublings()),
             settable: block.width <= WIDEST_SETTABLE_MHZ,
@@ -559,43 +564,54 @@ impl Air<'_> {
             five && block.width == 160
         };
         let at = Settings { band: block.band, channel: block.channel, width: block.width, ..Settings::default() };
-        let radio_allows = check_radio(&at, Some(self.radio)).is_empty();
+        let radio_allows = check_radio(&at, Some(self.radio), None).is_empty();
         let every_part = parts.iter().all(|&c| match self.radio.channel(c, five) {
             None => false,
             Some(rule) if rule.disabled => false,
-            Some(_) if five && RADAR_CHANNELS.contains(&c) => self.radio.radar_widths_mhz.contains(&block.width),
+            Some(rule) if rule.radar => self.radio.radar_widths_mhz.contains(&block.width),
             Some(rule) => !rule.no_ir,
         });
         job_allows && radio_allows && every_part && self.wide_enough(block)
     }
 
-    /// Can the radio send this wide on this band (`iw phy`'s HT and VHT
-    /// capability fields)? A radio that lists no abilities is taken at
-    /// its word for 20 to 80 MHz, as the job's own checks do.
+    /// Can the radio send this wide on this band? The one width rule,
+    /// [`crate::programs::iw::BandAbilities::widths_mhz`] (K-5). A radio that lists no
+    /// abilities is taken at its word for 20 to 80 MHz, as the job's own
+    /// checks do.
     fn wide_enough(&self, block: Block) -> bool {
         let Some(abilities) = self.radio.abilities(block.band == Band::Five) else { return block.width <= WIDEST_SETTABLE_MHZ };
-        let forty = abilities.ht.is_some_and(|ht| ht & HT_40_MHZ != 0);
-        match block.width {
-            20 => true,
-            40 => forty,
-            80 => forty && abilities.vht.is_some(),
-            160 => forty && abilities.vht.is_some_and(|vht| vht & VHT_160_MHZ != 0),
-            _ => false,
-        }
+        abilities.widths_mhz().contains(&block.width)
     }
 
     /// Every block this radio may start a network on, on both bands.
     pub fn blocks(&self) -> Vec<Block> {
-        let two = CHANNELS_2_4.flat_map(|channel| [20, 40].map(|width| Block { band: Band::TwoPointFour, channel, width }));
+        let two = CLEAN_2_4.iter().flat_map(|&channel| [20, 40].map(|width| Block { band: Band::TwoPointFour, channel, width }));
         let five = CHANNELS_5.iter().flat_map(|&channel| WIDTHS_SCORED.map(|width| Block { band: Band::Five, channel, width }));
         two.chain(five).filter(|&b| self.allows(b)).collect()
     }
 }
 
-/// The VHT capability bits that say the radio can send 160 MHz wide
-/// ("Supported Channel Width Set", bits 2 and 3 of the VHT Capabilities
-/// Information field, IEEE 802.11-2020: 1 is 160, 2 is 160 and 80+80).
-pub const VHT_160_MHZ: u32 = 0b1100;
+/// The three 2.4 GHz channels that do not overlap each other: a 22 MHz
+/// wide DSSS signal on a 5 MHz raster (IEEE 802.11-2020 clause 15) needs
+/// five channels between neighbours. Only these are ranked: busy time
+/// measured on a channel between them undercounts the neighbours whose
+/// edges it hears, so it looks quieter than it is, and a network there
+/// overlaps two of them without being able to take turns with either.
+pub const CLEAN_2_4: [u32; 3] = [1, 6, 11];
+
+/// The warning for settings on a 2.4 GHz channel other than 1, 6 or 11:
+/// which of them it overlaps. `None` on 5 GHz or on one of the three.
+pub fn off_the_three_warning(s: &Settings) -> Option<String> {
+    if s.band != Band::TwoPointFour || CLEAN_2_4.contains(&s.channel) {
+        return None;
+    }
+    let overlapped: Vec<String> = CLEAN_2_4.iter().filter(|&&clean| clean.abs_diff(s.channel) < 5).map(u32::to_string).collect();
+    Some(format!(
+        "Channel {} overlaps {} without sharing it: neighbours there cannot take turns with this network, so each hears the other as noise. Use 1, 6 or 11 (Best channel ranks them).",
+        s.channel,
+        overlapped.join(" and ")
+    ))
+}
 
 /// Give a candidate its points for a goal.
 pub fn score(mut c: Candidate, w: &Weights, goal: Goal) -> Candidate {
@@ -911,6 +927,53 @@ mod tests {
     }
 
     #[test]
+    fn the_planner_and_the_jobs_check_use_the_one_width_rule() {
+        for (ht, vht) in [(0x19ef, Some(0x3380_01b2)), (0x19ed, Some(0x3380_01b2)), (0x19ef, None), (0x19ef, Some(0x3390_71f6))] {
+            let mut radio = board_radio();
+            for band in &mut radio.bands {
+                (band.ht, band.vht) = (Some(ht), vht);
+            }
+            let air = Air { radio: &radio, heard: &[], loads: &[] };
+            let rule = radio.abilities(true).map(iw::BandAbilities::widths_mhz).unwrap_or_default();
+            for width in [20, 40, 80, 160] {
+                let block = Block { band: Band::Five, channel: 36, width };
+                assert_eq!(air.wide_enough(block), rule.contains(&width), "planner, {ht:#x} {vht:?} {width}");
+                if width <= WIDEST_SETTABLE_MHZ {
+                    let s = Settings { channel: 36, width, ..Settings::default() };
+                    let refused = super::super::check_radio_more(&s, Some(&radio)).iter().any(|p| p.setting.as_deref() == Some("width"));
+                    assert_eq!(refused, !rule.contains(&width), "job, {ht:#x} {vht:?} {width}");
+                }
+            }
+        }
+    }
+
+    /// NET-7's scene: the board's radio on 2.4 GHz only. Networks at -75
+    /// dBm on 1, 6 and 11 (two on 11); the air 70 % busy on 1 and 6 and
+    /// 30 % on 3 and 4, as a listen off the centre of a neighbour reads it
+    /// (it undercounts that neighbour's energy). Made up.
+    #[test]
+    fn on_2_4_ghz_only_the_three_channels_that_do_not_overlap_are_ranked() {
+        let mut radio = board_radio();
+        radio.channels.retain(|c| c.frequency_mhz < 3000);
+        let heard: Vec<Neighbour> = [("One", 2412), ("Six", 2437), ("Eleven", 2462), ("Eleven too", 2462)]
+            .map(|(name, mhz)| network(name, mhz, None, -75))
+            .to_vec();
+        let load = |frequency_mhz, busy| ChannelLoad { frequency_mhz, active_ms: Some(100), busy_ms: Some(busy), ..ChannelLoad::default() };
+        let loads = [load(2412, 70), load(2437, 70), load(2422, 30), load(2427, 30)];
+        let s = Settings { band: Band::TwoPointFour, channel: 11, width: 20, ..Settings::default() };
+        let ranking = rank(&s, &Air { radio: &radio, heard: &heard, loads: &loads });
+        let ranked: Vec<u32> = ranking.best_first.iter().map(|c| c.block.channel).collect();
+        assert!(ranked.iter().all(|c| CLEAN_2_4.contains(c)), "only 1, 6 and 11: {ranked:?}");
+        if let Advice::Move { to, .. } = ranking.advice() {
+            assert!(CLEAN_2_4.contains(&to.block.channel), "{}", ranking.says());
+        }
+        let off = Settings { channel: 3, ..s.clone() };
+        let warning = off_the_three_warning(&off).unwrap_or_default();
+        assert!(warning.contains("Channel 3 overlaps") && warning.contains("1, 6 or 11"), "{warning}");
+        assert_eq!(off_the_three_warning(&s), None);
+    }
+
+    #[test]
     fn the_boards_own_air_keeps_channel_149_at_80_mhz_for_speed_and_for_a_balance() {
         let radio = board_radio();
         let heard = iw::parse_survey(&fixture("iw-wlp3s0-scan-dump.txt"));
@@ -975,7 +1038,12 @@ mod tests {
             &Settings { band: Band::TwoPointFour, channel: 6, width: 20, ..Settings::default() },
             &Air { radio: &radio, heard: &heard, loads: &[] },
         );
-        let at = |channel: u32| candidate(&ranking, channel, 20).map(|c| (c.sharing.len(), c.overlapping.len()));
+        // Every channel's geometry, ranked or not (only 1, 6 and 11 are ranked).
+        let air = Air { radio: &radio, heard: &heard, loads: &[] };
+        let at = |channel: u32| {
+            let c = air.facts(Block { band: Band::TwoPointFour, channel, width: 20 });
+            Some((c.sharing.len(), c.overlapping.len()))
+        };
         assert_eq!(at(3), Some((1, 0)), "channel 3 is its own channel: they take turns");
         for channel in [1, 2, 4, 5, 6, 7] {
             assert_eq!(at(channel), Some((0, 1)), "channel {channel} is within 4 of 3");
@@ -1133,7 +1201,11 @@ mod tests {
             "it cannot listen for radar as an access point"
         );
         let no_160 = RadioRules {
-            bands: radio.bands.iter().map(|b| iw::BandAbilities { vht: b.vht.map(|v| v & !VHT_160_MHZ), ..b.clone() }).collect(),
+            bands: radio
+                .bands
+                .iter()
+                .map(|b| iw::BandAbilities { vht: b.vht.map(|v| v & !iw::VHT_CAN_SEND_160_MHZ), ..b.clone() })
+                .collect(),
             ..radio.clone()
         };
         assert!(Air { radio: &no_160, heard: &[], loads: &[] }.blocks().iter().all(|b| b.width <= 80));

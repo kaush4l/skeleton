@@ -234,6 +234,15 @@ fn on_home(value: &str, home: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::new(a, b, c, last))
 }
 
+/// The last address a device may have on DD-WRT's home network (the one
+/// before its broadcast address), from `lan_ipaddr` and `lan_netmask`.
+fn last_host(r: &Reader, home: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    let prefix = r.nvram.get("lan_netmask").and_then(|m| prefix_of(m.trim()))?;
+    let host_bits = 32 - u32::from(prefix);
+    let broadcast = u32::from(home?) | u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+    (host_bits >= 2).then(|| Ipv4Addr::from(broadcast - 1))
+}
+
 /// The router's home address, if DD-WRT's is readable.
 fn home_address(r: &Reader) -> Option<Ipv4Addr> {
     r.nvram.get("lan_ipaddr").and_then(|v| v.trim().parse().ok())
@@ -355,10 +364,19 @@ fn pool_range(r: &mut Reader, home: Option<Ipv4Addr>) {
         let count: Option<u32> = count.parse().ok().filter(|n| (1..=65_534).contains(n));
         match (first, count) {
             (Some(first), Some(count)) => match u32::from(first).checked_add(count - 1).map(Ipv4Addr::from) {
-                Some(last) => {
-                    r.set("address-pool", "first", first.to_string(), &["dhcp_start", "lan_ipaddr"]);
-                    r.set("address-pool", "last", last.to_string(), &["dhcp_start", "dhcp_num"]);
-                }
+                Some(last) => match last_host(r, home) {
+                    // DD-WRT's start and count describe addresses on its own
+                    // LAN; a range past the LAN's last host is not one the
+                    // address pool can lend, so it is left out (docs/board NET-12).
+                    Some(end) if last > end || first > end => r.leave(
+                        "dhcp_num",
+                        format!("{first} and {count} addresses after it run past {end}, the last address of DD-WRT's home network; set the range on the Address pool page."),
+                    ),
+                    _ => {
+                        r.set("address-pool", "first", first.to_string(), &["dhcp_start", "lan_ipaddr"]);
+                        r.set("address-pool", "last", last.to_string(), &["dhcp_start", "dhcp_num"]);
+                    }
+                },
                 None => r.leave("dhcp_num", "the range runs past the last IPv4 address."),
             },
             (None, _) => r.leave("dhcp_start", "it is neither an address nor the last number of one on the home network."),
@@ -689,6 +707,15 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
             );
         }
         Some("wpa2")
+    } else if r.get(&name("wpa_psk")).is_some_and(is_pass_phrase) {
+        // A name and its password move together, or the access point would
+        // send DD-WRT's name with wick's password and nobody could join
+        // (docs/board NET-13).
+        r.leave(
+            name("security_mode"),
+            "this security setting is not one wick knows (WPA2, WPA3, Enterprise); it has a pass phrase, so it comes across as WPA2 with it. Check the security on the Wireless network page.",
+        );
+        Some("wpa2")
     } else {
         r.leave(name("security_mode"), "this security setting is not one wick knows (WPA2, WPA3, Enterprise).");
         None
@@ -698,7 +725,7 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
     }
     if choice.is_some_and(|c| c != "open" && c != "enterprise") {
         if let Some(phrase) = r.get(&name("wpa_psk")) {
-            if (8..=63).contains(&phrase.len()) && phrase.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
+            if is_pass_phrase(phrase) {
                 r.secret("wireless-network", password_key, phrase, &[&name("wpa_psk")]);
             } else {
                 r.leave(name("wpa_psk"), "a Wi-Fi password here is a pass phrase of 8 to 63 plain characters; this one is not (a raw 64-digit key, say). Set it on the Wireless network page.");
@@ -707,6 +734,11 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
     } else if r.get(&name("wpa_psk")).is_some() {
         r.understand(&name("wpa_psk"), "a password kept from another security setting; it is not used with this one.");
     }
+}
+
+/// A WPA pass phrase: 8 to 63 plain characters (not a raw 64-digit key).
+fn is_pass_phrase(phrase: &str) -> bool {
+    (8..=63).contains(&phrase.len()) && phrase.chars().all(|c| c.is_ascii() && !c.is_ascii_control())
 }
 
 fn enterprise_server(r: &mut Reader, network: &str) {
@@ -1302,6 +1334,37 @@ size: 32775 bytes (-7 left)
             assert!(i.hardware.iter().any(|h| h == name), "{name}");
         }
         assert!(i.not_read.iter().any(|n| n == "wl0_bcn"), "a Broadcom name on a mac80211 router has no rule");
+    }
+
+    #[test]
+    fn a_dhcp_range_that_runs_past_the_home_network_is_left_out_with_why() {
+        let lan = |start: &'static str, count: &'static str| {
+            import(&Nvram::from_pairs(&[
+                ("lan_ipaddr", "192.168.50.1"),
+                ("lan_netmask", "255.255.255.0"),
+                ("dhcp_start", start),
+                ("dhcp_num", count),
+            ]))
+        };
+        let past = lan("200", "100");
+        assert_eq!(value(&past, "address-pool", "first"), None);
+        assert_eq!(value(&past, "address-pool", "last"), None);
+        assert!(past.left_out.iter().any(|l| l.key == "dhcp_num" && l.why.contains("192.168.50.254")), "{:?}", past.left_out);
+        let inside = lan("200", "55");
+        assert_eq!(value(&inside, "address-pool", "last").as_deref(), Some("192.168.50.254"), "the last host fits");
+    }
+
+    #[test]
+    fn an_unknown_security_word_with_a_pass_phrase_keeps_the_name_and_its_password_together() {
+        let i = import(&Nvram::from_pairs(&[
+            ("ath0_ssid", "AthNet"),
+            ("ath0_security_mode", "psk2-sha256"),
+            ("ath0_wpa_psk", "made-up-pass-phrase"),
+        ]));
+        assert_eq!(value(&i, "wireless-network", "name").as_deref(), Some("AthNet"));
+        assert_eq!(value(&i, "wireless-network", "security").as_deref(), Some("wpa2"));
+        assert_eq!(value(&i, "wireless-network", "password").as_deref(), Some(super::super::HIDDEN));
+        assert!(i.left_out.iter().any(|l| l.key == "ath0_security_mode" && l.why.contains("WPA2")), "{:?}", i.left_out);
     }
 
     #[test]

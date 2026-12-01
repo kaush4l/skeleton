@@ -148,8 +148,32 @@ fn make_self_signed(listen: &[SocketAddr], names: &[String]) -> Result<(String, 
     let mut params = rcgen::CertificateParams::new(subjects).map_err(|e| format!("Could not describe the certificate: {e}."))?;
     params.distinguished_name.push(rcgen::DnType::CommonName, "wick-router");
     params.serial_number = Some(rcgen::SerialNumber::from_slice(&crate::secrets::random_bytes(SERIAL_BYTES)?));
+    // A bounded life and the uses of a web server only (black-box BB-12):
+    // not a CA, so a copied key cannot sign other certificates; the page
+    // can say when to make a new one.
+    let (year, month, day) = today();
+    params.not_before = rcgen::date_time_ymd(year, month, day);
+    params.not_after = rcgen::date_time_ymd(year.saturating_add(CERTIFICATE_YEARS), month, day.min(28));
+    params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     let certificate = params.self_signed(&signer).map_err(|e| format!("Could not sign the certificate: {e}."))?;
     Ok((certificate.pem(), pkcs8))
+}
+
+/// How many years a certificate wickd makes is valid, from the day it is
+/// made.
+const CERTIFICATE_YEARS: i32 = 10;
+
+/// Today's date (UTC) as year, month and day, from the journal's clock
+/// arithmetic (`2026-12-01T…`).
+fn today() -> (i32, u8, u8) {
+    let stamp = wick_router::journal::utc_timestamp(std::time::SystemTime::now());
+    let part = |from: usize, to: usize| stamp.get(from..to);
+    match (part(0, 4).and_then(|p| p.parse().ok()), part(5, 7).and_then(|p| p.parse().ok()), part(8, 10).and_then(|p| p.parse().ok())) {
+        (Some(year), Some(month), Some(day)) => (year, month, day),
+        _ => (1970, 1, 1),
+    }
 }
 
 /// Room for a P-256 key in PKCS#8 DER (it takes about 140 bytes).
@@ -274,6 +298,23 @@ mod tests {
         let pem = std::fs::read_to_string(state.join("tls/certificate.pem")).unwrap_or_default();
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"));
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// Black-box BB-12: the certificate wickd made was valid from 1975 to
+    /// 4096, with no basic constraints and no key-usage limits.
+    #[test]
+    fn the_certificate_wickd_makes_lives_ten_years_and_serves_web_pages_only() {
+        let Ok((pem_text, _)) = make_self_signed(&addresses(&["10.77.0.1:8088"]), &[]) else { return };
+        let der = pem::parse(pem_text).map(|p| p.into_contents()).unwrap_or_default();
+        let has = |needle: &[u8]| der.windows(needle.len()).any(|w| w == needle);
+        let (year, month, day) = today();
+        let start = format!("{:02}{month:02}{day:02}000000Z", year % 100);
+        let end = format!("{:02}{month:02}{:02}000000Z", (year + CERTIFICATE_YEARS) % 100, day.min(28));
+        assert!(has(start.as_bytes()) && has(end.as_bytes()), "valid from today for ten years");
+        assert!(!has(b"750101000000Z") && !has(b"40960101000000Z"), "not 1975 to 4096");
+        assert!(has(&[0x06, 0x03, 0x55, 0x1D, 0x13]), "basicConstraints (2.5.29.19)");
+        assert!(has(&[0x06, 0x03, 0x55, 0x1D, 0x0F]), "keyUsage (2.5.29.15)");
+        assert!(has(&[0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]), "extendedKeyUsage serverAuth (1.3.6.1.5.5.7.3.1)");
     }
 
     #[test]

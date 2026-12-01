@@ -30,7 +30,7 @@
 
 use actix_web::http::header;
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::{Answer, Look, Node, Status};
+use wick_core::{Answer, Look, Node};
 use wick_router::jobs::backup::{self, BackupName, Kept, Kind};
 
 use crate::guard::{Guard, Visitor};
@@ -40,6 +40,9 @@ use crate::Wick;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
+
+/// The address of the form that brings a backup back.
+const FORM: &str = "/backups";
 
 /// The longest boundary a multipart body may name (RFC 2046, 5.1.1).
 const LONGEST_BOUNDARY: usize = 70;
@@ -121,22 +124,68 @@ async fn download(req: HttpRequest, wick: web::Data<Wick>, name: web::Path<Strin
     }
 }
 
-/// The form: a name, and a file. Drawn as plain HTML (a file input is not
-/// one of the fields jobs declare), like the login form.
+/// What was wrong with a file brought back, by the field it is about.
+#[derive(Default)]
+struct Problems {
+    name: Vec<String>,
+    file: Vec<String>,
+    other: Vec<String>,
+}
+
+impl Problems {
+    fn any(&self) -> bool {
+        !(self.name.is_empty() && self.file.is_empty() && self.other.is_empty())
+    }
+}
+
+/// Said when the chosen file is not a backup at all: in the words of what
+/// the person did (chose a file), with no parser's message (docs/board UI-5).
+const NOT_A_BACKUP_FILE: &str = "This file is not a wick-router backup, or not all of it. A sealed backup is a .json.asc file that starts with -----BEGIN PGP MESSAGE-----; a plain one is the .json file the Backup page downloads. Choose the file again.";
+
 async fn upload_form(req: HttpRequest) -> HttpResponse {
-    let head = crate::html::bare_page_start("Bring back a backup", crate::html::theme_of(&req).as_deref(), "");
     let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring back a backup.") };
+    form_page(&req, &owner, "", &Problems::default())
+}
+
+/// The form: a name, and a file. Drawn as plain HTML (a file input is not
+/// one of the fields jobs declare), like the login form. Drawn again with
+/// each problem under its field and the name kept (a browser never fills a
+/// file field in again), answered with 422.
+fn form_page(req: &HttpRequest, owner: &Visitor, name: &str, problems: &Problems) -> HttpResponse {
+    let head = crate::html::bare_page_start("Bring back a backup", crate::html::theme_of(req).as_deref(), "");
     let csrf = escape(owner.csrf());
+    let said = |id: &str, list: &[String]| -> (String, String) {
+        if list.is_empty() {
+            return (String::new(), String::new());
+        }
+        let text: Vec<String> = list.iter().map(|p| escape(p)).collect();
+        (
+            format!(" aria-invalid=\"true\" aria-describedby=\"{id}-problem\""),
+            format!(
+                "<p class=\"problem\" id=\"{id}-problem\" role=\"alert\"><span class=\"badge problem\">problem</span> {}</p>",
+                text.join(" ")
+            ),
+        )
+    };
+    let (name_tied, name_problem) = said("name", &problems.name);
+    let (file_tied, file_problem) = said("file", &problems.file);
+    let other: String = problems
+        .other
+        .iter()
+        .map(|p| format!("<p role=\"alert\"><span class=\"badge problem\">not checked</span> {}</p>", escape(p)))
+        .collect();
+    let name = escape(name);
     let body = format!(
-        "{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Bring back a backup from a file</h1><p>Choose a backup file you kept off the router (<code>.json.asc</code> sealed, or <code>.json</code> plain) and give it a name. wick-router then shows the plan to keep it with the other copies; nothing is restored until you open it on the Backup page.</p><form method=\"post\" action=\"/backups\" enctype=\"multipart/form-data\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"field\"><label for=\"name\">Backup name</label><input type=\"text\" id=\"name\" name=\"name\" required maxlength=\"48\" pattern=\"[a-z0-9][a-z0-9-]*\" aria-describedby=\"name-note\"><p class=\"muted\" id=\"name-note\">Small letters, digits and -, starting with a letter or digit; at most 48.</p></div><div class=\"field\"><label for=\"backup\">Backup file</label><input type=\"file\" id=\"backup\" name=\"backup\" required accept=\".asc,.json,text/plain,application/json\"></div><button class=\"primary\" type=\"submit\">Check and show the plan</button></form><p><a href=\"/c/backup\">Back to Backup</a></p></section></main></div></body></html>"
+        "{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Bring back a backup from a file</h1><p>Choose a backup file you kept off the router (<code>.json.asc</code> sealed, or <code>.json</code> plain) and give it a name. wick-router then shows the plan to keep it with the other copies; nothing is restored until you open it on the Backup page.</p>{other}<form method=\"post\" action=\"/backups\" enctype=\"multipart/form-data\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"field\"><label for=\"name\">Backup name</label><input type=\"text\" id=\"name\" name=\"name\" value=\"{name}\" required maxlength=\"48\" pattern=\"[a-z0-9][a-z0-9-]*\"{name_tied}>{name_problem}<p class=\"muted\" id=\"name-note\">Small letters, digits and -, starting with a letter or digit; at most 48.</p></div><div class=\"field\"><label for=\"file\">Backup file</label><input type=\"file\" id=\"file\" name=\"backup\" required accept=\".asc,.json,text/plain,application/json\"{file_tied}>{file_problem}</div><button class=\"primary\" type=\"submit\">Check and show the plan</button></form><p><a href=\"/c/backup\">Back to Backup</a></p></section></main></div></body></html>"
     );
-    HttpResponse::Ok().content_type("text/html; charset=utf-8").body(body)
+    let mut response = if problems.any() { HttpResponse::UnprocessableEntity() } else { HttpResponse::Ok() };
+    response.content_type("text/html; charset=utf-8").body(body)
 }
 
 async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> HttpResponse {
     let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring back a backup.") };
     let content_type = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let parts = boundary_of(content_type).and_then(|boundary| form_parts(&body, &boundary));
+    let parts = boundary_of(content_type, FORM).and_then(|boundary| form_parts(&body, &boundary));
     let parts = match parts {
         Ok(parts) => parts,
         Err(why) => return HttpResponse::BadRequest().content_type("text/plain; charset=utf-8").body(why),
@@ -145,25 +194,48 @@ async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> Ht
         return refused("The form was missing its security token. Reload the page and try again.");
     }
     let field = |key: &str| parts.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
-    let typed =
-        vec![("task".to_string(), "add-pasted".to_string()), ("name".to_string(), field("name")), ("pasted".to_string(), field("backup"))];
+    let name = field("name");
+    let file = field("backup");
+    if backup::carry::Pasted::parse(&file).is_err() {
+        let problems = Problems { file: vec![NOT_A_BACKUP_FILE.into()], ..Problems::default() };
+        return form_page(&req, &owner, &name, &problems);
+    }
+    let typed = vec![("task".to_string(), "add-pasted".to_string()), ("name".to_string(), name.clone()), ("pasted".to_string(), file)];
     let shared = wick.clone();
-    let made = web::block(move || shared.life().propose(backup::ABOUT.id, &typed, Actor::Owner, shared.now())).await;
+    let made = web::block(move || {
+        let mut life = shared.life();
+        let plan = life.propose(backup::ABOUT.id, &typed, Actor::Owner, shared.now())?;
+        let problems = life.plan(&plan).map(|p| p.proposal.problems().to_vec()).unwrap_or_default();
+        Ok::<_, String>((plan, problems))
+    })
+    .await;
     match made {
-        Ok(Ok(plan)) => HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/plans/{plan}"))).finish(),
-        Ok(Err(why)) => {
-            let body = Node::column(vec![wick_core::screen::message_screen("Not checked", &why, Status::Problem)]);
-            crate::pages::show(&wick, &req, "Not checked", Some(backup::ABOUT.id), body).await
+        Ok(Ok((plan, found))) if found.is_empty() => {
+            HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/plans/{plan}"))).finish()
         }
+        Ok(Ok((_, found))) => {
+            let mut problems = Problems::default();
+            for problem in found {
+                match problem.setting.as_deref() {
+                    Some("name") => problems.name.push(problem.says),
+                    Some("pasted") => problems.file.push(problem.says),
+                    _ => problems.other.push(problem.says),
+                }
+            }
+            form_page(&req, &owner, &name, &problems)
+        }
+        Ok(Err(why)) => form_page(&req, &owner, &name, &Problems { other: vec![why], ..Problems::default() }),
         Err(_) => HttpResponse::InternalServerError().body("wickd could not finish that request."),
     }
 }
 
-/// The boundary a `multipart/form-data` content type names.
-pub(crate) fn boundary_of(content_type: &str) -> Result<String, String> {
+/// The boundary a `multipart/form-data` content type names. `form` is the
+/// address of the form that sends it, for the sentence when it is not
+/// (docs/board BB-11).
+pub(crate) fn boundary_of(content_type: &str, form: &str) -> Result<String, String> {
     let mut words = content_type.split(';').map(str::trim);
     if !words.next().is_some_and(|kind| kind.eq_ignore_ascii_case("multipart/form-data")) {
-        return Err("Send the backup file with the form on /backups (multipart/form-data).".into());
+        return Err(format!("Send it with the form on {form} (multipart/form-data)."));
     }
     let boundary = words.find_map(|w| w.strip_prefix("boundary=")).map(|b| b.trim_matches('"').to_string()).unwrap_or_default();
     if boundary.is_empty() || boundary.len() > LONGEST_BOUNDARY {
@@ -210,7 +282,7 @@ mod tests {
 
     #[test]
     fn an_uploaded_form_gives_each_part_by_its_name() {
-        let boundary = boundary_of("multipart/form-data; boundary=XyZ").unwrap_or_default();
+        let boundary = boundary_of("multipart/form-data; boundary=XyZ", FORM).unwrap_or_default();
         let parts = form_parts(BODY.as_bytes(), &boundary).unwrap_or_default();
         let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["csrf", "name", "backup"]);
@@ -219,10 +291,10 @@ mod tests {
 
     #[test]
     fn only_a_text_file_in_a_multipart_form_is_taken() {
-        assert!(boundary_of("application/x-www-form-urlencoded").is_err());
-        assert!(boundary_of("multipart/form-data").is_err(), "no boundary");
-        assert!(boundary_of(&format!("multipart/form-data; boundary={}", "b".repeat(71))).is_err());
-        assert_eq!(boundary_of("multipart/form-data; boundary=\"q\"").as_deref(), Ok("q"));
+        assert!(boundary_of("application/x-www-form-urlencoded", FORM).is_err_and(|e| e.contains("/backups")));
+        assert!(boundary_of("multipart/form-data", FORM).is_err(), "no boundary");
+        assert!(boundary_of(&format!("multipart/form-data; boundary={}", "b".repeat(71)), FORM).is_err());
+        assert_eq!(boundary_of("multipart/form-data; boundary=\"q\"", FORM).as_deref(), Ok("q"));
         let binary = [b"--q\r\nContent-Disposition: form-data; name=\"backup\"\r\n\r\n".as_slice(), &[0xff, 0xfe], b"\r\n--q--"].concat();
         assert!(form_parts(&binary, "q").is_err_and(|e| e.contains("not text")));
         assert!(form_parts(b"--q\r\nno blank line--q--", "q").is_err());

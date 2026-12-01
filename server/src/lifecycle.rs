@@ -260,13 +260,6 @@ pub enum UndoCause {
 
 impl UndoCause {
     /// Undone without the owner asking: the pages tell the owner about it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and main.rs read it, off the journal's words (RQ-M5); this goes when they do"
-        )
-    )]
     pub fn by_itself(self) -> bool {
         !matches!(self, UndoCause::Asked(Actor::Owner))
     }
@@ -348,6 +341,10 @@ impl LookOrder {
     }
 }
 
+/// The most turned-down plans remembered at once (UI-19); each is
+/// forgotten anyway after its lifetime.
+const TURNED_DOWN_KEPT: usize = 64;
+
 pub struct Lifecycle {
     machine: Arc<dyn Machine>,
     concepts: Vec<Concept>,
@@ -363,6 +360,11 @@ pub struct Lifecycle {
     keeper: Keeper,
     in_flight: Option<InFlight>,
     plans: Vec<Planned>,
+    /// Plans the owner turned down, with when each was made: kept for the
+    /// plan's lifetime, so an agent that applies one is told so, not "it
+    /// was applied, replaced or too old" (UI-19). At most
+    /// [`TURNED_DOWN_KEPT`].
+    turned_down: Vec<(String, Duration)>,
     settings_dir: PathBuf,
     rules: Rules,
     /// Why applying is off until the owner has looked, if it is.
@@ -465,6 +467,7 @@ impl Lifecycle {
             keeper,
             in_flight: None,
             plans: Vec::new(),
+            turned_down: Vec::new(),
             settings_dir,
             rules,
             blocked: None,
@@ -681,13 +684,6 @@ impl Lifecycle {
     /// The last change that was undone, and why (research RQ-M5): what the
     /// pages' "undone by itself" notice and `wickd apply-kept` read, instead
     /// of matching the journal's sentences.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and main.rs read it, off the journal's words (RQ-M5); this goes when they do"
-        )
-    )]
     pub fn last_undo(&self) -> Option<&LastUndo> {
         self.last_undo.as_ref()
     }
@@ -856,13 +852,6 @@ impl Lifecycle {
     /// it changes as one more row with the value hidden on both sides (UI-9:
     /// a secret's field never holds its value, so the form alone cannot
     /// tell). The plan page and MCP both show this, never their own.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and mcp.rs call it in place of their own changed_fields (UI-9); this goes when they do"
-        )
-    )]
     pub fn setting_changes(&self, plan_id: &str) -> Vec<Changed> {
         let Some(planned) = self.plan(plan_id) else { return Vec::new() };
         let Some(concept) = self.concept(&planned.job) else { return Vec::new() };
@@ -1001,6 +990,9 @@ impl Lifecycle {
     /// Apply a plan. An agent's high-impact plan is not run: it waits for
     /// the owner ([`Outcome::WaitingForOwner`]).
     pub fn apply(&mut self, plan_id: &str, by: Actor, now: Duration) -> Result<Outcome, String> {
+        if self.turned_down.iter().any(|(id, _)| id == plan_id) {
+            return Err("The owner turned this plan down; nothing ran. Propose it again only if the owner asks.".into());
+        }
         let planned =
             self.plan(plan_id).ok_or("There is no plan with that id: it was applied, replaced by a newer change, or is too old.")?;
         self.may_apply(planned, now)?;
@@ -1069,6 +1061,10 @@ impl Lifecycle {
             return Err("This plan is not waiting for approval.".into());
         }
         let planned = self.plans.remove(index);
+        if self.turned_down.len() >= TURNED_DOWN_KEPT {
+            self.turned_down.remove(0);
+        }
+        self.turned_down.push((planned.id.clone(), planned.made));
         let asker = match planned.by {
             Actor::Agent(_, name) => format!("the agent \"{}\"", name.as_str()),
             other => other.says().to_string(),
@@ -1294,6 +1290,7 @@ impl Lifecycle {
                 .note(&plan, &format!("the agent's plan to change {job} waited for the owner too long and is let go; nothing ran"));
         }
         self.plans.retain(|p| !too_old(p));
+        self.turned_down.retain(|(_, made)| now.saturating_sub(*made) <= lifetime);
     }
 
     /// Undo the change in flight; `by`: who asked, when someone did.
@@ -1882,6 +1879,8 @@ mod tests {
         assert_eq!(t.life.waiting_for_owner().count(), 0);
         assert!(t.life.plan(&plan).is_none() && t.life.in_flight(secs(3)).is_none(), "dropped, and nothing ran");
         assert!(t.life.approve(&plan, secs(3)).is_err(), "a plan turned down cannot be approved after");
+        // UI-19: the agent that applies it again is told it was turned down.
+        assert!(t.life.apply(&plan, AGENT, secs(4)).is_err_and(|e| e.contains("The owner turned this plan down")), "UI-19");
         assert!(t.life.recent(20).join("\n").contains("turned down the agent \"desk-agent\""));
     }
 

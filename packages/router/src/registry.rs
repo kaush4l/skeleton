@@ -180,6 +180,11 @@ pub const AREAS: &[Area] = &[
     },
 ];
 
+/// The jobs whose page shows who is at home: the device list, and each
+/// device's usage (decision A99, docs/standard.md D-10). An agent's token
+/// sees them only with the owner's word (`server/src/mcp.rs`, K-1).
+pub const SHOWS_PEOPLE: &[&str] = &["devices", "usage"];
+
 /// Every job's id, built or planned.
 pub fn all_ids() -> Vec<&'static str> {
     built().iter().map(|c| c.about().id).chain(PLANNED.iter().map(|a| a.id)).collect()
@@ -189,6 +194,16 @@ pub fn all_ids() -> Vec<&'static str> {
 /// before a restart).
 pub fn find_way(job: &str, way: &str) -> Option<WayAbout> {
     built().iter().filter(|c| c.about().id == job).flat_map(Concept::ways).map(|w| w.about).find(|w| w.id == way)
+}
+
+/// A picture a job's page asked for with a mark (`picture-<name>`), drawn
+/// by wickd after the page for the logged-in owner (architecture A151):
+/// the job whose names start the mark draws it from its settings file in
+/// `settings` and what `machine` reports now. `None`: no job draws it, or
+/// there is nothing to draw.
+pub fn picture(name: &str, machine: &dyn crate::machine::Machine, settings: &std::path::Path) -> Option<String> {
+    use crate::jobs::wireless_network::pictures;
+    name.starts_with(pictures::PREFIX).then(|| pictures::draw(name, machine, settings)).flatten()
 }
 
 #[cfg(test)]
