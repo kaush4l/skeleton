@@ -88,8 +88,25 @@ pub const SOURCE: &str = file!();
 
 /// The guide's pages beyond the job chapters (each job's chapter is on its
 /// own page): how to read it, and the glossary. Built into the program.
-pub const GUIDE_PAGES: &[(&str, &str)] =
-    &[("how-to-read", include_str!("../../docs/manual/00-how-to-read.md")), ("glossary", include_str!("../../GLOSSARY.md"))];
+pub const GUIDE_PAGES: &[(&str, &str)] = &[
+    ("how-to-read", include_str!("../../docs/manual/00-how-to-read.md")),
+    ("glossary", include_str!("../../GLOSSARY.md")),
+    ("moving-from-dd-wrt", include_str!("../../docs/manual/moving-from-dd-wrt.md")),
+    ("course", include_str!("../../docs/learn/README.md")),
+];
+
+/// Where each guide page's text lives in the project, so its relative
+/// links can be read ([`project_links`]).
+const GUIDE_FOLDERS: &[(&str, &str)] =
+    &[("how-to-read", "docs/manual"), ("glossary", ""), ("moving-from-dd-wrt", "docs/manual"), ("course", "docs/learn")];
+
+/// The files in the project the guide serves as its own pages.
+const SERVED: &[(&str, &str)] = &[
+    ("docs/manual/00-how-to-read.md", "/guide/how-to-read"),
+    ("GLOSSARY.md", "/guide/glossary"),
+    ("docs/manual/moving-from-dd-wrt.md", "/guide/moving-from-dd-wrt"),
+    ("docs/learn/README.md", "/guide/course"),
+];
 
 /// How long after a change was undone by itself the pages still say so
 /// (to a browser that has not been told yet).
@@ -1497,7 +1514,7 @@ fn place_page(
 /// what is not as the program itself says it (so no count or list here can
 /// go stale, docs/judging CD3-04), and how to read the guide (UI3-12).
 async fn guide(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n");
+    let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n- [Learn networking](/guide/course): a course for anyone aged about 10 to 14, with this router as the lab.\n- [Moving from DD-WRT](/guide/moving-from-dd-wrt): what comes across from a DD-WRT router, and what is not built yet.\n");
     for layout in wick.layouts.iter().filter(|l| l.follows.is_some() && l.not_planned_count() > 0) {
         let product = layout.follows.clone().unwrap_or_default();
         index.push_str(&format!("- [{product} menu items wick-router does not do, and why](/old/{})\n", layout.id));
@@ -1561,6 +1578,59 @@ fn built_now(pages: &[About], not_here: &[(String, String)]) -> String {
     text
 }
 
+/// A guide page's text with its relative links read (docs/board P-L1,
+/// K-9): a link to a file the guide serves goes to that page; a link to
+/// any other file of the project is written as text naming the file, as
+/// the program does not serve it. Links to https, a path here or a part
+/// of the page stay as they are. `folder` is where the text lives.
+fn project_links(text: &str, folder: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let found = after.find("](").and_then(|close| {
+            let label = &after[..close];
+            let tail = &after[close + 2..];
+            let end = tail.find(')')?;
+            (!label.contains(['[', '\n'])).then(|| (label, &tail[..end], &tail[end + 1..]))
+        });
+        let Some((label, target, next)) = found else {
+            out.push_str(&rest[..=open]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&project_link(label, target, folder));
+        rest = next;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One link of [`project_links`].
+fn project_link(label: &str, target: &str, folder: &str) -> String {
+    if target.starts_with(['/', '#']) || target.contains(':') {
+        return format!("[{label}]({target})");
+    }
+    let file = target.split('#').next().unwrap_or_default();
+    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    for part in file.split('/') {
+        match part {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            name => parts.push(name),
+        }
+    }
+    let path = parts.join("/");
+    match SERVED.iter().find(|(served, _)| *served == path) {
+        // The page's links take plain words: code marks would show as text.
+        Some((_, page)) => format!("[{}]({page})", label.replace('`', "")),
+        None => format!("{label} (in the project: `{path}`)"),
+    }
+}
+
 async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
     let name = page.into_inner();
     // A job's chapter on a page of its own (`/guide/<job>`), the same text
@@ -1579,12 +1649,19 @@ async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<Str
     let Some((_, text)) = GUIDE_PAGES.iter().find(|(n, _)| *n == name) else {
         return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such page in the guide.").await;
     };
-    let (title, heading) = if name == "glossary" {
-        ("Glossary", "The words, plain first and expert beside")
-    } else {
-        ("How to read this guide", "How each chapter is laid out, and the words it uses")
+    let (title, heading) = match name.as_str() {
+        "glossary" => ("Glossary", "The words, plain first and expert beside"),
+        "moving-from-dd-wrt" => ("Moving from DD-WRT", "What you can do now, in order, and what is not built yet"),
+        "course" => ("Learn networking", "The course: its lessons, in order"),
+        _ => ("How to read this guide", "How each chapter is laid out, and the words it uses"),
     };
-    let body = Node::column(vec![Node::title(title), Node::card(vec![Node::heading(heading), Node::Markdown { text: text.to_string() }])]);
+    let folder = GUIDE_FOLDERS.iter().find(|(n, _)| *n == name).map_or("", |(_, f)| *f);
+    let mut card = vec![Node::heading(heading)];
+    if name == "course" {
+        card.push(Node::muted("The lessons are files in the project, in the folder docs/learn: they are not built into the router, to keep it small, so each is named below by its file. Open them in the project, or where the project is published."));
+    }
+    card.push(Node::Markdown { text: project_links(text, folder) });
+    let body = Node::column(vec![Node::title(title), Node::card(card)]);
     render(&wick, &req, title, Here::Nowhere, body).await
 }
 

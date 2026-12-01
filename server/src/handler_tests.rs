@@ -712,3 +712,29 @@ fn a_changed_password_is_a_row_of_what_changes_hidden_on_both_sides() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// P-L1, K-9: the Guide links the course and "Moving from DD-WRT", and no
+/// link on them points at a file the program does not serve.
+#[test]
+fn the_guide_links_the_course_and_moving_from_dd_wrt_with_no_link_to_an_unserved_file() {
+    let (wick, folder) = wick("guide-course");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let page = |path: &'static str| get(path).insert_header(("cookie", cookie.as_str())).to_request();
+        let guide = String::from_utf8_lossy(&read_body(call_service(&app, page("/guide")).await).await).into_owned();
+        for path in ["/guide/course", "/guide/moving-from-dd-wrt"] {
+            assert!(guide.contains(&format!("href=\"{path}\"")), "the Guide links {path}");
+        }
+        for path in ["/guide/course", "/guide/moving-from-dd-wrt"] {
+            let answer = call_service(&app, page(path)).await;
+            assert_eq!(answer.status(), StatusCode::OK, "{path}");
+            let html = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            let hrefs: Vec<&str> = html.split("href=\"").skip(1).filter_map(|r| r.split('"').next()).collect();
+            assert!(hrefs.iter().all(|h| !h.contains(".md")), "{path}: {hrefs:?}");
+        }
+        let course = String::from_utf8_lossy(&read_body(call_service(&app, page("/guide/course")).await).await).into_owned();
+        assert!(course.contains("docs/learn/01-what-is-a-network.md") && course.contains("href=\"/guide/glossary\""), "{course}");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
