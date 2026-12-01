@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{cost, Hop, LoadBalancing, Seen, Settings, SharedRoad, UplinkNow, CHECK_SECONDS, SHARED_COST};
+use crate::jobs::health_checks;
 use crate::programs::curl;
 use crate::programs::{ip, nmcli};
 
@@ -44,8 +45,15 @@ pub const WAY: WayAbout = WayAbout {
     job: "load-balancing",
     id: "route-metric",
     title: "Route costs through NetworkManager",
-    trade_off: "Simple and built from what is there: failover happens in the kernel the moment a link goes down, with nothing to install; an uplink whose link stays up while its internet is dead is not taken out until the health checks job exists, and a shared road must be planned again when an uplink's next router changes.",
-    reads: &[nmcli::READ_DEVICE_LIST, nmcli::READ_METRIC, ip::READ_ROUTES_V4, Allow::File { path: HASH_POLICY }, curl::READ_PROBE],
+    trade_off: "Simple and built from what is there: failover happens in the kernel the moment a link goes down, with nothing to install; an uplink whose link stays up while its internet is dead is taken out by the next plan its health checks lead to, not by the kernel, and a shared road must be planned again when an uplink's next router changes.",
+    reads: &[
+        nmcli::READ_DEVICE_LIST,
+        nmcli::READ_METRIC,
+        ip::READ_ROUTES_V4,
+        Allow::File { path: HASH_POLICY },
+        curl::READ_PROBE,
+        Allow::File { path: health_checks::STATE },
+    ],
     changes: &[
         Change::high(
             Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.route-metric", "?"] },
@@ -105,7 +113,7 @@ impl Way<LoadBalancing> for RouteMetric {
     }
 
     fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![nmcli::device_list(), ip::routes_v4(), Look::file(HASH_POLICY)];
+        let mut looks = vec![nmcli::device_list(), ip::routes_v4(), Look::file(HASH_POLICY), Look::file(health_checks::STATE)];
         looks.extend(facts.profiles.values().map(|profile| nmcli::show(nmcli::METRIC_FIELDS, profile)));
         if settings.check_uplinks {
             let checked = seen.uplinks.iter().filter(|u| u.gateway.is_some());
@@ -118,6 +126,16 @@ impl Way<LoadBalancing> for RouteMetric {
         let mut seen = Seen { source: "NetworkManager (nmcli), ip and the multipath hash setting".into(), ..Seen::default() };
         let mut facts = Facts::default();
         let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
+        let health = match answers.get(&Look::file(health_checks::STATE)) {
+            Some(Answer::Text(text)) => match health_checks::read_state(text) {
+                Ok(state) => state.checks,
+                Err(why) => {
+                    seen.notes.push(why);
+                    Vec::new()
+                }
+            },
+            _ => Vec::new(),
+        };
         let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
         let defaults: Vec<&ip::Route> = routes.iter().filter(|r| r.is_internet_road()).collect();
         for device in candidates(&devices) {
@@ -142,6 +160,7 @@ impl Way<LoadBalancing> for RouteMetric {
                 } else {
                     Default::default()
                 },
+                upstream: upstream_of(&health, &device.interface),
             });
         }
         for (interface, profile) in &facts.profiles {
@@ -206,7 +225,7 @@ impl Way<LoadBalancing> for RouteMetric {
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
         let mut steps = Vec::new();
-        for (place, member) in new.uplinks.iter().enumerate() {
+        for (place, member) in super::working_order(new, seen).into_iter().enumerate() {
             let interface = member.interface.as_str();
             let (Some(profile), wanted) = (facts.profiles.get(interface), cost(new, place)) else { continue };
             let Some(&now) = facts.costs.get(profile) else { continue };
@@ -227,25 +246,46 @@ impl Way<LoadBalancing> for RouteMetric {
             if connected {
                 step = step.undo(reapply);
             }
-            steps.push(
-                step.notice(format!(
-                    "{interface}'s routes are made again with the new cost; connections through it may pause for a moment."
-                )),
-            );
+            let dead = seen.uplinks.iter().any(|u| u.interface == interface && u.upstream_dead());
+            let why = if dead { " Its health checks say its internet is dead, so it goes after the uplinks that work." } else { "" };
+            steps.push(step.notice(format!(
+                "{interface}'s routes are made again with the new cost; connections through it may pause for a moment.{why}"
+            )));
         }
         steps.extend(sharing(new, seen, facts));
         Plan::new(steps)
     }
 }
 
+/// The health checks bound to this uplink (`via <interface>`), from the
+/// results file; `None` when no check is bound to it.
+fn upstream_of(checks: &[health_checks::CheckState], interface: &str) -> Option<super::Upstream> {
+    let bound: Vec<&health_checks::CheckState> = checks.iter().filter(|c| c.via.as_deref() == Some(interface)).collect();
+    (!bound.is_empty()).then(|| super::Upstream {
+        checks: bound.iter().map(|c| c.name.clone()).collect(),
+        verdicts: bound.iter().map(|c| c.verdict.clone()).collect(),
+    })
+}
+
 /// The step that puts in, changes or removes the shared road.
 fn sharing(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
     let hops: Vec<Hop> = if new.share {
         let road = |m: &super::Member| seen.uplinks.iter().find(|u| u.interface == m.interface.as_str()).and_then(|u| u.gateway.clone());
-        new.uplinks
+        let dead = |m: &super::Member| seen.uplinks.iter().any(|u| u.interface == m.interface.as_str() && u.upstream_dead());
+        let all: Vec<Hop> = new
+            .uplinks
             .iter()
             .filter_map(|m| Some(Hop { interface: m.interface.to_string(), gateway: road(m)?, weight: u32::from(m.weight) }))
-            .collect()
+            .collect();
+        // An uplink whose health checks say its internet is dead is left
+        // out of the shared road, unless every one is.
+        let alive: Vec<Hop> =
+            all.iter().filter(|h| !new.uplinks.iter().any(|m| m.interface.as_str() == h.interface && dead(m))).cloned().collect();
+        if alive.is_empty() {
+            all
+        } else {
+            alive
+        }
     } else {
         Vec::new()
     };
@@ -375,6 +415,26 @@ mod tests {
 
     /// A board with a cable uplink too (hand-written answers).
     fn two_uplinks(shared: bool) -> Concept {
+        two_uplinks_with_health(shared, None)
+    }
+
+    /// The health checks' results file, as the health tick writes it
+    /// (synthetic): `uplink-router` bound to the hotel Wi-Fi, with the
+    /// given verdict, and `cable-router` bound to end0, up.
+    fn health_file(hotel: &str) -> String {
+        let check = |name: &str, via: &str, verdict: &str| {
+            format!(
+                r#"{{"name":"{name}","kind":"ping","target":"x","via":"{via}","verdict":"{verdict}","since":null,"last":null,"passed_percent":null,"marks":""}}"#
+            )
+        };
+        format!(
+            r#"{{"format":"wick-health","version":1,"updated":"2026-12-01T00:35:58Z","checks":[{},{}]}}"#,
+            check("uplink-router", "wlx020000000a90", hotel),
+            check("cable-router", "end0", "up")
+        )
+    }
+
+    fn two_uplinks_with_health(shared: bool, health: Option<String>) -> Concept {
         let devices = "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:connected:wired-uplink\nwlp3s0:wifi:unmanaged:\n";
         let mut routes = String::from(
             r#"[{"dst":"default","gateway":"192.168.8.1","dev":"wlx020000000a90","protocol":"dhcp","metric":100,"flags":[]},{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":101,"flags":[]}"#,
@@ -387,6 +447,7 @@ mod tests {
             _ if look == &nmcli::device_list() => Answer::Text(devices.into()),
             _ if look == &ip::routes_v4() => Answer::Text(routes.clone()),
             _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => Answer::Text("ipv4.route-metric:-1\n".into()),
+            _ if look == &Look::file(health_checks::STATE) => health.clone().map_or(Answer::NoSuchFile, Answer::Text),
             _ => Simulated::new().look(way, look),
         };
         let mut concept = super::super::concept();
@@ -394,6 +455,40 @@ mod tests {
         concept.adopt(&mut { answer.clone() });
         concept.look(&mut { answer });
         concept
+    }
+
+    #[test]
+    fn an_uplink_whose_health_checks_say_down_goes_after_the_one_that_works() {
+        let concept = two_uplinks_with_health(false, Some(health_file("down")));
+        let proposal = propose(&concept, &[("uplinks", "wlx020000000a90\nend0")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let commands: Vec<String> = proposal.plan().steps.iter().flat_map(|s| shown(&s.commands)).collect();
+        assert!(commands.contains(&"nmcli connection modify wired-uplink ipv4.route-metric 100".to_string()), "{commands:?}");
+        assert!(commands.contains(&"nmcli connection modify guest-a9000 ipv4.route-metric 200".to_string()), "{commands:?}");
+        assert!(proposal.plan().steps.iter().any(|s| s.notice.as_deref().is_some_and(|n| n.contains("internet is dead"))));
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("down (uplink-router)") && page.contains("taken out"), "{page}");
+        let healthy = two_uplinks_with_health(false, Some(health_file("up")));
+        let commands: Vec<String> =
+            propose(&healthy, &[("uplinks", "wlx020000000a90\nend0")]).plan().steps.iter().flat_map(|s| shown(&s.commands)).collect();
+        assert!(commands.contains(&"nmcli connection modify wired-uplink ipv4.route-metric 200".to_string()), "the owner's order stands");
+    }
+
+    #[test]
+    fn a_dead_uplink_is_left_out_of_the_shared_road() {
+        let concept = two_uplinks_with_health(false, Some(health_file("down")));
+        let proposal = propose(&concept, &[("uplinks", "wlx020000000a90\nend0 weight 2"), ("share", "on")]);
+        let road = proposal.plan().steps.last().map(|s| shown(&s.commands)).unwrap_or_default();
+        assert_eq!(
+            road.last().map(String::as_str),
+            Some("ip route replace default proto static metric 50 nexthop via 198.51.100.1 dev end0 weight 2")
+        );
+    }
+
+    #[test]
+    fn with_no_results_file_nothing_is_taken_out_and_the_page_says_no_check_is_bound() {
+        let concept = two_uplinks_with_health(false, None);
+        assert!(concept.page().labels().contains(&"no check bound to it"));
     }
 
     #[test]

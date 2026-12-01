@@ -20,9 +20,14 @@
 //! layer-4 multipath hash (`net.ipv4.fib_multipath_hash_policy=1`), never
 //! per packet (docs/standard.md O-02, O-03). The kernel does not test an
 //! upstream for itself: an uplink whose link is up but whose internet is dead
-//! keeps its road. Health checks (a job of their own, not built yet) will
-//! take a failing uplink out; until then this page runs the same internet
-//! check as the uplink page through each uplink, and shows what it finds.
+//! keeps its road. So this job reads the health checks' results file
+//! (`/var/lib/wick/health/state.json`, architecture A23: what that job left
+//! on the machine, never its settings): a check bound to an uplink (`via
+//! <interface>`) that says "down" takes that uplink out. Failover puts it
+//! after the uplinks that work; sharing leaves it out of the shared road
+//! (unless every uplink is down). The plan says so before it runs, like any
+//! other change. The page can also run the uplink page's internet check
+//! through each uplink, and shows what it finds.
 //!
 //! What is read and what Apply does is the way's. Changing which uplink
 //! carries the traffic is always high impact.
@@ -163,6 +168,58 @@ pub struct UplinkNow {
     /// The cost its profile sets (-1: NetworkManager's default).
     pub configured: Option<i64>,
     pub internet: Internet,
+    /// What the health checks bound to it (`via <interface>`) last said.
+    pub upstream: Option<Upstream>,
+}
+
+/// The health checks bound to one uplink, from their results file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Upstream {
+    /// The checks' names.
+    pub checks: Vec<String>,
+    /// Each check's verdict: `up`, `down` or `unknown`.
+    pub verdicts: Vec<String>,
+}
+
+impl Upstream {
+    /// Dead: at least one check has a verdict, and every check with one
+    /// says down (one passing check is enough to keep the uplink).
+    pub fn is_dead(&self) -> bool {
+        let said: Vec<&String> = self.verdicts.iter().filter(|v| *v != "unknown").collect();
+        !said.is_empty() && said.iter().all(|v| *v == "down")
+    }
+
+    /// In words: `down (uplink-router)`.
+    pub fn says(&self) -> String {
+        let word = if self.is_dead() {
+            "down"
+        } else if self.verdicts.iter().any(|v| v == "up") {
+            "up"
+        } else {
+            "not known yet"
+        };
+        format!("{word} ({})", self.checks.join(", "))
+    }
+}
+
+impl UplinkNow {
+    /// The health checks say its internet is dead.
+    pub fn upstream_dead(&self) -> bool {
+        self.upstream.as_ref().is_some_and(Upstream::is_dead)
+    }
+}
+
+/// The uplinks in the order the plan uses: the owner's order, with every
+/// uplink whose upstream the health checks find dead moved after the ones
+/// that work. When every uplink is dead, the owner's order stands (moving
+/// them all helps nobody).
+pub fn working_order<'a>(s: &'a Settings, seen: &Seen) -> Vec<&'a Member> {
+    let dead = |m: &Member| seen.uplinks.iter().any(|u| u.interface == m.interface.as_str() && u.upstream_dead());
+    let (alive, down): (Vec<&Member>, Vec<&Member>) = s.uplinks.iter().partition(|m| !dead(m));
+    if alive.is_empty() {
+        return s.uplinks.iter().collect();
+    }
+    alive.into_iter().chain(down).collect()
 }
 
 /// One next router of the shared road.
@@ -333,7 +390,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         .uplinks
         .iter()
         .map(|u| {
-            let place = s.uplinks.iter().position(|m| m.interface.as_str() == u.interface);
+            let place = working_order(s, seen).iter().position(|m| m.interface.as_str() == u.interface);
             let (badge, status) = match &u.internet {
                 Internet::Works => ("works", Status::Ok),
                 Internet::SignIn { .. } => ("sign-in page", Status::Warning),
@@ -350,6 +407,11 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
                     _ => "none now".to_string(),
                 }),
                 Node::badge(badge, status),
+                match &u.upstream {
+                    Some(up) if up.is_dead() => Node::badge(up.says(), Status::Problem),
+                    Some(up) => Node::body(up.says()),
+                    None => Node::muted("no check bound to it"),
+                },
             ]
         })
         .collect();
@@ -359,6 +421,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("what and state", "type, NetworkManager state"),
         ColumnName::new("road to the internet", "default route"),
         ColumnName::new("internet", "probe"),
+        ColumnName::new("health checks", "upstream verdict"),
     ];
     let mut now = vec![
         Node::anchor("uplinks"),
@@ -387,9 +450,20 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         }
         _ => "Never packet by packet: each conversation stays on its road.",
     }));
+    for u in seen.uplinks.iter().filter(|u| u.upstream_dead()) {
+        how.push(Node::row(vec![
+            Node::badge("taken out", Status::Warning),
+            Node::body(format!(
+                "{}'s internet is dead by its health checks ({}): plans put it after the uplinks that work, and leave it out of a shared road. Apply the plan to make it so.",
+                u.interface,
+                u.upstream.as_ref().map(|up| up.checks.join(", ")).unwrap_or_default()
+            )),
+        ]));
+    }
     how.push(Node::muted(
-        "The kernel drops an uplink's road only when its link goes down. An uplink whose link is up but whose internet is dead keeps its road: the health checks job will take it out (not built yet). Until then, the internet check above shows it.",
+        "The kernel drops an uplink's road only when its link goes down. An uplink whose link is up but whose internet is dead is found by a health check bound to it (on Health checks: <name> ping <address> via <uplink>).",
     ));
+    how.push(Node::link("Health checks", Action::open("health-checks")));
     Node::column(vec![
         Node::card(now),
         Node::card(how),

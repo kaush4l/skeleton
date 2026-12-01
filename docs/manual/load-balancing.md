@@ -29,9 +29,15 @@ Never packet by packet: that would scramble every conversation.
 - **What the kernel does not do.** It never tests an upstream: an uplink
   whose link is up but whose internet is dead keeps its route. A real
   failover then needs a health check that takes the route out (OpenWrt's
-  mwan3 tracks this way). That is the health checks job, which is not built
-  yet: health-checks will take over. Until then, this page runs the internet
-  check through each uplink and shows what it finds, but does not act on it.
+  mwan3 tracks this way). Here that is the health checks job: a check bound
+  to an uplink (`<name> ping <address> via <uplink>`) writes its verdict to
+  `/var/lib/wick/health/state.json`, and this page reads that file. When
+  every bound check that has a verdict says "down", the uplink is taken
+  out: failover puts it after the uplinks that work, and sharing leaves it
+  out of the shared road (unless every uplink is down). This happens in the
+  next plan, which you (or an agent, as a high-impact plan you approve)
+  apply; the page says "taken out" and why. The internet check through each
+  uplink still runs when you look, if you turn it on.
 - **Address sharing and replies.** Each uplink shares the home network's
   addresses with its own address (NAT), so a flow must keep its uplink; and
   replies on the other uplink need the reverse-path check loose (the road
@@ -45,9 +51,9 @@ One way does this job today.
 
 Trade-off: simple and built from what is there: failover happens in the
 kernel the moment a link goes down, with nothing to install; an uplink whose
-link stays up while its internet is dead is not taken out until the health
-checks job exists, and a shared road must be planned again when an uplink's
-next router changes.
+link stays up while its internet is dead is taken out by the next plan its
+health checks lead to, not by the kernel, and a shared road must be planned
+again when an uplink's next router changes.
 
 - Needs: `nmcli` (`apt install network-manager`) and `ip`
   (`apt install iproute2`).
@@ -55,7 +61,8 @@ next router changes.
   manages, and their profiles), each profile's cost
   (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric connection show <profile>`),
   `ip -j -4 route show table all` (each uplink's road, and the shared road),
-  `/proc/sys/net/ipv4/fib_multipath_hash_policy`, and, only when you turn it
+  `/proc/sys/net/ipv4/fib_multipath_hash_policy`, the health checks' results
+  file `/var/lib/wick/health/state.json`, and, only when you turn it
   on, the internet check through each uplink.
 - A cable port that never had a cable has no profile yet, so its cost cannot
   be set until it has one.
@@ -158,8 +165,9 @@ once.
   sharing and the far end see one address per conversation.
 - The shared road's next routers come from the uplinks' own roads as read;
   if an uplink gets a new next router (a new DHCP answer), plan again.
-- Until health checks exist, an uplink with a dead upstream but a working
-  link keeps carrying its share: watch the internet check on this page.
+- An uplink with a dead upstream but a working link keeps carrying its share
+  until a plan made from its health checks is applied: bind a check to each
+  uplink, and watch the "health checks" column on this page.
 - Changing costs while away from home can move your own connection to the
   router: the keep window puts everything back if you cannot press Keep.
 
