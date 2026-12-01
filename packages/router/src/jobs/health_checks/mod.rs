@@ -87,6 +87,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
         drops::LEARN_MINUTES,
         drops::SLOWER_PERCENT,
         drops::SLOWER_BY_MS,
+        drops::LOSSY_PERCENT,
         drops::SIGNAL_DROP_DB,
         drops::RATE_DROP_PERCENT,
         drops::SAMPLE_EVERY,
@@ -240,8 +241,10 @@ pub enum Target {
     Ping { address: IpAddr, via: Option<String> },
     /// Open a TCP connection.
     Tcp { address: SocketAddr },
-    /// Ask a web server for a path; up when the status is below 400.
-    Http { address: SocketAddr, host: String, path: String },
+    /// Ask a web server for a path; up when the status is a success (2xx),
+    /// or exactly the status the line expects (`expect 204`). A redirect is
+    /// not up unless named: it is what a captive portal answers (NET-4).
+    Http { address: SocketAddr, host: String, path: String, expect: Option<u16> },
     /// Ask a name server for a name; up when it answers NOERROR.
     Dns { server: SocketAddr, name: String },
     /// A program on the router, as a systemd unit; up when it is active.
@@ -266,7 +269,8 @@ impl Target {
             Target::Ping { address, via: Some(via) } => format!("{address} via {via}"),
             Target::Ping { address, via: None } => address.to_string(),
             Target::Tcp { address } => address.to_string(),
-            Target::Http { address, host, path } => format!("{address} {host} {path}"),
+            Target::Http { address, host, path, expect: None } => format!("{address} {host} {path}"),
+            Target::Http { address, host, path, expect: Some(code) } => format!("{address} {host} {path} expect {code}"),
             Target::Dns { server, name } => format!("{server} {name}"),
             Target::Service { unit } => unit.clone(),
         }
@@ -425,13 +429,21 @@ pub struct CheckState {
     /// service check, which has no answer time.
     #[serde(default)]
     pub hour: Summary,
-    /// The day history: each step's p99 (one a minute by default); a
-    /// missed step had a test with no good answer.
+    /// The day history: the p99 of each step's answers (one a minute by
+    /// default); a missed step had no test with a good answer.
     #[serde(default)]
     pub day: Summary,
-    /// A slowdown is going on.
+    /// A slowdown is going on (slow or lossy).
     #[serde(default)]
     pub slow: bool,
+    /// The share of tests lost over the last "A drop lasts at least"
+    /// minutes, per mille ([`drops::Loss`]); `None` before any test.
+    #[serde(default)]
+    pub lost_lately: Option<u16>,
+    /// How much one answer time differs from the one before, on average,
+    /// over the full detail, in ms ([`drops::jitter`]).
+    #[serde(default)]
+    pub jitter_ms: Option<u64>,
 }
 
 /// One result of one test.
@@ -510,8 +522,9 @@ impl Job for HealthChecks {
 }
 
 /// The numbers the health checks measure now: how many checks are armed,
-/// how many are up, down or not decided yet, the slowest last answer, and
-/// when the results were written. Before the health tick has written any
+/// how many are up, down or not decided yet, the slowest last answer, the
+/// most tests any check lost lately and the most jitter, and when the
+/// results were written. Before the health tick has written any
 /// results, the verdicts are not known.
 fn metrics(seen: &Seen) -> Vec<Metric> {
     let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
@@ -526,6 +539,15 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
             None => Reading::State { words: "no answer timed yet".into(), good: None },
         },
     };
+    let worst = |of: fn(&CheckState) -> Option<u64>, show: fn(u64) -> Reading| match &seen.state {
+        None => no_results(),
+        Some(state) => state
+            .checks
+            .iter()
+            .filter_map(of)
+            .max()
+            .map_or_else(|| Reading::State { words: "no answer timed yet".into(), good: None }, show),
+    };
     let written = match &seen.state {
         Some(state) => Reading::State { words: state.updated.clone(), good: None },
         None => no_results(),
@@ -536,6 +558,18 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
         Metric::new("checks_down", "Checks down", "probes with verdict down", verdicts(Verdict::Down)),
         Metric::new("checks_undecided", "Checks not decided yet", "probes with too few results", verdicts(Verdict::Unknown)),
         Metric::new("slowest_last_answer", "Slowest last answer", "highest latency of the newest results", slowest),
+        Metric::new(
+            "most_lost_lately",
+            "Most tests lost lately",
+            "highest round-trip packet loss ratio over the drop window (RFC 7680, RFC 2681)",
+            worst(|c| c.lost_lately.map(u64::from), |n| Reading::PerMille(u16::try_from(n).unwrap_or(1000))),
+        ),
+        Metric::new(
+            "most_jitter",
+            "Most jitter",
+            "highest mean delay variation between neighbouring answers (RFC 3393)",
+            worst(|c| c.jitter_ms, Reading::Milliseconds),
+        ),
         Metric::new("results_written", "Results written at", "state file timestamp (UTC)", written),
     ]
 }
@@ -544,7 +578,8 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
 ///
 /// - `<name> ping <address> [via <interface>]`
 /// - `<name> tcp <address>:<port>` (IPv6 as `[fd00::1]:22`)
-/// - `<name> http <address>:<port> <host> [<path>]` (the path is `/` when left out)
+/// - `<name> http <address>:<port> <host> [<path>] [expect <status>]` (the
+///   path is `/` when left out; without `expect`, any 2xx status is up)
 /// - `<name> dns <server>[:<port>] <name to look up>`
 /// - `<name> service <unit>` (`.service` is added when left out)
 pub fn parse_check(line: &str) -> Result<Check, String> {
@@ -562,10 +597,10 @@ pub fn parse_check(line: &str) -> Result<Check, String> {
             Target::Ping { address: address_to_test(address)?, via: Some(interface.to_string()) }
         }
         ("tcp", [address]) => Target::Tcp { address: socket_to_test(address, None)? },
-        ("http", [address, host]) => Target::Http { address: socket_to_test(address, None)?, host: dns_name(host)?, path: "/".into() },
-        ("http", [address, host, path]) => {
-            Target::Http { address: socket_to_test(address, None)?, host: dns_name(host)?, path: web_path(path)? }
-        }
+        ("http", [address, host]) => web_check(address, host, "/", None)?,
+        ("http", [address, host, "expect", code]) => web_check(address, host, "/", Some(code))?,
+        ("http", [address, host, path]) => web_check(address, host, path, None)?,
+        ("http", [address, host, path, "expect", code]) => web_check(address, host, path, Some(code))?,
         ("dns", [server, name]) => Target::Dns { server: socket_to_test(server, Some(DNS_PORT))?, name: dns_name(name)? },
         ("service", [unit]) => Target::Service { unit: unit_name(unit)? },
         ("ping" | "tcp" | "http" | "dns" | "service", _) => return Err(format!("a {kind} check is written: {}.", shape(kind))),
@@ -578,9 +613,24 @@ fn shape(kind: &str) -> &'static str {
     match kind {
         "ping" => "<name> ping <address> [via <interface>]",
         "tcp" => "<name> tcp <address>:<port>",
-        "http" => "<name> http <address>:<port> <host> [<path>]",
+        "http" => "<name> http <address>:<port> <host> [<path>] [expect <status>]",
         "dns" => "<name> dns <server> <name to look up>",
         _ => "<name> service <unit>",
+    }
+}
+
+/// A web check: every part read by its own reader.
+fn web_check(address: &str, host: &str, path: &str, expect: Option<&str>) -> Result<Target, String> {
+    let expect = expect.map(expected_status).transpose()?;
+    Ok(Target::Http { address: socket_to_test(address, None)?, host: dns_name(host)?, path: web_path(path)?, expect })
+}
+
+/// The status a web check expects: three digits, 100 to 599 (RFC 9110
+/// section 15).
+fn expected_status(text: &str) -> Result<u16, String> {
+    match text.parse::<u16>() {
+        Ok(code) if text.len() == 3 && (100..=599).contains(&code) => Ok(code),
+        _ => Err(format!("\"{text}\" is not a web status like 204 (three digits, 100 to 599).")),
     }
 }
 
@@ -1013,6 +1063,8 @@ impl Monitor {
                     hour: times.map(|t| t.detail.summary(0)).unwrap_or_default(),
                     day: times.map(|t| t.day.summary(0)).unwrap_or_default(),
                     slow: self.events.is_open(drops::Kind::Slowdown, check.name.as_str()),
+                    lost_lately: times.and_then(|t| lost_lately(&t.detail, &self.rules).per_mille()),
+                    jitter_ms: times.and_then(|t| drops::jitter(&t.detail)),
                 }
             })
             .collect();
@@ -1021,7 +1073,8 @@ impl Monitor {
 }
 
 /// Add one answer time (or a miss) to a check's histories; when it starts a
-/// new step, the step before is closed into the day history and judged.
+/// new step, the step before is closed into the day history and the check
+/// is judged.
 fn add_time(times: &mut Times, name: &str, sample: &Sample, unix: u64, rules: &drops::Rules, events: &mut drops::Events) {
     let value = match (sample.passed, sample.ms) {
         (true, Some(ms)) => Some(ms),
@@ -1034,31 +1087,63 @@ fn add_time(times: &mut Times, name: &str, sample: &Sample, unix: u64, rules: &d
     if let Some(closed) = times.step.started.filter(|s| *s != start) {
         times.day.push(closed, times.step.value());
         times.step = drops::Step::default();
-        judge_slowdown(&times.day, name, closed, rules, events);
+        judge_slowdown(times, name, closed, sample.passed, rules, events);
     }
     times.step.started = Some(start);
-    match value {
-        Some(ms) => times.step.times.push(ms),
-        None => times.step.missed = true,
+    if let Some(ms) = value {
+        times.step.times.push(ms);
     }
 }
 
-/// After a step closed at `at`: is the check slow, or no longer slow?
-/// Nothing is said while the monitor is still learning.
-fn judge_slowdown(day: &History, name: &str, at: u64, rules: &drops::Rules, events: &mut drops::Events) {
+/// After a step closed at `at`: is the check slow or lossy, or neither any
+/// more? Slow is judged on the answers that came, against their usual p99,
+/// once the monitor has learnt it; lossy on the share of tests lost since
+/// the last outage ended, against "Lossy when tests lost". A run of
+/// failures is an outage's to tell, not a loss (NET-3): while one is going
+/// on the slowdown ends, and while the newest test (`latest_passed`) got no
+/// answer, loss is not judged at all, so the slowdown neither starts nor
+/// ends on it.
+fn judge_slowdown(times: &Times, name: &str, at: u64, latest_passed: bool, rules: &drops::Rules, events: &mut drops::Events) {
     let pace = rules.get(&drops::DAY_PACE).max(1);
     let window = rules.window(pace);
-    let Some((recent, usual)) = drops::recent_and_usual(day, window, rules.learnt(pace)) else { return };
-    if drops::is_slow(recent, usual, rules) {
-        let started = first_in_window(day, window, |v| drops::is_slow(v, usual, rules)).unwrap_or(at);
-        let says = format!(
-            "most of the last {} min, 1 in 100 answers took {recent} ms or more; usually {usual} ms",
-            rules.get(&drops::DROP_MINUTES)
-        );
-        events.start(drops::Kind::Slowdown, name, started, &says);
-    } else {
-        events.end(drops::Kind::Slowdown, name, at);
+    let minutes = rules.get(&drops::DROP_MINUTES);
+    let slow =
+        drops::recent_and_usual(&times.day, window, rules.learnt(pace)).filter(|(recent, usual)| drops::is_slow(*recent, *usual, rules));
+    let outage_over = events.last_ended(drops::Kind::Outage, name).unwrap_or(0);
+    let from = lately(&times.detail, rules).max(outage_over);
+    let loss = drops::Loss::after(&times.detail, from);
+    let outage = events.is_open(drops::Kind::Outage, name);
+    let lossy = latest_passed && !outage && loss.is_lossy(rules);
+    let mut says = Vec::new();
+    let mut started = at;
+    if lossy {
+        says.push(loss.words(rules));
+        let first_lost = times.detail.samples().find(|s| s.at > from && s.value.is_none()).map(|s| s.at);
+        started = started.min(first_lost.unwrap_or(at));
     }
+    if let Some((recent, usual)) = slow {
+        says.push(format!("most of the last {minutes} min, 1 in 100 answers took {recent} ms or more; usually {usual} ms"));
+        started = started.min(first_in_window(&times.day, window, |v| drops::is_slow(v, usual, rules)).unwrap_or(at));
+    }
+    if says.is_empty() {
+        if latest_passed || outage {
+            events.end(drops::Kind::Slowdown, name, at);
+        }
+    } else {
+        events.start(drops::Kind::Slowdown, name, started, &says.join("; "));
+    }
+}
+
+/// When "lately" starts for a check's full detail: "A drop lasts at least"
+/// before its newest test (all of it, when less is kept).
+fn lately(detail: &History, rules: &drops::Rules) -> u64 {
+    let newest = detail.latest().map_or(0, |s| s.at);
+    newest.saturating_sub(rules.get(&drops::DROP_MINUTES).saturating_mul(60))
+}
+
+/// The tests lost lately, for the results file.
+fn lost_lately(detail: &History, rules: &drops::Rules) -> drops::Loss {
+    drops::Loss::after(detail, lately(detail, rules))
 }
 
 /// How a watched number is named in a drop: by its job (`uplink`); the
@@ -1167,7 +1252,9 @@ fn how_it_has_been(s: &Settings, seen: &Seen) -> Node<Action> {
             ColumnName::new("1 in 100 takes", "p99"),
             ColumnName::new("slowest", "max"),
             ColumnName::new("missed", "tests without a good answer"),
-            ColumnName::new("last day, each minute", "per-step p99: p50 / max, missed steps"),
+            ColumnName::new("lost lately", "packet loss over the drop window"),
+            ColumnName::new("jitter", "mean change between neighbouring answers"),
+            ColumnName::new("last day, each minute", "per-step p99 of answers: p50 / max, steps with none"),
         ];
         let rows = timed
             .iter()
@@ -1183,6 +1270,8 @@ fn how_it_has_been(s: &Settings, seen: &Seen) -> Node<Action> {
                     Node::body(text(c.hour.p99)),
                     Node::body(text(c.hour.highest)),
                     Node::body(format!("{} of {}", c.hour.missed, c.hour.read + c.hour.missed)),
+                    Node::body(c.lost_lately.map_or_else(|| "-".to_string(), |n| Reading::PerMille(n).text())),
+                    Node::body(text(c.jitter_ms)),
                     Node::body(day),
                 ]
             })
@@ -1196,10 +1285,11 @@ fn how_it_has_been(s: &Settings, seen: &Seen) -> Node<Action> {
     card.push(Node::anchor("picture-numbers"));
     let get = |p: &Parameter| s.tuning.get(p);
     card.push(Node::body(format!(
-        "A check is slow when, for most of {} minutes, its p99 is {} % of its usual p99 or more and at least {} ms longer. A speed drop is the uplink's Wi-Fi signal {} dB below its usual strength, or its link rate (the speed the radios agreed) at {} % of usual or below; traffic is never counted, so a quiet evening is no drop. Nothing is judged before {} minutes have been read.",
+        "A check is slow when, for most of {} minutes, the p99 of its answers is {} % of its usual p99 or more and at least {} ms longer, or when, while it is up, {} % of its tests or more got no answer in that time. A speed drop is the uplink's Wi-Fi signal {} dB below its usual strength, or its link rate (the speed the radios agreed) at {} % of usual or below; traffic is never counted, so a quiet evening is no drop. Nothing is judged before {} minutes have been read.",
         get(&drops::DROP_MINUTES),
         get(&drops::SLOWER_PERCENT),
         get(&drops::SLOWER_BY_MS),
+        get(&drops::LOSSY_PERCENT),
         get(&drops::SIGNAL_DROP_DB),
         get(&drops::RATE_DROP_PERCENT),
         get(&drops::LEARN_MINUTES)
@@ -1267,7 +1357,9 @@ mod tests {
     #[test]
     fn before_any_result_the_verdicts_are_not_known() {
         let metrics = metrics(&Seen::default());
-        for id in ["checks_up", "checks_down", "checks_undecided", "slowest_last_answer", "results_written"] {
+        for id in
+            ["checks_up", "checks_down", "checks_undecided", "slowest_last_answer", "most_lost_lately", "most_jitter", "results_written"]
+        {
             assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
         }
     }
@@ -1302,6 +1394,7 @@ mod tests {
             "ssh tcp 10.77.0.1:22",
             "ssh6 tcp [fd7a:115c:a1e0::10]:22",
             "web http 93.184.215.14:80 example.com /",
+            "portal http 172.217.0.0:80 connectivitycheck.gstatic.com /generate_204 expect 204",
             "dns-home dns 10.77.0.1:53 example.com",
             "wifi service hostapd@wlp3s0.service",
         ] {
@@ -1326,6 +1419,9 @@ mod tests {
             "x ping 255.255.255.255",
             "x tcp 10.77.0.1:0",
             "x telnet 10.77.0.1:23",
+            "w http 1.1.1.1:80 example.com / expect 2xx",
+            "w http 1.1.1.1:80 example.com / expect 99",
+            "w http 1.1.1.1:80 example.com / expect 204 205",
         ] {
             assert!(parse_check(bad).is_err(), "{bad:?}");
         }
@@ -1459,6 +1555,80 @@ mod tests {
         assert!(!state.checks[0].slow);
         assert_eq!(state.checks[0].hour.p99, Some(400), "the last hour's p99 shows the slow minutes");
         assert_eq!(state.checks[0].hour.p50, Some(40));
+    }
+
+    /// The drops that started in `news`, with their words.
+    fn started(news: &[drops::News]) -> Vec<(drops::Kind, String)> {
+        news.iter()
+            .filter_map(|n| match n {
+                drops::News::Started(e) => Some((e.kind, e.says.clone())),
+                drops::News::Ended(_) => None,
+            })
+            .collect()
+    }
+
+    /// NET-3: one test in four lost and the rest twenty times slower was
+    /// neither slow nor down, because a minute with any lost test was a
+    /// miss and most minutes had one.
+    #[test]
+    fn a_lossy_slow_link_is_judged_slow_from_the_answers_that_came() {
+        let armed = armed(&["internet ping 1.1.1.1"]);
+        let mut monitor = Monitor::new();
+        let start = 1_800_000_000;
+        feed(&mut monitor, &armed, start, 240, |_| Some(20));
+        assert!(monitor.take_news().is_empty());
+        feed(&mut monitor, &armed, start + 2_400, 60, |n| (n % 4 != 0).then_some(400));
+        let news = started(&monitor.take_news());
+        let slow = news.iter().find(|(kind, _)| *kind == drops::Kind::Slowdown);
+        let (_, says) = slow.unwrap_or_else(|| panic!("a slowdown: {news:?}"));
+        assert!(says.contains("400 ms or more; usually 20 ms"), "{says}");
+        assert!(says.contains("% of the tests got no answer"), "{says}");
+        let state = monitor.state(&armed, "x");
+        let lost = state.checks[0].lost_lately.unwrap_or(0);
+        assert!((230..=270).contains(&lost), "about 250 per mille over the last 5 minutes: {lost}");
+    }
+
+    /// NET-3: loss at the usual answer time is a drop of its own words.
+    #[test]
+    fn a_link_that_loses_tests_but_answers_quickly_is_lossy() {
+        let armed = armed(&["internet ping 1.1.1.1"]);
+        let mut monitor = Monitor::new();
+        let start = 1_800_000_000;
+        feed(&mut monitor, &armed, start, 240, |_| Some(20));
+        feed(&mut monitor, &armed, start + 2_400, 60, |n| (n % 5 != 0).then_some(20));
+        let news = started(&monitor.take_news());
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert!(news[0].1.starts_with("10 % of the tests got no answer (3 of 30, limit 10 %)"), "{}", news[0].1);
+        feed(&mut monitor, &armed, start + 3_000, 60, |_| Some(20));
+        assert!(monitor.take_news().iter().any(|n| matches!(n, drops::News::Ended(e) if e.kind == drops::Kind::Slowdown)));
+    }
+
+    /// One lost test in thirty, or a whole outage, is not loss: the first
+    /// is chance, the second is already an outage.
+    #[test]
+    fn a_lost_test_now_and_then_or_an_outage_is_not_called_lossy() {
+        let armed = armed(&["internet ping 1.1.1.1"]);
+        let mut monitor = Monitor::new();
+        let start = 1_800_000_000;
+        feed(&mut monitor, &armed, start, 300, |n| (n % 30 != 7).then_some(20));
+        assert!(monitor.take_news().is_empty(), "one in thirty lost");
+        feed(&mut monitor, &armed, start + 3_000, 12, |_| None);
+        feed(&mut monitor, &armed, start + 3_120, 60, |_| Some(20));
+        let news = started(&monitor.take_news());
+        assert_eq!(news.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), [drops::Kind::Outage], "{news:?}");
+    }
+
+    /// NET-17: jitter, read from the answer times already kept.
+    #[test]
+    fn the_results_say_how_much_answers_jump_from_one_to_the_next() {
+        let armed = armed(&["internet ping 1.1.1.1"]);
+        let mut monitor = Monitor::new();
+        feed(&mut monitor, &armed, 1_800_000_000, 30, |n| Some(if n % 2 == 0 { 20 } else { 60 }));
+        let state = monitor.state(&armed, "x");
+        assert_eq!(state.checks[0].jitter_ms, Some(40), "20, 60, 20, 60: each answer 40 ms from the one before");
+        assert_eq!(state.checks[0].hour.p50, Some(20), "the usual answer alone does not show it");
+        let seen = Seen { armed: Some(armed), state: Some(state), ..Seen::default() };
+        assert!(metrics(&seen).iter().any(|m| m.id == "most_jitter" && m.reading == Reading::Milliseconds(40)));
     }
 
     #[test]

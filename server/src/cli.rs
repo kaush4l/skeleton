@@ -18,6 +18,10 @@
 //! wickd wake MAC BROADCAST            send one Wake-on-LAN packet (a plan's step)
 //! wickd usage-snapshot MONTHS         add the link counters to their history
 //!                                     (a plan's step, usually a timetable line's)
+//! wickd blocklist-summary             the blocklist's downloads and files, counted
+//!                                     (a look; round-4 S-1)
+//! wickd blocklist-build WHAT          build (or put back) the blocklist's files
+//!                                     outside wickd's memory (a plan's step)
 //! wickd --version                     the version and the commit it was built from
 //! wickd --help
 //! ```
@@ -74,6 +78,10 @@ pub enum Command {
     UsageSnapshot {
         months: u32,
     },
+    /// A small command a job gives wickd, run as a look or a plan step in
+    /// a process of its own (`wick_router::registry::JOB_COMMANDS`): its
+    /// words, the command's name first.
+    ForAJob(Vec<String>),
     Version,
     Help,
 }
@@ -169,6 +177,16 @@ wickd: router software you can read.
       forget lines older than MONTHS. The Usage page's plan runs it, usually
       from a timetable line once a day.
 
+  wickd blocklist-summary
+      Print, for each list the Blocklist page downloaded, its size, names,
+      refused lines and fingerprint, and the same for the files dnsmasq
+      reads: a few hundred bytes, so wickd never holds a list (a look).
+
+  wickd blocklist-build exact|wildcard|restore-exact|restore-wildcard
+      Write the blocklist's files from the recipe the plan wrote
+      (/var/lib/wick-blocklist/recipe.json), keeping the files it replaces;
+      restore-* puts those back. The Blocklist page's plan runs it.
+
   wickd --version
       The version and the commit this wickd was built from.
 ";
@@ -186,6 +204,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("--version") | Some("-V") | Some("version") if args.len() == 1 => return Ok(Command::Version),
         Some("wake") => return wake(&args[1..]),
         Some("usage-snapshot") => return usage_snapshot(&args[1..]),
+        Some(word) if wick_router::registry::JOB_COMMANDS.iter().any(|(name, _)| *name == word) => {
+            return Ok(Command::ForAJob(args.to_vec()))
+        }
         Some("reset") => return reset(&args[1..]),
         _ => None,
     };
@@ -365,6 +386,8 @@ mod tests {
         assert_eq!(parse(&words("usage-snapshot 12")), Ok(Command::UsageSnapshot { months: 12 }));
         assert!(parse(&words("usage-snapshot 0")).is_err());
         assert!(parse(&words("usage-snapshot 12 13")).is_err());
+        assert_eq!(parse(&words("blocklist-build exact")), Ok(Command::ForAJob(words("blocklist-build exact"))));
+        assert_eq!(parse(&words("blocklist-summary")), Ok(Command::ForAJob(words("blocklist-summary"))));
     }
 
     #[test]
