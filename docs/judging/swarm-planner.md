@@ -372,3 +372,91 @@ copy with six planted mistakes: six problems, exit 1. On the tree: no problems, 
 `scripts/check.sh` was not run: this pass adds one Python file that no gate step runs, and
 changes Markdown under `docs/board/` and `docs/judging/` only. Its new step 0b was run by hand
 (`git grep` for a path under a home folder, untracked files included): none.
+
+---
+
+# Third part of the second pass: RUN, the lead's server lanes, the owner's bar
+
+`dev/firmware` at `8437f28`. Round 4's testing is complete: 125 tickets from eight departments
+(none Critical, 18 High, 50 Medium, 57 Low). Sections 13 and 17 above are older than this
+part: where they differ, this part holds.
+
+## 19. What changed
+
+| Asked | Done |
+|---|---|
+| RUN's 11 tickets | Each has a row, in the lane the lead gave it. RUN-3 is the same root as BB-1; RUN-1 is of one family with BB-M5 and RQ-L4; RUN-2 touches decision A159 |
+| The lead's cut of the server lanes | Doing holds nine lanes. My three-lane split of section 13 is replaced by the lead's: steady, door and flow as cut, with their branches and files. Flow took the import lane's tickets; there is no import lane |
+| The owner's bar | One paragraph in "How this board works" with the words and the scale; a table "Scores by area" in "Round metrics", with every department's score, its parts and its shortest list to 9.5 |
+| The three epics | F-83 the state view, F-84 the two memory scenarios, F-85 the code rule; each waits for the architect's second designs. Three rows in `features.md` (11.53, 12.27, 12.28) |
+| The space study | OW-22 in the Owner column; F-84 and the sizes in RUN-1, F-47 and S-1 wait on the owner's budgets |
+| What no ticket covered | A section "Round 5's scope". Work became tickets: K-38, K-39, K-40, F-86, and DOC-21 (which was my K-32). What only the board can show is under "With the owner" |
+
+## 20. Where the lead's lanes meet
+
+No two lanes own the same file. Thirteen tickets meet another lane's file in one line or one
+function; they are in a table in "Lanes and order". The ones a builder will meet first:
+
+- RUN-2 (door) changes the chain check, which is in `pages.rs` (flow).
+- BB-8 (door) spends the login token, in the login handler in `pages.rs` (flow).
+- BB-M3 (door): the cut is in `text.rs`, which no running lane holds.
+- UI-2's countdown (flow) is a constant in `html.rs` (ux).
+- UI-11 (flow) needs the redirect in `guard.rs` (door).
+- RUN-7 (steady): the Status page's handler is in `pages.rs` (flow).
+- UI-4 (machine, next): its backup third is in `jobs/backup/` (flow).
+
+## 21. The features score, and why
+
+**6.0 of 10.** By the board's scale, 6 is "it works for the careful, Highs are open". I counted
+a feature nearly everyone expects as a High when it is missing or only partly there. Of 60
+such features, 39 are built, 12 partly and 7 missing: nineteen Highs.
+
+The shortest list that closes them. Running now: F-32, UI-1, S-2, F-10 with NET-14, UI-8,
+DOC-1 with DOC-21. Next: F-55, F-35, NW3-01, F-7 with UI-3 and F-86, F-14, F-46, F-56, F-84.
+Behind the owner or a board: F-11, F-57, F-58, F-59. That gives about 8. For 9.5 the common
+power user's rows must follow, first in the five named areas (wave 2).
+
+What no ticket covers in this area: nobody has read the catalogue but its writer; its names
+for Pi-hole, AdGuard Home, UniFi and pfSense are from memory; and whether devices on a second
+network show on the Devices page could not be seen on the simulated board.
+
+## 22. Counts now
+
+`python3 -I scripts/board-count.py` at `8437f28`:
+
+| Column | Tickets | High | Medium | Low | With a tier |
+|---|---|---|---|---|---|
+| Owner | 32 ids | | | | |
+| Doing | 138 | 21 | 47 | 64 | 6 |
+| Testing | 3 | 1 | 1 | 1 | |
+| Ready | 45 | 0 | 8 | 31 | 6 |
+| Backlog | 128 | 1 | 14 | 27 | 86 |
+| Open (the four above but Testing) | 343 | 22 | 69 | 122 | 98 |
+| Done | 20 | | | | |
+| Won't do | 3 | | | | |
+
+Nothing Critical is open. Features: 155 built, 49 partly, 90 missing, 41 not planned, 2 out of
+reach, of 337.
+
+## 23. What I could not place, or placed with doubt (after this part)
+
+1. **K-33 and K-34**: two things the documents department saw in passing and did not verify.
+   No lane until a department confirms them.
+2. **NET-6**: in the anywhere network lane, as the lead said; a Medium bug that waits for wave
+   2 unless the machine lane takes `wireguard_nm.rs`.
+3. **The second rounds**: my K tickets in the ux lane's files (K-14 to K-19, K-24, K-36), K-39
+   (docs), K-35 and K-38 (door), K-40 (steady). The lead's lists for those lanes do not name
+   them.
+4. **F-83, F-84, F-85** have no lane: they wait for the architect's second designs.
+5. **DOC-21's severity** is mine (Medium); the lead filed it with the builder, and it is not
+   in the issue file, so the script does not count it among the round's 125.
+6. **RQ-H2, RQ-M4, RQ-L5** stay in Testing. RUN measured the fix and filed the busy case as
+   RUN-2. Moving them to Done is the lead's word.
+7. **Four features with no story in any design**: F-5, F-48, F-49, F-52.
+8. **Code structure has no score yet**, so the board cannot say that area's shortest list.
+
+## 24. The gate
+
+`scripts/check.sh` was not run: Markdown under `docs/board/` and `docs/judging/` changed, and
+`scripts/board-count.py` (already committed) did not. Step 0b by hand: no path under a home
+folder in any tracked or new file. `scripts/board-count.py`: no problems, exit 0.
