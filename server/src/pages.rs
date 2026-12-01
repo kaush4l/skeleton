@@ -1252,13 +1252,25 @@ fn see(plan: &str) -> HttpResponse {
     HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/plans/{}", html::query_value(plan)))).finish()
 }
 
-/// "Is it you?": the password again before a high-impact change runs.
+/// "Is it you?": the password again before a high-impact change runs. It
+/// names the change it confirms (the job, in the title too, and what
+/// changes), so a person with two tabs knows which one, and leads back to
+/// the plan (UI-26).
 async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, problem: Option<&str>) -> HttpResponse {
-    let on_submit = match step {
-        Step::Apply(plan) => Action::Apply { plan: plan.clone() },
-        Step::Approve(plan) => Action::Approve { plan: plan.clone() },
-        _ => Action::open(""),
+    let (on_submit, plan) = match step {
+        Step::Apply(plan) => (Action::Apply { plan: plan.clone() }, plan.clone()),
+        Step::Approve(plan) => (Action::Approve { plan: plan.clone() }, plan.clone()),
+        _ => (Action::open(""), String::new()),
     };
+    let (shared, asked) = (wick.clone(), plan.clone());
+    let (job, changes) = blocking(move || {
+        let life = shared.life();
+        let job = life.plan(&asked).map(|p| p.job.clone()).unwrap_or_default();
+        (job, life.setting_changes(&asked))
+    })
+    .await
+    .unwrap_or_default();
+    let title = wick.about(&job).map_or_else(|| "the plan".to_string(), |a| a.title.to_string());
     let field = Field::new(
         "password",
         "Your password",
@@ -1273,10 +1285,14 @@ async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, pr
     field.problem = problem.map(|p| format!("Not applied: {p}"));
     let card = vec![
         Node::heading("Is it you?"),
-        Node::body("This plan is high impact: it could cut someone off or open the router up. Type your password to apply it."),
+        Node::body(format!(
+            "The change to {title} is high impact: it could cut someone off or open the router up. Type your password to apply it."
+        )),
         Node::Form { on_submit, fields: vec![field], submit: "Confirm and apply".into() },
+        Node::link("Back to the plan", Action::OpenPlan { plan }),
     ];
-    show(wick, req, "Confirm", None, Node::column(vec![Node::title("Confirm with your password"), Node::card(card)])).await
+    let screen = vec![Node::title(format!("Confirm the change to {title}")), changes_card(&changes, &[]), Node::card(card)];
+    show(wick, req, &format!("Confirm: {title}"), None, Node::column(screen)).await
 }
 
 /// Every old menu item this layout lists that wick-router does not do,

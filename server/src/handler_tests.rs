@@ -1050,3 +1050,31 @@ fn how_the_network_has_been_says_a_slowdown_may_be_lost_tests() {
     assert!(cards.contains("slowdowns (answers took much longer than usual, or many tests got no answer)"), "{cards}");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UI-26: the page that asks for the password again names the change it
+/// confirms (the job, in its title too) and leads back to the plan.
+#[test]
+fn the_password_again_page_names_the_change_and_leads_back_to_the_plan() {
+    let (wick, folder) = wick("confirm-names");
+    let (cookie, csrf) = owner(&wick);
+    let session = cookie.split_once('=').map(|(_, s)| s.to_string()).unwrap_or_default();
+    wick.guard.confirmed_ago(&session, Duration::from_secs(3600));
+    let typed = vec![("on".to_string(), "on".to_string())];
+    let plan = wick.life().propose("gatekeeper", &typed, Actor::Owner, wick.now()).unwrap_or_default();
+    let title = wick.about("gatekeeper").map(|a| a.title.to_string()).unwrap_or_default();
+    run(async move {
+        let app = init_service(app(wick.clone(), REQUEST_LIMIT)).await;
+        let asked = post(&format!("/plans/{plan}/apply"))
+            .insert_header(("cookie", cookie.as_str()))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(format!("csrf={csrf}"))
+            .to_request();
+        let answer = call_service(&app, asked).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+        assert!(page.contains("Is it you?"), "the password is asked again: {page}");
+        assert!(page.contains(&format!("<title>Confirm: {title}")), "the title names the job: {page}");
+        assert!(page.contains(&format!("href=\"/plans/{plan}\"")), "a way back to the plan: {page}");
+        let _ = std::fs::remove_dir_all(folder);
+    });
+}

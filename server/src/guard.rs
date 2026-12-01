@@ -972,6 +972,14 @@ impl Guard {
         lock(&self.sessions).get(session).is_some_and(|s| s.confirmed.elapsed() <= self.limits.fresh)
     }
 
+    /// Make a session's password as old as `age`, as if it was typed then.
+    #[cfg(test)]
+    pub fn confirmed_ago(&self, session: &str, age: Duration) {
+        if let Some(s) = lock(&self.sessions).get_mut(session) {
+            s.confirmed = Instant::now().checked_sub(age).unwrap_or(s.confirmed);
+        }
+    }
+
     /// Check the password again for a logged-in session, counted exactly
     /// like a login attempt (same pauses, same limits). When right, the
     /// session counts as just confirmed.
