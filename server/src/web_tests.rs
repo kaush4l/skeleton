@@ -117,7 +117,7 @@ fn target(address: SocketAddr, wick: &Wick) -> Target {
 /// Ask once on an open connection; the answer's status.
 fn ask(stream: &mut TcpStream, target: &Target, path: &str) -> Option<u16> {
     stream.write_all(&load::get(target, path)).ok()?;
-    load::read_answer(stream).map(|a| a.status)
+    load::read_answer(&mut std::io::BufReader::new(&*stream)).map(|a| a.status)
 }
 
 fn connect(address: SocketAddr) -> TcpStream {
