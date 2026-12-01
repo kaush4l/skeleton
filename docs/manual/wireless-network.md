@@ -335,9 +335,10 @@ password safely from here.
   recommends a move, and a strip showing how busy each channel was; it
   describes itself to screen readers and needs no JavaScript. The page
   leaves a mark (`picture-wifi-channel-map`) and wickd draws the picture
-  there after the page (architecture A151), from this job's settings file
-  and what the radio reports at that moment; the table under it holds the
-  same networks in words.
+  there after the page (architecture A151), from this job's settings and
+  the answers the page's own look just read (what the machine said lately,
+  P-24), so `iw` runs once for both; the table under it holds the same
+  networks in words.
 - **Join with a code**: a square code (a QR code) a phone's camera reads to
   join without typing the password, and one for the guest network while it
   is on (an open guest network's code has no password). It holds the

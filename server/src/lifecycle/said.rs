@@ -321,6 +321,24 @@ impl LookOrder {
     }
 }
 
+/// Draw a job's picture for a page (A151, K-55): the job's settings and way
+/// are taken under the lifecycle, briefly; the picture is drawn after it is
+/// let go, and every question it asks is answered from what the machine
+/// said lately, as a page's look would be. So the channel map takes the
+/// answers the Wi-Fi page's own look just read, and no job reads a file or
+/// names the machine to draw. `None`: no job draws this mark, or there is
+/// nothing to draw.
+pub fn draw_picture(life: &Mutex<super::Lifecycle>, name: &str, now: Duration, machine: &dyn Machine) -> Option<String> {
+    let job = wick_router::registry::picture_job(name)?;
+    let (settings, way, said, asking) = {
+        let life = lock(life);
+        let concept = life.concept(job)?;
+        let (said, asking) = life.said_for_a_page(now);
+        (concept.settings(), concept.way()?, said, asking)
+    };
+    wick_router::registry::picture(name, &settings, &way, &mut |way, look| said.ask(machine, way, look, job, asking).0)
+}
+
 /// Is this question a radio's last survey (`iw dev <radio> scan dump`)?
 fn is_a_survey(look: &Look) -> bool {
     match look {
@@ -503,5 +521,65 @@ mod tests {
         let stranger = WayAbout { reads: &[], ..reader() };
         let (answer, _) = said.ask(&machine, &stranger, &file(1), "two", asking);
         assert!(matches!(answer.as_ref(), Answer::Failed(why) if why.starts_with("Refused")), "{answer:?}");
+    }
+
+    /// A machine that counts what it is asked, and answers as the board.
+    struct Counted {
+        board: wick_router::simulated::Simulated,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl Machine for Counted {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, way: &WayAbout, look: &Look) -> Answer {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.board.look(way, look)
+        }
+        fn run(&self, way: &WayAbout, command: &Command) -> Result<String, String> {
+            self.board.run(way, command)
+        }
+        fn has(&self, thing: &Thing) -> bool {
+            self.board.has(thing)
+        }
+    }
+
+    /// K-55: the Wi-Fi page's channel map is drawn from the answers the
+    /// page's own look just read, so the machine is not asked again, and
+    /// the job reads no file to draw it.
+    #[test]
+    fn a_pictures_questions_are_answered_from_what_the_pages_look_just_read() {
+        use crate::config::{Autonomy, Mode};
+        let folder = std::env::temp_dir().join(format!("wickd-said-picture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let machine = || Counted { board: wick_router::simulated::Simulated::new(), asked: Arc::clone(&asked) };
+        let rules = super::super::Rules {
+            mode: Mode::Apply,
+            keep_window: secs(90),
+            plan_lifetime: secs(900),
+            most_plans: 8,
+            look_cache: secs(60),
+            agent_autonomy: Autonomy::Low,
+            agent_pause: secs(300),
+            without_wicks_firewall: true,
+            answers_kept_most: ANSWERS_KEPT_MOST,
+            survey_kept: SURVEY_KEPT,
+        };
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let pending = wick_router::applier::Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
+        let journal = wick_router::journal::Journal::in_memory();
+        let mut life = super::super::Lifecycle::start(Box::new(machine()), folder.join("settings"), journal, pending, layouts, rules)
+            .unwrap_or_else(|why| panic!("{why}"));
+        while life.adopt_one() {}
+        assert!(life.look("wireless-network", secs(100)).is_some(), "the page looks first");
+        let before = asked.load(Ordering::SeqCst);
+        let life = Mutex::new(life);
+        let map = draw_picture(&life, "wifi-channel-map", secs(101), &machine()).unwrap_or_default();
+        assert!(map.contains("Channel map"), "{map}");
+        assert_eq!(asked.load(Ordering::SeqCst), before, "the picture asked the machine nothing the page's look had not");
+        assert_eq!(draw_picture(&life, "not-a-picture", secs(101), &machine()), None);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
