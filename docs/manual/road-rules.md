@@ -127,6 +127,16 @@ that names no address. The expert words `iif`, `fwmark`, `lookup` and
 would move all traffic. "else block" takes the next number too. Expert note:
 `ip rule add priority <n> ... lookup <table>`, plus `unreachable` at n+1.
 
+A kill switch by a device's IPv4 address holds IPv4 only. While a home
+network holds a public IPv6 address (2000::/3), the device has one too, and
+its IPv6 traffic would match no IPv4 rule and leave the normal way. So an
+IPv4 rule `from` an address with "else block" is refused then, until an
+IPv6 rule with "else block" to the same map holds the device's IPv6
+addresses too (`10012 from 2001:db8:1::50/128 use 100 else block`), or
+public IPv6 is off for the home. Marking by hardware address, both families
+at once, is the gatekeeper's to add (its road marks match by IPv4 address
+today).
+
 ### First rule number wick may use
 
 The start of wick's own range of rule numbers. wick never adds, changes or

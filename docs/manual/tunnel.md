@@ -240,6 +240,21 @@ Endpoint; needed to make one. Behind another router (double NAT, as on the
 board's hotel uplink) nothing outside can reach the port. Expert note: the
 server's public Endpoint for the peers' configs.
 
+### Road map for the tunnel
+
+WireGuard only: which road map the tunnel's routes go in. 0, the main one:
+an end that may use `0.0.0.0/0` then carries all of the router's internet,
+which needs "Allow carrying all internet traffic". A number from 1 to 252
+(not 52, Tailscale's): a road map of the tunnel's own, so only traffic a
+road rule sends there uses it (`10010 from 10.77.0.50/32 use 100 else
+block` sends the TV, and stops it when the tunnel is down), and the tunnel
+never becomes the router's road out by itself, whatever its ends may use.
+For a device with public IPv6 at home, add the same rule for its IPv6
+address (the road rules page refuses an IPv4-only kill switch then).
+Expert note: `ipv4.route-table` (or `ipv6.route-table`) and
+`never-default=true`, and `wireguard.ip4-auto-default-route=false`
+(NetworkManager otherwise adds a default route for a `0.0.0.0/0` end).
+
 ### Way
 
 Which program runs the tunnel: WireGuard through NetworkManager, or

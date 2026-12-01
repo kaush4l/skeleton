@@ -331,6 +331,11 @@ pub struct Own {
     /// written into a new end's config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reached_at: Option<Endpoint>,
+    /// The road map the tunnel's routes go in: 0 for the main one, else 1
+    /// to 252, a map of its own that only traffic a road rule sends there
+    /// uses (the tunnel is then never the router's road out by itself).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub route_table: u32,
     /// A new end the owner asked for in this change, until [`Way::make`]
     /// turns it into a peer with the public key the router made. Never
     /// stored.
@@ -342,6 +347,18 @@ pub struct Own {
     #[serde(skip)]
     pub parked: bool,
 }
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The road maps an owner may give the tunnel: 1 to 252 (253 is the
+/// kernel's default map, 254 the main one, 255 the local one).
+const OWN_ROAD_MAPS: std::ops::RangeInclusive<u32> = 1..=252;
+
+/// The road map Tailscale keeps its routes in (`table 52`, Tailscale's
+/// Linux router), never the WireGuard tunnel's.
+const TAILSCALE_ROAD_MAP: u32 = 52;
 
 impl Own {
     fn profile(&self) -> &str {
@@ -380,6 +397,8 @@ pub struct FileNow {
     pub peers: Vec<Peer>,
     /// The pre-shared key of each end that has one, by its public key.
     pub shared: Vec<(PublicKey, PresharedKey)>,
+    /// The road map its routes go in (`route-table`), 0 for the main one.
+    pub route_table: u32,
     /// Its first line says it was parked by a handover to another way
     /// ([`PARKED`]): kept for its keys, not the tunnel wick runs.
     pub parked: bool,
@@ -458,6 +477,7 @@ fn read_file(text: &str) -> FileNow {
             match (group.as_str(), key) {
                 ("wireguard", "private-key") => now.private = PrivateKey::from_base64(value),
                 ("wireguard", "listen-port") => now.listen_port = value.parse().ok(),
+                ("ipv4" | "ipv6", "route-table") => now.route_table = value.parse().unwrap_or(0),
                 ("ipv4" | "ipv6", "address1") => now.address = now.address.or(Prefix::parse(value).ok()),
                 (peer, field) if peer.starts_with("wireguard-peer.") => {
                     let Some(last) = now.peers.last_mut() else { continue };
@@ -495,6 +515,11 @@ fn profile_file(own: &Own, private: &PrivateKey, shared: &[(PublicKey, Preshared
         .group("wireguard")
         .set("listen-port", &own.port().to_string())
         .set("private-key", &private.expose());
+    if own.route_table > 0 {
+        // Routes only in the tunnel's own road map: no default route of
+        // its own, ever (NetworkManager would add one for a 0.0.0.0/0 end).
+        file = file.set("ip4-auto-default-route", "false").set("ip6-auto-default-route", "false");
+    }
     for peer in &own.peers {
         let ranges: String = peer.allowed.iter().map(|r| format!("{r};")).collect();
         file = file.note(&format!("peer: {}", peer.name)).group(&format!("wireguard-peer.{}", peer.key)).set("allowed-ips", &ranges);
@@ -511,7 +536,11 @@ fn profile_file(own: &Own, private: &PrivateKey, shared: &[(PublicKey, Preshared
     }
     let address = own.address?;
     let (with, without) = if address.is_ipv6() { ("ipv6", "ipv4") } else { ("ipv4", "ipv6") };
-    file = file.group(with).set("method", "manual").set("address1", &address.to_string()).group(without).set("method", "disabled");
+    file = file.group(with).set("method", "manual").set("address1", &address.to_string());
+    if own.route_table > 0 {
+        file = file.set("route-table", &own.route_table.to_string()).set("never-default", "true");
+    }
+    file = file.group(without).set("method", "disabled");
     file.render()
 }
 
@@ -610,6 +639,7 @@ impl Way<Tunnel> for WireguardNm {
             on: facts.profile.as_ref().is_some_and(|p| p.active),
             address: file.address,
             listen_port: file.listen_port.unwrap_or(0),
+            route_table: file.route_table,
             peers: file.peers,
             ..Own::default()
         };
@@ -653,6 +683,15 @@ impl Way<Tunnel> for WireguardNm {
                 lines.join("\n"),
             ),
             Field::new(
+                "wg_table",
+                "Road map for the tunnel",
+                "ipv4.route-table / ipv6.route-table, never-default, no automatic default route",
+                "0 puts the tunnel's routes in the main road map: an end that may use 0.0.0.0/0 then carries all of the router's internet. A number from 1 to 252 puts them in a road map of their own: only traffic a road rule sends there uses the tunnel (the TV, say), and nothing else ever does.",
+                FieldKind::Number { min: 0, max: i64::from(*OWN_ROAD_MAPS.end()), unit: "road map".into() },
+                own.route_table.to_string(),
+            )
+            .advanced(),
+            Field::new(
                 "wg_reached_at",
                 "Reached at",
                 "the router's public endpoint (host:port) for other ends' configs",
@@ -678,6 +717,9 @@ impl Way<Tunnel> for WireguardNm {
         }
         if let Some(port) = changes.get("wg_port").and_then(|p| p.parse().ok()) {
             own.listen_port = port;
+        }
+        if let Some(table) = changes.get("wg_table").and_then(|t| t.parse::<u32>().ok()) {
+            own.route_table = table;
         }
         if let Some(lines) = changes.get("wg_peers") {
             own.peers.clear();
@@ -733,6 +775,12 @@ impl Way<Tunnel> for WireguardNm {
             return problems;
         }
         problems.extend(check_address(own, &facts.claims));
+        if own.route_table != 0 && (!OWN_ROAD_MAPS.contains(&own.route_table) || own.route_table == TAILSCALE_ROAD_MAP) {
+            problems.push(Problem::about(
+                "wg_table",
+                format!("Road map {} cannot be the tunnel's: use 0 (the main one) or 1 to 252, but not 52 (Tailscale's).", own.route_table),
+            ));
+        }
         problems.extend(check_peers(new, own, facts));
         problems.extend(check_new_end(own, facts));
         if facts.private().is_none() {
@@ -952,7 +1000,11 @@ fn check_peers(s: &Settings, own: &Own, facts: &Facts) -> Vec<Problem> {
                 continue;
             }
             if carries_everything(range) {
-                problems.extend(full_tunnel_refused(s, "wg_peers", &format!("{}'s range {range}", peer.name)));
+                // In a road map of its own, an end that may use everything
+                // carries only what road rules send there (NW3-08).
+                if own.route_table == 0 {
+                    problems.extend(full_tunnel_refused(s, "wg_peers", &format!("{}'s range {range}", peer.name)));
+                }
                 continue;
             }
             for other in before.iter().flat_map(|p| p.allowed.iter().map(move |r| (p, r))) {
@@ -1426,6 +1478,23 @@ mod tests {
             "handing back starts Tailscale's way without touching tailscaled: {:?}",
             every.map(Command::shown).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn an_end_that_may_use_everything_in_a_road_map_of_its_own_needs_no_full_tunnel_switch_and_never_becomes_the_road_out() {
+        let peers = format!("vpn {} 0.0.0.0/0 endpoint vpn.example.org:51820 keepalive 25", laptop_key());
+        let main = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
+        assert!(says(&main).contains("Allow carrying all internet traffic"), "in the main road map it needs the switch");
+        let own = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers), ("wg_table", "100")]);
+        assert!(own.is_ready(), "{}", says(&own));
+        let file = own.plan().steps[0].commands[0].shown();
+        for line in ["ip4-auto-default-route=false", "route-table=100", "never-default=true"] {
+            assert!(file.contains(line), "{line} in {file}");
+        }
+        let back = read_file(&file.replace("(hidden)", &PrivateKey::from_random([1u8; 32]).expose()));
+        assert_eq!(back.route_table, 100, "read back for adoption");
+        let tailscales = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_table", "52")]);
+        assert!(says(&tailscales).contains("not 52 (Tailscale's)"), "{}", says(&tailscales));
     }
 
     #[test]

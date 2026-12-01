@@ -292,6 +292,10 @@ pub struct Seen {
     pub reverse_path_filter: Option<u8>,
     /// The connections the roads to the internet leave by.
     pub uplinks: Vec<String>,
+    /// The router's own networks that hold a public IPv6 address
+    /// (2000::/3) on a connection that is not an uplink: then their
+    /// devices have public IPv6 addresses too.
+    pub public_ipv6_at_home: Vec<String>,
     /// The check the kernel uses on each uplink and each interface a rule
     /// arrives on: the larger of `all` and the interface's own (NW-11).
     pub reverse_path_by: Vec<(String, u8)>,
@@ -383,6 +387,30 @@ impl Job for RoadRules {
     }
 }
 
+/// A kill switch by a device's IPv4 address leaks its IPv6 traffic while
+/// the home has public IPv6: those packets match no IPv4 rule and leave
+/// the normal way (round-3 judging, NW3-08). Each IPv4 rule from an address
+/// with "else block" then needs an IPv6 rule to the same road map with
+/// "else block" too.
+fn ipv6_leaks(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let Some(home) = seen.public_ipv6_at_home.first() else { return Vec::new() };
+    let covered = |table: &str| s.rules.iter().any(|r| r.ipv6 && r.else_block && r.table == table);
+    s.rules
+        .iter()
+        .filter(|r| !r.ipv6 && r.else_block && r.from.is_some() && !covered(&r.table))
+        .map(|r| {
+            Problem::about(
+                "rules",
+                format!(
+                    "{}: the kill switch holds IPv4 only, but the home has public IPv6 ({home} holds an address in 2000::/3), so this device's IPv6 traffic would leave the normal way. Add the same rule for its IPv6 addresses (ipv6 ... use {} else block), or turn public IPv6 off for the home (Next-generation addresses).",
+                    r.line(),
+                    r.table
+                ),
+            )
+        })
+        .collect()
+}
+
 /// wick's range of rule numbers, from the parameters.
 pub fn range(s: &Settings) -> std::ops::RangeInclusive<u32> {
     let number = |p: &Parameter| u32::try_from(s.tuning.get(p)).unwrap_or(0);
@@ -467,6 +495,7 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
             }
         }
     }
+    problems.extend(ipv6_leaks(s, seen));
     let most = usize::try_from(s.tuning.get(&MOST_RULES)).unwrap_or(0);
     if s.rules.len() > most {
         problems.push(Problem::about("rules", format!("At most {most} rules (the parameter \"Most road rules\").")));
@@ -609,6 +638,19 @@ mod tests {
     fn says(lines: &str) -> String {
         let s = Settings { rules: lines.lines().filter_map(|l| parse_rule(l).ok()).collect(), ..Settings::default() };
         check(&s, &seen()).iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn an_ipv4_kill_switch_is_refused_while_the_home_has_public_ipv6_unless_an_ipv6_rule_holds_it_too() {
+        let rules = |lines: &str| Settings { rules: lines.lines().filter_map(|l| parse_rule(l).ok()).collect(), ..Settings::default() };
+        let public = Seen { public_ipv6_at_home: vec!["br-wick".into()], ..seen() };
+        let ipv4_only = rules("10010 from 10.77.0.50/32 use 100 else block");
+        let said: Vec<String> = check(&ipv4_only, &public).into_iter().map(|p| p.says).collect();
+        assert!(said.iter().any(|s| s.contains("the kill switch holds IPv4 only")), "{said:?}");
+        assert!(check(&ipv4_only, &seen()).is_empty(), "no public IPv6 at home, no leak");
+        let both = rules("10010 from 10.77.0.50/32 use 100 else block\n10012 from 2001:db8:1::50/128 use 100 else block");
+        let said: Vec<String> = check(&both, &public).into_iter().map(|p| p.says).collect();
+        assert!(!said.iter().any(|s| s.contains("IPv4 only")), "{said:?}");
     }
 
     #[test]
