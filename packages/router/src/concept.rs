@@ -876,7 +876,15 @@ impl<J: Job> Held for Holding<J> {
         let typed = match taking_over {
             Some(new) => {
                 let new_fields = new.fields_beside();
-                let typed = typed_for_the_new_way(typed, way.fields(), &new_fields);
+                // What the form drew for the ways beside, as the owner saw
+                // it: a value left as drawn (perhaps another way's, when
+                // two share a key) is not the owner's choice for this one.
+                let mut drawn: Vec<Field> = fields.clone();
+                drawn.extend(way.fields());
+                let beside = self.beside_fields(&drawn);
+                let as_drawn = |(key, value): &(String, String)| beside.iter().any(|f| &f.key == key && &f.value == value);
+                let typed: Vec<(String, String)> =
+                    typed_for_the_new_way(typed, way.fields(), &new_fields).into_iter().filter(|pair| !as_drawn(pair)).collect();
                 fields.extend(new_fields);
                 typed
             }

@@ -85,6 +85,19 @@ fn on_the_board_the_hotel_wifi_hands_the_uplink_to_a_new_login_in_one_plan() {
 }
 
 #[test]
+fn the_whole_form_posted_as_a_browser_does_hands_over_with_the_new_ways_own_packet_size() {
+    let board = Simulated::new();
+    let concept = held(&mut |way, look| board.look(way, look));
+    let mut typed: Vec<(String, String)> = concept.fields().into_iter().filter(|f| !f.is_secret()).map(|f| (f.key, f.value)).collect();
+    typed.retain(|(key, _)| !LOGIN.iter().any(|(k, _)| k == key));
+    typed.extend(LOGIN.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let proposal = concept.propose(&typed);
+    assert!(proposal.is_ready(), "{}", says(&proposal));
+    let file = proposal.plan().steps[1].commands[0].shown();
+    assert!(file.contains("mtu=1492"), "the cable's drawn 0 is not PPPoE's packet size: {file}");
+}
+
+#[test]
 fn the_handover_runs_on_the_simulated_board_and_undo_puts_the_hotel_wifi_back() {
     let board = Simulated::new();
     let concept = held(&mut |way, look| board.look(way, look));
