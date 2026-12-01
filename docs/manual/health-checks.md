@@ -83,7 +83,8 @@ TLS library). Ping and service checks start a small program each time.
 - **How it has been**: for every check with answer times, the last hour's
   usual answer (p50), the time 1 in 20 answers take or more (p95), the time
   1 in 100 take or more (p99), the slowest, and how many tests got no good
-  answer; and the last day as each minute's p99. In plain words first:
+  answer; the share of tests lost lately (over the last "A drop lasts at
+  least" minutes); and the last day as the p99 of each minute's answers. In plain words first:
   "usually 12 ms; 1 in 100 takes 380 ms or more". Under it wickd draws
   each check's history (every answer, and each minute's p99 for the day,
   with the p50 and p99 as flat lines) and the uplink's signal and link
@@ -102,27 +103,40 @@ A number on its own says little: "the internet answered in 12 ms" is good
 news until you learn that one answer in a hundred takes two seconds. So
 wickd's health tick keeps, in memory, every answer time of every check for
 the last hour ("Full detail kept for"), and for the last day ("Day history
-covers") one number a minute ("Day history step"): that minute's p99. The
-p50, p95 and p99 are read from those with nearest rank (`core::history`,
-the one percentile reader in wick). A test with no good answer is counted
-as missed, never as zero.
+covers") one number a minute ("Day history step"): the p99 of that
+minute's answers, or a miss when no test in it got one. The p50, p95 and
+p99 are read from those with nearest rank (`core::history`, the one
+percentile reader in wick). A test with no good answer is counted as
+missed, never as zero, and lost tests are judged on their own: a link
+that loses one test in four and answers the rest slowly is both lossy and
+slow, and neither may hide the other.
 
 From them it notices three kinds of trouble, each with a start and an end:
 
 | Drop | When | Starts | Ends |
 |---|---|---|---|
 | outage | a check turns down (the up/down rule above) | at the first failed test of the run | at the first passed test of the run that brought it up |
-| slowdown | for most of the last "A drop lasts at least" minutes, each minute's p99 is "Slow when answers take" of its usual value or more, and longer by "Slow only if longer by" | at the first slow minute | when most of those minutes are not slow |
+| slowdown (slow or lossy) | for most of the last "A drop lasts at least" minutes, the p99 of each minute's answers is "Slow when answers take" of its usual value or more, and longer by "Slow only if longer by"; or, while the check is up, "Lossy when tests lost" of its tests or more (and at least 2) got no answer in those minutes | at the first slow minute or the first lost test, whichever is earlier | when most of those minutes are not slow and the share lost is under the limit |
 | speed drop | for most of those minutes, the uplink's Wi-Fi signal is "Signal drop" weaker than usual, or its link rate is "Link rate drop" of usual or below | at the first such reading | when most readings are back |
 
 "Usual" is the middle (p50) of what was read before those last minutes,
-over the day; nothing is judged before "Learn what is usual for" minutes
-have been read, and a restart of wickd learns again. The link rate is the
-speed the two radios agreed (`rx bitrate` of `iw dev <uplink> link`), never
-the traffic: a quiet evening is not a drop. The signal and the rate are the
-uplink job's own numbers, read every "Read the watched numbers every" by
-the same look its page uses, even when no check is armed; with a cable
-uplink there is no signal and nothing is judged.
+over the day; nothing is judged slow before "Learn what is usual for"
+minutes have been read, and a restart of wickd learns again. The link rate
+is the speed the two radios agreed (`rx bitrate` of `iw dev <uplink>
+link`), never the traffic: a quiet evening is not a drop. The signal and
+the rate are the uplink job's own numbers, read every "Read the watched
+numbers every" by the same look its page uses, even when no check is
+armed; with a cable uplink there is no signal and nothing is judged.
+
+Loss needs no learning: it is measured against your limit, not against
+usual, because a healthy link's usual loss is none. It is counted on the
+tests the checks send anyway (round-trip loss, RFC 2681 and RFC 7680),
+over the full detail kept (all of it, when "Full detail kept for" is
+shorter than "A drop lasts at least"), and only on tests after the last
+outage ended: a check that is down is an outage, and its failed tests are
+not called loss as well. The words of a slowdown say which it is: "25 % of
+the tests got no answer (8 of 30, limit 10 %)", "most of the last 5 min, 1
+in 100 answers took 400 ms or more; usually 20 ms", or both.
 
 Every drop is written in the journal when it starts and when it ends
 (`health monitor: slowdown of internet started at ...`). Nothing acts on
@@ -188,7 +202,9 @@ read it with a look of their own (load balancing does). Its shape:
 ```
 
 `verdict` is `up`, `down` or `unknown`; `via` names the interface a ping is
-bound to (null otherwise). Times are UTC, as the router's clock says them.
+bound to (null otherwise). A check with answer times also carries `hour`
+and `day` (their p50, p95, p99 and missed), `slow` (a slowdown is going
+on) and `lost_lately` (tests lost over the drop window, per mille). Times are UTC, as the router's clock says them.
 Both sides use one typed word (`Verdict` in `core/src/health.rs`): this job
 writes it, and a reader such as load balancing refuses a file holding any
 other word, so a misspelt verdict can never count as `up`.
@@ -209,6 +225,7 @@ recorded board.
 | `checks_down` | Checks down | probes with verdict down | not known on the recorded board: the health tick has written no results yet |
 | `checks_undecided` | Checks not decided yet | probes with too few results | not known on the recorded board: the health tick has written no results yet |
 | `slowest_last_answer` | Slowest last answer | highest latency of the newest results | not known on the recorded board: the health tick has written no results yet |
+| `most_lost_lately` | Most tests lost lately | highest round-trip packet loss ratio over the drop window (RFC 7680, RFC 2681) | not known on the recorded board: the health tick has written no results yet |
 | `results_written` | Results written at | state file timestamp (UTC) | not known on the recorded board: the health tick has written no results yet |
 <!-- end of the numbers -->
 
@@ -293,9 +310,10 @@ range 1 to 48.
 
 ### Day history step
 
-The day history keeps one number per step: the step's p99 (the answer time
-99 in 100 answers beat), or a miss when any test in it got no good answer.
-Unit: seconds. Default 60, range 60 to 900.
+The day history keeps one number per step: the p99 of the step's answers
+(the answer time 99 in 100 answers beat), or a miss when no test in it got
+a good answer. Tests lost in a step are judged on their own ("Lossy when
+tests lost"). Unit: seconds. Default 60, range 60 to 900.
 
 ### A drop lasts at least
 
@@ -320,6 +338,17 @@ range 150 to 2000.
 And it must be longer than usual by at least this much, so a 1 ms answer
 that becomes 3 ms on the home network is not called slow. Unit: ms.
 Default 50, range 5 to 5000.
+
+### Lossy when tests lost
+
+A check that is up counts as slow too when, over the last "A drop lasts
+at least" minutes, this share of its tests or more got no good answer. 10 %
+is 3 tests in 30 (a test every 10 s for 5 minutes): a healthy link almost
+never loses that many by chance, a bad one does. At least 2 tests must be
+lost, whatever the share: one lost test is chance. Unit: % of tests.
+Default 10, range 1 to 90. Why 10: a link that loses 1 % of its packets
+(already poor for a call) loses 3 or more of 30 tests about once in 300
+windows, while the usual complaint, "the internet is bad", is 10 to 30 %.
 
 ### Signal drop
 
@@ -439,6 +468,10 @@ shared road from these results.
   https://www.rfc-editor.org/rfc/rfc4443.html
 - RFC 9110, HTTP semantics: §15 (status codes; 204 is §15.3.5):
   https://www.rfc-editor.org/rfc/rfc9110.html
+- RFC 2681, a round-trip delay metric, and RFC 7680, a one-way loss
+  metric (what "lost" means: no answer within the time limit):
+  https://www.rfc-editor.org/rfc/rfc2681.html,
+  https://www.rfc-editor.org/rfc/rfc7680.html
 - RFC 1035, domain names: §4.1 (the message format a DNS check sends and
   reads): https://www.rfc-editor.org/rfc/rfc1035.html
 - ping(8), iputils (`-I`, `-c`, `-W`, `-w`):
