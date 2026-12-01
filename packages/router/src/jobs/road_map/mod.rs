@@ -247,14 +247,10 @@ impl Job for RoadMap {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        if let Some(lines) = changes.get("roads") {
-            s.roads.clear();
-            for (number, line) in lines.lines().enumerate() {
-                match parse_road(line) {
-                    Ok(road) => s.roads.push(road),
-                    Err(why) => problems.push(Problem::about("roads", format!("Line {}: {why}", number + 1))),
-                }
-            }
+        match changes.lines("roads", parse_road) {
+            Some(Ok(list)) => s.roads = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         if let Some(on) = changes.get("may_change_internet_road") {
             s.may_change_internet_road = on == "on";

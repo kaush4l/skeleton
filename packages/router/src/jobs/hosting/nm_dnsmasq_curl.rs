@@ -205,8 +205,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
             .filter_map(|(_, names)| names.last().map(DomainName::to_string))
             .collect();
         seen.router_names = hostname::router_names(answers.text(&hostname::look()));
-        seen.provider_said =
-            answer.map(|t| t.lines().next().unwrap_or_default().chars().filter(|c| !c.is_control()).take(ANSWER_SHOWN).collect());
+        seen.provider_said = answer.map(|t| wick_core::plan::shown(t.lines().next().unwrap_or_default(), ANSWER_SHOWN));
         uplink(answers, &mut seen);
         (seen, Facts { home, hosts, config, domain })
     }

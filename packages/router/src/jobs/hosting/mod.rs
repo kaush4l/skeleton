@@ -271,14 +271,10 @@ impl Job for Hosting {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        if let Some(lines) = changes.get("services") {
-            s.services.clear();
-            for (number, line) in lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-                match parse_service(line) {
-                    Ok(service) => s.services.push(service),
-                    Err(why) => problems.push(Problem::about("services", format!("Line {}: {why}", number + 1))),
-                }
-            }
+        match changes.lines("services", parse_service) {
+            Some(Ok(list)) => s.services = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         if let Some(provider) = changes.get("provider").and_then(|w| Provider::ALL.into_iter().find(|p| p.word() == w)) {
             s.provider = provider;

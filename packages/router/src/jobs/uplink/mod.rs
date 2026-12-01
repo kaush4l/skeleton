@@ -415,7 +415,7 @@ pub(crate) fn profile_matches(s: &Settings, fields: &std::collections::BTreeMap<
 /// What the network sent, made safe to show: no control characters, cut
 /// short.
 fn safe(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(curl::URL_MOST).collect()
+    wick_core::plan::shown(text, curl::URL_MOST)
 }
 
 /// What people will notice when the uplink is brought up again, and how to

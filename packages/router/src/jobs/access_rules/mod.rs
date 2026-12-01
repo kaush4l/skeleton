@@ -207,14 +207,10 @@ impl Job for AccessRules {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        if let Some(lines) = changes.get("rules") {
-            s.rules.clear();
-            for (number, line) in lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-                match parse_rule(line) {
-                    Ok(rule) => s.rules.push(rule),
-                    Err(why) => problems.push(Problem::about("rules", format!("Line {}: {why}", number + 1))),
-                }
-            }
+        match changes.lines("rules", parse_rule) {
+            Some(Ok(list)) => s.rules = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         s.tuning.apply(changes, ABOUT.parameters);
         problems

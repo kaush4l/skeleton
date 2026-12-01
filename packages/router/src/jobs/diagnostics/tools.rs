@@ -157,6 +157,9 @@ fn finding(what: &'static str, status: Status, says: impl Into<String>) -> Findi
 }
 
 /// Is an access point up?
+/// The most of a network name shown: an SSID is at most 32 bytes.
+const SSID_SHOWN_MOST: usize = 32;
+
 fn wifi(answers: &Answers) -> Finding {
     let Some(text) = answers.text(&iw::devices()) else {
         return finding("The Wi-Fi", Status::Neutral, "iw could not be asked, so the Wi-Fi could not be checked.");
@@ -164,7 +167,7 @@ fn wifi(answers: &Answers) -> Finding {
     let radios = iw::parse_devices(text);
     match radios.iter().find(|r| r.is_access_point()) {
         Some(ap) => {
-            let name: String = ap.ssid.clone().unwrap_or_default().chars().filter(|c| !c.is_control()).take(32).collect();
+            let name = wick_core::plan::shown(ap.ssid.as_deref().unwrap_or_default(), SSID_SHOWN_MOST);
             finding("The Wi-Fi", Status::Ok, format!("The access point is on ({}), with the network name \"{name}\".", ap.interface))
         }
         None => finding("The Wi-Fi", Status::Warning, "No access point is running, so phones and laptops cannot join by Wi-Fi."),

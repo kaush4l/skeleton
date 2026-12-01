@@ -243,7 +243,7 @@ impl TryFrom<String> for ListChoice {
         if CATALOGUE.iter().any(|l| l.id == id) {
             Ok(ListChoice(id))
         } else {
-            Err(format!("\"{}\" is not a list this page offers.", id.chars().filter(|c| !c.is_control()).take(40).collect::<String>()))
+            Err(format!("\"{}\" is not a list this page offers.", wick_core::plan::shown(&id, wick_core::plan::ECHO_MOST)))
         }
     }
 }
@@ -369,14 +369,10 @@ impl Job for Blocklist {
             }
         }
         for (key, slot) in [("allow", &mut s.allow), ("block", &mut s.block)] {
-            if let Some(lines) = changes.get(key) {
-                slot.clear();
-                for (number, line) in lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-                    match DomainName::parse(line.trim()) {
-                        Ok(name) => slot.push(name),
-                        Err(why) => problems.push(Problem::about(key, format!("Line {}: {why}", number + 1))),
-                    }
-                }
+            match changes.lines(key, |line| DomainName::parse(line.trim())) {
+                Some(Ok(names)) => *slot = names,
+                Some(Err(bad)) => problems.extend(bad),
+                None => {}
             }
         }
         s.fetch_now = changes.get("fetch_now") == Some("on");

@@ -225,14 +225,10 @@ impl Job for AddressPool {
         if let Some(lease) = changes.get("lease_seconds").and_then(|v| v.parse().ok()) {
             s.lease_seconds = lease;
         }
-        if let Some(lines) = changes.get("fixed") {
-            s.fixed.clear();
-            for (number, line) in lines.lines().enumerate() {
-                match parse_fixed(line) {
-                    Ok(fixed) => s.fixed.push(fixed),
-                    Err(why) => problems.push(Problem::about("fixed", format!("Line {}: {why}", number + 1))),
-                }
-            }
+        match changes.lines("fixed", parse_fixed) {
+            Some(Ok(list)) => s.fixed = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         s.tuning.apply(changes, ABOUT.parameters);
         problems

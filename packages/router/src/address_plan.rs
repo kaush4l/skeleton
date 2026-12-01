@@ -181,7 +181,7 @@ pub struct Prefix(Cidr);
 
 impl Prefix {
     pub fn parse(text: &str) -> Result<Prefix, String> {
-        let shown: String = text.chars().filter(|c| !c.is_control()).take(50).collect();
+        let shown = wick_core::plan::shown(text, wick_core::plan::ECHO_MOST);
         if !text.contains('/') {
             return Err(format!("\"{shown}\" needs its size after a slash, like 10.77.0.1/24."));
         }
