@@ -26,21 +26,15 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use wick_core::{Answer, WayAbout};
+use wick_core::{Answer, Answers, WayAbout};
+pub use wick_router::jobs::admin_access::Connections;
+use wick_router::jobs::admin_access::{listen_rule, wickd};
 use wick_router::machine::Machine;
-use wick_router::net::Cidr;
 use wick_router::programs::ip;
 
-/// Tailscale's interface on Linux (its default name).
-pub const TAILSCALE_INTERFACE: &str = "tailscale0";
-
-const LOOPBACK: &[&str] = &["127.0.0.0/8", "::1/128"];
-const HOME_RANGES: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
-const TAILSCALE_RANGE: &str = "100.64.0.0/10";
-
 /// What wickd itself reads to apply this rule, declared like any way's
-/// reach (it belongs to the planned admin-access job), so both machines
-/// check it.
+/// reach (it belongs to the admin-access job, whose page shows the same
+/// rule for every address), so both machines check it.
 pub const LOOK: WayAbout = WayAbout {
     job: "admin-access",
     id: "listen-check",
@@ -52,44 +46,16 @@ pub const LOOK: WayAbout = WayAbout {
     source: file!(),
 };
 
-/// The machine's addresses, by interface, and its uplinks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Connections {
-    /// Every address the machine holds, with its interface.
-    pub addresses: Vec<(IpAddr, String)>,
-    /// Interfaces holding a default road in the main table.
-    pub uplinks: Vec<String>,
-}
-
-impl Connections {
-    /// Ask the machine, through wickd's own declaration. `None` when the
-    /// address list cannot be read.
-    pub fn read(machine: &dyn Machine) -> Option<Connections> {
-        let text = match machine.look(&LOOK, &ip::addresses()) {
-            Answer::Text(text) => text,
-            _ => return None,
-        };
-        let mut connections = Connections::default();
-        for interface in ip::parse_interfaces(&text).ok()? {
-            for address in &interface.addr_info {
-                if let Ok(ip) = address.local.parse::<IpAddr>() {
-                    connections.addresses.push((ip, interface.ifname.clone()));
-                }
-            }
-        }
-        for (look, ipv6) in [(ip::routes_v4(), false), (ip::routes_v6(), true)] {
-            if let Answer::Text(text) = machine.look(&LOOK, &look) {
-                let routes = ip::parse_routes(&text, ipv6).unwrap_or_default();
-                let defaults = routes.iter().filter(|r| r.dst == "default" && r.table() == "main").filter_map(|r| r.dev.clone());
-                connections.uplinks.extend(defaults);
-            }
-        }
-        Some(connections)
+/// Ask the machine, through wickd's own declaration: the addresses by
+/// interface and the uplinks. `None` when the address list cannot be read.
+pub fn read(machine: &dyn Machine) -> Option<Connections> {
+    let mut answers = Answers::new();
+    for look in [ip::addresses(), ip::routes_v4(), ip::routes_v6()] {
+        let answer = machine.look(&LOOK, &look);
+        answers.insert(look, answer);
     }
-}
-
-fn in_any(ranges: &[&str], ip: IpAddr) -> bool {
-    ranges.iter().filter_map(|range| Cidr::parse(range)).any(|range| range.contains(ip))
+    let Some(Answer::Text(addresses)) = answers.get(&ip::addresses()).cloned() else { return None };
+    wickd::connections(&addresses, &answers)
 }
 
 /// Read and check one `--listen` value against the machine's connections.
@@ -103,48 +69,16 @@ pub fn check(text: &str, home: &[String], connections: Option<&Connections>) -> 
     if address.port() == 0 {
         return Err(format!("wickd needs a fixed port; {text} has port 0."));
     }
-    let ip = match address.ip() {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
-        v4 => v4,
-    };
-    if in_any(LOOPBACK, ip) {
-        return Ok(address);
+    match listen_rule(address.ip(), home, connections) {
+        Ok(_) => Ok(address),
+        Err(why) => Err(format!("wickd will not listen on {text}: {why}.")),
     }
-    let home_kind = in_any(HOME_RANGES, ip);
-    let tailscale_kind = in_any(&[TAILSCALE_RANGE], ip);
-    if !home_kind && !tailscale_kind {
-        return Err(format!(
-            "wickd will not listen on {text}: only this machine (127.0.0.1, ::1), private home-network addresses (10.x, 172.16-31.x, 192.168.x) on the home network's interfaces, and Tailscale (100.64.0.0/10 on {TAILSCALE_INTERFACE}) are allowed."
-        ));
-    }
-    let Some(connections) = connections else {
-        return Err(format!(
-            "wickd will not listen on {text}: it could not read this machine's addresses (ip -j addr), so it cannot tell which connection {ip} is on. Only loopback is allowed until it can."
-        ));
-    };
-    let Some((_, interface)) = connections.addresses.iter().find(|(held, _)| *held == ip) else {
-        return Err(format!("wickd will not listen on {text}: {ip} is not an address of this machine."));
-    };
-    if connections.uplinks.contains(interface) {
-        return Err(format!(
-            "wickd will not listen on {text}: {ip} is on {interface}, which holds the road to the internet (the uplink). A private address there belongs to the network upstream, not to the home network."
-        ));
-    }
-    if tailscale_kind {
-        if interface == TAILSCALE_INTERFACE {
-            return Ok(address);
-        }
-        return Err(format!(
-            "wickd will not listen on {text}: {ip} is in 100.64.0.0/10 but on {interface}, not {TAILSCALE_INTERFACE}. Internet providers use that range too (carrier-grade NAT), so there it is the internet side."
-        ));
-    }
-    if home.iter().any(|h| h == interface) {
-        return Ok(address);
-    }
-    Err(format!(
-        "wickd will not listen on {text}: {ip} is on {interface}, which is not one of the home network's interfaces ({}; home_interfaces in wickd.json).",
-        if home.is_empty() { "none set".to_string() } else { home.join(", ") }
-    ))
+}
+
+/// Why the rule allowed an address wickd listens on, for the Admin access
+/// page (worked out once, at start).
+pub fn why_allowed(ip: IpAddr, home: &[String], connections: Option<&Connections>) -> String {
+    listen_rule(ip, home, connections).unwrap_or_else(|why| why)
 }
 
 #[cfg(test)]
@@ -153,7 +87,7 @@ mod tests {
     use wick_router::simulated::Simulated;
 
     fn board() -> Option<Connections> {
-        Connections::read(&Simulated::new())
+        read(&Simulated::new())
     }
 
     fn home() -> Vec<String> {

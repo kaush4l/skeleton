@@ -5,13 +5,15 @@
 //! declaration (`Allow`), the question itself (`Look`), and a strict parser
 //! for the answer, tested against the outputs recorded on the board.
 //!
+//! - [`apt`]: Ubuntu's package tool: waiting updates, automatic updates,
+//!   package servers. Text.
 //! - [`ip`]: iproute2 (`ip -j ...`): addresses, routes, neighbours. JSON.
 //! - [`iw`]: the Wi-Fi tool: radios and the devices joined to them. Text.
 //! - [`nmcli`]: NetworkManager's command line: connection profiles. Text.
 //! - [`dnsmasq`]: the lease file of the address pool, and the folders
 //!   wick's jobs share with NetworkManager's dnsmasq (A24). Text.
 //! - [`resolvectl`]: systemd-resolved, the router's own resolver. Text.
-//! - [`timedatectl`]: whether the clock was set from the network. Text.
+//! - [`timedatectl`]: systemd's clock, time zone and time sync. `Key=Value` text.
 //! - [`tc`]: the queues in front of each interface (JSON), and `modinfo`.
 //! - [`hostapd`]: `hostapd_cli`, hostapd's own control interface. Text.
 //! - [`nft`]: nftables: every firewall table (JSON), and the steps that put
@@ -24,22 +26,31 @@
 //! - [`od`]: random bytes from the kernel, for keys and prefixes made once.
 //! - [`keyfile`]: not a reader: NetworkManager's profile files, written only
 //!   from checked values (for profiles that hold a secret).
+//! - [`journalctl`]: the newest lines of the system log. JSON lines.
+//! - [`proc`]: the kernel's `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.
+//! - [`systemctl`]: systemd's loaded units and their states. Text.
+//! - [`ping`]: one echo request and its round-trip time. Text.
 //!
 //! Parsers never panic and never guess: a line they do not understand is
 //! skipped, a whole answer they cannot read is an error sentence.
 
+pub mod apt;
 pub mod curl;
 pub mod dnsmasq;
 pub mod hostapd;
 pub mod ip;
 pub mod iputils;
 pub mod iw;
+pub mod journalctl;
 pub mod keyfile;
 pub mod nft;
 pub mod nmcli;
 pub mod od;
+pub mod ping;
+pub mod proc;
 pub mod resolvectl;
 pub mod ss;
+pub mod systemctl;
 pub mod tailscale;
 pub mod tc;
 pub mod timedatectl;

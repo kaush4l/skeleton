@@ -30,7 +30,8 @@ version twice, in the `MCP-Protocol-Version` header and in
 `params._meta["io.modelcontextprotocol/protocolVersion"]`, and says its method in the
 `Mcp-Method` header (and, for `tools/call`, the tool's name in `Mcp-Name`). If one of
 them is missing or different, the error names it and says what it must be. On the
-board, add `-H "Authorization: Bearer $TOKEN"` (the token `wickd token` printed); with
+board, add `-H "Authorization: Bearer $TOKEN"` (a token made on the Admin access page, or
+printed by `wickd token`); with
 `--dev` no token is needed. List the tools:
 
 ```sh
@@ -71,7 +72,7 @@ On the board:
 ```sh
 sudo mkdir -p /etc/wick /var/lib/wick
 sudo wickd password --settings /etc/wick     # at least 15 characters; asked twice, not shown
-sudo wickd token --settings /etc/wick        # optional: an MCP token, shown once (scope read; --scope plan|apply for more)
+sudo wickd token --settings /etc/wick --name desk-agent   # optional: a named MCP token, shown once (scope read; --scope plan|apply for more)
 sudo chmod 600 /etc/wick/wickd.json          # wickd refuses to start if others can read it
 sudo wickd --settings /etc/wick --listen 10.77.0.1:8088
 ```
@@ -115,7 +116,8 @@ WantedBy=multi-user.target
 ### wickd.json
 
 Every key is optional; an unknown key is an error. `wickd password` and `wickd token`
-write the hashes; edit the rest by hand (and keep the file `chmod 600`).
+write the hashes, and so do the Admin access page's forms (password asked again); edit
+the rest by hand (and keep the file `chmod 600`).
 
 ```json
 {
@@ -124,8 +126,10 @@ write the hashes; edit the rest by hand (and keep the file `chmod 600`).
   "mode": "observe",
   "hostnames": ["router.lan"],
   "admin_password_hash": "$argon2id$v=19$m=19456,t=2,p=1$...",
-  "mcp_token_hash": "$argon2id$v=19$m=19456,t=2,p=1$...",
-  "mcp_scope": "plan",
+  "mcp_tokens": [
+    { "name": "desk-agent", "id": "3fa9c2d1", "hash": "$argon2id$v=19$m=19456,t=2,p=1$...",
+      "scope": "plan", "created": "2026-12-01T00:35:58Z" }
+  ],
   "mcp_autonomy": "low",
   "privilege": ["sudo", "-n"],
   "state": "/var/lib/wick",
@@ -141,8 +145,8 @@ write the hashes; edit the rest by hand (and keep the file `chmod 600`).
 | `mode` | `observe` (default: look and plan only) or `apply` (also `--mode`). |
 | `hostnames` | Names browsers may use for the router; any other Host is refused. |
 | `admin_password_hash` | Written by `wickd password`. |
-| `mcp_token_hash` | Written by `wickd token`. |
-| `mcp_scope` | What the token may do: `read` (look; the default), `plan` (look, propose), `apply` (also apply, keep and undo its own changes). |
+| `mcp_tokens` | Named agent tokens (the Admin access page lists, makes and revokes them; `wickd token --name` adds one): each its name, first characters, Argon2id hash, scope and when it was made. The scope is what it may do: `read` (look; the default), `plan` (look, propose), `apply` (also apply, keep and undo its own changes). |
+| `mcp_token_hash`, `mcp_scope` | The one unnamed token older versions wrote, with its scope; it keeps working, listed as `first-token`, until revoked. |
 | `mcp_autonomy` | Plans the token may apply without the owner: `low` (default: low-impact only) or `none`. |
 | `privilege` | Put before every changing command, e.g. `["sudo", "-n"]`. Empty: none. |
 | `state` | Folder for the journal and the pending-apply record. Default `/var/lib/wick`. |
@@ -179,6 +183,14 @@ page:
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
 | `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the overview. |
+| `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
+| `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
+| `login_lines_shown` | 10 | 0 to 100 | Login lines on the Admin access page. |
+
+The journal (`journal.log` in the state folder) chains every line to the one before
+it with a BLAKE2b-256 hash (the ` #<64 hex>` at the end of each line); the System page
+says whether the chain is whole and shows its newest hash. wickd also keeps
+`schedule-approvals.json` there: what each timetable line was approved to run.
 
 ## The lifecycle in five lines
 

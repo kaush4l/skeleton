@@ -4,8 +4,8 @@
 //! wickd [--settings DIR] [--listen ADDR:PORT]... [--machine linux|simulated]
 //!       [--mode observe|apply] [--dev]
 //! wickd password [--settings DIR]     set the admin password (asked, not echoed)
-//! wickd token [--settings DIR] [--scope read|plan|apply]
-//!                                     make a new MCP token (shown once)
+//! wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply]
+//!                                     make a new named MCP token (shown once)
 //! wickd --help
 //! ```
 //!
@@ -27,7 +27,7 @@ pub enum MachineKind {
 pub enum Command {
     Serve(Serve),
     Password { settings: Option<PathBuf> },
-    Token { settings: Option<PathBuf>, scope: String },
+    Token { settings: Option<PathBuf>, scope: String, name: String },
     Help,
 }
 
@@ -60,9 +60,11 @@ wickd: router software you can read.
       Set the admin password (at least 15 characters). It is asked twice and
       not shown; only its Argon2id hash is stored, in wickd.json.
 
-  wickd token [--settings DIR] [--scope read|plan|apply]
-      Make a new MCP token, show it once, and store only its hash. The
-      scope is read (look only) unless you say plan or apply.
+  wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply]
+      Make a new named MCP token, show it once, and store only its hash
+      (mcp_tokens in wickd.json). The name defaults to \"agent\"; the scope
+      is read (look only) unless you say plan or apply. The Admin access
+      page lists, makes and revokes tokens too.
 ";
 
 /// Read the arguments (without the program name).
@@ -75,6 +77,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     };
     let mut serve = Serve { settings: None, listen: Vec::new(), machine: MachineKind::Linux, mode: None, dev: false };
     let mut scope = "read".to_string();
+    let mut name = "agent".to_string();
     while let Some(word) = words.next() {
         let mut value = |name: &str| words.next().cloned().ok_or_else(|| format!("{name} needs a value after it."));
         match word.as_str() {
@@ -101,6 +104,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                     return Err(format!("--scope is read, plan or apply, not \"{scope}\"."));
                 }
             }
+            "--name" if sub.as_deref() == Some("token") => name = value("--name")?,
             other => return Err(format!("I do not know \"{other}\". Try wickd --help.")),
         }
     }
@@ -109,7 +113,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
     Ok(match sub.as_deref() {
         Some("password") => Command::Password { settings: serve.settings },
-        Some("token") => Command::Token { settings: serve.settings, scope },
+        Some("token") => Command::Token { settings: serve.settings, scope, name },
         _ => Command::Serve(serve),
     })
 }
@@ -146,7 +150,15 @@ mod tests {
     #[test]
     fn subcommands_take_their_own_flags() {
         assert_eq!(parse(&words("password --settings /etc/wick")), Ok(Command::Password { settings: Some("/etc/wick".into()) }));
-        assert_eq!(parse(&words("token --scope plan")), Ok(Command::Token { settings: None, scope: "plan".into() }));
-        assert_eq!(parse(&words("token")), Ok(Command::Token { settings: None, scope: "read".into() }), "least power by default");
+        assert_eq!(parse(&words("token --scope plan")), Ok(Command::Token { settings: None, scope: "plan".into(), name: "agent".into() }));
+        assert_eq!(
+            parse(&words("token")),
+            Ok(Command::Token { settings: None, scope: "read".into(), name: "agent".into() }),
+            "least power by default"
+        );
+        assert_eq!(
+            parse(&words("token --name desk-agent --scope apply")),
+            Ok(Command::Token { settings: None, scope: "apply".into(), name: "desk-agent".into() })
+        );
     }
 }

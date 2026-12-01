@@ -73,6 +73,13 @@ pub enum Node<M> {
     Markdown {
         text: String,
     },
+    /// A named place on the page that a menu item can link to (the old
+    /// menus' sections: `password`, `logs`). Renderers that cannot link
+    /// within a page (plain text) skip it. The id is a fixed word from the
+    /// job's code, never from the network.
+    Anchor {
+        id: String,
+    },
 }
 
 /// Spacing between children, resolved from the theme by each renderer.
@@ -166,6 +173,11 @@ impl<M> Node<M> {
         Node::Row { gap: Gap::Sm, children }
     }
 
+    /// A place a menu item can link to: `Node::anchor("logs")`.
+    pub fn anchor(id: &str) -> Self {
+        Node::Anchor { id: id.to_string() }
+    }
+
     /// Lift a tree into another kind of message, so a parent can place a
     /// child's page and route the child's links back to itself.
     pub fn map<N>(self, f: &impl Fn(M) -> N) -> Node<N> {
@@ -182,6 +194,7 @@ impl<M> Node<M> {
             Node::Table { columns, rows } => Node::Table { columns, rows: rows.into_iter().map(all).collect() },
             Node::Form { on_submit, fields, submit } => Node::Form { on_submit: f(on_submit), fields, submit },
             Node::Markdown { text } => Node::Markdown { text },
+            Node::Anchor { id } => Node::Anchor { id },
         }
     }
 
@@ -199,6 +212,7 @@ impl<M> Node<M> {
                 names.chain(rows.iter().flatten().flat_map(Node::labels)).collect()
             }
             Node::Form { fields, submit, .. } => fields.iter().map(|f| f.label.as_str()).chain([submit.as_str()]).collect(),
+            Node::Anchor { .. } => Vec::new(),
         }
     }
 }

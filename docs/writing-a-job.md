@@ -206,6 +206,7 @@ reads (`core/src/reach.rs`):
 | `?` | one **value**: any text, even empty, that does not start with `-` | `ipv4.shared-dhcp-range ?` |
 | `…` as the last word | any further values, none starting with `-` (the one Unicode character `…`, U+2026; three dots are just a word) | `ip route replace …` |
 | a file path with `*` | one name in that one folder | `/etc/hostapd/*.conf` |
+| `Allow::Probe(kind)` | a small network test the machine does itself, no program started: `Tcp`, `Http` or `Dns` ([`wick_core::Probe`], `packages/router/src/probe.rs`), to a target the job's checked settings name, with its own time limit; reading only, never a change | `probe tcp`, as `Look::Probe(Probe::Tcp { .. })` (the health checks) |
 
 Rules that keep allowances tight:
 
@@ -533,9 +534,13 @@ meanwhile.
    choices) and never in `Seen` (never stored). Keep the last good copy beside it
    (`list.conf` and `list.conf.new`): the plan replaces the good copy only after the new one
    passed its checker, so a failed fetch leaves the old list working (last-known-good).
-3. **A refresh on a timer.** Not built: there is no unattended plan yet (the schedules job is
-   planned). Until then a refresh is a plan the owner or an agent proposes; an agent may apply it
-   alone only if every step is rated low. Do not add a timer inside a job.
+3. **A refresh on a timer.** Built as the schedules job: a timetable line names a job and the
+   `key=value` pairs its form takes ("refresh-lists daily 04:00 blocklist refresh=on"). When the
+   owner keeps the timetable's plan, each line's plan is approved; at its time wickd proposes the
+   same pairs to your job through the same lifecycle, and runs the plan only if it uses the
+   approved commands at no higher impact (`server/src/schedule.rs`). So give your job a field the
+   clock can set (a transient one, never stored, like the system job's `reboot`, works), and do
+   not add a timer inside a job. Four jobs can never be scheduled (`schedules::NOT_SCHEDULABLE`).
 4. **Large generated files.** Every file a way writes or reads back is capped by the
    `answer_limit_kib` parameter, and the undo record keeps old files (it may hold
    `RECORD_ANSWERS` = 4 full-size files; a step that would make it bigger fails before it runs).
@@ -570,7 +575,12 @@ meanwhile.
     checker as the first command, then the live file.
 13. **Test answers that depend on settings or versions.** Section 13: a closure board, or files
     put on the simulated board through `Machine::run`.
-14. **The server side.** Nothing to change (section 14).
+14. **The server side.** Nothing to change (section 14). Three jobs have a card of facts only
+    wickd knows (the owner's logins, the journal's chain, the schedules' approvals): the job
+    draws it with a `pub fn` from a plain struct, and `server/src/pages.rs` hands the facts in
+    (`wickds_own_card`). A job that must work in the background (the health checks) writes what
+    it found to a file under `/var/lib/wick/` through the machine, so other jobs read it with a
+    look of their own (architecture A23).
 
 ## 16. Checklist before you say it is done
 

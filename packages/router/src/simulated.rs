@@ -9,8 +9,9 @@
 //! command, to check that undo works.
 //!
 //! What it does not pretend: running `ip route replace` does not change what
-//! `ip -j route` answers next. Only files change. The pages say "simulated"
-//! so nobody mistakes it for the board.
+//! `ip -j route` answers next. Only files change, and `ls -1 -- <folder>`
+//! lists the files it keeps in that folder, as the real `ls` would. The
+//! pages say "simulated" so nobody mistakes it for the board.
 //!
 //! It checks every request against the asking way's declaration, like
 //! the real machine (see `machine.rs`), so a plan that would be refused on
@@ -94,6 +95,28 @@ const RECORDED: &[(&[&str], &str)] = &[
         ],
         include_str!("../fixtures/board/curl-generate-204.txt"),
     ),
+    // Synthetic: the board's clock when the recordings were made (the time
+    // in timedatectl.txt), as `date -u` prints it.
+    (&["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"], "2026-12-01T00:35:58Z\n"),
+    (&["apt", "list", "--upgradable"], include_str!("../fixtures/board/apt-list-upgradable.txt")),
+    (
+        &["systemctl", "is-active", "unattended-upgrades.service"],
+        include_str!("../fixtures/board/systemctl-is-active-unattended-upgrades.txt"),
+    ),
+    (&["systemctl", "is-active", "wick-software-upgrade.service"], include_str!("../fixtures/board/systemctl-is-active-inactive.txt")),
+    (&["systemctl", "is-active", "wick-software-refresh.service"], include_str!("../fixtures/board/systemctl-is-active-inactive.txt")),
+    (&["stat", "--format=%Y", "/var/lib/apt/lists"], include_str!("../fixtures/board/stat-apt-lists.txt")),
+    (&["timedatectl", "list-timezones"], include_str!("../fixtures/board/timedatectl-list-timezones.txt")),
+    (&["journalctl", "-o", "json", "--no-pager", "-n", "200"], include_str!("../fixtures/board/journalctl-json.txt")),
+    (&["date", "+%u %H:%M"], include_str!("../fixtures/board/date-weekday-time.txt")),
+    (&["timedatectl", "show", "-p", "NTPSynchronized", "--value"], include_str!("../fixtures/board/timedatectl-ntp-synchronized.txt")),
+    // Health checks ask one unit at a time; services.txt recorded the three
+    // units together (`systemctl is-active hostapd@wlp3s0 NetworkManager
+    // tailscaled`), each "active". One line each, from it.
+    (&["systemctl", "is-active", "hostapd@wlp3s0.service"], "active\n"),
+    (&["systemctl", "is-active", "NetworkManager.service"], "active\n"),
+    (&["systemctl", "is-active", "tailscaled.service"], "active\n"),
+    (&["ping", "-n", "-c", "1", "-W", "4", "192.168.8.1"], include_str!("../fixtures/board/ping-uplink-router.txt")),
 ];
 
 /// Files the pretend board starts with.
@@ -103,6 +126,11 @@ const STARTING_FILES: &[(&str, &str)] = &[
     ("/etc/hostname", include_str!("../fixtures/board/hostname.txt")),
     ("/proc/sys/net/ipv4/conf/all/rp_filter", include_str!("../fixtures/board/proc-rp-filter-all.txt")),
     ("/proc/sys/net/ipv4/fib_multipath_hash_policy", include_str!("../fixtures/board/proc-fib-multipath-hash-policy.txt")),
+    ("/etc/apt/apt.conf.d/20auto-upgrades", include_str!("../fixtures/board/apt-20auto-upgrades.txt")),
+    ("/etc/apt/sources.list.d/ubuntu.sources", include_str!("../fixtures/board/apt-ubuntu.sources")),
+    ("/proc/uptime", include_str!("../fixtures/board/proc-uptime.txt")),
+    ("/proc/loadavg", include_str!("../fixtures/board/proc-loadavg.txt")),
+    ("/proc/meminfo", include_str!("../fixtures/board/proc-meminfo.txt")),
 ];
 
 /// The pretend board.
@@ -146,6 +174,23 @@ impl Simulated {
         lock(&self.fail_when).push(text.to_string());
     }
 
+    /// `ls -1 -- <folder>`: the names of the files kept in that folder (one
+    /// level deep, sorted), or the real `ls`'s failure when there are none.
+    fn listing(&self, program: &str, args: &[String]) -> Option<Answer> {
+        let [one, dashes, folder] = args else { return None };
+        if program != "ls" || one != "-1" || dashes != "--" {
+            return None;
+        }
+        let inside = format!("{}/", folder.trim_end_matches('/'));
+        let files = lock(&self.files);
+        let names: Vec<&str> = files.keys().filter_map(|path| path.strip_prefix(&inside)).filter(|name| !name.contains('/')).collect();
+        Some(if names.is_empty() {
+            Answer::Failed(format!("`ls -1 -- {folder}` failed (exit 2): ls: cannot access '{folder}': No such file or directory"))
+        } else {
+            Answer::Text(names.join("\n") + "\n")
+        })
+    }
+
     fn recorded(program: &str, args: &[String]) -> Option<&'static str> {
         RECORDED.iter().find(|(argv, _)| argv[0] == program && argv[1..] == *args).map(|(_, text)| *text)
     }
@@ -161,14 +206,16 @@ impl Machine for Simulated {
             return Answer::Failed(refused);
         }
         match look {
-            Look::Command { program, args } => match Simulated::recorded(program, args) {
-                Some(text) => Answer::Text(text.to_string()),
-                None => Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown())),
+            Look::Command { program, args } => match (self.listing(program, args), Simulated::recorded(program, args)) {
+                (Some(listed), _) => listed,
+                (None, Some(text)) => Answer::Text(text.to_string()),
+                (None, None) => Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown())),
             },
             Look::File { path } => match lock(&self.files).get(path) {
                 Some(text) => Answer::Text(text.clone()),
                 None => Answer::NoSuchFile,
             },
+            Look::Probe(probe) => crate::probe::simulated(probe),
         }
     }
 
@@ -270,6 +317,18 @@ mod tests {
         let failed = board.run(&TEST, &Command::program("systemctl", &["restart", "hostapd@wlp3s0.service"]));
         assert!(failed.is_err());
         assert_eq!(board.ran().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_lists_the_files_written_into_it() {
+        let way =
+            WayAbout { reads: &[Allow::Program { program: "ls", args: &["-1", "--", "/etc/NetworkManager/dnsmasq-shared.d"] }], ..TEST };
+        let board = Simulated::new();
+        let list = Look::command("ls", &["-1", "--", "/etc/NetworkManager/dnsmasq-shared.d"]);
+        assert!(matches!(board.look(&way, &list), Answer::Failed(why) if why.contains("No such file")));
+        let _ = board.run(&TEST, &Command::write_file("/etc/NetworkManager/dnsmasq-shared.d/b.conf", "x"));
+        let _ = board.run(&TEST, &Command::write_file("/etc/NetworkManager/dnsmasq-shared.d/a.conf", "x"));
+        assert_eq!(board.look(&way, &list), Answer::Text("a.conf\nb.conf\n".into()));
     }
 
     #[test]

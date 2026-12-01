@@ -25,6 +25,12 @@ pub enum Action {
     Keep,
     /// Undo the change that was just applied, now.
     Undo,
+    /// Something only the logged-in owner may do to wickd's own admin
+    /// surface, outside any job's plan: change the admin password, make or
+    /// revoke an MCP token, sign out everywhere (`act` names which). Never
+    /// offered to an agent; the server checks the password again where it
+    /// matters.
+    Admin { act: String },
 }
 
 impl Action {

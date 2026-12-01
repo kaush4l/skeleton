@@ -398,7 +398,7 @@ pub fn parse_rule(line: &str) -> Result<Rule, String> {
 /// device.
 pub fn notices(s: &Settings, seen: &Seen) -> Vec<String> {
     let mut said = Vec::new();
-    match seen.clock.as_ref().and_then(|c| c.zone.clone()) {
+    match seen.clock.as_ref().map(|c| c.time_zone.clone()) {
         Some(zone) if seen.clock.as_ref().is_some_and(Clock::is_utc) => {
             said.push(format!("Times are the router's clock ({zone}): exactly as written, all year."))
         }
@@ -446,7 +446,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let clock = match &seen.clock {
         Some(c) => format!(
             "The router's clock: {}, {}.",
-            c.zone.clone().unwrap_or_else(|| "zone unknown".into()),
+            c.time_zone,
             if c.is_set() { "set from the network" } else { "not set from the network yet" }
         ),
         None => "The router's clock could not be read.".to_string(),
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn time_windows_wait_for_a_set_clock() {
         let s = Settings { rules: vec![rule("x 02:00:00:00:00:0e mon 10:00-11:00")], ..Settings::default() };
-        let unset = Seen { clock: Some(Clock { zone: Some("Etc/UTC".into()), synchronised: Some(false) }), ..Seen::default() };
+        let unset = Seen { clock: Some(Clock { time_zone: "Etc/UTC".into(), synchronized: false, ..Clock::default() }), ..Seen::default() };
         assert!(AccessRules.check(&s, &unset).iter().any(|p| p.says.contains("1970")));
         let always = Settings { rules: vec![rule("x 02:00:00:00:00:0e always")], ..Settings::default() };
         assert!(AccessRules.check(&always, &unset).is_empty(), "always needs no clock");

@@ -178,6 +178,7 @@ impl Machine for Linux {
                 Err(why) => Answer::Failed(why),
             },
             Look::File { path } => self.read_file(path),
+            Look::Probe(probe) => crate::probe::run(probe),
         }
     }
 

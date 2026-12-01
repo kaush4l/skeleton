@@ -59,6 +59,7 @@ pub fn target(action: &Action) -> (&'static str, String) {
         Action::Approve { plan } => ("POST", format!("/plans/{}/approve", path_part(plan))),
         Action::Keep => ("POST", "/keep".into()),
         Action::Undo => ("POST", "/undo".into()),
+        Action::Admin { act } => ("POST", format!("/admin/{}", path_part(act))),
     }
 }
 
@@ -111,6 +112,7 @@ pub fn node(n: &Node<Action>, csrf: &str, out: &mut String) {
         Node::Table { columns, rows } => table(columns, rows, csrf, out),
         Node::Form { on_submit, fields, submit } => form(on_submit, fields, submit, csrf, out),
         Node::Markdown { text } => out.push_str(&markdown(text)),
+        Node::Anchor { id } => out.push_str(&format!("<span id=\"section-{}\"></span>", path_part(id))),
     }
 }
 

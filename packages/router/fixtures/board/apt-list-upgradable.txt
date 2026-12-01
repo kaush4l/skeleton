@@ -1,0 +1,9 @@
+# synthetic: written by hand. `apt list --upgradable` reads the package lists that only `apt-get update` refreshes (a network fetch, as root), and none was recorded on the board. Names, suites and versions follow Ubuntu 24.04 (noble) on arm64.
+Listing... Done
+hostapd/noble-updates,noble-security 2:2.10-21ubuntu0.5 arm64 [upgradable from: 2:2.10-21ubuntu0.4]
+libnm0/noble-updates 1.46.0-1ubuntu2.4 arm64 [upgradable from: 1.46.0-1ubuntu2.2]
+libssl3t64/noble-updates,noble-security 3.0.13-0ubuntu3.7 arm64 [upgradable from: 3.0.13-0ubuntu3.6]
+network-manager/noble-updates 1.46.0-1ubuntu2.4 arm64 [upgradable from: 1.46.0-1ubuntu2.2]
+openssl/noble-updates,noble-security 3.0.13-0ubuntu3.7 arm64 [upgradable from: 3.0.13-0ubuntu3.6]
+systemd/noble-updates 255.4-1ubuntu8.20 arm64 [upgradable from: 255.4-1ubuntu8.19]
+tzdata/noble-updates,noble-security 2026a-0ubuntu0.24.04.1 all [upgradable from: 2025b-0ubuntu0.24.04.1]

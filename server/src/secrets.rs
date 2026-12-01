@@ -9,6 +9,9 @@
 //!   cannot reveal how much of a guess was right.
 //! - **Passwords and the MCP token are stored only as Argon2id hashes**
 //!   (the PHC string `$argon2id$v=19$m=...`), never as themselves.
+//! - **The journal's chain**: [`chain`] hashes the previous line's hash and
+//!   one line's text with BLAKE2b-256 (RFC 7693), so an edited or removed
+//!   journal line shows (docs/standard.md E-10).
 //! - **Typing a password**: [`ask`] turns the terminal's echo off with the
 //!   system's `stty` program (run with its argument list, never a shell)
 //!   and back on afterwards, so the password is not shown or kept in the
@@ -20,6 +23,7 @@ use std::process::{Command, Stdio};
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use blake2::{Blake2b256, Digest};
 
 /// `count` random bytes from the operating system.
 pub fn random_bytes(count: usize) -> Result<Vec<u8>, String> {
@@ -42,6 +46,18 @@ pub fn token() -> Result<String, String> {
 /// Anything else is wrong without hashing it.
 pub fn looks_like_token(text: &str) -> bool {
     text.len() == TOKEN_BYTES * 2 && text.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+/// The next head of the journal's chain: BLAKE2b-256 of the previous head,
+/// a line break, and this line's text, as 64 lower-case hex digits. (A
+/// line's text never holds a line break, so the two parts cannot be shifted
+/// into each other.)
+pub fn chain(previous: &str, text: &str) -> String {
+    let mut hash = Blake2b256::new();
+    hash.update(previous.as_bytes());
+    hash.update(b"\n");
+    hash.update(text.as_bytes());
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Do two secrets match? Every byte is compared, whatever the first
@@ -156,6 +172,16 @@ mod tests {
         assert!(verify("a long and unrelated passphrase", &stored));
         assert!(!verify("a long and unrelated passphras", &stored));
         assert!(!verify("anything", "not a hash"));
+    }
+
+    #[test]
+    fn the_chain_hash_is_blake2b_256_of_the_head_and_the_line() {
+        // BLAKE2b-256 of "\n" alone (an empty head and an empty line), as
+        // Python's hashlib.blake2b(b"\n", digest_size=32) gives it.
+        assert_eq!(chain("", ""), "5b4b01a4a3892ea3751793da57f072ae08eec694ddcda872239fc8239e4bcd1b");
+        assert_eq!(chain("a", "b").len(), 64);
+        assert_ne!(chain("a", "b"), chain("a", "c"));
+        assert_ne!(chain("ab", ""), chain("a", "b"), "the head and the text cannot be shifted into each other");
     }
 
     #[test]

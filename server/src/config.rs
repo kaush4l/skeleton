@@ -8,13 +8,15 @@
 //! not be quietly ignored). Because it holds hashes, wickd refuses to start
 //! when other users could read it, and writes it owner-only.
 //!
-//! Agents (MCP) cannot change this file: no tool writes it. Only a person on
-//! the router, with `wickd password` or `wickd token` or an editor, can.
+//! Agents (MCP) cannot change this file: no tool writes it. Only the owner
+//! can: on the router with `wickd password`, `wickd token` or an editor, or
+//! logged in on the Admin access page, with the password asked again
+//! (`account.rs`).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wick_core::{Impact, Parameter, Tuning, KEEP_WINDOW};
 use wick_router::files::{read_own, write_private};
 use wick_router::journal::{JOURNAL_KEPT, JOURNAL_MOST};
@@ -193,6 +195,36 @@ pub const KEEP_ALIVE: Parameter = Parameter {
     max: 300,
 };
 
+pub const REAUTH_WINDOW: Parameter = Parameter {
+    key: "reauth_window_minutes",
+    label: "Password asked again after",
+    help: "Applying a high-impact change from a page asks for the password again unless the login (or the last time the password was given) is at most this old (docs/standard.md C-12).",
+    unit: "minutes",
+    default: 5,
+    min: 1,
+    max: 60,
+};
+
+pub const MOST_TOKENS: Parameter = Parameter {
+    key: "most_tokens",
+    label: "Most agent tokens",
+    help: "How many MCP tokens may exist at once. Each is checked against its hash, so fewer is faster and safer.",
+    unit: "tokens",
+    default: 8,
+    min: 1,
+    max: 32,
+};
+
+pub const LOGINS_SHOWN: Parameter = Parameter {
+    key: "login_lines_shown",
+    label: "Login lines on Admin access",
+    help: "How many of the newest login lines (logins, wrong passwords, pauses) the Admin access page shows.",
+    unit: "lines",
+    default: 10,
+    min: 0,
+    max: 100,
+};
+
 pub const RECENT_SHOWN: Parameter = Parameter {
     key: "recent_changes_shown",
     label: "Journal lines on the overview",
@@ -250,6 +282,9 @@ pub const PARAMETERS: &[Parameter] = &[
     JOURNAL_MOST,
     JOURNAL_KEPT,
     RECENT_SHOWN,
+    REAUTH_WINDOW,
+    MOST_TOKENS,
+    LOGINS_SHOWN,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).
@@ -264,7 +299,7 @@ pub enum Mode {
 /// What the MCP token may do. Each scope may do everything the ones before
 /// it may: the order of the list is the order of power (`Read < Plan <
 /// Apply`), which is what `<` compares.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     /// Look only (the default: least power unless the owner gives more).
@@ -274,6 +309,53 @@ pub enum Scope {
     Plan,
     /// Look, propose, apply (within its autonomy), keep and undo its own.
     Apply,
+}
+
+impl Scope {
+    pub fn word(self) -> &'static str {
+        match self {
+            Scope::Read => "read",
+            Scope::Plan => "plan",
+            Scope::Apply => "apply",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<Scope> {
+        match word {
+            "read" => Some(Scope::Read),
+            "plan" => Some(Scope::Plan),
+            "apply" => Some(Scope::Apply),
+            _ => None,
+        }
+    }
+}
+
+/// One named MCP token as `wickd.json` keeps it (docs/standard.md D-03):
+/// never the token itself, only its Argon2id hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenEntry {
+    /// The owner's name for it (`desk-agent`): [`token_name_problem`].
+    pub name: String,
+    /// The token's first characters, to tell tokens apart (not secret).
+    pub id: String,
+    /// The token's Argon2id hash.
+    pub hash: String,
+    pub scope: Scope,
+    /// When it was made (UTC, as the router's clock said).
+    pub created: String,
+}
+
+/// The longest token name.
+pub const TOKEN_NAME_MOST: usize = 32;
+
+/// Why a token name cannot be used, if it cannot: small letters, digits and
+/// `-`, 1 to 32, starting with a letter or digit (it goes into the journal).
+pub fn token_name_problem(name: &str) -> Option<String> {
+    let first_ok = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let rest_ok = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    (!first_ok || !rest_ok || name.len() > TOKEN_NAME_MOST)
+        .then(|| format!("A token name uses small letters, digits and -, up to {TOKEN_NAME_MOST}, starting with a letter or digit."))
 }
 
 /// Which plans the MCP token may apply without the owner's approval.
@@ -313,10 +395,16 @@ pub struct Config {
     pub hostnames: Vec<String>,
     #[serde(default)]
     pub admin_password_hash: Option<String>,
+    /// The one unnamed token older versions made (`wickd token` before
+    /// named tokens); it keeps working, with `mcp_scope`, and is listed as
+    /// "first-token" until it is revoked.
     #[serde(default)]
     pub mcp_token_hash: Option<String>,
     #[serde(default)]
     pub mcp_scope: Scope,
+    /// Named tokens, each with its own scope (docs/standard.md D-03).
+    #[serde(default)]
+    pub mcp_tokens: Vec<TokenEntry>,
     #[serde(default)]
     pub mcp_autonomy: Autonomy,
     /// Put before every changing command, e.g. `["sudo", "-n"]`.
@@ -347,6 +435,7 @@ impl Default for Config {
             admin_password_hash: None,
             mcp_token_hash: None,
             mcp_scope: Scope::default(),
+            mcp_tokens: Vec::new(),
             mcp_autonomy: Autonomy::default(),
             privilege: Vec::new(),
             state: None,
@@ -373,6 +462,14 @@ impl Config {
         let config: Config = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
         if let Some(problem) = config.tuning.check(PARAMETERS).first() {
             return Err(format!("{}: {}", path.display(), problem.says));
+        }
+        for (index, token) in config.mcp_tokens.iter().enumerate() {
+            if let Some(problem) = token_name_problem(&token.name) {
+                return Err(format!("{}: mcp_tokens: {problem}", path.display()));
+            }
+            if config.mcp_tokens[..index].iter().any(|other| other.name == token.name) {
+                return Err(format!("{}: mcp_tokens: the name {} is used twice.", path.display(), token.name));
+            }
         }
         Ok(config)
     }
@@ -442,6 +539,20 @@ mod tests {
         let config = Config::load(&dir).unwrap_or_default();
         assert_eq!(config.mode, Mode::Apply);
         assert_eq!(config.admin_password_hash.as_deref(), Some("$argon2id$x"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn named_tokens_are_read_and_a_bad_or_doubled_name_is_refused() {
+        let dir = folder("tokens");
+        let token = |name: &str| serde_json::json!({"name": name, "id": "3fa9c2d1", "hash": "$argon2id$x", "scope": "plan", "created": "2026-12-01T00:35:58Z"});
+        assert!(set_key(&dir, "mcp_tokens", serde_json::json!([token("desk-agent")])).is_ok());
+        let config = Config::load(&dir).unwrap_or_default();
+        assert_eq!(config.mcp_tokens.first().map(|t| (t.name.as_str(), t.scope)), Some(("desk-agent", Scope::Plan)));
+        assert!(set_key(&dir, "mcp_tokens", serde_json::json!([token("Desk Agent")])).is_ok());
+        assert!(Config::load(&dir).is_err_and(|e| e.contains("small letters")));
+        assert!(set_key(&dir, "mcp_tokens", serde_json::json!([token("a"), token("a")])).is_ok());
+        assert!(Config::load(&dir).is_err_and(|e| e.contains("used twice")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

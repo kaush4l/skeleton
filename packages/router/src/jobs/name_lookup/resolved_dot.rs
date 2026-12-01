@@ -161,7 +161,7 @@ impl Way<NameLookup> for ResolvedDot {
             .text(&resolvectl::status())
             .and_then(|t| resolvectl::parse_status(t).ok())
             .is_some_and(|s| s.global.resolv_conf_mode.as_deref() == Some("stub"));
-        let clock_set = answers.text(&timedatectl::show()).and_then(|text| timedatectl::parse_show(text).synchronised);
+        let clock_set = answers.text(&timedatectl::show()).and_then(|text| timedatectl::parse_show(text).ok()).map(|c| c.is_set());
         (seen, Facts { dnsmasq, resolved_file, clock_set, stub })
     }
 
@@ -278,7 +278,7 @@ mod tests {
             Look::File { path } if path == super::super::DROP_IN => {
                 Answer::Text(super::super::drop_in_text(&Settings::default(), Forward::ToResolver))
             }
-            _ if look == &timedatectl::show() => Answer::Text(format!("NTP=yes\nNTPSynchronized={clock}\n")),
+            _ if look == &timedatectl::show() => Answer::Text(format!("Timezone=Etc/UTC\nNTP=yes\nNTPSynchronized={clock}\n")),
             // resolved with this drop-in says so in its status.
             _ if look == &resolvectl::status() => match board.look(way, look) {
                 Answer::Text(text) => Answer::Text(text.replacen("-DNSOverTLS", "+DNSOverTLS", 1)),

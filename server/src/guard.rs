@@ -12,11 +12,20 @@
 //!    refused, with 403, for the pages and for MCP. A changing request from
 //!    another site (`Sec-Fetch-Site: cross-site`) is refused too.
 //! 3. **Who is asking.** Public: the login page, the stylesheet and the
-//!    countdown script. `/mcp`: the bearer token in the `Authorization`
+//!    countdown script. `/mcp`: a bearer token in the `Authorization`
 //!    header only (never in the address or a cookie), compared through its
-//!    Argon2 hash. `/api/...`: a login or the token. Everything else: a
-//!    login (a session cookie). With `--dev` (simulated machine only) the
-//!    login and the token are skipped, and every page says so.
+//!    Argon2 hash. Each token has a name and a scope (docs/standard.md
+//!    D-03); its first characters pick the one hash to check, so a wrong
+//!    token costs one hash, not one per token. `/api/...`: a login or a
+//!    token. Everything else: a login (a session cookie). With `--dev`
+//!    (simulated machine only) the login and the token are skipped, and
+//!    every page says so.
+//!
+//! **Logins** remember where they came from and when the password was last
+//! given ([`Guard::fresh`]): applying a high-impact change from a page asks
+//! for it again after the `reauth_window_minutes` parameter
+//! (docs/standard.md C-12). The password and the tokens can change while
+//! wickd runs (the Admin access page, `account.rs`).
 //!
 //! Then every response, refusals included, gets the browser-hardening
 //! headers ([`harden`]).
@@ -62,8 +71,12 @@ use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse};
 
+use crate::config::{Scope, TokenEntry};
 use crate::secrets;
 use crate::Wick;
+
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
 
 pub const SESSION_COOKIE: &str = "wick_session";
 pub const LOGIN_COOKIE: &str = "wick_login";
@@ -87,10 +100,61 @@ pub enum Visitor {
     /// A logged-in person (or anyone, with `--dev`), and the CSRF token
     /// their forms must carry.
     Owner { session: String, csrf: String },
-    /// An agent with the MCP token.
-    Agent,
+    /// An agent with an MCP token: the token's name and what it may do.
+    Agent { token: String, scope: Scope },
     /// Nobody yet (the login page, the stylesheet).
     Public,
+}
+
+/// The name the one unnamed token of older versions is listed under.
+pub const FIRST_TOKEN: &str = "first-token";
+
+/// How many of a token's first characters tell it apart (not secret: the
+/// other 224 random bits stay unknown).
+pub const TOKEN_ID_LENGTH: usize = 8;
+
+/// One token the guard accepts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub name: String,
+    /// The token's first characters; empty for the unnamed older token.
+    pub id: String,
+    pub hash: String,
+    pub scope: Scope,
+    pub created: String,
+}
+
+impl Token {
+    pub fn from_entry(entry: &TokenEntry) -> Token {
+        Token {
+            name: entry.name.clone(),
+            id: entry.id.clone(),
+            hash: entry.hash.clone(),
+            scope: entry.scope,
+            created: entry.created.clone(),
+        }
+    }
+
+    /// As `wickd.json` keeps it.
+    pub fn entry(&self) -> TokenEntry {
+        TokenEntry {
+            name: self.name.clone(),
+            id: self.id.clone(),
+            hash: self.hash.clone(),
+            scope: self.scope,
+            created: self.created.clone(),
+        }
+    }
+}
+
+/// One login, as the Admin access page lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenLogin {
+    pub from: IpAddr,
+    pub age: Duration,
+    pub idle: Duration,
+    pub this_one: bool,
+    pub fresh: bool,
 }
 
 impl Visitor {
@@ -159,6 +223,8 @@ const WRONG_TOKENS: Refusal =
 pub struct Limits {
     pub idle: Duration,
     pub longest: Duration,
+    /// How long the password counts as just given (re-authentication).
+    pub fresh: Duration,
     pub most_sessions: usize,
     pub tries: u32,
     pub pause: Duration,
@@ -171,6 +237,10 @@ struct Session {
     csrf: String,
     created: Instant,
     last: Instant,
+    /// Where the login came from.
+    source: IpAddr,
+    /// When the password was last given (the login, or a confirmation).
+    confirmed: Instant,
 }
 
 /// Wrong guesses from one source, and whether its pause was journaled.
@@ -234,14 +304,14 @@ struct Guesses {
 
 pub struct Guard {
     hosts: Vec<String>,
-    password_hash: Option<String>,
-    token_hash: Option<String>,
+    password_hash: Mutex<Option<String>>,
+    tokens: Mutex<Vec<Token>>,
     dev: bool,
     dev_csrf: String,
     limits: Limits,
     sessions: Mutex<HashMap<String, Session>>,
     passwords: Mutex<Guesses>,
-    tokens: Mutex<Guesses>,
+    wrong_tokens: Mutex<Guesses>,
     /// Agent requests per address this minute.
     per_address: Mutex<HashMap<IpAddr, Window>>,
     /// Requests with the right token this minute.
@@ -267,7 +337,7 @@ impl Guard {
         listen: &[SocketAddr],
         hostnames: &[String],
         password_hash: Option<String>,
-        token_hash: Option<String>,
+        tokens: Vec<Token>,
         dev: bool,
         limits: Limits,
     ) -> Result<Guard, String> {
@@ -288,14 +358,14 @@ impl Guard {
         let guesses = || Mutex::new(Guesses { by_source: HashMap::new(), all: Window::new() });
         Ok(Guard {
             hosts,
-            password_hash,
-            token_hash,
+            password_hash: Mutex::new(password_hash),
+            tokens: Mutex::new(tokens),
             dev,
             dev_csrf: secrets::token()?,
             limits,
             sessions: Mutex::new(HashMap::new()),
             passwords: guesses(),
-            tokens: guesses(),
+            wrong_tokens: guesses(),
             per_address: Mutex::new(HashMap::new()),
             per_token: Mutex::new(Window::new()),
             hashing: Mutex::new(()),
@@ -307,7 +377,32 @@ impl Guard {
     }
 
     pub fn has_password(&self) -> bool {
-        self.password_hash.is_some()
+        lock(&self.password_hash).is_some()
+    }
+
+    /// Use a new password hash from now on (the old one stops working).
+    pub fn set_password_hash(&self, hash: String) {
+        *lock(&self.password_hash) = Some(hash);
+    }
+
+    /// Every token the guard accepts, as the page lists them (no hash
+    /// leaves `wickd.json` and memory except through [`Token::entry`]).
+    pub fn tokens(&self) -> Vec<Token> {
+        lock(&self.tokens).clone()
+    }
+
+    /// Accept one more token, from now on.
+    pub fn add_token(&self, token: Token) {
+        lock(&self.tokens).push(token);
+    }
+
+    /// Stop accepting a token, from the next request on. False when there
+    /// was none by that name.
+    pub fn revoke_token(&self, name: &str) -> bool {
+        let mut tokens = lock(&self.tokens);
+        let before = tokens.len();
+        tokens.retain(|t| t.name != name);
+        tokens.len() != before
     }
 
     /// Decide who is asking, or refuse; a bearer token is handed back to be
@@ -396,14 +491,16 @@ impl Guard {
             }
         }
         if self.dev {
-            return Ok(Admit::Visitor(Visitor::Agent));
+            return Ok(Admit::Visitor(Visitor::Agent { token: "dev".into(), scope: Scope::Apply }));
         }
-        if self.paused(&self.tokens, key).is_some() {
+        if self.paused(&self.wrong_tokens, key).is_some() {
             return Err(WRONG_TOKENS);
         }
-        let Some(_) = &self.token_hash else {
-            return Err(Refusal::Unauthorised("No MCP token is set on this router. Run `wickd token` on the router to make one."));
-        };
+        if lock(&self.tokens).is_empty() {
+            return Err(Refusal::Unauthorised(
+                "No MCP token is set on this router. Make one on the Admin access page, or run `wickd token` on the router.",
+            ));
+        }
         let values: Vec<&HeaderValue> = headers.get_all(header::AUTHORIZATION).collect();
         let given = match values.as_slice() {
             [one] => one.to_str().unwrap_or_default(),
@@ -415,7 +512,7 @@ impl Guard {
         match token {
             Some(token) if secrets::looks_like_token(token) => Ok(Admit::Token(token.to_string())),
             _ => {
-                let _ = self.count_wrong(&self.tokens, key);
+                let _ = self.count_wrong(&self.wrong_tokens, key);
                 Err(Refusal::Unauthorised("The MCP token is missing or wrong."))
             }
         }
@@ -426,20 +523,30 @@ impl Guard {
     /// budget. Returns whether a pause began, for the journal.
     pub fn check_token(&self, source: IpAddr, token: &str) -> (Result<Visitor, Refusal>, bool) {
         let key = source_key(source);
-        let Some(stored) = &self.token_hash else { return (Err(Refusal::Unauthorised("No MCP token is set on this router.")), false) };
-        let right = {
-            let _one_at_a_time = lock(&self.hashing);
-            secrets::verify(token, stored)
+        // The token's first characters pick its entry; the older unnamed
+        // token has no id and is tried when no named one matches.
+        let candidates: Vec<Token> = {
+            let tokens = lock(&self.tokens);
+            let named: Vec<Token> = tokens.iter().filter(|t| !t.id.is_empty() && token.starts_with(&t.id)).cloned().collect();
+            if named.is_empty() {
+                tokens.iter().filter(|t| t.id.is_empty()).cloned().collect()
+            } else {
+                named
+            }
         };
-        if !right {
-            let began = self.count_wrong(&self.tokens, key);
+        let found = candidates.into_iter().find(|candidate| {
+            let _one_at_a_time = lock(&self.hashing);
+            secrets::verify(token, &candidate.hash)
+        });
+        let Some(found) = found else {
+            let began = self.count_wrong(&self.wrong_tokens, key);
             return (Err(Refusal::Unauthorised("The MCP token is missing or wrong.")), began);
-        }
-        lock(&self.tokens).by_source.remove(&key);
+        };
+        lock(&self.wrong_tokens).by_source.remove(&key);
         if !lock(&self.per_token).take(self.limits.mcp_per_minute) {
             return (Err(TOO_MANY_FOR_TOKEN), false);
         }
-        (Ok(Visitor::Agent), false)
+        (Ok(Visitor::Agent { token: found.name, scope: found.scope }), false)
     }
 
     /// Count one wrong guess from `key`; true when that starts a pause.
@@ -508,9 +615,10 @@ impl Guard {
             failures.last = Instant::now();
             failures.told = false;
         }
+        let hash = lock(&self.password_hash).clone();
         let right = {
             let _one_at_a_time = lock(&self.hashing);
-            self.password_hash.as_deref().is_some_and(|hash| secrets::verify(password, hash))
+            hash.as_deref().is_some_and(|hash| secrets::verify(password, hash))
         };
         if right {
             lock(&self.passwords).by_source.remove(&key);
@@ -520,8 +628,9 @@ impl Guard {
         }
     }
 
-    /// Start a fresh session (a new id: an old cookie is never reused).
-    pub fn start_session(&self) -> Result<String, String> {
+    /// Start a fresh session (a new id: an old cookie is never reused) for
+    /// a login from `source`.
+    pub fn start_session(&self, source: IpAddr) -> Result<String, String> {
         let id = secrets::token()?;
         let csrf = secrets::token()?;
         let mut sessions = lock(&self.sessions);
@@ -531,12 +640,71 @@ impl Guard {
             let Some(oldest) = sessions.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| k.clone()) else { break };
             sessions.remove(&oldest);
         }
-        sessions.insert(id.clone(), Session { csrf, created: now, last: now });
+        sessions.insert(id.clone(), Session { csrf, created: now, last: now, source, confirmed: now });
         Ok(id)
     }
 
     pub fn end_session(&self, id: &str) {
         lock(&self.sessions).remove(id);
+    }
+
+    /// End every login (sign out everywhere). Returns how many ended.
+    pub fn end_all_sessions(&self) -> usize {
+        let mut sessions = lock(&self.sessions);
+        let count = sessions.len();
+        sessions.clear();
+        count
+    }
+
+    /// End every login but `keep` (after a password change). Returns how
+    /// many ended.
+    pub fn end_other_sessions(&self, keep: &str) -> usize {
+        let mut sessions = lock(&self.sessions);
+        let before = sessions.len();
+        sessions.retain(|id, _| id == keep);
+        before - sessions.len()
+    }
+
+    /// Was the password given (login or confirmation) within the
+    /// re-authentication window? Always true with `--dev`, which has no
+    /// password at all.
+    pub fn fresh(&self, session: &str) -> bool {
+        if self.dev {
+            return true;
+        }
+        lock(&self.sessions).get(session).is_some_and(|s| s.confirmed.elapsed() <= self.limits.fresh)
+    }
+
+    /// Check the password again for a logged-in session, counted exactly
+    /// like a login attempt (same pauses, same limits). When right, the
+    /// session counts as just confirmed.
+    pub fn confirm(&self, session: &str, source: IpAddr, password: &str) -> Login {
+        let tried = self.login(source, password);
+        if tried == Login::Right {
+            if let Some(found) = lock(&self.sessions).get_mut(session) {
+                found.confirmed = Instant::now();
+            }
+        }
+        tried
+    }
+
+    /// Every open login, newest first, for the Admin access page.
+    pub fn logins(&self, current: &str) -> Vec<OpenLogin> {
+        let now = Instant::now();
+        let sessions = lock(&self.sessions);
+        let mut found: Vec<OpenLogin> = sessions
+            .iter()
+            .filter(|(_, s)| now.duration_since(s.last) <= self.limits.idle && now.duration_since(s.created) <= self.limits.longest)
+            .map(|(id, s)| OpenLogin {
+                from: s.source,
+                age: now.duration_since(s.created),
+                idle: now.duration_since(s.last),
+                this_one: id == current,
+                fresh: now.duration_since(s.confirmed) <= self.limits.fresh,
+            })
+            .collect();
+        found.sort_by_key(|l| l.age);
+        found
     }
 }
 
@@ -712,6 +880,7 @@ mod tests {
         Limits {
             idle: Duration::from_secs(60),
             longest: Duration::from_secs(3600),
+            fresh: Duration::from_secs(300),
             most_sessions: 2,
             tries: 3,
             pause: Duration::from_secs(60),
@@ -724,8 +893,14 @@ mod tests {
     fn guard_with(dev: bool, limits: Limits) -> Guard {
         let listen: Vec<SocketAddr> = vec!["127.0.0.1:8088".parse().unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8088)))];
         let hash = secrets::hash("copper kettle river lamp").ok();
-        let token = secrets::hash(TOKEN).ok();
-        Guard::new(&listen, &["router.lan".into()], hash, token, dev, limits).unwrap_or_else(|e| panic!("{e}"))
+        let token = Token {
+            name: "desk-agent".into(),
+            id: TOKEN[..TOKEN_ID_LENGTH].into(),
+            hash: secrets::hash(TOKEN).unwrap_or_default(),
+            scope: Scope::Plan,
+            created: "x".into(),
+        };
+        Guard::new(&listen, &["router.lan".into()], hash, vec![token], dev, limits).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn guard(dev: bool) -> Guard {
@@ -802,7 +977,7 @@ mod tests {
     #[test]
     fn a_session_lets_its_owner_in_until_it_ends() {
         let g = guard(false);
-        let id = g.start_session().unwrap_or_default();
+        let id = g.start_session(HERE).unwrap_or_default();
         let h = headers(&[("host", "127.0.0.1:8088"), ("cookie", &format!("theme=dark; wick_session={id}"))]);
         assert!(matches!(decide(&g, &Method::GET, "/", "", &h, None), Ok(Visitor::Owner { .. })));
         g.end_session(&id);
@@ -861,6 +1036,71 @@ mod tests {
         }
         let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", &format!("Bearer {TOKEN}"))]);
         assert_eq!(g.admit(&Method::POST, "/mcp", "", &h, None, HERE), Err(WRONG_TOKENS));
+    }
+
+    #[test]
+    fn a_token_is_known_by_its_name_and_carries_its_own_scope() {
+        let g = guard(false);
+        assert_eq!(g.check_token(HERE, TOKEN).0, Ok(Visitor::Agent { token: "desk-agent".into(), scope: Scope::Plan }));
+        let second = "f".repeat(8) + &"0".repeat(56);
+        g.add_token(Token {
+            name: "second".into(),
+            id: "ffffffff".into(),
+            hash: secrets::hash(&second).unwrap_or_default(),
+            scope: Scope::Read,
+            created: "x".into(),
+        });
+        assert_eq!(g.check_token(HERE, &second).0, Ok(Visitor::Agent { token: "second".into(), scope: Scope::Read }));
+    }
+
+    #[test]
+    fn a_revoked_token_is_refused_from_the_next_request() {
+        let g = guard(false);
+        assert!(g.revoke_token("desk-agent"));
+        assert!(g.check_token(HERE, TOKEN).0.is_err());
+        let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", &format!("Bearer {TOKEN}"))]);
+        assert!(matches!(g.admit(&Method::POST, "/mcp", "", &h, None, HERE), Err(Refusal::Unauthorised(_))));
+    }
+
+    #[test]
+    fn the_older_unnamed_token_still_works_until_it_is_revoked() {
+        let listen = vec![SocketAddr::from(([127, 0, 0, 1], 8088))];
+        let older = Token {
+            name: FIRST_TOKEN.into(),
+            id: String::new(),
+            hash: secrets::hash(TOKEN).unwrap_or_default(),
+            scope: Scope::Read,
+            created: String::new(),
+        };
+        let g = Guard::new(&listen, &[], None, vec![older], false, limits()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.check_token(HERE, TOKEN).0, Ok(Visitor::Agent { token: FIRST_TOKEN.into(), scope: Scope::Read }));
+    }
+
+    #[test]
+    fn a_login_is_fresh_until_the_window_passes_and_a_confirmation_counts_like_a_login() {
+        let g = guard_with(false, Limits { fresh: Duration::ZERO, ..limits() });
+        let id = g.start_session(HERE).unwrap_or_default();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(!g.fresh(&id), "a zero window is never fresh");
+        assert_eq!(g.confirm(&id, HERE, "wrong wrong wrong wrong"), Login::Wrong);
+        assert_eq!(g.confirm(&id, HERE, "copper kettle river lamp"), Login::Right);
+        let fresh = guard(false);
+        let id = fresh.start_session(HERE).unwrap_or_default();
+        assert!(fresh.fresh(&id));
+        assert!(fresh.logins(&id).first().is_some_and(|l| l.this_one && l.fresh && l.from == HERE));
+    }
+
+    #[test]
+    fn a_new_password_works_at_once_and_signing_out_everywhere_ends_every_login() {
+        let g = guard(false);
+        let one = g.start_session(HERE).unwrap_or_default();
+        let _two = g.start_session(HERE).unwrap_or_default();
+        g.set_password_hash(secrets::hash("a brand new long passphrase").unwrap_or_default());
+        assert_eq!(g.login(HERE, "copper kettle river lamp"), Login::Wrong);
+        assert_eq!(g.login(HERE, "a brand new long passphrase"), Login::Right);
+        assert_eq!(g.end_other_sessions(&one), 1);
+        assert_eq!(g.end_all_sessions(), 1);
+        assert!(g.logins(&one).is_empty());
     }
 
     #[test]
@@ -923,9 +1163,9 @@ mod tests {
     #[test]
     fn sessions_are_capped() {
         let g = guard(false);
-        let first = g.start_session().unwrap_or_default();
-        let _ = g.start_session();
-        let _ = g.start_session();
+        let first = g.start_session(HERE).unwrap_or_default();
+        let _ = g.start_session(HERE);
+        let _ = g.start_session(HERE);
         let h = headers(&[("host", "127.0.0.1:8088"), ("cookie", &format!("wick_session={first}"))]);
         assert_eq!(status(decide(&g, &Method::GET, "/", "", &h, None)), 303, "the oldest session ended");
     }

@@ -11,77 +11,47 @@ use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
 use crate::jobs::{
-    access_rules, address_pool, address_sharing, blocklist, devices, diagnostics, door_forwarding, gatekeeper, guest_network, home_network,
-    hosting, ipv6, load_balancing, name_lookup, road_map, road_rules, traffic_shaping, tunnel, uplink, usage, wireless_network,
+    access_rules, address_pool, address_sharing, admin_access, backup, blocklist, devices, diagnostics, door_forwarding, gatekeeper,
+    guest_network, health_checks, home_network, hosting, ipv6, load_balancing, name_lookup, road_map, road_rules, schedules, software,
+    system, traffic_shaping, tunnel, uplink, usage, wireless_network,
 };
 
 /// Every built job, each with its ways, in the order the overview lists them.
 pub fn built() -> Vec<Concept> {
     vec![
+        uplink::concept(),
+        home_network::concept(),
         wireless_network::concept(),
+        guest_network::concept(),
+        ipv6::concept(),
+        tunnel::concept(),
         address_pool::concept(),
+        name_lookup::concept(),
+        blocklist::concept(),
+        hosting::concept(),
         road_map::concept(),
-        devices::concept(),
+        road_rules::concept(),
+        load_balancing::concept(),
+        traffic_shaping::concept(),
         gatekeeper::concept(),
         door_forwarding::concept(),
         address_sharing::concept(),
         access_rules::concept(),
+        devices::concept(),
         usage::concept(),
-        guest_network::concept(),
-        uplink::concept(),
-        home_network::concept(),
-        ipv6::concept(),
-        tunnel::concept(),
-        road_rules::concept(),
-        load_balancing::concept(),
-        name_lookup::concept(),
-        blocklist::concept(),
-        traffic_shaping::concept(),
-        hosting::concept(),
         diagnostics::concept(),
+        health_checks::concept(),
+        system::concept(),
+        software::concept(),
+        backup::concept(),
+        schedules::concept(),
+        admin_access::concept(),
     ]
 }
 
 /// Jobs that are planned but not written yet. Plain title first, expert
 /// term beside it (the same words as `GLOSSARY.md`).
-pub const PLANNED: &[About] = &[
-    About::planned(
-        "health-checks",
-        "Health checks",
-        "ping/TCP/HTTP/DNS probes with up/down rules",
-        "Repeated small tests that say whether a link or service is up.",
-    ),
-    About::planned(
-        "schedules",
-        "Schedules",
-        "cron, access-restriction times",
-        "Do something at set times (Wi-Fi off at night, a device off the internet at bedtime).",
-    ),
-    About::planned(
-        "system",
-        "System",
-        "hostname, time/NTP, status, logs, reboot",
-        "The router's own housekeeping: its name, the time, how it is feeling, what happened.",
-    ),
-    About::planned(
-        "software",
-        "Software and updates",
-        "OS package updates, missing programs, wick self-update",
-        "Take the fixes safely, install what a chosen way needs, and have a way back.",
-    ),
-    About::planned(
-        "backup",
-        "Backup",
-        "save, restore, factory reset",
-        "Keep a copy of the settings, put it back, or wipe everything before giving the router away.",
-    ),
-    About::planned(
-        "admin-access",
-        "Admin access",
-        "admin login, listen addresses, HTTPS, SSH, MCP tokens",
-        "Only the owner may change the router: a strong password, and a page that answers only at home.",
-    ),
-];
+pub const PLANNED: &[About] = &[];
 
 /// Every job's id, built or planned.
 pub fn all_ids() -> Vec<&'static str> {

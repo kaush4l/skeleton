@@ -1,0 +1,2 @@
+# synthetic: written by hand; what `systemctl is-active <unit>` prints (and exits 3) for a unit that is not running, here wick's own background upgrade or list refresh.
+inactive

@@ -4,22 +4,35 @@
 //! In plain words: every program on the router that waits for visitors
 //! opens a door (a TCP or UDP port) on one of the router's addresses. `ss`
 //! lists those doors, and every conversation going on through them. The
-//! gatekeeper uses it twice: to find the admin doors (SSH, and wickd's own
-//! page), and to find the owner's own conversation with them right now, so
-//! a plan that would shut the owner out is refused before it runs.
+//! gatekeeper uses it to find the admin doors (SSH, and wickd's own page)
+//! and the owner's own conversation with them right now, so a plan that
+//! would shut the owner out is refused before it runs; door forwarding uses
+//! it to refuse a door the router itself answers on; admin access lists
+//! every door, and says which ones answer on every address.
 //!
-//! The question is `ss -H -t -u -a -n -p`: no header line (`-H`), TCP and
-//! UDP (`-t -u`), listening and connected sockets (`-a`), numbers instead of
-//! names (`-n`), and the program behind each socket (`-p`; another user's
-//! programs only show when wickd runs as root). There is no JSON mode, so
-//! this reads columns: `Netid State Recv-Q Send-Q Local:Port Peer:Port
-//! Process`. A line it cannot read is skipped.
+//! The one question is `ss -H -t -u -a -n -p`: no header line (`-H`), TCP
+//! and UDP (`-t -u`), listening and connected sockets (`-a`), numbers
+//! instead of names (`-n`), and the program behind each socket (`-p`;
+//! another user's programs only show when wickd runs as root). There is no
+//! JSON mode in the board's version (6.1), so this reads columns:
+//!
+//! ```text
+//! Netid State  Recv-Q Send-Q Local:Port                          Peer:Port  Process
+//! tcp   LISTEN 0      4096   0.0.0.0:22                          0.0.0.0:*  users:(("sshd",pid=4377,fd=3))
+//! udp   UNCONN 0      0      127.0.0.53%lo:53                    0.0.0.0:*
+//! tcp   LISTEN 0      4096   [fd7a:115c:a1e0::0:10]%tailscale0:60490 [::]:*
+//! ```
+//!
+//! A local address of `0.0.0.0`, `[::]` or `*` means every address of the
+//! machine, the internet side included. `%<interface>` ties a socket to one
+//! interface. A line it cannot read is skipped.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use wick_core::{Allow, Look};
 
 use crate::firewall::SSH_PORT;
+use crate::net::is_interface_name;
 
 pub const READ_SOCKETS: Allow = Allow::Program { program: "ss", args: &["-H", "-t", "-u", "-a", "-n", "-p"] };
 
@@ -42,6 +55,8 @@ pub struct Socket {
     /// every address.
     pub local: IpAddr,
     pub local_port: u16,
+    /// The interface the router's side is tied to (`%tailscale0`), if any.
+    pub interface: Option<String>,
     /// The other side, for a conversation.
     pub peer: Option<IpAddr>,
     pub peer_port: Option<u16>,
@@ -57,6 +72,17 @@ impl Socket {
     pub fn is_talking(&self) -> bool {
         self.state == "ESTAB"
     }
+
+    /// As a person reads it: `tcp port 22 (every address)`.
+    pub fn shown(&self) -> String {
+        let place = match (on_every_address(self), &self.interface) {
+            (true, None) => "every address".to_string(),
+            (true, Some(interface)) => format!("every address on {interface}"),
+            (false, Some(interface)) => format!("{} on {interface}", self.local),
+            (false, None) => self.local.to_string(),
+        };
+        format!("{} port {} ({place})", self.protocol, self.local_port)
+    }
 }
 
 /// Read what `ss -H -t -u -a -n -p` printed.
@@ -70,9 +96,9 @@ fn parse_line(line: &str) -> Option<Socket> {
     if *protocol != "tcp" && *protocol != "udp" {
         return None;
     }
-    let (local, local_port) = endpoint(local)?;
+    let (local, interface, local_port) = endpoint(local)?;
     let (peer, peer_port) = match endpoint(peer) {
-        Some((address, port)) if !address.is_unspecified() => (Some(address), port),
+        Some((address, _, port)) if !address.is_unspecified() => (Some(address), port),
         _ => (None, None),
     };
     Some(Socket {
@@ -80,6 +106,7 @@ fn parse_line(line: &str) -> Option<Socket> {
         state: state.to_string(),
         local,
         local_port: local_port?,
+        interface,
         peer,
         peer_port,
         programs: programs(&rest.join(" ")),
@@ -88,11 +115,17 @@ fn parse_line(line: &str) -> Option<Socket> {
 
 /// `10.77.0.1:8088`, `127.0.0.53%lo:53`, `[::]:22`, `[fd7a::10]%tailscale0:60490`,
 /// `0.0.0.0:*`, `*:22`. An IPv4 address written as IPv6 (`::ffff:a.b.c.d`)
-/// becomes IPv4.
-fn endpoint(text: &str) -> Option<(IpAddr, Option<u16>)> {
+/// becomes IPv4. An interface that is not a plain name makes the whole
+/// endpoint unreadable.
+fn endpoint(text: &str) -> Option<(IpAddr, Option<String>, Option<u16>)> {
     let (host, port) = text.rsplit_once(':')?;
     let port = if port == "*" { None } else { Some(port.parse().ok()?) };
-    let host = host.split('%').next()?.trim_start_matches('[').trim_end_matches(']');
+    let (host, interface) = match host.split_once('%') {
+        Some((host, interface)) if is_interface_name(interface) => (host, Some(interface.to_string())),
+        Some(_) => return None,
+        None => (host, None),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     let address = match host {
         "*" => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         _ => host.parse().ok()?,
@@ -101,7 +134,7 @@ fn endpoint(text: &str) -> Option<(IpAddr, Option<u16>)> {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
         v4 => v4,
     };
-    Some((address, port))
+    Some((address, interface, port))
 }
 
 /// `users:(("sshd",pid=4410,fd=4),("sshd",pid=4377,fd=4))` -> `["sshd"]`.
@@ -139,12 +172,19 @@ pub fn admin_conversations<'a>(sockets: &'a [Socket], doors: &[u16]) -> Vec<&'a 
 /// The listening sockets a knock from outside could reach: those on every
 /// address, or on one of these (the uplink's) addresses.
 pub fn facing<'a>(sockets: &'a [Socket], addresses: &[IpAddr]) -> Vec<&'a Socket> {
-    sockets.iter().filter(|s| s.is_listening() && (on_every_address(s) || addresses.contains(&s.local))).collect()
+    sockets.iter().filter(|s| s.is_listening() && (everywhere(s) || addresses.contains(&s.local))).collect()
 }
 
-/// Does this listening socket answer on every address (`0.0.0.0`, `::`)?
+/// Is the router's side an unspecified address (`0.0.0.0`, `::`)?
 pub fn on_every_address(socket: &Socket) -> bool {
     socket.local == IpAddr::V4(Ipv4Addr::UNSPECIFIED) || socket.local == IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+}
+
+/// Does this socket answer on every address of every interface, the uplink
+/// included (unless a firewall stops it)? `0.0.0.0%lo` is tied to one
+/// interface, so it does not.
+pub fn everywhere(socket: &Socket) -> bool {
+    on_every_address(socket) && socket.interface.is_none()
 }
 
 #[cfg(test)]
@@ -161,7 +201,21 @@ mod tests {
         let sockets = board();
         assert_eq!(sockets.len(), 29);
         let ssh = sockets.iter().find(|s| s.local_port == 22 && s.is_listening());
-        assert!(ssh.is_some_and(|s| on_every_address(s) && s.programs == ["sshd"]));
+        assert!(ssh.is_some_and(|s| everywhere(s) && s.programs == ["sshd"]));
+    }
+
+    #[test]
+    fn the_real_listening_recording_reads_with_its_places() {
+        let all = parse_sockets(&fixture("ss-tulpn.txt"));
+        assert_eq!(all.len(), 26);
+        let ssh: Vec<&Socket> = all.iter().filter(|s| s.protocol == "tcp" && s.local_port == 22).collect();
+        assert_eq!(ssh.len(), 2, "sshd on 0.0.0.0:22 and [::]:22");
+        assert!(ssh.iter().all(|s| everywhere(s)));
+        let tailscale = all.iter().find(|s| s.local_port == 62214);
+        assert_eq!(tailscale.and_then(|s| s.interface.as_deref()), Some("tailscale0"));
+        assert_eq!(tailscale.map(|s| s.local), "100.64.0.10".parse().ok());
+        let named = all.iter().find(|s| s.local_port == 8800).and_then(|s| s.programs.first().cloned());
+        assert_eq!(named.as_deref(), Some("arduino-app-cli"));
     }
 
     #[test]
@@ -180,11 +234,31 @@ mod tests {
 
     #[test]
     fn addresses_with_a_scope_and_in_brackets_read() {
-        assert_eq!(endpoint("127.0.0.53%lo:53"), Some(("127.0.0.53".parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), Some(53))));
-        assert!(endpoint("[fd7a:115c:a1e0::0:10]%tailscale0:60490").is_some_and(|(a, p)| a.is_ipv6() && p == Some(60490)));
-        assert_eq!(endpoint("[::ffff:10.77.0.1]:8088").map(|(a, _)| a.to_string()).as_deref(), Some("10.77.0.1"));
-        assert_eq!(endpoint("0.0.0.0:*").map(|(_, p)| p), Some(None));
+        let dns = endpoint("127.0.0.53%lo:53");
+        assert_eq!(dns, Some(("127.0.0.53".parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), Some("lo".to_string()), Some(53))));
+        assert!(endpoint("[fd7a:115c:a1e0::0:10]%tailscale0:60490").is_some_and(|(a, _, p)| a.is_ipv6() && p == Some(60490)));
+        assert_eq!(endpoint("[::ffff:10.77.0.1]:8088").map(|(a, _, _)| a.to_string()).as_deref(), Some("10.77.0.1"));
+        assert_eq!(endpoint("0.0.0.0:*").map(|(_, _, p)| p), Some(None));
         assert_eq!(endpoint("nonsense"), None);
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_read_is_skipped() {
+        assert!(parse_sockets("garbage\ntcp LISTEN 0 1 nonsense 0.0.0.0:*\nraw UNCONN 0 0 *:1 *:*\n").is_empty());
+        assert!(parse_sockets("tcp LISTEN 0 1 10.0.0.1%../x:22 0.0.0.0:*").is_empty(), "an interface is a plain name");
+    }
+
+    #[test]
+    fn a_socket_tied_to_one_interface_is_not_everywhere() {
+        let lo = parse_sockets("udp UNCONN 0 0 0.0.0.0%lo:53 0.0.0.0:*");
+        assert!(lo.first().is_some_and(|s| on_every_address(s) && !everywhere(s)));
+        assert_eq!(lo.first().map(Socket::shown).as_deref(), Some("udp port 53 (every address on lo)"));
+    }
+
+    #[test]
+    fn every_address_is_said_in_words() {
+        let line = parse_sockets("tcp LISTEN 0 4096 [::]:22 [::]:*");
+        assert_eq!(line.first().map(Socket::shown).as_deref(), Some("tcp port 22 (every address)"));
     }
 
     #[test]

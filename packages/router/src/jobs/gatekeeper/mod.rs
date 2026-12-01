@@ -648,7 +648,7 @@ fn open_to_the_uplink(seen: &Seen) -> Vec<String> {
     let mut doors: Vec<String> = Vec::new();
     for socket in seen.sockets.iter().flatten().filter(|s| s.is_listening()) {
         let on_uplink = interface_holding(&seen.interfaces, socket.local).is_some_and(|i| seen.uplinks_now.contains(&i));
-        if ss::on_every_address(socket) || on_uplink {
+        if ss::everywhere(socket) || on_uplink {
             let who = socket.programs.first().map(|p| format!(" ({p})")).unwrap_or_default();
             let door = format!("{} {}{who}", socket.protocol, socket.local_port);
             if !doors.contains(&door) {

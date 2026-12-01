@@ -39,12 +39,13 @@ use std::net::IpAddr;
 
 use actix_web::http::header::{self, HeaderMap};
 use actix_web::http::StatusCode;
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use wick_core::{Answer, Command};
 
 use crate::config::Scope;
+use crate::guard::Visitor;
 use crate::lifecycle::{Actor, Outcome};
 use crate::text::{clean, render};
 use crate::Wick;
@@ -114,12 +115,17 @@ pub async fn endpoint(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes)
         }
     };
     let keep_seconds = wick.life().keep_seconds();
+    // Which token is asking, and what it may do: the guard decided.
+    let (token, scope) = match req.extensions().get::<Visitor>() {
+        Some(Visitor::Agent { token, scope }) => (token.clone(), *scope),
+        _ => ("(none)".to_string(), Scope::Read),
+    };
     let answer = match method.as_str() {
         "initialize" if !modern => Ok(initialize(keep_seconds)),
         "server/discover" => Ok(discover(keep_seconds)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools(wick.agent_scope) })),
-        "tools/call" => call(&wick, &params, source).await,
+        "tools/list" => Ok(json!({ "tools": tools(scope) })),
+        "tools/call" => call(&wick, &params, source, &token, scope).await,
         _ => Err((-32601, format!("There is no method called \"{}\" here.", clean(method)))),
     };
     match answer {
@@ -357,33 +363,40 @@ fn what_it_names(params: &Map<String, Value>) -> String {
     named.join("; ")
 }
 
-async fn call(wick: &web::Data<Wick>, params: &Map<String, Value>, source: IpAddr) -> Result<Value, (i64, String)> {
+async fn call(
+    wick: &web::Data<Wick>,
+    params: &Map<String, Value>,
+    source: IpAddr,
+    token: &str,
+    scope: Scope,
+) -> Result<Value, (i64, String)> {
     let name = clean(params.get("name").and_then(Value::as_str).unwrap_or_default());
     let named = what_it_names(params);
-    let note = |outcome: &str| format!("agent ({source}) called {name} ({named}): {outcome}");
+    let note = |outcome: &str| format!("agent (token {token}, {source}) called {name} ({named}): {outcome}");
     let Some(needed) = scope_needed(&name) else {
         wick.life().note(&note("refused: there is no such tool"));
         return Err((-32602, format!("There is no tool called \"{name}\".")));
     };
-    if wick.agent_scope < needed {
+    if scope < needed {
         wick.life().note(&note("refused: the token's scope does not allow it"));
-        return Ok(refused("This MCP token's scope (in wickd.json) does not allow that tool."));
+        return Ok(refused("This MCP token's scope does not allow that tool (the owner sets it on the Admin access page)."));
     }
+    let agent = Actor::Agent(scope);
     let result = match name.as_str() {
         "look" => match args::<LookArgs>(params) {
             Ok(a) => Ok(look(wick, a.job).await),
             Err(e) => Err(e),
         },
         "propose" => match args::<ProposeArgs>(params) {
-            Ok(a) => Ok(propose(wick, a).await),
+            Ok(a) => Ok(propose(wick, a, agent).await),
             Err(e) => Err(e),
         },
         "apply" => match args::<PlanArgs>(params) {
-            Ok(a) => Ok(apply(wick, a.plan).await),
+            Ok(a) => Ok(apply(wick, a.plan, agent).await),
             Err(e) => Err(e),
         },
         keep_or_not => match args::<MaybePlanArgs>(params) {
-            Ok(a) => Ok(keep_or_undo(wick, a.plan, keep_or_not == "keep").await),
+            Ok(a) => Ok(keep_or_undo(wick, a.plan, keep_or_not == "keep", agent).await),
             Err(e) => Err(e),
         },
     };
@@ -442,7 +455,7 @@ async fn look(wick: &web::Data<Wick>, job: Option<String>) -> Value {
     seen.unwrap_or_else(|_| refused("wickd could not finish the look."))
 }
 
-async fn propose(wick: &web::Data<Wick>, args: ProposeArgs) -> Value {
+async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Value {
     let mut typed = Vec::new();
     for (key, value) in args.changes {
         let text = match value {
@@ -458,7 +471,7 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs) -> Value {
     let made = web::block(move || {
         let now = shared.now();
         let mut life = shared.life();
-        let plan_id = match life.propose(&args.job, &typed, Actor::Agent, now) {
+        let plan_id = match life.propose(&args.job, &typed, agent, now) {
             Ok(id) => id,
             Err(why) => return refused(&why),
         };
@@ -506,11 +519,11 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs) -> Value {
     made.unwrap_or_else(|_| refused("wickd could not finish the proposal."))
 }
 
-async fn apply(wick: &web::Data<Wick>, plan: String) -> Value {
+async fn apply(wick: &web::Data<Wick>, plan: String, agent: Actor) -> Value {
     let shared = wick.clone();
     let done = web::block(move || {
         let now = shared.now();
-        match shared.life().apply(&plan, Actor::Agent, now) {
+        match shared.life().apply(&plan, agent, now) {
             Ok(Outcome::Applied { seconds }) => result(
                 format!("Applied plan {plan}. Check it works, then call keep within {seconds} s, or it is undone."),
                 json!({ "plan": plan, "state": "applied", "seconds_to_keep": seconds }),
@@ -531,7 +544,7 @@ async fn apply(wick: &web::Data<Wick>, plan: String) -> Value {
     done.unwrap_or_else(|_| refused("wickd could not finish the apply."))
 }
 
-async fn keep_or_undo(wick: &web::Data<Wick>, plan: Option<String>, keep: bool) -> Value {
+async fn keep_or_undo(wick: &web::Data<Wick>, plan: Option<String>, keep: bool, agent: Actor) -> Value {
     let shared = wick.clone();
     let done = web::block(move || {
         let now = shared.now();
@@ -540,7 +553,7 @@ async fn keep_or_undo(wick: &web::Data<Wick>, plan: Option<String>, keep: bool) 
         if plan.is_some() && plan != in_flight {
             return refused("That plan is not the change in flight.");
         }
-        let outcome = if keep { life.keep(Actor::Agent, now) } else { life.undo(Actor::Agent, now) };
+        let outcome = if keep { life.keep(agent, now) } else { life.undo(agent, now) };
         match outcome {
             Ok(says) => result(says.clone(), json!({ "state": if keep { "kept" } else { "undone" }, "says": says }), false),
             Err(why) => refused(&why),

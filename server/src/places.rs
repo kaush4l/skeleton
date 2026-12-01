@@ -75,17 +75,27 @@ const SERVER_LIFECYCLE: &str = crate::lifecycle::SOURCE;
 const SERVER_PAGES: &str = crate::pages::SOURCE;
 const SERVER_MCP: &str = crate::mcp::SOURCE;
 const SERVER_MAIN: &str = crate::SOURCE;
+const SERVER_GUARD: &str = crate::guard::SOURCE;
+const SERVER_HEALTH: &str = crate::health::SOURCE;
+const SERVER_SCHEDULE: &str = crate::schedule::SOURCE;
 
 /// Every place, stage by stage, in the order a change goes through them.
 pub const PLACES: &[Spot] = &[
     spot(
         Stage::Look,
         Part::Server,
-        &["Lifecycle::look", "Lifecycle::screen"],
+        &["Lifecycle::look", "Lifecycle::screen_with"],
         "reuse a look younger than look_cache_seconds, or look again; draw the page",
         SERVER_LIFECYCLE,
     ),
     spot(Stage::Look, Part::Router, &["Concept::look"], "ask the active way's questions, in rounds (at most LOOK_ROUNDS)", ROUTER_CONCEPT),
+    spot(
+        Stage::Look,
+        Part::Server,
+        &["health::round"],
+        "the health tick: ask the armed checks' probes through the machine when due, count them with the up/down rule, write the results file",
+        SERVER_HEALTH,
+    ),
     spot(Stage::Look, Part::Core, &["reach::check_look"], "a question the way did not declare is never asked", CORE_REACH),
     spot(Stage::Look, Part::Way, &["Way::looks", "Way::see"], "what to read; what the answers mean for the job, and for the way alone", ""),
     spot(
@@ -153,13 +163,41 @@ pub const PLACES: &[Spot] = &[
         CORE_SCREEN,
     ),
     spot(
+        Stage::Plan,
+        Part::Server,
+        &["schedule::approvals", "schedule::preview"],
+        "a schedules plan: what each timetable line would run, shown for the owner to approve by keeping it",
+        SERVER_SCHEDULE,
+    ),
+    spot(
         Stage::Apply,
         Part::Server,
         &["pages::apply", "pages::act"],
         "POST /plans/{id}/apply (and /approve), with its CSRF token",
         SERVER_PAGES,
     ),
+    spot(
+        Stage::Apply,
+        Part::Server,
+        &["pages::confirm_page"],
+        "a high-impact plan from a page asks for the password again unless the login is fresh (reauth_window_minutes)",
+        SERVER_PAGES,
+    ),
+    spot(
+        Stage::Apply,
+        Part::Server,
+        &["Guard::fresh", "Guard::confirm"],
+        "is the login fresh; check the password again, counted like a login attempt",
+        SERVER_GUARD,
+    ),
     spot(Stage::Apply, Part::Server, &["mcp::apply"], "the MCP tool apply", SERVER_MCP),
+    spot(
+        Stage::Apply,
+        Part::Server,
+        &["schedule::tick", "schedule::fits"],
+        "a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock",
+        SERVER_SCHEDULE,
+    ),
     spot(
         Stage::Apply,
         Part::Server,
@@ -186,7 +224,7 @@ pub const PLACES: &[Spot] = &[
         Stage::Apply,
         Part::Router,
         &["Journal::note"],
-        "one line per event, secrets hidden, the file rotated at its size limit",
+        "one line per event, secrets hidden, each line chained to the one before by its hash, the file rotated at its size limit",
         ROUTER_JOURNAL,
     ),
     spot(
@@ -196,7 +234,14 @@ pub const PLACES: &[Spot] = &[
         "Keep saves the settings and removes the record, or undoes the change if it cannot; Undo; the deadline",
         SERVER_LIFECYCLE,
     ),
-    spot(Stage::Keep, Part::Server, &["tick_forever"], "tell the lifecycle the time once a second", SERVER_MAIN),
+    spot(
+        Stage::Keep,
+        Part::Server,
+        &["Lifecycle::finish_keep", "Lifecycle::restored_settings"],
+        "save the settings; a kept schedules plan becomes the lines' approvals; a kept restore loads every restored job's settings, each checked first",
+        SERVER_LIFECYCLE,
+    ),
+    spot(Stage::Keep, Part::Server, &["tick_forever"], "tell the lifecycle the time once a second, then run any due timetable line", SERVER_MAIN),
     spot(Stage::Keep, Part::Core, &["Keeper::handle"], "Keep in time, Undo, or Tick past the keep window's deadline", CORE_KEEP),
     spot(
         Stage::Keep,

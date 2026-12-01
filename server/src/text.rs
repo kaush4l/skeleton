@@ -89,7 +89,7 @@ fn walk(n: &Node<Action>, lines: &mut Vec<String>) {
             }
         }
         Node::Badge { .. } | Node::Link { .. } | Node::Button { .. } => lines.push(inline(n)),
-        Node::Form { .. } | Node::Markdown { .. } => {}
+        Node::Form { .. } | Node::Markdown { .. } | Node::Anchor { .. } => {}
     }
 }
 
@@ -101,7 +101,7 @@ fn inline(n: &Node<Action>) -> String {
         Node::Row { children, .. } | Node::Column { children, .. } | Node::Card { children } => {
             children.iter().map(inline).collect::<Vec<_>>().join(" ")
         }
-        Node::Table { .. } | Node::Form { .. } | Node::Markdown { .. } => String::new(),
+        Node::Table { .. } | Node::Form { .. } | Node::Markdown { .. } | Node::Anchor { .. } => String::new(),
     }
 }
 

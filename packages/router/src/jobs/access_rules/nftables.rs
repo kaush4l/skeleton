@@ -89,7 +89,10 @@ impl Way<AccessRules> for Nftables {
             ..Seen::default()
         };
         match answers.get(&timedatectl::show()) {
-            Some(Answer::Text(text)) => seen.clock = Some(timedatectl::parse_show(text)),
+            Some(Answer::Text(text)) => match timedatectl::parse_show(text) {
+                Ok(clock) => seen.clock = Some(clock),
+                Err(why) => seen.notes.push(format!("The router's clock could not be read: {why}")),
+            },
             Some(Answer::Failed(why)) => seen.notes.push(format!("The router's clock could not be read: {why}")),
             _ => {}
         }

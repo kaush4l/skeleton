@@ -32,12 +32,23 @@
 //! - **After a crash or a panic** the undo record undoes the change. If
 //!   that cannot be done fully, applying stays off until the owner has
 //!   looked (the reason is on every page and in the journal).
+//! - **The clock** (a schedule the owner approved, `schedule.rs`) applies
+//!   and keeps through the same path, as its own actor: only a plan the
+//!   owner approved when the line was made, and only in apply mode.
+//! - **After a restore is kept** (the backup job), every job's settings are
+//!   read again from the restored files, each checked by loading it into a
+//!   fresh copy of its job first; if one cannot be loaded, Keep undoes the
+//!   restore instead.
+//! - **Schedule approvals** (what each timetable line was approved to run)
+//!   are worked out when the schedules job's plan is made, shown on its
+//!   plan page, and kept only when the owner keeps that plan.
 //! - **Time** is passed in by the caller (time since the server started),
 //!   so the keep deadline is tested with plain numbers.
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use wick_core::screen::{job_screen, not_built_screen, proposal_screen};
@@ -50,6 +61,7 @@ use wick_router::machine::Machine;
 use wick_router::{registry, Concept};
 
 use crate::config::{Autonomy, Mode, Scope};
+use crate::schedule::{self, Approval};
 use crate::secrets;
 
 /// This file, for the lifecycle view.
@@ -64,21 +76,31 @@ const PLAN_ID_HEX: usize = 32;
 /// How much of an unknown job id a refusal repeats.
 const LONGEST_ECHO: usize = 40;
 
+/// The job whose kept plan replaces other jobs' settings (a restore).
+const RESTORE_JOB: &str = "backup";
+
 /// Who asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Actor {
     /// A person logged in on the pages.
     Owner,
-    /// An agent with the MCP token.
-    Agent,
+    /// An agent with an MCP token, and what that token may do.
+    Agent(Scope),
+    /// wickd's clock, running a timetable line the owner approved.
+    Clock,
 }
 
 impl Actor {
     pub fn says(self) -> &'static str {
         match self {
             Actor::Owner => "the owner",
-            Actor::Agent => "the agent (MCP token)",
+            Actor::Agent(_) => "the agent (MCP token)",
+            Actor::Clock => "a schedule the owner approved",
         }
+    }
+
+    pub fn is_agent(self) -> bool {
+        matches!(self, Actor::Agent(_))
     }
 }
 
@@ -90,7 +112,6 @@ pub struct Rules {
     pub plan_lifetime: Duration,
     pub most_plans: usize,
     pub look_cache: Duration,
-    pub agent_scope: Scope,
     pub agent_autonomy: Autonomy,
     /// After an agent's change ends, how long before it may apply another.
     pub agent_pause: Duration,
@@ -104,6 +125,9 @@ pub struct Planned {
     pub by: Actor,
     /// An agent asked to apply it, and it waits for the owner.
     pub waiting_for_owner: bool,
+    /// For a schedules plan: what each timetable line would run, which
+    /// Keep turns into the lines' approvals.
+    pub approvals: Vec<Approval>,
     made: Duration,
 }
 
@@ -114,6 +138,7 @@ struct InFlight {
     settings: String,
     by: Actor,
     impact: Impact,
+    approvals: Vec<Approval>,
 }
 
 /// What applying did.
@@ -128,7 +153,7 @@ pub enum Outcome {
 }
 
 pub struct Lifecycle {
-    machine: Box<dyn Machine>,
+    machine: Arc<dyn Machine>,
     concepts: Vec<Concept>,
     layouts: Vec<Layout>,
     looked: BTreeMap<String, (Duration, Answers)>,
@@ -143,6 +168,11 @@ pub struct Lifecycle {
     blocked: Option<String>,
     /// When the agent's last change ended (kept, undone or saved).
     agent_last_change: Option<Duration>,
+    /// What each timetable line was approved to run, and where that is kept.
+    approvals: Vec<Approval>,
+    approvals_path: Option<PathBuf>,
+    /// The newest thing a schedule could not do, until the owner looks.
+    schedule_note: Option<String>,
 }
 
 const OBSERVE: &str = "Apply is switched off: wickd runs in observe mode, so it looks and plans but changes nothing. The owner can turn on apply mode in wickd.json (\"mode\": \"apply\").";
@@ -162,7 +192,7 @@ impl Lifecycle {
     ) -> Result<Lifecycle, String> {
         let keeper = Keeper::new(rules.keep_window);
         let mut life = Lifecycle {
-            machine,
+            machine: Arc::from(machine),
             concepts: registry::built(),
             layouts,
             looked: BTreeMap::new(),
@@ -175,6 +205,9 @@ impl Lifecycle {
             rules,
             blocked: None,
             agent_last_change: None,
+            approvals: Vec::new(),
+            approvals_path: None,
+            schedule_note: None,
         };
         let recovery = applier::recover(
             life.machine.as_ref(),
@@ -245,6 +278,62 @@ impl Lifecycle {
         self.machine.name()
     }
 
+    /// The machine, for work done without holding the lifecycle (the
+    /// health tick's probes).
+    pub fn machine(&self) -> Arc<dyn Machine> {
+        Arc::clone(&self.machine)
+    }
+
+    /// Keep the schedules' approvals in this file (owner-only), and read
+    /// the ones kept there before.
+    pub fn keep_approvals_in(&mut self, path: PathBuf) {
+        if let Ok(Some(text)) = read_own(&path, LONGEST_SETTINGS) {
+            match serde_json::from_str::<Vec<Approval>>(&text) {
+                Ok(approvals) => self.approvals = approvals,
+                Err(e) => self.note(&format!(
+                    "the schedule approvals in {} could not be read ({e}); no line runs until the owner keeps the timetable again",
+                    path.display()
+                )),
+            }
+        }
+        self.approvals_path = Some(path);
+    }
+
+    /// What this timetable line was approved to run, if it was.
+    pub fn approval(&self, line: &str) -> Option<&Approval> {
+        self.approvals.iter().find(|a| a.line == line)
+    }
+
+    pub fn approvals(&self) -> &[Approval] {
+        &self.approvals
+    }
+
+    /// Something a schedule could not do; shown to the owner until they
+    /// open the schedules page.
+    pub fn tell_owner(&mut self, says: String) {
+        self.schedule_note = Some(says);
+    }
+
+    pub fn schedule_note(&self) -> Option<&str> {
+        self.schedule_note.as_deref()
+    }
+
+    pub fn clear_schedule_note(&mut self) {
+        self.schedule_note = None;
+    }
+
+    /// Check the journal's chain over every file kept (docs/standard.md
+    /// E-10), and say what was found. `None` for a journal in memory.
+    pub fn journal_chain(&self, limit: u64) -> Option<(wick_router::journal::Verified, usize)> {
+        let files = self.journal.files();
+        if files.is_empty() {
+            return None;
+        }
+        let texts: Vec<String> = files.iter().filter_map(|f| read_own(f, limit).ok().flatten()).collect();
+        let lines: Vec<&str> = texts.iter().flat_map(|t| t.lines()).collect();
+        Some((wick_router::journal::verify(&lines, secrets::chain), texts.len()))
+    }
+
     pub fn concepts(&self) -> &[Concept] {
         &self.concepts
     }
@@ -283,11 +372,18 @@ impl Lifecycle {
     }
 
     /// A job's page (after a fresh look), or the honest page of a planned
-    /// job, or `None` for an unknown id.
-    pub fn screen(&mut self, id: &str, now: Duration) -> Option<Node<Action>> {
+    /// job, or `None` for an unknown id. `extra`: cards of wickd's own facts
+    /// after the job's (the owner's login cards on Admin access, the
+    /// journal's chain on System, the approvals on Schedules); the job draws
+    /// them, the server only hands in what it alone knows.
+    pub fn screen_with(&mut self, id: &str, now: Duration, extra: Option<Node<Action>>) -> Option<Node<Action>> {
         if let Some(answers) = self.look(id, now) {
             let concept = self.concept(id)?;
-            return Some(job_screen(&concept.about(), &concept.ways(), concept.page(), concept.fields(), &answers));
+            let page = match extra {
+                Some(extra) => Node::column(vec![concept.page(), extra]),
+                None => concept.page(),
+            };
+            return Some(job_screen(&concept.about(), &concept.ways(), page, concept.fields(), &answers));
         }
         let planned = registry::PLANNED.iter().find(|a| a.id == id)?;
         Some(not_built_screen(planned, &elsewhere(&self.layouts, id)))
@@ -309,7 +405,17 @@ impl Lifecycle {
             format!("{} proposed a change to {id}: {} problem(s), nothing can run", by.says(), proposal.problems().len())
         };
         let _ = self.journal.note(&plan_id, &note);
-        self.plans.push(Planned { id: plan_id.clone(), job: id.to_string(), proposal, by, waiting_for_owner: false, made: now });
+        let approvals = if id == schedule::JOB && proposal.is_ready() {
+            // Each line's job is looked at first, so its plan is worked out
+            // against what the machine does now.
+            for job in schedule::target_jobs(proposal.settings()) {
+                self.look(&job, now);
+            }
+            schedule::approvals(&self.concepts, proposal.settings(), &wick_router::journal::utc_timestamp(std::time::SystemTime::now()))
+        } else {
+            Vec::new()
+        };
+        self.plans.push(Planned { id: plan_id.clone(), job: id.to_string(), proposal, by, waiting_for_owner: false, approvals, made: now });
         let most = self.rules.most_plans.max(1);
         if self.plans.len() > most {
             let extra = self.plans.len() - most;
@@ -375,11 +481,14 @@ impl Lifecycle {
             return Err("This plan has problems; fix them and check again.".into());
         }
         let impact = planned.proposal.impact();
-        if by == Actor::Agent {
-            if self.rules.agent_scope < Scope::Apply {
-                return Err("The MCP token may not apply plans (its scope in wickd.json is read or plan).".into());
+        if planned.by == Actor::Clock && by != Actor::Clock {
+            return Err("This plan was made by a schedule; only the schedule runs it.".into());
+        }
+        if let Actor::Agent(scope) = by {
+            if scope < Scope::Apply {
+                return Err("This MCP token may not apply plans (its scope is read or plan).".into());
             }
-            if planned.by != Actor::Agent {
+            if !planned.by.is_agent() {
                 return Err("An agent may only apply plans it proposed itself.".into());
             }
             if let Some(ended) = self.agent_last_change {
@@ -427,9 +536,12 @@ impl Lifecycle {
         let impact = planned.proposal.impact();
         if planned.proposal.plan().is_empty() {
             self.save(&planned.job, planned.proposal.settings())?;
+            if planned.job == schedule::JOB {
+                self.store_approvals(planned.approvals.clone());
+            }
             // The job's other plans were made against the old settings.
             self.plans.retain(|p| p.job != planned.job);
-            if by == Actor::Agent {
+            if by.is_agent() {
                 self.agent_last_change = Some(now);
             }
             let _ =
@@ -446,7 +558,7 @@ impl Lifecycle {
             Ok(Ok(applied)) => {
                 self.keeper.handle(Event::Applied { now })?;
                 let settings = planned.proposal.settings().to_string();
-                self.in_flight = Some(InFlight { applied, job: planned.job, settings, by, impact });
+                self.in_flight = Some(InFlight { applied, job: planned.job, settings, by, impact, approvals: planned.approvals });
                 self.plans.clear();
                 Ok(Outcome::Applied { seconds: self.keeper.seconds_left(now).unwrap_or(0) })
             }
@@ -487,13 +599,16 @@ impl Lifecycle {
     /// it applied itself.
     pub fn keep(&mut self, by: Actor, now: Duration) -> Result<String, String> {
         let flight = self.in_flight.as_ref().ok_or("There is no change waiting to be kept.")?;
-        if by == Actor::Agent && !(flight.by == Actor::Agent && flight.impact == Impact::Low) {
+        if by.is_agent() && !(flight.by.is_agent() && flight.impact == Impact::Low) {
             return Err("Only the owner can keep this change, on the page: it is high impact, or the agent did not apply it.".into());
+        }
+        if by == Actor::Clock && flight.by != Actor::Clock {
+            return Err("A schedule may keep only the change it applied itself.".into());
         }
         match self.keeper.handle(Event::Keep { now })? {
             Order::SaveSettings => {
                 let Some(flight) = self.in_flight.take() else { return Err("The change disappeared.".into()) };
-                if flight.by == Actor::Agent {
+                if flight.by.is_agent() {
                     self.agent_last_change = Some(now);
                 }
                 self.finish_keep(flight, by)
@@ -511,6 +626,14 @@ impl Lifecycle {
     /// and its settings never disagree.
     fn finish_keep(&mut self, flight: InFlight, by: Actor) -> Result<String, String> {
         let plan = flight.applied.plan().to_string();
+        let restored = if flight.job == RESTORE_JOB {
+            match self.restored_settings() {
+                Ok(restored) => restored,
+                Err(why) => return Err(self.keep_failed(flight, &why)),
+            }
+        } else {
+            Vec::new()
+        };
         let before = self.concept(&flight.job).map(|c| c.settings());
         if let Err(why) = self.save(&flight.job, &flight.settings) {
             return Err(self.keep_failed(flight, &format!("the settings could not be saved ({why})")));
@@ -522,7 +645,71 @@ impl Lifecycle {
             return Err(self.keep_failed(flight, &format!("the undo record could not be removed ({why}), so the next start would undo it")));
         }
         let _ = self.journal.note(&plan, &format!("kept by {}", by.says()));
-        Ok("Kept. The new settings are saved.".to_string())
+        if flight.job == schedule::JOB {
+            self.store_approvals(flight.approvals);
+        }
+        if restored.is_empty() {
+            return Ok("Kept. The new settings are saved.".to_string());
+        }
+        let mut loaded = Vec::new();
+        for (id, text) in restored {
+            match self.save(&id, &text) {
+                Ok(()) => loaded.push(id),
+                Err(why) => {
+                    let _ = self.journal.note(&plan, &format!("the restored settings of {id} could not be saved: {why}"));
+                }
+            }
+        }
+        self.looked.clear();
+        self.plans.clear();
+        let _ = self.journal.note(&plan, &format!("settings restored for {}; each job's page shows its plan", loaded.join(", ")));
+        Ok(format!(
+            "Kept. Restored the settings of {}. Nothing on the machine has changed yet: open each page, check its plan, and apply it.",
+            loaded.join(", ")
+        ))
+    }
+
+    /// Remember what each timetable line may run, on disk too.
+    fn store_approvals(&mut self, approvals: Vec<Approval>) {
+        self.approvals = approvals;
+        if let Some(path) = &self.approvals_path {
+            let text = serde_json::to_string_pretty(&self.approvals).unwrap_or_default();
+            if let Err(why) = write_private(path, &text) {
+                let _ = self.journal.note("-", &format!("the schedule approvals could not be saved: {why}"));
+            }
+        }
+    }
+
+    /// The settings a restore wrote into the board's settings folder, each
+    /// checked by loading it into a fresh copy of its job (with this
+    /// machine's ways probed). Only files that differ from the settings in
+    /// use are returned; any that cannot be loaded refuses the whole keep.
+    fn restored_settings(&self) -> Result<Vec<(String, String)>, String> {
+        let Some(way) = self.concept(RESTORE_JOB).and_then(|c| c.way()) else {
+            return Err("the backup job has no active way to read the restored files with".into());
+        };
+        let mut restored = Vec::new();
+        for concept in &self.concepts {
+            let id = concept.about().id;
+            if id == RESTORE_JOB {
+                continue;
+            }
+            let look = wick_core::Look::file(&wick_router::jobs::backup::settings_path(id));
+            let text = match self.machine.look(&way, &look) {
+                wick_core::Answer::Text(text) => text,
+                wick_core::Answer::NoSuchFile => continue,
+                wick_core::Answer::Failed(why) => return Err(format!("the restored settings of {id} could not be read ({why})")),
+            };
+            if text == concept.settings() {
+                continue;
+            }
+            let mut fresh = registry::built().into_iter().find(|c| c.about().id == id).ok_or("a job disappeared")?;
+            let machine = self.machine.as_ref();
+            fresh.probe(&|thing| machine.has(thing));
+            fresh.load(&text).map_err(|why| format!("the restored settings of {id} cannot be used: {why}"))?;
+            restored.push((id.to_string(), text));
+        }
+        Ok(restored)
     }
 
     fn keep_failed(&mut self, flight: InFlight, why: &str) -> String {
@@ -541,8 +728,8 @@ impl Lifecycle {
     /// Undo the change in flight now. The owner may undo any change; an
     /// agent only one it applied itself.
     pub fn undo(&mut self, by: Actor, now: Duration) -> Result<String, String> {
-        if let (Actor::Agent, Some(flight)) = (by, &self.in_flight) {
-            if flight.by != Actor::Agent {
+        if let (Actor::Agent(_), Some(flight)) = (by, &self.in_flight) {
+            if !flight.by.is_agent() {
                 return Err("An agent may undo only a change it applied itself; this one is the owner's.".into());
             }
         }
@@ -564,7 +751,7 @@ impl Lifecycle {
             let _ = self.keeper.handle(Event::Undone);
             return "There was nothing to undo.".into();
         };
-        if flight.by == Actor::Agent {
+        if flight.by.is_agent() {
             self.agent_last_change = Some(now);
         }
         let report = applier::undo(self.machine.as_ref(), &mut self.journal, &self.pending, flight.applied, &why.says());
@@ -631,6 +818,9 @@ mod tests {
 
     const LIMIT: usize = 4 * 1024 * 1024;
 
+    /// An agent whose token may apply.
+    const AGENT: Actor = Actor::Agent(Scope::Apply);
+
     struct Test {
         life: Lifecycle,
         folder: PathBuf,
@@ -649,7 +839,6 @@ mod tests {
             plan_lifetime: Duration::from_secs(900),
             most_plans: 8,
             look_cache: Duration::ZERO,
-            agent_scope: Scope::Apply,
             agent_autonomy: Autonomy::Low,
             agent_pause: Duration::from_secs(300),
         }
@@ -698,7 +887,7 @@ mod tests {
     }
 
     fn agent_adds_a_fixed_address(t: &mut Test, line: &str, now: u64) -> String {
-        t.life.propose("address-pool", &typed(&[("fixed", line)]), Actor::Agent, secs(now)).unwrap_or_default()
+        t.life.propose("address-pool", &typed(&[("fixed", line)]), AGENT, secs(now)).unwrap_or_default()
     }
 
     #[test]
@@ -781,14 +970,14 @@ mod tests {
     #[test]
     fn an_agents_high_impact_plan_waits_for_the_owner() {
         let mut t = start("approve", Mode::Apply, Simulated::new());
-        let plan = propose_channel(&mut t, Actor::Agent);
-        assert_eq!(t.life.apply(&plan, Actor::Agent, secs(2)), Ok(Outcome::WaitingForOwner));
+        let plan = propose_channel(&mut t, AGENT);
+        assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::WaitingForOwner));
         assert!(t.life.in_flight(secs(2)).is_none(), "nothing ran");
         assert_eq!(t.life.waiting_for_owner().count(), 1);
         let page = t.life.plan_screen(&plan, secs(2)).map(|n| n.labels().join("\n")).unwrap_or_default();
         assert!(page.contains("Approve and apply"));
         assert_eq!(t.life.approve(&plan, secs(3)), Ok(Outcome::Applied { seconds: 90 }));
-        assert!(t.life.keep(Actor::Agent, secs(4)).is_err_and(|e| e.contains("Only the owner")));
+        assert!(t.life.keep(AGENT, secs(4)).is_err_and(|e| e.contains("Only the owner")));
         assert!(t.life.keep(Actor::Owner, secs(5)).is_ok());
     }
 
@@ -801,7 +990,7 @@ mod tests {
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert!(proposal.plan().steps.iter().flat_map(|s| &s.commands).any(|c| c.shown() == "nmcli connection up wick-lan"));
         assert_eq!(proposal.impact(), Impact::High);
-        assert_eq!(t.life.apply(&plan, Actor::Agent, secs(2)), Ok(Outcome::WaitingForOwner));
+        assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::WaitingForOwner));
         assert!(t.life.in_flight(secs(2)).is_none(), "the home network was not restarted");
     }
 
@@ -810,28 +999,28 @@ mod tests {
         let mut t = start("low", Mode::Apply, dnsmasq_board());
         let plan = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.50 tablet", 1);
         assert_eq!(t.life.plan(&plan).map(|p| p.proposal.impact()), Some(Impact::Low), "a dnsmasq reload drops nobody");
-        assert_eq!(t.life.apply(&plan, Actor::Agent, secs(2)), Ok(Outcome::Applied { seconds: 90 }));
-        assert!(t.life.keep(Actor::Agent, secs(3)).is_ok());
+        assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::Applied { seconds: 90 }));
+        assert!(t.life.keep(AGENT, secs(3)).is_ok());
     }
 
     #[test]
     fn an_agent_must_pause_between_its_changes() {
         let mut t = start("pause", Mode::Apply, dnsmasq_board());
         let first = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.50", 1);
-        assert!(t.life.apply(&first, Actor::Agent, secs(2)).is_ok());
-        assert!(t.life.undo(Actor::Agent, secs(3)).is_ok());
+        assert!(t.life.apply(&first, AGENT, secs(2)).is_ok());
+        assert!(t.life.undo(AGENT, secs(3)).is_ok());
         let again = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.51", 4);
-        assert!(t.life.apply(&again, Actor::Agent, secs(5)).is_err_and(|e| e.contains("agent_apply_pause_seconds")));
+        assert!(t.life.apply(&again, AGENT, secs(5)).is_err_and(|e| e.contains("agent_apply_pause_seconds")));
         let later = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.51", 303);
-        assert!(t.life.apply(&later, Actor::Agent, secs(304)).is_ok(), "after the pause it may");
+        assert!(t.life.apply(&later, AGENT, secs(304)).is_ok(), "after the pause it may");
     }
 
     #[test]
     fn an_agents_change_to_an_advanced_setting_waits_for_the_owner() {
         let mut t = start("guard-switch", Mode::Apply, Simulated::new());
-        let plan = t.life.propose("road-map", &typed(&[("may_change_internet_road", "on")]), Actor::Agent, secs(1)).unwrap_or_default();
+        let plan = t.life.propose("road-map", &typed(&[("may_change_internet_road", "on")]), AGENT, secs(1)).unwrap_or_default();
         assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.plan().is_empty()), "nothing runs");
-        assert_eq!(t.life.apply(&plan, Actor::Agent, secs(2)), Ok(Outcome::WaitingForOwner));
+        assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::WaitingForOwner));
     }
 
     #[test]
@@ -839,7 +1028,7 @@ mod tests {
         let mut t = start("undo", Mode::Apply, Simulated::new());
         let plan = propose_channel(&mut t, Actor::Owner);
         assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
-        assert!(t.life.undo(Actor::Agent, secs(3)).is_err_and(|e| e.contains("only a change it applied itself")));
+        assert!(t.life.undo(AGENT, secs(3)).is_err_and(|e| e.contains("only a change it applied itself")));
         assert!(t.life.in_flight(secs(3)).is_some(), "the owner's change is untouched");
         assert!(t.life.undo(Actor::Owner, secs(4)).is_ok_and(|s| s.starts_with("Undone")));
         assert!(t.life.recent(50).join("\n").contains("undo, because the owner asked to undo it"));
@@ -945,6 +1134,115 @@ mod tests {
         let again = start(Pending::in_file(record.clone(), LIMIT));
         assert!(again.is_ok_and(|life| life.blocked().is_some()), "it stays off while the moved record is there");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A timetable with one window, kept by the owner: the line is approved.
+    fn approved_night_hide(t: &mut Test) -> String {
+        let line = "night-hide daily 23:00-07:00 wireless-network hidden=on/off";
+        let plan = t.life.propose("schedules", &typed(&[("entries", line)]), Actor::Owner, secs(1)).unwrap_or_default();
+        let approvals = t.life.plan(&plan).map(|p| p.approvals.clone()).unwrap_or_default();
+        assert_eq!(approvals.len(), 1);
+        assert!(approvals[0].usable(), "{:?}", approvals[0]);
+        assert!(approvals[0].start.commands.iter().any(|c| c == "systemctl restart hostapd@wlp3s0.service"));
+        assert!(t.life.approval(line).is_none(), "nothing is approved before Keep");
+        assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
+        assert!(t.life.keep(Actor::Owner, secs(3)).is_ok());
+        assert!(t.life.approval(line).is_some(), "Keep approves the line");
+        line.to_string()
+    }
+
+    fn timer_fires(t: &Test, file: &str) {
+        let way = wick_router::jobs::schedules::systemd_timers::WAY;
+        assert!(t.life.machine().run(&way, &Command::write_file(file, "")).is_ok());
+    }
+
+    #[test]
+    fn a_kept_timetable_line_runs_its_approved_change_when_its_timer_fires_and_keeps_it() {
+        let mut t = start("schedule-run", Mode::Apply, Simulated::new());
+        approved_night_hide(&mut t);
+        timer_fires(&t, "/var/lib/wick/schedules/due/night-hide");
+        let mut runner = schedule::Runner::default();
+        schedule::tick(&mut t.life, &mut runner, secs(10));
+        let journal = t.life.recent(80).join("\n");
+        assert!(journal.contains("schedule night-hide (start) ran plan"), "{journal}");
+        assert!(t.life.in_flight(secs(11)).is_none(), "kept at once: nobody is there to press Keep");
+        let saved = std::fs::read_to_string(t.folder.join("settings/wireless-network.json")).unwrap_or_default();
+        assert!(saved.contains("\"hidden\": true"));
+        assert!(
+            t.life
+                .machine()
+                .look(&wick_router::jobs::schedules::systemd_timers::WAY, &Look::file("/var/lib/wick/schedules/due/night-hide"))
+                == Answer::NoSuchFile,
+            "the note is picked up once"
+        );
+    }
+
+    #[test]
+    fn a_line_nobody_approved_does_not_run_and_the_owner_is_told() {
+        let mut t = start("schedule-unapproved", Mode::Apply, Simulated::new());
+        approved_night_hide(&mut t);
+        // The timetable file edited by hand: a line the owner never kept.
+        let way = wick_router::jobs::schedules::systemd_timers::WAY;
+        let forged = "{\"entries\":[\"sneaky daily 23:00 wireless-network channel=36\"]}";
+        assert!(t.life.machine().run(&way, &Command::write_file(wick_router::jobs::schedules::TIMETABLE, forged)).is_ok());
+        timer_fires(&t, "/var/lib/wick/schedules/due/sneaky");
+        schedule::tick(&mut t.life, &mut schedule::Runner::default(), secs(10));
+        assert!(t.life.schedule_note().is_some_and(|n| n.contains("never approved")));
+        assert!(t.life.in_flight(secs(11)).is_none());
+        let saved = std::fs::read_to_string(t.folder.join("settings/wireless-network.json")).unwrap_or_default();
+        assert!(saved.contains("\"channel\": 149"), "nothing changed");
+    }
+
+    #[test]
+    fn in_observe_mode_a_due_line_does_not_run() {
+        let mut t = start("schedule-observe", Mode::Apply, Simulated::new());
+        approved_night_hide(&mut t);
+        t.life.rules.mode = Mode::Observe;
+        timer_fires(&t, "/var/lib/wick/schedules/due/night-hide");
+        schedule::tick(&mut t.life, &mut schedule::Runner::default(), secs(10));
+        assert!(t.life.schedule_note().is_some_and(|n| n.contains("observe mode")));
+    }
+
+    #[test]
+    fn an_agents_timetable_waits_for_the_owner_because_it_arms_changes() {
+        let mut t = start("schedule-agent", Mode::Apply, Simulated::new());
+        let line = "sunday-restart sun 04:00 system reboot=on";
+        let plan = t.life.propose("schedules", &typed(&[("entries", line)]), AGENT, secs(1)).unwrap_or_default();
+        assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::WaitingForOwner));
+        assert!(t.life.approval(line).is_none());
+    }
+
+    /// An opened backup (synthetic) holding devices settings, on the board.
+    fn opened_backup(t: &Test, strong: i64) {
+        let way = wick_router::jobs::backup::plain::WAY;
+        let devices = serde_json::json!({ "way": "neighbours", "settings": { "tuning": { "strong_signal_dbm": strong } } });
+        let copy = serde_json::json!({ "format": "wick-backup", "version": 1, "made": "unknown", "files": { "devices": devices } });
+        assert!(t.life.machine().run(&way, &Command::write_file(wick_router::jobs::backup::OPENED, copy.to_string())).is_ok());
+    }
+
+    #[test]
+    fn a_kept_restore_loads_the_restored_settings_into_their_jobs() {
+        let mut t = start("restore", Mode::Apply, Simulated::new());
+        opened_backup(&t, -55);
+        let plan = t.life.propose("backup", &typed(&[("task", "restore")]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready() && p.proposal.impact() == Impact::High));
+        assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
+        let kept = t.life.keep(Actor::Owner, secs(3));
+        assert!(kept.as_ref().is_ok_and(|says| says.contains("Restored the settings of devices")), "{kept:?}");
+        let saved = std::fs::read_to_string(t.folder.join("settings/devices.json")).unwrap_or_default();
+        assert!(saved.contains("\"strong_signal_dbm\": -55"), "the job uses the restored settings: {saved}");
+    }
+
+    #[test]
+    fn a_restore_with_settings_a_job_cannot_load_is_undone_at_keep() {
+        let mut t = start("restore-bad", Mode::Apply, Simulated::new());
+        opened_backup(&t, 50);
+        let plan = t.life.propose("backup", &typed(&[("task", "restore")]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
+        let kept = t.life.keep(Actor::Owner, secs(3));
+        assert!(kept.is_err_and(|e| e.starts_with("Not kept") && e.contains("devices")));
+        let saved = std::fs::read_to_string(t.folder.join("settings/devices.json")).unwrap_or_default();
+        assert!(!saved.contains("50"), "the old settings stay");
     }
 
     #[test]

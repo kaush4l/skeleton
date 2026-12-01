@@ -57,8 +57,9 @@ Read what the machine is doing now, through the active way. Only the questions t
 
 | Who | Function | File |
 |---|---|---|
-| server | `Lifecycle::look`, `Lifecycle::screen`: reuse a look younger than look_cache_seconds, or look again; draw the page | `server/src/lifecycle.rs` |
+| server | `Lifecycle::look`, `Lifecycle::screen_with`: reuse a look younger than look_cache_seconds, or look again; draw the page | `server/src/lifecycle.rs` |
 | router | `Concept::look`: ask the active way's questions, in rounds (at most LOOK_ROUNDS) | `packages/router/src/concept.rs` |
+| server | `health::round`: the health tick: ask the armed checks' probes through the machine when due, count them with the up/down rule, write the results file | `server/src/health.rs` |
 | core | `reach::check_look`: a question the way did not declare is never asked | `core/src/reach.rs` |
 | each way | `Way::looks`, `Way::see`: what to read; what the answers mean for the job, and for the way alone | the way's file |
 | router | `Machine::look`, `machine::admit_look`: the declaration checked again, then Linux runs the program or reads the file (simulated: the recordings) | `packages/router/src/machine.rs` |
@@ -98,6 +99,7 @@ The way writes the steps: a sentence, the exact commands and how to undo them. C
 | core | `reach::refused_commands`, `reach::impact_of`: undeclared commands and secrets on command lines are problems; a command's impact is its declared change's | `core/src/reach.rs` |
 | server | `Lifecycle::propose`, `Lifecycle::plan_screen`: a random, single-use, short-lived plan id; the plan page | `server/src/lifecycle.rs` |
 | core | `screen::proposal_screen`: every step, its impact, its commands and its undo; Apply, Approve or why not | `core/src/screen.rs` |
+| server | `schedule::approvals`, `schedule::preview`: a schedules plan: what each timetable line would run, shown for the owner to approve by keeping it | `server/src/schedule.rs` |
 
 ### 5. Apply
 
@@ -106,12 +108,15 @@ The steps run through the machine, in order. A copy of every file is kept first;
 | Who | Function | File |
 |---|---|---|
 | server | `pages::apply`, `pages::act`: POST /plans/{id}/apply (and /approve), with its CSRF token | `server/src/pages.rs` |
+| server | `pages::confirm_page`: a high-impact plan from a page asks for the password again unless the login is fresh (reauth_window_minutes) | `server/src/pages.rs` |
+| server | `Guard::fresh`, `Guard::confirm`: is the login fresh; check the password again, counted like a login attempt | `server/src/guard.rs` |
 | server | `mcp::apply`: the MCP tool apply | `server/src/mcp.rs` |
+| server | `schedule::tick`, `schedule::fits`: a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock | `server/src/schedule.rs` |
 | server | `Lifecycle::apply`, `Lifecycle::run`: mode, blocking problems, age, one change at a time, the agent's rules; a panic is undone from the record | `server/src/lifecycle.rs` |
 | core | `Keeper::handle`: Apply, then Applied or ApplyFailed | `core/src/keep.rs` |
 | router | `applier::apply`: journal first; the undo record before each command; a copy of each file; undo at once on a failure | `packages/router/src/applier.rs` |
 | router | `Machine::run`, `machine::admit_command`: the declaration checked again, then the command | `packages/router/src/machine.rs` |
-| router | `Journal::note`: one line per event, secrets hidden, the file rotated at its size limit | `packages/router/src/journal.rs` |
+| router | `Journal::note`: one line per event, secrets hidden, each line chained to the one before by its hash, the file rotated at its size limit | `packages/router/src/journal.rs` |
 
 ### 6. Keep or undo
 
@@ -120,7 +125,8 @@ The owner has a short time to press Keep. Without it, every step is undone, newe
 | Who | Function | File |
 |---|---|---|
 | server | `Lifecycle::keep`, `Lifecycle::undo`, `Lifecycle::tick`: Keep saves the settings and removes the record, or undoes the change if it cannot; Undo; the deadline | `server/src/lifecycle.rs` |
-| server | `tick_forever`: tell the lifecycle the time once a second | `server/src/main.rs` |
+| server | `Lifecycle::finish_keep`, `Lifecycle::restored_settings`: save the settings; a kept schedules plan becomes the lines' approvals; a kept restore loads every restored job's settings, each checked first | `server/src/lifecycle.rs` |
+| server | `tick_forever`: tell the lifecycle the time once a second, then run any due timetable line | `server/src/main.rs` |
 | core | `Keeper::handle`: Keep in time, Undo, or Tick past the keep window's deadline | `core/src/keep.rs` |
 | router | `applier::undo`, `applier::recover`: newest step first, files back before undo commands; after a crash or a panic, from the record | `packages/router/src/applier.rs` |
 
