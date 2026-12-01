@@ -66,7 +66,6 @@ use wick_core::screen::{
 use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
 use wick_router::layout::{self, Layout, Offers, Page, Shows};
-use wick_router::machine::bytes_from_kib;
 use wick_router::{journal, registry};
 
 use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
@@ -676,8 +675,7 @@ fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str, 
     match life.concept(job)?.about().wickd.card? {
         WickdCard::Logins => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
         WickdCard::JournalChain => {
-            let limit = u64::try_from(bytes_from_kib(wick.parameter(&journal::JOURNAL_MOST))).unwrap_or(u64::MAX);
-            let facts = life.journal_chain(limit).map(|(found, files)| ChainFacts {
+            let facts = life.journal_chain().map(|(found, files)| ChainFacts {
                 checked: found.checked,
                 unchained: found.unchained,
                 broken: found.broken,
