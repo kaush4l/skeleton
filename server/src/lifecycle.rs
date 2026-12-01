@@ -1042,10 +1042,12 @@ impl Lifecycle {
             if let Some(ended) = self.agent_last_change {
                 let ready = ended + self.rules.agent_pause;
                 if now < ready {
+                    let pause = i64::try_from(self.rules.agent_pause.as_secs()).unwrap_or(i64::MAX);
                     return Err(format!(
-                        "The agent's last change ended {} s ago; its next may be applied in {} s (agent_apply_pause_seconds in wickd.json).",
+                        "The agent's last change ended {} s ago; its next may be applied in {} s (set with {} in wickd.json).",
                         now.saturating_sub(ended).as_secs(),
-                        ready.saturating_sub(now).as_secs().max(1)
+                        ready.saturating_sub(now).as_secs().max(1),
+                        crate::config::tuning_advice(&crate::config::AGENT_PAUSE, pause)
                     ));
                 }
             }
@@ -1926,7 +1928,9 @@ mod tests {
         assert!(t.life.apply(&first, AGENT, secs(2)).is_ok());
         assert!(t.life.undo(AGENT, secs(3)).is_ok());
         let again = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.51", 4);
-        assert!(t.life.apply(&again, AGENT, secs(5)).is_err_and(|e| e.contains("agent_apply_pause_seconds")));
+        // UI-25: the sentence says how to set it the way wickd.json reads it.
+        let refused = t.life.apply(&again, AGENT, secs(5));
+        assert!(refused.as_ref().is_err_and(|e| e.contains(r#""tuning": {"agent_apply_pause_seconds": 300}"#)), "{refused:?}");
         let later = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.51", 303);
         assert!(t.life.apply(&later, AGENT, secs(304)).is_ok(), "after the pause it may");
     }
