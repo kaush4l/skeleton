@@ -28,7 +28,11 @@
 //! (`timedatectl`, high impact: schedules and certificate checks follow the
 //! clock), or restarts the router (`systemctl reboot`, high impact, never
 //! stored, and with nothing to undo). Undo puts back the name, time zone and
-//! time sync the machine had, as read just before.
+//! time sync the machine had, as read just before. It can also send a copy
+//! of the system log to another computer (row 94): one rsyslog drop-in,
+//! `/etc/rsyslog.d/60-wick-remote.conf`, checked with `rsyslogd -N1` before
+//! rsyslog restarts; high impact, since a wrong address would hand the
+//! router's diary to a stranger.
 //!
 //! The board has no battery for its clock: it starts in 1970 and is right
 //! only after time sync. The page says so plainly (docs/standard.md L-08).
@@ -36,18 +40,19 @@
 pub mod systemd;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
 use crate::journal::utc_timestamp;
 use crate::net::HostName;
 use crate::programs::journalctl::{self, Entry};
 use crate::programs::proc::{Load, Memory};
+use crate::programs::rsyslog::LogServer;
 use crate::programs::timedatectl::{self, Clock};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "system",
     title: "System",
-    expert: "hostname, time zone and NTP, status, system log, reboot",
+    expert: "hostname, time zone and NTP, status, system log, remote syslog, reboot",
     summary: "The router's own housekeeping: its name, the time, how it is feeling, what happened.",
     parameters: &[LOG_LINES, CHANGE_LINES],
     guide: include_str!("../../../../../docs/manual/system.md"),
@@ -173,6 +178,10 @@ pub struct Settings {
     /// Restart the router now. Never written to the settings file.
     #[serde(skip)]
     pub reboot: bool,
+    /// Send a copy of the system log here (rsyslog). `None`: keep it on the
+    /// router only.
+    #[serde(default)]
+    pub log_server: Option<LogServer>,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -181,7 +190,7 @@ impl Default for Settings {
     /// Time sync on: Ubuntu's own default, and the only way a board without
     /// a clock battery knows the time.
     fn default() -> Settings {
-        Settings { hostname: None, time_zone: None, ntp: true, reboot: false, tuning: Tuning::default() }
+        Settings { hostname: None, time_zone: None, ntp: true, reboot: false, log_server: None, tuning: Tuning::default() }
     }
 }
 
@@ -201,6 +210,11 @@ pub struct Seen {
     pub logs: Option<Vec<Entry>>,
     /// The newest lines of wickd's journal of changes, oldest first.
     pub changes: Option<Vec<String>>,
+    /// rsyslog is installed (`/etc/rsyslog.conf` is there). `None`: could
+    /// not tell.
+    pub rsyslog: Option<bool>,
+    /// wick's rsyslog drop-in as it is now (`None`: not there).
+    pub remote_log: Option<String>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -245,6 +259,22 @@ impl Job for System {
                 if s.ntp { "on" } else { "off" },
             ),
             Field::new(
+                "log_server",
+                "Send the system log to",
+                "remote syslog (rsyslog omfwd; RFC 5424, 5426, 6587)",
+                "Another computer at home that keeps a copy of every log line, like 192.168.1.20 or nas.home.arpa:514. Empty: the log stays on the router only.",
+                FieldKind::Text { max_len: crate::net::NAME_MOST + 8 },
+                s.log_server.as_ref().map(LogServer::target).unwrap_or_default(),
+            ),
+            Field::new(
+                "log_protocol",
+                "Log server protocol",
+                "syslog transport: UDP (RFC 5426) or TCP (RFC 6587)",
+                "UDP is what most log servers take; TCP does not lose lines when the network is busy, and rsyslog keeps up to 10000 lines while the server is away.",
+                FieldKind::Choice { options: vec![Choice::new("udp", "UDP"), Choice::new("tcp", "TCP")] },
+                if s.log_server.as_ref().is_some_and(LogServer::is_tcp) { "tcp" } else { "udp" },
+            ),
+            Field::new(
                 "reboot",
                 "Restart the router now",
                 "systemctl reboot (never stored)",
@@ -280,6 +310,18 @@ impl Job for System {
         }
         if let Some(on) = changes.get("reboot") {
             s.reboot = on == "on";
+        }
+        let tcp = match changes.get("log_protocol") {
+            Some(protocol) => protocol == "tcp",
+            None => s.log_server.as_ref().is_some_and(LogServer::is_tcp),
+        };
+        let target = changes.get("log_server").map(str::to_string).or_else(|| s.log_server.as_ref().map(LogServer::target));
+        match target.as_deref().map(str::trim) {
+            None | Some("") => s.log_server = None,
+            Some(text) => match LogServer::parse(text, tcp) {
+                Ok(server) => s.log_server = Some(server),
+                Err(why) => problems.push(Problem::about("log_server", why)),
+            },
         }
         s.tuning.apply(changes, ABOUT.parameters);
         problems
@@ -328,6 +370,10 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
             )),
             Some(_) => {}
         }
+    }
+    if s.log_server.is_some() && seen.rsyslog == Some(false) {
+        problems
+            .push(Problem::about("log_server", "rsyslog is not installed here (apt install rsyslog), so the log cannot be sent anywhere."));
     }
     let others = name_change(s, seen).is_some() || zone_change(s, seen).is_some() || ntp_change(s, seen).is_some();
     if s.reboot && others {
@@ -520,6 +566,15 @@ fn logs_card(s: &Settings, seen: &Seen) -> Node<Action> {
         }
     }
     card.push(Node::muted("Kernel messages are here too (from: kernel). A line can carry text from the network, like a name someone tried over SSH: it is shown as text and never acted on."));
+    card.push(Node::anchor("remote-log"));
+    let sent = seen.remote_log.as_deref().and_then(crate::programs::rsyslog::parse_drop_in);
+    card.push(match (sent, seen.rsyslog) {
+        (Some(server), _) => {
+            Node::row(vec![Node::badge("copied", Status::Ok), Node::body(format!("A copy of every line goes to {server} (rsyslog)."))])
+        }
+        (None, Some(false)) => Node::muted("rsyslog is not installed, so the log cannot be copied elsewhere (apt install rsyslog)."),
+        (None, _) => Node::muted("The log stays on the router only: set \"Send the system log to\" to keep a copy on another computer."),
+    });
     Node::card(card)
 }
 

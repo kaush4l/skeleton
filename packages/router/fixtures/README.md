@@ -116,6 +116,7 @@ Two answers come from `simulated.rs` itself, not from a file here:
 | `date -u +%Y-%m-%dT%H:%M:%SZ` | `2026-12-01T00:35:58Z`, the board's clock in `timedatectl.txt` when the recordings were made (synthetic) |
 | `ls -1 -- <folder>` | the names of the files the simulated machine keeps in that folder (written by plans or tests), or `ls`'s "No such file or directory" failure when there are none |
 | `/proc/sys/net/netfilter/nf_conntrack_count` and `_max` | `4` and `262144` (the kernel's default limit on a board with this much memory), matching `proc-net-nf-conntrack.txt` (synthetic) |
+| `/etc/rsyslog.conf` | two lines: a synthetic note and Ubuntu's `$IncludeConfig /etc/rsyslog.d/*.conf`; rsyslog 8.2312 is installed on the board (recorded 2026-12-01), the file was not recorded |
 
 ## Hand-written answers inside tests
 

@@ -348,6 +348,15 @@
               "job": "usage",
               "label": "WAN Traffic Counter / Bandwidth Monitoring",
               "section": "history"
+            },
+            {
+              "job": "system",
+              "label": "System Log",
+              "section": "remote-log",
+              "fields": [
+                "log_server",
+                "log_protocol"
+              ]
             }
           ]
         },

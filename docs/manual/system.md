@@ -64,26 +64,41 @@ website's certificate has not expired) can be wrong until then.
   one line for every apply, step, keep and undo, every login and every agent
   call. Each line ends with a link in a chain of hashes, so a line removed or
   changed later breaks the chain.
+- **A copy of the log elsewhere** (remote syslog, row 94). rsyslog is
+  installed on the board; on Ubuntu, journald hands it every message.
+  wick writes one file, `/etc/rsyslog.d/60-wick-remote.conf`, with one
+  line: `*.* action(type="omfwd" target="<address>" port="<port>"
+  protocol="udp|tcp" action.resumeRetryCount="-1" queue.type="LinkedList"
+  queue.size="10000")`. `omfwd` forwards each message as syslog (RFC 5424)
+  over UDP (RFC 5426) or TCP (RFC 6587); the queue keeps up to 10000 lines
+  in memory while the log server is away and retries without end, so a
+  missing server never stops rsyslog or fills the router. Not encrypted:
+  send it to a computer at home, or over a tunnel. The root helper refuses
+  an rsyslog file holding anything but such lines, because rsyslog runs as
+  root and could otherwise be told to run a program (`omprog`).
 
 ## The ways
 
 ### systemd's own tools
 
 Trade-off: uses what Ubuntu already runs (hostnamectl, timedatectl, the
-journal, systemctl), so nothing to install; it does not serve the time to
-home devices (that needs chrony, later), and a restart cannot be undone.
+journal, systemctl, rsyslog), so nothing to install; it does not serve the
+time to home devices (the Time server page does, with chrony), and a
+restart cannot be undone.
 
 - Needs: `hostnamectl`, `timedatectl`, `journalctl` and `systemctl`, all in
   `apt install systemd` (Ubuntu has them already).
 - Reads: `/etc/hostname`, `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`,
   `timedatectl show`, `timedatectl list-timezones`,
   `journalctl -o json --no-pager -n 200` (the count is the "System log lines
-  shown" parameter) and `/var/lib/wick/journal.log`.
+  shown" parameter), `/var/lib/wick/journal.log`, `/etc/rsyslog.conf` (is
+  rsyslog installed) and wick's rsyslog file.
 - Changes: `hostnamectl set-hostname <name>` (low impact),
   `timedatectl set-timezone <zone>`, `timedatectl set-ntp true` or `false`,
-  and `systemctl reboot` (all high impact).
-- Cannot: serve the time to the home network, send the log to another
-  machine, or show the list of running programs. Those are planned for later.
+  `systemctl reboot` and wick's rsyslog file (all high impact),
+  `rsyslogd -N1` and `systemctl restart rsyslog.service` (low).
+- Cannot: serve the time to the home network (the Time server page), or
+  show the list of running programs (later).
 
 Reading the whole system journal needs root (or the `adm` group). wickd runs
 as the user `wick`, so on the board the root helper reads it for wickd,
@@ -108,6 +123,7 @@ be read, the page says so instead of showing an empty log.
 - **System log, newest first**: when (UTC), how important (error, warning,
   info...), which program wrote it, and what it said. Every message is shown
   as plain text, cleaned of control characters and cut to 300 characters.
+- Below the log: whether a copy goes to another computer, and where.
 - **Changes wickd made, newest first**: the newest lines of wickd's journal,
   with each chain hash shortened to its first 8 characters.
 - **Restart** and **How these pages look**: where to find the restart
@@ -151,6 +167,19 @@ as a change of its own; mixed with other changes it is refused, because
 nobody could press Keep while the router restarts and the other changes
 would be undone when it comes back. Expert note: `systemctl reboot`.
 
+### Send the system log to
+
+Another computer at home that keeps a copy of every log line: an address
+or a name, with a port if it is not 514 (`192.168.1.20`,
+`nas.home.arpa:514`, `[2001:db8::5]:514`). Empty: the log stays on the
+router only.
+
+### Log server protocol
+
+UDP (RFC 5426), what most log servers take, or TCP (RFC 6587), which does
+not lose lines when the network is busy. Either way rsyslog keeps up to
+10000 lines while the server is away.
+
 ### System log lines shown
 
 How many of the newest system log lines the page reads and shows. Unit:
@@ -173,6 +202,13 @@ timedatectl set-ntp false                     undo: timedatectl set-ntp true
 systemctl reboot                              undo: none
 ```
 
+Sending the log elsewhere is one step: write
+`/etc/rsyslog.d/60-wick-remote.conf` (or remove it when the field is
+emptied), `rsyslogd -N1` (if the configuration does not pass, the step
+stops and the old file comes back before rsyslog reads it), then
+`systemctl restart rsyslog.service`. Undo puts the old file back and
+restarts rsyslog again.
+
 The undo puts back the name, time zone and time sync the router had when the
 page read it just before, never what old settings said.
 
@@ -186,6 +222,9 @@ page read it just before, never what old settings said.
 - **Switching time sync on or off** is high impact: switching it on can make
   the clock jump once; switching it off leaves the board's clock wrong after
   every start.
+- **Sending the log elsewhere** is high impact: the file decides where the
+  router's diary goes, and a wrong address hands it to a stranger. rsyslog
+  restarts in a moment; nobody's connection changes.
 - **Restarting** is high impact: everyone is cut off for about a minute,
   then the Wi-Fi and the internet come back by themselves. There is nothing
   to undo. If nobody presses Keep (nobody can, while it restarts), wickd
@@ -226,7 +265,11 @@ saves the settings.
 - systemd `hostnamectl(1)`, `timedatectl(1)`, `journalctl(1)`,
   `systemd.journal-fields(7)`, `systemd-timesyncd.service(8)` (systemd 255).
 - RFC 5905, Network Time Protocol Version 4.
-- RFC 5424, The Syslog Protocol (priority levels).
+- RFC 5424, The Syslog Protocol (priority levels); RFC 5426 (syslog over
+  UDP, section 3.3: port 514); RFC 6587 (syslog over TCP).
+- rsyslog 8.2312 documentation: `omfwd` (target, port, protocol), action
+  queues (`queue.type`, `queue.size`, `action.resumeRetryCount`), and
+  `rsyslogd -N1` (check the configuration): https://www.rsyslog.com/doc/
 - RFC 952 and RFC 1123 (host names).
 - IANA Time Zone Database ([iana.org/time-zones](https://www.iana.org/time-zones)).
 - Linux `proc(5)`: `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.

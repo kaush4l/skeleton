@@ -21,6 +21,8 @@
 //! - [`wpa`]: not a reader: the Wi-Fi password (WPA passphrase) type every
 //!   job that hands one to a Wi-Fi program uses.
 //! - [`resolvectl`]: systemd-resolved, the router's own resolver. Text.
+//! - [`rsyslog`]: not a reader: the one drop-in that sends a copy of the
+//!   system log elsewhere, built from a checked log server.
 //! - [`timedatectl`]: systemd's clock, time zone and time sync. `Key=Value` text.
 //! - [`tc`]: the queues in front of each interface (JSON), and `modinfo`.
 //! - [`hostapd`]: `hostapd_cli`, hostapd's own control interface. Text.
@@ -63,6 +65,7 @@ pub mod nmcli;
 pub mod od;
 pub mod proc;
 pub mod resolvectl;
+pub mod rsyslog;
 pub mod ss;
 pub mod sshd;
 pub mod systemctl;

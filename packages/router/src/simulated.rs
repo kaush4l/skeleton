@@ -150,6 +150,10 @@ const STARTING_FILES: &[(&str, &str)] = &[
     // above (fixtures/README.md).
     ("/proc/sys/net/netfilter/nf_conntrack_count", "4\n"),
     ("/proc/sys/net/netfilter/nf_conntrack_max", "262144\n"),
+    // Synthetic: rsyslog is installed on the board (recorded in
+    // board-tools.txt, 2026-12-01); its main file, cut to the line wick
+    // relies on.
+    ("/etc/rsyslog.conf", "# synthetic: Ubuntu 24.04's /etc/rsyslog.conf, cut to the include line\n$IncludeConfig /etc/rsyslog.d/*.conf\n"),
 ];
 
 /// The showcase's extra files: a fixed address for the printer (from the

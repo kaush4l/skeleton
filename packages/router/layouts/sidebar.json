@@ -239,6 +239,11 @@
           "section": "name"
         },
         {
+          "label": "System › Logging",
+          "job": "system",
+          "section": "remote-log"
+        },
+        {
           "label": "Administration › Router Password",
           "job": "admin-access",
           "section": "password"
