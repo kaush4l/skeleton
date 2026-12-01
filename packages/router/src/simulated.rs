@@ -8,10 +8,21 @@
 //! "Apply ran exactly these commands". And a test can tell it to fail a
 //! command, to check that undo works.
 //!
-//! What it does not pretend: running `ip route replace` does not change what
-//! `ip -j route` answers next. Only files change, and `ls -1 -- <folder>`
-//! lists the files it keeps in that folder, as the real `ls` would. The
-//! pages say "simulated" so nobody mistakes it for the board.
+//! It remembers what plans did to it, well enough that a change can be
+//! walked to the end on a laptop (round-4 UI-4): files written and removed
+//! (and `ls -1 -- <folder>` lists them, as the real `ls` would); tables
+//! loaded with `nft -f` and dropped with `nft destroy table`, which the next
+//! `nft -j list ruleset` shows beside the recorded ones; and units started
+//! or stopped with `systemctl`, which `systemctl show -p ActiveState`
+//! answers next. [`WHAT_IT_PRETENDS`] says, in one sentence for the pages,
+//! what it still does not do. The pages say "simulated" so nobody mistakes
+//! it for the board.
+//!
+//! Given wickd's settings folder ([`Simulated::with_settings`]), a look at
+//! a file under `/etc/wick` reads that folder on the laptop, and listing
+//! `/etc/wick` lists it: the jobs that read wickd's own files (backup,
+//! admin access) then see what wickd really keeps. Nothing is ever written
+//! there by a plan; writes stay in memory.
 //!
 //! Two pretend boards: [`Simulated::new`] is the recorded board exactly,
 //! for tests; [`Simulated::showcase`] adds a little synthetic state so every
@@ -26,12 +37,18 @@
 //! test says otherwise ([`Simulated::without`]).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use serde_json::{json, Value};
 use wick_core::{Answer, Command, Look, Thing, WayAbout};
 
-use crate::machine::{admit_command, admit_look, bytes_from_kib, Machine, ANSWER_LIMIT};
-use crate::programs::{curl, nmcli};
+use crate::machine::{admit_command, admit_look, bytes_from_kib, Machine, ANSWER_LIMIT, SETTINGS_FOLDER};
+use crate::programs::{curl, nft, nmcli};
+
+/// What the simulated machine still only pretends, for the pages beside
+/// the "simulated machine" badge.
+pub const WHAT_IT_PRETENDS: &str = "The simulated machine remembers the files plans write, the firewall tables they load (their chains, and each rule by its comment, with no counters) and the services they start or stop. Everything else answers as recorded on the board: an address, a route, a NetworkManager profile or a Wi-Fi setting a plan changes reads back as it was.";
 
 /// The recorded outputs, by the exact command that printed them.
 const RECORDED: &[(&[&str], &str)] = &[
@@ -193,11 +210,19 @@ const SHOWCASE_ANSWER: &str = "192.0.2.10";
 /// The pretend board.
 pub struct Simulated {
     files: Mutex<BTreeMap<String, String>>,
+    /// wick's tables loaded by `nft -f`, by name, each with its text from
+    /// the file it was loaded from.
+    tables: Mutex<BTreeMap<String, String>>,
+    /// Units a plan started or stopped, with the state systemd would
+    /// report now (`active`, `inactive`).
+    units: Mutex<BTreeMap<String, &'static str>>,
     ran: Mutex<Vec<Command>>,
     fail_when: Mutex<Vec<String>>,
     missing: Vec<Thing>,
     /// Answer the diagnostics tools for any place (the showcase).
     tools_answer: bool,
+    /// wickd's settings folder on the laptop, read for `/etc/wick`.
+    settings: Option<PathBuf>,
 }
 
 impl Default for Simulated {
@@ -211,10 +236,13 @@ impl Simulated {
         let files = STARTING_FILES.iter().map(|(path, text)| (path.to_string(), text.to_string())).collect();
         Simulated {
             files: Mutex::new(files),
+            tables: Mutex::new(BTreeMap::new()),
+            units: Mutex::new(BTreeMap::new()),
             ran: Mutex::new(Vec::new()),
             fail_when: Mutex::new(Vec::new()),
             missing: Vec::new(),
             tools_answer: false,
+            settings: None,
         }
     }
 
@@ -226,6 +254,12 @@ impl Simulated {
         let board = Simulated { tools_answer: true, ..Simulated::new() };
         lock(&board.files).extend(SHOWCASE_FILES.iter().map(|(path, text)| (path.to_string(), text.to_string())));
         board
+    }
+
+    /// Read `/etc/wick` from wickd's own settings folder (`--settings`), so
+    /// the jobs that read wickd's files see the ones it keeps (UI-4).
+    pub fn with_settings(self, folder: &Path) -> Simulated {
+        Simulated { settings: Some(folder.to_path_buf()), ..self }
     }
 
     /// A pretend board where this thing is not installed.
@@ -261,7 +295,11 @@ impl Simulated {
         }
         let inside = format!("{}/", folder.trim_end_matches('/'));
         let files = lock(&self.files);
-        let names: Vec<&str> = files.keys().filter_map(|path| path.strip_prefix(&inside)).filter(|name| !name.contains('/')).collect();
+        let mut names: Vec<String> =
+            files.keys().filter_map(|path| path.strip_prefix(&inside)).filter(|name| !name.contains('/')).map(String::from).collect();
+        names.extend(self.on_laptop(folder).map(|folder| files_in(&folder)).unwrap_or_default());
+        names.sort();
+        names.dedup();
         Some(if names.is_empty() {
             Answer::Failed(format!("`ls -1 -- {folder}` failed (exit 2): ls: cannot access '{folder}': No such file or directory"))
         } else {
@@ -301,6 +339,258 @@ impl Simulated {
     fn recorded(program: &str, args: &[String]) -> Option<&'static str> {
         RECORDED.iter().find(|(argv, _)| argv[0] == program && argv[1..] == *args).map(|(_, text)| *text)
     }
+
+    /// Where a path under `/etc/wick` is on the laptop, when wickd's
+    /// settings folder was given. A path that climbs out (`..`) has none.
+    fn on_laptop(&self, path: &str) -> Option<PathBuf> {
+        let folder = self.settings.as_ref()?;
+        let rest = path.strip_prefix(SETTINGS_FOLDER)?;
+        if !(rest.is_empty() || rest.starts_with('/')) || rest.split('/').any(|part| part == "..") {
+            return None;
+        }
+        Some(folder.join(rest.trim_start_matches('/')))
+    }
+
+    /// A file: the one a plan wrote, else wickd's own on the laptop.
+    fn file_answer(&self, path: &str) -> Answer {
+        if let Some(text) = lock(&self.files).get(path) {
+            return Answer::Text(text.clone());
+        }
+        let Some(file) = self.on_laptop(path) else { return Answer::NoSuchFile };
+        match std::fs::metadata(&file) {
+            Ok(meta) if meta.len() as usize > bytes_from_kib(ANSWER_LIMIT.default) => {
+                Answer::Failed(format!("{path} is larger than wickd reads."))
+            }
+            Ok(meta) if meta.is_file() => match std::fs::read_to_string(&file) {
+                Ok(text) => Answer::Text(text),
+                Err(e) => Answer::Failed(format!("{path} could not be read: {e}")),
+            },
+            _ => Answer::NoSuchFile,
+        }
+    }
+
+    /// `nft -j list ruleset`: the recorded rules, with the tables plans
+    /// loaded since in place of any recorded table of the same name.
+    fn ruleset(&self) -> String {
+        let recorded = include_str!("../fixtures/board/nft-ruleset.json");
+        let tables = lock(&self.tables);
+        if tables.is_empty() {
+            return recorded.to_string();
+        }
+        let Ok(mut root) = serde_json::from_str::<Value>(recorded) else { return recorded.to_string() };
+        let Some(Value::Array(items)) = root.get_mut("nftables") else { return recorded.to_string() };
+        items.retain(|item| !tables.keys().any(|name| belongs_to(item, name)));
+        for (name, text) in tables.iter() {
+            items.extend(table_as_json(name, text));
+        }
+        root.to_string()
+    }
+
+    /// Remember what a command does to the tables and units this board
+    /// keeps (UI-4). Files are kept by [`Machine::run`] itself.
+    fn remember(&self, program: &str, args: &[String]) {
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        match (program, words.as_slice()) {
+            ("nft", ["-f", path]) => {
+                let text = lock(&self.files).get(*path).cloned().unwrap_or_default();
+                lock(&self.tables).extend(tables_in(&text));
+            }
+            ("nft", ["destroy" | "delete", "table", family, name]) if *family == nft::FAMILY => {
+                lock(&self.tables).remove(*name);
+            }
+            ("systemctl", [verb, rest @ ..]) => {
+                let units = rest.iter().filter(|word| !word.starts_with('-'));
+                let state = match (*verb, rest.contains(&"--now")) {
+                    ("start" | "restart" | "reload", _) | ("enable", true) => "active",
+                    ("stop", _) | ("disable", true) => "inactive",
+                    _ => return,
+                };
+                lock(&self.units).extend(units.map(|unit| (unit.to_string(), state)));
+            }
+            _ => {}
+        }
+    }
+
+    /// `systemctl show -p ActiveState --value <unit>` for a unit a plan
+    /// started or stopped.
+    fn unit_state(&self, program: &str, args: &[String]) -> Option<String> {
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        let ("systemctl", ["show", "-p", "ActiveState", "--value", unit]) = (program, words.as_slice()) else { return None };
+        lock(&self.units).get(*unit).map(|state| format!("{state}\n"))
+    }
+}
+
+/// The plain files in a folder on the laptop, by name.
+fn files_in(folder: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
+}
+
+// ---- Tables a plan loaded, as `nft -j list ruleset` shows them -------------
+
+/// Is this item of the ruleset (a table, chain, rule or set) part of wick's
+/// table with this name?
+fn belongs_to(item: &Value, name: &str) -> bool {
+    item.as_object().and_then(|object| object.values().next()).is_some_and(|inner| {
+        let field = |key: &str| inner.get(key).and_then(Value::as_str);
+        field("family") == Some(nft::FAMILY)
+            && (field("table") == Some(name) || (item.get("table").is_some() && field("name") == Some(name)))
+    })
+}
+
+/// Every `table inet <name> { ... }` block in a file `nft -f` loads, by
+/// name. wick writes each block with its closing brace alone at the start
+/// of a line (`nft::table_text`).
+fn tables_in(text: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut open: Option<(String, String)> = None;
+    for line in text.lines() {
+        if let Some((name, body)) = open.as_mut() {
+            if line == "}" {
+                found.push((std::mem::take(name), std::mem::take(body)));
+                open = None;
+            } else {
+                body.push_str(line);
+                body.push('\n');
+            }
+        } else if let Some(name) = line.strip_prefix(&format!("table {} ", nft::FAMILY)).and_then(|rest| rest.strip_suffix(" {")) {
+            open = Some((name.trim().to_string(), String::new()));
+        }
+    }
+    found
+}
+
+/// One loaded table as nftables' JSON: the table, each chain with its
+/// hook, priority and policy, each set with the elements written on one
+/// line, and each rule with its comment. A rule's statements are written
+/// out only for the masquerade lines address sharing writes
+/// ([`statements`]); every other rule has none, which the drift check
+/// does not judge (`nft::body_agrees`).
+fn table_as_json(name: &str, text: &str) -> Vec<Value> {
+    let family = nft::FAMILY;
+    let mut items = vec![json!({"table": {"family": family, "name": name, "handle": 1}})];
+    let mut chain: Option<String> = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(opened) = line.strip_prefix("chain ").and_then(|rest| rest.strip_suffix(" {")) {
+            chain = Some(opened.to_string());
+            items.push(json!({"chain": {"family": family, "table": name, "name": opened, "handle": items.len()}}));
+        } else if let Some(set) = line.strip_prefix("set ").and_then(|rest| rest.strip_suffix(" {")) {
+            chain = None;
+            items.push(json!({"set": {"family": family, "table": name, "name": set, "handle": items.len()}}));
+        } else if line == "}" {
+            chain = None;
+        } else if let Some(elements) = line.strip_prefix("elements = {").and_then(|rest| rest.strip_suffix('}')) {
+            let values: Vec<Value> = elements.split(',').map(str::trim).filter(|v| !v.is_empty()).map(|v| json!(v)).collect();
+            if let Some(Value::Object(set)) = items.last_mut().and_then(|item| item.get_mut("set")) {
+                set.insert("elem".into(), Value::Array(values));
+            }
+        } else if line.starts_with("type ") && line.contains(" hook ") {
+            if let Some(Value::Object(head)) = items.last_mut().and_then(|item| item.get_mut("chain")) {
+                head.extend(chain_head(line));
+            }
+        } else if let (Some(chain), false) = (&chain, line.is_empty() || line.starts_with('#') || line.starts_with("policy ")) {
+            let (statements, comment) = match line.split_once("comment \"") {
+                Some((statements, rest)) => (statements.trim(), rest.split_once('"').map(|(c, _)| c.to_string())),
+                None => (line, None),
+            };
+            let mut rule =
+                json!({"family": family, "table": name, "chain": chain, "handle": items.len(), "expr": statements_of(statements)});
+            if let (Some(comment), Value::Object(fields)) = (comment, &mut rule) {
+                fields.insert("comment".into(), json!(comment));
+            }
+            items.push(json!({ "rule": rule }));
+        }
+    }
+    items
+}
+
+/// A chain's head line (`type filter hook input priority filter; policy
+/// drop;`) as the JSON fields nftables lists it with.
+fn chain_head(line: &str) -> serde_json::Map<String, Value> {
+    let words: Vec<&str> = line.split(|c: char| c.is_whitespace() || c == ';').filter(|w| !w.is_empty()).collect();
+    let after = |key: &str| words.iter().position(|w| *w == key).and_then(|at| words.get(at + 1)).copied();
+    let mut head = serde_json::Map::new();
+    for (key, field) in [("type", "type"), ("hook", "hook"), ("policy", "policy")] {
+        if let Some(value) = after(key) {
+            head.insert(field.into(), json!(value));
+        }
+    }
+    head.insert("prio".into(), json!(after("priority").map_or(0, priority_number)));
+    head
+}
+
+/// nftables' named priorities (nft(8), "CHAIN PRIORITIES"), as numbers.
+fn priority_number(word: &str) -> i64 {
+    match word {
+        "raw" => -300,
+        "mangle" => -150,
+        "dstnat" => -100,
+        "filter" => 0,
+        "security" => 50,
+        "srcnat" => 100,
+        other => other.parse().unwrap_or(0),
+    }
+}
+
+/// The statements of a masquerade line, the only kind the pages read back
+/// from the running rules (address sharing, and the home network's "who
+/// shares this network"): `meta nfproto`, `iifname`, `oifname`, `ip saddr`
+/// and `ip daddr` matches, then `masquerade`. Any other line, or a word
+/// this does not know, gives no statements.
+fn statements_of(line: &str) -> Value {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.last() != Some(&"masquerade") {
+        return json!([]);
+    }
+    let mut statements = Vec::new();
+    let mut at = 0;
+    while at + 1 < words.len() {
+        let (left, step) = match (words[at], words[at + 1]) {
+            ("meta", key) => (json!({"meta": {"key": key}}), 2),
+            (key @ ("iifname" | "oifname"), _) => (json!({"meta": {"key": key}}), 1),
+            (protocol @ ("ip" | "ip6"), field @ ("saddr" | "daddr")) => (json!({"payload": {"protocol": protocol, "field": field}}), 2),
+            _ => return json!([]),
+        };
+        at += step;
+        let op = if words.get(at) == Some(&"!=") {
+            at += 1;
+            "!="
+        } else {
+            "=="
+        };
+        let Some((right, used)) = value_at(&words[at..]) else { return json!([]) };
+        at += used;
+        statements.push(json!({"match": {"op": op, "left": left, "right": right}}));
+    }
+    statements.push(json!({"masquerade": null}));
+    Value::Array(statements)
+}
+
+/// One value of a match and how many words it took: a quoted name, a set
+/// of them (`{ "a", "b" }`), an address or a prefix, or a word.
+fn value_at(words: &[&str]) -> Option<(Value, usize)> {
+    let first = *words.first()?;
+    if first == "{" {
+        let end = words.iter().position(|w| *w == "}")?;
+        let items: Vec<Value> = words[1..end].iter().map(|w| one_value(w.trim_end_matches(','))).collect();
+        return Some((json!({"set": items}), end + 1));
+    }
+    Some((one_value(first), 1))
+}
+
+fn one_value(word: &str) -> Value {
+    let word = word.trim_matches('"');
+    match word.split_once('/') {
+        Some((addr, len)) => match len.parse::<u8>() {
+            Ok(len) => json!({"prefix": {"addr": addr, "len": len}}),
+            Err(_) => json!(word),
+        },
+        None => json!(word),
+    }
 }
 
 impl Machine for Simulated {
@@ -313,18 +603,19 @@ impl Machine for Simulated {
             return Answer::Failed(refused);
         }
         match look {
-            Look::Command { program, args } => match (self.listing(program, args), Simulated::recorded(program, args)) {
-                (Some(listed), _) => listed,
-                (None, Some(text)) => Answer::Text(text.to_string()),
-                (None, None) => match self.tool_answer(program, args) {
-                    Some(text) => Answer::Text(text),
-                    None => Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown())),
-                },
-            },
-            Look::File { path } => match lock(&self.files).get(path) {
-                Some(text) => Answer::Text(text.clone()),
-                None => Answer::NoSuchFile,
-            },
+            Look::Command { .. } if *look == nft::ruleset() => Answer::Text(self.ruleset()),
+            Look::Command { program, args } => {
+                match (self.listing(program, args), self.unit_state(program, args), Simulated::recorded(program, args)) {
+                    (Some(listed), _, _) => listed,
+                    (None, Some(state), _) => Answer::Text(state),
+                    (None, None, Some(text)) => Answer::Text(text.to_string()),
+                    (None, None, None) => match self.tool_answer(program, args) {
+                        Some(text) => Answer::Text(text),
+                        None => Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown())),
+                    },
+                }
+            }
+            Look::File { path } => self.file_answer(path),
             Look::Probe(probe) => crate::probe::simulated(probe),
         }
     }
@@ -337,7 +628,7 @@ impl Machine for Simulated {
             return Err(format!("`{}` failed (the test asked the simulated board to fail it).", command.short()));
         }
         match command {
-            Command::Run { .. } => {}
+            Command::Run { program, args, .. } => self.remember(program, args),
             Command::WriteFile { path, content, .. } => {
                 lock(&self.files).insert(path.clone(), content.clone());
             }
@@ -511,6 +802,90 @@ mod tests {
         let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
         assert!(says.iter().all(|s| !s.contains("not a fixed address")), "{says:?}");
         assert!(says.iter().any(|s| s.contains("shared mode")), "{says:?}");
+    }
+
+    /// A job on this board, as wickd holds it: its ways probed, what runs
+    /// adopted, one look.
+    fn held(board: &Simulated, concept: crate::concept::Concept) -> crate::concept::Concept {
+        let mut concept = concept;
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    /// Propose, apply on this board, keep: the concept then holds the new
+    /// settings and looks again, as wickd does after Keep.
+    fn kept(board: &Simulated, concept: crate::concept::Concept, typed: &[(&str, &str)]) -> crate::concept::Concept {
+        let mut concept = held(board, concept);
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let proposal = concept.propose(&typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let way = proposal.way().copied().or(concept.way()).unwrap_or(TEST);
+        let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
+        crate::applier::apply(board, &journal, &pending, "p-test", &way, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
+        assert!(concept.load(proposal.settings()).is_ok());
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    fn page_words(concept: &crate::concept::Concept) -> String {
+        concept.page().labels().join(" | ")
+    }
+
+    /// UI-4 (a): a kept gatekeeper runs on the showcase, so its page does
+    /// not say the table was changed by hand, and wickd's guard check (the
+    /// one that lets high-impact plans apply) sees it running.
+    #[test]
+    fn a_kept_gatekeeper_runs_on_the_showcase_and_nobody_changed_it_by_hand() {
+        let board = Simulated::showcase();
+        let gatekeeper = kept(&board, crate::jobs::gatekeeper::concept(), &[("on", "on")]);
+        let words = page_words(&gatekeeper);
+        assert!(!words.contains("changed by hand") && !words.contains("not loaded"), "{words}");
+        let way = gatekeeper.way().unwrap_or(TEST);
+        let Answer::Text(text) = board.look(&way, &crate::programs::nft::ruleset()) else { panic!("no ruleset") };
+        let ruleset = crate::programs::nft::parse_ruleset(&text).unwrap_or_default();
+        assert!(crate::firewall::guards_inbound(&ruleset), "the guard's drop policies run");
+        assert!(ruleset.has_table("ip", "nm-shared-br-wick"), "the recorded tables stay");
+    }
+
+    /// UI-4 (b): once the address pool lends with its own dnsmasq and
+    /// address sharing shares with wick's table, the home network's two
+    /// steps are done and it may leave shared mode.
+    #[test]
+    fn on_the_showcase_the_home_networks_shared_mode_steps_can_be_done() {
+        let board = Simulated::showcase();
+        let pool = [("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("lease_seconds", "7200")];
+        kept(&board, crate::jobs::address_pool::concept(), &pool);
+        let sharing =
+            kept(&board, crate::jobs::address_sharing::concept(), &[("way", "wick-table"), ("share", "on"), ("networks", "br-wick")]);
+        assert!(!page_words(&sharing).contains("changed by hand"), "{}", page_words(&sharing));
+        let home = held(&board, crate::jobs::home_network::concept());
+        let words = page_words(&home);
+        assert_eq!(words.matches("| done |").count(), 2, "steps 1 and 2 are done: {words}");
+        assert!(words.contains("Steps 1 and 2 run: it can be planned now"), "{words}");
+        let routed = home.propose(&[("way".to_string(), "nm-routed".to_string())]);
+        let says: Vec<&str> = routed.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().all(|s| !s.contains("Step 1 first") && !s.contains("Step 2 first")), "{says:?}");
+    }
+
+    /// UI-4 (c): with wickd's settings folder given, `/etc/wick` is that
+    /// folder, so the backup job finds the job files there.
+    #[test]
+    fn with_a_settings_folder_backup_finds_the_job_files_and_makes_a_plan() {
+        let folder = std::env::temp_dir().join(format!("wick-simulated-settings-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let _ = std::fs::write(folder.join("system.json"), "{}\n");
+        let board = Simulated::showcase().with_settings(&folder);
+        let backup = held(&board, crate::jobs::backup::concept());
+        let typed = [("task", "save"), ("name", "first"), ("passphrase", "a long enough passphrase for a test")];
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let proposal = backup.propose(&typed);
+        let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().all(|s| !s.contains("No job settings files")), "{says:?}");
+        let files = backup.metrics().into_iter().find(|m| m.id == "settings_files").map(|m| format!("{:?}", m.reading));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(files.is_some_and(|f| f.contains('1')), "one job file found");
     }
 
     #[test]
