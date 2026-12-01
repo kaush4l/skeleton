@@ -301,9 +301,11 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
 
     fn fields(&self) -> Vec<Field> {
         let mut fields = self.way.fields(&self.own);
-        let mut own = self.own.clone();
-        let values = Self::tuning_of(&mut own).map(|t| t.clone()).unwrap_or_default();
-        fields.extend(W::PARAMETERS.iter().map(|p| p.field(values.get(p), Level::Advanced)));
+        if !W::PARAMETERS.is_empty() {
+            let mut own = self.own.clone();
+            let values = Self::tuning_of(&mut own).map(|t| t.clone()).unwrap_or_default();
+            fields.extend(W::PARAMETERS.iter().map(|p| p.field(values.get(p), Level::Advanced)));
+        }
         fields
     }
 
@@ -316,11 +318,11 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     ) -> Result<(Option<Value>, Plan), Vec<Problem>> {
         let mut own = self.own.clone();
         let mut problems = self.way.take(&mut own, changes);
-        let tuned = W::PARAMETERS.iter().any(|p| changes.get(p.key).is_some());
-        match Self::tuning_of(&mut own) {
-            Some(tuning) => tuning.apply(changes, W::PARAMETERS),
-            None if tuned => problems.push(Problem::general(NOWHERE_TO_KEEP)),
-            None => {}
+        if !W::PARAMETERS.is_empty() {
+            match Self::tuning_of(&mut own) {
+                Some(tuning) => tuning.apply(changes, W::PARAMETERS),
+                None => problems.push(Problem::general(NOWHERE_TO_KEEP)),
+            }
         }
         problems.extend(self.way.check(old, new, &own, seen, &self.facts));
         if !problems.is_empty() {
@@ -635,7 +637,9 @@ impl<J: Job> Held for Holding<J> {
             }
         };
         if let Some(way) = self.ways.get_mut(index) {
-            way.load_own(file.way_settings).map_err(|e| format!("{id}.json: {e}"))?;
+            way.load_own(file.way_settings).map_err(|e| {
+                format!("{id}.json: {e} Each way keeps settings of its own, so after the way \"{}\" was written into the file by hand its way_settings may belong to another way. {NO_SWITCH}", file.way)
+            })?;
         }
         self.active = index;
         self.standing = standing;
@@ -967,6 +971,18 @@ mod tests {
         assert!(fresh.page().labels().join(" ").contains("is the one doing this job"), "the page says it first");
         assert!(fresh.load(&c.settings()).is_ok(), "a file naming the way that runs puts it right");
         assert!(fresh.way_note().is_none() && fresh.propose(&pairs(&[("name", "Ada")])).is_ready());
+    }
+
+    #[test]
+    fn a_hand_edited_way_whose_own_settings_belong_to_another_way_is_refused_at_load_with_the_reason() {
+        let mut c = Concept::new(Greeting).way(Polite { id: "first", ..Polite::default() }).way(Tuned).build();
+        c.probe(&|_| true);
+        c.adopt(&mut board("first"));
+        let edited = c.settings().replace("\"way\": \"first\"", "\"way\": \"tuned\"");
+        let mut fresh = Concept::new(Greeting).way(Polite { id: "first", ..Polite::default() }).way(Tuned).build();
+        fresh.probe(&|_| true);
+        let refused = fresh.load(&edited).err().unwrap_or_default();
+        assert!(refused.contains("written into the file by hand") && refused.contains("not written yet"), "{refused}");
     }
 
     #[test]

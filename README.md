@@ -237,10 +237,12 @@ packages/router/      wick-router: the router package
   src/net.rs, address_plan.rs, clock.rs, firewall.rs
                         the checked words every job shares (names, doors, address blocks, days)
   layouts/              tabs.json (DD-WRT), sidebar.json (OpenWrt LuCI), simple.json
-  fixtures/             outputs recorded on the router board (and a few marked synthetic)
+  fixtures/             outputs recorded on the router board (and a few marked synthetic),
+                        cleaned of private values by scripts/sanitize-fixtures.py
   examples/             using the package without the server
 server/               wickd: the program (guard, pages, JSON API, MCP, lifecycle, places, renderers)
   systemd/              wickd.service and wick-apply-kept.service
+scripts/              sanitize-fixtures.py: cleans new board recordings of private values
 docs/
   architecture.md       how the program runs; what is decided and what is open
   lifecycle.md          every stage of a change, and the code that does it
@@ -276,7 +278,9 @@ Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)
 - It has run on the real board in observe mode only (round 1); apply mode, the boot
   unit and the shared dnsmasq folders (A24) are not yet tried there.
 - Privilege separation (a small root executor behind an unprivileged front end).
-- Switching a job from one way to another (handover plans).
+- Switching a job from one way to another (handover plans). Until then the form offers
+  no way choice, and a hand edit of `"way"` is refused or, at start, named on the page
+  with nothing planned.
 - TLS on the home network; a second factor; token expiry.
 - Parts of jobs, each said on its page: a second network and Wi-Fi name for guests,
   IPv6 doors, websites blocked for one device, packet marks for road rules, usage
