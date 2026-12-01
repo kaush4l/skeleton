@@ -53,6 +53,9 @@ learners can look it up.
 | **page** | A job's view: a `Node` tree the server turns into HTML (and into text for agents). |
 | **guide** | Each job's chapter of the manual (`docs/manual/<job-id>.md`), built into the program and shown on the job's page under "Learn". Each field's "?" links to its heading in the guide. |
 | **layout** | A JSON file that arranges pages into a menu (tabs like DD-WRT, a side menu like OpenWrt's LuCI, or a simple one). Changes no behaviour. An old menu item we do not plan keeps its place with the reason. |
+| **skin** | How a layout's frame looks, named in its JSON (`"skin": "blue-tabs"`): one stylesheet written from scratch (`server/src/skins/`) and the frame pieces that look needs (A145). `blue-tabs` (Tabs layout) is a black page with grey and blue tabs and a help column; `dark-bar` (Side menu layout) is a dark bar with the menu on top and white sections. No skin: wick's own look. A skin changes no behaviour and no words. |
+| **glance** | The small box at the top of a skinned frame: the router's name, the time, how long it has been on and the uplink's address, read fresh for each page through the ways that declared those reads (`server/src/look.rs`). |
+| **help column** | In the `blue-tabs` skin, each basic setting's help beside the form, in the page's order, instead of under a "?". |
 | **theme** | Colour and size tokens; the renderer reads them and nothing else for style. |
 | **health check** | A repeated test (ping, TCP connect, HTTP status, DNS lookup) of a link or any local service, with an up/down rule ("down after 3 failures in a row, up after 2 successes"). |
 | **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle through five tools (look, propose, apply, keep, undo), with an **agent token**; the autonomy is set in `wickd.json`. |
