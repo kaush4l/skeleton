@@ -15,7 +15,7 @@
 //! | File | What it may hold |
 //! |---|---|
 //! | systemd units (`/etc/systemd/system/`) | only the keys the schedules way writes; `Unit=` names the timer's own service; the one program leaves a note file the way declared; no `%` |
-//! | dnsmasq files | no option that runs a program, reads more settings, changes dnsmasq's user, writes a log, pid or dump file, or serves files (TFTP); an option that names a file names one in wick's own folders |
+//! | dnsmasq files | no option that runs a program, reads more settings, changes dnsmasq's user, writes a log, pid or dump file, or serves files (TFTP); an option that names a file names one in wick's own dnsmasq folders (whole path parts; never the helper's own) |
 //! | sysctl files | network keys (`net.`) only |
 //! | SSH's drop-in (`/etc/ssh/sshd_config.d/`) | exactly the lines the admin access job writes |
 //! | SSH key files (`/etc/ssh/wick-keys/<name>`) | plain public keys, and only for a person's account: never root or a system account |
@@ -222,9 +222,20 @@ const DNSMASQ_NEVER: &[&str] = &[
 const DNSMASQ_FILES: &[&str] =
     &["dhcp-leasefile", "dhcp-hostsfile", "dhcp-hostsdir", "hostsdir", "addn-hosts", "dhcp-optsfile", "dhcp-optsdir", "resolv-file"];
 
-/// Where wick keeps the files dnsmasq reads (`/etc/wick/...`,
-/// `/etc/wick-dnsmasq/...`, `/var/lib/wick-dnsmasq/...`).
-const WICKS_FOLDERS: &[&str] = &["/etc/wick", "/var/lib/wick"];
+/// The folders where wick keeps the files dnsmasq reads and writes, matched
+/// by whole path parts (`/var/lib/wick-helper` is not inside
+/// `/var/lib/wick`). Not `/etc/wick` itself, where wickd's settings are,
+/// and never the helper's own state folder, `/var/lib/wick-helper`
+/// (round-4 SEC-5: a lease file there would overwrite root's journal).
+const WICKS_FOLDERS: &[&str] = &["/etc/wick/dnsmasq", "/etc/wick-dnsmasq", "/var/lib/wick-dnsmasq"];
+
+/// Is `value` a path inside one of [`WICKS_FOLDERS`], part by part, with
+/// no `..` anywhere?
+fn in_wicks_folders(value: &str) -> bool {
+    let path = std::path::Path::new(value);
+    let climbs = path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir));
+    !climbs && WICKS_FOLDERS.iter().any(|folder| path.starts_with(folder) && path != std::path::Path::new(folder))
+}
 
 fn dnsmasq_problem(content: &str) -> Option<String> {
     if continued(content) {
@@ -235,8 +246,7 @@ fn dnsmasq_problem(content: &str) -> Option<String> {
         if DNSMASQ_NEVER.contains(&key.as_str()) || key.starts_with("tftp") {
             return Some(format!("it may not hold \"{}\": dnsmasq would run, read or write something wick never writes.", short(&key)));
         }
-        let in_wicks_folders = WICKS_FOLDERS.iter().any(|f| value.starts_with(f)) && !value.contains("..");
-        if DNSMASQ_FILES.contains(&key.as_str()) && !in_wicks_folders {
+        if DNSMASQ_FILES.contains(&key.as_str()) && !in_wicks_folders(&value) {
             return Some(format!("\"{}\" may name a file in wick's own folders only.", short(&key)));
         }
     }
@@ -391,6 +401,25 @@ mod tests {
         ] {
             assert!(refused(file, bad), "{bad:?}");
         }
+    }
+
+    /// Round-4 SEC-5: a folder is matched by whole path parts, so the
+    /// helper's own state folder and wickd's settings are never "wick's
+    /// folders" for dnsmasq.
+    #[test]
+    fn a_dnsmasq_file_cannot_name_the_helpers_journal_or_wickds_settings() {
+        let file = "/etc/NetworkManager/dnsmasq-shared.d/wick.conf";
+        for bad in [
+            "dhcp-leasefile=/var/lib/wick-helper/journal.log\n",
+            "addn-hosts=/var/lib/wick-helper/journal.key\n",
+            "dhcp-leasefile=/etc/wick/wickd.json\n",
+            "addn-hosts=/var/lib/wick/journal.log\n",
+            "hostsdir=/etc/wick/dnsmasq/./../x\n",
+            "hostsdir=/etc/wick/dnsmasq\n",
+        ] {
+            assert!(refused(file, bad), "{bad:?}");
+        }
+        assert!(!refused(file, "dhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-hostsdir=/etc/wick/dnsmasq/dhcp-hosts.d\n"));
     }
 
     #[test]
