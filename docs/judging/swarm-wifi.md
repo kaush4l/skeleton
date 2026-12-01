@@ -149,3 +149,7 @@ survey dump, 12 KB); the USB one is a test fixture only.
 Shared files touched, additions only: `simulated.rs` (+1), `layouts/simple.json` (+1 item),
 fixtures README (+2 rows), `GLOSSARY.md` (+5 rows), `docs/parity.md` (+1 line). No server
 file is changed (see W-1).
+
+## Follow-up
+
+After merging `dev/firmware` (97529b1), the wireless-network chapter meets `every_concept_is_explained`: every option heading states its default, the beacon interval's unit is written as the code names it, a "What this job measures" table lists the nine metrics, the exemption in `CHANGED_BY_OTHERS_NOW` is gone, and the concepts index was regenerated (+15 rows). `scripts/check.sh` passed (core 108, router 1,222 + 5, server 249; board binary 7,156,352 bytes, budget 8,000,000). W-1 is left for the fix pass, and `server/` is untouched.
