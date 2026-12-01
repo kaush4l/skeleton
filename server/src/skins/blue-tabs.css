@@ -521,6 +521,9 @@
   .skin-blue-tabs header.top > .glance { grid-area: auto; text-align: left; }
   .skin-blue-tabs header.top > .badge { grid-row: auto; justify-self: start; }
   .skin-blue-tabs header.top > nav.tools { grid-row: auto; grid-column: auto; justify-self: start; }
+  /* A finger's room: every control in the bar at least 44 px tall. */
+  .skin-blue-tabs header.top nav.tools a { display: inline-flex; align-items: center; justify-content: center; min-block-size: 44px; min-inline-size: 44px; }
+  .skin-blue-tabs header.top :is(select, button, nav.menu summary, nav.menu ul.after a) { min-block-size: 44px; }
   .skin-blue-tabs .tabbar > li > a,
   .skin-blue-tabs .subtabs > li > a { padding: 4px 8px; }
   .skin-blue-tabs main { grid-template-columns: minmax(0, 1fr); padding: 8px; }

@@ -580,6 +580,9 @@
 /* A phone: the bar wraps, the lists open in place, labels sit over controls. */
 @media (max-width: 720px) {
   .skin-dark-bar header.top { position: static; padding: 0 8px; }
+  /* A finger's room: every control in the bar at least 44 px tall. */
+  .skin-dark-bar header.top nav.tools a { display: inline-flex; align-items: center; justify-content: center; min-block-size: 44px; min-inline-size: 44px; }
+  .skin-dark-bar header.top :is(select, button, nav.menu summary, nav.menu ul.after a) { min-block-size: 44px; }
   .skin-dark-bar header.top > nav.menu { order: 5; flex: 1 0 100%; border-top: 1px solid rgba(255, 255, 255, 0.07); }
   .skin-dark-bar nav.menu details { position: static; }
   .skin-dark-bar nav.menu details > ul {

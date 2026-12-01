@@ -2371,6 +2371,22 @@ mod tests {
         }
     }
 
+    /// UI-8: on a phone every control in a skin's bar is at least 44 px
+    /// tall (the desk look stays as it is).
+    #[test]
+    fn a_skins_bar_controls_fit_a_finger_on_a_phone() {
+        for skin in [Skin::BlueTabs, Skin::DarkBar] {
+            let class = skin.class();
+            let narrow = skin.css().split("@media (max-width: 720px) {").nth(1).unwrap_or("");
+            for rule in [
+                format!(".{class} header.top nav.tools a {{ display: inline-flex; align-items: center; justify-content: center; min-block-size: 44px; min-inline-size: 44px; }}"),
+                format!(".{class} header.top :is(select, button, nav.menu summary, nav.menu ul.after a) {{ min-block-size: 44px; }}"),
+            ] {
+                assert!(narrow.contains(&rule), "{rule}");
+            }
+        }
+    }
+
     /// UX-5: the bar floats with the same gap all round, its ends on the
     /// cards' edges, and never cuts a tool: where room is short a mode badge
     /// is one word, its sentence kept for screen readers and in its title.
