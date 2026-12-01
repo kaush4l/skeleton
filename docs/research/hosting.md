@@ -125,7 +125,7 @@ may not cross, not a fence around empty space.
 |---|---|---|---|---|---|
 | 1 | Reach home from anywhere; leave through home | add-on **Personal VPN**, which is the tunnel job (WireGuard) and the anywhere network (Tailscale) presented as one add-on | WireGuard in the kernel; Tailscale | T1 | **Better.** It is the router's own work. What the add-on adds: one card with every device and its last contact, "Add a device" as one flow (an end, its code to scan, the door and the public name it needs), the speed this board can carry (about 880 Mbit/s on a Pi 4, 2.6 Gbit/s on a Pi 5, about 100 Mbit/s on an MT7621 [p: load 74, one community table]), and each VPN device's reach held to the services the owner names. No router read by the field part scopes a phone to one service [p: field, section H] |
 | 2 | A drive everyone at home can open | add-on **File share** | Samba, SMB 2 and 3 only | T2 | **Point** for the server (Samba is what every system speaks). **Better** around it: the room, no door to the internet, a shelf that cannot run code, updates of the share server first (SambaCry) [p: field 42] |
-| 3 | Backups of the home's computers | add-on **Backup server** | Samba with Time Machine; restic's REST server, append-only | T2 | **Better at one thing no router offers:** kept moments that the client and the backup program cannot delete, which is what stopped nobody at Qlocker [p: field 39; field section F]. Time Machine over SMB is what Apple now asks for [p: field 20] |
+| 3 | Backups of the home's computers | add-on **Backup server** | Samba with Time Machine; restic's REST server, append-only | T2 | **Better at one thing no router read offers:** kept moments that neither the client nor the backup program can delete. Qlocker came in through a backup app and deleted the snapshots [p: field 39; field section F]. Time Machine over SMB is what Apple now asks for [p: field 20] |
 | 4 | The router's own backups somewhere safer than the router | built in (the backup job, built) with a new place to send them | the store, or a known server | T1 | **Better.** It is wick's own data |
 | 5 | Films and music to the TV | add-on **Streaming** | minidlna for direct play; Jellyfin where 4 GB or more are left | T2 | **Point.** Promise direct play only on a Pi or a router chip: Jellyfin's makers advise against Pis and the Pi 5 has no H.264 encoder [p: field 62; load 75, 76] |
 | 6 | Photos from phones | host your own; an add-on later | Immich (an image) | T3 | **Point.** 4 GB without face recognition, 6 GB with [p: load 1] |
@@ -203,9 +203,9 @@ router and the home, not the service's own data from the service.
 - **What works:** capping the guests. Every room is in one group, `wick-rooms.slice`, whose `MemoryMax=` is the machine's memory less the reserve. When rooms hit it, the kernel reclaims and kills inside that group only. Files a room reads are counted in its group too, so a film being served cannot push the router's programs out [p: load 46].
 - **Order of sacrifice:** the router's programs (wickd, the helper, dnsmasq, hostapd, NetworkManager, Tailscale) get a strongly negative `OOMScoreAdjust=`; rooms get a positive one. Where `systemd-oomd` runs, the rooms' group is marked so that it acts on rooms first, before the kernel has to [p: load 47].
 - **Processor:** the rooms' group has a tenth of the default weight and a hard ceiling that leaves one core's worth free. Packet forwarding is done by the kernel and belongs to no group, so the weight helps it only by keeping rooms from holding the cores; how well was not measured.
-- **The number is the owner's, shown in the plan.** The plan that first turns hosting on proposes it from what the machine shows then (choice H6), and the Store page later shows it against what the router really used, so the owner can raise it. It is a setting written into the group's unit, not a cap of the memory profile, because by the second record's rule a cap may never reach a plan.
+- **The number is the owner's, shown in the plan.** The plan that first turns hosting on proposes it from what the machine shows then (choice H6), and the rooms' page later shows it against what the router really used, so the owner can raise it. It is a setting written into the group's unit, not a cap of the memory profile, because by the second record's rule a cap may never reach a plan.
 - **No controller, no hosting.** wick reads `/sys/fs/cgroup/cgroup.controllers`. If `memory` is not listed (the default on a Raspberry Pi's own kernel [p: load 41]), every plan that would start a room is refused, and the page gives the one line to add to the kernel's command line (choice H14).
-- **How it is proven on a board:** a room made to take all the memory and processor it is allowed, while `wickd check` still exits 0, a ping through the router loses no more than 1 in 100, and the Status page answers within twice its usual p99. The bounds are named numbers on the flash-ready list. Not yet run anywhere.
+- **How it is proven on a board:** a room made to take all the memory and processor it is allowed, while `wickd check` still exits 0, a ping through the router loses no more than 1 in 100, and the Status page answers within twice its usual p99 (both bounds are proposals, kept as named numbers on the flash-ready list). Not yet run anywhere.
 
 ## Storage
 
@@ -216,7 +216,7 @@ router and the home, not the service's own data from the service.
 | NVMe (the board; a Pi 5 with a HAT) | everything | 416 to 452 MB/s on a Pi 5; wear is published and readable | [p: load 72] |
 | USB SSD, or a disk with its own power | everything | about 300 MB/s on a Pi 4, so the network is the limit, not the disk | [p: load 73, a blog table] |
 | USB hard disk powered by the port | with care | a Pi 5 on a 3 A supply gives its USB ports 600 mA in all; a disk can ask about 1 A as it spins up | [p: load 71]; [e: load D1] |
-| SD card or eMMC (the system drive of a Pi) | a small store in a fixed-size image, for settings-sized data | 30.8 MB/s writes on a Pi 5; cards that are logged to all the time may fail in 12 to 18 months | [p: load 72]; [p: load 70, a forum estimate] |
+| SD card or eMMC (the system drive of a Pi) | a small store in a fixed-size image, for small things (the router's own backups, a few documents) | 30.8 MB/s writes on a Pi 5; cards that are logged to all the time may fail in 12 to 18 months | [p: load 72]; [p: load 70, a forum estimate] |
 | A router's built-in flash | nothing hosted | two makers warn that hosting wears it out | [p: field 1, 5] |
 
 **The layout.** The router's own state stays where it is: `/etc/wick`, `/var/lib/wick`, `/var/lib/wick-helper`
@@ -225,10 +225,12 @@ system.
 
 ```
 /srv/wick/store/                 the store: its own file system, mounted noexec,nosuid,nodev,noatime
-  .wick/store.json               the marker: which store this is, made when, the layout's version
   shelves/<room>/                one shelf a room; the room's user owns it, mode 0700
   moments/<room>/<date>/         kept moments of a shelf; no room can see or write this folder
 ```
+
+wick knows the store by its file system's own id, read with `lsblk`, and keeps that id in the store job's
+settings. Nothing is read from a file on the store.
 
 - **A full store cannot fill the system drive,** because it is another file system. On a machine with only one drive, the store is a file of fixed size on it, mounted as its own file system, so its size is its quota.
 - **A missing or dying drive cannot stop the boot.** The store is mounted by a unit of wick's own that nothing of the base system waits for (never a line in `/etc/fstab`, never wanted by `local-fs.target`), with a time limit. Rooms that need it wait or fail; routing does not.
@@ -311,7 +313,7 @@ every room has an address and a name of its own.
 **How A86 still holds.**
 
 1. A reach row's "from" is chosen from a closed list (home networks, mesh links, devices on them). An uplink cannot be written there, and a test reads every table the add-on package can make.
-2. An add-on's table can do one thing: mark a new conversation whose destination is its own room. It cannot accept anything else, and it holds no accept at all; the gatekeeper's one existing rule accepts the mark (A82).
+2. An add-on's table can do one thing: mark a new conversation whose destination is its own room (and, for a room the owner granted the internet, one that starts in that room and goes out). It holds no accept at all; the gatekeeper's one existing rule accepts the mark (A82). Nothing that arrives from an uplink is ever marked.
 3. A door from the internet to a room can exist only as a line the owner writes on the door forwarding page, as for any device. The add-on's page then says "a door from the internet leads here", read from the doors' file as the hosting page reads it today [c: jobs/hosting/nm_dnsmasq_curl.rs `DOORS_FILE`].
 4. Tailscale's Funnel is declared by no way, so core, the machine and the helper all refuse it.
 5. wick's own firewall is one more reason to trust this: every table judges every packet, so even a program that rewrote addresses for a published port, as Docker does [p: field 44], would still meet the gatekeeper's drop.
@@ -331,7 +333,7 @@ every room has an address and a name of its own.
 | 16 MB flash, 128 MB | Archer C7 v5 | OpenWrt | no | none; known servers and names only | everything hosted: no memory, no storage, and a MIPS processor outside wick's gates [p: space] |
 | 128 MB flash, 512 MB | R7800 | OpenWrt | not today (procd, no systemd) | Personal VPN by WireGuard; by Tailscale with limits (80 MB of about 400). With a procd way and a USB disk: a backup target, a file share, direct-play streaming, each tens of MB [e: load A5, F4] | Jellyfin (its makers ask 4 GB [p: load 4]); images; a second copy sent from the router |
 | 256 MB+ flash, 1 GB | DL-WRX36 | OpenWrt | not today | as above, with room for all three at once; a second copy under 1 to 2 TB [e: load F4] | Jellyfin, Immich, PhotoPrism, Paperless, Home Assistant OS: each needs more than the machine has [p: load 1, 2, 4, 5] |
-| Raspberry Pi 4 or 5 | 2 to 8 GB | Raspberry Pi OS or Ubuntu | yes, once the memory controller is on | 2 GB: Personal VPN, backup target, file share, direct-play streaming. 4 to 8 GB: also Jellyfin for direct play and "host your own". 8 GB: also a photo library | transcoding: the Pi 5 has no encoder and one 1080p software encode takes about 60 % of it [p: load 76]. On a Pi 4: AES is slow, so an encrypted store uses Adiantum; TLS is open question O30. On a Pi 5 with a 3 A supply: a disk powered by the port |
+| Raspberry Pi 4 or 5 | 2 to 8 GB | Raspberry Pi OS or Ubuntu | yes, once the memory controller is on | 2 GB: Personal VPN, backup target, file share, direct-play streaming. 4 to 8 GB: also Jellyfin for direct play and "host your own". 8 GB: also a photo library [e: load A5, F4; p: load 1, 4] | transcoding: the Pi 5 has no encoder and one 1080p software encode takes about 60 % of it [p: load 76]. On a Pi 4: AES is slow, so an encrypted store uses Adiantum; TLS is open question O30. On a Pi 5 with a 3 A supply: a disk powered by the port |
 | The owner's board | Ubuntu 24.04 arm64 | Ubuntu | yes | everything in the catalogue; "host your own" | small virtual machines and hardware transcoding are **not known**: both depend on which Qualcomm chip it is [p: load 43, 78] |
 
 "Out of the box on a Raspberry Pi" therefore means: `wickd install` works, the catalogue shows every add-on
@@ -350,12 +352,12 @@ sizes are Ubuntu 24.04 arm64 package pages read on 2026-12-01, dependencies not 
 
 **H2. How does a hosted thing run?**
 - **A.** A room is a sandboxed systemd service; Podman makes the same room for images. Costs 0 bytes of base system and no memory for the first; 40,726 kB installed for Podman, only when the owner turns images on [p: packages.ubuntu.com/noble/podman]. Buys one set of walls for every add-on, on every machine with systemd.
-- B. Podman for everything. The same 40.7 MB on every hosting machine, and a newer Podman than Raspberry Pi OS 12 has (4.3.1 there, 4.9.3 on Ubuntu 24.04, 5.4.2 on Debian 13 [p: packages.debian.org, packages.ubuntu.com]). Buys one mechanism and "root inside the room" for old servers such as Samba.
+- B. Podman for everything. The same 40.7 MB on every hosting machine. Debian 12, which Raspberry Pi OS 12 is built on, has Podman 4.3.1; Ubuntu 24.04 has 4.9.3 and Debian 13 has 5.4.2 [p: packages.debian.org, packages.ubuntu.com]. Podman's own unit files (Quadlet) came after 4.3 [e: from memory; the manual I read gives no version]. Buys one mechanism and "root inside the room" for old servers such as Samba.
 - C. Small virtual machines. A kernel of its own per service: the strongest wall, at most 5 MiB of overhead each plus the guest system's own memory [p: load 45]. Needs `/dev/kvm`, which is not proven on a Pi and unknown on the board [p: load 42, 43].
 - D. Docker. 110 to 160 MB idle for its daemon, a root socket, and firewall rules of its own [p: load 53; field 44]. Not recommended.
 
 **H3. Which add-ons come first?**
-- **A.** In this order: Personal VPN (a card and a flow over jobs that exist: about 20 KB [e]); the store; Backup server with an append-only target; Streaming by direct play; File share and Time Machine (after one question about Samba is answered, see "What I could not find out"); then Jellyfin. About 90 to 140 KB each [e: a job with one or two ways].
+- **A.** In this order: Personal VPN (a card and a flow over jobs that exist: about 20 KB [e]); the store; Streaming by direct play (its program is a 460 kB package [p: packages.ubuntu.com/noble/minidlna]); Backup server with an append-only target (once it is known how its server is installed); File share and Time Machine (after one question about Samba is answered, see "What I could not find out"); then Jellyfin. About 90 to 140 KB each [e: a job with one or two ways].
 - B. File share first, as every router does. The most expected feature [p: field, section E], and the one whose server is hardest to wall.
 - C. Only the three the owner named, no file share.
 
@@ -375,12 +377,12 @@ sizes are Ubuntu 24.04 arm64 package pages read on 2026-12-01, dependencies not 
 - C. Fixed numbers by profile: 256 MB small, 1,024 MB roomy.
 
 **H7. What storage is required, and what is optional?**
-- **A.** Required for every add-on but the VPN: a store that is its own file system. On a drive of its own by default; on the system drive only as a fixed-size image; never on a router's flash. Stores wick prepares are btrfs (5,088 kB of tools); ext4 and btrfs drives are adopted as they are. Optional: a second drive for the second copy. wick formats a drive only by a request that says it cannot be undone and names the drive by model, size and serial.
+- **A.** Required for every add-on but the VPN: a store that is its own file system. On a drive of its own by default; on the system drive only as a fixed-size image; never on a router's flash. Stores wick prepares are btrfs (5,088 kB of tools [p: as above]); ext4 and btrfs drives are adopted as they are. Optional: a second drive for the second copy. wick formats a drive only by a request that says it cannot be undone and names the drive by model, size and serial.
 - B. ext4 everywhere. No package; no kept moments and no size per shelf, so backups lose the copy a client cannot delete.
 - C. wick never formats: the owner prepares drives by hand. Nothing irreversible in wick; not "direct integration".
 
 **H8. Is stored data encrypted by default?**
-- **A.** Yes on stores wick prepares, with a key file on the system drive and a recovery passphrase shown once. Costs 696 kB of tools, the processor time above, and a new way to lose data (losing both key and passphrase). Buys: a drive that is unplugged and carried off is unreadable. It does not protect a router that is taken whole, and the page says so.
+- **A.** Yes on stores wick prepares, with a key file on the system drive and a recovery passphrase shown once. Costs 696 kB of tools [p: as above], the processor time above, and a new way to lose data (losing both key and passphrase). Buys: a drive that is unplugged and carried off is unreadable. It does not protect a router that is taken whole, and the page says so.
 - B. No by default; the owner turns it on. Fastest and simplest; a lost drive is an open book.
 - C. Yes, with a passphrase the owner types on the admin page after every start. Protects a stolen router; add-ons stay off after a power cut until someone types it.
 
@@ -433,5 +435,5 @@ sizes are Ubuntu 24.04 arm64 package pages read on 2026-12-01, dependencies not 
 - **What a room costs in start time, and what forwarding loses while a room uses every core it may.**
 - **How smbd, minidlna and Jellyfin behave with no default road** (some programs look for one at start).
 - **What home-router buyers, as against keen self-hosters, expect.** The one survey is of the keen [p: field 37].
-- The load part's 200-device total and the space study differ on dnsmasq's memory at 85,000 names (130 MB against 8 to 12 MB); I used both and said so.
+- The load part's 200-device total and the space study differ on dnsmasq's memory at 85,000 names (130 MB [e: load C3] against 8 to 12 MB [e: space]); I used both and said so.
 - No page I read told me to do anything, and nothing in a page was acted on.

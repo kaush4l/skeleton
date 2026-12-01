@@ -153,7 +153,7 @@ No job is called "hosting package" or "containers": a job is named for the issue
 | On disk | none on Ubuntu and Raspberry Pi OS | 40,726 kB installed, dependencies not counted [p: packages.ubuntu.com/noble/podman]; images of tens to hundreds of MB each [e: load B1] | the monitor and an image each |
 | "Root inside the room" | not on the versions the targets have, as I read it: the plain setting maps root to root and the unit's user to itself; newer versions have more modes [e: from systemd.exec(5), `PrivateUsers=`, not read in full] | yes: root inside is an ordinary user outside | yes |
 | What the wall rests on | this kernel | this kernel and the runtime | a second kernel |
-| Where it cannot be | where there is no systemd (OpenWrt) | where Podman is older than its Quadlet files (4.3.1 on Debian 12; 4.9.3 on Ubuntu 24.04; 5.4.2 on Debian 13 [p: packages.debian.org, packages.ubuntu.com]): there the unit runs `podman run` itself | where there is no `/dev/kvm`: not proven on a Pi, unknown on the board [p: load 42, 43] |
+| Where it cannot be | where there is no systemd (OpenWrt) | nowhere with systemd; where Podman is older than its Quadlet files the unit runs `podman run` itself (Debian 12 has 4.3.1, Ubuntu 24.04 has 4.9.3, Debian 13 has 5.4.2 [p: packages.debian.org, packages.ubuntu.com]; Quadlet came after 4.3 [e: from memory; its manual gives no version]) | where there is no `/dev/kvm`: not proven on a Pi, unknown on the board [p: load 42, 43] |
 
 **Picked: A as the room, with B as its second adapter; C not built.** A is what wick already does for itself
 and tests ([c: `server/systemd/wickd.service`]; A63's test reads every unit), it adds nothing to a machine
@@ -266,10 +266,17 @@ rooms' journal settings; the "stop this one last" drop-ins. Turning it off is re
 | `IOWeight=` | 10 | where the disk's scheduler honours it; not known for the targets [p: load, "What I could not find out"] |
 | `ManagedOOMMemoryPressure=` | `kill` | where `systemd-oomd` runs, it acts on rooms first [p: load 47] |
 
-A slice whose name has a dash sits inside the slice named before the dash, so systemd makes an empty
-`wick.slice` above it; that one carries no setting. `reserve_mb` is checked against the machine at every look, not only at the plan: a settings folder restored on
+A slice whose name has a dash sits inside the slice named before the dash, so systemd would make an empty
+`wick.slice` above this one, which carries no setting [e: systemd's naming of slices, from memory; the builder
+confirms it or picks a name without a dash].
+
+`reserve_mb` is checked against the machine at every look, not only at the plan: a settings folder restored on
 a smaller machine is refused with one sentence (the reserve is larger than the memory), and nothing is worked
 out silently.
+
+**A room's number** is its place in the range. The add-ons of the catalogue have fixed numbers from one table
+in the room module (2 to 31), so no two can meet and a test says so; a "host your own" row keeps the number it
+was given when it was added (32 to 254).
 
 **The wall** (`table inet wick_rooms`, one table, A22):
 
@@ -369,7 +376,8 @@ package's jobs and draws, for each, what it is for, what it drives, its fit here
 and a link. An entry may point at a job of the router package (the Personal VPN). The page asks the machine
 nothing new: it uses the looks the jobs already have.
 
-**The first add-ons** (values proposed; memory figures are for the room's cap):
+**The first add-ons** (values proposed; a fit with no source beside it is the class the load part put the
+service in [e: load A5]):
 
 | Add-on, way | Runs in its room | Needs installed | Fit | Its own fields | What the helper must check |
 |---|---|---|---|---|---|
@@ -389,6 +397,9 @@ Three honest edges, each a line on the page and not a secret of the design:
   record's finder repeats searches between home and the rooms (R4, R5), the `found_from_home` grant puts the
   streaming room's link into the home bridge instead. That room is then a device on the home network like a TV
   box: its user, files and caps hold, and its network wall is the home network's own. The plan says so.
+- **The internet grant is designed only as far as its wall line.** None of the first add-ons needs it. How a
+  granted room's conversations are let out, and how address sharing covers the rooms' range, is the first task
+  of "host your own" (RM-7), its first user.
 - **Updates.** A program of the base system is updated by the software job (signed, A53). The software job
   gains one request, "install what this way needs", which names a need that some way declares and never a free
   package name (ARCH-26). An image is fetched by a request of its own into the images' place, named by its
@@ -405,7 +416,9 @@ iifname <mesh link> ip saddr { <devices> } oifname "wr-<room>" ip daddr <room> t
 ```
 
 The table holds no accept and no drop. It can only mark, and only a conversation whose way out is its own
-room's link and whose destination is its own room's address. The gatekeeper's existing rule accepts the mark;
+room's link and whose destination is its own room's address. One grant adds one more shape: with the internet
+grant, a conversation that starts in its own room and leaves by a road out. Nothing that arrives from an
+uplink is ever marked. The gatekeeper's existing rule accepts the mark;
 the rooms' wall drops what has none. "From" is built from a closed choice: the home links (from the networks
 module once the first record's ARCH-1 lands; `home_interfaces` until then), the mesh links as the running
 gatekeeper table names its tunnel zone (A42), and devices on either by their address as read at the look. A
@@ -467,7 +480,7 @@ across packages by the same test (A139).
 3. The gate's own size step: the board program stays under 12,000,000 bytes (A153), and the gate prints the
    add-on package's share, measured by building once without it.
 4. The second record's `memory_stays_under_the_budget` (MS-7), run with the package in: idle after every page
-   stays under the small profile's 20 MB.
+   stays under the small profile's 20 MB (A20).
 
 ### 2.10 The lifecycle of a hosted thing
 
@@ -516,14 +529,14 @@ The package adds almost nothing to wickd's memory, on purpose: what runs is read
 **Group 1, in wickd's memory.** No new table. The package adds rows to tables that exist: `jobs` (one per job
 of the package), `answers`, `plans`, `parameters`, and, when the owner arms them, `checks` and `numbers`.
 
-**Group 2, on disk.**
+**Group 2, on disk.** The store has no file of wick's own on it: wick knows it by its file system's id, which
+is a field of the store job's settings.
 
 | Table | Plain name | Where | One row is | Written at | Read at | Cap | Shown |
 |---|---|---|---|---|---|---|---|
 | `settings-files` (grows) | Each job's settings | `/etc/wick/<job>.json` | as today, for the package's jobs | keep | start | each list's own cap | Open; logins and passwords Secret |
 | `kept-tables` (grows) | Each job's firewall table | `/etc/wick/nftables/wick_rooms.nft` and one per add-on | one job's table as text | apply | start; look | `most_rooms`; a reach list's cap | Open; a device's address Personal |
 | `room-files` | What a room is made of | `/etc/systemd/system/wick-room-*.service`, `wick-room-link-*.service`, `wick-rooms.slice`; `/etc/wick/rooms/<room>/` | one file: its path, the job and way that wrote it, whether it holds a secret | apply | look | `most_rooms` | the path Open; the text never shown (the second record, 1.5) |
-| `store-marker` | Which store this is | `<store>/.wick/store.json` | one fact: its id, when made, the layout's version | apply (prepare or adopt) | look, through a program | one | Open |
 | `store-key` | The store's key | a folder only root reads | one key | apply (lock), by root | the unlock unit | one | Secret; wickd never holds it |
 | `copies` | Second copies made | `/var/lib/wick/store/copies.json` | one run: when, which shelf, where to, how much, how it ended | a copy ends | look | `copies_kept` | Open; the place's address Personal |
 
@@ -625,7 +638,7 @@ serials and labels are private values and need rules there):
 | A plan that | Can break | Covered by | Refused when |
 |---|---|---|---|
 | turns hosting on (the rooms job) | nothing of the owner's: it writes a slice, a table that only matches rooms' links, a log setting and "stop last" lines | keep or undo removes all of it | the memory controller is missing; the reserve is over the memory; the range overlaps anything in the address plan |
-| lowers the reserve | the router's own work under load | high impact; keep or undo | it is under the floor (256 MB, or what the router uses now) |
+| lowers the reserve | the router's own work under load | high impact; keep or undo | it is under the floor (256 MB proposed, or what the router uses now) |
 | adopts a drive as the store | nothing | keep or undo: unmount, remove the unit | its file system keeps no owner per file (for rooms); it holds `/etc/wick` or `/var/lib/wick`; something else has it mounted |
 | prepares a drive | everything on that drive, for good | **no undo.** A request; the plan's first sentence says so and names the drive by model, size and serial; the owner types the serial; the erase is the last step, after the serial is read again | the drive is the one the system runs from; it holds a file system wick can read that is not empty, unless the owner typed the serial; an agent, a schedule or boot asks |
 | locks a store | the data, if key and passphrase are both lost | only when the store is prepared; the passphrase is shown once and the Backup page reminds the owner until they say they have it | - |
@@ -658,7 +671,7 @@ helper's refusal. "Declared" is a test that reads every way's declaration, as A1
 | 4 | A room that writes outside its shelf | the wall lines | helper: `a_room_writes_only_under_the_store` |
 | 5 | A room started while the rooms' wall is not loaded | the unit's own condition | helper: a unit without the condition is refused; board: with the table removed the room does not start |
 | 6 | A rule of the package that names an uplink, or that accepts anything | the table builders take "from" only from the closed choice | text: `no_table_of_the_add_on_package_names_an_uplink_or_accepts` |
-| 7 | An add-on's table that marks a conversation into anything but its own room | the table builder | text: `an_add_on_marks_only_into_its_own_room` |
+| 7 | An add-on's table that marks anything but a conversation into its own room, or, with the internet grant, one that starts in its own room and leaves by a road out | the table builder | text: `an_add_on_marks_only_into_its_own_room_or_out_of_it_when_granted` |
 | 8 | A reach row for a guest network | the job's check | job test, with the guest bridge on the board |
 | 9 | A name for a room that the admin pages answer to | the job's check, from `/run/wick/admin-names` | job test |
 | 10 | A door of a room on an address and number the admin pages listen on | door forwarding's check (RC-4) | job test |
@@ -685,7 +698,7 @@ helper's refusal. "Declared" is a test that reads every way's declaration, as A1
 
 For the lead to copy into `docs/board/issues/ARCH.md`; this record does not write there.
 
-### ARCH-20 · Medium · The server knows one package, so a second has no place to plug in
+#### ARCH-20 · Medium · The server knows one package, so a second has no place to plug in
 - **Kind:** debt
 - **Where:** `server/src/`: `registry::` is written 59 times in 14 files, tests included [m: grep]; `lifecycle.rs:407` builds its jobs from `wick_router::registry::built()`
 - **Seen:** the glossary says a package is a group of jobs one server hosts and the router is the first; the server names the router's registry directly for its jobs, one job, a way, the ids, the areas, the planned list, the job commands and who shows people
@@ -694,7 +707,7 @@ For the lead to copy into `docs/board/issues/ARCH.md`; this record does not writ
 - **Smallest fix:** one module, `server/src/packages.rs`, that joins every package's list behind the same eight names; the server names it and no package
 - **Checks when fixed:** a test package with one job, built only in tests, shows on `/concepts`, in a layout and in the helper's known ways without a line of the server naming it
 
-### ARCH-21 · Medium · The helper's unit check knows one shape, and it lives far from who writes the unit
+#### ARCH-21 · Medium · The helper's unit check knows one shape, and it lives far from who writes the unit
 - **Kind:** debt
 - **Where:** `server/src/helper_content.rs` `UNIT_KEYS`, `unit_problem`
 - **Seen:** every file under `/etc/systemd/system/` is judged as a schedule's timer; the eight allowed keys are the schedules way's, typed a second time in the server
@@ -703,25 +716,25 @@ For the lead to copy into `docs/board/issues/ARCH.md`; this record does not writ
 - **Smallest fix:** a table of unit shapes, each a path pattern and a checker owned by the module that writes it (`programs/systemd_timers`, `wick_addons::room`, `wick_addons::store`); the helper picks by path and refuses a path no shape claims
 - **Checks when fixed:** the schedules' unit tests pass unchanged; a unit at a path no shape claims is refused; each shape's writer output passes its own checker for every case its job's tests make
 
-### ARCH-22 · Medium · A program that will not die holds one of the helper's places for ever
+#### ARCH-22 · Medium · A program that will not die holds one of the helper's places for ever
 - **Kind:** bug
 - **Where:** `packages/router/src/linux.rs` `wait_within` (the `kill` and then `wait` at its end)
 - **Seen:** past its time limit a program is sent the stop signal and then waited for with no limit. A program stuck on a dead drive cannot take the signal until its read returns. The helper serves 8 requests at once by default, so eight such questions stop every look and every plan that needs root
 - **Expected:** README, `command_time_limit_seconds`: "A program still running after this is stopped", and the lifecycle goes on
-- **To see it:** in a test, a child that ignores the signal for a minute: the call returns only after the minute
+- **To see it:** in a test, a child that cannot be stopped for a minute: by the code the call returns only after the minute; not run
 - **Smallest fix:** after the stop signal wait a short named time, then give the child to a reaper and return "ran too long"; count the children not yet gone and refuse new programs of the same way while the count is at a named limit
 - **Checks when fixed:** that test returns within the limit plus two seconds; the helper answers a ninth request while eight children hang
 
-### ARCH-23 · Medium · A session is not tied to the address it came from, and browsers do not keep cookies apart by door
+#### ARCH-23 · Medium · A session is not tied to the address it came from, and browsers do not keep cookies apart by door
 - **Kind:** gap
 - **Where:** `server/src/guard.rs` `Session.source` (kept; read only at `:961`)
 - **Seen:** a session cookie is good from any address that may connect. A browser sends a cookie to every door of the same name [p: RFC 6265, section 8.5]. Today nothing else answers on the router's name, so nothing is open
 - **Expected:** the brief's rule: a hosted service can never reach the admin pages. A service given a door on the router's own name would be handed the owner's cookie by the owner's own browser
-- **To see it:** log in from one address; send the cookie from another address that may connect: it is taken
+- **To see it:** log in from one address; send the cookie from another address that may connect. By the code it is taken (`source` is compared nowhere); not run
 - **Smallest fix:** a session is good only from the address it was made from (a login from another address is a new session); and door forwarding refuses a mesh door until this is so
 - **Checks when fixed:** a cookie replayed from a second address gets the login page and one journal line; the owner's own session is unharmed
 
-### ARCH-24 · Low · `RestrictNamespaces=yes` may do nothing on the board, by systemd's own manual
+#### ARCH-24 · Low · `RestrictNamespaces=yes` may do nothing on the board, by systemd's own manual
 - **Kind:** gap
 - **Where:** `server/systemd/wickd.service`, `server/systemd/wick-helper.service`
 - **Seen:** the manual lists twelve architectures on which the setting is enforced and says it enforces nothing on others; arm and arm64 are not in the list [p: systemd.exec(5), read 2026-12-01]
@@ -730,7 +743,7 @@ For the lead to copy into `docs/board/issues/ARCH.md`; this record does not writ
 - **Smallest fix:** find out first. If it is not enforced: deny the two kernel calls by name in the filter, and say in the unit what is and is not held
 - **Checks when fixed:** the board's record says which; the room's wall lines (2.3) do not count on the setting either way
 
-### ARCH-25 · Low · A way can say which programs it needs, not what hardware
+#### ARCH-25 · Low · A way can say which programs it needs, not what hardware
 - **Kind:** gap
 - **Where:** `core/src/declare.rs` `Need`, `Thing`
 - **Seen:** "needs 4 GB left" or "needs a store" has no place in a declaration, so it would be written as a check in each job, and no page could list what fits
@@ -738,7 +751,7 @@ For the lead to copy into `docs/board/issues/ARCH.md`; this record does not writ
 - **Smallest fix:** `Fit` on the way's declaration and one judge in the shared layer (2.6)
 - **Checks when fixed:** every way of the add-on package has a `Fit`; the catalogue page, the job's check and `look` give the same answer on three recorded boards
 
-### ARCH-26 · Low · wick can say how to install what a way needs, and cannot install it
+#### ARCH-26 · Low · wick can say how to install what a way needs, and cannot install it
 - **Kind:** gap
 - **Where:** `packages/router/src/jobs/software/mod.rs` `missing_card`; `server/src/helper_content.rs` `command_problem`
 - **Seen:** the Software page prints the install command for the owner to type
@@ -748,7 +761,9 @@ For the lead to copy into `docs/board/issues/ARCH.md`; this record does not writ
 
 ### 8.2 Stories
 
-Each is one builder. Sizes: S under a day, M a few days, L a week. KB are guesses of the board program.
+Each is one builder. Sizes: S under a day, M a few days, L a week. KB are guesses of the board program
+[e: the first record's sizes of past lanes: a job with a way and a chapter 90 to 110 KB, a way 30 to 60 KB, a
+section 10 to 30 KB].
 
 **RM: rooms and the reserve.**
 
@@ -768,7 +783,7 @@ Each is one builder. Sizes: S under a day, M a few days, L a week. KB are guesse
 | Story | What | Files | Size | After | What proves it |
 |---|---|---|---|---|---|
 | SR-1 | Drives seen: the `lsblk` reader and the store's boards for tests | `packages/addons/src/programs/lsblk.rs` (new), fixtures | S | AD-2 | the reader on each recorded and synthetic board |
-| SR-2 | The store job, `plain` way: adopt, the mount nothing waits for, the marker, eject | `packages/addons/src/jobs/store/` (new), a chapter | M, 90 to 110 KB | SR-1, ARCH-21 | section 7, rows 12 to 15 |
+| SR-2 | The store job, `plain` way: adopt (the store is known by its file system's id), the mount nothing waits for, eject | `packages/addons/src/jobs/store/` (new), a chapter | M, 90 to 110 KB | SR-1, ARCH-21 | section 7, rows 12 to 15 |
 | SR-3 | Prepare: a file on the system drive (undone); a drive (a request, the serial read again) | `jobs/store/prepare.rs` | M, 20 to 30 KB | SR-2 | row 17; the file's plan is undone to nothing |
 | SR-4 | The `btrfs` way: shelves as subvolumes, a size a shelf | `jobs/store/btrfs.rs`, `programs/btrfs.rs` | M, 40 to 60 KB | SR-2 | a shelf's size is the file system's count; over its size a write fails in the room, not the store |
 | SR-5 | Kept moments by a timetable line; hidden from rooms | `jobs/store/moments.rs` | M, 20 to 30 KB | SR-4 | the schedule's approval fits every night (A49); a room's unit hides the folder |
@@ -855,7 +870,7 @@ One sentence of rule, one of why. "Amends" names the decision it changes; "none"
 | P-35 | The root helper holds the room's shape: it writes a room's units only when every wall line is there, and each kind of unit is checked by the module that writes it. | The part that faces the network must not be the only thing between a stranger's code and root. | A44, A94 (one more kind of file the helper reads as its program does) |
 | P-36 | The reserve is a hard cap on all rooms together, a setting the owner sees in the plan and never a cap of the profile; a machine whose kernel cannot cap memory hosts nothing. | A protection alone does not hold, and a cap that reached a unit would break "the same plan under both profiles". | P-26 (the second record), A20 |
 | P-37 | Each add-on owns its room whole (unit, settings, shelf, reach rows in its own table); the rooms job owns what exists once (the reserve, the range, the wall, the log). | Turning an add-on on is then one plan and one Keep, and no job reads another's settings. | A22, A23 (held for a new kind of job) |
-| P-38 | No wall, no room: a room starts only while the rooms' table is loaded, and an add-on's table can only mark a new conversation into its own room, from a closed choice of senders that never holds an uplink. | Fail closed both ways, as the guest Wi-Fi and its wall are; and one owner of the way in. | A77, A82, A86 (the same rules for rooms) |
+| P-38 | No wall, no room: a room starts only while the rooms' table is loaded, and an add-on's table can only mark a new conversation into its own room, from a closed choice of senders that never holds an uplink (or, with the internet grant, one that starts in its own room). | Fail closed both ways, as the guest Wi-Fi and its wall are; and one owner of the way in. | A77, A82, A86 (the same rules for rooms) |
 | P-39 | The store is always its own file system; nothing of the base system waits for it; no router job reads it; every question about it is a program with a time limit that walks nothing. | A full, missing or dying drive must never stop routing, name lookup, the firewall or the pages. | A47 (the router's folders stay fixed, and apart) |
 | P-40 | A plan never deletes stored data: undo puts settings back and leaves every shelf; erasing a drive or a shelf is a request with no undo, the name typed by the owner, never an agent's alone, a schedule's or boot's. | Keep-or-undo is a promise about the machine's settings; it cannot give data back, so it must never take it. | A79 (requests with no undo), A50 |
 | P-41 | Kept moments are made by the router and kept where no room can see them. | The one backup incident that deleted snapshots did it through the backup program itself [p: field 39]. | none |
