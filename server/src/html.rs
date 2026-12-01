@@ -2385,6 +2385,15 @@ mod tests {
         assert!(rules_for("svg.timeline .signal-drop").contains("fill: var(--received)"));
         assert!(rules_for("svg.timeline .slowdown").contains("fill: var(--warning)"));
         assert!(rules_for("svg.timeline .outage").contains("fill: var(--problem)"));
+        // UX-20's rest: the swatch at the start of each drop in the monitor's
+        // list is its lane's colour, in wick's look and in the skins' base.
+        assert!(rules_for(".swatch").contains("width: 8px"));
+        assert!(rules_for(".swatch.signal-drop").contains("background: var(--received)"));
+        assert!(rules_for(".swatch.slowdown").contains("background: var(--warning)"));
+        assert!(rules_for(".swatch.outage").contains("background: var(--problem)"));
+        for rule in [".swatch.outage{background:var(--problem)}", ".swatch.slowdown{background:var(--warning)}", ".swatch.signal-drop,.swatch.rate-drop{background:var(--sent)}"] {
+            assert!(BASE.contains(rule), "the skins' base has {rule}");
+        }
     }
 
     /// UX-21: every state of a control is finished: a disabled row of

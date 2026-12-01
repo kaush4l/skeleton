@@ -1491,6 +1491,11 @@ svg.timeline .slowdown { fill: var(--warning) }
 /* Three hues for three kinds of drop: an outage red, a slowdown amber, a
    signal or rate drop the blue of what comes in. */
 svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--received) }
+/* The swatch before each drop in the monitor's list: its lane's colour. */
+.swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; align-self: center }
+.swatch.outage { background: var(--problem) }
+.swatch.slowdown { background: var(--warning) }
+.swatch.signal-drop, .swatch.rate-drop { background: var(--received) }
 
 /* A badge and its sentence (a drop, a banner): from 560 px the sentence
    wraps beside its badge; on a phone it takes the full width under it. */
