@@ -1557,6 +1557,21 @@ also still waits for its board check: PPPoE and the VLAN profile on NetworkManag
 taking the file, NetworkManager honouring WireGuard's own road map, and the gatekeeper's marks on
 nft 1.0.9.
 
+### 3.4 Drop-in for DD-WRT (A146, 2026-12-01)
+
+Added by the drop-in plan ([dropin/dd-wrt.md](dropin/dd-wrt.md)); nothing above changed.
+
+| Item | Job › section | Status |
+|---|---|---|
+| Settings from DD-WRT (`nvram show` text or `nvrambak.bin`) | backup (a link on its page) → `/import/dd-wrt`; MCP `import_dd_wrt` (scope plan) | built: 47 names plus about 23 per radio fill 54 fields of 13 jobs, one plan per job, never applied unseen; every other name listed with why (dropin/dd-wrt.md 10) |
+| A wick image per router model (flash, keep working, a way back) | the hardware layer, not a job | not built: base, devices and first targets proposed (dropin/dd-wrt.md 4 to 7, 9) |
+| One-step install as a service (`wickd install`, a `.deb`, an image recipe) | wickd, not a job | not built: compared, `wickd install` proposed (dropin/dd-wrt.md 2) |
+
+The 20 DD-WRT items not planned (2.1) and the checklist's 13 not planned, 11 partial and 5
+designed-only rows (3.3), classified for a drop-in claim: 9 needed (each with a proposal), 7
+later, 3 not needed (DD-WRT lacks them too), the rest rightly never
+([dropin/dd-wrt.md 8](dropin/dd-wrt.md#8-the-parity-gaps-for-a-drop-in-claim)).
+
 ---
 
 ## 4. Build order

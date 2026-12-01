@@ -264,3 +264,14 @@ learners can look it up.
 | **other end** | peer (WireGuard) | One device at the far end of a tunnel, with its public key and the addresses it may use. |
 | **full tunnel** | AllowedIPs `0.0.0.0/0` / `::/0`, or an exit node | A tunnel that carries all the router's internet traffic; it needs its own switch. |
 | **exit node** | Tailscale exit node | Another Tailscale device the router's whole internet goes out through. |
+
+## Words added by the drop-in plan (2026-12-01)
+
+| Plain word | Expert term | Meaning |
+|---|---|---|
+| **drop-in** | drop-in replacement firmware | wick flashed onto a router that ran DD-WRT, keeping its jobs and the owner's settings; only the hardware layer changes per model (A146, `docs/dropin/dd-wrt.md`). |
+| **flashing** | firmware flashing | Writing a whole firmware image into the router's own flash memory, through its upgrade page or its bootloader's recovery (TFTP). |
+| **hardware layer** | board support: kernel, device tree, flash layout, switch, radio calibration, image format, recovery | What changes per router model under the jobs and ways. |
+| **nvram** | DD-WRT nvram (name=value store) | Where DD-WRT keeps every setting as `name=value`; `nvram show` prints them, Administration › Backup saves them as `nvrambak.bin`. |
+| **settings from DD-WRT** | settings import | DD-WRT's nvram read into each job's form and shown as one plan per job, never applied unseen (`/import/dd-wrt`, the MCP tool `import_dd_wrt`, `packages/router/src/dropin/`). |
+| **left out** | not imported, with a reason | A DD-WRT setting that did not come across, listed by name with why; its value is never shown. |
