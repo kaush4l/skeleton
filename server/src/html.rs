@@ -1487,21 +1487,12 @@ fn minify(css: &str) -> String {
     tight
 }
 
-/// The countdown on the keep banner. Without it the page still shows the
-/// seconds left when it was drawn; with it, the number counts down and the
-/// page reloads at zero to show the undo, at its title (`#main`). The
-/// banner sits in a labelled `<aside>` with no live region, so a screen
-/// reader is not told the number every second; once, at
-/// [`KEEP_WARNING_SECONDS`] left, the polite region `#keep-warning` says
-/// what is about to happen (UI-30, WCAG 2.2.1).
-pub const KEEP_SCRIPT: &str = "\
-document.addEventListener('DOMContentLoaded',function(){\
-var p=[].slice.call(document.querySelectorAll('aside.banners p')).filter(function(e){return /\\? \\d+ s left$/.test(e.textContent)})[0];\
-if(!p){return}var n=parseInt(p.textContent.match(/(\\d+) s left$/)[1],10);\
-var w=document.getElementById('keep-warning'),said=false;\
-setInterval(function(){n=Math.max(0,n-1);p.textContent=p.textContent.replace(/\\d+ s left$/,n+' s left');\
-if(w&&!said&&n<=+w.dataset.at){said=true;w.textContent=w.dataset.say}\
-if(n===0){setTimeout(function(){history.replaceState(null,'','#main');location.reload()},1500)}},1000);});";
+/// The countdown on the keep banner (`keep.js`, served as `/keep.js`):
+/// without it the page still shows the seconds left when it was drawn;
+/// with it, the number counts down, a screen reader is told once at
+/// [`KEEP_WARNING_SECONDS`] left (UI-30), and at zero the page reloads at
+/// its title to show the undo.
+pub const KEEP_SCRIPT: &str = include_str!("keep.js");
 
 /// How many seconds before the keep window ends a screen reader is told,
 /// once, that time is nearly up (UI-30): long enough to find Keep.
@@ -2092,7 +2083,7 @@ mod tests {
         assert!(out.contains(&format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{region}")), "{out}");
         frame.countdown = false;
         assert!(!page("Status", &frame, &Node::column(vec![Node::title("Status")])).contains("keep-warning"), "no countdown, no warning");
-        for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null,'','#main')"] {
+        for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null, '', '#main')"] {
             assert!(KEEP_SCRIPT.contains(part), "the script has {part}");
         }
         for css in [STYLE, BASE] {
