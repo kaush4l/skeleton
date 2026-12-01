@@ -29,6 +29,7 @@
 
 use std::net::IpAddr;
 
+use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Step};
 
 use super::{forced, DomainServer, LocalName, Seen, Server, Settings, CHECK_COPY, DROP_IN, HOME_ARPA, HOSTS_FILE, NAMES_REMEMBERED};
@@ -36,7 +37,43 @@ use crate::net::{DomainName, HostName};
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
 use crate::programs::dnsmasq_build::{self, Build};
 use crate::programs::nft::{self, TableState};
-use crate::programs::{hostname, ip, resolvectl, timedatectl};
+use crate::programs::{hostapd, hostname, ip, nmcli, resolvectl, timedatectl};
+
+/// What every dnsmasq way of this job changes after its own drop-in line:
+/// wick's folders and the drop-in, the bridge and its access points brought
+/// up again, the pool's own dnsmasq, and forced DNS (ARCH-18: named once).
+pub const DNSMASQ_CHANGES: &[Change] = &[
+    dnsmasq::MAKE_HOSTS_DIR,
+    dnsmasq::MAKE_DHCP_HOSTS_DIR,
+    dnsmasq::WRITE_DROP_IN,
+    nmcli::BRING_UP,
+    hostapd::RESTART,
+    dnsmasq::RESTART_POOL_UNIT,
+    forced::WRITE_CHECK,
+    forced::CHECK,
+    forced::WRITE_TABLE,
+    forced::LOAD,
+    forced::REMOVE,
+];
+
+/// A dnsmasq way's own setting: the home network's NetworkManager profile.
+/// Kept in `name-lookup.json` under `way_settings`; empty means `wick-lan`.
+/// Both ways have it (ARCH-18: named once).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    pub profile: String,
+}
+
+impl Own {
+    pub fn profile(&self) -> &str {
+        if self.profile.is_empty() {
+            dnsmasq::DEFAULT_PROFILE
+        } else {
+            &self.profile
+        }
+    }
+}
 
 /// The root zone's trust anchors (key tag, and the SHA-256 digest of the
 /// key; algorithm 8, RSA/SHA-256, digest type 2), as IANA publishes them in
