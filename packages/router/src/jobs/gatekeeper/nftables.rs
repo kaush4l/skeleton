@@ -1254,7 +1254,10 @@ fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str, wireguard: &[WireG
         }
     }
     for door in &s.open_doors {
-        c.rule(&format!("iifname {uplink} {} accept", door.protocol.nft_dport(door.ports)), &format!("a door you opened: {}", door.line()));
+        c.rule(
+            &format!("iifname {uplink} {} accept", door.protocol.nft_dport(door.ports)),
+            &format!("{}: {}", firewall::OPENED_DOOR, door.line()),
+        );
     }
     if s.log_drops {
         c.rule(&format!("iifname {uplink} {}", log_words(s, "in")), "log the strangers turned away below");

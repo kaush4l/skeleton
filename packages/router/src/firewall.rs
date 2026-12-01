@@ -382,6 +382,13 @@ pub const WICK_MARK_MASK: u32 = 0xff00_0000;
 /// value is a [`RoadMark`] from 1 to 7 shifted into these bits.
 pub const ROAD_MARK_MASK: u32 = 0x0700_0000;
 
+/// The words that mark a door the owner opened on the router itself: the
+/// gatekeeper writes them as the start of that door's rule comment in its
+/// `input` chain (`a door you opened: tcp 443`), and hosting reads them from
+/// the running rules (a machine fact, A23) to know whether the router can
+/// answer for its public name (K-78).
+pub const OPENED_DOOR: &str = "a door you opened";
+
 /// The one bit that says "the owner opened a door for this" on an IPv6
 /// connection that is not address-shared (a pinhole: door forwarding sets
 /// it on the connection, the gatekeeper's forward chain lets such
@@ -532,6 +539,20 @@ mod tests {
             assert!(IfName::parse(bad).is_err(), "{bad:?}");
         }
         assert!(serde_json::from_str::<IfName>("\"br wick\"").is_err(), "a hand-edited file cannot carry a bad name");
+    }
+
+    /// K-78: the words that mark a door the owner opened on the router are
+    /// written once, here; the gatekeeper writes them and hosting reads
+    /// them, each through [`OPENED_DOOR`].
+    #[test]
+    fn the_words_for_a_door_you_opened_are_written_only_here() {
+        let quoted = ["\"a door", " you opened"].concat();
+        let elsewhere: Vec<String> = production_code()
+            .into_iter()
+            .filter(|(name, code)| !name.ends_with("/firewall.rs") && code.contains(&quoted))
+            .map(|(name, _)| name)
+            .collect();
+        assert!(elsewhere.is_empty(), "name it firewall::OPENED_DOOR instead: {elsewhere:?}");
     }
 
     /// Every `.rs` file under `src/`, with its code up to its tests.
