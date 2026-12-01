@@ -812,22 +812,25 @@ fn web_server(
 ) -> Result<actix_web::dev::Server, String> {
     let request_limit = limits.request_limit;
     let (shared, counted) = (wick.clone(), Arc::clone(&wick.steady));
-    let mut server = HttpServer::new(move || app(shared.clone(), request_limit))
-        .on_connect(move |io, extensions| {
-            slots.on_connect(io, extensions);
-            if extensions.contains::<guard::Slot>() {
-                steady::on_connect(io, extensions, &counted);
-            } else {
-                counted.closed_at_once();
-            }
-        })
-        .workers(limits.workers)
-        .max_connections(limits.most_connections)
-        .client_request_timeout(limits.request_timeout)
-        .client_disconnect_timeout(limits.disconnect_timeout)
-        .keep_alive(limits.keep_alive)
-        .shutdown_timeout(limits.stop_wait.as_secs())
-        .worker_max_blocking_threads(limits.blocking_threads);
+    let mut server = HttpServer::new(move || {
+        steady::watch_worker(&shared.steady);
+        app(shared.clone(), request_limit)
+    })
+    .on_connect(move |io, extensions| {
+        slots.on_connect(io, extensions);
+        if extensions.contains::<guard::Slot>() {
+            steady::on_connect(io, extensions, &counted);
+        } else {
+            counted.closed_at_once();
+        }
+    })
+    .workers(limits.workers)
+    .max_connections(limits.most_connections)
+    .client_request_timeout(limits.request_timeout)
+    .client_disconnect_timeout(limits.disconnect_timeout)
+    .keep_alive(limits.keep_alive)
+    .shutdown_timeout(limits.stop_wait.as_secs())
+    .worker_max_blocking_threads(limits.blocking_threads);
     for (address, listener) in listeners {
         let bound = match &tls {
             Some(config) => server.listen_rustls_0_23(listener, config.clone()),

@@ -303,6 +303,27 @@ fn a_client_that_never_reads_its_answers_is_closed_at_the_send_limit_and_others_
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// RUN-6: a request that waits for a busy worker waits before this layer
+/// sees it, so its answer time cannot show the wait; the worker's own
+/// lateness, sampled, does, and is a metric beside the answer times.
+#[test]
+fn the_wait_for_a_busy_worker_is_measured_and_shown() {
+    let mut steady = Steady::new(&wick_core::Tuning::default());
+    steady.wait_every = Duration::from_millis(20);
+    let (wick, folder) = wick_with("web-wait", steady);
+    let running = start(&wick, limits(), 64);
+    let target = target(running.address, &wick);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(wick.steady.waits().highest.is_some_and(|us| us < 50_000), "an idle worker is on time: {:?}", wick.steady.waits());
+    assert_eq!(ask(&mut connect(running.address), &target, "/test/busy?ms=300"), Some(200));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(wick.steady.waits().highest.is_some_and(|us| us >= 250_000), "a worker held 300 ms was late: {:?}", wick.steady.waits());
+    let metrics = wick.steady.metrics();
+    assert!(metrics.iter().any(|m| m.id == "answer_wait_p99"), "the wait is a metric");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_graceful_stop_lets_an_answer_in_flight_finish_within_the_stop_wait() {
     let (wick, folder) = test_wick("web-stop");

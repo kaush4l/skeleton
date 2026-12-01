@@ -26,7 +26,10 @@
 //!    [`watch_panics`] journals it the same way.
 //! 4. **How fast.** Each answer's time, from the moment its request reached
 //!    this layer to the moment its answer was ready, is kept by kind (pages,
-//!    API, MCP, files, logging in) in a bounded [`History`] of the newest
+//!    API, MCP, files, logging in); a request that waits for a busy worker
+//!    waits before it reaches this layer, so each worker's lateness is
+//!    sampled too ([`watch_worker`]) and shown beside them. Each is kept in
+//!    a bounded [`History`] of the newest
 //!    `answer_times_kept`, with counts of refused (4xx) and failed (5xx)
 //!    answers and of connections closed as they opened. The Status page
 //!    shows the usual and the slow ones beside the monitor's cards
@@ -94,6 +97,11 @@ pub const ANSWER_SEND: Parameter = Parameter {
     min: 5,
     max: 600,
 };
+
+/// How often each worker's lateness is sampled: once a second costs one
+/// wakeup a second, and a crowd that keeps the worker busy keeps it late
+/// for far longer than that.
+const WAIT_SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
 /// The longest piece of a path written into the journal.
 const LONGEST_PATH_SHOWN: usize = 80;
@@ -205,6 +213,12 @@ pub struct Steady {
     panics: AtomicU64,
     /// Connections closed because an answer was not taken in time.
     not_taken: AtomicU64,
+    /// How often a worker's lateness is sampled ([`watch_worker`]).
+    pub wait_every: Duration,
+    /// How late each worker turned to its work, newest first, in
+    /// microseconds: a request arriving then waited that long before this
+    /// layer saw it, a wait its answer time does not hold (RUN-6).
+    waits: Mutex<History>,
     /// Each place that panicked, and the minute it was last journaled.
     journaled: Mutex<HashMap<String, u64>>,
 }
@@ -230,6 +244,8 @@ impl Steady {
             cut: AtomicU64::new(0),
             panics: AtomicU64::new(0),
             not_taken: AtomicU64::new(0),
+            wait_every: WAIT_SAMPLE_EVERY,
+            waits: Mutex::new(History::new(kept)),
             journaled: Mutex::new(HashMap::new()),
         }
     }
@@ -292,6 +308,11 @@ impl Steady {
         (self.closed_at_once.load(Ordering::Relaxed), self.cut.load(Ordering::Relaxed), self.panics.load(Ordering::Relaxed))
     }
 
+    /// How late the workers turned to their work (microseconds).
+    pub fn waits(&self) -> Summary {
+        lock(&self.waits).summary(0)
+    }
+
     /// Connections closed because an answer was not taken in time.
     pub fn not_taken(&self) -> u64 {
         self.not_taken.load(Ordering::Relaxed)
@@ -334,6 +355,21 @@ impl Steady {
                     reading,
                 ));
             }
+        }
+        let waits = self.waits();
+        for (which, value, words) in
+            [("p50", waits.p50, "usual"), ("p95", waits.p95, "long (1 in 20)"), ("p99", waits.p99, "longest (1 in 100)")]
+        {
+            let reading = match value {
+                Some(micros) => Reading::Milliseconds(micros.div_ceil(1000)),
+                None => Reading::Unknown("not sampled yet".into()),
+            };
+            metrics.push(Metric::new(
+                &format!("answer_wait_{which}"),
+                &format!("Waiting before wickd turns to a request: {words}"),
+                &format!("{which} event-loop lag (worker scheduling delay)"),
+                reading,
+            ));
         }
         let total = |pick: fn((u64, u64, u64)) -> u64| KINDS.iter().map(|k| pick(self.counts(*k))).sum::<u64>();
         let (closed, cut, panics) = self.troubles();
@@ -519,6 +555,27 @@ pub async fn steady(
     wick.steady.record(kind, arrived.elapsed(), status, unix_seconds());
     let connection = answer.as_ref().ok().and_then(|r| r.request().conn_data::<Rc<Connection>>().cloned());
     answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, wick.steady.answer_send)))
+}
+
+/// Sample how late this worker turns to its work, every `wait_every`, for
+/// as long as the worker runs. Called as each worker builds its app
+/// (`main.rs`'s `web_server`); a thread starts one sampler only.
+pub fn watch_worker(steady: &Arc<Steady>) {
+    thread_local! {
+        static SAMPLING: Cell<bool> = const { Cell::new(false) };
+    }
+    if SAMPLING.try_with(|on| on.replace(true)).unwrap_or(true) {
+        return;
+    }
+    let steady = Arc::clone(steady);
+    actix_web::rt::spawn(async move {
+        loop {
+            let due = Instant::now() + steady.wait_every;
+            actix_web::rt::time::sleep_until(due.into()).await;
+            let late = u64::try_from(Instant::now().saturating_duration_since(due).as_micros()).unwrap_or(u64::MAX);
+            lock(&steady.waits).push(unix_seconds(), Some(late));
+        }
+    });
 }
 
 /// The piece of an answer handed to the connection at a time: actix's own
@@ -950,7 +1007,19 @@ pub fn card(steady: &Steady) -> Node<Action> {
                 Node::body(failed.to_string()),
             ]
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let waits = steady.waits();
+    let mut rows = rows;
+    rows.push(vec![
+        Node::body("Waiting before wickd turns to a request"),
+        Node::body(waits.read.to_string()),
+        Node::body(ms(waits.p50)),
+        Node::body(ms(waits.p95)),
+        Node::body(ms(waits.p99)),
+        Node::body(ms(waits.highest)),
+        Node::body("–"),
+        Node::body("–"),
+    ]);
     let (closed, cut, panics) = steady.troubles();
     let failed: u64 = KINDS.iter().map(|k| steady.counts(*k).2).sum();
     let verdict =
@@ -958,8 +1027,9 @@ pub fn card(steady: &Steady) -> Node<Action> {
     Node::card(vec![
         Node::heading("How fast wickd answers"),
         Node::body(format!(
-            "The newest {} answers of each kind, timed inside wickd from the moment a request reached it to the moment its answer was ready (the network's own time is not in it).",
-            steady.kept
+            "The newest {} answers of each kind, timed inside wickd from the moment it turned to a request to the moment its answer was ready. Neither the network's time nor a wait for a busy wickd is in them: the last row is that wait, sampled every {} s (how late wickd turned to its work), and a request arriving then waits that long on top of its answer time.",
+            steady.kept,
+            steady.wait_every.as_secs_f32()
         )),
         Node::Table { columns, rows },
         Node::anchor(PICTURES),
@@ -969,7 +1039,7 @@ pub fn card(steady: &Steady) -> Node<Action> {
                 "{closed} connection(s) closed as they opened (an address holding too many, or one that may not connect at all); {cut} answer(s) cut for taking too long; {panics} bug(s) caught, each answered 500 while wickd went on."
             )),
         ]),
-        Node::muted("Expert terms: server-side latency to the response head, nearest-rank percentiles over a ring buffer per route group (core::history); 4xx and 5xx status counts; connections refused by the per-address slots. The same numbers, as metrics: GET /api/wickd."),
+        Node::muted("Expert terms: server-side latency to the response head, excluding queueing before the handler; event-loop lag, sampled; nearest-rank percentiles over a ring buffer per route group (core::history); 4xx and 5xx status counts; connections refused by the per-address slots. The same numbers, as metrics: GET /api/wickd."),
     ])
 }
 
@@ -1002,7 +1072,16 @@ pub mod tests {
             .route("/test/panic", web::get().to(panics))
             .route("/test/panic-in-body", web::get().to(panics_in_body))
             .route("/test/slow", web::get().to(slow))
-            .route("/test/big", web::get().to(big));
+            .route("/test/big", web::get().to(big))
+            .route("/test/busy", web::get().to(busy));
+    }
+
+    /// Holds the worker itself for `?ms=` (a page that wrongly blocks it,
+    /// or a crowd it cannot keep up with): nothing else on it runs.
+    async fn busy(query: web::Query<HashMap<String, u64>>) -> HttpResponse {
+        let hold = query.get("ms").copied().unwrap_or(100);
+        std::thread::sleep(Duration::from_millis(hold));
+        HttpResponse::Ok().body(format!("held the worker {hold} ms"))
     }
 
     /// An answer of `?kib=` KiB (default 256), as large as the largest pages.
@@ -1083,7 +1162,7 @@ pub mod tests {
         assert!(matches!(find("answer_p50_pages"), Some(Reading::Unknown(_))), "no answers yet is not a zero");
         assert_eq!(find("answers"), Some(Reading::Count(1)));
         assert_eq!(find("connections_closed_at_once"), Some(Reading::Count(1)));
-        assert_eq!(metrics.len(), KINDS.len() * 3 + 7);
+        assert_eq!(metrics.len(), KINDS.len() * 3 + 3 + 7);
         assert!(metrics.iter().all(|m| !m.plain.is_empty() && !m.term.is_empty()));
     }
 
