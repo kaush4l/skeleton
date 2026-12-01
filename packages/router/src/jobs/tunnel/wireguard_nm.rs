@@ -40,9 +40,13 @@
 //! password and then removes. Undo removes it with the end.
 //!
 //! **Handing over** ([`Way::HANDOVER`]): to Tailscale, this way's stop takes
-//! the tunnel down and keeps its profile with `autoconnect=false`, so the
-//! private key is still there for a return; from Tailscale, the plan is
-//! this way's usual one (Tailscale keeps running).
+//! the tunnel down and keeps its profile with `autoconnect=false` and a
+//! first line saying it is parked, so the private key is still there for a
+//! return and this way no longer claims the job; from Tailscale, the plan
+//! is this way's usual one, and it must turn the tunnel on (Tailscale keeps
+//! running, untouched). This way says it runs the tunnel while its profile
+//! is up, or while wick's profile file is there and not parked, so a tunnel
+//! the owner turned off is still this way's (round-3 judging, UI3-01).
 //!
 //! What it reads: NetworkManager's profile list (is the profile there,
 //! active, in which file), `ip -j addr` (every other network, for the
@@ -70,6 +74,13 @@ use crate::address_plan::{self, Claim, Prefix};
 use crate::net::{Cidr, DomainName, IfName};
 use crate::programs::keyfile::{self, Keyfile};
 use crate::programs::{ip, nft, nmcli, od};
+
+/// The first line of a profile parked by a handover to another way: the
+/// file stays for its keys, and this way no longer claims the job.
+const PARKED: &str = "Written by wick-router (tunnel, WireGuard), parked: another way does the tunnel job now; kept only for its keys. Readable by its owner only: it holds the private key.";
+
+/// The first line of the profile while this way runs the tunnel.
+const RUNNING: &str = "Written by wick-router (tunnel, WireGuard). Readable by its owner only: it holds the private key.";
 
 /// The profile and interface a new tunnel gets.
 const DEFAULT_PROFILE: &str = "wick-wg0";
@@ -325,6 +336,11 @@ pub struct Own {
     /// stored.
     #[serde(skip)]
     pub new_end: Option<NewEnd>,
+    /// The profile is being parked by a handover to another way: written
+    /// with `autoconnect=false` and a first line that says so, kept only
+    /// for its keys. Never stored.
+    #[serde(skip)]
+    pub parked: bool,
 }
 
 impl Own {
@@ -364,6 +380,9 @@ pub struct FileNow {
     pub peers: Vec<Peer>,
     /// The pre-shared key of each end that has one, by its public key.
     pub shared: Vec<(PublicKey, PresharedKey)>,
+    /// Its first line says it was parked by a handover to another way
+    /// ([`PARKED`]): kept for its keys, not the tunnel wick runs.
+    pub parked: bool,
 }
 
 /// The file holds the private key, so `{:?}` shows only its size.
@@ -420,7 +439,8 @@ impl Facts {
 /// Read the profile file this way wrote: the key, the port, the address and
 /// the other ends (their names from the `# peer: <name>` lines).
 fn read_file(text: &str) -> FileNow {
-    let mut now = FileNow { text: text.to_string(), ..FileNow::default() };
+    let parked = text.lines().next().is_some_and(|first| first.strip_prefix("# ") == Some(PARKED));
+    let mut now = FileNow { text: text.to_string(), parked, ..FileNow::default() };
     let mut group = String::new();
     let mut name: Option<String> = None;
     for line in text.lines().map(str::trim) {
@@ -466,7 +486,7 @@ fn read_file(text: &str) -> FileNow {
 /// The whole profile file, from checked values only. `shared` holds the
 /// pre-shared key of every end marked `psk`.
 fn profile_file(own: &Own, private: &PrivateKey, shared: &[(PublicKey, PresharedKey)]) -> Option<String> {
-    let mut file = Keyfile::new("Written by wick-router (tunnel, WireGuard). Readable by its owner only: it holds the private key.")
+    let mut file = Keyfile::new(if own.parked { PARKED } else { RUNNING })
         .group("connection")
         .set("id", own.profile())
         .set("type", "wireguard")
@@ -573,8 +593,13 @@ impl Way<Tunnel> for WireguardNm {
         (seen, facts)
     }
 
+    /// Yes while the profile is up, and while wick's own profile file is
+    /// there and not parked: a tunnel the owner turned off (`Tunnel on`
+    /// off) is still the tunnel this way runs, so a Tailscale that keeps
+    /// running beside it never takes the job back by itself.
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
-        facts.profile.as_ref().is_some_and(|p| p.active && p.kind == "wireguard")
+        let up = facts.profile.as_ref().is_some_and(|p| p.active && p.kind == "wireguard");
+        up || facts.file.as_ref().is_some_and(|f| !f.parked)
     }
 
     fn adopt(&self, _seen: &Seen, facts: &Facts) -> (Settings, Own) {
@@ -781,8 +806,22 @@ impl Way<Tunnel> for WireguardNm {
         if facts.file.is_none() {
             return Vec::new();
         }
-        let off = Own { on: false, new_end: None, ..own.clone() };
+        let off = Own { on: false, new_end: None, parked: true, ..own.clone() };
         self.plan(settings, settings, &off, seen, facts).steps
+    }
+
+    /// Take the tunnel job over from another way (Tailscale): this way's
+    /// usual plan, which writes the profile and brings it up. A tunnel
+    /// that would stay off is refused: the job would have no tunnel wick
+    /// runs while Tailscale, which keeps running, looked like the one.
+    fn start(&self, old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Result<Plan, Vec<Problem>> {
+        if !own.on {
+            return Err(vec![Problem::about(
+                "wg_on",
+                "Turn the WireGuard tunnel on (Tunnel on) in the same change: handing the job to a tunnel that stays off would leave no tunnel for wick to run.",
+            )]);
+        }
+        Ok(self.plan(old, new, own, seen, facts))
     }
 }
 
@@ -1277,13 +1316,78 @@ mod tests {
         let proposal = propose(&concept, &typed);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         assert_eq!(proposal.way().map(|w| w.id), Some("wireguard-nm"));
-        assert!(proposal.plan().steps.iter().all(|s| s.way().is_none()), "Tailscale has nothing to stop");
+        let first = &proposal.plan().steps[0];
+        assert_eq!(first.way().map(|w| w.id), Some("tailscale"), "the plan first says what happens to Tailscale");
+        assert!(first.commands.is_empty() && first.undo.is_empty() && first.says.contains("Tailscale keeps running"), "{}", first.says);
         let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
         assert!(
             shown.contains(&"nmcli connection up wick-wg0".to_string()) && shown.iter().any(|c| c.contains("new-end.conf")),
             "{shown:?}"
         );
         assert_eq!(proposal.advanced_changes(), ["Way"]);
+    }
+
+    #[test]
+    fn choosing_wireguard_with_nothing_filled_in_or_turned_off_is_refused_with_what_to_do() {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        let fields = concept.fields();
+        let wg_on = fields.iter().find(|f| f.key == "wg_on").unwrap_or_else(|| panic!("WireGuard's fields are on the form"));
+        assert!(wg_on.help.starts_with("Only for \"WireGuard through NetworkManager\""), "{}", wg_on.help);
+        let bare = propose(&concept, &[("way", "wireguard-nm")]);
+        assert!(!bare.is_ready() && bare.plan().is_empty(), "never \"nothing to run\" for a way choice");
+        assert!(says(&bare).contains("Turn the WireGuard tunnel on"), "{}", says(&bare));
+        let off = propose(&concept, &[("way", "wireguard-nm"), ("wg_on", "off"), ("wg_address", "10.8.0.1/24")]);
+        assert!(says(&off).contains("Turn the WireGuard tunnel on"), "{}", says(&off));
+        let on = propose(&concept, &[("way", "wireguard-nm"), ("wg_on", "on")]);
+        assert!(says(&on).contains("needs its own address"), "the tunnel's own checks say what is missing: {}", says(&on));
+    }
+
+    /// The whole road on the recorded board (the simulated machine): hand
+    /// the tunnel to WireGuard, keep it, look again, then add a phone the
+    /// router makes, and its one-time config waits to be shown.
+    #[test]
+    fn after_the_switch_a_phone_and_its_one_time_config_can_be_made_on_the_simulated_board() {
+        let board = Simulated::new();
+        let look = |concept: &mut Concept| {
+            concept.look(&mut |way, look| board.look(way, look));
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        look(&mut concept);
+        let switch = propose(&concept, &[("way", "wireguard-nm"), ("wg_on", "on"), ("wg_address", "10.8.0.1/24")]);
+        assert!(switch.is_ready(), "{}", says(&switch));
+        let journal = crate::journal::Journal::in_memory();
+        let pending = crate::applier::Pending::nowhere();
+        let way = switch.way().copied().unwrap_or(WAY);
+        crate::applier::apply(&board, &journal, &pending, "p-switch", &way, switch.plan()).unwrap_or_else(|f| panic!("{}", f.says));
+        assert!(concept.load(switch.settings()).is_ok(), "Keep saves settings naming WireGuard");
+        look(&mut concept);
+        assert_eq!(concept.way().map(|w| w.id), Some("wireguard-nm"));
+        assert_eq!(concept.way_note(), None, "WireGuard's own profile says it runs the tunnel, whatever Tailscale does beside it");
+        let phone = propose(&concept, &[("wg_peers", "phone new 10.8.0.2/32"), ("wg_reached_at", "vpn.example.org:51820")]);
+        assert!(phone.is_ready(), "{}", says(&phone));
+        crate::applier::apply(&board, &journal, &pending, "p-phone", &WAY, phone.plan()).unwrap_or_else(|f| panic!("{}", f.says));
+        let config = board.file(new_end::FILE).unwrap_or_default();
+        assert!(config.contains("[Interface]") && config.contains("Endpoint = vpn.example.org:51820"), "{config}");
+        assert!(concept.load(phone.settings()).is_ok());
+        look(&mut concept);
+        assert!(concept.page().labels().join("\n").contains("The new end phone's config waits to be shown once"));
+    }
+
+    #[test]
+    fn a_tunnel_turned_off_is_still_this_ways_and_a_parked_one_is_not() {
+        let own = Own { on: false, address: Prefix::parse("10.8.0.1/24").ok(), ..Own::default() };
+        let key = PrivateKey::from_random([3u8; 32]);
+        let off = read_file(&profile_file(&own, &key, &[]).unwrap_or_default());
+        let parked = read_file(&profile_file(&Own { parked: true, ..own.clone() }, &key, &[]).unwrap_or_default());
+        let claims = |file: FileNow| WireguardNm.in_use(&Seen::default(), &Facts { file: Some(file), ..Facts::default() });
+        assert!(claims(off), "turned off by the owner, it is still the tunnel this way runs");
+        assert!(!claims(parked), "parked by a handover, it is kept only for its keys");
     }
 
     #[test]
@@ -1313,6 +1417,7 @@ mod tests {
         assert_eq!(first.way().map(|w| w.id), Some("wireguard-nm"), "the stop runs as the WireGuard way");
         let shown: Vec<String> = first.commands.iter().map(Command::shown).collect();
         assert!(shown[0].contains("autoconnect=false") && shown[0].contains("private-key=(hidden)"), "the profile and its key stay");
+        assert!(shown[0].contains("parked: another way does the tunnel job"), "{}", shown[0]);
         assert_eq!(shown[1..], ["nmcli connection reload", "nmcli connection down wick-wg0"]);
         assert_eq!(first.undo.last().map(Command::shown).as_deref(), Some("nmcli connection up wick-wg0"), "undo brings it back up");
         let every = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().chain(&s.undo));

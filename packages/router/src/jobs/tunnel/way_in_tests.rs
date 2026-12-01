@@ -53,6 +53,8 @@ const STOPPING_OR_CHANGING: &[&str] = &[
     "pkill",
     "killall",
     "remove",
+    "delete",
+    "disconnect",
     "purge",
     "uninstall",
 ];
@@ -95,6 +97,18 @@ fn ways_to_stop_tailscale() -> Vec<Command> {
     ]
 }
 
+/// The usual ways of cutting Tailscale off below it: its interface taken
+/// down, or NetworkManager told to let go of it. Every job's handover plan
+/// is checked against these too (round-3 judging, UI3-01).
+fn ways_to_cut_tailscale_off() -> Vec<Command> {
+    vec![
+        Command::program("nmcli", &["connection", "down", "tailscale0"]),
+        Command::program("nmcli", &["connection", "delete", "tailscale0"]),
+        Command::program("nmcli", &["device", "disconnect", "tailscale0"]),
+        Command::program("ip", &["link", "set", "tailscale0", "down"]),
+    ]
+}
+
 fn held_on(board: &Simulated) -> Concept {
     let mut concept = super::concept();
     concept.probe(&|thing| board.has(thing));
@@ -109,7 +123,7 @@ fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
 
 #[test]
 fn the_check_catches_every_usual_way_of_stopping_tailscale_and_nothing_else() {
-    for command in ways_to_stop_tailscale() {
+    for command in ways_to_stop_tailscale().into_iter().chain(ways_to_cut_tailscale_off()) {
         assert!(stops_or_changes_tailscale(&command), "{} is caught", command.shown());
     }
     assert!(!stops_or_changes_tailscale(&Command::program("tailscale", &["status", "--json"])), "reading is not changing");
@@ -146,11 +160,42 @@ fn handing_the_tunnel_from_tailscale_to_wireguard_never_stops_changes_or_logs_ou
         }
         if proposal.is_ready() && !proposal.plan().is_empty() {
             planned += 1;
-            assert!(proposal.plan().steps.iter().all(|s| s.way().is_none()), "Tailscale has no stop step: {typed:?}");
+            let tailscales = proposal.plan().steps.iter().filter(|s| s.way().is_some_and(|w| w.id == "tailscale"));
+            assert!(tailscales.clone().count() == 1, "one step says what happens to Tailscale: {typed:?}");
+            assert!(tailscales.clone().all(|s| s.commands.is_empty() && s.undo.is_empty()), "and it runs nothing: {typed:?}");
             assert_eq!(proposal.way().map(|w| w.id), Some("wireguard-nm"));
         }
     }
     assert!(planned >= 3, "the handovers are planned, not only refused ({planned} of {})", inputs.len());
+}
+
+/// Every job that hands over, on the recorded board, with the whole form
+/// posted as a browser would and Way set to each other way offered: no
+/// plan of any of them names Tailscale or its interface with a stopping
+/// or changing word.
+#[test]
+fn no_handover_of_any_job_on_the_recorded_board_stops_or_cuts_off_tailscale() {
+    let board = Simulated::new();
+    let mut checked = 0;
+    for mut concept in crate::registry::built() {
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        let fields = concept.fields();
+        let Some(choice) = fields.iter().find(|f| f.key == "way") else { continue };
+        let wick_core::FieldKind::Choice { options } = &choice.kind else { continue };
+        for other in options.iter().filter(|o| o.value != choice.value) {
+            let mut typed: Vec<(String, String)> =
+                fields.iter().filter(|f| !f.is_secret()).map(|f| (f.key.clone(), f.value.clone())).collect();
+            typed.push(("way".into(), other.value.clone()));
+            let proposal = concept.propose(&typed);
+            checked += 1;
+            for command in every_command(&proposal) {
+                assert!(!stops_or_changes_tailscale(command), "{} to {}: {}", concept.about().id, other.value, command.shown());
+            }
+        }
+    }
+    assert!(checked >= 3, "the jobs that hand over on the board were checked ({checked})");
 }
 
 #[test]

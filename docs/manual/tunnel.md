@@ -50,13 +50,26 @@ One way does the job at a time: the one wickd found running when it first
 started (or, when none was running, the first that can run here). The two
 ways hand the job to each other: choose the other under **Way** (Advanced
 details) and the page makes one plan. On the board, where Tailscale runs,
-that is how a WireGuard tunnel for phones is started: Tailscale has nothing
-to stop and keeps running exactly as it is (it may be the road you use to
-reach these pages), and the WireGuard tunnel comes up with the settings you
-give in the same change. Handing back to Tailscale takes the WireGuard
-tunnel down and keeps its profile (with `autoconnect=false`), so its keys,
-and every phone's, still work when you come back. The plan is high impact,
-and without Keep it is all undone.
+that is how a WireGuard tunnel for phones is started: under Advanced
+details the form also shows WireGuard's own fields (each says "Only for
+WireGuard through NetworkManager"); choose WireGuard under Way, turn
+**Tunnel on**, give the **Tunnel address**, and press Plan. Tailscale has
+nothing to stop and keeps running exactly as it is (it may be the road you
+use to reach these pages): the plan's first step says so and runs nothing.
+Choosing WireGuard with nothing filled in, or with the tunnel off, is
+refused with what to fill in: a plan that would only rename the way is
+never offered. After Keep, add a phone the usual way (`phone new
+10.8.0.2/32` under **Other ends**, with **Reached at**). Handing back to
+Tailscale takes the WireGuard tunnel down and keeps its profile (with
+`autoconnect=false` and a first line saying it is parked), so its keys, and
+every phone's, still work when you come back. The plan is high impact, and
+without Keep it is all undone.
+
+Which way runs the tunnel is read from the machine: WireGuard while its
+profile is up, or while wick's profile file is there and not parked (a
+tunnel you turned off is still WireGuard's); Tailscale while it runs. So a
+Tailscale that keeps running beside a WireGuard tunnel never takes the job
+back by itself.
 
 ### WireGuard through NetworkManager
 
@@ -281,10 +294,11 @@ pre-shared keys do in the profile). Undo removes it with the end. When you
 show it, wickd removes it through the root helper and writes in the journal
 that it was shown (never what).
 
-A handover to WireGuard is its usual step (Tailscale has nothing to stop). A
-handover to Tailscale first runs, as the WireGuard way, "write the profile
-with `autoconnect=false`, reload, `nmcli connection down wick-wg0`", then
-Tailscale's step if its preferences change.
+A handover to WireGuard is one step that runs nothing ("Tailscale keeps
+running as it is"), then WireGuard's usual step, which must bring the
+tunnel up. A handover to Tailscale first runs, as the WireGuard way, "write
+the profile with `autoconnect=false` (parked), reload, `nmcli connection
+down wick-wg0`", then Tailscale's step if its preferences change.
 
 Tailscale, one step:
 `tailscale set --exit-node <address or ''> --exit-node-allow-lan-access=<true|false> --accept-routes=<true|false> --advertise-routes <ranges or ''>`.

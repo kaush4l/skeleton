@@ -261,9 +261,13 @@ impl Way<Tunnel> for Tailscale {
     /// Hand the job to another way (WireGuard): nothing to take off.
     /// Tailscale keeps running as it is, with the settings it has: it may
     /// be the road the owner uses to reach these pages (an admin tunnel),
-    /// so wick never stops it; it only stops changing it.
+    /// so wick never stops it; it only stops changing it. The one step runs
+    /// nothing: it tells the owner so on the plan (round-3 judging, UI3-01).
     fn stop(&self, _settings: &Settings, _own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<wick_core::Step> {
-        Vec::new()
+        vec![wick_core::Step::new(
+            "Tailscale keeps running as it is, with the settings it has (it may be your own way in from far away); wick only stops changing it. Turn it off or log it out yourself, with tailscale on the router, if you no longer want it.",
+        )
+        .notice("Nothing of Tailscale's changes: devices reached through it stay reachable.")]
     }
 
     fn adopt(&self, _seen: &Seen, facts: &Facts) -> (Settings, Own) {
