@@ -1,6 +1,7 @@
 #!/bin/sh
 # Every gate, in order, the same on a laptop and in CI (docs/judging DP-01):
 #
+#   0. the compiler         rustc must be RUST_VERSION (rust-toolchain.toml says why)
 #   1. formatting           cargo fmt --all --check
 #   2. lints                cargo clippy --workspace --all-targets -- -D warnings
 #   3. tests                cargo test --workspace --locked
@@ -22,7 +23,20 @@ cd "$(dirname "$0")/.."
 BOARD_BINARY_MOST=6500000
 BOARD_TARGET=aarch64-unknown-linux-musl
 
+# The compiler the gates last passed with. Move it on purpose, with the
+# gates, never by accident (docs/standard.md M-04).
+RUST_VERSION=1.100.0
+
 say() { printf '\n== %s\n' "$1"; }
+
+say "0. the compiler"
+found=$(rustc --version | cut -d' ' -f2)
+echo "rustc $found (wanted $RUST_VERSION)"
+if [ "$found" != "$RUST_VERSION" ]; then
+    echo "The gates run with rustc $RUST_VERSION, not $found. Use it (rustup toolchain install $RUST_VERSION,"
+    echo "then RUSTUP_TOOLCHAIN=$RUST_VERSION), or move RUST_VERSION here on purpose after the gates pass."
+    exit 1
+fi
 
 say "1. formatting"
 cargo fmt --all --check

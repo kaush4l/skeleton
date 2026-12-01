@@ -1,5 +1,6 @@
 # Runs every gate (scripts/check.sh) on every push and pull request, with
-# the pinned compiler (rust-toolchain.toml) and the supply-chain checks
+# the pinned compiler (scripts/check.sh RUST_VERSION; rust-toolchain.toml says
+# why the channel there is stable) and the supply-chain checks
 # required. docs/judging DP-01.
 name: check
 
@@ -20,8 +21,8 @@ jobs:
           persist-credentials: false
       - name: The pinned compiler, with the board's target
         run: |
-          rustup show active-toolchain
-          rustup target add aarch64-unknown-linux-musl
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy --target aarch64-unknown-linux-musl
+          echo "RUSTUP_TOOLCHAIN=1.100.0" >> "$GITHUB_ENV"
       - name: The supply-chain tools
         run: cargo install --locked cargo-deny cargo-audit
       - name: Every gate

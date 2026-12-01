@@ -1,9 +1,18 @@
-# The Rust compiler every gate runs with (scripts/check.sh, CI). Pinned to
-# the version the gates last passed with, so a newer compiler's new lints
-# or behaviour change nothing until someone moves this line on purpose
-# (docs/standard.md M-04). The board's target needs adding once per
-# machine: rustup target add aarch64-unknown-linux-musl --toolchain 1.100.0
+# The Rust compiler every gate runs with (scripts/check.sh, CI).
+#
+# The channel is "stable", and scripts/check.sh refuses any compiler but
+# the one the gates last passed with (RUST_VERSION there, 1.100.0): so a
+# newer compiler's new lints or behaviour change nothing until someone
+# moves that line on purpose (docs/standard.md M-04). Why not
+# `channel = "1.100.0"`: rustup keeps an exact version as a toolchain of
+# its own, which needs the board's target added again, by a download; a
+# machine whose stable is 1.100.0 with the target already installed would
+# then fail the board gate for no reason. CI installs exactly 1.100.0 and
+# names it (RUSTUP_TOOLCHAIN in .github/workflows/check.yml).
+#
+# The board's target needs adding once per machine:
+#   rustup target add aarch64-unknown-linux-musl
 [toolchain]
-channel = "1.100.0"
+channel = "stable"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
