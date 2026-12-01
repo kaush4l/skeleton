@@ -181,6 +181,26 @@ ip route replace default via 192.168.8.1 dev wlx020000000a90 src 192.168.10.212 
 An IPv6 road uses `ip -6 route ...`. A road you removed from the list runs
 `ip route del ...`; undo puts it back as it was read.
 
+### A network behind a home device
+
+A road in the main table that leads through a home connection, not to the
+internet (`192.168.50.0/24 via 10.77.0.20`, where 10.77.0.20 is a lab
+router at home), names a network behind a home device. Its step says what
+else must change before that network reaches the internet (networking
+NET-24):
+
+- the **Gatekeeper** and **Address sharing** must plan again: each reads
+  your road (`proto static`) from the machine, and only then does the
+  gatekeeper let that network's sources out and wick's own sharing table
+  share them. A source no road names is still dropped;
+- **NetworkManager's shared mode** (the board's way) shares only the home's
+  own network and turns this one away: choose "nftables: wick's own table"
+  on Address sharing;
+- the device at the next router must route the network back to this router.
+
+An IPv6 road of this kind needs the gatekeeper only: IPv6 is not shared, so
+the provider must route the network to this router.
+
 ### Impact and what you will notice
 
 Every road step is **high impact**: a wrong road can cut a connection,

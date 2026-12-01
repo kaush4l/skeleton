@@ -91,7 +91,7 @@ use crate::secrets;
 
 mod endings;
 mod hidden;
-mod said;
+pub mod said;
 pub mod standing;
 #[cfg(test)]
 use endings::ENDINGS_KEPT;

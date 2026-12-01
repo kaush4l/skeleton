@@ -301,7 +301,7 @@ to point inside". Expert note: per-domain servers, split DNS (dnsmasq
 One per line, each about a name in the local domain:
 
 ```
-cname nas.home.arpa printer.home.arpa
+cname print.home.arpa printer.home.arpa
 mx home.arpa mail.home.arpa 10
 srv _ldap._tcp.home.arpa nas.home.arpa 389 0 5
 txt home.arpa the family network
@@ -309,12 +309,16 @@ txt home.arpa the family network
 
 - `cname`: the first name is another name for the second, which must be one
   of the local names (dnsmasq answers a CNAME only for a name it holds). A
-  local name cannot also be another name, and a name has one CNAME.
+  local name cannot also be another name, and a name has one CNAME. A name
+  with a CNAME has no other record (RFC 1034 section 3.6.2, RFC 2181
+  section 10.1), so no `mx`, `srv` or `txt` line for it, and the local
+  domain itself (`home.arpa`) never gets one.
 - `mx`: mail for the domain goes to that host, the lower preference first
-  (1 when left out, as dnsmasq does). The host may be outside the home.
+  (1 when left out, as dnsmasq does). The host may be outside the home, and
+  is never a name with a CNAME (RFC 2181 section 10.3).
 - `srv`: a service (`_name._tcp` or `_name._udp`, then the domain) runs on
   that computer and door, with a priority and a weight (both 0 when left
-  out).
+  out). The computer is never a name with a CNAME (RFC 2782).
 - `txt`: a note on a name, up to 255 bytes, without quotes, backslashes,
   commas or `#`.
 

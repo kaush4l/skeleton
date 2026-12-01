@@ -37,7 +37,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use wick_core::{Answer, Answers, Look, WayAbout};
+use wick_core::state::{At, Cap, Column, Counted, Held, Row, Shown, Table, Touch};
+use wick_core::{Answer, Answers, Look, Stage, WayAbout};
 use wick_router::machine::Machine;
 use wick_router::programs::iw;
 use wick_router::Concept;
@@ -254,14 +255,12 @@ impl Said {
 
     /// The bytes of answers kept now, for the state view's count of its
     /// table beside [`ANSWERS_KEPT_MOST`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "the state view (ST-4) counts it"))]
     pub fn bytes(&self) -> usize {
         lock(&self.kept).bytes
     }
 
     /// Every kept question with its size, its age and who asked it: what
     /// the state view's machine tables read (P-24), never the answers.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the state view (ST-4) reads it"))]
     pub fn questions(&self, now: Duration) -> Vec<Question> {
         let kept = lock(&self.kept);
         kept.answers
@@ -357,6 +356,128 @@ fn size(answer: &Answer) -> usize {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+// ------------------------------------------------- the state view (ST-4)
+
+/// What the machine said, kept once per question: the first table of
+/// wickd's memory in the state view (P-24).
+pub static ANSWERS: Table = Table {
+    id: "answers",
+    plain: "What the machine said",
+    expert: "one answer per question (P-24, ARCH-17)",
+    row: "one question asked of the machine, and its answer's size",
+    columns: &[
+        Column { key: "asked", plain: "Question", expert: "look", shown: Shown::Open },
+        Column { key: "bytes", plain: "Answer's size", expert: "bytes", shown: Shown::Open },
+        Column { key: "age", plain: "Read", expert: "age", shown: Shown::Open },
+        Column { key: "askers", plain: "Asked by", expert: "jobs", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Parameter(&crate::config::ANSWERS_KEPT_MOST),
+    steps: &[
+        Touch { at: At::Stage(Stage::Look), writes: true, function: "Said::remember" },
+        Touch { at: At::Tick, writes: true, function: "Said::let_go" },
+        Touch { at: At::Request, writes: false, function: "Said::questions" },
+    ],
+    source: file!(),
+};
+
+/// The plans shown and not yet applied (`Lifecycle::plans`).
+pub static PLANS: Table = Table {
+    id: "plans",
+    plain: "Plans waiting",
+    expert: "proposals held for Apply",
+    row: "one plan shown and not yet applied, turned down or let go",
+    columns: &[
+        Column { key: "plan", plain: "Plan", expert: "id", shown: Shown::Open },
+        Column { key: "job", plain: "Job", expert: "concept", shown: Shown::Open },
+        Column { key: "by", plain: "Made by", expert: "actor", shown: Shown::Open },
+        Column { key: "waiting", plain: "Waits for the owner", expert: "approval", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Parameter(&crate::config::MOST_PLANS),
+    steps: &[
+        Touch { at: At::Stage(Stage::Plan), writes: true, function: "Lifecycle::propose" },
+        Touch { at: At::Stage(Stage::Apply), writes: true, function: "Lifecycle::apply" },
+    ],
+    source: "server/src/lifecycle.rs",
+};
+
+/// How the newest plans ended (`lifecycle/endings.rs`): what ran or was
+/// decided, and what was let go.
+pub static ENDINGS: Table = Table {
+    id: "endings",
+    plain: "How the newest plans ended",
+    expert: "plan outcomes (RQ-M5)",
+    row: "one plan that left the list, and how",
+    columns: &[
+        Column { key: "plan", plain: "Plan", expert: "id", shown: Shown::Open },
+        Column { key: "job", plain: "Job", expert: "concept", shown: Shown::Open },
+        Column { key: "when", plain: "When", expert: "UTC", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Constant("ENDINGS_KEPT, of each kind", super::endings::ENDINGS_KEPT as u64),
+    steps: &[Touch { at: At::Stage(Stage::Keep), writes: true, function: "end" }],
+    source: "server/src/lifecycle/endings.rs",
+};
+
+/// The lifecycle's tables in wickd's memory, counted under the lifecycle's
+/// lock and, for the answers, under their own: each with at most `rows`
+/// rows copied out (0 for the list, which needs only the counts).
+pub fn tables(life: &super::Lifecycle, now: Duration, rows: usize) -> Vec<(Counted, Vec<Row>)> {
+    let said = &life.said;
+    let questions = if rows == 0 { Vec::new() } else { said.questions(now) };
+    let held = lock(&said.kept).answers.len();
+    let mut answers = Counted::new(&ANSWERS, held, said.bytes());
+    answers.fullest = Some(said.most_bytes);
+    answers.cap_in_use = i64::try_from(said.most_bytes / 1024).ok();
+    let answer_rows = questions
+        .into_iter()
+        .take(rows)
+        .map(|q| {
+            Row::new()
+                .cell("asked", q.asked)
+                .cell("bytes", q.bytes.to_string())
+                .cell("age", seconds(q.age))
+                .cell("askers", q.askers.join(", "))
+        })
+        .collect();
+    let plan_bytes = life.plans.len() * std::mem::size_of::<super::Planned>();
+    let plans = Counted { cap_in_use: i64::try_from(life.rules.most_plans).ok(), ..Counted::new(&PLANS, life.plans.len(), plan_bytes) };
+    let plan_rows = life
+        .plans
+        .iter()
+        .take(rows)
+        .map(|p| {
+            let by = format!("{:?}", p.by);
+            Row::new().cell("plan", p.id.clone()).cell("job", p.job.clone()).cell("by", by).cell("waiting", yes_or_no(p.waiting_for_owner))
+        })
+        .collect();
+    let (ended, dropped) = (life.ended.len(), life.dropped.len());
+    let ending_bytes = (ended + dropped) * std::mem::size_of::<super::Ended>();
+    let mut endings = Counted::new(&ENDINGS, ended + dropped, ending_bytes);
+    endings.fullest = Some(2 * super::endings::ENDINGS_KEPT * std::mem::size_of::<super::Ended>());
+    let ending_rows = life
+        .ended
+        .iter()
+        .chain(&life.dropped)
+        .take(rows)
+        .map(|e| Row::new().cell("plan", e.plan.clone()).cell("job", e.job.clone()).cell("when", e.when.clone()))
+        .collect();
+    vec![(answers, answer_rows), (plans, plan_rows), (endings, ending_rows)]
+}
+
+fn seconds(age: Duration) -> String {
+    format!("{} s ago", age.as_secs())
+}
+
+fn yes_or_no(yes: bool) -> &'static str {
+    if yes {
+        "yes"
+    } else {
+        "no"
+    }
 }
 
 #[cfg(test)]

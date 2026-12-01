@@ -134,7 +134,7 @@ const DOORS_FILE: &str = nft::DOORS.file;
 /// (`gatekeeper/nftables.rs`, the `input` chain): read from the running
 /// rules, a machine fact (A23), to know whether anything on the router can
 /// answer the IPv6 record (round-5 NET-23).
-const ROUTER_DOOR: &str = "a door you opened";
+const ROUTER_DOOR: &str = crate::firewall::OPENED_DOOR;
 
 pub const WAY: WayAbout = WayAbout {
     job: "hosting",

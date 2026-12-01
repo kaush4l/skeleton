@@ -240,3 +240,45 @@ Also done at this stop, from the pages lane's needs 1 and 2: UI-26's rest (the p
 again takes the focus; the handler test asserts it) and BB-L8 in `rows_to_lines` (a list changed
 in both its box and its rows goes on as both; `pages::both_the_plain_box_and_the_rows_changed_go_on_together`,
 seen failing first), commit `74531d2`.
+
+# Part 2, second stop: ST-4
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| ST-4 | fixed | `state::every_field_of_wick_and_the_lifecycle_is_a_table_or_says_why_not`, `state::every_memory_tables_steps_are_in_its_file_and_its_id_is_its_own`, `state::the_bytes_at_the_cap_move_with_its_parameter`, `state::a_table_copies_at_most_the_rows_asked_for` | `2915a33` | nine memory tables, each declared and counted by its own part under its own lock; `state::memory` is the one list |
+
+The nine tables, by owner: `answers`, `plans`, `endings` (`lifecycle/said.rs`, `said::tables`;
+the plans' and endings' sources name `lifecycle.rs` and `lifecycle/endings.rs`, where their steps
+are), `sessions` (`Guard::sessions_state`, the one function at the end of `guard.rs`; a session's
+id and form token are never copied, its address is Personal), `answer-times`
+(`Steady::answer_times_state`), `monitor-histories` (`health::histories_state`),
+`auto-check-reports` (`Reports::state`), `graph-readings` and `wrong-passwords` (`wick/speeds.rs`,
+`wick/logins.rs`; the address is Personal).
+
+Each count is taken under that part's lock alone, one after another: `memory` never holds two.
+The list (`rows` 0) copies no row and asks the machine nothing. Bytes are counted from the
+types' sizes and the strings' lengths, so they are close, not exact; `fullest` is given where a
+cap bounds the bytes (answers, sessions, answer times, the monitor, endings) and moves with its
+parameter (the test moves `answer_times_kept`).
+
+Two fields are a table only for the parts below them: `Wick::life` (the lifecycle's own fields are
+listed) and the guard's other lists (tokens, wrong guesses, rates), which the test does not reach
+yet: the ticket names `Wick` and `Lifecycle`. **Proposed for ST-5 or a later story**: the
+guard's tokens and limiter maps as tables, from the same function's file.
+
+Lines in other lanes' files (rule 3): `server/src/lifecycle.rs` `mod said;` became `pub mod said;`;
+`lifecycle/said.rs` lost the two `#[cfg_attr(not(test), expect(dead_code, …))]` lines above
+`Said::bytes` and `Said::questions` (the lifecycle builder agreed) and gained the three tables and
+`tables` at its end; `guard.rs` gained `SESSIONS` and `Guard::sessions_state` at the end of its code
+(the door lane's session code untouched). `docs/engineering/concepts.md`: a row for `state.rs`.
+
+What the state page (ST-6) needs from here: `state::memory(wick, 0)` for the list,
+`state::memory(wick, state_rows_shown)` for a table, then `wick_core::state::list` and `table`. The
+`expect(dead_code)` on `memory` goes when ST-6 calls it.
+
+## The gate, part 2's second stop
+
+`scripts/check.sh` exits 0 on the merge of `dev/firmware` `1222865` (the door, documents and
+firewall lanes) into `2915a33`: **2,142 tests** passed and none failed; the structure gate
+unchanged (the circle row 5, lines written twice 400); supply chain NOT CHECKED. Board binary:
+**8,484,800 bytes** (8,460,848 at the first stop). Budget 12,000,000.

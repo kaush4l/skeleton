@@ -119,6 +119,30 @@ pub fn run_job_command(words: &[String]) -> Result<String, String> {
     run(rest)
 }
 
+/// Where a job's command reads and writes its files: the disk on the
+/// board. The simulated machine gives its own, kept in memory, so what a
+/// plan wrote is what the command reads (round-5 UI-21).
+pub use crate::jobs::blocklist::build::Files as JobFiles;
+
+/// Run one of [`JOB_COMMANDS`] on files the caller keeps, as the simulated
+/// machine does: the same code the command runs on the disk. `None` when
+/// no job has that command.
+pub fn run_job_command_on(words: &[String], files: &dyn JobFiles) -> Option<Result<String, String>> {
+    use crate::jobs::blocklist::build::{self, Mode};
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let did = match words.as_slice() {
+        ["blocklist-summary", own @ ..] => {
+            return Some(Ok(build::summary(files, &own.iter().map(|id| id.to_string()).collect::<Vec<_>>())))
+        }
+        ["blocklist-build", "exact" | build::EXACT_FEWER] => build::build(Mode::Exact, files),
+        ["blocklist-build", "wildcard"] => build::build(Mode::Wildcard, files),
+        ["blocklist-build", "restore-exact"] => build::restore(Mode::Exact, files),
+        ["blocklist-build", "restore-wildcard"] => build::restore(Mode::Wildcard, files),
+        _ => return None,
+    };
+    Some(did.map(|said| format!("{said}\n")))
+}
+
 /// What a group of jobs looks after, for the concepts page (`/concepts`):
 /// a place on that page, a plain name, one sentence on what the area is
 /// for, and its jobs by id, in the order a person meets them. Every built

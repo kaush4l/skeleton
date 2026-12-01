@@ -987,6 +987,18 @@ mod tests {
     /// LN-4: before wick writes its file the protection is off on the
     /// machine, but on in the settings; the now card says when it starts,
     /// so it does not read as the opposite of the "On (on by default)" below.
+    /// K-66: on a router where wick has written nothing for name lookup,
+    /// the form sent back unchanged plans nothing (it would write the name
+    /// server's settings and restart the home network, high impact).
+    #[test]
+    fn a_form_sent_back_unchanged_before_wick_wrote_anything_plans_nothing() {
+        let concept = crate::simulated::looked_at(concept());
+        let typed: Vec<(String, String)> = concept.fields().into_iter().map(|f| (f.key, f.value)).collect();
+        let proposal = concept.propose(&typed);
+        assert!(proposal.problems().is_empty(), "{:?}", proposal.problems());
+        assert!(proposal.plan().is_empty(), "{:?}", proposal.plan().steps.iter().map(|s| s.says.clone()).collect::<Vec<_>>());
+    }
+
     #[test]
     fn before_the_first_plan_the_now_card_says_the_protection_starts_with_it() {
         let words = crate::simulated::looked_at(concept()).page().labels().join(" | ");
