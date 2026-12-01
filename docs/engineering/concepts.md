@@ -1042,7 +1042,7 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `ssh_kept` | Let wick keep SSH's login rules | on or off | `off` | as default | basic | job | On: wick writes the key list below for SSH and may switch password logins off. Off: wick leaves SSH as Ubuntu set it up (and removes its two files if they are there). |
 | `ssh_user` | SSH account | text, up to 32 bytes | (empty) | as default | basic | job | The account you log in to the router's shell with, like ubuntu. Not root: log in as yourself and use sudo. |
-| `ssh_keys` | SSH keys | list, up to 32 lines | (empty) | as default | basic | job | One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key. |
+| `ssh_keys` | SSH keys | list, up to 32 lines | (empty) | as default | advanced | job | One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key. |
 | `ssh_passwords` | SSH password login | on or off | `on` | as default | advanced | job | Off: only the keys above may log in, so guessing a password is useless. It can only be turned off while a key is in the list. |
 | `most_listeners_shown` | Most listening programs listed | number, 8 to 1024 sockets | `64` | as default | advanced | job | The page lists at most this many listening sockets, so a machine running many services still shows a short page. |
 

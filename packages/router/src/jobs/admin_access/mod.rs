@@ -203,7 +203,10 @@ impl Job for AdminAccess {
                 "One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key.",
                 FieldKind::Lines { example: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... you@laptop".into(), max_lines: MOST_KEYS },
                 s.ssh.keys.iter().map(SshKey::to_string).collect::<Vec<_>>().join("\n"),
-            ),
+            )
+            // A login credential: a change waits for the owner even while
+            // wick keeps no SSH rules yet and plans no step (round-4 SEC-3).
+            .advanced(),
             Field::new(
                 "ssh_passwords",
                 "SSH password login",

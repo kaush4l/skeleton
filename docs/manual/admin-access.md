@@ -223,7 +223,9 @@ an account the router has. Never `root`.
 
 ### SSH keys
 
-One public key a line: the whole line of a `.pub` file from your computer
+Under Advanced details: a key is a way in, so any change to the list is high
+impact and an agent's change waits for the owner, even while "Let wick keep
+SSH's login rules" is off and the plan has no step yet. One public key a line: the whole line of a `.pub` file from your computer
 (`ssh-ed25519 AAAA... you@laptop`). Taken: ssh-ed25519, ecdsa-sha2-nistp256,
 384 and 521, the `sk-` security-key kinds, and ssh-rsa. Never paste the
 private key. At most 32 keys.

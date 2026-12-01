@@ -347,6 +347,17 @@ mod tests {
         assert_eq!(proposal.impact(), wick_core::Impact::High);
     }
 
+    /// SEC-3: SSH keys are a login credential. A change to them waits for
+    /// the owner even while wick keeps no SSH rules yet (no step), or an
+    /// agent's key would ride along with the owner's later plan.
+    #[test]
+    fn a_change_to_the_ssh_keys_is_high_impact_even_with_no_step() {
+        let proposal = propose(&with_ssh(), &[("ssh_keys", KEY)]);
+        assert!(proposal.is_ready() && proposal.plan().is_empty(), "{:?}", proposal.problems());
+        assert_eq!(proposal.impact(), wick_core::Impact::High);
+        assert_eq!(proposal.advanced_changes(), ["SSH keys"]);
+    }
+
     #[test]
     fn passwords_off_with_no_key_is_refused_so_the_owner_keeps_a_way_in() {
         let proposal = propose(&with_ssh(), &[("ssh_kept", "on"), ("ssh_user", "ubuntu"), ("ssh_passwords", "off")]);
