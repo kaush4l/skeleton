@@ -732,3 +732,36 @@ fn an_import_over_its_limit_is_told_the_imports_limit() {
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UX-24: the pages without the frame put their title on the air, above
+/// the card, as the live graphs do; not inside the card.
+#[test]
+fn the_backup_upload_and_the_dd_wrt_import_put_their_title_above_the_card() {
+    let (wick, folder) = test_wick("web-titles");
+    let (cookie, _) = owner(&wick);
+    let pages = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut pages = Vec::new();
+        for path in ["/backups", "/import/dd-wrt"] {
+            let asked = TestRequest::get()
+                .uri(path)
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("cookie", cookie.as_str()))
+                .to_request();
+            let body = match try_call_service(&app, asked).await {
+                Ok(response) => {
+                    actix_web::body::to_bytes(response.into_body()).await.map(|b| String::from_utf8_lossy(b.as_ref()).into_owned())
+                }
+                Err(_) => Ok(String::new()),
+            };
+            pages.push((path, body.unwrap_or_default()));
+        }
+        pages
+    });
+    for (path, page) in pages {
+        assert!(page.contains("<main id=\"main\"><div class=\"column\"><h1>"), "{path}: {page}");
+        assert!(!page.contains("<section class=\"card\"><h1>"), "{path}");
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}
