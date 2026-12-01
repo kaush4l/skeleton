@@ -234,6 +234,15 @@ fn on_home(value: &str, home: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::new(a, b, c, last))
 }
 
+/// The last address a device may have on DD-WRT's home network (the one
+/// before its broadcast address), from `lan_ipaddr` and `lan_netmask`.
+fn last_host(r: &Reader, home: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    let prefix = r.nvram.get("lan_netmask").and_then(|m| prefix_of(m.trim()))?;
+    let host_bits = 32 - u32::from(prefix);
+    let broadcast = u32::from(home?) | u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+    (host_bits >= 2).then(|| Ipv4Addr::from(broadcast - 1))
+}
+
 /// The router's home address, if DD-WRT's is readable.
 fn home_address(r: &Reader) -> Option<Ipv4Addr> {
     r.nvram.get("lan_ipaddr").and_then(|v| v.trim().parse().ok())
@@ -355,10 +364,19 @@ fn pool_range(r: &mut Reader, home: Option<Ipv4Addr>) {
         let count: Option<u32> = count.parse().ok().filter(|n| (1..=65_534).contains(n));
         match (first, count) {
             (Some(first), Some(count)) => match u32::from(first).checked_add(count - 1).map(Ipv4Addr::from) {
-                Some(last) => {
-                    r.set("address-pool", "first", first.to_string(), &["dhcp_start", "lan_ipaddr"]);
-                    r.set("address-pool", "last", last.to_string(), &["dhcp_start", "dhcp_num"]);
-                }
+                Some(last) => match last_host(r, home) {
+                    // DD-WRT's start and count describe addresses on its own
+                    // LAN; a range past the LAN's last host is not one the
+                    // address pool can lend, so it is left out (docs/board NET-12).
+                    Some(end) if last > end || first > end => r.leave(
+                        "dhcp_num",
+                        format!("{first} and {count} addresses after it run past {end}, the last address of DD-WRT's home network; set the range on the Address pool page."),
+                    ),
+                    _ => {
+                        r.set("address-pool", "first", first.to_string(), &["dhcp_start", "lan_ipaddr"]);
+                        r.set("address-pool", "last", last.to_string(), &["dhcp_start", "dhcp_num"]);
+                    }
+                },
                 None => r.leave("dhcp_num", "the range runs past the last IPv4 address."),
             },
             (None, _) => r.leave("dhcp_start", "it is neither an address nor the last number of one on the home network."),
@@ -1302,6 +1320,24 @@ size: 32775 bytes (-7 left)
             assert!(i.hardware.iter().any(|h| h == name), "{name}");
         }
         assert!(i.not_read.iter().any(|n| n == "wl0_bcn"), "a Broadcom name on a mac80211 router has no rule");
+    }
+
+    #[test]
+    fn a_dhcp_range_that_runs_past_the_home_network_is_left_out_with_why() {
+        let lan = |start: &'static str, count: &'static str| {
+            import(&Nvram::from_pairs(&[
+                ("lan_ipaddr", "192.168.50.1"),
+                ("lan_netmask", "255.255.255.0"),
+                ("dhcp_start", start),
+                ("dhcp_num", count),
+            ]))
+        };
+        let past = lan("200", "100");
+        assert_eq!(value(&past, "address-pool", "first"), None);
+        assert_eq!(value(&past, "address-pool", "last"), None);
+        assert!(past.left_out.iter().any(|l| l.key == "dhcp_num" && l.why.contains("192.168.50.254")), "{:?}", past.left_out);
+        let inside = lan("200", "55");
+        assert_eq!(value(&inside, "address-pool", "last").as_deref(), Some("192.168.50.254"), "the last host fits");
     }
 
     #[test]
