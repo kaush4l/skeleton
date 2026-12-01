@@ -35,7 +35,7 @@ use wick_core::{Answer, Command, Look, Node};
 use wick_router::jobs::tunnel::{self, new_end, wireguard_nm};
 
 use crate::guard::{Guard, Login, Visitor};
-use crate::html::escape;
+use crate::html::{bare_page_start, escape, theme_of};
 use crate::lifecycle::Lifecycle;
 use crate::Wick;
 
@@ -70,15 +70,15 @@ pub fn card(life: &mut Lifecycle, job: &str, now: std::time::Duration) -> Node<w
     Node::card(vec![Node::anchor("new-end"), Node::heading("A new end's config"), Node::Markdown { text }])
 }
 
-/// A plain page, drawn as HTML here (like the login form): `body` is
-/// already escaped.
-fn page(title: &str, body: &str) -> HttpResponse {
-    let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>{}</h1>{body}<p><a href=\"/c/{}#section-new-end\">Back to Tunnel</a></p></section></main></div></body></html>",
-        escape(title),
+/// A plain page, drawn as HTML here (like the login form), in the theme
+/// the visitor chose: `body` is already escaped.
+fn page(req: &HttpRequest, title: &str, body: &str) -> HttpResponse {
+    let mut html = bare_page_start(title, theme_of(req).as_deref(), "");
+    html.push_str(&format!(
+        "<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>{}</h1>{body}<p><a href=\"/c/{}#section-new-end\">Back to Tunnel</a></p></section></main></div></body></html>",
         escape(title),
         tunnel::ABOUT.id
-    );
+    ));
     HttpResponse::Ok().content_type("text/html; charset=utf-8").insert_header((header::CACHE_CONTROL, "no-store")).body(html)
 }
 
@@ -100,7 +100,7 @@ async fn form_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let Some(Visitor::Owner { session, csrf }) = owner(&req) else {
         return refused("Only the logged-in owner may see a new end's config.");
     };
-    page("A new end's config", &form_html(&csrf, !wick.guard.fresh(&session), None))
+    page(&req, "A new end's config", &form_html(&csrf, !wick.guard.fresh(&session), None))
 }
 
 async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
@@ -125,7 +125,7 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
             }
         };
         if let Some(problem) = problem {
-            return page("A new end's config", &form_html(&csrf, true, Some(&problem)));
+            return page(&req, "A new end's config", &form_html(&csrf, true, Some(&problem)));
         }
     }
     let shared = wick.clone();
@@ -172,8 +172,36 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
                 }
             };
             let body = format!("<p>{warning}</p>{qr}<pre><code>{}</code></pre>", escape(&text));
-            page(&format!("The new end {name}'s config"), &body)
+            page(&req, &format!("The new end {name}'s config"), &body)
         }
-        Err(why) => page("A new end's config", &format!("<p class=\"problem\">{}</p>", escape(&why))),
+        Err(why) => page(&req, "A new end's config", &format!("<p class=\"problem\">{}</p>", escape(&why))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::test::TestRequest;
+
+    use super::*;
+
+    /// The page as drawn for a visitor whose `wick_theme` cookie is `theme`.
+    fn drawn(theme: Option<&str>) -> String {
+        let mut req = TestRequest::get().uri(PATH);
+        if let Some(theme) = theme {
+            req = req.insert_header((header::COOKIE, format!("wick_theme={theme}")));
+        }
+        let answer = page(&req.to_http_request(), "A new end's config", "<p>body</p>");
+        let body = actix_web::rt::System::new().block_on(actix_web::body::to_bytes(answer.into_body()));
+        body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+    }
+
+    /// The ux record's open list (K-20): the login page and the other pages
+    /// drawn without the frame follow the theme the visitor chose; this one
+    /// was always in the machine's own.
+    #[test]
+    fn the_new_end_page_is_drawn_in_the_chosen_theme() {
+        assert!(drawn(Some("dark")).contains("data-theme=\"dark\""));
+        assert!(drawn(Some("light")).contains("data-theme=\"light\""));
+        assert!(!drawn(None).contains("data-theme="), "no choice: the machine's own theme");
     }
 }
