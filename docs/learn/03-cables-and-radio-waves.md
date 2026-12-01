@@ -107,13 +107,16 @@ Two more words belong to the cable roads:
    (available) and **Someone else's Wi-Fi (NetworkManager Wi-Fi client)**, which is
    **in use**. Each says what it costs: "it is slower and less steady than a cable,
    often behind a sign-in page and someone else's address sharing".
+   <!-- lab: uplink -->
 2. In **The road to the internet now**: **Through** `wlx020000000a90 (Wi-Fi)`,
    **Wi-Fi network** `Hotel-Guest`, **Signal** `-63 dBm` (lesson 4 explains the
    number).
+   <!-- lab: uplink -->
 3. Find **The port** card. It says this way has no port settings: the borrowed
    hardware address, the largest packet and the provider's VLAN belong to the cable
    and PPPoE ways. And: "No phone is sharing its internet over USB. Plug one in and
    turn on its USB tethering: it appears here as one more port."
+   <!-- lab: uplink -->
 4. Open **Home network** (<http://127.0.0.1:8199/c/home-network>). In **The home
    network now**: **Bridge** `br-wick`, **Cable loop protection** (spanning tree)
    `on`. In **What is joined into it**: `wlp3s0`, a **Wi-Fi access point**, state
@@ -121,21 +124,25 @@ Two more words belong to the cable roads:
    `enx020000000e70`, both "unavailable" (no cable), and "The router has no switch
    chip of its own: VLANs ride on a cable port to a switch that tags the same
    numbers."
+   <!-- lab: home-network -->
 5. Try a VLAN port. In the form, under **VLAN ports**, type `20 end0 home` and press
    **Check and show the plan**. The plan's step is "Join VLAN 20 on end0 to br-wick"
    (high impact), and **You will notice** says: "Frames tagged 20 on end0 join
    br-wick as soon as a cable is there; untagged frames on end0 are not changed. The
    switch must tag the same number." The command makes a profile `wick-vlan-20` with
    the interface `vlan20`, and the undo deletes it again.
+   <!-- lab: home-network | vlans=20 end0 home -->
 6. Go back and set **Protect against cable loops** to off. The plan says the home
    network restarts: "every device drops for a few seconds". Turning spanning tree
    on or off is a real restart, so it is high impact.
+   <!-- lab: home-network | spanning_tree=off -->
 7. Open **This board** (<http://127.0.0.1:8199/c/board>). It only reads; it changes
    nothing. **Cable ports (2)** lists `end0` ("on the board") and `enx020000000e70`
    ("named after its hardware address (often USB)"), both with no cable in the
    recording. **Wi-Fi radios (2)** lists `phy0`, which runs the home Wi-Fi
    (`wlp3s0`, as an access point), and `phy1`, which joins the hotel's Wi-Fi
    (`wlx020000000a90`). That second radio is the answer to quiz question 5.
+   <!-- lab: board -->
 
 ## Look at the code
 

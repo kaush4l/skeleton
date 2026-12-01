@@ -114,19 +114,24 @@ nothing in it changes how the network works.
    "strong -46 dBm", hardware address `02:00:00:00:00:0d` marked **private**. The
    `printer` at `10.77.0.150` is "not seen now (address still lent)". "2 neighbours on
    other networks (the uplink, containers) are not listed here."
+   <!-- lab: devices -->
 2. Under **Advanced details**, change **Strong signal from** to `-40` and check the
-   plan: "nothing to run. Nothing on the machine needs to change. Applying only saves
-   these settings." It is only how the page names signals.
+   plan: "nothing to run", and "Nothing on the machine needs to change. Applying only
+   saves these settings." It is only how the page names signals.
+   <!-- lab: devices | strong_signal_dbm=-40 -->
 3. Open **Usage** (<http://127.0.0.1:8199/c/usage>). **Each connection, since it came
    up**: the uplink `wlx020000000a90` received 750.4 MB and sent 76.4 MB. Below:
    "Conversations through the router now 4 of at most 262144". **Each device**: "Not
    counted."
+   <!-- lab: usage -->
 4. Turn on **Count each device** and check: the plan loads `table inet wick_usage`
    with the rule `iifname "br-wick" update @sent4 { ip saddr counter } comment "count
    what each home device sends"`. Instead, turn on **Add the counters to the history
    now**: "Add every
    connection's counters to the history (keeping 13 months)", low impact, which runs
    `/usr/local/bin/wickd usage-snapshot 13`.
+   <!-- lab: usage | count_devices=on -->
+   <!-- lab: usage | snapshot=on -->
 5. Open the **live graph** at <http://127.0.0.1:8199/graphs>: "This page reloads
    itself every 10 s" and keeps "the last 60 readings in its memory, only while you
    watch". Choose a pace (3 s, 5 s, 10 s, 20 s) or **Pause**. In the lab every line
@@ -139,23 +144,31 @@ nothing in it changes how the network works.
    has not run yet"). Choosing a **Tool** (ping, trace, look up) and a **Place to
    test** is a setting: in observe mode the plan says "nothing to run", and the tool
    runs only once its setting is saved.
+   <!-- lab: diagnostics -->
+   <!-- lab: diagnostics | tool=ping | target=192.168.8.1 -->
 7. On **Health checks**, type `dns-home dns 10.77.0.1 example.com` and check the plan:
    "Arm 1 health check(s) for wickd's health tick", with the line written out in full
    as `dns-home dns 10.77.0.1:53 example.com` (port 53 added).
+   <!-- lab: health-checks | checks=dns-home dns 10.77.0.1 example.com -->
 8. Open **System**. **How the router is doing**: switched on for 21 h 3 min; load
    4.65, 4.36, 4.32; memory 9.4 GiB free of 14.9 GiB. **The clock**: time now
    `Tue 2026-12-01 00:35:58 UTC`, NTP on, synchronised yes, and the battery clock
    `Thu 1970-01-01 21:03:51 UTC` with the badge "no battery clock". In the **System
-   log** find `sshd: Invalid user admin from 192.0.2.44`: someone tried a password.
+   log** find the line from `sshd`, "Invalid user admin from 192.0.2.44": someone tried a password.
+   <!-- lab: system -->
 9. Still on System, type `10.77.0.150` in **Send the system log to** and check: "Send a
    copy of the system log to udp 10.77.0.150:514", high impact, one `omfwd` line,
    checked with `rsyslogd -N1` before it is used.
+   <!-- lab: system | log_server=10.77.0.150 -->
 10. Open **Time server**: "Time for the home off". Turn on **Serve the time to home
     devices** and check: "Serve
     the time to the home networks (chrony allow)", writing `allow 10.77.0.0/24`.
+    <!-- lab: time-server -->
+    <!-- lab: time-server | serve=on -->
 11. Find a **not known** answer: on **Address sharing**, "How long a shared
     conversation is remembered" says "unknown (the connection tracker is not loaded,
     or could not be read)". The page does not guess.
+    <!-- lab: address-sharing -->
 
 ## Look at the code
 

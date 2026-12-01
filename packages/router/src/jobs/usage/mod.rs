@@ -69,7 +69,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Usage",
     expert: "Bandwidth accounting: interface counters, per-device nftables set counters",
     summary: "How much each device or link sent and received.",
-    parameters: &[MOST_DEVICES, HISTORY_MONTHS, MOST_CONNECTIONS],
+    parameters: &[MOST_DEVICES, IPV6_FORGOTTEN_AFTER, HISTORY_MONTHS, MOST_CONNECTIONS],
     guide: include_str!("../../../../../docs/manual/usage.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
@@ -81,11 +81,23 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const MOST_DEVICES: Parameter = Parameter {
     key: "most_devices_counted",
     label: "Most device addresses counted",
-    help: "How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted.",
+    help: "How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted (the page says so) and nobody's traffic is stopped.",
     unit: "addresses",
     default: 1_024,
     min: 16,
     max: 65_536,
+};
+
+/// Devices make a new temporary IPv6 address every day (RFC 8981), so the
+/// IPv6 sets forget an address that has been silent this long (NET-30).
+pub const IPV6_FORGOTTEN_AFTER: Parameter = Parameter {
+    key: "ipv6_forgotten_after_hours",
+    label: "Forget a silent IPv6 address after",
+    help: "Phones and laptops make a new private IPv6 address every day. An IPv6 address that has sent and received nothing for this long leaves the per-device table, and its count with it, so new addresses always find a place. IPv4 addresses are kept.",
+    unit: "hours",
+    default: 24,
+    min: 1,
+    max: 720,
 };
 
 pub const HISTORY_MONTHS: Parameter = Parameter {
@@ -164,6 +176,9 @@ pub struct Seen {
     pub devices: Vec<DeviceUse>,
     /// The per-device table is loaded.
     pub counting: bool,
+    /// The per-device sets that hold as many addresses as they may: a new
+    /// address there is not counted (NET-30).
+    pub full: Vec<String>,
     pub drift: Option<String>,
     /// The connection table: entries now, and its limit.
     pub tracked: Option<(u64, u64)>,
@@ -479,6 +494,13 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     if let Some(drift) = &seen.drift {
         devices.push(Node::row(vec![Node::badge("changed by hand", Status::Warning), Node::body(drift.clone())]));
+    }
+    for words in &seen.full {
+        let most = s.tuning.get(&MOST_DEVICES);
+        devices.push(Node::row(vec![
+            Node::badge("full", Status::Warning),
+            Node::body(format!("The table of {words} is full ({most} addresses): a new address there is not counted until an old one leaves. Nobody's traffic is stopped. Raise \"{}\" under Advanced details.", MOST_DEVICES.label)),
+        ]));
     }
     devices.push(Node::muted(
         "Traffic between two devices at home is not counted (it never passes the router's forwarding). A phone with a new private hardware address counts as a new device.",

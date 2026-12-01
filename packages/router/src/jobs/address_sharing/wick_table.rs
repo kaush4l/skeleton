@@ -46,7 +46,7 @@
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{machine_looks, see_machine, AddressSharing, Seen, Settings, TCP_ESTABLISHED_FILE, UDP_FILE, UDP_STREAM_FILE};
-use crate::firewall::{nft_names, nft_strings};
+use crate::firewall::{nft_list, nft_names, nft_strings};
 use crate::net::IfName;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{dnsmasq, ip};
@@ -146,6 +146,14 @@ impl Way<AddressSharing> for WickTable {
                 "No road to the internet was found (no default route), so there is no uplink to share. Connect the uplink first.",
             ));
         }
+        // Only the shared networks' own addresses are shared (NET-24): a
+        // connection with no IPv4 network has nobody to share for.
+        for name in new.networks.iter().filter(|n| seen.shared_sources(std::slice::from_ref(n)).is_empty()) {
+            problems.push(Problem::about(
+                "networks",
+                format!("{name} has no IPv4 network now (ip -j addr), so nobody on it can be shared for. Give it an address first (Home network page), or leave it out."),
+            ));
+        }
         problems
     }
 
@@ -173,7 +181,7 @@ impl Way<AddressSharing> for WickTable {
                 "Every home device loses the internet until sharing is on again.",
             );
         }
-        let text = nft::table_text(&TABLE, "Address sharing", &body(new, &seen.uplinks_now));
+        let text = nft::table_text(&TABLE, "Address sharing", &body(new, seen));
         let mut notice =
             String::from("New conversations use the new rules at once; ones already going on keep their old address until they end.");
         for one in &new.one_to_one {
@@ -206,8 +214,8 @@ impl Way<AddressSharing> for WickTable {
 }
 
 /// The inside of `table inet wick_nat`.
-fn body(s: &Settings, uplinks: &[String]) -> String {
-    let uplink = nft_strings(uplinks);
+fn body(s: &Settings, seen: &Seen) -> String {
+    let uplink = nft_strings(&seen.uplinks_now);
     let mut text = String::new();
     if !s.one_to_one.is_empty() {
         let mut dstnat = NewChain::new("dstnat", "type nat hook prerouting priority dstnat; policy accept");
@@ -234,7 +242,7 @@ fn body(s: &Settings, uplinks: &[String]) -> String {
         );
     }
     srcnat.rule(
-        &format!("meta nfproto ipv4 iifname {} oifname {uplink} masquerade", nft_names(&s.networks)),
+        &format!("meta nfproto ipv4 iifname {} oifname {uplink} ip saddr {} masquerade", nft_names(&s.networks), sources(s, seen)),
         "home devices share the uplink's address",
     );
     text.push_str(&srcnat.text());
@@ -251,6 +259,12 @@ fn body(s: &Settings, uplinks: &[String]) -> String {
         text.push_str(&mss.text());
     }
     text
+}
+
+/// The sources the masquerade shares, as an nftables value: the shared
+/// networks' own and the networks the owner's roads name behind them.
+fn sources(s: &Settings, seen: &Seen) -> String {
+    nft_list(seen.shared_sources(&s.networks).iter().map(ToString::to_string).collect())
 }
 
 #[cfg(test)]
@@ -428,7 +442,7 @@ mod tests {
         });
         let text = text.unwrap_or_default();
         assert!(text.contains(
-            "meta nfproto ipv4 iifname \"br-wick\" oifname \"wlx020000000a90\" masquerade comment \"home devices share the uplink's address\""
+            "meta nfproto ipv4 iifname \"br-wick\" oifname \"wlx020000000a90\" ip saddr 10.77.0.0/24 masquerade comment \"home devices share the uplink's address\""
         ));
         assert!(text.contains("tcp option maxseg size set rt mtu"));
         assert_eq!(proposal.plan().steps[1].undo[0].shown(), "nft destroy table inet wick_nat");
@@ -454,7 +468,43 @@ mod tests {
         concept.look(&mut with_spare);
         let proposal = propose(&concept, &[("share", "on")]);
         let text = proposal.plan().steps[0].commands[0].shown();
-        assert!(text.contains("oifname { \"end0\", \"wlx020000000a90\" } masquerade"), "{text}");
+        assert!(text.contains("oifname { \"end0\", \"wlx020000000a90\" } ip saddr 10.77.0.0/24 masquerade"), "{text}");
+    }
+
+    /// The synthetic board with roads to networks behind home devices: one
+    /// the owner added on the Road map (`proto static`), one DHCP made.
+    fn with_roads_behind_home(way: &WayAbout, look: &Look) -> Answer {
+        if look == &ip::routes_v4() {
+            let routes = crate::programs::fixture("ip4-route-all.json");
+            let roads = r#"{"dst":"192.168.50.0/24","gateway":"10.77.0.20","dev":"br-wick","protocol":"static","flags":[]},
+                {"dst":"192.168.60.0/24","gateway":"10.77.0.21","dev":"br-wick","protocol":"dhcp","flags":[]},"#;
+            return Answer::Text(routes.replacen('[', &format!("[{roads}"), 1));
+        }
+        board(way, look)
+    }
+
+    /// NET-24: what is shared is the shared networks' own addresses and the
+    /// networks behind them that the owner's roads name, never any source.
+    #[test]
+    fn a_network_behind_a_home_device_that_a_road_names_is_shared_and_no_other_source_is() {
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| thing != &Thing::Program("nmcli"));
+        concept.adopt(&mut with_roads_behind_home);
+        concept.look(&mut with_roads_behind_home);
+        let proposal = propose(&concept, &[("share", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = proposal.plan().steps[0].commands[0].shown();
+        assert!(
+            text.contains("iifname \"br-wick\" oifname \"wlx020000000a90\" ip saddr { 10.77.0.0/24, 192.168.50.0/24 } masquerade"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_shared_connection_without_an_ipv4_network_has_nobody_to_share_for() {
+        let proposal = propose(&concept(), &[("share", "on"), ("networks", "br-lab")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("br-lab has no IPv4 network now")), "{:?}", proposal.problems());
+        assert!(proposal.plan().is_empty());
     }
 
     #[test]

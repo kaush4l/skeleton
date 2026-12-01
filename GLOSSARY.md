@@ -204,6 +204,7 @@ learners can look it up.
 |---|---|---|
 | **first guard** | default-deny boot ruleset | The firewall table the install ships and root loads before the network at every boot; the gatekeeper's kept rules replace it (A102). |
 | **spoofing guards** | anti-spoofing and flood protection (invalid-state drop, SYN-flood limit, bogon filter, BCP 38 reverse-path check) | The gatekeeper's card of rules that are always on, not presets: broken packets dropped, floods of new connections from the uplink slowed, addresses that cannot come from the internet turned away, and each network's devices sending only from its own addresses. Its anchor stays `#shields`. |
+| **network behind a home device** | downstream routed network: a static route (`proto static`, main table) through an inside interface (RFC 1812; BCP 38 / RFC 3704) | A network reached through a device at home (a lab router), named by a road the owner added on the Road map. Only such a road makes it inside: the gatekeeper lets its sources out and wick's sharing table shares them; any other source from home is still dropped. |
 | **fallback guard** | minimal default-deny ruleset | An even smaller table loaded just before the first guard; it stays only when the first guard will not load, so the board is guarded and still reachable over Tailscale (A102). |
 | **waits for, never needs** | systemd `After=` + `Wants=` (not `Requires=`) | NetworkManager starts after the first guard has had its go, but starts even if it failed, so nobody is locked out (A102). |
 | **secret setting** | credential field | A setting whose name says it holds a password, passphrase, secret, pre-shared or private key or token; its value is never shown, old or new (A107). |
@@ -495,3 +496,10 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **cap** (of a table) | limit, bound, quota | The named number that bounds a table: a parameter, a named constant, or the machine's own (`wick_core::state::Cap`). |
 | **open, personal, secret** | data classification | How a column's values may be shown, said by each column with no default: to anyone who may read the state; to the owner only, because it says something about a person or a device; to nobody, on any door, where the owner reads "kept secret" (`wick_core::state::Shown`). |
 | **counted** (a table) | cardinality and size report | What the part that owns a table says about it, under its own lock: rows now, bytes now, bytes at its cap; the state view's list is drawn from these numbers alone (`wick_core::state::Counted`). |
+
+## Words added by the documents builder (third round, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **lab mark** | doc test annotation | The hidden line `<!-- lab: job \| setting=value -->` at the end of a lab step: a test builds that job on the pretend router, types the values, and looks for each quoted phrase of the step in the job's page and plan. A step that tries two things has two marks (K-39). |
+| **what the machine said** | shared read cache, one entry per question | The answers wickd keeps once per question, with when each was read and which jobs asked it, so twenty jobs that ask for the addresses read them once (`Said`, `server/src/lifecycle/said.rs`). Held under `answers_kept_most_kib`, let go by the tick, forgotten after any change. |

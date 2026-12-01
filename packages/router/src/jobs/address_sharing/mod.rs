@@ -248,6 +248,10 @@ pub struct Seen {
     pub sharing: Vec<Sharing>,
     pub remembers: Remembers,
     pub ruleset: Option<Ruleset>,
+    /// Every road in every table, both families (`ip -j route`): the
+    /// owner's roads through a shared connection name the networks behind
+    /// it (networking NET-24).
+    pub routes: Vec<ip::Route>,
     /// Both families' routes could be read. When not, `uplinks_now` says
     /// nothing, and nothing is concluded from it (round-2 board, BD-05).
     pub routes_read: bool,
@@ -256,6 +260,24 @@ pub struct Seen {
     pub fixed_addresses: Option<Vec<Ipv4Addr>>,
     pub source: String,
     pub notes: Vec<String>,
+}
+
+impl Seen {
+    /// The IPv4 sources these connections share: each one's own network,
+    /// and each network behind a device on it that the owner's roads name
+    /// (NET-24). Never any source: a packet from elsewhere is not shared.
+    pub fn shared_sources(&self, connections: &[IfName]) -> Vec<Cidr> {
+        let names: Vec<&str> = connections.iter().map(IfName::as_str).collect();
+        let mut sources: Vec<Cidr> = Vec::new();
+        let own =
+            self.networks_now.iter().filter(|(_, dev)| names.contains(&dev.as_str())).map(|(cidr, _)| crate::address_plan::network(*cidr));
+        for network in own.chain(crate::firewall::networks_behind(&self.routes, &names, false)) {
+            if !sources.contains(&network) {
+                sources.push(network);
+            }
+        }
+        sources
+    }
 }
 
 impl Job for AddressSharing {
@@ -671,6 +693,7 @@ pub fn see_machine(answers: &Answers, source: &str) -> Seen {
     // table (a spare uplink waiting with a higher cost included), except a
     // tunnel's (an exit node's road): sharing follows failover (NW-02).
     seen.uplinks_now = crate::firewall::roads_out(&routes).into_iter().filter(|r| !crate::firewall::is_tunnel_interface(r)).collect();
+    seen.routes = routes;
     let networks = ipv4_networks(&interfaces);
     seen.uplink_addresses = networks
         .iter()

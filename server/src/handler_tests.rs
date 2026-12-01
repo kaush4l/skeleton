@@ -1085,3 +1085,32 @@ fn the_password_again_page_names_the_change_and_leads_back_to_the_plan() {
         let _ = std::fs::remove_dir_all(folder);
     });
 }
+
+/// ARCH-23: the owner's cookie replayed from another address gets a page
+/// that says why with the way to log in, one journal line however often
+/// it is tried, and the login form itself (never a loop); the owner's own
+/// session goes on.
+#[test]
+fn a_session_cookie_from_another_address_is_told_to_log_in_again_and_journaled_once() {
+    let (wick, folder) = wick("elsewhere");
+    let shared = wick.clone();
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let (cookie, _) = owner(&shared);
+        let stranger =
+            |path: &str| get(path).peer_addr(SocketAddr::from(([10, 0, 0, 9], 40000))).insert_header(("cookie", cookie.as_str()));
+        for _ in 0..3 {
+            let answer = call_service(&app, stranger("/c/system").to_request()).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+            let body = String::from_utf8_lossy(&read_body(answer).await).to_string();
+            assert!(body.contains(crate::guard::ELSEWHERE_SAYS) && body.contains("href=\"/login?next=/c/system\""), "{body}");
+        }
+        let form = call_service(&app, stranger("/login").to_request()).await;
+        assert_eq!(form.status(), StatusCode::OK, "the login form, not a redirect back");
+        let lines = shared.journal.recent(100).into_iter().filter(|l| l.contains("was sent from 10.0.0.9")).count();
+        assert_eq!(lines, 1, "{:?}", shared.journal.recent(100));
+        let own = call_service(&app, get("/c/system").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(own.status(), StatusCode::OK);
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

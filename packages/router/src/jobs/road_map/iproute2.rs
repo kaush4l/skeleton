@@ -21,6 +21,7 @@
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{Road, RoadMap, Seen, Settings, OWNER_TABLES};
+use crate::net::Cidr;
 use crate::programs::ip::{self, Route};
 
 pub const WAY: WayAbout = WayAbout {
@@ -115,6 +116,10 @@ impl Way<RoadMap> for Iproute2 {
                 Some(there) => step.undo(restore(there)),
                 None => step.undo(command("del", road)),
             };
+            let step = match behind_a_device(road, seen) {
+                Some(connection) => step.notice(what_else_changes(road, &connection)),
+                None => step,
+            };
             steps.push(step);
         }
         for road in &old.roads {
@@ -127,6 +132,43 @@ impl Way<RoadMap> for Iproute2 {
         }
         Plan::new(steps)
     }
+}
+
+/// The connection a road leaves through when it leads to a network behind
+/// a device at home (NET-24): a road in the main table, not one to the
+/// internet, out through a connection no road to the internet leaves by.
+/// The connection is the road's own, or the one whose network holds its
+/// next router. `None` for any other road.
+fn behind_a_device(road: &Road, seen: &Seen) -> Option<String> {
+    if road.table != "main" || road.reaches_the_internet() {
+        return None;
+    }
+    let on_link = |via: &String| {
+        let next = via.parse::<std::net::IpAddr>().ok()?;
+        let routes = seen.routes.iter().filter(|r| r.table() == "main" && r.gateway.is_none() && r.dst != "default");
+        routes.filter(|r| Cidr::parse(&r.dst).is_some_and(|c| c.prefix > 0 && c.contains(next))).find_map(|r| r.dev.clone())
+    };
+    let connection = road.out.clone().or_else(|| road.via.as_ref().and_then(on_link))?;
+    (!crate::firewall::roads_out(&seen.routes).contains(&connection)).then_some(connection)
+}
+
+/// What else must change before a network behind a home device reaches
+/// the internet: the gatekeeper lets out only the sources the owner's
+/// roads name, address sharing shares only those, and NetworkManager's
+/// shared mode shares the home's own network alone.
+fn what_else_changes(road: &Road, connection: &str) -> String {
+    if road.is_ipv6() {
+        return format!(
+            "{to} is a network behind a device on {connection}. Its devices reach the internet only once the Gatekeeper plans again: it reads this road and then lets {to} out. IPv6 is not shared, so your provider must route {to} to this router, and the device at {via} must route it on.",
+            to = road.to,
+            via = road.via.as_deref().unwrap_or("the far end"),
+        );
+    }
+    format!(
+        "{to} is a network behind a device on {connection}. Its devices reach the internet only once the Gatekeeper and Address sharing plan again: each reads this road, the gatekeeper then lets {to} out and wick's own sharing table shares it. NetworkManager's shared mode shares only the home's own network and turns {to} away: choose \"nftables: wick's own table\" on Address sharing (Way, under Advanced details). The device at {via} must route {to} back to this router.",
+        to = road.to,
+        via = road.via.as_deref().unwrap_or("the far end"),
+    )
 }
 
 /// The command that puts a road back exactly as it was read: destination,
@@ -203,6 +245,19 @@ mod tests {
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands[0].shown(), "ip route replace 10.20.0.0/24 via 10.77.0.5 dev br-wick metric 10 table main proto static");
         assert_eq!(step.undo[0].shown(), "ip route del 10.20.0.0/24 via 10.77.0.5 dev br-wick metric 10 table main proto static");
+    }
+
+    /// NET-24: a road to a network behind a home device says how that
+    /// network reaches the internet; a road out through the uplink does not.
+    #[test]
+    fn a_road_behind_a_home_device_says_what_else_must_change_for_the_internet() {
+        let proposal = propose(&adopted(), "192.168.50.0/24 via 10.77.0.20\n203.0.113.0/24 via 192.168.8.5");
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let notices: Vec<String> = proposal.plan().steps.iter().map(|s| s.notice.clone().unwrap_or_default()).collect();
+        assert!(notices[0].contains("192.168.50.0/24 is a network behind a device on br-wick"), "{notices:?}");
+        assert!(notices[0].contains("Gatekeeper") && notices[0].contains("Address sharing"), "{notices:?}");
+        assert!(notices[0].contains("NetworkManager's shared mode shares only"), "{notices:?}");
+        assert!(notices[1].is_empty(), "a road out through the uplink needs nothing more: {notices:?}");
     }
 
     #[test]

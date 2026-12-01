@@ -164,7 +164,12 @@ handler runs:
    cuts an answer not ready in `answer_time_seconds` with 503, turns a panic in a handler
    into a 500 with the same headers, and keeps each answer's time by kind (pages, API, MCP,
    files, logging in). `Sent` then closes a connection whose answer is not taken within
-   `answer_send_seconds`.
+   `answer_send_seconds`. A request that said it sends a body (chunked, or a length above
+   0) whose body was not read to its end (refused first, or never finished: no
+   `gate::BodyRead` in its extensions) is answered with `Connection: close`, and its
+   socket is shut `disconnect_timeout_seconds` after the answer was handed over (BB-13,
+   A183). The rest of such a body cannot be told from a next request, and a chunked one
+   may never end.
 4. **The request.** `gate::gate` is the next middleware, inside the steady layer. It calls
    `Guard::admit`:
    a foreign `Host` is 421, a foreign or `null` `Origin` 403, a cross-site POST 403; a page
@@ -173,7 +178,7 @@ handler runs:
    per token. Only `/login`, `/style.css` and `/keep.js` are public. Then
    `gate::whole_body_in_time` reads the body within `body_timeout_seconds` and at most
    `request_limit_kib`, so a slow sender cannot hold a connection; only the logged-in
-   owner's DD-WRT import (`POST /import/dd-wrt`) may send up to `guard::IMPORT_MOST` (1 MiB of
+   owner's DD-WRT import (`POST /import/dd-wrt`) may send up to `gate::IMPORT_MOST` (1 MiB of
    settings and the form around it). `steady.rs`'s head check, which runs before anyone is
    known, lets a Content-Length that large through for that one path and refuses any other
    over `request_limit_kib` at once (413); the guard then says who may send it. A refusal
@@ -220,6 +225,7 @@ sequenceDiagram
     W->>C: LookOrder::run
     loop at most LOOK_ROUNDS rounds
         C->>C: Way::looks (new questions only)
+        C->>C: Said::ask (an answer read lately is taken, not asked again)
         C->>MA: Machine::look (reach::check_look first)
         MA->>H: one JSON line (Linux, Powers::Helper)
         H-->>MA: the answer
@@ -237,13 +243,18 @@ sequenceDiagram
    one's answers. The turn is a `LookTurn` value: when it is dropped, `Drop for LookTurn`
    removes the job from the set and wakes the waiters, even if the look panicked.
 2. `Lifecycle::order_look` (under the lifecycle's lock, briefly) returns `None` when a
-   look younger than `look_cache_seconds` (2 s) can be reused. Otherwise it builds a
-   **copy** of the job: a fresh `Concept` from `registry::built`, `Concept::probe` with the
-   same missing needs, `Concept::load` with the same settings text, and an `Arc` clone of
-   the machine. The lock is released when `order_look` returns.
-3. `LookOrder::run` looks with **no lock held**: `Concept::look` → `Holding::look` → the
-   active way's `Kept::look`, which asks in rounds (at most `LOOK_ROUNDS`, 3): `Way::looks`
-   lists what to read, given what was seen so far; every question passes
+   look younger than `look_cache_seconds` (2 s), or one handed in and not yet used, can be
+   reused. Otherwise it builds a **copy** of the job: a fresh `Concept` from
+   `registry::one`, `Concept::probe` with the same missing needs, `Concept::load` with the
+   same settings text, an `Arc` clone of the machine and of `Said`, and the look's terms
+   (`Said::asking`: answers younger than `look_cache_seconds` will do). The lock is
+   released when `order_look` returns.
+3. `LookOrder::run` looks with **no lock held**: `Concept::look_shared` → `Holding::look` →
+   the active way's `Kept::look`, which asks in rounds (at most `LOOK_ROUNDS`, 3): `Way::looks`
+   lists what to read, given what was seen so far. Each question goes to `Said::ask` first
+   (`server/src/lifecycle/said.rs`): an answer another job's look read within
+   `look_cache_seconds` is handed over as it is (an `Arc`, never a copy), but only to a way
+   that declared the question itself; a question no look asked lately reaches the machine. Such a question passes
    `reach::check_look` (only what the way declared) and goes to `Machine::look`, which
    checks it again (`machine::admit_look`). On the board `Linux::look` sends it to the root
    helper (`Linux::ask_helper`, one JSON line); `helper::answer` finds the way in its own
@@ -253,10 +264,11 @@ sequenceDiagram
    answers so far into the job's `Seen` and the way's `Facts`. A failed look never crashes
    a way: it becomes `Answer::Failed` with the reason, and the page says what it could not
    read.
-4. `Lifecycle::take_look` (under the lock, briefly) hands the answers back: if the job's
-   settings changed meanwhile the answers are dropped; otherwise the real concept is made to
-   look again with a closure that answers from the recorded answers (nothing runs on the
-   machine), and the look is cached as `handed`.
+4. `Lifecycle::take_look` (under the lock, briefly) hands the look back: if the job's
+   settings changed meanwhile, or a change was applied, kept or undone since it was ordered
+   (`Said::generation`), it is dropped; otherwise the copy that looked takes the job's
+   place, with what it saw, so nothing is read or worked out again under the lock, and its
+   answers are cached as `handed`.
 5. The handler, `pages::job_page`, runs on the blocking pool and takes the lock:
    `Lifecycle::screen_with` calls `Lifecycle::look` (it finds the handed look and runs
    nothing), then `Concept::page` (the job's own `Job::page`, with a way note when needed),
@@ -525,10 +537,12 @@ never pass secrets; commands print `(hidden)` through `Command::short`), adds th
 previous line's hash and this line (`secrets::keyed_chain`). `rotate_if_full` puts the file
 aside as `journal.log.1` at `journal_most_kib`, keeps `journal_files_kept` old files, and
 never removes one younger than `journal_keep_days`. While the journal is full each line is
-weighed by its `Kind`: talk (agent calls, proposals, checks) is counted and dropped; door
+weighed by its `Kind`: talk (agent calls, proposals, checks, the monitor's drops) goes to a
+share of its own, `journal.log.talk`, put aside at half `journal_most_kib` with the older one
+removed at once, unchained, and shown among the other lines by its time (RUN-13); door
 lines (logins, wrong passwords, tokens) may grow the newest file by half its size; changes
 by a whole size, and past that the oldest file goes early with a line saying so. So a flood
-can never push out what changed, and the journal never grows past twice its files. `Journal::check` (`verify`) walks the chain over every kept file for the
+can never push out what changed, and the journal never grows past twice its files and one file of talk. `Journal::check` (`verify`) walks the chain over every kept file for the
 System page; a later check goes on from where the last one ended (only new lines are
 hashed), and walks every file again when one changed shape and at least once a minute
 (`FULL_CHECK_EVERY`, A159).
@@ -595,3 +609,15 @@ services that changed: that is the upgrade. The units and the guard files are bu
 with `include_str!` from `server/systemd/`, and a test keeps them byte for byte equal.
 Not yet run on Linux or the board. The way back from the first guard on a Raspberry Pi is
 in [docs/boards/raspberry-pi.md](../boards/raspberry-pi.md), section 4a.
+
+`wickd uninstall` (`server/src/install/uninstall.rs`, F-87) is install backwards, with
+the same `Facts` and the same `Hands`. `uninstall::plan` is a pure function too: wickd,
+its helper and the boot stages are disabled and stopped (`systemctl disable --now`); the
+first guard is disabled but never stopped, since stopping it unloads nothing; then the
+units, NetworkManager's drop-in, the guard's two files and the binary go. It keeps
+`/etc/wick`, `/var/lib/wick`, `/etc/wick-hosting` and root's own record
+`/var/lib/wick-helper`, unless `--erase` and the typed word `erase`
+(`uninstall::SAY_YES`, the same word as `wickd reset`). It always keeps the user `wick`
+and any `.wick-old` copy. What runs in the kernel now stays until the next boot, and
+nothing of wick's loads it again. `uninstall::main` shows the plan alone, and takes it
+with `--apply`.

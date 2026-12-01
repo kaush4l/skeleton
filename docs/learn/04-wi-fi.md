@@ -202,9 +202,12 @@ Open <http://127.0.0.1:8199/c/wireless-network>.
    <!-- lab: wireless-network | channel=36 | transmit_power=25 -->
 9. Open <http://127.0.0.1:8199/c/devices>. The phone `pixel-9` shows **strong**
    `-46 dBm`. On the **Uplink** page, the hotel's Wi-Fi is heard at `-63 dBm`.
+   <!-- lab: devices -->
+   <!-- lab: uplink -->
 10. Back on the Wi-Fi page, read **Not here**: no list of allowed hardware addresses
    (a MAC address is easy to copy), no one-button pairing (WPS: about 11,000 guesses
    find its PIN), no mesh (this radio cannot do it).
+    <!-- lab: wireless-network -->
 
 ## Look at the code
 
