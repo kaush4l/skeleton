@@ -120,6 +120,7 @@ pub const WAY: WayAbout = WayAbout {
         nmcli::READ_LIST,
         nmcli::READ_WIREGUARD,
         hardening::READ,
+        hardening::READ_ONE_RP_FILTER,
     ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new rules to a scratch copy that nothing loads"),
@@ -198,8 +199,10 @@ impl Way<Gatekeeper> for Nftables {
         let mut looks = nft::table_looks(&TABLE);
         looks.extend([ip::addresses(), ip::routes_v4(), ip::routes_v6(), ss::sockets(), nmcli::list()]);
         looks.extend([hardening::read(), Look::file(hardening::DROP_IN)]);
-        // Round two: each WireGuard profile's port, once the list names them.
+        // Round two: each WireGuard profile's port, once the list names them,
+        // and each road out's own reverse-path value.
         looks.extend(seen.wireguard.iter().map(|w| nmcli::show(nmcli::WIREGUARD_FIELDS, &w.profile)));
+        looks.extend(seen.uplinks_now.iter().map(|u| hardening::read_rp_filter(u)));
         looks
     }
 
@@ -240,6 +243,11 @@ impl Way<Gatekeeper> for Nftables {
         }
         seen.wireguard = wireguard_doors(answers);
         seen.hardening = answers.text(&hardening::read()).and_then(hardening::parse);
+        seen.uplink_rp_filter = seen
+            .uplinks_now
+            .iter()
+            .filter_map(|u| Some((u.clone(), answers.text(&hardening::read_rp_filter(u))?.trim().parse().ok()?)))
+            .collect();
         seen.hardening_file = answers.text(&Look::file(hardening::DROP_IN)).map(String::from);
         seen.boot_file = answers.text(&Look::file(nft::BOOT_FILE)).map(String::from);
         (seen, facts)

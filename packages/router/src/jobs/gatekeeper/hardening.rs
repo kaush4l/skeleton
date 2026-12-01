@@ -83,6 +83,22 @@ pub const READ: Allow = Allow::Program {
     ],
 };
 
+/// Reading one connection's own reverse-path value: the kernel uses the
+/// larger of `conf/all` and the connection's own (ip-sysctl.rst), so a
+/// strict uplink is missed by reading `all` alone (round-2 judging, NW-11).
+pub const READ_ONE_RP_FILTER: Allow = Allow::Program { program: "sysctl", args: &["-n", "net.ipv4.conf.*.rp_filter"] };
+
+/// The look for one connection's own reverse-path value.
+pub fn read_rp_filter(interface: &str) -> Look {
+    Look::command("sysctl", &["-n", &format!("net.ipv4.conf.{interface}.rp_filter")])
+}
+
+/// The reverse-path check the kernel applies on a connection: the larger
+/// of `conf/all` and the connection's own (0 off, 1 strict, 2 loose).
+pub fn rp_filter_in_effect(all: u8, own: u8) -> u8 {
+    all.max(own)
+}
+
 /// The look that reads every value: the [`READ`] allowance, asked.
 pub fn read() -> Look {
     let mut args = vec!["-n"];
@@ -159,6 +175,14 @@ mod tests {
         assert_eq!(shown[1..], ["sysctl -w net.ipv4.conf.all.accept_redirects=0", "sysctl -w net.ipv4.tcp_syncookies=1"]);
         let undo: Vec<String> = step.undo.iter().map(Command::short).collect();
         assert_eq!(undo, ["sysctl -w net.ipv4.conf.all.accept_redirects=1", "sysctl -w net.ipv4.tcp_syncookies=0"]);
+    }
+
+    #[test]
+    fn the_reverse_path_check_in_effect_is_the_stricter_of_all_and_the_connections_own() {
+        assert_eq!(rp_filter_in_effect(2, 0), 2);
+        assert_eq!(rp_filter_in_effect(0, 1), 1, "a strict uplink is strict whatever all says");
+        assert_eq!(rp_filter_in_effect(2, 1), 2, "loose wins over strict (the larger value)");
+        assert_eq!(read_rp_filter("end0"), Look::command("sysctl", &["-n", "net.ipv4.conf.end0.rp_filter"]));
     }
 
     #[test]

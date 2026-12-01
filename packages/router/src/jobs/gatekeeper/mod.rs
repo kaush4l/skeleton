@@ -353,6 +353,9 @@ pub struct Seen {
     pub hardening: Option<Vec<String>>,
     /// The hardening drop-in as it is now, if there is one.
     pub hardening_file: Option<String>,
+    /// Each road out's own reverse-path value (`conf/<uplink>/rp_filter`),
+    /// where it could be read.
+    pub uplink_rp_filter: Vec<(String, u8)>,
     /// `/etc/nftables.conf`, if there is one: does it load wick's files, and
     /// does it flush every table first (NW-15)?
     pub boot_file: Option<String>,
@@ -824,14 +827,28 @@ fn hardening_row(s: &Settings, seen: &Seen) -> Option<Node<Action>> {
         .filter(|(setting, value)| setting.value != value.as_str())
         .map(|(setting, value)| format!("{} is {value}, not {}", setting.key, setting.value))
         .collect();
-    Some(if differ.is_empty() {
-        Node::row(vec![Node::badge("kernel switches safe", Status::Ok), Node::muted("redirects, source routing, SYN cookies, martians")])
+    let all =
+        hardening::SETTINGS.iter().zip(now).find(|(s, _)| s.key == "net.ipv4.conf.all.rp_filter").and_then(|(_, v)| v.parse::<u8>().ok());
+    let strict: Vec<&str> = seen
+        .uplink_rp_filter
+        .iter()
+        .filter(|(_, own)| all.is_some_and(|all| hardening::rp_filter_in_effect(all, *own) == 1))
+        .map(|(uplink, _)| uplink.as_str())
+        .collect();
+    let strict_hurts = !strict.is_empty() && seen.uplinks_now.len() > 1;
+    let mut says = if differ.is_empty() {
+        "redirects, source routing, SYN cookies, martians: as they should be.".to_string()
     } else {
-        Node::row(vec![
-            Node::badge("kernel switches", Status::Warning),
-            Node::body(format!("{}. The gatekeeper's plan sets them.", differ.join("; "))),
-        ])
-    })
+        format!("{}. The gatekeeper's plan sets them.", differ.join("; "))
+    };
+    if strict_hurts {
+        says.push_str(&format!(
+            " The reverse-path check is strict on {} by its own value (the kernel uses the larger of all and the connection's own), so a reply that comes back by another uplink is dropped there; set that connection's rp_filter to 2.",
+            strict.join(", ")
+        ));
+    }
+    let status = if differ.is_empty() && !strict_hurts { Status::Ok } else { Status::Warning };
+    Some(Node::row(vec![Node::badge("kernel switches", status), Node::body(says)]))
 }
 
 /// Listening doors reachable from the uplink when nothing guards them:
@@ -1195,6 +1212,22 @@ mod tests {
     fn with_the_gatekeeper_on_unreadable_kernel_switches_are_said_plainly() {
         let text = page(&on(), &seen()).labels().join("\n");
         assert!(text.contains("The kernel's network safety switches (sysctl) could not be read, so the gatekeeper does not change them."));
+    }
+
+    #[test]
+    fn a_strict_reverse_path_value_on_one_of_two_uplinks_is_said_although_all_is_loose() {
+        let mut two = seen();
+        two.uplinks_now.push("end0".into());
+        two.hardening = Some(hardening::SETTINGS.iter().map(|s| s.value.to_string()).collect());
+        two.uplink_rp_filter = vec![("wlx020000000a90".into(), 0), ("end0".into(), 1)];
+        let text = page(&on(), &two).labels().join("\n");
+        assert!(!text.contains("strict on end0"), "all is 2, and the larger value wins: loose");
+        let mut strict_all = two.clone();
+        if let Some(values) = strict_all.hardening.as_mut() {
+            values[10] = "0".into();
+        }
+        let text = page(&on(), &strict_all).labels().join("\n");
+        assert!(text.contains("The reverse-path check is strict on end0 by its own value"), "{text}");
     }
 
     #[test]
