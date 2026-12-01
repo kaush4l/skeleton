@@ -1010,6 +1010,10 @@ impl Guard {
 /// when it opens and gives it back when it closes.
 pub struct Slots {
     per_address: usize,
+    /// Once this many connections are open, an address that already holds
+    /// one gets no more: the places left are kept for addresses that hold
+    /// none (`most_connections` less `connections_kept_free`, BB-14).
+    full_for_holders: usize,
     held: Mutex<HashMap<IpAddr, usize>>,
     /// Who may connect at all.
     peers: Peers,
@@ -1024,7 +1028,17 @@ pub struct Slot {
 
 impl Slots {
     pub fn new(per_address: usize, peers: Peers) -> Arc<Slots> {
-        Arc::new(Slots { per_address: per_address.max(1), held: Mutex::new(HashMap::new()), peers })
+        Slots::keeping_free(per_address, peers, usize::MAX, 0)
+    }
+
+    /// The same, keeping the last `free` of `most` places for addresses
+    /// that hold no connection yet: a device that reopens connections it
+    /// never reads, each time one is cut, cannot keep every other address
+    /// out (BB-14). `most` is one worker's `most_connections`, so with more
+    /// workers the rule holds earlier than the server is full, never later.
+    pub fn keeping_free(per_address: usize, peers: Peers, most: usize, free: usize) -> Arc<Slots> {
+        let full_for_holders = most.saturating_sub(free).max(1);
+        Arc::new(Slots { per_address: per_address.max(1), full_for_holders, held: Mutex::new(HashMap::new()), peers })
     }
 
     /// A place for one more connection from `source`, if it may connect at
@@ -1035,8 +1049,9 @@ impl Slots {
         }
         let key = source_key(source);
         let mut held = lock(&self.held);
+        let open: usize = held.values().sum();
         let count = held.entry(key).or_insert(0);
-        if *count >= self.per_address {
+        if *count >= self.per_address || (*count > 0 && open >= self.full_for_holders) {
             return None;
         }
         *count += 1;
@@ -1764,6 +1779,24 @@ mod tests {
         assert!(home.allows(ip("::ffff:10.77.0.9")), "an IPv4 address written as IPv6 counts as itself");
         let slots = Slots::new(8, home);
         assert!(slots.take(ip("192.168.10.7")).is_none(), "the uplink host gets no connection");
+    }
+
+    /// BB-14: an address that keeps reopening connections it never reads
+    /// cannot keep a fresh address out: the last `connections_kept_free`
+    /// places are only for addresses that hold none.
+    #[test]
+    fn the_last_places_are_kept_for_an_address_that_holds_none() {
+        let everyone = Peers::new(vec![(HERE, 8)], false);
+        let slots = Slots::keeping_free(8, everyone, 8, 2);
+        let busy = IpAddr::from([127, 0, 0, 1]);
+        let fresh = IpAddr::from([127, 0, 0, 2]);
+        let held: Vec<Slot> = (0..8).filter_map(|_| slots.take(busy)).collect();
+        assert_eq!(held.len(), 6, "one address fills all but the places kept free");
+        let first = slots.take(fresh);
+        assert!(first.is_some(), "a fresh address still gets a place");
+        assert!(slots.take(fresh).is_none(), "but no second one while the server is that full");
+        drop(held);
+        assert!(slots.take(busy).is_some(), "places come back as connections end");
     }
 
     #[test]

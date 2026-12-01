@@ -175,6 +175,16 @@ pub const CONNECTIONS_PER_ADDRESS: Parameter = Parameter {
     max: 256,
 };
 
+pub const CONNECTIONS_KEPT_FREE: Parameter = Parameter {
+    key: "connections_kept_free",
+    label: "Connections kept for newcomers",
+    help: "The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages.",
+    unit: "connections",
+    default: 4,
+    min: 1,
+    max: 64,
+};
+
 pub const REQUEST_TIMEOUT: Parameter = Parameter {
     key: "request_timeout_seconds",
     label: "Time to send a request",
@@ -360,6 +370,7 @@ pub const PARAMETERS: &[Parameter] = &[
     AGENT_PAUSE,
     MOST_CONNECTIONS,
     CONNECTIONS_PER_ADDRESS,
+    CONNECTIONS_KEPT_FREE,
     REQUEST_TIMEOUT,
     BODY_TIMEOUT,
     DISCONNECT_TIMEOUT,

@@ -377,6 +377,7 @@ page:
 | `agent_apply_pause_seconds` | 300 | 0 to 86400 | After an agent's change ends, the wait before it may apply another. |
 | `most_connections` | 256 | 8 to 4096 | Connections served at once (per worker). |
 | `connections_per_address` | 8 | 1 to 256 | Connections one address may hold open; more are closed at once. |
+| `connections_kept_free` | 4 | 1 to 64 | The last places under `most_connections`, kept for addresses that hold no connection yet: an address that already holds one gets no more there. |
 | `request_timeout_seconds` | 3 | 1 to 60 | A connection that has not sent its first line and headers by then is closed. |
 | `body_timeout_seconds` | 5 | 1 to 60 | A request whose body has not arrived whole by then is refused (408). |
 | `disconnect_timeout_seconds` | 2 | 1 to 60 | How long a closing connection may take. |
