@@ -1221,6 +1221,36 @@ mod tests {
         assert!(!six.plan().steps[0].notice.clone().unwrap_or_default().contains("overlaps"));
     }
 
+    /// The board's phy0 without the line that says hostapd can run SAE
+    /// (a FullMAC radio's `iw phy`, like the Raspberry Pi's brcmfmac);
+    /// its extended features are still listed, without SAE offload.
+    fn radio_without_sae() -> String {
+        radar_ready_radio().replace("\tDevice supports SAE with AUTHENTICATE command\n", "")
+    }
+
+    #[test]
+    fn wpa3_is_refused_on_a_radio_that_lists_no_way_to_run_sae() {
+        let concept = adopted_with(&[(iw::radios(), radio_without_sae())]);
+        let proposal = propose(&concept, &[("name", "Wick home")]);
+        let says: Vec<&str> =
+            proposal.problems().iter().filter(|p| p.setting.as_deref() == Some("security")).map(|p| p.says.as_str()).collect();
+        assert_eq!(says.len(), 1, "{:?}", proposal.problems());
+        assert!(says[0].contains("cannot run WPA3") && says[0].contains("Choose WPA2"), "{}", says[0]);
+        assert!(propose(&concept, &[("security", "wpa2")]).is_ready(), "WPA2 is still offered");
+        let offload = radio_without_sae()
+            .replace("\t\t* [ RRM ]: RRM\n", "\t\t* [ RRM ]: RRM\n\t\t* [ SAE_OFFLOAD_AP ]: AP mode SAE authentication offload support\n");
+        assert!(propose(&adopted_with(&[(iw::radios(), offload)]), &[("name", "Wick home")]).is_ready(), "the firmware runs SAE");
+    }
+
+    #[test]
+    fn where_iw_does_not_say_whether_the_radio_runs_sae_the_page_says_not_known() {
+        let old_iw = radio_without_sae().replace("\tSupported extended features:\n", "\tSome other list:\n");
+        let concept = adopted_with(&[(iw::radios(), old_iw)]);
+        assert!(propose(&concept, &[("name", "Wick home")]).is_ready(), "not known is not a refusal");
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("WPA3 (SAE) on this radio: not known"), "{page}");
+    }
+
     #[test]
     fn the_us_board_refuses_channel_12_saying_whose_rules_say_so() {
         let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "12"), ("width", "20")]);

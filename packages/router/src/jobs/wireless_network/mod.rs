@@ -1394,6 +1394,15 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
             format!("This radio ({}) does not list two access points at once among its interface combinations (iw phy), so it cannot send a second network name.", radio.phy),
         ));
     }
+    let wpa3_asked = matches!(s.security, Security::Wpa2Wpa3 | Security::Wpa3)
+        || (s.guest.on && matches!(s.guest.security, GuestSecurity::Wpa2Wpa3 | GuestSecurity::Wpa3));
+    if wpa3_asked && radio.sae() == crate::programs::iw::Sae::No {
+        let key = if matches!(s.security, Security::Wpa2Wpa3 | Security::Wpa3) { "security" } else { "guest_security" };
+        problems.push(Problem::about(
+            key,
+            format!("This radio ({}) cannot run WPA3's handshake (SAE) as an access point: iw phy lists neither \"SAE with AUTHENTICATE command\" (hostapd runs it) nor SAE_OFFLOAD_AP (the firmware runs it). Choose WPA2 only.", radio.phy),
+        ));
+    }
     if s.survey && !radio.scans_as_access_point {
         problems.push(Problem::about(
             "survey",
@@ -1530,6 +1539,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Some(radio) => format!("The radio's rules and abilities: read from iw phy ({}).", radio.phy),
         None => "The radio's rules and abilities could not be read (iw phy): radar channels, a second network and a survey are refused, and the capability lines stay the board's template.".into(),
     }));
+    if let Some(radio) = &seen.radio {
+        card.push(Node::muted(format!("WPA3 (SAE) on this radio: {}.", sae_words(radio.sae()))));
+    }
     card.push(Node::muted(format!("Read from: {}.", seen.source)));
     for note in &seen.notes {
         card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
@@ -1545,6 +1557,17 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(survey_card(s, seen)),
         not_here(seen.radio.as_ref()),
     ])
+}
+
+/// Whether WPA3's handshake can run on the radio, in words.
+fn sae_words(sae: crate::programs::iw::Sae) -> &'static str {
+    use crate::programs::iw::Sae;
+    match sae {
+        Sae::ByHostapd => "yes, hostapd runs it (iw phy: \"SAE with AUTHENTICATE command\")",
+        Sae::ByFirmware => "yes, the radio's firmware runs it (iw phy: SAE_OFFLOAD_AP)",
+        Sae::No => "no (iw phy lists neither way to run it): WPA2 only",
+        Sae::NotKnown => "not known (this iw lists no extended features); if WPA3 devices cannot join, choose WPA2",
+    }
 }
 
 fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {

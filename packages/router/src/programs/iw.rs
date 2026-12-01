@@ -332,6 +332,31 @@ pub struct RadioRules {
     /// It can listen to other networks while it is an access point
     /// (`Device supports AP scan.`).
     pub scans_as_access_point: bool,
+    /// hostapd can run WPA3's handshake (SAE) itself: the driver hands it
+    /// the authentication frames (`Device supports SAE with AUTHENTICATE
+    /// command`, nl80211's `NL80211_FEATURE_SAE`).
+    pub sae_by_host: bool,
+    /// The radio's firmware runs SAE for an access point itself
+    /// (`[ SAE_OFFLOAD_AP ]` among its extended features).
+    pub sae_offload_ap: bool,
+    /// iw printed the radio's extended features at all (`Supported
+    /// extended features:`; an older iw does not), so a missing
+    /// `SAE_OFFLOAD_AP` there means the radio lacks it.
+    pub lists_extended_features: bool,
+}
+
+/// Whether WPA3's handshake (SAE) can run on a radio that is an access
+/// point, as `iw phy` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sae {
+    /// hostapd runs it (a radio whose driver hands it the frames).
+    ByHostapd,
+    /// The radio's firmware runs it.
+    ByFirmware,
+    /// Neither: iw lists the radio's features and names neither.
+    No,
+    /// iw does not list the radio's extended features, so nothing says.
+    NotKnown,
 }
 
 /// What a radio can do on one band, as `iw phy` lists it.
@@ -390,6 +415,16 @@ impl RadioRules {
     pub fn abilities(&self, five_ghz: bool) -> Option<&BandAbilities> {
         let band = |mhz: u32| if five_ghz { (BAND_5_LOWEST_MHZ..BAND_6_LOWEST_MHZ).contains(&mhz) } else { mhz < BAND_5_LOWEST_MHZ };
         self.bands.iter().find(|b| band(b.lowest_mhz))
+    }
+
+    /// Can WPA3's handshake (SAE) run on it as an access point?
+    pub fn sae(&self) -> Sae {
+        match (self.sae_by_host, self.sae_offload_ap, self.lists_extended_features) {
+            (true, _, _) => Sae::ByHostapd,
+            (false, true, _) => Sae::ByFirmware,
+            (false, false, true) => Sae::No,
+            (false, false, false) => Sae::NotKnown,
+        }
     }
 
     /// Can it be a mesh point (802.11s)?
@@ -455,6 +490,12 @@ pub fn parse_radios(text: &str) -> Vec<RadioRules> {
             }
         } else if line == "Device supports AP scan." {
             radio.scans_as_access_point = true;
+        } else if line == "Device supports SAE with AUTHENTICATE command" {
+            radio.sae_by_host = true;
+        } else if line == "Supported extended features:" {
+            radio.lists_extended_features = true;
+        } else if line.starts_with("* [ SAE_OFFLOAD_AP ]") {
+            radio.sae_offload_ap = true;
         }
         if let Some(wait) = line.strip_prefix("DFS CAC time:") {
             if let Some(channel) = radio.channels.last_mut() {
@@ -1068,6 +1109,17 @@ mod tests {
         assert_eq!(country_of(&board, "phy1"), Some(&global), "the others follow the kernel's");
         let germany = parse_regulatory(&fixture("iw-reg-de.txt"));
         assert_eq!(germany.first().map(|r| (r.country.as_str(), r.radar_rules.as_deref())), Some(("DE", Some("DFS-ETSI"))));
+    }
+
+    #[test]
+    fn whether_hostapd_can_run_wpa3_is_read_from_iw_phy() {
+        let board = parse_radios(&fixture("iw-phy.txt"));
+        let sae = |phy: &str| board.iter().find(|r| r.phy == phy).map(RadioRules::sae);
+        assert_eq!(sae("phy0"), Some(Sae::ByHostapd), "the board's access point radio lists the AUTHENTICATE line");
+        let without = parse_radios(&fixture("iw-phy.txt").replace("\tDevice supports SAE with AUTHENTICATE command\n", ""));
+        assert_eq!(without.iter().find(|r| r.phy == "phy0").map(RadioRules::sae), Some(Sae::No), "the extended features are listed");
+        let old_iw = parse_radios("Wiphy phy0\n\tSupported interface modes:\n\t\t * AP\n");
+        assert_eq!(old_iw.first().map(RadioRules::sae), Some(Sae::NotKnown));
     }
 
     #[test]

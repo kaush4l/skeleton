@@ -405,3 +405,4 @@ The basic networking words the course for young learners uses, each explained in
 | **radar wait** | DFS channel availability check (CAC) | How long a radio listens on a radar channel before it may send: at least 60 s, ten minutes on some channels in some countries; `iw phy` prints it as "DFS CAC time" where it can. |
 | **self-managed radio** | self-managed regulatory (`iw reg get`: `phy#0 (self-managed)`) | A radio whose own firmware or driver decides its country; a country asked from outside may not change it. |
 | **the usual three** (2.4 GHz) | non-overlapping channels 1, 6, 11 | The only three 2.4 GHz channels that do not overlap each other; the planner ranks only these, and a setting on another channel is warned about. |
+| **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |

@@ -387,6 +387,16 @@ Expert note: WPA2-PSK (`ieee80211w=1`), transition mode (`WPA-PSK SAE`,
 `ieee80211w=1`, `sae_require_mfp=1`, `sae_pwe=2`), or WPA3-SAE
 (`ieee80211w=2`, `sae_pwe=2`, `transition_disable=0x01`).
 
+WPA3's handshake (SAE) runs either in hostapd, when the radio's driver
+hands it the frames (`iw phy`: "Device supports SAE with AUTHENTICATE
+command", nl80211's `NL80211_FEATURE_SAE`; the board's radio says so), or
+in the radio's firmware (`SAE_OFFLOAD_AP` among its extended features, for
+radios that do the access point's work themselves, such as the Raspberry
+Pi's brcmfmac). When iw lists the radio's extended features and neither
+appears, WPA2 + WPA3 and WPA3 only (and the same for the guest network)
+are refused, and WPA2 only is offered. When this iw lists no extended
+features, the page says "not known" and nothing is refused.
+
 Default: WPA2 + WPA3 (`wpa2-wpa3`).
 
 ### Band
@@ -938,6 +948,10 @@ a minute while the radio listens.
 - nmcli(1) and nm-settings-nmcli(5), NetworkManager 1.46
   (`802-11-wireless-security.pmf`, `802-11-wireless.ap-isolation`):
   https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html
+- Linux `include/uapi/linux/nl80211.h` (`NL80211_FEATURE_SAE`,
+  `NL80211_EXT_FEATURE_SAE_OFFLOAD_AP`) and iw's `info.c`, which prints
+  them as "Device supports SAE with AUTHENTICATE command" and
+  "SAE_OFFLOAD_AP".
 - Vanhoef and Ronen, "Dragonblood: Analyzing the Dragonfly Handshake of
   WPA3 and EAP-pwd" (IEEE S&P 2020): https://wpa3.mathyvanhoef.com/
 - Vanhoef, "Fragment and Forge: Breaking Wi-Fi Through Frame Aggregation
