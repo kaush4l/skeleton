@@ -852,12 +852,33 @@ fn reply(status: StatusCode, body: Value) -> HttpResponse {
 
 /// GET and DELETE are not part of this transport.
 pub async fn not_allowed() -> HttpResponse {
-    HttpResponse::MethodNotAllowed().insert_header((header::ALLOW, "POST")).finish()
+    let refused =
+        serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": "The agents' door takes POST only."}});
+    HttpResponse::MethodNotAllowed().insert_header((header::ALLOW, "POST")).json(refused)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BB-21 (6): GET and DELETE at the agents' door are 405 with `Allow:
+    /// POST` (the transport lets a server refuse them) and a JSON-RPC error
+    /// an agent's client can read, never an empty body.
+    #[test]
+    fn a_get_at_the_agents_door_is_a_json_rpc_405() {
+        actix_web::rt::System::new().block_on(async {
+            let answer = not_allowed().await;
+            assert_eq!(answer.status(), actix_web::http::StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(answer.headers().get(header::ALLOW).and_then(|v| v.to_str().ok()), Some("POST"));
+            let body = actix_web::body::to_bytes(answer.into_body())
+                .await
+                .map(|b| String::from_utf8_lossy(b.as_ref()).into_owned())
+                .unwrap_or_default();
+            let said: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            assert_eq!(said["jsonrpc"], "2.0", "{body}");
+            assert!(said["error"]["message"].as_str().is_some_and(|m| m.contains("POST")), "{body}");
+        });
+    }
 
     /// A metric's words may come from the machine: an agent gets them
     /// cleaned like every other value, and its numbers as they are.
