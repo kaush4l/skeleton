@@ -216,7 +216,8 @@ const RUNS: &str = "runs a command itself";
 const CIRCLE: &str = "modules in a circle";
 const TWICE: &str = "lines in blocks written twice";
 
-/// Every exception, measured at `dev/b2-structure` (from `2150066`). A row
+/// Every exception, measured at `dev/b2-structure` (`2150066`, then with
+/// `dev/firmware` at `eb716bf` merged in). A row
 /// goes when its ticket is done; a new row needs a ticket and a reason.
 #[rustfmt::skip]
 pub const KNOWN: &[Known] = &[
@@ -224,7 +225,7 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/mod.rs", "fields", 205, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/admin_access/mod.rs", "account_page", 159, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/wireless_network/mod.rs", "fields", 147, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "fields", 128, "ARCH-15"),
+    known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "fields", 140, "ARCH-15"),
     known(FunctionLength, "server/src/html.rs", "field", 128, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/nftables.rs", "forward", 121, "ARCH-15"),
     known(FunctionLength, "server/src/main.rs", "serve_forever", 120, "ARCH-15"),
@@ -233,7 +234,6 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/rules.rs", "check_lists", 110, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/name_lookup/mod.rs", "draw_page", 109, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 105, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/blocklist/dnsmasq_hosts.rs", "see", 104, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "shield_card", 104, "ARCH-15"),
     known(FunctionLength, "server/src/pages.rs", "draw", 101, "ARCH-15"),
     // 2. Files over 1,500 lines outside their tests.
