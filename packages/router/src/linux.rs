@@ -47,6 +47,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -78,9 +79,16 @@ pub fn mode_for(path: &str, holds_a_secret: bool) -> u32 {
 /// quotes.
 const ERROR_LINES_SHOWN: usize = 3;
 
-/// How often a running program is checked on while wickd waits for it
-/// (only while a command runs; nothing polls when idle).
+/// The longest wickd waits between two checks on a running program (only
+/// while a command runs; nothing polls when idle). The first check after
+/// its output closes is at once; then the wait starts at
+/// [`FIRST_WAIT_STEP`] and doubles up to this (round-4 PC-1: a fixed 10 ms
+/// step cost every program start about 10 ms).
 const WAIT_STEP: Duration = Duration::from_millis(10);
+
+/// The first wait between two checks on a program whose output has not
+/// closed yet.
+const FIRST_WAIT_STEP: Duration = Duration::from_micros(500);
 
 /// The only folders programs are looked up in.
 const SYSTEM_FOLDERS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
@@ -239,10 +247,11 @@ impl Linux {
         process.args(args).env_clear().env("PATH", SYSTEM_FOLDERS.join(":")).env("LC_ALL", "C");
         process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = process.spawn().map_err(|e| format!("Could not start {program}: {e}."))?;
-        let stdout = read_in_background(child.stdout.take(), self.answer_limit);
-        let stderr = read_in_background(child.stderr.take(), self.answer_limit);
+        let (closed, output_closed) = mpsc::channel();
+        let stdout = read_in_background(child.stdout.take(), self.answer_limit, Some(closed));
+        let stderr = read_in_background(child.stderr.take(), self.answer_limit, None);
 
-        let status = wait_within(&mut child, self.time_limit)
+        let status = wait_within(&mut child, self.time_limit, &output_closed)
             .ok_or_else(|| format!("`{shown}` ran longer than {} s and was stopped.", self.time_limit.as_secs()))?;
         let (out, out_too_long) = stdout.join().unwrap_or_default();
         let (err, _) = stderr.join().unwrap_or_default();
@@ -384,11 +393,23 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Read a pipe on its own thread, keeping at most `limit` bytes and draining
-/// the rest, so the program never blocks on a full pipe.
-fn read_in_background(pipe: Option<impl Read + Send + 'static>, limit: usize) -> thread::JoinHandle<(Vec<u8>, bool)> {
-    thread::spawn(move || match pipe {
-        Some(pipe) => read_bounded(pipe, limit).unwrap_or_default(),
-        None => (Vec::new(), false),
+/// the rest, so the program never blocks on a full pipe. When it is done,
+/// it says so on `closed`: a program has nearly always ended by then.
+fn read_in_background(
+    pipe: Option<impl Read + Send + 'static>,
+    limit: usize,
+    closed: Option<mpsc::Sender<()>>,
+) -> thread::JoinHandle<(Vec<u8>, bool)> {
+    thread::spawn(move || {
+        let read = match pipe {
+            Some(pipe) => read_bounded(pipe, limit).unwrap_or_default(),
+            None => (Vec::new(), false),
+        };
+        if let Some(closed) = closed {
+            // Nobody listening any more only means the wait is over.
+            let _ = closed.send(());
+        }
+        read
     })
 }
 
@@ -401,12 +422,29 @@ fn read_bounded(mut source: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
 }
 
 /// Wait for a program to finish; stop it if it runs past the limit.
-fn wait_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+/// Between checks it waits for the program's output to close (the reader
+/// says so on `output_closed`), so a program that ends is checked on at
+/// once, not a fixed step later; a program that keeps running, or ends
+/// without closing its output (a daemon it started holds it), is checked
+/// on at a growing step, [`FIRST_WAIT_STEP`] up to [`WAIT_STEP`].
+fn wait_within(child: &mut Child, limit: Duration, output_closed: &mpsc::Receiver<()>) -> Option<std::process::ExitStatus> {
     let started = Instant::now();
+    let mut step = FIRST_WAIT_STEP;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if started.elapsed() < limit => thread::sleep(WAIT_STEP),
+            Ok(None) if started.elapsed() < limit => {
+                match output_closed.recv_timeout(step) {
+                    // The output just closed: check again at once.
+                    Ok(()) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => step = (step * 2).min(WAIT_STEP),
+                    // Closed earlier and the program still runs: only sleep.
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        thread::sleep(step);
+                        step = (step * 2).min(WAIT_STEP);
+                    }
+                }
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -450,6 +488,31 @@ mod tests {
     #[test]
     fn an_undeclared_write_is_refused() {
         assert!(linux(Duration::from_secs(5)).run(&TEST, &Command::write_file("/tmp/wick-test", "x")).is_err());
+    }
+
+    /// PC-1: a program that ends at once is not waited on for a fixed
+    /// step after it ended (the old loop slept 10 ms at the first check).
+    /// The fastest of a few runs, so a busy machine does not decide it.
+    #[test]
+    fn a_program_that_ends_at_once_is_answered_without_a_fixed_wait() {
+        let board = linux(Duration::from_secs(5));
+        let fastest = (0..5)
+            .map(|_| {
+                let started = Instant::now();
+                assert!(board.execute("true", &[]).is_ok());
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default();
+        assert!(fastest < Duration::from_millis(10), "{fastest:?}");
+    }
+
+    #[test]
+    fn a_program_that_closes_its_output_and_runs_on_is_still_waited_for() {
+        let started = Instant::now();
+        let result = linux(Duration::from_secs(5)).execute("sh", &["-c".into(), "exec >&-; sleep 0.2; echo done >&2".into()]);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(started.elapsed() >= Duration::from_millis(200));
     }
 
     #[test]
