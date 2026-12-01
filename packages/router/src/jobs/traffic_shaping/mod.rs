@@ -89,7 +89,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const OVERHEAD: Parameter = Parameter {
     key: "overhead_bytes",
     label: "Bytes added per packet",
-    help: "What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual (CAKE counts Ethernet's 38 bytes of preamble, gap and checksum on an Ethernet line). Set it only when you know the line's own (DOCSIS 18, PPPoE over VDSL 30). A value too small shapes small packets too late.",
+    help: "What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual, as CAKE names it: Ethernet 38 (header, preamble, gap and checksum), ATM 48 (more than any ADSL line adds), PTM 30 (PPPoE over VDSL). Set it when you know the line's own (DOCSIS 18, PPPoA 10). A value too small shapes small packets too late.",
     unit: "bytes",
     default: 0,
     min: 0,

@@ -108,14 +108,15 @@ still finishes almost as fast, and your call never waits behind it.
    and press **Check and show the plan**. The plan has two steps, both high impact:
    - Step 1: "Shape uploads leaving through wlx020000000a90 to 18000 kbit/s". It runs
      `tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 18000kbit
-     overhead 38 noatm nat dual-srchost diffserv4`.
+     overhead 38 mpu 84 noatm nat dual-srchost diffserv4`.
    - Step 2: "Shape downloads arriving on wlx020000000a90 to 90000 kbit/s, through
      wick-ifb". It makes the pretend interface `wick-ifb`, sends what arrives through
      it (`matchall action mirred egress redirect dev wick-ifb`), and puts a second CAKE
      queue there.
 
    Find `overhead 38` and `nat` in step 1: the 38 bytes each Ethernet packet adds, and
-   counting each home device, not the router's one shared address.
+   counting each home device, not the router's one shared address. `mpu 84` says no
+   packet on an Ethernet line is ever smaller than 84 bytes, counted that way.
    <!-- lab: traffic-shaping | download_kbit=90000 | upload_kbit=18000 -->
 4. Clear the speeds. In **Priority rules** type `bulk 10.77.0.150` and check again.
    Now there is a plan: step 1 checks the new rules for `table inet wick_shaping`
