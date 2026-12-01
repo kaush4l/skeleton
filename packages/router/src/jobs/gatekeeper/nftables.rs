@@ -1879,6 +1879,21 @@ mod tests {
         assert_eq!(SYSCTL.len(), hardening::SETTINGS.len());
     }
 
+    /// The two guards are fixed files the install ships (the server keeps
+    /// each equal to its copy in `server/systemd/`), so the main bridge's
+    /// name is written in them; this ties every place they name it to the
+    /// networks module, which owns that name (ARCH-1).
+    #[test]
+    fn both_guards_let_in_the_networks_modules_main_bridge_and_name_no_other() {
+        let main = crate::networks::MAIN.bridge;
+        for guard in [FIRST_GUARD, FALLBACK_GUARD] {
+            let quoted = guard.matches(&format!("\"{main}\"")).count();
+            assert!(quoted >= 2, "the input and forward chains let the main bridge in");
+            assert_eq!(guard.matches("\"br-").count(), quoted, "no other bridge is named");
+            assert!(guard.contains(&format!("the home bridge {main} and Tailscale")));
+        }
+    }
+
     #[test]
     fn the_first_guard_keeps_home_and_tailscale_in_and_everyone_else_out() {
         assert!(FIRST_GUARD.contains("table inet wick_gatekeeper\ndelete table inet wick_gatekeeper\ntable inet wick_gatekeeper {"));

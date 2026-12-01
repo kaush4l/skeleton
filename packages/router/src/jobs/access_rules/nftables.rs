@@ -60,7 +60,8 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{clocks, notices, AccessRules, Clocks, Seen, Settings, SITE_SECONDS};
 use crate::clock::UtcOffset;
 use crate::net::{mac_text, parse_mac};
-use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
+use crate::networks::{self, OtherNetwork};
+use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::dnsmasq_build::{self, Build};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{date, hostapd, ip, iw, nmcli, ss, timedatectl};
@@ -93,7 +94,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
         dnsmasq::READ_DROP_IN,
-        dnsmasq::READ_NETWORK_LIST,
+        networks::READ_NETWORK_LIST,
         dnsmasq_build::READ_VERSION,
     ],
     changes: &[
@@ -155,7 +156,7 @@ impl Way<AccessRules> for Nftables {
             ip::neighbours(),
             ss::sockets(),
             Look::file(SITES_FILE),
-            dnsmasq::other_networks_look(),
+            networks::other_networks_look(),
             dnsmasq_build::version(),
         ]);
         looks.extend(dnsmasq::shared_home_looks(dnsmasq::DEFAULT_PROFILE));
@@ -188,7 +189,7 @@ impl Way<AccessRules> for Nftables {
             }
             None => None,
         };
-        let others = dnsmasq::see_other_networks(answers).unwrap_or_else(|why| {
+        let others = networks::see_other_networks(answers).unwrap_or_else(|why| {
             seen.notes.push(format!("{why} A change to the sites restarts the home network."));
             Vec::new()
         });
@@ -374,14 +375,14 @@ fn sites_step(old: &Settings, new: &Settings, facts: &Facts) -> Option<Step> {
         return None;
     }
     let (home, others) = networks_for_sites(old, new, facts);
-    let networks = dnsmasq::some_networks_words(home, &others);
+    let networks = networks::some_networks_words(home, &others);
     let mut step = match &wanted {
         Some(text) => {
             Step::new(format!("Tell the name server the sites to catch, and restart {networks}")).run(Command::write_file(SITES_FILE, text))
         }
         None => Step::new(format!("Stop catching sites, and restart {networks}")).run(Command::remove_file(SITES_FILE)),
     };
-    let restarts = dnsmasq::restart_networks(home.then_some(&facts.home), &others);
+    let restarts = networks::restart_networks(home.then_some(&facts.home), &others);
     for command in &restarts {
         step = step.run(command.clone());
     }

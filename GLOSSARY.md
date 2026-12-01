@@ -203,6 +203,7 @@ learners can look it up.
 | Plain word | Expert term | Meaning |
 |---|---|---|
 | **first guard** | default-deny boot ruleset | The firewall table the install ships and root loads before the network at every boot; the gatekeeper's kept rules replace it (A102). |
+| **spoofing guards** | anti-spoofing and flood protection (invalid-state drop, SYN-flood limit, bogon filter, BCP 38 reverse-path check) | The gatekeeper's card of rules that are always on, not presets: broken packets dropped, floods of new connections from the uplink slowed, addresses that cannot come from the internet turned away, and each network's devices sending only from its own addresses. Its anchor stays `#shields`. |
 | **fallback guard** | minimal default-deny ruleset | An even smaller table loaded just before the first guard; it stays only when the first guard will not load, so the board is guarded and still reachable over Tailscale (A102). |
 | **waits for, never needs** | systemd `After=` + `Wants=` (not `Requires=`) | NetworkManager starts after the first guard has had its go, but starts even if it failed, so nobody is locked out (A102). |
 | **secret setting** | credential field | A setting whose name says it holds a password, passphrase, secret, pre-shared or private key or token; its value is never shown, old or new (A107). |

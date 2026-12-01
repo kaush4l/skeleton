@@ -83,7 +83,7 @@ pub const TAILSCALE_INTERFACE: &str = "tailscale0";
 const LOOPBACK: &[&str] = &["127.0.0.0/8", "::1/128"];
 
 /// The home network's interface when `wickd.json` names none.
-pub const DEFAULT_HOME: &str = "br-wick";
+pub const DEFAULT_HOME: &str = crate::networks::MAIN.bridge;
 
 /// How many characters of a token name the forms take.
 pub const TOKEN_NAME_MOST: usize = 32;

@@ -1165,9 +1165,9 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
     // of its own, the safest kind, until the owner says otherwise; the
     // guest network's bridge is the guest zone.
     let shared: Vec<String> = ruleset.tables.iter().filter_map(|t| t.name.strip_prefix("nm-shared-")).map(String::from).collect();
-    let home = take(vec!["br-wick".to_string()]);
-    let guest = take(vec!["br-guest".to_string()]);
-    let others = take(shared.into_iter().filter(|n| n != "br-wick" && n != "br-guest").collect());
+    let home = take(vec![crate::networks::MAIN.bridge.to_string()]);
+    let guest = take(vec![crate::networks::GUEST.bridge.to_string()]);
+    let others = take(shared.into_iter().filter(|n| n != crate::networks::MAIN.bridge && n != crate::networks::GUEST.bridge).collect());
     let zones: Vec<NamedZone> = others.iter().filter_map(NamedZone::adopted).collect();
     let zoned: Vec<&IfName> =
         home.iter().chain(&uplink).chain(&tunnel).chain(&guest).chain(zones.iter().flat_map(|z| &z.members)).collect();
@@ -1337,7 +1337,7 @@ fn presets_card(s: &Settings, seen: &Seen) -> Node<Action> {
         ]));
         card.push(Node::link("Name lookup: forced DNS", Action::open("name-lookup")));
     }
-    card.push(Node::muted("Always on, not a preset: addresses that cannot come from the internet (bogons and reserved ranges, RFC 6890; RFC 6092 REC-3) are turned away on the uplink, and home devices may send only from their own addresses (BCP 38). See Shields."));
+    card.push(Node::muted("Always on, not a preset: addresses that cannot come from the internet (bogons and reserved ranges, RFC 6890; RFC 6092 REC-3) are turned away on the uplink, and home devices may send only from their own addresses (BCP 38). See Spoofing guards."));
     card.push(Node::muted("Every preset is high impact when applied: it changes the gatekeeper's table, which can cut access. The lock-out check still runs; no preset touches the admin doors."));
     Node::card(card)
 }
@@ -1346,7 +1346,7 @@ fn presets_card(s: &Settings, seen: &Seen) -> Node<Action> {
 fn shields_card() -> Node<Action> {
     Node::card(vec![
         Node::anchor("shields"),
-        Node::heading("Shields"),
+        Node::heading("Spoofing guards"),
         Node::body("Broken packets are dropped; new connections from the uplink are slowed past a rate (SYN flood); addresses that cannot come from the internet are turned away on the uplink; every home, guest and other zone's device may send only from its own network's addresses (BCP 38, RFC 2827: a reverse-path check in the table, IPv4 and IPv6, since the kernel's rp_filter covers IPv4 only); unique local IPv6 never crosses the uplink; and the kernel's safety switches are kept."),
     ])
 }
