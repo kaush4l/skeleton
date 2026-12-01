@@ -1,0 +1,597 @@
+# Every feature a user can expect, and where wick stands
+
+The owner, 2026-12-01: *"We include every possible feature any user can expect. A sub network,
+tailscale, ad block, relay and even monitoring and observability."*
+
+This page is the catalogue. One row is one thing a person would look for on a router, in their
+words, with the name other products give it. It was written by the planner on 2026-12-01 against
+`dev/firmware` at `2ee50c7` (29 jobs, 41 ways). The board ([README.md](README.md)) holds the
+tickets named here.
+
+## How to read a row
+
+| Column | Meaning |
+|---|---|
+| Feature | What a person wants, in plain words |
+| Others call it | The expert's name, and what DD-WRT, OpenWrt (LuCI) or the product that is its usual home calls it |
+| Where wick stands | One of the five states below, then where: `job › section` is a part of that job's page (`/c/<job>#section-<section>`); `job › settings` is its form, with field keys in brackets |
+| Tier | T1 nearly everyone, T2 common power user, T3 expert (the legend of [parity.md](../parity.md)) |
+| Ticket | The ticket that would finish it. `F-n` is the planner's; other ids are older and keep their names |
+
+| State | Meaning |
+|---|---|
+| **built** | wickd serves it at `2ee50c7` and tests cover it. Checked for this page: the section or field is on the page the running program draws |
+| **partly** | It is there, but a part a person would count on is missing. The row says which |
+| **missing** | Not built. No decision says it never will be |
+| **not planned** | The project decided against it; the row gives the reason and where it was decided |
+| **out of reach** | Hardware or a licence stops it |
+
+Three things hold for every row:
+
+- **"Built" means built and tested on the simulated board.** Nothing has been applied on a real
+  board yet (architecture O14, O22). A row does not repeat this.
+- **† marks a decision made before the owner's words above.** The state is still "not planned",
+  because nobody has changed the decision. The ticket beside it asks to open it again.
+- **A row that starts with "=" repeats a row of another area.** It is listed so the area is
+  whole, and counted once, in the other area.
+
+---
+
+## 1. Getting online
+
+The uplink (expert: WAN) is the router's own road to the internet.
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 1.1 | Plug in the provider's cable and be online | WAN, DHCP client (DD-WRT: WAN Connection Type "Automatic"; OpenWrt: Interfaces › wan) | **built** `uplink › kind` | T1 | | the cable way |
+| 1.2 | A fixed address from the provider | static IP | **built** `uplink › kind` (`addressing`, `address`, `gateway`, `name_servers`) | T2 | | |
+| 1.3 | A line that asks for a user name and password | PPPoE | **built** `uplink › kind` (`pppoe_user`, `pppoe_password`, `pppoe_port`) | T1 | | needs the `ppp` package; never tried on a real line (O22) |
+| 1.4 | The provider's tag on the line | WAN VLAN (802.1Q) | **built** `uplink › vlan` (`vlan_id`) | T3 | | |
+| 1.5 | Use someone else's Wi-Fi as the internet (a hotel, a phone's hotspot) | client or station mode, WISP (OpenWrt: Travelmate) | **built** `uplink › wifi` (`wifi_network`, `wifi_password`) | T2 | | needs a second radio; the board is online this way today |
+| 1.6 | See the Wi-Fi networks around and pick one | Site Survey › Join; Scan | **partly**: the name is typed; there is no list to pick from | T2 | F-1 | |
+| 1.7 | Be told when a sign-in page stands in the way | captive portal detection (RFC 8910, RFC 8908) | **built** `uplink › status` (`check_internet`) | T2 | | off until the owner turns it on; signing in by script is not planned (no scripts, P-01) |
+| 1.8 | A phone's internet over a USB cable | USB tethering (RNDIS, ipheth, NCM) | **built** `uplink › tether` | T2 | | no phone was ever recorded: tested with hand-written answers |
+| 1.9 | A 4G or 5G stick | mobile broadband (QMI, MBIM, ModemManager) | **not planned** `uplink › modem`: no modem to test with, and a wrong SIM PIN tried again locks the SIM | T2 | | parity 1.29 #6; the drop-in plan says later |
+| 1.10 | Show the provider my old router's hardware address | MAC Address Clone | **built** `uplink › mac-clone` (`cable_mac`) | T2 | | the cable way only |
+| 1.11 | Set the largest packet size | WAN MTU | **built** `uplink › mtu` (`mtu`) | T3 | | |
+| 1.12 | Old dial-in kinds | PPTP, L2TP, PPPoA, Heartbeat, dual PPPoE | **not planned**: old or with broken encryption (parity 2.1 row 1) | T3 | | |
+| 1.13 | A DSL modem inside the router | xDSL | **out of reach**: no DSL hardware | T3 | | |
+| 1.14 | See how the line is doing: address, next router, signal, a second router in front | Status › WAN; Status › Overview | **built** `uplink › status` | T1 | | |
+| 1.15 | Ask for a new address now; reconnect now | DHCP Release / Renew | **missing**: wick has no buttons that do a thing once | T2 | O20 | |
+| 1.16 | A spare line that takes over when the first fails | multi-WAN failover (mwan3; DD-WRT has none) | **partly** `load-balancing › policy`: a dead line is put last in the next plan and the owner applies it; nothing is taken out by itself | T2 | O19 | |
+| 1.17 | Two lines sharing the work | multi-WAN load balancing | **built** `load-balancing › policy` (`share`) | T3 | | per conversation, never per packet |
+| 1.18 | Some traffic over one chosen line | policy routing (mwan3 rules, pbr) | **built** `road-rules › by-device`, `gatekeeper › marks` | T3 | | |
+| 1.19 | An internet check per line | mwan3track | **built** `load-balancing › uplinks` (`check_uplinks`) | T3 | | |
+| 1.20 | The new long addresses from the provider | IPv6: DHCPv6 client, prefix delegation, SLAAC | **built** `ipv6 › uplink-v6` (`delegated`) | T2 | | to confirm on a line with IPv6 (O22) |
+| 1.21 | IPv6 through a tunnel when the provider has none | 6in4 (tunnel broker), 6rd | **missing**: designed only `ipv6 › tunnels` | T3 | F-2 | |
+| 1.22 | IPv6 when the provider gives one address and no block | NAT66, NPTv6 | **missing** `ipv6 › nptv6`: waits for the owner | T3 | O23 | |
+
+## 2. The home network
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 2.1 | Choose the router's address and the size of the home network | Router IP, subnet mask | **built** `home-network › settings` (`address`) | T2 | | warns when the change would cut you off (LN-2: it warns too often) |
+| 2.2 | Cable ports and Wi-Fi in one network | bridge (`br-lan`) | **built** `home-network › ports` | T1 | | members are shown |
+| 2.3 | Put a plain cable port into a network, or take it out | bridge ports | **missing**: a port joins only as a VLAN port | T2 | F-3 | |
+| 2.4 | Stop loops between switches | STP | **built** `home-network › settings` (`spanning_tree`) | T3 | | |
+| 2.5 | See which ports have a cable in, and how fast | port status | **built** `board › ports` | T1 | | |
+| 2.6 | Groups of ports on the router's own switch | Switch Config, DSA | **missing**: the board has no switch chip; a flashed router has one | T3 | F-59 | |
+| 2.7 | Two cables joined into one link | bonding, LACP (802.1AX) | **not planned** `home-network › bonding`: it takes both ports and needs an LACP switch | T3 | | |
+| 2.8 | Use the box as a plain access point behind another router | AP mode, bridge mode | **missing**: sharing can be turned off, but the pool has no off switch and the uplink is never bridged into the home | T2 | F-4 | |
+| 2.9 | A login on the cable ports | wired 802.1X | **not planned** (parity 2.1 row 7) | T3 | | |
+| 2.10 | A picture of what hangs where | network map, topology | **missing** | T2 | F-5 | |
+| 2.11 | Doors and tunnels that reach home devices on the board | a routed LAN, out of NetworkManager's shared mode | **partly** `home-network › leave-shared-mode`: three plans, each made on the simulated board; the chain never ran end to end, and on a routed network name lookup's settings and IPv6 announcements stop | T3 | NW3-01 | the rest is O25 |
+
+## 3. Sub networks
+
+*One of the owner's five named areas.* A sub network is a second (third, fourth) network at
+home with its own address range, kept apart from the first.
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 3.1 | Make another network at home with its own address range | network, VLAN (UniFi "Networks"; DD-WRT bridges with Multiple DHCP Servers) | **built** `home-network › networks` | T2 | | each is a bridge `br-<name>` |
+| 3.2 | Each network lends its own addresses | DHCP server per interface | **built** `address-pool › networks` | T2 | | |
+| 3.3 | Choose each network's range and lease time | DHCP range, lease | **partly**: only with the address pool's own dnsmasq; NetworkManager 1.46's shared mode, which the board runs, fixes both | T2 | O25 | |
+| 3.4 | Networks kept apart unless I say otherwise | firewall zones, inter-VLAN isolation | **built** `gatekeeper › zones` | T2 | | each network is a zone by name |
+| 3.5 | Let chosen things cross (the printer from the guest network) | traffic rules between zones | **partly** `gatekeeper › rules`: on the board NetworkManager's shared table still turns away new connections into a shared network | T2 | NW3-01 | |
+| 3.6 | A Wi-Fi name of its own for a network | SSID per VLAN, virtual interfaces | **partly** `wireless-network › guest`: one extra name, and only for the guest network | T2 | F-6 | |
+| 3.7 | A cable port for a network, by its tag | VLAN port (802.1Q) | **built** `home-network › vlans` | T3 | | |
+| 3.8 | A plain cable port for a network | untagged port | **missing** | T2 | F-3 | the same gap as 2.3 |
+| 3.9 | A guest network: its own Wi-Fi name, its own addresses, a wall | guest network (DD-WRT: an unbridged virtual interface with Net Isolation) | **built** `guest-network › settings` (`on`, `bridge`, `address`), `wireless-network › guest` | T2 | | its parts are made on four pages; the Guest network page shows which is missing |
+| 3.10 | Turn the guest network on in one go | guest Wi-Fi switch | **partly**: four plans on four pages, in an order the page explains | T1 | F-7 | |
+| 3.11 | Guests cannot see each other | client isolation (`ap_isolate`) | **built** `wireless-network › guest` (`guest_isolation`) | T2 | | |
+| 3.12 | Guests reach the internet only: not the home, not the router's pages | guest isolation | **built** `guest-network › settings` (`on`) | T1 | | the wall, `table inet wick_guest` |
+| 3.13 | Names and name servers of a network's own (home names hidden from guests) | DNS per network | **missing**: every shared network's name server reads one folder | T3 | O25 | the Guest network page says so |
+| 3.14 | A speed limit for guests, or for any one network | guest bandwidth limit | **missing**; a limit per device exists (10.4) | T2 | F-8 | |
+| 3.15 | A sign-in page or vouchers for guests | captive portal, hotspot (CoovaChilli) | **not planned** now: the wall gives the safety, a portal adds a login (parity 3.3 #87) | T3 | | |
+| 3.16 | Guest Wi-Fi off at night | Wi-Fi schedule | **built** `schedules › timetable` | T2 | | a line sets `wireless-network guest_on=off`; checked by making the plan |
+| 3.17 | The new long addresses on every network | IPv6 per interface | **missing**: IPv6 runs on the first home network only and is refused beside another shared network | T2 | O25 | |
+| 3.18 | A network for smart things: they reach the internet, the home reaches them, they do not reach the home | IoT network | **partly**: can be made by hand (a network, a zone, a rule); there is no ready-made choice | T2 | F-7 | |
+| 3.19 | A network for the children with its own hours and blocked sites | kids' profile | **partly** `access-rules › block-device`, `access-rules › sites`: hours and sites are per device, not per network | T2 | F-9 | |
+| 3.20 | Ad blocking on for one network, off for another | blocking per group | **missing**: the lists are for every network; devices can skip one by one | T2 | F-9 | |
+| 3.21 | Send a whole network out through a tunnel or a second line | policy routing by interface | **built** `road-rules › by-device` | T3 | | a rule may say `in <bridge>` |
+| 3.22 | = 7.25 Reach a network at home from far away through Tailscale | subnet router | **partly** | T2 | F-27 | |
+| 3.23 | A network behind another router at home | static route | **built** `road-map › routes` | T3 | | |
+| 3.24 | A new network may not collide with the uplink, containers or the tunnel | overlap check | **built** `home-network › networks` | T2 | | one shared check (`address_plan.rs`) |
+| 3.25 | See how much each network used | per-interface counters | **built** `usage › now` | T2 | | per connection, so per network's bridge |
+| 3.26 | = 9.11 Printers and casts found from another network | mDNS reflector | **not planned** † | T2 | F-37 | |
+| 3.27 | = 9.1 Addresses for a network from a server elsewhere | DHCP relay | **not planned** † | T3 | F-38 | |
+
+## 4. Wi-Fi
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 4.1 | A Wi-Fi name and password | SSID, WPA key | **built** `wireless-network › network` (`name`, `password`) | T1 | | |
+| 4.2 | Modern locks | WPA2 with WPA3 (SAE), WPA3 only, protected frames | **built** `wireless-network › network` (`security`) | T1 | | |
+| 4.3 | Wi-Fi on and off | radio enable | **built** `wireless-network › network` (`on`) | T1 | | |
+| 4.4 | Hide the name | hidden SSID | **built** `wireless-network › network` (`hidden`) | T2 | | |
+| 4.5 | Choose band, channel and width | channel, HT/VHT/HE width | **built** `wireless-network › network` (`band`, `channel`, `width`) | T2 | | 2.4 or 5 GHz; 20, 40 or 80 MHz |
+| 4.6 | Be told the best channel | channel analysis | **built** `wireless-network › channels` | T2 | | scored for speed, stability or a balance; a move is a normal plan |
+| 4.7 | See the networks around | site survey | **built** `wireless-network › scan` | T2 | | only when asked |
+| 4.8 | A picture of the channels and who sits on them | channel graph | **partly**: the table is on the page; the drawn map is not on a page yet | T2 | W-1 | |
+| 4.9 | The router picks its channel by itself | "Auto" channel, ACS | **partly**: wick suggests and moves on one press; a timetable line can say a better channel exists; nothing moves by itself | T1 | F-14 | |
+| 4.10 | The country's radio rules | regulatory domain, country code | **partly**: the country is read from the radio and written as US; there is no setting | T1 | F-10 | |
+| 4.11 | 2.4 and 5 GHz at the same time | dual band, a network per radio | **missing**: one access point radio is driven | T1 | F-11 | the board has one; most home routers have two |
+| 4.12 | Move devices to the better band | band steering | **missing** | T2 | F-11 | needs 4.11 |
+| 4.13 | The 6 GHz band | Wi-Fi 6E | **missing**: the radio lists it; the band choice is 2.4 or 5 | T3 | F-11 | |
+| 4.14 | 160 MHz wide channels | VHT160, HE160 | **missing**: the planner scores them; wick writes up to 80 MHz | T3 | W-2 | |
+| 4.15 | Wi-Fi 6 | 802.11ax (HE) | **built** `wireless-network › radio` | T2 | | the HE lines are made from what the radio reports |
+| 4.16 | Wi-Fi 7 | 802.11be (EHT), 320 MHz | **missing** `board › wifi-7`: not read yet | T3 | F-16 | |
+| 4.17 | A guest Wi-Fi name | guest SSID | **built** `wireless-network › guest` | T2 | | |
+| 4.18 | More names (smart things, children) | multiple SSIDs | **missing** | T2 | F-6 | the same gap as 3.6 |
+| 4.19 | Sending power | TX power | **built** `wireless-network › advanced` (`transmit_power`) | T2 | | |
+| 4.20 | Help devices move between access points | 802.11k, 802.11v, 802.11r | **built** `wireless-network › roaming` | T3 | | 802.11r with a shared password only (FT-PSK) |
+| 4.21 | Each person logs in with their own name | WPA-Enterprise, RADIUS | **built** `wireless-network › enterprise` | T3 | | |
+| 4.22 | A login server on the router | FreeRADIUS | **not planned** (parity 2.1 row 19) | T3 | | |
+| 4.23 | A list of devices that may join | MAC filter | **not planned** `wireless-network › who-may-join`: a hardware address is easy to copy (K-04) | T2 | | |
+| 4.24 | One-button pairing | WPS | **not planned** `wireless-network › wps`: its PIN can be guessed (VU#723755) | T2 | | |
+| 4.25 | A code to scan to join the Wi-Fi | Wi-Fi QR code | **missing** | T2 | F-12 | |
+| 4.26 | Wi-Fi off at night | wifischedule, Radio Time Restrictions | **built** `schedules › wifi-off` | T2 | | |
+| 4.27 | Devices on the Wi-Fi kept apart | client isolation | **built** `wireless-network › network` (`isolation`) | T2 | | |
+| 4.28 | Send a device off the Wi-Fi | kick, deauthenticate | **missing** | T2 | F-13 | |
+| 4.29 | Each device's signal and speed | Wireless Nodes, Associated Stations | **built** `devices › details` | T1 | | |
+| 4.30 | Fine tuning | beacon interval, DTIM, most stations | **built** `wireless-network › advanced` (`beacon_interval`, `dtim_period`, `most_devices`) | T3 | | |
+| 4.31 | An open guest Wi-Fi that is still scrambled | OWE (Enhanced Open) | **missing** | T3 | F-15 | |
+
+## 5. Names and addresses
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 5.1 | Devices get an address by themselves | DHCP server | **built** `address-pool › settings` (`first`, `last`) | T1 | | |
+| 5.2 | Choose the range and how long an address is lent | DHCP range, lease time | **built** `address-pool › settings` (`first`, `last`, `lease_seconds`) | T2 | | with the pool's own dnsmasq, reached by one plan; NetworkManager 1.46's shared mode fixes both |
+| 5.3 | The same address for a device every time | static lease, reservation | **built** `address-pool › fixed` | T1 | | |
+| 5.4 | Extra facts handed to devices (a time server, a boot server) | DHCP options, PXE | **built** `address-pool › options` | T3 | | a boot file server on the router is not planned |
+| 5.5 | See who holds which address | DHCP leases | **built** `devices › list` | T1 | | |
+| 5.6 | No address pool at all, because another server lends | DHCP server off | **missing**: the pool has no off switch | T2 | F-4 | |
+| 5.7 | Names for home devices (`printer.home.arpa`) | local DNS records, Hostnames | **built** `name-lookup › settings` (`local_names`, `local_domain`) | T2 | | |
+| 5.8 | Choose the name servers | upstream DNS | **built** `name-lookup › upstream` (`servers`) | T2 | | |
+| 5.9 | Questions leave the router scrambled | DNS over TLS | **built** `name-lookup › upstream` | T2 | | the systemd-resolved way, chosen by one plan |
+| 5.10 | The same over HTTPS | DNS over HTTPS (https-dns-proxy) | **missing**: designed only `name-lookup › doh` | T2 | F-17 | |
+| 5.11 | Forged answers refused | DNSSEC | **built** `name-lookup › dnssec` | T3 | | |
+| 5.12 | Every device must ask the router | forced DNS redirection | **built** `name-lookup › forced-dns` | T2 | | |
+| 5.13 | Public names may not point inside the home | DNS rebinding protection | **built** `name-lookup › rebinding` | T2 | | on by default |
+| 5.14 | Another server for one domain | split DNS, conditional forwarding | **built** `name-lookup › forwards` | T3 | | |
+| 5.15 | Other kinds of records | CNAME, MX, SRV, TXT | **missing** `name-lookup › records` | T3 | F-18 | |
+| 5.16 | A log of the questions asked | query log | **missing** `name-lookup › log`: it is personal data about everyone at home; not decided | T2 | F-33 | |
+| 5.17 | The router finds every answer itself | recursive resolver (Unbound) | **missing** | T3 | F-19 | |
+| 5.18 | A public name that follows my home | dynamic DNS (DDNS) | **partly** `hosting › public-name`: two providers (DuckDNS, deSEC); no custom address, no IPv6 record | T2 | F-20 | |
+| 5.19 | The right time on the router | NTP client, time zone | **built** `system › clock` | T1 | | |
+| 5.20 | The router gives the time to the home | NTP server (chrony) | **built** `time-server › server` | T2 | | needs chrony installed |
+| 5.21 | The new long addresses at home | IPv6: SLAAC, DHCPv6, ULA | **built** `ipv6 › settings` (`enabled`, `dhcpv6`, `local_prefix`) | T2 | | on the first home network only (3.17) |
+
+## 6. The firewall and doors
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 6.1 | Strangers kept out unless the home started the talk | stateful firewall, default deny | **built** `gatekeeper › policy` | T1 | | found off on the board until the owner applies it; once installed, a first guard loads before the network at every boot |
+| 6.2 | See whether it is on, and its rules as they run | Status › Firewall | **built** `gatekeeper › policy`, `gatekeeper › live` | T1 | | |
+| 6.3 | Rooms: home, guest, uplink, tunnel, and my own | zones | **built** `gatekeeper › zones` | T3 | | |
+| 6.4 | Rules for traffic passing through: who, where to, which door | traffic rules, forward rules | **partly** `gatekeeper › rules`: on the board NetworkManager's shared table still turns away new connections into the home network | T2 | NW3-01 | also blocks one service for one device |
+| 6.5 | Open a door to one device | port forwarding, single ports and ranges | **partly** `door-forwarding › forwards`: refused on a home network in shared mode, with the way out named | T1 | NW3-01 | |
+| 6.6 | A door only for chosen senders | source-restricted forward | **missing** | T2 | F-21 | the DD-WRT importer leaves such doors out for this reason |
+| 6.7 | Every knock to one device | DMZ host | **partly** `door-forwarding › dmz`: as 6.5 | T2 | NW3-01 | |
+| 6.8 | Reach my own server by its outside name from inside | hairpin, NAT loopback | **partly** `door-forwarding › settings` (`hairpin`): as 6.5 | T2 | NW3-01 | |
+| 6.9 | Games and apps open doors by themselves | UPnP IGD, NAT-PMP, PCP | **not planned** `door-forwarding › auto`: any device at home, malware too, could open a door to itself (A-07) | T1 | | the cost: a console needs a door made by hand |
+| 6.10 | A door that opens when a device sends first | port triggering | **not planned**: any device at home could take the door (parity 2.1 row 35) | T3 | | |
+| 6.11 | Doors for the new long addresses | IPv6 pinholes | **built** `door-forwarding › pinholes` | T3 | | |
+| 6.12 | One outside address for one device; rewriting rules | 1:1 NAT, SNAT | **partly** `address-sharing › one-to-one`, `address-sharing › snat`: sure only once the home network leaves shared mode | T3 | NW3-01 | |
+| 6.13 | Share one internet address, per network | NAT, masquerade | **built** `address-sharing › masquerade` | T1 | | |
+| 6.14 | Fix the packet size on narrow lines | MSS clamping | **built** `address-sharing › settings` (`fix_packet_size`) | T3 | | |
+| 6.15 | Shields against floods, forged senders and broken packets | SYN-flood limit, BCP 38, invalid drop, ICMP policy | **built** `gatekeeper › shields` | T2 | | |
+| 6.16 | My own lists of addresses to turn away | IP sets, country lists | **built** `gatekeeper › ip-sets` | T3 | | typed, or fetched from an HTTPS address the owner names |
+| 6.17 | Known-bad addresses, ready to switch on | Spamhaus DROP (banIP feeds) | **built** `gatekeeper › known-lists` | T2 | | |
+| 6.18 | Ready-made hardening | presets | **built** `gatekeeper › presets` | T2 | | six, each counted |
+| 6.19 | See what was turned away | firewall log | **built** `gatekeeper › log` | T2 | | |
+| 6.20 | The fast path | flow offloading, hardware NAT | **missing** | T3 | F-22 | |
+| 6.21 | My own rule text or scripts | custom rules | **not planned**: every change is a plan of declared commands (P-03) | T3 | | |
+| 6.22 | Keep one device off the internet | access restrictions | **built** `access-rules › block-device` | T2 | | |
+| 6.23 | Internet hours for a device | time restrictions, bedtime | **built** `access-rules › block-device`, `schedules › device-bedtime` | T2 | | |
+| 6.24 | Keep some sites from one device | website blocking by name | **built** `access-rules › sites` | T2 | | the limits are said on the page |
+| 6.25 | Block by words in the address | keyword and URL filters | **not planned**: HTTPS hides them | T3 | | |
+| 6.26 | Pause a device now | pause | **built** `devices › list` | T1 | | the Pause button fills an access rule |
+| 6.27 | Through the tunnel, or not at all | kill switch | **built** `gatekeeper › marks`, `road-rules › by-device` | T2 | | |
+| 6.28 | A limit on how many connections one home device may open to the router | per-source connection limit | **missing** | T3 | O16 | |
+| 6.29 | VPNs of home devices pass | VPN passthrough | **built** `address-sharing › helpers` | T2 | | no helper is needed for IPsec or WireGuard |
+
+## 7. VPN and Tailscale
+
+### 7a. Tunnels of your own
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 7.1 | Reach home from my phone | WireGuard server | **partly** `tunnel › wireguard`: the tunnel is made; reaching home devices on the board waits for the way out of shared mode | T2 | NW3-01 | |
+| 7.2 | A phone's settings as a code to scan, shown once | peer config, QR code | **built** `tunnel › new-end` | T2 | | |
+| 7.3 | An extra shared key per phone | pre-shared key | **built** `tunnel › settings` (`wg_peers`) | T3 | | |
+| 7.4 | Send traffic out through a VPN provider | WireGuard client | **built** `tunnel › settings` (`wg_peers`, `wg_table`) | T2 | | |
+| 7.5 | Only chosen devices through the VPN | policy routing, split tunnel | **built** `road-rules › by-device`, `gatekeeper › marks` | T2 | | |
+| 7.6 | See when each end last spoke, and its bytes | WireGuard status (handshake) | **partly** `tunnel › status`: the ends are listed; handshake times are not read | T2 | F-23 | |
+| 7.7 | Bring in the provider's settings file | import a `.conf` | **missing** | T2 | F-24 | |
+| 7.8 | More than one tunnel at once | several WireGuard interfaces | **missing**: one WireGuard tunnel; Tailscale may run beside it | T3 | F-24 | |
+| 7.9 | Two homes joined | site-to-site | **partly** `tunnel › wireguard`: as 7.1 | T3 | NW3-01 | |
+| 7.10 | OpenVPN | OpenVPN client and server | **not planned** `tunnel › openvpn`: WireGuard and Tailscale do the job with less to attack † | T2 | F-66 | the drop-in plan asks the owner about a client |
+| 7.11 | IPsec | strongSwan, IKEv2 | **not planned** now | T3 | | |
+| 7.12 | Old or odd tunnels | PPTP, L2TP, SoftEther, EoIP, GRE, VXLAN | **not planned** | T3 | | |
+| 7.13 | Change from Tailscale to WireGuard and back in one plan | — | **built** `tunnel › page-ways` | T3 | | |
+
+### 7b. Tailscale
+
+*One of the owner's five named areas.* Tailscale joins the router to a private network (a
+tailnet) of the owner's devices. Names from Tailscale's own pages (see Sources).
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 7.20 | See that Tailscale runs, with this router's name and addresses | `tailscale status` | **built** `tunnel › status` | T2 | | |
+| 7.21 | See my other devices and whether they are online | peers | **built** `tunnel › wireguard` | T2 | | the card "The other ends" |
+| 7.22 | Install Tailscale from the router's pages | install | **partly** `software › missing`: the page says it is missing and gives the install line; wick does not run it | T2 | F-30 | |
+| 7.23 | Sign the router in to my tailnet, and out | `tailscale up`, auth key, logout | **missing** | T2 | F-25 | |
+| 7.24 | Be warned before the router's key runs out | key expiry | **missing** | T2 | F-25 | |
+| 7.25 | Offer a home network to my other devices | subnet router (`--advertise-routes`; an older name: relay node) | **partly** `tunnel › settings` (`ts_offer`): refused for a network in NetworkManager's shared mode, which the board's home network is | T2 | F-27 | still needs approval in Tailscale's admin page; said on the page |
+| 7.26 | Use the networks my other devices offer | accept routes | **built** `tunnel › settings` (`ts_accept_routes`) | T2 | | |
+| 7.27 | Send the home's internet out through another device | use an exit node | **built** `tunnel › settings` (`ts_exit_node`) | T2 | | home networks stay reachable |
+| 7.28 | Let my other devices go out through this router | be an exit node (`--advertise-exit-node`) | **missing** | T2 | F-26 | |
+| 7.29 | Only chosen home devices through the exit node | policy routing into Tailscale's table | **missing** | T3 | F-26 | |
+| 7.30 | Tailnet names answer for home devices | MagicDNS | **partly**: names under `ts.net` are let through the router's rebinding protection; there is no switch for Tailscale's own name service; not tried | T3 | F-28 | |
+| 7.31 | The admin pages over Tailscale, with HTTPS | — | **built** `admin-access › listen`, `admin-access › https` | T2 | | a self-signed certificate |
+| 7.32 | A real certificate for the router's tailnet name | `tailscale cert` | **missing** | T3 | F-28 | |
+| 7.33 | Show a home service to my tailnet, or to the internet | Serve, Funnel | **missing** | T3 | F-28 | the Hosting page compares it with a door and a tunnel |
+| 7.34 | A shell on the router through Tailscale | Tailscale SSH | **missing** | T3 | F-28 | |
+| 7.35 | See whether a device is reached directly or through a relay, and which | direct, DERP, peer relay (`tailscale status`, `tailscale netcheck`) | **missing** | T2 | F-29 | |
+| 7.36 | Carry my other devices' traffic when they cannot meet directly | peer relay (`--relay-server-port`) | **missing** | T3 | F-29 | |
+| 7.37 | My own coordination server | Headscale (`--login-server`) | **missing** | T3 | F-29 | |
+| 7.38 | Say what tailnet devices may reach at home | a zone for the tunnel | **built** `gatekeeper › zones` (`tunnel_to_home`, `admin_tunnels`) | T2 | | |
+| 7.39 | Tailscale's own rules and marks are left alone | — | **built** `road-rules › by-device` | T3 | | its rules 5210 to 5270 and table 52 are shown, never changed; wick's marks keep clear of its bits (A120) |
+
+## 8. Ad block and safety
+
+*Ad block is one of the owner's five named areas.* The usual homes of these features are
+Pi-hole and AdGuard Home.
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 8.1 | Ads and trackers blocked for every device | DNS sinkhole (Pi-hole, AdGuard Home; OpenWrt Adblock; DD-WRT "Block ads using DNS") | **built** `blocklist › lists` | T1 | | |
+| 8.2 | Ready lists by kind: ads, phishing, scams, adult sites, gambling | adlists, a blocklist catalogue | **built** `blocklist › lists` | T1 | | eight lists, each with its keeper and its licence |
+| 8.3 | Add any list by its address | custom adlist | **missing**: the catalogue is closed | T2 | F-31 | |
+| 8.4 | Names I always allow | allowlist | **built** `blocklist › allow` | T1 | | |
+| 8.5 | Names I always block | denylist | **built** `blocklist › block` | T1 | | |
+| 8.6 | Some devices skip the blocking | client exemption | **built** `blocklist › exempt` | T2 | | |
+| 8.7 | Different lists for different devices or networks | groups, client profiles | **missing** | T2 | F-9 | |
+| 8.8 | Pause blocking for a while | "Disable for 5 minutes" | **missing** | T1 | F-32 | |
+| 8.9 | See that it is on, how much it holds and what it costs | dashboard | **built** `blocklist › shield` | T1 | | |
+| 8.10 | Count what was turned away today, and the names most often | statistics, top blocked | **built** `blocklist › report` (`count_turned_away`, `top_names`) | T2 | | off until the owner turns it on |
+| 8.11 | See who asked for what | query log, per-client view | **missing**: personal data; not decided | T2 | F-33 | |
+| 8.12 | Charts over days | long-term statistics | **missing** | T2 | F-33 | |
+| 8.13 | Lists fetched again by themselves | list update | **built** `schedules › timetable` | T2 | | two timetable lines the Blocklist page writes out; nothing is fetched until the owner adds them |
+| 8.14 | Big lists (hundreds of thousands of names) | — | **partly**: list text is held to 2,048 KiB unless raised; bigger lists break the 20 MB memory budget | T2 | S-1 | |
+| 8.15 | A list that covers every name under a domain | wildcard blocking | **built** `blocklist › lists` | T3 | | changing such a list restarts the home network (A35) |
+| 8.16 | Devices cannot dodge it with another name server | forced DNS | **built** `name-lookup › forced-dns` | T2 | | |
+| 8.17 | Nor with scrambled lookups | DoT refused, DoH server names blocked | **built** `name-lookup › settings` (`refuse_dns_over_tls`), `blocklist › lists` | T3 | | a device with a server's address built in still gets past; said on the page |
+| 8.18 | Blocking comes back whole after a restart | — | **partly**: the names do; the table that lets chosen devices skip is not loaded at boot | T1 | S-2 | |
+| 8.19 | Safe search forced | Safe Search | **missing** | T2 | F-34 | |
+| 8.20 | Ads inside pages and videos removed | HTTPS filtering proxy (Privoxy) | **not planned**: a proxy is blind to HTTPS unless it breaks it | T3 | | |
+| 8.21 | Known-bad addresses turned away, not only names | IP blocklists (banIP, pfBlockerNG) | **built** `gatekeeper › known-lists` | T2 | | |
+| 8.22 | Fixes for the router's own programs | package updates | **built** `software › updates` | T1 | | signatures are always required |
+| 8.23 | Security fixes that install by themselves | unattended upgrades | **partly** `software › updates`: wick shows whether they do; it has no switch for it | T1 | F-35 | |
+| 8.24 | Watch for attacks inside the traffic | IDS, IPS (Snort, Suricata) | **missing** | T3 | F-36 | |
+| 8.25 | Be told when a new device joins | new-device alert | **missing** | T2 | F-46 | |
+
+## 9. Relays
+
+*One of the owner's five named areas.* "Relay" has many meanings on a router. This table lists
+every kind found, so the owner can say which was meant. A relay passes something on: a request,
+a signal, a stream, across a boundary it could not cross alone.
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 9.1 | Pass address requests on to a server on another network | DHCP relay (DD-WRT "DHCP Forwarder"; dnsmasq `dhcp-relay`) | **not planned**: each network has its own pool (parity, address-pool) † | T3 | F-38 | |
+| 9.2 | Join another Wi-Fi and serve my own behind it | routed repeater, WISP, travel router | **built** `uplink › wifi`, `wireless-network › network` | T2 | | needs two radios; the board runs this way today |
+| 9.3 | Stretch someone's network without a new address range | repeater bridge, client bridge (OpenWrt relayd) | **not planned**: the routed way (9.2) is offered instead (parity 2.2, protocols) † | T2 | F-40 | |
+| 9.4 | A radio link between two access points | WDS, 4-address mode | **not planned** `wireless-network › mesh`: the board's radio lists only "managed" and "AP" † | T2 | F-40 | the drop-in plan calls it needed, on radios that can |
+| 9.5 | Access points that find each other and pass traffic on | mesh (802.11s, batman-adv, EasyMesh) | **not planned** `wireless-network › mesh`: one radio halves the speed † | T2 | F-41 | |
+| 9.6 | More access points set up from one place | a controller (UniFi) | **missing** | T3 | F-41 | |
+| 9.7 | = 7.25 My other tailnet devices reach a home network through this router | Tailscale subnet router (an older name: relay node) | **partly** | T2 | F-27 | |
+| 9.8 | = 7.28 My other tailnet devices go out to the internet through this router | Tailscale exit node | **missing** | T2 | F-26 | using one is built (7.27) |
+| 9.9 | = 7.35 See which relay a tailnet connection goes through | DERP | **missing** | T2 | F-29 | |
+| 9.10 | = 7.36 Carry my other devices' traffic when they cannot meet directly | Tailscale peer relay | **missing** | T3 | F-29 | |
+| 9.11 | Printers and casts found across networks | mDNS, Bonjour reflector (Avahi; OPNsense "mDNS Repeater") | **not planned**: between guest and home it breaks the wall (parity 1.28 neighbour-discovery, A-06) † | T2 | F-37 | |
+| 9.12 | Media boxes and old apps found across networks | SSDP, UDP broadcast relay | **not planned**: decided with 9.11 † | T3 | F-37 | |
+| 9.13 | Group TV from the provider | IGMP proxy, multicast routing (igmpproxy, SMCRoute, omcproxy) | **not planned**: no IPTV line to test with (parity 1.28 group-tv) † | T3 | F-39 | |
+| 9.14 | Wake a computer from the router's page, from far away too | Wake-on-LAN | **built** `devices › wake` | T2 | | wickd sends the packet on the device's own network; through the tunnel the page is reachable from outside |
+| 9.15 | Wake packets passed on from another network | WoL relay, directed broadcast | **missing** | T3 | F-42 | |
+| 9.16 | = 5.8 The router answers name questions for the home | DNS forwarder | **built** | T1 | | |
+| 9.17 | = 5.14 One domain's questions passed to another server | conditional forwarder | **built** | T3 | | |
+| 9.18 | The new long addresses passed down when the provider gives one small block | IPv6 relay (NDP proxy, RA relay) | **missing** | T3 | F-43 | touches O23 |
+| 9.19 | A login line passed through | PPPoE relay | **not planned**: a provider's job (parity 1.28 dial-in-server) | T3 | | |
+| 9.20 | = 13.7 Web requests passed on to services at home | reverse proxy | **missing** | T3 | F-64 | |
+| 9.21 | = 11.33 Logs passed on to another machine | remote syslog | **built** | T3 | | |
+
+**Which was meant?** The planner's guess, to be confirmed by the owner (it is a question in the
+board's Owner column):
+
+1. **Most likely: the Tailscale kinds (9.7 to 9.10).** The word comes right after "tailscale"
+   in the owner's sentence, and it ties the list together: a sub network at home, reached
+   through Tailscale by a router that passes the traffic on. That is the subnet router, and
+   with it the exit node and the peer relay.
+2. **Second: the Wi-Fi kinds (9.2 to 9.5).** A travel router that joins a hotel's Wi-Fi and
+   serves its own is called a repeater on many products. wick already does the routed kind
+   (9.2), and the board runs that way today.
+3. **Third: DHCP relay (9.1)**, the oldest use of the word on router menus.
+
+Until the owner says, no relay ticket is Ready: each waits for the architect's design and
+for the owner's answer.
+
+## 10. Speed and fairness
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 10.1 | Big downloads no longer ruin calls | SQM (CAKE, fq_codel) | **built** `traffic-shaping › line` | T2 | | the board's kernel parts were never recorded: to check there |
+| 10.2 | Tell the router the line's speed | download and upload rate | **built** `traffic-shaping › settings` (`download_kbit`, `upload_kbit`) | T2 | | |
+| 10.3 | The router measures the line's speed itself | speed test | **not planned** `diagnostics › speed`: it sends tens of megabytes to a stranger's server (parity 3.3 #107) | T2 | | |
+| 10.4 | A speed cap for one device | per-device limit (nft-qos) | **built** `traffic-shaping › per-device` | T2 | | |
+| 10.5 | Calls and games first | priorities, DSCP classes | **built** `traffic-shaping › priorities` | T3 | | by device or door; sorts uploads only, said on the page |
+| 10.6 | Every device gets a fair share | per-host fairness (CAKE) | **built** `traffic-shaping › line` | T2 | | |
+| 10.7 | = 3.14 A cap for a whole network | per-network limit | **missing** | T2 | F-8 | |
+| 10.8 | The right overhead for my kind of line | link layer adaptation (PPPoE, DOCSIS, DSL) | **built** `traffic-shaping › settings` (`link`, `overhead_bytes`) | T3 | | |
+| 10.9 | Shaping comes back after a restart, or a new login on the line | — | **built** `traffic-shaping › line` | T2 | | put back at boot, and within a minute of a new `ppp0` (A29, A101) |
+| 10.10 | Shaping that follows a line whose speed changes | autorate | **missing** | T3 | F-44 | the board's own uplink, a Wi-Fi, is such a line |
+| 10.11 | A monthly allowance, with a warning | data quota | **missing** | T2 | F-45 | |
+| 10.12 | See the queue at work: drops, delay | queue statistics | **missing** | T3 | F-50 | |
+
+## 11. Monitoring and observability
+
+*One of the owner's five named areas.* Monitoring says what is happening. Observability lets a
+person, or a program, work out why.
+
+### 11a. Now
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 11.1 | One page that says how the router is | status page, dashboard | **built** `/` | T1 | | |
+| 11.2 | Numbers now on every page | metrics | **built** `uplink › page-metrics` | T2 | | every job page has the card: 162 numbers over 29 jobs; an unread number says why, never zero |
+| 11.3 | Every job, option and number in one list | — | **built** `/concepts` | T2 | | |
+| 11.4 | Who is connected, how, and how strong | client list | **built** `devices › list`, `devices › details` | T1 | | |
+| 11.5 | The live speed of each connection | realtime graphs | **built** `/graphs` | T2 | | reloads itself; keeps 60 readings, only while watched |
+| 11.6 | Who used how much | per-device traffic (nlbwmon) | **built** `usage › per-device` | T2 | | off until turned on |
+| 11.7 | Open conversations, and how full the table is | conntrack | **built** `usage › conntrack` | T3 | | the list is off until turned on: it is personal data |
+| 11.8 | The air: how busy the channel is, noise, neighbours | channel utilisation | **built** `wireless-network › channels` | T2 | | |
+| 11.9 | The uplink's signal and link rate | — | **built** `uplink › page-metrics` | T2 | | |
+| 11.10 | Load, memory, time switched on | system status | **built** `system › status` | T1 | | |
+| 11.11 | How warm it runs | temperature | **built** `board › temperatures` | T2 | | |
+| 11.12 | Free space on its storage | disk usage | **missing** | T2 | F-50 | |
+| 11.13 | The programs running | process list | **missing** `system › processes`: later | T3 | F-50 | |
+| 11.14 | Pages that change while I watch | real-time pages | **partly**: the live graphs reload themselves; every other page shows the moment it was drawn | T2 | F-52 | |
+
+### 11b. How it has been
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 11.20 | Outages, slowdowns and speed drops on a timeline | — | **built** `health-checks › how-it-has-been` | T2 | | the last 24 hours; on the Status page too |
+| 11.21 | Usual and slow answer times of each check | latency percentiles: p50, p95, p99 | **built** `health-checks › history` | T3 | | an hour of every answer, a day of one p99 a minute |
+| 11.22 | Traffic by month | vnstat, ttraff | **built** `usage › history` | T2 | | per connection, 13 months |
+| 11.23 | Traffic by hour and day, and history that outlives a restart | long-term graphs (collectd) | **missing**: the monitor's histories live in memory and start again with wickd | T2 | F-47 | |
+| 11.24 | Each device's use over time | per-client history | **missing** | T2 | F-47 | architecture O4 leans to nft counters |
+| 11.25 | When each device joined and left | client history | **missing** | T2 | F-48 | |
+| 11.26 | What a device talks to | per-protocol, per-destination (DPI) | **missing** | T3 | F-49 | |
+| 11.27 | Take the history out as a file | export | **missing** | T3 | F-47 | |
+
+### 11c. Checks and alarms
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 11.30 | Checks of my own: a ping, a door, a web page, a name, a service | health checks (watchcat, mwan3track) | **built** `health-checks › checks` | T3 | | |
+| 11.31 | A check of a web page over HTTPS | HTTPS probe | **missing**: the probes speak plain HTTP | T3 | F-53 | |
+| 11.32 | One fixed check-up when something drops, or when I ask | — | **built** `/` | T2 | | the auto check: by the monitor, a button, `wickd check`, MCP `check` |
+| 11.33 | A network doctor that finds the broken step | — | **built** `diagnostics › doctor` | T1 | | |
+| 11.34 | Ping, trace and look up a name from the router | diagnostics | **built** `diagnostics › ping` | T2 | | |
+| 11.35 | Tell me when something is wrong | notifications: mail, push, a web address called | **missing** `health-checks › notify`: later | T1 | F-46 | |
+| 11.36 | Do something by itself when a check fails | watchdog (Keep Alive, watchcat) | **missing** `health-checks › recovery`: designed; waits for the owner | T2 | O19 | |
+
+### 11d. Logs, and numbers for other tools
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 11.40 | The system's log and the kernel's | syslog, dmesg | **built** `system › logs` | T2 | | the newest lines |
+| 11.41 | Search and filter the log | — | **missing** | T3 | F-54 | |
+| 11.42 | Every change wick made, in a journal nobody can quietly edit | audit log, hash chain | **built** `system › logs` | T2 | | |
+| 11.43 | = 6.19 What the firewall turned away | firewall log | **built** | T2 | | |
+| 11.44 | Logs sent to another machine | remote syslog | **built** `system › remote-log` (`log_server`) | T3 | | |
+| 11.45 | Numbers a program can read | JSON API, MCP `look` | **built** `/api/jobs`, `/mcp` | T3 | | |
+| 11.46 | A page of numbers for a monitoring system | Prometheus exporter, collectd | **not planned**: another listener (parity 1.28 metrics-export) † | T3 | F-51 | |
+| 11.47 | SNMP | SNMP | **not planned**: decided with 11.46 † | T3 | F-51 | |
+| 11.48 | Flow records sent out | NetFlow, IPFIX (RFlow) | **not planned** | T3 | | |
+| 11.49 | Capture packets | tcpdump | **not planned** | T3 | | |
+| 11.50 | wickd's own answer times and memory | — | **partly**: its memory is in the auto check; its answer times are on the web branch, not merged | T3 | RQ-H2 | the web lane (`dev/swarm-web`) |
+
+## 12. The router itself
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 12.1 | Give the router a name | hostname | **built** `system › name` (`hostname`) | T1 | | |
+| 12.2 | Restart it | reboot | **built** `system › reboot` (`reboot`) | T1 | | a switch in the form; a button of its own waits for O20 |
+| 12.3 | Restart it on a timetable | scheduled reboot | **built** `schedules › reboot` | T2 | | |
+| 12.4 | Things that happen by the clock | cron, scheduled tasks | **built** `schedules › timetable` | T2 | | a line sets a job's settings; no raw commands (P-01) |
+| 12.5 | Save my settings and put them back | backup, restore | **built** `backup › save`, `backup › restore` | T1 | | a restore only proposes: each job gets its own plan |
+| 12.6 | Keep a copy off the router | download and upload a backup | **built** `backup › export` | T2 | | sealed with a passphrase |
+| 12.7 | Start over | factory reset | **built** `backup › factory-reset` | T1 | | as proposals; `wickd reset` erases wick's own stores |
+| 12.8 | Bring my settings from DD-WRT | — | **built** `/import/dd-wrt` | T2 | | 47 names plus about 23 per radio fill 54 fields of 13 jobs; one plan per job; the rest is listed with why |
+| 12.9 | Bring my settings from OpenWrt | — | **missing** | T2 | F-61 | |
+| 12.10 | Install what a feature needs | package install | **built** `software › missing` | T2 | | |
+| 12.11 | wick updates itself, with a way back | firmware upgrade | **missing** `software › wickd`: designed; refused until releases are signed with a pinned key | T1 | F-58 | |
+| 12.12 | Install wick in one step | — | **partly**: one static binary and five service units exist; today it is about a dozen commands by hand | T1 | F-55 | |
+| 12.13 | Set it up from the browser the first time | first-run wizard | **missing**: the first password is set on the command line (`wickd password`) | T1 | F-56 | |
+| 12.14 | Works out of the box on a Raspberry Pi | — | **partly**: by the documents it runs with today's ways on Raspberry Pi OS; no Pi has run it; HTTPS is refused on a Pi 4 and earlier | T1 | F-57 | `docs/boards/raspberry-pi.md` |
+| 12.15 | A ready image to flash onto my router | firmware image (factory, sysupgrade) | **missing**: today's base is Ubuntu or Raspberry Pi OS with NetworkManager | T1 | F-59 | the base is the owner's to choose (O29) |
+| 12.16 | Upgrade by flashing a new image | sysupgrade | **not planned** (parity, software: image flashing) † | T1 | F-59 | the drop-in plan needs it |
+| 12.17 | Routers with closed Wi-Fi drivers, tiny memory or MIPS chips | Broadcom `wl`; 4/32 MB devices | **out of reach**: no open driver for hostapd to drive; too small for any base; Rust's MIPS targets are tier 3 (drop-in plan 6.3) | T2 | | |
+| 12.18 | Know what this machine is: model, radios, antennas, ports, lights, heat | Status › Router; Overview "Model" | **built** `board › identity`, `board › radios` | T1 | | |
+| 12.19 | Lights that mean something; a reset button that works | LED configuration, reset button | **not planned**: board-specific (parity 1.28 lights-and-pins) † | T2 | F-60 | lights are read, never set |
+| 12.20 | After a restart everything is back, the firewall first | — | **built** `gatekeeper › policy` | T1 | | two boot stages put back what the kernel forgot; 8.18 is the one gap; never run on the board (O22) |
+| 12.21 | A shell on the router, by key | SSH access, SSH keys | **built** `admin-access › ssh` (`ssh_keys`) | T2 | | |
+| 12.22 | Telnet | Telnet | **not planned**: it is not scrambled | T3 | | |
+| 12.23 | My own commands and scripts | Commands, startup scripts, a raw crontab | **not planned** (P-01) | T3 | | |
+| 12.24 | Kernel switches by hand | sysctl editor | **not planned**: free-form switches skip check and plan | T3 | | |
+| 12.25 | A second router standing by | VRRP (keepalived) | **not planned**: one board | T3 | | |
+| 12.26 | Pages in my language | translations | **missing** `system › look` | T2 | F-62 | |
+
+## 13. Storage and extras
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 13.1 | A USB drive shared at home | Samba, NFS, FTP (Services › NAS; Network Shares) | **not planned** in the router package: it belongs to a storage package (parity 1.28 file-sharing) † | T2 | F-63 | the drop-in plan calls it needed for owners who use it |
+| 13.2 | Films and music served; downloads | DLNA, Plex, torrent clients | **not planned** (media-and-downloads) | T3 | | |
+| 13.3 | A shared printer | print server (p910nd) | **not planned** | T3 | | |
+| 13.4 | A name at home for a service | local service names | **built** `hosting › settings` (`services`) | T2 | | |
+| 13.5 | Help choosing how to reach a service from outside | — | **built** `hosting › settings` | T2 | | the card "Reach from outside" compares a door, a tunnel and the mesh VPN, and says when another router stands in front |
+| 13.6 | Padlock certificates for home services | ACME (Let's Encrypt) | **missing** `hosting › certificates`: later | T3 | F-64 | |
+| 13.7 | One front door for web services at home | reverse proxy | **missing** `hosting › reverse-proxy`: later | T3 | F-64 | |
+| 13.8 | A web server on the router | lighttpd, uHTTPd | **not planned** | T3 | | |
+| 13.9 | Tor and web proxies | Tor, Squid, Privoxy, Tinyproxy | **not planned** (anonymity-proxies) | T3 | | |
+| 13.10 | Apps and containers on the router | Docker, LXC | **not planned** (extra-servers) | T3 | | |
+| 13.11 | A company's tunnel to reach home | Cloudflare Tunnel, frp | **not planned** now | T3 | | |
+| 13.12 | The provider manages my router | TR-069 (CWMP) | **not planned**: it hands control to the provider | T3 | | |
+
+## 14. The admin pages and agents
+
+| # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
+|---|---|---|---|---|---|---|
+| 14.1 | A password for the admin pages | Router Password | **built** `admin-access › password` | T1 | | at least 15 characters |
+| 14.2 | The admin pages over HTTPS | HTTPS access | **built** `admin-access › https` | T1 | | a self-signed certificate; refused on processors without the crypto instructions (12.14) |
+| 14.3 | The admin pages never face the internet | remote access off | **built** `admin-access › listen` | T1 | | |
+| 14.4 | Reach the admin pages from far away, safely | remote admin | **built** `admin-access › remote` | T2 | | through a tunnel only |
+| 14.5 | See who is logged in; sign out everywhere | sessions | **built** `admin-access › sessions` | T2 | | |
+| 14.6 | A second proof at login | two-factor (TOTP) | **missing** | T2 | O9 | "O9 (rest)" in the architecture's open list |
+| 14.7 | More admins; an account that may only look | users, ACL | **missing** `admin-access › users`: designed only | T3 | F-65 | |
+| 14.8 | See every command before anything changes | — | **built** `/lifecycle` | T1 | | every change is a plan |
+| 14.9 | A change that cuts me off undoes itself | apply with rollback | **built** `/lifecycle` | T1 | | Keep within 90 s, or everything is undone, after a crash too |
+| 14.10 | Look and plan without changing anything | — | **built** `/lifecycle` | T2 | | observe mode, the default |
+| 14.11 | An AI agent may drive the router, within limits | MCP | **built** `/mcp`, `admin-access › tokens` | T3 | | seven tools; a token has a scope; a plan that could cut someone off waits for the owner |
+| 14.12 | Agent tokens that run out | token expiry | **missing** | T3 | O10 | "O10 (rest)": waits for a clock the board can trust |
+| 14.13 | The menus I know from DD-WRT or OpenWrt | — | **built** `/old/tabs`, `/old/sidebar` | T2 | | every old item lands on a page, or on one list with the reason |
+| 14.14 | The look I know from DD-WRT or OpenWrt | themes | **built** `system › look` | T2 | | two skins written from scratch; 9 of 10 page pairs scored 8 or more of 10 |
+| 14.15 | wick's own look: glass, fluid, like a phone's | — | **partly** `system › look`: two rounds built; the critic's first round gave 5 of 10; open points are on the board | T2 | O5 | |
+| 14.16 | Works on a phone | responsive pages | **built** `system › look` | T1 | | no page wider than the screen at 375 or 390 px, in the pages measured |
+| 14.17 | Light and dark | theme | **built** `system › look` | T1 | | |
+| 14.18 | Help beside every option; a chapter per job; a glossary | documentation | **built** `/guide` | T1 | | |
+| 14.19 | How a change happens, with the code behind each stage | — | **built** `/lifecycle` | T3 | | |
+| 14.20 | A networking course for children | — | **built** `docs/learn/` | T2 | | 18 lessons; not inside the program |
+| 14.21 | An engineer's manual | — | **built** `docs/engineering/` | T3 | | |
+| 14.22 | Buttons that do a thing once: run now, renew, restart | — | **missing**: a job has only settings | T2 | O20 | |
+| 14.23 | The pages keep answering under load; one page's bug never stops the rest | — | **partly**: built on the web branch (named limits, a caught bug, a 30-minute soak), not merged | T2 | RQ-H2 | the web lane (`dev/swarm-web`) |
+| 14.24 | Tools on the command line | — | **built** `docs/manual/` | T3 | | `wickd password`, `token`, `check`, `reset`, `apply-kept`, `helper` (`wickd --help`) |
+
+---
+
+## Counts
+
+334 rows: 321 features, and 13 rows that repeat a feature of another area (marked "=").
+Counted by the script that checked the references, on 2026-12-01 at `2ee50c7`.
+
+### By area (each feature counted once)
+
+| Area | built | partly | missing | not planned | out of reach | All |
+|---|---|---|---|---|---|---|
+| 1. Getting online | 14 | 2 | 3 | 2 | 1 | 22 |
+| 2. The home network | 4 | 1 | 4 | 2 | 0 | 11 |
+| 3. Sub networks | 12 | 6 | 5 | 1 | 0 | 24 |
+| 4. Wi-Fi | 16 | 3 | 9 | 3 | 0 | 31 |
+| 5. Names and addresses | 15 | 1 | 5 | 0 | 0 | 21 |
+| 6. The firewall and doors | 17 | 5 | 3 | 4 | 0 | 29 |
+| 7. VPN and Tailscale | 12 | 6 | 12 | 3 | 0 | 33 |
+| 8. Ad block and safety | 13 | 3 | 8 | 1 | 0 | 25 |
+| 9. Relays | 2 | 0 | 3 | 8 | 0 | 13 |
+| 10. Speed and fairness | 7 | 0 | 3 | 1 | 0 | 11 |
+| 11. Monitoring and observability | 22 | 2 | 11 | 4 | 0 | 39 |
+| 12. The router itself | 12 | 2 | 5 | 6 | 1 | 26 |
+| 13. Storage and extras | 2 | 0 | 2 | 8 | 0 | 12 |
+| 14. The admin pages and agents | 18 | 2 | 4 | 0 | 0 | 24 |
+| **All** | 166 | 33 | 77 | 43 | 2 | 321 |
+
+### By tier (each feature counted once)
+
+| Tier | built | partly | missing | not planned | out of reach | All |
+|---|---|---|---|---|---|---|
+| T1 | 42 | 8 | 6 | 2 | 0 | 58 |
+| T2 | 89 | 20 | 37 | 11 | 1 | 158 |
+| T3 | 35 | 5 | 34 | 30 | 1 | 105 |
+| **All** | 166 | 33 | 77 | 43 | 2 | 321 |
+
+### The five named areas (every row of the area, repeats included)
+
+| Named area | Rows | built | partly | missing | not planned | out of reach | All |
+|---|---|---|---|---|---|---|---|
+| Sub networks | 3.1 to 3.27 | 12 | 7 | 5 | 3 | 0 | 27 |
+| Tailscale | 7.20 to 7.39 | 7 | 3 | 10 | 0 | 0 | 20 |
+| Ad block | 8.1 to 8.21 | 12 | 2 | 6 | 1 | 0 | 21 |
+| Relays | 9.1 to 9.21 | 5 | 1 | 7 | 8 | 0 | 21 |
+| Monitoring and observability | 11.1 to 11.50 | 23 | 2 | 11 | 4 | 0 | 40 |
+
+Read with care:
+
+- 166 of 321 features are built (52 %), 33 partly (10 %), 77 missing (24 %), 43 not planned
+  (13 %), 2 out of reach. Counting partly as half: 57 % of everything a user can expect, and
+  66 % of what wick has not decided against (182.5 of 276).
+- This is a wider list than the expert checklist in [parity.md](../parity.md) 3.3 (109 rows,
+  80 % against DD-WRT). It adds what Tailscale, Pi-hole, UniFi and pfSense users expect, so
+  the number is lower. The two are not the same measure.
+- 13 rows carry †: decided against before the owner's words of 2026-12-01, with a ticket
+  that asks to open the decision again (7.10, 9.1, 9.3, 9.4, 9.5, 9.11, 9.12, 9.13, 11.46,
+  11.47, 12.16, 12.19, 13.1).
+- Of the 58 features nearly everyone expects (T1), 42 are built, 8 partly and 6 missing:
+  two radios at once (4.11), pausing the ad block (8.8), a notice when something is wrong
+  (11.35), wick updating itself (12.11), a first-start page (12.13), an image to flash
+  (12.15).
+
+## How the states were checked
+
+- The program built from `2ee50c7` (SHA-256 `936b93d9…762efd`, the one the round-4 departments
+  test) was run with `--machine simulated --dev` on `127.0.0.1:8339`. All 29 job pages were
+  fetched. A script listed each page's sections (`id="section-…"`), its form fields and its
+  "Not here" card. Every `job › section` and every field key on this page was then checked
+  against that list by a second script: a reference that is not on the running page fails the
+  check.
+- "Missing" and "partly" come from the page's own "Not here" card, from the job's Status line
+  in [parity.md](../parity.md), from the code, or from the member's record in
+  [judging/](../judging/). Where the simulated board cannot show it (a second home network, a
+  real Pi, a PPPoE line), the row says so.
+- Checked by doing: a timetable line for the guest Wi-Fi (3.16) makes a ready plan; the uplink
+  job has no list of networks to pick from (1.6); the blocklist refuses a list address of the
+  owner's own (8.3); the Tailscale way has no flag for an exit node of its own, a login or a
+  relay (7.23, 7.28, 7.36).
+- Not checked: anything on a real board. Whether devices on a second home network show on the
+  Devices page (left out of the table for that reason).
+
+## Sources
+
+Read on 2026-12-01. Nothing was copied; names are quoted as names.
+
+- DD-WRT and OpenWrt names: [parity.md](../parity.md) part 2, which pins the DD-WRT menu source
+  and the LuCI menu files it read.
+- Tailscale: [Subnet routers](https://tailscale.com/kb/1019/subnets) (`--advertise-routes`,
+  approval in the admin console; an earlier version of the page called a subnet router a relay
+  node), [Exit nodes](https://tailscale.com/kb/1103/exit-nodes),
+  [Tailscale Peer Relays](https://tailscale.com/kb/1591/peer-relays) (`--relay-server-port`;
+  `tailscale status` shows direct, relay or peer-relay),
+  [DERP servers](https://tailscale.com/kb/1232/derp-servers) (`tailscale netcheck`).
+- OPNsense: [mDNS Repeater](https://docs.opnsense.org/manual/how-tos/multicast-dns.html).
+- Pi-hole, AdGuard Home, UniFi and pfSense names are the products' common menu words, written
+  from memory and not fetched; treat them as pointers, not quotes. openwrt.org refused
+  automated reading on this day.
