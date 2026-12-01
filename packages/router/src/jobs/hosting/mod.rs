@@ -394,6 +394,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         let columns = vec![ColumnName::new("open at home", "URL"), ColumnName::new("device and door", "address:port")];
         local.push(Node::Table { columns, rows });
         local.push(Node::muted("Type the address into a browser at home. (Most services speak http; use https:// if yours does.)"));
+        local.push(Node::muted(GUESTS_SEE_THE_NAMES));
     }
     let said = seen.provider_said.clone().unwrap_or_else(|| "nothing yet".into());
     let public = match (&s.provider, &s.public_name) {
@@ -487,6 +488,11 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![Node::card(local), Node::card(public), Node::card(outside), Node::card(facts), not_here])
 }
 
+/// Every network NetworkManager shares hands its dnsmasq one folder, so
+/// the names this job writes in `hosts.d` are answered on the guest network
+/// too (round-3 NW3-11; the guest network's page says the same).
+pub const GUESTS_SEE_THE_NAMES: &str = "Guests can look these names up too: the guest network's name server reads the same folder as the home network's (NetworkManager gives every shared network's dnsmasq one). The guest wall still drops every connection from a guest to a home device.";
+
 /// The concept: this job with its way.
 pub fn concept() -> crate::concept::Concept {
     crate::concept::Concept::new(Hosting).way(nm_dnsmasq_curl::NmDnsmasqCurl).build()
@@ -525,6 +531,14 @@ mod tests {
         let s = Settings { services: services.iter().filter_map(|l| parse_service(l).ok()).collect(), ..Settings::default() };
         let all = says(&check_settings(&s, &seen()));
         assert!(all.contains("already a local name") && all.contains("router's own name") && all.contains("photos is listed twice"));
+    }
+
+    /// NW3-11: the page says guests can look the names up.
+    #[test]
+    fn the_page_says_guests_can_look_the_names_up_but_never_reach_them() {
+        let s = Settings { services: parse_service("photos 10.77.0.20 8080").into_iter().collect(), ..Settings::default() };
+        let page = draw_page(&s, &Seen::default()).labels().join("\n");
+        assert!(page.contains("Guests can look these names up too") && page.contains("still drops every connection"), "{page}");
     }
 
     #[test]
