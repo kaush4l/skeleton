@@ -22,7 +22,7 @@ is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
 **Coverage, made from the code:** 29 jobs, 41 ways, 313 options on the job pages (121 of them
-numbers; 33 belong to a way, not to the job), 43 shared parameters. Every one has a row
+numbers; 33 belong to a way, not to the job), 45 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
 <!-- end of the coverage -->
@@ -298,6 +298,8 @@ command line. The job pages' parameters are in section 8, with their job.
 | `recent_changes_shown` | Journal lines on the overview | lines | 10 | 0 to 200 | How many of the newest journal lines the overview shows. | `server/src/config.rs` |
 | `workers` | Worker threads | threads | 1 | 1 to 16 | How many threads answer requests. One is plenty for a home router and keeps memory small. | `server/src/config.rs` |
 | `look_cache_seconds` | Reuse a look for | seconds | 2 | 0 to 60 | A page, the API and MCP reuse what was read from the machine this recently, so one page does not run the same command twice. 0 reads fresh every time. | `server/src/config.rs` |
+| `answers_kept_most_kib` | Keep what the machine said up to | KiB | 2048 | 64 to 65536 | What wickd keeps of the machine's answers, one per question, for the pages to reuse. Past it the oldest are let go first. | `server/src/config.rs` |
+| `survey_kept_minutes` | Show the last survey for | minutes | 5 | 0 to 30 | How long a page still shows the networks a radio's last survey heard, after the kernel has forgotten them. 0 shows only what the kernel still knows. | `server/src/config.rs` |
 | `most_headers` | Most header lines in a request | lines | 48 | 16 to 96 | A request with more header lines than this is refused (431) before any page runs. A browser sends about 10 to 20. | `server/src/config.rs` |
 | `header_limit_kib` | Largest request head | KiB | 16 | 4 to 64 | The most a request's first line and headers may be together (cookies count); a larger one is refused (431) before any page runs. | `server/src/config.rs` |
 | `answer_time_seconds` | Longest time for one answer | seconds | 120 | 30 to 900 | An answer not ready this long after its request arrived is cut with 503 (try again). Work already started, such as a change being applied, goes on, and the journal says how it ended. Keep it above 4 times the longest a program may run, so a look at a job is never cut. | `server/src/config.rs` |

@@ -96,7 +96,7 @@ mod said;
 use endings::ENDINGS_KEPT;
 pub use endings::{Dropped, Ended, How, LastUndo, UndoCause, UNKNOWN_PLAN};
 use said::HANDED_LOOK_WAIT;
-pub use said::{Asking, Fresh, LookOrder, Looked, Said};
+pub use said::{Asking, Fresh, LookOrder, Looked, Said, ANSWERS_KEPT_MOST, SURVEY_KEPT};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -209,6 +209,8 @@ pub struct Rules {
     /// firewall guards this router, so high-impact plans need not wait for
     /// wick's gatekeeper.
     pub without_wicks_firewall: bool,
+    pub answers_kept_most: usize,
+    pub survey_kept: Duration,
 }
 
 /// A plan that was shown and may be applied.
@@ -388,7 +390,7 @@ impl Lifecycle {
             concepts: registry::built(),
             layouts,
             looked: BTreeMap::new(),
-            said: Arc::new(Said::new(said::ANSWERS_KEPT_MOST)),
+            said: Arc::new(Said::new(rules.answers_kept_most).keeping_surveys(rules.survey_kept)),
             journal,
             pending,
             keeper,
@@ -1637,6 +1639,8 @@ mod tests {
             agent_pause: Duration::from_secs(300),
             // Most tests are not about the guard; its own tests set this false.
             without_wicks_firewall: true,
+            answers_kept_most: crate::lifecycle::ANSWERS_KEPT_MOST,
+            survey_kept: crate::lifecycle::SURVEY_KEPT,
         }
     }
 

@@ -1887,6 +1887,8 @@ mod tests {
             agent_pause: Duration::from_secs(300),
             // Most tests are not about the guard; its own tests set this false.
             without_wicks_firewall: true,
+            answers_kept_most: crate::lifecycle::ANSWERS_KEPT_MOST,
+            survey_kept: crate::lifecycle::SURVEY_KEPT,
         };
         match Lifecycle::start(Box::new(Simulated::new()), folder.join("settings"), Journal::in_memory(), pending, layouts, rules) {
             Ok(mut life) => {

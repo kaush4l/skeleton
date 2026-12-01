@@ -57,6 +57,8 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         agent_autonomy: Autonomy::Low,
         agent_pause: Duration::from_secs(300),
         without_wicks_firewall,
+        answers_kept_most: crate::lifecycle::ANSWERS_KEPT_MOST,
+        survey_kept: crate::lifecycle::SURVEY_KEPT,
     };
     let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
     let pending = Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
@@ -1009,6 +1011,8 @@ fn on_the_showcase_board_the_gatekeeper_then_wi_fi_and_a_backup_can_be_planned()
         agent_autonomy: Autonomy::Low,
         agent_pause: Duration::from_secs(300),
         without_wicks_firewall: false,
+        answers_kept_most: crate::lifecycle::ANSWERS_KEPT_MOST,
+        survey_kept: crate::lifecycle::SURVEY_KEPT,
     };
     let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
     let board = Simulated::showcase().with_settings(&settings);

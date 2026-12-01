@@ -275,6 +275,26 @@ pub const LOOK_CACHE: Parameter = Parameter {
     max: 60,
 };
 
+pub const ANSWERS_KEPT_MOST: Parameter = Parameter {
+    key: "answers_kept_most_kib",
+    label: "Keep what the machine said up to",
+    help: "What wickd keeps of the machine's answers, one per question, for the pages to reuse. Past it the oldest are let go first.",
+    unit: "KiB",
+    default: 2048,
+    min: 64,
+    max: 65_536,
+};
+
+pub const SURVEY_KEPT: Parameter = Parameter {
+    key: "survey_kept_minutes",
+    label: "Show the last survey for",
+    help: "How long a page still shows the networks a radio's last survey heard, after the kernel has forgotten them. 0 shows only what the kernel still knows.",
+    unit: "minutes",
+    default: 5,
+    min: 0,
+    max: 30,
+};
+
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
 /// The web server's own hard ceilings (actix-http: 96 header lines, a
@@ -377,6 +397,8 @@ pub const PARAMETERS: &[Parameter] = &[
     KEEP_ALIVE,
     WORKERS,
     LOOK_CACHE,
+    ANSWERS_KEPT_MOST,
+    SURVEY_KEPT,
     JOURNAL_MOST,
     JOURNAL_KEPT,
     JOURNAL_KEEP_DAYS,
@@ -689,6 +711,15 @@ mod tests {
         let loaded = Config::load(&dir);
         assert!(loaded.as_ref().is_ok_and(|c| c.get(&MOST_TOKENS) == 12), "{says}: {:?}", loaded.err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The two parameters of what the machine said start where the
+    /// lifecycle's own defaults are (`lifecycle/said.rs`).
+    #[test]
+    fn what_the_machine_said_is_kept_by_its_defaults_until_tuned() {
+        let defaults = Tuning::default();
+        assert_eq!(wick_router::machine::bytes_from_kib(defaults.get(&ANSWERS_KEPT_MOST)), crate::lifecycle::ANSWERS_KEPT_MOST);
+        assert_eq!(defaults.get(&SURVEY_KEPT) * 60, i64::try_from(crate::lifecycle::SURVEY_KEPT.as_secs()).unwrap_or(0));
     }
 
     #[test]

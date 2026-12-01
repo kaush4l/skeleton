@@ -491,6 +491,8 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
         agent_autonomy: config.mcp_autonomy,
         agent_pause: seconds(&config::AGENT_PAUSE),
         without_wicks_firewall: config.without_wicks_firewall,
+        answers_kept_most: bytes_from_kib(get(&config::ANSWERS_KEPT_MOST)),
+        survey_kept: seconds(&config::SURVEY_KEPT) * 60,
     };
     let journal = open_journal(&state, &get)?;
     let half_written = remove_half_written(&[&settings, &state]);
