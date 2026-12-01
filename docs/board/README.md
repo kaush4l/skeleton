@@ -153,8 +153,7 @@ Nine lanes run now. Each row's lane cell names the lane; the branch and the file
 | UI-10 | Ad block says "Kept" while nothing is blocked; a second Apply is needed | Medium | S | shield (in part, merged `1c28700`), then flow | the rest: the Keep page's own sentence, in the server's `finish_keep` | UI |
 | F-31 | Ad block: add a list by its address | T2 | M | shield, second pass | S-1 | features 8.3 |
 | RQ-M3 | Keep and undo hold by convention, not by types | Medium | M | lifecycle (in part, merged `daa6919`) | the rest: the keeper holding a change by type (core; the builder's P-1); `boot.rs:225` and `health.rs:103` still change the machine outside a plan (its P-2) | research-quality; ARCH-3 is the deepening that closes it |
-| RQ-M5 | Program flow decided by matching English sentences | Medium | M | lifecycle and flow (merged `daa6919`, `cb51a6b`), then steady | its third place: `apply-kept`'s count in `main.rs` | research-quality. Its half here is the typed last undo. The pages that read it wait for this lane's merge, then go to the flow lane. One more place is in `main.rs`, the steady lane's file |
-| UI-9 | A Wi-Fi password change is missing from the plan's "What changes" table | Medium | S | lifecycle and flow (merged `daa6919`, `cb51a6b`), then door | `mcp.rs` draws the row from `setting_changes` | UI |
+| RQ-M5 | Program flow decided by matching English sentences | Medium | M | lifecycle, flow and steady (merged `daa6919`, `cb51a6b`, `61805ed`) | the last place: `boot.rs` `apply_kept` returns sentences, not typed results | research-quality. Its half here is the typed last undo. The pages that read it wait for this lane's merge, then go to the flow lane. One more place is in `main.rs`, the steady lane's file |
 | UI-16 | Door forwarding: a bad address marks all four cells, calls the row a "Line", and protocol is free text | Low | S | pages | `core/src/job.rs` must say which column of a list line failed, and `html.rs` mark only that cell; the firewall builder left it for the lane that holds those files | UI |
 | UX-1 | A job page is one column of 14 equal boxes, 16 to 70 phone screens long; the form sits ten screens down | High | L | ux |  | UX |
 | UX-2 | Nowhere to go from where you are: the only menu is at the end of the page; a phone has no bar once it scrolls | High | M | ux |  | UX |
@@ -186,41 +185,14 @@ Nine lanes run now. Each row's lane cell names the lane; the branch and the file
 | UI-14 | One word for two things and two words for one: Shield and Shields, Safety rules and Hardening presets | Low | S | ux | the shield and firewall lanes' merges (their pages hold the words) | UI |
 | UI-15 | The "Layout and theme" sheet does not close with Escape | Low | S | ux |  | UI; same root as UX-14 |
 | UI-20 | "How a change happens" is 27 px wider than a 390 px phone | Low | S | ux |  | UI |
-| BB-1 | A client that never reads its answer keeps the connection for good; a few home devices hang the pages and MCP for everyone | High | M | steady |  | BB; same root as RUN-3 |
-| RUN-3 | Clients that never read hold connections with no time limit: 256 of them stop wickd answering anyone and take memory to 274 MB | High | M | steady |  | RUN; same root as BB-1 |
-| RUN-6 | wickd's own answer times miss the wait before a request is read | Medium | S | steady |  | RUN |
-| BB-4 | HEAD answers 405 on every page, static file and API path | Low | S | steady |  | BB; the lead's own finding; RUN saw it too |
-| BB-5 | A long address is answered 431 "too many header lines" instead of 414 | Low | S | steady |  | BB |
-| BB-6 | A GET with an `Upgrade` header waits 5 s and is answered 408 | Low | S | steady |  | BB |
-| BB-7 | A chunked body that declares more than the limit waits 5 s for 408 instead of 413 at once | Low | S | steady |  | BB |
-| RUN-8 | `gzip;q=0.0` still gets gzip; `GZIP` and weak ETags are not recognised | Low | S | steady |  | RUN |
-| RUN-9 | A gzip answer hashes the whole stylesheet on every request: half the plain throughput | Low | S | steady |  | RUN |
-| RUN-7 | The Status page is answered one at a time: about 190 a second whatever the clients | Low | S | steady |  | RUN; its handler and cards are in `pages.rs` and `monitor.rs` |
-| RUN-11 | A `<file>.wick-new` left by an interrupted write stays in the settings folder forever | Low | S | steady |  | RUN; the write itself is in `no_links.rs` |
-| RUN-10 | The load maker reads answer heads a byte at a time, so its tables measure the client | Low | S | steady |  | RUN |
-| RUN-4 | Idle memory after every page in three layouts is 21.3 MB (budget 20 MB; the README says 14.9 MB) | Medium | M | steady | a number from the board decides | RUN; O31; the space study (OW-22) |
-| RUN-5 | Soak memory 37.0 MB against the builder's 25.8 MB | Medium | S | steady | RUN-2, then a measurement on the board | RUN; O31 |
-| RUN-1 | The journal grows without end while plans are made: 6.67 MB against a 1 MB limit after 20 minutes | High | M | door |  | RUN; the same family as BB-M5 and RQ-L4 |
-| BB-M5 | A look-only agent can fill the journal so wrong passwords are no longer written | Medium | M | door |  | research-blackbox M5; same root as RQ-L4; the same family as RUN-1 |
-| RQ-L4 | With the journal full, proposal lines are still written past its limit | Low | S | door |  | research-quality; same root as BB-M5; the same family as RUN-1 |
-| RUN-2 | Any new journal line makes the next System page re-check the whole chain; the soak slows minute by minute | High | M | door |  | RUN; it touches decision A159 (the kept check); the busy case of BB-H1's System page part; the check is in `pages.rs`, the flow lane's file |
-| BB-H1 | One agent call takes 20 MB that never comes back (the password hash is run for every token call) | High | M | door |  | research-blackbox H1; swarm-web 5; F-51 waits for it |
-| BB-2 | The global login bucket lets a stranger on the home network keep the owner from logging in | Medium | M | door |  | BB |
-| BB-3 | "Check now" has no spacing: 200 presses ran 186 full auto checks in one second | Medium | S | door |  | BB; same root as SEC-8: one fix in `auto_check.rs` |
-| SEC-8 | MCP `check` runs the auto check up to 60 times a minute, past the monitor's own spacing | Low | S | door |  | SEC; same root as BB-3 |
-| K-1 | An agent that may only look gets the device list and each device's usage with no consent step | Medium | M | door |  | parity, usage Status (standard D-10) |
-| BB-9 | A POST with no `Origin` and a foreign `Referer` is accepted | Low | S | door |  | BB |
-| BB-M3 | An agent's problem sentence is cut at 300 characters, mid-word | Medium | S | door |  | research-blackbox M3; seen again at `2ee50c7`; the cut is in `text.rs`, a file no running lane holds |
-| BB-L2 | Wrong JSON types are taken instead of refused (`true` becomes "on") | Low | S | door |  | research-blackbox L2; seen again at `2ee50c7` |
-| BB-L3 | The agent's schema promises more than is checked | Low | M | door |  | research-blackbox L3 |
-| BB-L4 | Errors come in five shapes | Low | M | door |  | research-blackbox L4; seen again by BB at `7db7acf`; its wrong-page-address item is in `pages.rs`, the flow lane's file |
-| BB-L5 | One field name means two things in the agent's answers | Low | S | door |  | research-blackbox L5 |
-| BB-L7 | Some refusals give a misleading reason | Low | S | door |  | research-blackbox L7; its plan sentence is UI-19 |
-| BB-L9 | Journal lines end "refused: " with no reason | Low | S | door |  | research-blackbox L9 |
-| BB-12 | The self-made TLS certificate is valid from 1975 to 4096 and has no key-usage limits | Low | S | door |  | BB |
-| K-27 | A full DD-WRT settings file can pass the 64 KiB request limit (a 200 KB file got 413) | Low | S | door |  | swarm-dropin needs; BB "Could not test" |
-| UI-11 | After logging in, the page asked for is lost; logging out says nothing | Low | S | flow (its half merged `cb51a6b`), then door | `guard.rs` sends a person to `/login?next=…` | UI; one line of it is in `guard.rs`, the door lane's file |
-| UI-12 | DD-WRT import: "6 job(s) have a plan" when 5 have only problems; Back loses the pasted text | Low | S | flow (in part, merged `cb51a6b`), then door | the rest: Back loses the pasted text because every page is `no-store`; the import form's page as `no-cache` | UI |
+| BB-7 | A chunked body that declares more than the limit waits 5 s for 408 instead of 413 at once | Low | S | steady (not done) | the chunk size is read inside actix; the builder proposes refusing chunked request bodies with 411: the architect's or the owner's call | BB |
+| RUN-7 | The Status page is answered one at a time: about 190 a second whatever the clients | Low | S | rest |  | RUN; its handler and cards are in `pages.rs` and `monitor.rs` |
+| RUN-4 | Idle memory after every page in three layouts is 21.3 MB (budget 20 MB; the README says 14.9 MB) | Medium | M | steady (its layer's part merged `61805ed`) | the board: 14.4 to 14.7 MB after every page on the Mac now (20.1 to 20.4 before); musl decides | RUN; O31; the space study (OW-22) |
+| RUN-5 | Soak memory 37.0 MB against the builder's 25.8 MB | Medium | S | steady (its layer's part merged `61805ed`) | the board: 1.4 MB in use after a 3-minute soak on the Mac (5.3 before); musl decides | RUN; O31 |
+| BB-L3 | The agent's schema promises more than is checked | Low | M | door (in part, merged `c6490d8`) | the rest: `outputSchema` for the agents' tools needs its own design | research-blackbox L3 |
+| BB-L4 | Errors come in five shapes | Low | M | rest |  | research-blackbox L4; seen again by BB at `7db7acf`; its wrong-page-address item is in `pages.rs`, the flow lane's file |
+| BB-L7 | Some refusals give a misleading reason | Low | S | door (two of four parts merged `c6490d8`), then rest | the other two refusals' words are in `pages.rs` and `main.rs` | research-blackbox L7; its plan sentence is UI-19 |
+| K-27 | A full DD-WRT settings file can pass the 64 KiB request limit (a 200 KB file got 413) | Low | S | door (the guard's part merged `c6490d8`), then rest | the import route's own limit: `PayloadConfig::new(guard::IMPORT_MOST)` on `/import/dd-wrt` | swarm-dropin needs; BB "Could not test" |
 
 Also running, with no ticket here: the **architect**, writing its second set of designs
 (`docs/judging/swarm-architect-2.md`), which F-83, F-84 and F-85 wait for.
@@ -302,6 +274,35 @@ not cover.
 | NET-13 | The importer renames the Wi-Fi but drops its password when the security word is unknown | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | NET |
 | P-L1 | The Guide links to the course | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | swarm-learn P-L1 |
 | BB-L10 | Apply answers its own POST (the last of a list of small items) | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | research-blackbox L10, its last part; same root as UI-2. Its Content-Length part is fixed (`ee61a38`); the rest is K-37 |
+| RUN-1 | The journal grows without end while plans are made: 6.67 MB against a 1 MB limit after 20 minutes | High | M | door (door, merged `c6490d8`) | round 5's re-check | RUN; the same family as BB-M5 and RQ-L4 |
+| BB-M5 | A look-only agent can fill the journal so wrong passwords are no longer written | Medium | M | door (door, merged `c6490d8`) | round 5's re-check | research-blackbox M5; same root as RQ-L4; the same family as RUN-1 |
+| RQ-L4 | With the journal full, proposal lines are still written past its limit | Low | S | door (door, merged `c6490d8`) | round 5's re-check | research-quality; same root as BB-M5; the same family as RUN-1 |
+| RUN-2 | Any new journal line makes the next System page re-check the whole chain; the soak slows minute by minute | High | M | door (door, merged `c6490d8`) | round 5's re-check | RUN; it touches decision A159 (the kept check); the busy case of BB-H1's System page part; the check is in `pages.rs`, the flow lane's file |
+| BB-H1 | One agent call takes 20 MB that never comes back (the password hash is run for every token call) | High | M | door (door, merged `c6490d8`) | round 5's re-check | research-blackbox H1; swarm-web 5; F-51 waits for it |
+| BB-2 | The global login bucket lets a stranger on the home network keep the owner from logging in | Medium | M | door (door, merged `c6490d8`) | round 5's re-check | BB |
+| BB-3 | "Check now" has no spacing: 200 presses ran 186 full auto checks in one second | Medium | S | door (door, merged `c6490d8`) | round 5's re-check | BB; same root as SEC-8: one fix in `auto_check.rs` |
+| SEC-8 | MCP `check` runs the auto check up to 60 times a minute, past the monitor's own spacing | Low | S | door (door, merged `c6490d8`) | round 5's re-check | SEC; same root as BB-3 |
+| K-1 | An agent that may only look gets the device list and each device's usage with no consent step | Medium | M | door (door, merged `c6490d8`) | round 5's re-check | parity, usage Status (standard D-10) |
+| BB-9 | A POST with no `Origin` and a foreign `Referer` is accepted | Low | S | door (door, merged `c6490d8`) | round 5's re-check | BB |
+| BB-12 | The self-made TLS certificate is valid from 1975 to 4096 and has no key-usage limits | Low | S | door (door, merged `c6490d8`) | round 5's re-check | BB |
+| BB-M3 | An agent's problem sentence is cut at 300 characters, mid-word | Medium | S | door (door, merged `c6490d8`) | round 5's re-check | research-blackbox M3; seen again at `2ee50c7`; the cut is in `text.rs`, a file no running lane holds |
+| BB-L2 | Wrong JSON types are taken instead of refused (`true` becomes "on") | Low | S | door (door, merged `c6490d8`) | round 5's re-check | research-blackbox L2; seen again at `2ee50c7` |
+| BB-L5 | One field name means two things in the agent's answers | Low | S | door (door, merged `c6490d8`) | round 5's re-check | research-blackbox L5 |
+| BB-L9 | Journal lines end "refused: " with no reason | Low | S | door (door, merged `c6490d8`) | round 5's re-check | research-blackbox L9 |
+| UI-11 | After logging in, the page asked for is lost; logging out says nothing | Low | S | flow (its half merged `cb51a6b`), then door (door, merged `c6490d8`) | round 5's re-check | UI; one line of it is in `guard.rs`, the door lane's file |
+| UI-12 | DD-WRT import: "6 job(s) have a plan" when 5 have only problems; Back loses the pasted text | Low | S | flow (in part, merged `cb51a6b`), then door (door, merged `c6490d8`) | round 5's re-check | UI |
+| UI-19 | After the owner turns a plan down, the agent is told the plan was "applied, replaced or too old" | Low | S | door (`lifecycle.rs` granted for it) (door, merged `c6490d8`) | round 5's re-check | UI; same root as BB-L7's plan sentence |
+| UI-9 | A Wi-Fi password change is missing from the plan's "What changes" table | Medium | S | lifecycle and flow (merged `daa6919`, `cb51a6b`), then door (door, merged `c6490d8`) | round 5's re-check | UI |
+| BB-1 | A client that never reads its answer keeps the connection for good; a few home devices hang the pages and MCP for everyone | High | M | steady (steady, merged `61805ed`) | round 5's re-check | BB; same root as RUN-3 |
+| RUN-3 | Clients that never read hold connections with no time limit: 256 of them stop wickd answering anyone and take memory to 274 MB | High | M | steady (steady, merged `61805ed`) | round 5's re-check | RUN; same root as BB-1 |
+| RUN-6 | wickd's own answer times miss the wait before a request is read | Medium | S | steady (steady, merged `61805ed`) | round 5's re-check | RUN |
+| BB-4 | HEAD answers 405 on every page, static file and API path | Low | S | steady (steady, merged `61805ed`) | round 5's re-check | BB; the lead's own finding; RUN saw it too |
+| BB-5 | A long address is answered 431 "too many header lines" instead of 414 | Low | S | steady (steady, merged `61805ed`) | round 5's re-check | BB |
+| BB-6 | A GET with an `Upgrade` header waits 5 s and is answered 408 | Low | S | steady (steady, merged `61805ed`) | round 5's re-check | BB |
+| RUN-8 | `gzip;q=0.0` still gets gzip; `GZIP` and weak ETags are not recognised | Low | S | steady (steady, merged `61805ed`) | round 5's re-check | RUN |
+| RUN-9 | A gzip answer hashes the whole stylesheet on every request: half the plain throughput | Low | S | steady (steady, merged `61805ed`) | round 5's re-check | RUN |
+| RUN-10 | The load maker reads answer heads a byte at a time, so its tables measure the client | Low | S | steady (steady, merged `61805ed`) | round 5's re-check | RUN |
+| RUN-11 | A `<file>.wick-new` left by an interrupted write stays in the settings folder forever | Low | S | steady (steady, merged `61805ed`) | round 5's re-check | RUN; the write itself is in `no_links.rs` |
 
 The same merge closed parts of three tickets that stay open for the rest: BB-H1 (the System
 page checking the whole journal on every view), BB-L4 (an agent's 429 as plain text) and BB-L10
@@ -335,7 +336,6 @@ ticket starts when it merges.
 |---|---|---|---|---|---|---|
 | K-35 | Plain HTTP on the TLS port gets a TLS alert, not a pointer to https | Low | S | door, second round | the door lane | round-3 black box; seen again by BB |
 | K-38 | A bug inside the auto check would leave it marked as running for good: nothing gives the turn back | Low | S | door, second round | the door lane | SEC "Could not test" (`auto_check.rs`); not shown from outside |
-| UI-19 | After the owner turns a plan down, the agent is told the plan was "applied, replaced or too old" | Low | S | door (`lifecycle.rs` granted for it) |  | UI; same root as BB-L7's plan sentence |
 | PC-1 | Every program wick starts is waited on for 10 ms too long | Medium | S | machine |  | swarm-compare PC-1; comparison 5.1 |
 | NET-5 | Name lookup accepts the router's own home address as its upstream server | Medium | S | machine |  | NET |
 | SEC-3 | An agent can leave SSH keys waiting in Admin access with a zero-step, low-impact plan | Low | S | machine |  | SEC; the security side of BB-M1 |
