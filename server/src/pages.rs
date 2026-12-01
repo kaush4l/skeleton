@@ -143,7 +143,13 @@ fn draw(wick: &Wick, req: &HttpRequest, title: &str, here: Here, body: &Node<Act
     let logged_in = matches!(visitor, Visitor::Owner { .. });
     let life = wick.life();
     let layouts = life.layouts();
-    let Some(layout) = chosen_layout(wick, req, layouts) else {
+    // An old menu item's page is drawn in its own layout's frame (a link
+    // from the guide may lead to another layout's list).
+    let own = match &here {
+        Here::Item { layout: id, .. } => layouts.iter().find(|l| l.id == *id),
+        _ => None,
+    };
+    let Some(layout) = own.or_else(|| chosen_layout(wick, req, layouts)) else {
         return HttpResponse::InternalServerError().body("No layout is available.");
     };
     let theme =
@@ -1105,11 +1111,12 @@ async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
 
 /// Where the layout and theme picker goes back to: the page it was on, if
 /// that is a plain path on this server, else the status page. A menu item
-/// number (`?at=`) belongs to the old layout, so it is dropped.
+/// number (`?at=`) and an old menu item's page (`/old/...`) belong to the
+/// layout left behind, so they go to the status page instead.
 fn back_to(asked: &str) -> String {
     let path = asked.split(['?', '#']).next().unwrap_or("");
     let plain = path.starts_with('/') && !path.starts_with("//") && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c));
-    if plain && path.len() <= 200 {
+    if plain && path.len() <= 200 && !path.starts_with("/old/") {
         path.to_string()
     } else {
         "/".to_string()
@@ -1378,6 +1385,7 @@ mod tests {
         assert_eq!(back_to("//evil.example/x"), "/");
         assert_eq!(back_to("https://evil.example"), "/");
         assert_eq!(back_to("/c/<script>"), "/");
+        assert_eq!(back_to("/old/tabs/0"), "/", "an old item's page belongs to the layout left behind");
     }
 
     #[test]

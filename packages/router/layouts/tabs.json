@@ -519,7 +519,8 @@
         },
         {
           "label": "Commands",
-          "not_planned": "Running shell commands is never offered (no shell, every change is a plan of commands); point-and-click tools are on the Diagnostics page."
+          "job": "diagnostics",
+          "section": "ping"
         },
         {
           "label": "WOL",
