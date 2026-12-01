@@ -41,13 +41,30 @@
 //! Plain DNS can be read and changed by anyone on the way (the hotel's
 //! network, the provider). The other way of this job encrypts it.
 
-use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
-use super::dnsmasq_common::{self as common, DnsmasqFacts};
+use super::dnsmasq_common::{self as common, DnsmasqFacts, Own};
 use super::{forced, NameLookup, Seen, Settings};
 use crate::programs::{dnsmasq, dnsmasq_build, nft};
-use crate::programs::{hostapd, ip, iw, nmcli, resolvectl, timedatectl};
+use crate::programs::{ip, iw, nmcli, resolvectl, timedatectl};
+
+/// This way's own changes around the ones every dnsmasq way makes.
+const CHANGES: [Change; 17] = crate::programs::join(&[
+    &[
+            common::WRITE_HOSTS,
+            common::WRITE_CHECK_COPY,
+            common::CHECK_THE_COPY,
+            Change::high(
+                Allow::File { path: super::DROP_IN },
+                "sets the servers, per-domain servers, signature checks, the rebinding protection and the cache; a wrong server breaks every lookup at home",
+            ),
+    ],
+    common::DNSMASQ_CHANGES,
+    &[
+            common::WRITE_TIME_FILE,
+            common::RESTART_TIMESYNCD,
+    ],
+]);
 
 pub const WAY: WayAbout = WayAbout {
     job: "name-lookup",
@@ -67,30 +84,9 @@ pub const WAY: WayAbout = WayAbout {
         timedatectl::READ_SHOW,
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
-        dnsmasq::READ_NETWORK_LIST,
+        crate::networks::READ_NETWORK_LIST,
     ],
-    changes: &[
-        common::WRITE_HOSTS,
-        common::WRITE_CHECK_COPY,
-        common::CHECK_THE_COPY,
-        Change::high(
-            Allow::File { path: super::DROP_IN },
-            "sets the servers, per-domain servers, signature checks, the rebinding protection and the cache; a wrong server breaks every lookup at home",
-        ),
-        dnsmasq::MAKE_HOSTS_DIR,
-        dnsmasq::MAKE_DHCP_HOSTS_DIR,
-        dnsmasq::WRITE_DROP_IN,
-        nmcli::BRING_UP,
-        hostapd::RESTART,
-        dnsmasq::RESTART_POOL_UNIT,
-        forced::WRITE_CHECK,
-        forced::CHECK,
-        forced::WRITE_TABLE,
-        forced::LOAD,
-        forced::REMOVE,
-        common::WRITE_TIME_FILE,
-        common::RESTART_TIMESYNCD,
-    ],
+    changes: &CHANGES,
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the home network's dnsmasq", install: "apt install network-manager" },
         Need { thing: Thing::Program("dnsmasq"), why: "answers the home network's name questions", install: "apt install dnsmasq-base" },
@@ -99,24 +95,6 @@ pub const WAY: WayAbout = WayAbout {
 };
 
 pub struct Upstream;
-
-/// This way's own setting: the home network's NetworkManager profile. Kept
-/// in `name-lookup.json` under `way_settings`; empty means `wick-lan`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Own {
-    pub profile: String,
-}
-
-impl Own {
-    fn profile(&self) -> &str {
-        if self.profile.is_empty() {
-            dnsmasq::DEFAULT_PROFILE
-        } else {
-            &self.profile
-        }
-    }
-}
 
 /// Where this way sends what dnsmasq cannot answer itself: the servers in
 /// the settings, as plain DNS (`no-resolv`, then one `server=` line each);

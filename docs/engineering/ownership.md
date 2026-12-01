@@ -86,7 +86,7 @@ serve_forever (stack frame, lives until wickd stops)
       ├─ health: Mutex<Monitor>         the health tick's tally
       ├─ clock: Mutex<schedule::Runner> the schedules runner's memory
       ├─ checks: Mutex<auto_check::Reports>  the auto check's newest reports, and whether one runs
-      ├─ wrong_passwords, graphs, chain_checked: Mutex<...>   chain_checked: the journal chain's last check
+      ├─ wrong_passwords, graphs: Mutex<...>   the wrong-password minutes, the live graphs' readings
       ├─ machine: Arc<dyn Machine>      the same machine the lifecycle holds, for reads without it
       ├─ steady: Arc<Steady>            the web server's limits and answer times (steady.rs)
       └─ css, layouts, pages: Vec<About>, settings path, listening: fixed at start, read-only
@@ -238,7 +238,6 @@ pretend files in the blocklist's `build.rs` use a `RefCell` too.)
 | `Guard::hashing` | nothing: it makes Argon2 hashes run one at a time | one hash (19 MiB each, the argon2 crate's default parameters) | no |
 | `Slots::held` | open connections per address | one count | no |
 | `Wick::checks` | the auto check's reports, and whether one runs | starting and ending a run (`Reports::begin`, `Reports::finish`); the checks run between, with no lock | no |
-| `Wick::chain_checked` | the journal chain's last check | one copy in or out; the chain is walked with no lock | no |
 | `Steady`'s `times`, `waits` and `journaled` | answer times by kind, each worker's lateness, the places that panicked | one record | no |
 
 **Looks run outside the lifecycle lock** (architecture A45, judging WB2-07). A look may run

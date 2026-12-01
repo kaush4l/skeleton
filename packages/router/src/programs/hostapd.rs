@@ -64,12 +64,6 @@ pub fn parse_version(text: &str) -> Option<Version> {
     Some(Version { major, minor })
 }
 
-/// The guest network's bridge: the guest Wi-Fi's hostapd block puts the
-/// guest network name into it (`bridge=br-guest`), the guest network job
-/// walls it in, and the home network job makes it. Named once here, beside
-/// the program that reads it, so the three never drift apart (A33).
-pub const GUEST_BRIDGE: &str = "br-guest";
-
 /// Restarting hostapd for one access point. On the board hostapd also puts
 /// the radio into the home bridge itself, so every job that brings the home
 /// network up again restarts its access points with this (rated the same

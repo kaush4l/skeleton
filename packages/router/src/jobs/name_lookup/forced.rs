@@ -130,18 +130,6 @@ pub fn table_text(s: &Settings, inside: &[String]) -> String {
     nft::table_text(&TABLE, "Name lookup", &body)
 }
 
-/// The inside bridges forced DNS covers: the home bridge, then each other
-/// network's bridge (round-3 judging NW3-09, CD3-14), each once.
-pub fn inside_bridges(home: &str, others: &[crate::programs::dnsmasq::OtherNetwork]) -> Vec<String> {
-    let mut inside = vec![home.to_string()];
-    for other in others.iter().filter(|o| o.bridge != home) {
-        if !inside.contains(&other.bridge) {
-            inside.push(other.bridge.clone());
-        }
-    }
-    inside
-}
-
 /// Read the switches back from a table file this job wrote.
 pub fn read_table(text: &str) -> (bool, bool) {
     (text.contains("redirect to :53"), text.contains("dport 853"))
@@ -211,13 +199,13 @@ mod tests {
     /// to other servers are refused, so devices ask again over IPv4.
     #[test]
     fn forced_dns_covers_every_home_network_and_refuses_ipv6_questions_to_other_servers() {
-        let guest = crate::programs::dnsmasq::OtherNetwork {
+        let guest = crate::networks::OtherNetwork {
             profile: "wick-net-guest".into(),
             bridge: "br-guest".into(),
             active: true,
             access_points: Vec::new(),
         };
-        let inside = inside_bridges("br-wick", &[guest.clone(), guest]);
+        let inside = crate::networks::inside_bridges("br-wick", &[guest.clone(), guest]);
         assert_eq!(inside, ["br-wick", "br-guest"]);
         let text = table_text(&Settings { forced_dns: true, ..Settings::default() }, &inside);
         assert!(

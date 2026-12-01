@@ -163,9 +163,6 @@ pub struct Wick {
     /// The web server's limits on one request and its own answer times
     /// (`steady.rs`, A147).
     steady: Arc<steady::Steady>,
-    /// The journal chain's last check, kept while the journal looks the
-    /// same (`pages::chain_facts_for`, research RQ-H2).
-    chain_checked: Mutex<pages::ChainChecked>,
 }
 
 /// One job's turn to look; dropping it ends the turn and wakes the waiters.
@@ -494,6 +491,8 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
         agent_autonomy: config.mcp_autonomy,
         agent_pause: seconds(&config::AGENT_PAUSE),
         without_wicks_firewall: config.without_wicks_firewall,
+        answers_kept_most: bytes_from_kib(get(&config::ANSWERS_KEPT_MOST)),
+        survey_kept: seconds(&config::SURVEY_KEPT) * 60,
     };
     let journal = open_journal(&state, &get)?;
     let half_written = remove_half_written(&[&settings, &state]);
@@ -659,6 +658,13 @@ fn pretend_for_dev(wick: &Wick) {
     health::pretend_bad_stretch(wick);
 }
 
+/// The places for connections: per address, and the last few kept for an
+/// address that holds none (BB-14).
+fn connection_slots(count: &dyn Fn(&wick_core::Parameter) -> usize, peers: guard::Peers) -> std::sync::Arc<Slots> {
+    let (most, free) = (count(&config::MOST_CONNECTIONS), count(&config::CONNECTIONS_KEPT_FREE));
+    Slots::keeping_free(count(&config::CONNECTIONS_PER_ADDRESS), peers, most, free)
+}
+
 #[cfg(not(any(feature = "simulated", not(target_env = "musl"))))]
 fn pretend_for_dev(_wick: &Wick) {}
 
@@ -744,7 +750,6 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         graphs: Mutex::new(graphs::Readings::default()),
         machine,
         steady,
-        chain_checked: Mutex::new(pages::ChainChecked::default()),
     });
     if serve.dev {
         pretend_for_dev(&wick);
@@ -761,7 +766,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     }
     steps.done("layout files checked");
     let web = WebLimits::from(&config.tuning);
-    let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS), peers);
+    let slots = connection_slots(&count, peers);
     let tls = served.as_ref().map(|s| s.config.clone());
     actix_web::rt::System::new().block_on(async move {
         actix_web::rt::spawn(tick_forever(wick.clone()));

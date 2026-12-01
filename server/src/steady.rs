@@ -3,7 +3,7 @@
 //! In plain words: wickd's pages and its agents' door (MCP) must keep
 //! answering when many ask at once, when someone asks very slowly or sends
 //! far too much, and when a page has a bug. This file is the outermost layer
-//! around every request ([`steady`]), and it does five things:
+//! around every request ([`steady`]), and it does these things:
 //!
 //! 1. **Too big a head.** An address longer than `header_limit_kib` is
 //!    refused (414); a request with more header lines than
@@ -45,6 +45,12 @@
 //!    ready has its connection closed and counted ([`Connection`]). So a
 //!    client that stops reading holds one answer, for a bounded time, and a
 //!    crowd of them cannot keep every connection.
+//! 7. **A body never read.** A request that sent a body the guard did not
+//!    read to its end (refused before it, or a chunked body that never
+//!    ends) has its connection shut `disconnect_timeout_seconds` after its
+//!    answer was handed over (`Connection: close`, then [`Sent`] shuts it):
+//!    the web server would otherwise wait for the rest of that body for
+//!    good, and eight such one-line requests filled every place (BB-13).
 //!
 //! The other limits (connections at once and per address, keep-alive, the
 //! time to send a request's head and body, the largest body, agent calls
@@ -78,12 +84,13 @@ use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
-use actix_web::{web, Error, HttpResponse, ResponseError};
+use actix_web::{web, Error, HttpMessage, HttpResponse, ResponseError};
 use wick_core::{Action, ColumnName, History, Metric, Node, Parameter, Reading, Status, Summary, Tuning};
 use wick_router::journal::{Journal, NO_PLAN};
 use wick_router::machine::bytes_from_kib;
 
-use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
+use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, DISCONNECT_TIMEOUT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
+use crate::guard::Asker;
 use crate::Wick;
 
 /// How long an answer may wait to be taken by its client (A147, BB-1). It
@@ -200,6 +207,10 @@ pub struct Steady {
     pub body_most: usize,
     /// How long an answer may wait to be taken (`answer_send_seconds`).
     pub answer_send: Duration,
+    /// How long after an answer a connection whose request body was not
+    /// read is shut (`disconnect_timeout_seconds`): time for the answer to
+    /// leave (BB-13).
+    pub goodbye: Duration,
     /// How many answer times each kind keeps (`answer_times_kept`).
     pub kept: usize,
     /// Each kind's newest answer times, in microseconds.
@@ -238,6 +249,7 @@ impl Steady {
             answer_time: Duration::from_secs(tuning.get(&ANSWER_TIME).unsigned_abs()),
             body_most: bytes_from_kib(tuning.get(&REQUEST_LIMIT)),
             answer_send: Duration::from_secs(tuning.get(&ANSWER_SEND).unsigned_abs()),
+            goodbye: Duration::from_secs(tuning.get(&DISCONNECT_TIMEOUT).unsigned_abs()),
             kept,
             times: Mutex::new(KINDS.iter().map(|_| History::new(kept)).collect()),
             counts: Default::default(),
@@ -261,13 +273,10 @@ impl Steady {
         let says = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
         // The DD-WRT import takes a whole settings file (K-27); who may send
         // that much is the guard's to say, after it knows who asks.
-        let most = if req.method() == Method::POST && req.path() == crate::dropin::PATH {
-            self.body_most.max(crate::guard::IMPORT_MOST)
-        } else {
-            self.body_most
-        };
+        let importing = req.method() == Method::POST && req.path() == crate::dropin::PATH;
+        let most = if importing { self.body_most.max(crate::guard::IMPORT_MOST) } else { self.body_most };
         if says.is_some_and(|length| length > u64::try_from(most).unwrap_or(u64::MAX)) {
-            return Some(Refused::BodyTooBig);
+            return Some(if importing { Refused::ImportTooBig } else { Refused::BodyTooBig });
         }
         // "METHOD /path?query HTTP/1.1\r\n", then "name: value\r\n" each.
         let first_line = req.method().as_str().len() + req.uri().path_and_query().map_or(1, |p| p.as_str().len()) + 12;
@@ -419,44 +428,80 @@ enum Refused {
     AddressTooLong,
     HeadTooBig,
     BodyTooBig,
+    /// A DD-WRT import longer than the importer reads (BB-15).
+    ImportTooBig,
     TooSlow,
     Bug,
 }
 
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl Refused {
+    fn says(self) -> &'static str {
+        match self {
             Refused::AddressTooLong => "This request's address is longer than wickd reads (header_limit_kib). Nothing was done.",
             Refused::HeadTooBig => "This request has too many header lines, or they are too long, for wickd (most_headers, header_limit_kib). Nothing was done.",
             Refused::BodyTooBig => "This request says it is larger than wickd reads (request_limit_kib). Nothing was done.",
+            Refused::ImportTooBig => crate::guard::IMPORT_TOO_BIG_SAYS,
             Refused::TooSlow => "wickd did not finish this answer in time (answer_time_seconds). Work it had started, such as a change being applied, goes on; the journal and the page say how it ended. Try again in a moment.",
             Refused::Bug => "wickd hit a bug while answering this. The journal says where; other pages keep working.",
-        })
+        }
     }
-}
 
-impl ResponseError for Refused {
-    fn status_code(&self) -> StatusCode {
+    /// The title a person's page has.
+    fn title(self) -> &'static str {
+        match self {
+            Refused::TooSlow => "Try again in a moment",
+            Refused::Bug => "A bug in wickd",
+            _ => "Refused",
+        }
+    }
+
+    fn status(self) -> StatusCode {
         match self {
             Refused::AddressTooLong => StatusCode::URI_TOO_LONG,
             Refused::HeadTooBig => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            Refused::BodyTooBig => StatusCode::PAYLOAD_TOO_LARGE,
+            Refused::BodyTooBig | Refused::ImportTooBig => StatusCode::PAYLOAD_TOO_LARGE,
             Refused::TooSlow => StatusCode::SERVICE_UNAVAILABLE,
             Refused::Bug => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
-    /// Plain text, with every hardening header (`guard::harden`), as every
-    /// other answer has.
-    fn error_response(&self) -> HttpResponse {
-        let mut response = HttpResponse::build(self.status_code());
-        response.content_type("text/plain; charset=utf-8");
-        if *self == Refused::TooSlow {
-            response.insert_header((header::RETRY_AFTER, HeaderValue::from_static(TRY_AGAIN_SECONDS)));
+    /// The answer in the asker's shape (A174): a page for a person, `{"error"}`
+    /// under `/api/`, JSON-RPC at `/mcp`; with every hardening header
+    /// (`guard::harden`), as every other answer has.
+    fn answer_to(self, asker: Asker) -> HttpResponse {
+        let mut response = match asker {
+            Asker::Person => crate::pages::bare_message(self.status(), self.title(), self.says()),
+            other => crate::guard::plain_for(other, self.status(), self.says()),
+        };
+        if self == Refused::TooSlow {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static(TRY_AGAIN_SECONDS));
         }
-        let mut response = response.body(self.to_string());
         crate::guard::harden(response.headers_mut());
         response
+    }
+}
+
+/// A refusal made after the request went on to its page (too slow, a bug):
+/// the server sends it as an error's answer, so it carries who asked.
+#[derive(Debug)]
+struct RefusedTo {
+    refused: Refused,
+    asker: Asker,
+}
+
+impl std::fmt::Display for RefusedTo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.refused.says())
+    }
+}
+
+impl ResponseError for RefusedTo {
+    fn status_code(&self) -> StatusCode {
+        self.refused.status()
+    }
+
+    fn error_response(&self) -> HttpResponse {
+        self.refused.answer_to(self.asker)
     }
 }
 
@@ -546,33 +591,46 @@ pub async fn steady(
         req.set_payload(actix_web::dev::Payload::None);
     }
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
+    let asker = Asker::of(req.path());
+    let sends_a_body = sends_a_body(req.headers());
     let answer = match wick.steady.head_problem(&req) {
         // Refused before anything else ran: an ordinary answer.
-        Some(refused) => Ok(req.into_response(refused.error_response()).map_into_right_body()),
+        Some(refused) => Ok(req.into_response(refused.answer_to(asker)).map_into_right_body()),
         None => {
             let asked = format!("{method} {}", path_shown(req.path()));
             // The request is the rest of the chain's now: what this layer
             // answers after it is an error, which the server sends as the
-            // error's own response (`Refused::error_response`).
+            // error's own response (`RefusedTo::error_response`).
             match answer_within(wick.steady.answer_time, next.call(req)).await {
                 Ended::Answered(answer) => answer.map(ServiceResponse::map_into_left_body),
                 Ended::TooSlow => {
                     wick.steady.cut.fetch_add(1, Ordering::Relaxed);
-                    Err(Refused::TooSlow.into())
+                    Err(RefusedTo { refused: Refused::TooSlow, asker }.into())
                 }
                 Ended::Panicked(place) => {
                     wick.steady.panics.fetch_add(1, Ordering::Relaxed);
                     let line = format!("a bug: answering {asked} ({}) panicked at {place}; it was answered 500 and wickd went on (more there this minute are only counted)", kind.key());
                     let shared = wick.clone();
                     let _ = web::block(move || shared.steady.journal_once(&shared.journal, &place, &line)).await;
-                    Err(Refused::Bug.into())
+                    Err(RefusedTo { refused: Refused::Bug, asker }.into())
                 }
             }
         }
     };
-    let answer = match (answer, asset) {
+    let mut answer = match (answer, asset) {
         (Ok(response), Some(asked)) if response.status() == StatusCode::OK => Ok(cached(response, asked)),
         (answer, _) => answer,
+    };
+    // A body not read to its end (refused before it was read, or never
+    // finished) would leave the rest of it in the connection: the next
+    // request cannot be told from it, and a chunked one may never end. The
+    // connection ends with this answer (RFC 9112 9.6; BB-13).
+    let unread = match &mut answer {
+        Ok(response) if sends_a_body && response.request().extensions().get::<crate::guard::BodyRead>().is_none() => {
+            response.response_mut().head_mut().set_connection_type(actix_web::http::ConnectionType::Close);
+            true
+        }
+        _ => false,
     };
     let status = match &answer {
         Ok(response) => response.status(),
@@ -580,7 +638,14 @@ pub async fn steady(
     };
     wick.steady.record(kind, arrived.elapsed(), status, unix_seconds());
     let connection = answer.as_ref().ok().and_then(|r| r.request().conn_data::<Rc<Connection>>().cloned());
-    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, wick.steady.answer_send)))
+    let end = unread.then_some(wick.steady.goodbye);
+    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, wick.steady.answer_send).then_end(end)))
+}
+
+/// Does this request say it sends a body: chunked, or a length above 0?
+fn sends_a_body(headers: &header::HeaderMap) -> bool {
+    let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+    headers.contains_key(header::TRANSFER_ENCODING) || length.is_some_and(|n| n > 0)
 }
 
 /// Sample how late this worker turns to its work, every `wait_every`, for
@@ -670,6 +735,19 @@ impl Connection {
         }
     }
 
+    /// Shut the connection `after` this long: its answer is handed over, but
+    /// the rest of its request's body was never read, and the web server
+    /// would wait for it for good (a chunked body that never ends, BB-13).
+    fn end_after(self: &Rc<Self>, after: Duration) {
+        let connection = Rc::downgrade(self);
+        actix_web::rt::spawn(async move {
+            actix_web::rt::time::sleep(after).await;
+            if let Some(connection) = connection.upgrade() {
+                let _ = connection.socket.shutdown(std::net::Shutdown::Both);
+            }
+        });
+    }
+
     /// Close the connection both ways: the web server sees it end at its
     /// next write and drops it, with the answer it held.
     fn close(&self) {
@@ -724,6 +802,9 @@ pub struct Sent<B> {
     /// The rest of the newest chunk, not yet handed over.
     rest: web::Bytes,
     connection: Option<(Rc<Connection>, u64)>,
+    /// Shut the connection this long after the answer was handed over: its
+    /// request's body was not read (BB-13).
+    end_after: Option<Duration>,
 }
 
 impl<B> Sent<B> {
@@ -732,12 +813,20 @@ impl<B> Sent<B> {
             let answer = c.answer_ready(Instant::now() + limit);
             (c, answer)
         });
-        Sent { body, rest: web::Bytes::new(), connection }
+        Sent { body, rest: web::Bytes::new(), connection, end_after: None }
+    }
+
+    fn then_end(mut self, after: Option<Duration>) -> Sent<B> {
+        self.end_after = after;
+        self
     }
 
     fn taken(&mut self) {
         if let Some((connection, answer)) = self.connection.take() {
             connection.answer_done(answer);
+            if let Some(after) = self.end_after {
+                connection.end_after(after);
+            }
         }
     }
 }
@@ -1000,7 +1089,9 @@ pub fn with_pictures(steady: &Steady, mut html: String) -> String {
             let history = steady.history(*kind);
             let from = history.samples().next()?.at;
             let title = format!("{}, the newest answer times", kind.plain());
-            let ms = |micros: u64| Reading::Milliseconds(micros.div_ceil(1000));
+            // Kept in microseconds and drawn as they were: an answer under
+            // 1 ms is not rounded up to 1 ms (K-75).
+            let ms = |micros: u64| Reading::Microseconds(micros);
             // An answer time is better lower: its bad end is the high tail.
             Some(crate::pictures::history_svg(&history, from, now, &title, wick_core::history::Better::Lower, &ms))
         })
@@ -1098,14 +1189,17 @@ pub mod tests {
     pub const SECRET: &str = "copper-secret-in-a-panic";
 
     /// Routes only the tests have: a page that panics, a body that panics
-    /// while it is being sent, and a page that takes `?ms=` to answer.
+    /// while it is being sent, and a page that takes `?ms=` to answer; the
+    /// last and the first also under `/api/`, where a program asks.
     pub fn routes(config: &mut web::ServiceConfig) {
         config
             .route("/test/panic", web::get().to(panics))
             .route("/test/panic-in-body", web::get().to(panics_in_body))
             .route("/test/slow", web::get().to(slow))
             .route("/test/big", web::get().to(big))
-            .route("/test/busy", web::get().to(busy));
+            .route("/test/busy", web::get().to(busy))
+            .route("/api/test/slow", web::get().to(slow))
+            .route("/api/test/panic", web::get().to(panics));
     }
 
     /// Holds the worker itself for `?ms=` (a page that wrongly blocks it,
@@ -1150,6 +1244,31 @@ pub mod tests {
 
     fn steady() -> Steady {
         Steady::new(&Tuning::default())
+    }
+
+    /// BB-L4 (A174): the two refusals made after a page began (503, 500)
+    /// are JSON-RPC at `/mcp`; the web tests ask the other shapes through
+    /// the server, but `/mcp` has no slow or panicking route.
+    #[test]
+    fn the_refusals_made_after_a_page_began_are_json_rpc_for_an_agent() {
+        for refused in [Refused::TooSlow, Refused::Bug] {
+            let answer = RefusedTo { refused, asker: Asker::of("/mcp") }.error_response();
+            assert_eq!(answer.status(), refused.status());
+            let shape = answer.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            assert_eq!(shape, "application/json", "{refused:?}");
+            assert!(answer.headers().get("x-content-type-options").is_some(), "hardened");
+        }
+    }
+
+    /// K-75: the answer-time picture draws a time under 1 ms as it was, not
+    /// rounded up to a whole millisecond.
+    #[test]
+    fn the_answer_time_picture_keeps_times_under_a_millisecond() {
+        let layer = steady();
+        layer.record(Kind::Api, Duration::from_micros(120), StatusCode::OK, unix_seconds());
+        let html = with_pictures(&layer, format!("<span id=\"section-{PICTURES}\"></span>"));
+        assert!(html.contains("0.12 ms"), "{html}");
+        assert!(!html.contains(">1 ms") && !html.contains(" 1 ms"), "{html}");
     }
 
     #[test]

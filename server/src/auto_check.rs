@@ -121,12 +121,33 @@ pub fn own_memory_kb() -> Option<u64> {
 /// check is started (the button, an agent's `check`, the monitor) meets
 /// it. Blocking: call it off the web server's thread.
 pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
+    run_with(wick, why, monitoring::report)
+}
+
+/// One turn at the auto check: given back when dropped, also when a bug in
+/// the check unwinds through it (K-38), so one panic cannot leave the check
+/// marked as running for good.
+struct Turn<'a> {
+    reports: &'a std::sync::Mutex<Reports>,
+    report: Option<Report>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.reports.lock().unwrap_or_else(|p| p.into_inner()).finish(self.report.take());
+    }
+}
+
+/// [`run_in_server`] with the check itself handed in (`make`), so a test
+/// can make it fail.
+fn run_with(wick: &Wick, why: &str, make: impl FnOnce(&Inputs, &str) -> Report) -> Option<Report> {
     let spacing = Duration::from_secs(wick.parameter(&crate::config::AUTO_CHECK_SPACING).unsigned_abs());
     match wick.checks.lock().unwrap_or_else(|p| p.into_inner()).begin(spacing) {
         Begin::Run => {}
         Begin::Running => return None,
         Begin::Recent(report) => return Some(report),
     }
+    let mut turn = Turn { reports: &wick.checks, report: None };
     let machine = wick.life().machine();
     let numbers = |job: &str| {
         wick.look_first(job);
@@ -139,10 +160,10 @@ pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
     let usual = |job: &str, id: &str| usual.iter().find(|(j, i, _)| *j == job && *i == id).map(|(_, _, r)| r.clone());
     let itself = Itself::Inside { rss_kb: own_memory_kb(), up: wick.now() };
     let inputs = Inputs { machine: machine.as_ref(), numbers: &numbers, usual: &usual, itself, unix: unix_now() };
-    let report = monitoring::report(&inputs, why);
+    let report = make(&inputs, why);
     // Talk: when the journal is full a report is counted, not written.
     let _ = wick.journal.note_as(Kind::Talk, NO_PLAN, &report.journal_line());
-    wick.checks.lock().unwrap_or_else(|p| p.into_inner()).finish(Some(report.clone()));
+    turn.report = Some(report.clone());
     Some(report)
 }
 
@@ -171,6 +192,23 @@ mod tests {
         assert_eq!(runs, 1, "one check for 200 presses");
         assert!(matches!(reports.begin(Duration::ZERO), Begin::Run), "past the spacing a check runs again");
         assert!(matches!(reports.begin(Duration::ZERO), Begin::Running), "and only one at a time");
+    }
+
+    /// K-38: a bug inside one auto check (a panic) gives the turn back, so
+    /// the next check still runs; before, every later check answered
+    /// "running" until wickd restarted.
+    #[test]
+    fn after_one_auto_check_panics_the_next_one_still_runs() {
+        let (wick, folder) = crate::handler_tests::wick("auto-check-panic");
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with(&wick, "a bug", |_, _| panic!("a test bug inside the auto check"))
+        }));
+        assert!(crashed.is_err(), "the first check panicked");
+        assert!(!wick.checks.lock().unwrap_or_else(|p| p.into_inner()).is_running(), "its turn was given back");
+        let report = Report { at: "x".into(), why: "again".into(), findings: Vec::new(), took: Duration::ZERO };
+        let again = run_with(&wick, "again", |_, _| report.clone());
+        assert!(again.is_some_and(|r| r.why == "again"), "the next check ran");
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

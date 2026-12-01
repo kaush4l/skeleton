@@ -46,7 +46,8 @@ kept somewhere safe (backups).
   connects. The gatekeeper ([lesson 10](10-the-firewall.md)) is the first lock; this
   is the second.
 - **Re-authentication**: the password asked again before a high-impact Apply, unless
-  you logged in within the last 5 minutes (`reauth_window_minutes`).
+  you logged in within the last 5 minutes (`reauth_window_minutes`, which goes
+  under `"tuning"` in `wickd.json`).
 - **HTTPS** (expert: **TLS**) locks the hallway. A **self-signed certificate**
   (expert: **self-signed X.509 certificate**) is the certificate wickd makes for
   itself; the browser warns once. Its **fingerprint** (expert: **SHA-256 certificate

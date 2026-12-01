@@ -516,3 +516,297 @@ fn a_form_post_from_our_own_page_passes_and_origin_null_stays_refused() {
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// What the web layer itself answers at `slow` (a route that takes `?ms=`)
+/// and `panics`: the five refusals it makes before or around a page (413,
+/// 414, 431, 503, 500), each with its status, Content-Type and body. `/mcp`
+/// has no slow or panicking route, so there only the three refused at the
+/// head are asked; `steady.rs`'s own test shapes the other two (BB-L4, A174).
+fn web_layers_own_refusals(name: &str, slow: &str, panics: Option<&str>) -> Vec<(u16, String, String)> {
+    steady::watch_panics(None);
+    let mut layer = Steady::new(&wick_core::Tuning::default());
+    layer.answer_time = Duration::from_millis(200);
+    let (wick, folder) = wick_with(name, layer);
+    let (cookie, _) = owner(&wick);
+    let long = "a".repeat(20_000);
+    let mut asks = vec![
+        TestRequest::post().uri(slow).insert_header(("content-length", "999999999")),
+        TestRequest::get().uri(&format!("{slow}?v={long}")),
+        TestRequest::get().uri(slow).insert_header(("x-long", long.as_str())),
+    ];
+    if let Some(panics) = panics {
+        asks.push(TestRequest::get().uri(&format!("{slow}?ms=3000")));
+        asks.push(TestRequest::get().uri(panics));
+    }
+    let answers = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut answers = Vec::new();
+        for ask in asks {
+            let asked = ask
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("cookie", cookie.as_str()))
+                .to_request();
+            let answer = match try_call_service(&app, asked).await {
+                Ok(response) => response.into_parts().1.map_into_boxed_body(),
+                Err(error) => error.error_response(),
+            };
+            let status = answer.status().as_u16();
+            let shape = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            assert!(answer.headers().get("x-content-type-options").is_some(), "{status} at {slow} is hardened");
+            if status == 503 {
+                assert!(answer.headers().get("retry-after").is_some(), "503 says when to try again");
+            }
+            let body = actix_web::body::to_bytes(answer.into_body()).await.map(|b| String::from_utf8_lossy(b.as_ref()).into_owned());
+            let body = body.unwrap_or_default();
+            answers.push((status, shape, body));
+        }
+        answers
+    });
+    let _ = std::fs::remove_dir_all(folder);
+    answers
+}
+
+#[test]
+fn the_web_layers_own_refusals_are_a_page_for_a_person() {
+    let answers = web_layers_own_refusals("web-refusals-person", "/test/slow", Some("/test/panic"));
+    let statuses: Vec<u16> = answers.iter().map(|(s, _, _)| *s).collect();
+    assert_eq!(statuses, [413, 414, 431, 503, 500]);
+    for (status, shape, body) in answers {
+        assert!(shape.starts_with("text/html"), "{status}: {shape}");
+        assert!(body.contains("<h1>") && body.contains("wickd") && body.contains("href=\"/\""), "{status}: {body}");
+    }
+}
+
+#[test]
+fn the_web_layers_own_refusals_are_json_under_api() {
+    let answers = web_layers_own_refusals("web-refusals-api", "/api/test/slow", Some("/api/test/panic"));
+    let statuses: Vec<u16> = answers.iter().map(|(s, _, _)| *s).collect();
+    assert_eq!(statuses, [413, 414, 431, 503, 500]);
+    for (status, shape, body) in answers {
+        assert_eq!(shape, "application/json", "{status}");
+        let said: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        assert!(said["error"].as_str().is_some_and(|e| e.contains("wickd")), "{status}: {body}");
+    }
+}
+
+#[test]
+fn the_web_layers_own_refusals_are_json_rpc_at_mcp() {
+    let answers = web_layers_own_refusals("web-refusals-mcp", "/mcp", None);
+    let statuses: Vec<u16> = answers.iter().map(|(s, _, _)| *s).collect();
+    assert_eq!(statuses, [413, 414, 431]);
+    for (status, shape, body) in answers {
+        assert_eq!(shape, "application/json", "{status}");
+        let said: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        assert_eq!(said["jsonrpc"], "2.0", "{status}: {body}");
+        assert!(said["error"]["message"].as_str().is_some_and(|m| m.contains("wickd")), "{status}: {body}");
+    }
+}
+
+/// BB-13: a request whose chunked body never ends is answered (408, or
+/// 401 at once), and then its connection is closed within
+/// `disconnect_timeout_seconds`, so a few one-line requests cannot keep
+/// every place: with `most_connections` full of them, another client is
+/// answered. (The test server listens on 127.0.0.1 only, so the other
+/// client comes from the same address; `connections_per_address` is set
+/// high so only `most_connections` counts.)
+#[test]
+fn a_request_whose_chunked_body_never_ends_has_its_connection_closed_after_its_answer() {
+    let (wick, folder) = test_wick("web-chunked");
+    let mut tight = limits();
+    tight.most_connections = 8;
+    tight.request_timeout = Duration::from_secs(5);
+    let running = start(&wick, tight, 64);
+    let head = |path: &str| format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n");
+    let began = Instant::now();
+    let unfinished: Vec<TcpStream> = (0..8)
+        .map(|n| {
+            let mut stream = connect(running.address);
+            let path = if n % 2 == 0 { "/login" } else { "/mcp" };
+            assert!(stream.write_all(head(path).as_bytes()).is_ok());
+            stream
+        })
+        .collect();
+    for mut stream in unfinished {
+        let mut answer = Vec::new();
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let ended = stream.read_to_end(&mut answer).is_ok();
+        let text = String::from_utf8_lossy(&answer);
+        assert!(text.starts_with("HTTP/1.1 4"), "answered first: {text}");
+        assert!(ended, "then closed, not kept: {text}");
+    }
+    assert!(began.elapsed() < Duration::from_secs(12), "each within the body time and the disconnect time: {:?}", began.elapsed());
+    let target = target(running.address, &wick);
+    assert_eq!(ask(&mut connect(running.address), &target, "/login"), Some(303), "another client is answered");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// BB-15: the refusals the black-box department still found in plain
+/// text, an empty body or 200 each come in the asker's shape (A174): a
+/// page for a person, JSON-RPC at `/mcp`; none is empty, none is 200.
+#[test]
+fn the_last_plain_refusals_have_the_askers_shape() {
+    let (wick, folder) = test_wick("web-last-plain");
+    let (cookie, csrf) = owner(&wick);
+    let big = "a".repeat(70 * 1024);
+    let file = "a".repeat(1_048_577);
+    let import = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"nvrambak.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{file}\r\n--b--\r\n"
+    );
+    let asks = vec![
+        ("a page form over the limit", TestRequest::post().uri("/c/system").set_payload(big.clone()), "text/html"),
+        ("an agent's call over the limit", TestRequest::post().uri("/mcp").set_payload(big), "application/json"),
+        ("a form from another site", TestRequest::post().uri("/prefs").insert_header(("origin", "http://evil.example")), "text/html"),
+        ("a backup that is not there", TestRequest::get().uri("/backups/nope"), "text/html"),
+        (
+            "a backup sent as a plain form",
+            TestRequest::post()
+                .uri("/backups")
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("csrf={csrf}")),
+            "text/html",
+        ),
+        (
+            "a DD-WRT file one byte too large",
+            TestRequest::post()
+                .uri("/import/dd-wrt")
+                .insert_header(("content-type", "multipart/form-data; boundary=b"))
+                .set_payload(import),
+            "text/html",
+        ),
+    ];
+    let answers = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut answers = Vec::new();
+        for (what, ask, wanted) in asks {
+            let asked = ask
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("cookie", cookie.as_str()))
+                .to_request();
+            let answer = match try_call_service(&app, asked).await {
+                Ok(response) => response.into_parts().1.map_into_boxed_body(),
+                Err(error) => error.error_response(),
+            };
+            let status = answer.status().as_u16();
+            let shape = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            let body = actix_web::body::to_bytes(answer.into_body()).await.map(|b| b.len()).unwrap_or(0);
+            answers.push((what, wanted, status, shape, body));
+        }
+        answers
+    });
+    let wrong: Vec<String> = answers
+        .iter()
+        .filter(|(_, wanted, status, shape, body)| !shape.starts_with(*wanted) || *status < 400 || *body == 0)
+        .map(|(what, wanted, status, shape, body)| format!("{what}: {status} {shape} ({body} bytes), wanted {wanted}"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// BB-15 (6): a DD-WRT import over its limit is told the importer's limit
+/// (1 MiB of settings), not `request_limit_kib`, which does not apply to it:
+/// when its length says so at once, and when a chunked body runs over.
+#[test]
+fn an_import_over_its_limit_is_told_the_imports_limit() {
+    let (wick, folder) = test_wick("web-import-limit");
+    let running = start(&wick, limits(), 64);
+    let (cookie, _) = owner(&wick);
+    let head = format!("POST /import/dd-wrt HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\nOrigin: http://{HOST}\r\nContent-Type: multipart/form-data; boundary=b\r\n");
+    let said = body_of(running.address, &format!("{head}Content-Length: 5242880\r\n\r\n"));
+    let said = String::from_utf8_lossy(&said).into_owned();
+    assert!(said.contains("1 MiB") && !said.contains("request_limit_kib"), "{said}");
+    let mut stream = connect(running.address);
+    assert!(stream.write_all(format!("{head}Transfer-Encoding: chunked\r\n\r\n").as_bytes()).is_ok());
+    let chunk = "a".repeat(64 * 1024);
+    for _ in 0..40 {
+        if stream.write_all(format!("{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes()).is_err() {
+            break;
+        }
+    }
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    assert!(answer.starts_with("HTTP/1.1 413") && answer.contains("1 MiB"), "{answer}");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// UX-24: the pages without the frame put their title on the air, above
+/// the card, as the live graphs do; not inside the card.
+#[test]
+fn the_backup_upload_and_the_dd_wrt_import_put_their_title_above_the_card() {
+    let (wick, folder) = test_wick("web-titles");
+    let (cookie, _) = owner(&wick);
+    let pages = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut pages = Vec::new();
+        for path in ["/backups", "/import/dd-wrt"] {
+            let asked = TestRequest::get()
+                .uri(path)
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("cookie", cookie.as_str()))
+                .to_request();
+            let body = match try_call_service(&app, asked).await {
+                Ok(response) => {
+                    actix_web::body::to_bytes(response.into_body()).await.map(|b| String::from_utf8_lossy(b.as_ref()).into_owned())
+                }
+                Err(_) => Ok(String::new()),
+            };
+            pages.push((path, body.unwrap_or_default()));
+        }
+        pages
+    });
+    for (path, page) in pages {
+        assert!(page.contains("<main id=\"main\"><div class=\"column\"><h1>"), "{path}: {page}");
+        assert!(!page.contains("<section class=\"card\"><h1>"), "{path}");
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// K-37: an unknown layout or theme sent to the picker is refused with a
+/// word naming the ones there are, not ignored; an empty one keeps what
+/// was chosen.
+#[test]
+fn an_unknown_layout_or_theme_is_refused_with_a_word() {
+    let (wick, folder) = test_wick("web-prefs");
+    let (cookie, csrf) = owner(&wick);
+    let answers = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut answers = Vec::new();
+        for form in [format!("layout=bogus&csrf={csrf}"), format!("theme=neon&csrf={csrf}"), format!("theme=dark&layout=&csrf={csrf}")] {
+            let asked = TestRequest::post()
+                .uri("/prefs")
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("origin", format!("http://{HOST}")))
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(form)
+                .to_request();
+            let (status, body) = match try_call_service(&app, asked).await {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    (
+                        status,
+                        actix_web::body::to_bytes(response.into_body())
+                            .await
+                            .map(|b| String::from_utf8_lossy(b.as_ref()).into_owned())
+                            .unwrap_or_default(),
+                    )
+                }
+                Err(error) => (error.as_response_error().status_code().as_u16(), String::new()),
+            };
+            answers.push((status, body));
+        }
+        answers
+    });
+    assert_eq!(answers[0].0, 400, "{}", answers[0].1);
+    assert!(answers[0].1.contains("bogus") && answers[0].1.contains("tabs"), "names what there is: {}", answers[0].1);
+    assert_eq!(answers[1].0, 400);
+    assert!(answers[1].1.contains("auto, light or dark"), "{}", answers[1].1);
+    assert_eq!(answers[2].0, 303, "an empty layout keeps the one chosen");
+    let _ = std::fs::remove_dir_all(folder);
+}

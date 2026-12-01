@@ -235,7 +235,7 @@ impl Job for RoadMap {
                 "Roads you added",
                 "static routes: <to> [via <gateway>] [out <interface>] [cost <metric>] [table <id>]",
                 "One road per line. Where it goes, then (if needed) via which next router, out through which connection, its cost and its table. The expert words dev and metric work too.",
-                FieldKind::Lines { example: "10.20.0.0/24 via 10.77.0.5 out br-wick cost 10".into(), max_lines: most },
+                FieldKind::Lines { example: format!("10.20.0.0/24 via 10.77.0.5 out {} cost 10", crate::networks::MAIN.bridge), max_lines: most },
                 lines.join("\n"),
             ),
             Field::new(

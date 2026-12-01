@@ -262,19 +262,51 @@ impl Refusal {
     /// when to try again (`Retry-After`, the rate window's minute), as the
     /// black-box research found missing.
     pub fn response_to(&self, path: &str) -> HttpResponse {
-        let api = path == "/api" || path.starts_with("/api/");
-        let mut response = match (self, path) {
-            (Refusal::Plain(status, says), "/mcp") => HttpResponse::build(*status)
-                .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}})),
-            (Refusal::Plain(status, says), _) if api => HttpResponse::build(*status).json(serde_json::json!({ "error": says })),
-            (Refusal::Plain(status, says), _) => crate::pages::bare_refusal(*status, says),
-            (Refusal::ToLogin, asked) => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(asked))).finish(),
-            _ => self.response(),
+        let mut response = match self {
+            Refusal::Plain(status, says) => plain_for(Asker::of(path), *status, says),
+            Refusal::ToLogin => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(path))).finish(),
+            Refusal::Unauthorised(_) => self.response(),
         };
         if self.status() == StatusCode::TOO_MANY_REQUESTS {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         }
         response
+    }
+}
+
+/// Who asks, told by the path alone, so every refusal can be answered in
+/// the shape its asker reads (A174).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// An agent at `/mcp`: a JSON-RPC error.
+    Agent,
+    /// A program under `/api/`: `{"error": …}`.
+    Program,
+    /// A person in a browser: a page.
+    Person,
+}
+
+impl Asker {
+    pub fn of(path: &str) -> Asker {
+        match path {
+            "/mcp" => Asker::Agent,
+            "/api" => Asker::Program,
+            _ if path.starts_with("/api/") => Asker::Program,
+            _ => Asker::Person,
+        }
+    }
+}
+
+/// A refusal in plain words, in the asker's shape (A174): what the guard
+/// refuses, and what the web layer refuses for its own reasons
+/// (`steady.rs`).
+pub fn plain_for(asker: Asker, status: StatusCode, says: &str) -> HttpResponse {
+    match asker {
+        Asker::Agent => {
+            HttpResponse::build(status).json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}}))
+        }
+        Asker::Program => HttpResponse::build(status).json(serde_json::json!({ "error": says })),
+        Asker::Person => crate::pages::bare_refusal(status, says),
     }
 }
 
@@ -319,6 +351,11 @@ const WRONG_TOKENS: Refusal =
 const BODY_TOO_SLOW: Refusal =
     Refusal::Plain(StatusCode::REQUEST_TIMEOUT, "The request's body did not arrive in time (body_timeout_seconds).");
 const BODY_TOO_BIG: Refusal = Refusal::Plain(StatusCode::PAYLOAD_TOO_LARGE, "The request is larger than wickd reads (request_limit_kib).");
+/// What a DD-WRT import over its limit is told: the importer's own limit,
+/// which is not `request_limit_kib` (BB-15).
+pub const IMPORT_TOO_BIG_SAYS: &str =
+    "A DD-WRT settings file is read up to 1 MiB, with room for the form around it; this one is larger. Nothing was done.";
+const IMPORT_TOO_BIG: Refusal = Refusal::Plain(StatusCode::PAYLOAD_TOO_LARGE, IMPORT_TOO_BIG_SAYS);
 const BODY_BROKEN: Refusal = Refusal::Plain(StatusCode::BAD_REQUEST, "The request's body could not be read.");
 
 /// The guard's limits, from the server parameters.
@@ -935,6 +972,14 @@ impl Guard {
         lock(&self.sessions).get(session).is_some_and(|s| s.confirmed.elapsed() <= self.limits.fresh)
     }
 
+    /// Make a session's password as old as `age`, as if it was typed then.
+    #[cfg(test)]
+    pub fn confirmed_ago(&self, session: &str, age: Duration) {
+        if let Some(s) = lock(&self.sessions).get_mut(session) {
+            s.confirmed = Instant::now().checked_sub(age).unwrap_or(s.confirmed);
+        }
+    }
+
     /// Check the password again for a logged-in session, counted exactly
     /// like a login attempt (same pauses, same limits). When right, the
     /// session counts as just confirmed.
@@ -978,6 +1023,10 @@ impl Guard {
 /// when it opens and gives it back when it closes.
 pub struct Slots {
     per_address: usize,
+    /// Once this many connections are open, an address that already holds
+    /// one gets no more: the places left are kept for addresses that hold
+    /// none (`most_connections` less `connections_kept_free`, BB-14).
+    full_for_holders: usize,
     held: Mutex<HashMap<IpAddr, usize>>,
     /// Who may connect at all.
     peers: Peers,
@@ -991,8 +1040,19 @@ pub struct Slot {
 }
 
 impl Slots {
+    #[cfg(test)]
     pub fn new(per_address: usize, peers: Peers) -> Arc<Slots> {
-        Arc::new(Slots { per_address: per_address.max(1), held: Mutex::new(HashMap::new()), peers })
+        Slots::keeping_free(per_address, peers, usize::MAX, 0)
+    }
+
+    /// The same, keeping the last `free` of `most` places for addresses
+    /// that hold no connection yet: a device that reopens connections it
+    /// never reads, each time one is cut, cannot keep every other address
+    /// out (BB-14). `most` is one worker's `most_connections`, so with more
+    /// workers the rule holds earlier than the server is full, never later.
+    pub fn keeping_free(per_address: usize, peers: Peers, most: usize, free: usize) -> Arc<Slots> {
+        let full_for_holders = most.saturating_sub(free).max(1);
+        Arc::new(Slots { per_address: per_address.max(1), full_for_holders, held: Mutex::new(HashMap::new()), peers })
     }
 
     /// A place for one more connection from `source`, if it may connect at
@@ -1003,8 +1063,9 @@ impl Slots {
         }
         let key = source_key(source);
         let mut held = lock(&self.held);
+        let open: usize = held.values().sum();
         let count = held.entry(key).or_insert(0);
-        if *count >= self.per_address {
+        if *count >= self.per_address || (*count > 0 && open >= self.full_for_holders) {
             return None;
         }
         *count += 1;
@@ -1102,8 +1163,10 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
     };
     let verdict = match (verdict, req.app_data::<web::Data<Wick>>().map(|w| w.guard.body_limits())) {
         (Ok(visitor), Some((time, most))) => {
-            let most = body_most_for(&visitor, req.method(), req.path(), most);
-            whole_body_in_time(&mut req, time, most).await.map(|()| visitor)
+            let allowed = body_most_for(&visitor, req.method(), req.path(), most);
+            let importing = allowed > most;
+            let read = whole_body_in_time(&mut req, time, allowed).await;
+            read.map(|()| visitor).map_err(|refusal| if importing && refusal == BODY_TOO_BIG { IMPORT_TOO_BIG } else { refusal })
         }
         (verdict, _) => verdict,
     };
@@ -1173,10 +1236,17 @@ async fn whole_body_in_time(req: &mut ServiceRequest, time: Duration, most: usiz
         Ok(Ok(Err(_))) => Err(BODY_BROKEN),
         Ok(Ok(Ok(body))) => {
             req.set_payload(actix_web::dev::Payload::from(body));
+            req.extensions_mut().insert(BodyRead);
             Ok(())
         }
     }
 }
+
+/// Marks a request whose body was read to its end (by
+/// [`whole_body_in_time`]): the web layer closes the connection after
+/// answering any other request that sent a body (BB-13).
+#[derive(Clone, Copy, Debug)]
+pub struct BodyRead;
 
 /// The bearer token in the one `Authorization` header, if there is one
 /// (`None` when there is no header or another scheme). The scheme's name is
@@ -1725,6 +1795,24 @@ mod tests {
         assert!(home.allows(ip("::ffff:10.77.0.9")), "an IPv4 address written as IPv6 counts as itself");
         let slots = Slots::new(8, home);
         assert!(slots.take(ip("192.168.10.7")).is_none(), "the uplink host gets no connection");
+    }
+
+    /// BB-14: an address that keeps reopening connections it never reads
+    /// cannot keep a fresh address out: the last `connections_kept_free`
+    /// places are only for addresses that hold none.
+    #[test]
+    fn the_last_places_are_kept_for_an_address_that_holds_none() {
+        let everyone = Peers::new(vec![(HERE, 8)], false);
+        let slots = Slots::keeping_free(8, everyone, 8, 2);
+        let busy = IpAddr::from([127, 0, 0, 1]);
+        let fresh = IpAddr::from([127, 0, 0, 2]);
+        let held: Vec<Slot> = (0..8).filter_map(|_| slots.take(busy)).collect();
+        assert_eq!(held.len(), 6, "one address fills all but the places kept free");
+        let first = slots.take(fresh);
+        assert!(first.is_some(), "a fresh address still gets a place");
+        assert!(slots.take(fresh).is_none(), "but no second one while the server is that full");
+        drop(held);
+        assert!(slots.take(busy).is_some(), "places come back as connections end");
     }
 
     #[test]
