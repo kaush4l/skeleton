@@ -198,6 +198,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
 | install | `wickd install`: the README's dozen commands as one plan, taken with `--apply` (F-55) | `install::plan`, `install::run`, `install::look` | `server/src/install.rs` |
 | uninstall | `wickd uninstall`: install backwards, as one plan taken with `--apply`; keeps wick's stores unless `--erase` and a typed word (F-87) | `uninstall::plan`, `uninstall::main` | `server/src/install/uninstall.rs` |
+| links at install's places | a link where install puts a file: a mask (`systemctl mask`) is the owner's word and is left as it is, with its unit held; any other link is said to differ and the text it points at is kept as `.wick-old` (SEC-18) | `links::unit_step`, `links::link_at` | `server/src/install/links.rs` |
 | load generator (tests only) | many clients, and slow ones, against wickd's own web server | `load::hammer`, `load::trickle` | `server/src/load.rs` |
 | structure test (tests only) | "no spaghetti" as numbers the gate holds (F-85) | `LONGEST_FUNCTION`, `LONGEST_FILE`, `DEEPEST_NESTING` | `server/src/structure.rs` |
 | boot runs | `wickd apply-kept`: the guard and firewall tables before the network, the rest after | `boot::apply_kept`, `boot::Stage`, `boot::guard_on_machine`, `boot::put_back_watched` | `server/src/boot.rs` |

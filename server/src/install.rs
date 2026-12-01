@@ -36,7 +36,9 @@ use std::path::{Path, PathBuf};
 use wick_router::firewall;
 use wick_router::programs::nft;
 
+mod links;
 mod uninstall;
+use links::{left_masked, link_at, masked, stale_guard_link_step, unit_step, Link, MASK};
 pub use uninstall::Uninstall;
 
 /// Where the program goes: the path every unit names in `ExecStart=`.
@@ -233,6 +235,11 @@ pub struct Facts {
     pub settings_file: bool,
     /// What runs in the kernel under the guard's table name now.
     pub guard_table: GuardTable,
+    /// The links found at shipped paths, by path (round-6 SEC-18).
+    pub links: BTreeMap<String, Link>,
+    /// The units `systemctl is-enabled` calls `masked` or `masked-runtime`,
+    /// with that word.
+    pub masked: BTreeMap<String, String>,
 }
 
 /// What runs now under the guard's table name (`inet wick_gatekeeper`).
@@ -346,14 +353,18 @@ pub fn plan(facts: &Facts, wish: Wish) -> Plan {
         plan.steps.extend(GUARD_FILES.iter().map(nft_check));
     }
     plan.steps.push(drop_in_step(facts, guard.as_deref()));
-    let units: Vec<Step> = UNITS.iter().map(|unit| file_step(facts, unit)).collect();
+    let units: Vec<Step> = UNITS.iter().map(|unit| unit_step(facts, unit, guard.is_none())).collect();
     let guard_changes = guard_files_change || units.first().is_some_and(|s| matches!(s.todo, Todo::Do(_)));
     plan.steps.extend(units);
+    plan.steps.extend(stale_guard_link_step(facts, guard.as_deref()));
     plan.steps.extend(systemctl_steps(facts, guard.as_deref(), &plan.steps));
     if wish.first_guard == GuardWish::Off && facts.guard_table == GuardTable::FirstGuard {
         plan.steps.push(take_out_the_first_guard());
     }
     plan.notes.extend(guard_notes(facts, wish, guard, guard_changes));
+    plan.notes.extend(left_masked(facts, false).into_iter().filter(|u| *u != GUARD_UNIT).map(|unit| format!(
+        "{unit} is masked by you, so install left it as it is: not written, enabled, started or restarted. To take the mask away: sudo systemctl unmask {unit}, then run install again."
+    )));
     plan
 }
 
@@ -371,6 +382,9 @@ fn guard_held(facts: &Facts, wish: Wish) -> Option<String> {
     let first_install = !facts.found.contains_key(UNITS[0].path);
     match wish.first_guard {
         GuardWish::Off => Some("you turned it off (--first-guard-off)".to_string()),
+        GuardWish::AsItIs if masked(facts, &UNITS[0]) => Some(format!(
+            "{GUARD_UNIT} is masked by you, and install leaves a mask as it is: it does not write, enable or start the unit. To turn the first guard on all the same (the mask goes first): {TURN_ON}"
+        )),
         GuardWish::AsItIs if starts_at_boot(facts) => None,
         _ if !facts.nft => Some(format!(
             "there is no {NFT} on this machine, so the first guard could not load. Install nftables, then run: {TURN_ON}"
@@ -450,10 +464,18 @@ fn file_step(facts: &Facts, file: &Shipped) -> Step {
         return Step { says, todo: Todo::Already };
     }
     let mut actions = Vec::new();
+    let kept = format!("{}.{KEPT}", file.path);
+    let link = facts.links.get(file.path).filter(|l| l.target != Path::new(MASK));
     if let Some(changed) = found.filter(|f| f.text != file.text) {
-        let kept = format!("{}.{KEPT}", file.path);
         says.push_str(&format!(": the file there differs from what this wick ships, so it is kept as {kept}"));
         actions.push(Action::Write { path: kept.into(), contents: Contents::Kept(changed.text.clone()), mode: KEPT_MODE, owner: ROOT });
+    } else if let Some(link) = link {
+        // Round-6 SEC-18: the link itself is replaced, never written through.
+        let to = link.target.display();
+        says.push_str(&format!(
+            ": a link to {to} is there, which differs from what this wick ships, so the text it points at is kept as {kept}"
+        ));
+        actions.push(Action::Write { path: kept.into(), contents: Contents::Kept(link.text.clone()), mode: KEPT_MODE, owner: ROOT });
     }
     actions.push(write_shipped(file));
     Step { says, todo: Todo::Do(actions) }
@@ -493,7 +515,8 @@ fn drop_in_step(facts: &Facts, guard: Option<&str>) -> Step {
 /// daemon-reload, enable, start, and restart what changed (the upgrade).
 fn systemctl_steps(facts: &Facts, guard: Option<&str>, before: &[Step]) -> Vec<Step> {
     let unit_changed = |path: &str| before.iter().any(|s| s.says.starts_with(path) && matches!(s.todo, Todo::Do(_)));
-    let mut wanted: Vec<&str> = UNITS.iter().map(|u| u.source).collect();
+    let left = left_masked(facts, guard.is_none());
+    let mut wanted: Vec<&str> = UNITS.iter().map(|u| u.source).filter(|u| !left.contains(u)).collect();
     if guard.is_some() {
         wanted.retain(|u| *u != GUARD_UNIT);
     }
@@ -502,10 +525,11 @@ fn systemctl_steps(facts: &Facts, guard: Option<&str>, before: &[Step]) -> Vec<S
     if guard.is_none() {
         started.insert(0, GUARD_UNIT);
     }
-    let to_start: Vec<&str> = started.iter().copied().filter(|u| !facts.active.contains(*u)).collect();
+    let to_start: Vec<&str> = started.iter().copied().filter(|u| !facts.active.contains(*u) && !left.contains(u)).collect();
     let to_restart: Vec<&str> = PROGRAM_UNITS
         .iter()
         .copied()
+        .filter(|u| !left.contains(u))
         .filter(|u| facts.active.contains(*u) && (!facts.binary_installed || unit_changed(&format!("{UNIT_FOLDER}/{u}"))))
         .collect();
     let to_disable: Vec<&str> = [GUARD_UNIT].into_iter().filter(|u| guard.is_some() && facts.enabled.contains(*u)).collect();
@@ -736,9 +760,11 @@ pub fn look() -> Facts {
     facts.binary_installed = same_bytes(&facts.running, Path::new(BINARY));
     let folders = OWN_FOLDERS.into_iter().chain([CURL_FOLDER, GUARD_FOLDER, DROP_IN_FOLDER]);
     let files = GUARD_FILES.iter().chain([&DROP_IN]).chain(UNITS.iter()).map(|f| f.path).chain(OLD_CURL_FILES);
-    for path in folders.chain(files) {
+    for path in folders.chain(files).chain([GUARD_LINK]) {
         if let Some(found) = found_at(Path::new(path)) {
             facts.found.insert(path.to_string(), found);
+        } else if let Some(link) = link_at(Path::new(path)) {
+            facts.links.insert(path.to_string(), link);
         }
     }
     if systemd && facts.nft {
@@ -746,8 +772,10 @@ pub fn look() -> Facts {
     }
     if systemd {
         for unit in UNITS.iter().map(|u| u.source) {
-            if systemctl_says("is-enabled", unit, "enabled") {
-                facts.enabled.insert(unit.to_string());
+            match systemctl_word("is-enabled", unit).as_str() {
+                "enabled" => _ = facts.enabled.insert(unit.to_string()),
+                word if word.starts_with("masked") => _ = facts.masked.insert(unit.to_string(), word.to_string()),
+                _ => {}
             }
             if systemctl_says("is-active", unit, "active") {
                 facts.active.insert(unit.to_string());
@@ -786,8 +814,8 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
     matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// A folder or plain file as it is (a link counts as missing: install
-/// writes over it).
+/// A folder or plain file as it is; a link is no file here ([`link_at`]
+/// reads it).
 fn found_at(path: &Path) -> Option<Found> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path).ok()?;
@@ -830,7 +858,16 @@ fn guard_table_in(ruleset: &nft::Ruleset) -> GuardTable {
 
 /// `systemctl VERB UNIT` printed this word (read-only questions).
 fn systemctl_says(verb: &str, unit: &str, word: &str) -> bool {
-    clean_command(SYSTEMCTL).args([verb, unit]).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == word)
+    systemctl_word(verb, unit) == word
+}
+
+/// The word `systemctl VERB UNIT` printed (`masked` exits 1 and says so).
+fn systemctl_word(verb: &str, unit: &str) -> String {
+    clean_command(SYSTEMCTL)
+        .args([verb, unit])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// A program install starts, by its full path, with nothing of the
@@ -1034,7 +1071,7 @@ mod tests {
         assert!(!show(&plan_of(&mode_only)).contains("wick-old"), "same text, no copy");
     }
 
-    fn plan_of(facts: &Facts) -> Plan {
+    pub(super) fn plan_of(facts: &Facts) -> Plan {
         plan(facts, Wish::default())
     }
 
@@ -1108,7 +1145,7 @@ mod tests {
     }
 
     /// A folder of its own for one test, under the system's temporary folder.
-    fn scratch(name: &str) -> PathBuf {
+    pub(super) fn scratch(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("wick-install-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::create_dir_all(&folder);
