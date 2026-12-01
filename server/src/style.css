@@ -98,8 +98,7 @@
   --btn-height: 40px;
   --btn-fill: var(--lens);
   --btn-edge: rgb(var(--text-rgb) / .14);
-  --btn-primary-fill: linear-gradient(180deg, var(--primary-top), var(--primary));
-  --btn-primary-glow: 0 8px 18px -8px rgb(var(--accent-rgb) / .7);
+  --btn-primary-fill: var(--primary);
 
   /* Code and quiet wells. */
   --code-fill: var(--well-tint);
@@ -874,8 +873,8 @@ dl.metrics .warning { --m: var(--warning) }
 .badge.problem { --b: var(--problem); --b-rgb: var(--problem-rgb) }
 .badge.neutral { --b: var(--muted); --b-rgb: var(--muted-rgb) }
 
-/* Buttons: capsules. Primary is lit, plain is a lens, a destructive one
-   is red. Each sinks a little the moment it is pressed. */
+/* Buttons: capsules. Primary is one flat colour, plain is a lens, a
+   destructive one is red. Each sinks a little the moment it is pressed. */
 
 button, .button {
   -webkit-appearance: none;
@@ -901,7 +900,7 @@ button, .button {
 .primary {
   color: var(--on-accent);
   background: var(--btn-primary-fill);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / .3), inset 0 -1px 0 rgb(0 0 0 / .14), var(--btn-primary-glow);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .28), 0 1px 2px rgb(var(--shadow) / .18);
 }
 .secondary {
   color: var(--text);
@@ -917,6 +916,23 @@ button, .button {
 form.inline { display: inline }
 /* Something that cannot be used right now. */
 :is(button, .button, input, select, textarea):disabled { opacity: .45; cursor: not-allowed; transform: none }
+/* A row's actions are quiet: the accent's words, 28 px tall, no fill,
+   their words 12 px apart; a finger still gets 44 px. */
+td :is(button, .button) {
+  position: relative;
+  min-height: 28px;
+  padding: 0 8px;
+  margin-inline: -8px;
+  font-size: var(--small);
+  font-weight: 500;
+  color: var(--accent);
+  background: none;
+  box-shadow: none;
+}
+td :is(button, .button)::after { content: ""; position: absolute; inset: -8px 0 }
+td :is(button, .button).destructive { color: var(--problem) }
+/* From 720 px a button is as wide as its words, never its card's. */
+@media (min-width: 720px) { form > button, .card > .button { align-self: flex-start } }
 
 /* Forms */
 
@@ -1288,7 +1304,7 @@ aside.banners .badge { background: var(--lens) }
 }
 .row:has(> a ~ a ~ a) > a:not(.button):active { transform: scale(.97) }
 /* A row's own buttons (Wake, Pause) stay on one line in a table. */
-td .row:has(> .button) { flex-wrap: nowrap }
+td .row:has(> :is(button, .button, form.inline)) { flex-wrap: nowrap; gap: 12px }
 .row:has(> a ~ a ~ a) > .muted:first-child { margin-right: 2px; align-self: center; scroll-snap-align: start }
 
 /* The guide: a reading view. */
@@ -1593,6 +1609,7 @@ main h1 { view-transition-name: wick-title }
   .primary:hover { filter: brightness(1.07) saturate(1.05) }
   .secondary:hover, details.display > summary:hover { background: color-mix(in srgb, var(--btn-fill), var(--text) 5%) }
   .destructive:hover { background: rgb(var(--problem-rgb) / .18) }
+  td :is(button, .button):hover { background: rgb(var(--accent-rgb) / .08) }
   nav.tools a:not([aria-current]):hover, .tabbar li:not(.current) > a:hover, .pace a:not([aria-current]):hover { background: rgb(var(--text-rgb) / .06) }
   .subtabs li:not(.current) > a:hover, nav.menu ul.parts a:hover { background: rgb(var(--accent-rgb) / .08) }
   nav.sidebar li:not(.current) > a:hover, nav.sidebar summary:hover, nav.sidebar ul.after a:hover { background: rgb(var(--text-rgb) / .055) }

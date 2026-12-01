@@ -434,7 +434,7 @@ pub fn does_nothing_yet(switch_title: &str, which_rules: &str, turn_on: Action) 
         Node::muted(
             "Saving keeps them, and they start working the moment it is on. Until then nothing is blocked, marked or logged by them.",
         ),
-        Node::link(format!("Turn {switch_title} on"), turn_on),
+        Node::button(format!("Turn {switch_title} on"), turn_on, false),
     ])
 }
 
@@ -1228,6 +1228,16 @@ mod tests {
         let shown = text(&does_nothing_yet("Gatekeeper", "the rules saved here", Action::open("gatekeeper")));
         assert!(shown.contains("does nothing yet") && shown.contains("Gatekeeper is not running on the machine"));
         assert!(shown.contains("Turn Gatekeeper on"));
+    }
+
+    #[test]
+    fn turning_a_switch_on_is_a_button() {
+        // The one thing to do on that card changes the router, so it is
+        // drawn as a button, not as a line of underlined words (UX-19).
+        let card = does_nothing_yet("Gatekeeper", "the rules saved here", Action::open("gatekeeper"));
+        let Node::Card { children } = &card else { panic!("not a card") };
+        assert!(children.iter().any(|c| matches!(c, Node::Button { label, primary: false, .. } if label == "Turn Gatekeeper on")));
+        assert!(!children.iter().any(|c| matches!(c, Node::Link { .. })));
     }
 
     #[test]

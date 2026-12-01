@@ -2044,6 +2044,30 @@ mod tests {
 
     /// Every declaration wick's look gives a selector written exactly so
     /// (in any rule whose selector list holds it, at any media), joined.
+    #[test]
+    fn a_button_is_as_wide_as_its_words_and_a_rows_actions_are_quiet() {
+        // A row's actions are the accent's words, 28 px tall, no fill; a
+        // coarse finger still gets 44 px (UX-19).
+        let row = rules_for("td :is(button, .button)").replace(' ', "");
+        for part in
+            ["min-height:28px", "font-size:var(--small)", "font-weight:500", "color:var(--accent)", "background:none", "box-shadow:none"]
+        {
+            assert!(row.contains(part), "{part} in {row}");
+        }
+        assert!(rules_for("td .row:has(> :is(button, .button, form.inline))").replace(' ', "").contains("gap:12px"));
+        assert!(rules_for("td :is(button, .button)::after").replace(' ', "").contains("inset:-8px0"));
+        // From 720 px a button is as wide as its words, never its card's.
+        for parent in ["form > button", ".card > .button"] {
+            assert!(rules_for(parent).replace(' ', "").contains("align-self:flex-start"), "{parent}");
+        }
+        // The primary is one flat colour with a highlight and a small
+        // shadow: no glow under it.
+        assert!(!STYLE.contains("--btn-primary-glow"));
+        assert!(minify(STYLE).replace(' ', "").contains("--btn-primary-fill:var(--primary);"));
+        let primary = rules_for(".primary").replace(' ', "");
+        assert!(primary.contains("box-shadow:inset01px0rgb(255255255/.28),01px2pxrgb(var(--shadow)/.18)"), "{primary}");
+    }
+
     fn rules_for(selector: &str) -> String {
         fn walk(css: &str, selector: &str, out: &mut String) {
             let mut rest = css;
