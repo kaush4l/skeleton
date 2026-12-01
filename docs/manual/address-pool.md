@@ -215,7 +215,9 @@ WantedBy=multi-user.target
 The board runs NetworkManager's shared mode, which chooses the range and the
 lease time itself (before 1.52). To choose them, choose "dnsmasq of its own"
 under Advanced details › Way, with the first and last address and the lease
-time: the pool moves to dnsmasq of its own on the same bridge. NetworkManager keeps the bridge, the name
+time (left empty, the range is the one NetworkManager lends now, 10.77.0.10
+to 10.77.0.254 on the board, so devices keep their addresses): the pool
+moves to dnsmasq of its own on the same bridge. NetworkManager keeps the bridge, the name
 server, the IPv6 announcements and the internet sharing; only the lending
 of addresses moves. One high-impact plan of two steps does it, and undo
 puts all of it back. First NetworkManager's half, run as its way:
@@ -324,8 +326,10 @@ Beside them, the page shows these facts: how many addresses are lent right now o
 ### First address to lend
 
 The first address of the pool, like 10.77.0.100. Leave both this and the
-last address empty to use the program's own range. Expert note: dynamic
-range start.
+last address empty for the range NetworkManager's shared mode lends in the
+network (for 10.77.0.1/24: 10.77.0.10 to 10.77.0.254); dnsmasq of its own
+lends the same one, so moving the pool from one way to the other keeps
+every device's address. Expert note: dynamic range start.
 
 ### Last address to lend
 
@@ -337,8 +341,11 @@ inside the home network. Expert note: dynamic range end.
 
 In seconds. 0 means the program's own default (one hour for both ways). One
 hour (3600) suits most homes. Any other value must lie between the two
-parameters below. Unit: seconds. Default 0, range 0 to 31,536,000 (one
-year). Expert note: lease time.
+parameters below, "Shortest lease allowed" and "Longest lease allowed", and
+the field says so: its largest is the longest lease allowed now. Unit:
+seconds. Default 0, range 0, or 120 to 604,800 (one week) at the parameters'
+first-start values; the longest can be raised to 31,536,000 (one year).
+Expert note: lease time.
 
 ### Fixed addresses
 

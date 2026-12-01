@@ -4,9 +4,10 @@
 //! into. The computer also has pretend network devices (bridges, tunnels,
 //! the pipes containers use) and Wi-Fi ones; only real sockets count here.
 //! For each port this file says whether a cable is in, how fast the two
-//! ends agreed to talk, and which driver runs it. How fast it could talk at
-//! best, the kernel does not say: the board's profile does, when wick knows
-//! the board.
+//! ends agreed to talk, which driver runs it, and how fast it could talk at
+//! best: the kernel's files do not say that, so it is read from the link
+//! modes `ethtool <port>` lists (round-5 K-30), and the board's profile
+//! adds what it knows of a known board.
 //!
 //! How a port is told from the rest: the kernel's own file for the device
 //! (`uevent`) says what kind it is (`DEVTYPE=wlan`, `bridge`; none for
@@ -22,7 +23,10 @@
 //! or current speed value ... in Mbits/sec" (Linux
 //! Documentation/ABI/testing/sysfs-class-net); predictable interface names
 //! (systemd.net-naming-scheme(7): `en` Ethernet; `o` on-board index, `d`
-//! device tree alias, `s` hot-plug slot, `p` PCI location, `x` MAC address).
+//! device tree alias, `s` hot-plug slot, `p` PCI location, `x` MAC address);
+//! ethtool(8) with only a device name prints its settings, among them
+//! "Supported link modes" (`1000baseT/Full`: the number is Mbit/s), with no
+//! root needed (the kernel's ETHTOOL_MSG_LINKMODES_GET).
 
 use wick_core::{Allow, Answer, Answers, Look};
 
@@ -36,6 +40,27 @@ pub const READ_NET_UEVENT: Allow = Allow::File { path: "/sys/class/net/*/uevent"
 pub const READ_NET_DEVICE: Allow = Allow::File { path: "/sys/class/net/*/device/uevent" };
 /// The speed the two ends of a cable agreed, in Mbit/s.
 pub const READ_NET_SPEED: Allow = Allow::File { path: "/sys/class/net/*/speed" };
+/// A port's settings as ethtool prints them: the link modes it supports.
+pub const READ_LINK_MODES: Allow = Allow::Program { program: "ethtool", args: &["*"] };
+
+/// The look for a port's link modes.
+pub fn link_modes(name: &str) -> Look {
+    Look::command("ethtool", &[name])
+}
+
+/// The fastest supported link mode in ethtool's answer, in Mbit/s:
+/// `Supported link modes:` and the lines that go on from it, each mode
+/// like `1000baseT/Full`. `None` when it lists none (`Not reported`).
+pub fn top_speed(text: &str) -> Option<u32> {
+    let mut lines = text.lines().skip_while(|line| !line.trim_start().starts_with("Supported link modes:"));
+    let first = lines.next()?.split_once(':')?.1;
+    let rest = lines.take_while(|line| !line.contains(':'));
+    std::iter::once(first)
+        .chain(rest)
+        .flat_map(str::split_whitespace)
+        .filter_map(|mode| mode.split_once("base").and_then(|(mbit, _)| mbit.parse::<u32>().ok()))
+        .max()
+}
 
 /// How a port was recognised.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +88,9 @@ pub struct Port {
     pub speed_mbit: Result<u32, String>,
     /// Its driver (`r8169`, `bcmgenet`).
     pub driver: Option<String>,
+    /// The fastest it can talk, in Mbit/s (ethtool's supported link
+    /// modes), or why it is not known.
+    pub top_mbit: Result<u32, String>,
 }
 
 /// A network device's three files, by name.
@@ -84,7 +112,11 @@ fn candidates(answers: &Answers) -> Result<Vec<ip::LinkInfo>, String> {
 
 /// Each candidate's three files, once `ip -j link` named them.
 pub fn follow_ups(answers: &Answers) -> Vec<Look> {
-    candidates(answers).unwrap_or_default().iter().flat_map(|link| files(&link.ifname)).collect()
+    candidates(answers)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|link| files(&link.ifname).into_iter().chain([link_modes(&link.ifname)]))
+        .collect()
 }
 
 /// The cable ports, from `ip -j link` and each device's files.
@@ -110,7 +142,12 @@ pub fn read(answers: &Answers) -> Result<Vec<Port>, String> {
             (None, _) => Err(why_not(answers, &speed)),
         };
         let driver = answers.text(&device).and_then(|text| uevent_value(text, "DRIVER"));
-        ports.push(Port { where_from_name: where_from_name(&link.ifname), name: link.ifname, source, cable, speed_mbit, driver });
+        let modes = link_modes(&link.ifname);
+        let top_mbit = match answers.text(&modes) {
+            Some(text) => top_speed(text).ok_or_else(|| "ethtool lists no link mode for it".to_string()),
+            None => Err(why_not(answers, &modes)),
+        };
+        ports.push(Port { where_from_name: where_from_name(&link.ifname), name: link.ifname, source, cable, speed_mbit, driver, top_mbit });
     }
     Ok(ports)
 }
@@ -199,6 +236,22 @@ mod tests {
         let asked = follow_ups(&recorded());
         assert!(asked.contains(&Look::file("/sys/class/net/end0/speed")));
         assert!(!asked.iter().any(|l| l.shown().contains("vethfa59ed0") || l.shown().contains("/lo/") || l.shown().contains("tailscale0")));
+    }
+
+    /// K-30: a port's top speed on a board wick does not know, from the
+    /// link modes `ethtool <port>` lists (synthetic, in ethtool 6.7's shape:
+    /// the board's recordings have no ethtool answer); without one, why.
+    #[test]
+    fn a_ports_top_speed_is_its_fastest_supported_link_mode() {
+        let mut answers = recorded();
+        let modes = "Settings for end0:\n\tSupported ports: [ TP MII ]\n\tSupported link modes:   10baseT/Half 10baseT/Full\n\t                        100baseT/Half 100baseT/Full\n\t                        1000baseT/Full\n\tSupported pause frame use: Symmetric Receive-only\n\tAdvertised link modes:  2500baseT/Full\n\tSpeed: Unknown!\n";
+        answers.insert(link_modes("end0"), Answer::Text(modes.into()));
+        let found = ports(&answers);
+        assert_eq!(found.iter().find(|p| p.name == "end0").map(|p| p.top_mbit.clone()), Some(Ok(1000)));
+        let usb = found.iter().find(|p| p.name == "enx020000000e70").map(|p| p.top_mbit.clone());
+        assert!(usb.is_some_and(|top| top.is_err_and(|why| why.contains("ethtool"))), "no answer says why");
+        assert!(follow_ups(&recorded()).contains(&link_modes("end0")));
+        assert_eq!(top_speed("Settings for x:\n\tSupported link modes:   Not reported\n"), None);
     }
 
     #[test]

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
 
+use wick_core::state::{At, Cap, Column, Counted, Held, Row, Shown, Table, Touch};
+
 /// How long the wrong passwords from one address are summed into one
 /// journal line.
 const WRONG_PASSWORD_MINUTE: Duration = Duration::from_secs(60);
@@ -52,6 +54,39 @@ impl WrongPasswords {
         }
         self.minutes.remove(&source);
         (more > 0).then(|| format!("{more} more wrong password(s) from {source} in the minute after the first"))
+    }
+}
+
+/// The wrong passwords being counted: the state view's table.
+pub static WRONG: Table = Table {
+    id: "wrong-passwords",
+    plain: "Wrong passwords being counted",
+    expert: "login failures, per minute",
+    row: "one address that gave a wrong password this minute",
+    columns: &[
+        Column { key: "from", plain: "From", expert: "source address", shown: Shown::Personal },
+        Column { key: "more", plain: "More since the first", expert: "count", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Constant("WRONG_PASSWORD_MINUTE, seconds", WRONG_PASSWORD_MINUTE.as_secs()),
+    steps: &[
+        Touch { at: At::Request, writes: true, function: "WrongPasswords::wrong" },
+        Touch { at: At::Tick, writes: true, function: "WrongPasswords::due" },
+    ],
+    source: file!(),
+};
+
+impl WrongPasswords {
+    /// The table, with at most `rows` rows.
+    pub fn state(&self, rows: usize) -> (Counted, Vec<Row>) {
+        let each = std::mem::size_of::<(IpAddr, (Duration, u32))>();
+        let counted = Counted::new(&WRONG, self.minutes.len(), self.minutes.len() * each);
+        let shown = self
+            .minutes
+            .iter()
+            .take(rows)
+            .map(|(from, (_, more))| Row::new().cell("from", from.to_string()).cell("more", more.to_string()));
+        (counted, shown.collect())
     }
 }
 

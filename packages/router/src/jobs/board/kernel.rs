@@ -22,7 +22,7 @@ pub const WAY: WayAbout = WayAbout {
     job: "board",
     id: "kernel-files",
     title: "The kernel's own files, iw and ip",
-    trade_off: "Needs nothing installed and changes nothing; without iw the radios are not known, and a port's top speed and an antenna's kind are known only for boards in wick's list.",
+    trade_off: "Needs nothing installed and changes nothing; without iw the radios are not known, without ethtool a port's top speed is known only for boards in wick's list, and an antenna's kind is known only for those.",
     reads: board::READS,
     changes: &[],
     needs: &[],

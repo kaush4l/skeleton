@@ -152,12 +152,12 @@ fn the_move_runs_on_the_simulated_board_the_dnsmasq_way_is_then_the_one_and_undo
 }
 
 #[test]
-fn a_move_without_a_range_or_with_another_networks_addresses_is_refused_with_the_reason() {
+fn a_move_with_half_a_range_or_with_another_networks_addresses_is_refused_with_the_reason() {
     let board = the_board();
     let pool = held(&board, false);
     let says =
         |pairs: &[(&str, &str)]| pool.propose(&typed(pairs)).problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ");
-    assert!(says(&[("way", "dnsmasq")]).contains("first and last address"));
+    assert!(says(&[("way", "dnsmasq"), ("first", "10.77.0.100")]).contains("or leave both empty"));
     let elsewhere = [("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("fixed", "02:00:00:00:00:0f 10.78.0.9")];
     assert!(says(&elsewhere).contains("on another network"), "{}", says(&elsewhere));
     let option = [("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("options", "br-guest ntp 10.78.0.1")];
@@ -189,4 +189,16 @@ fn handing_back_turns_the_unit_off_as_the_dnsmasq_way_then_networkmanager_lends_
     );
     let ranged = pool.propose(&typed(&[("way", "nm-shared"), ("first", "10.77.0.100"), ("last", "10.77.0.200")]));
     assert!(ranged.problems().iter().any(|p| p.says.contains("NetworkManager 1.46.0 chooses the range")), "{:?}", ranged.problems());
+}
+
+/// UI-18: choosing dnsmasq of its own with the range left empty takes the
+/// range NetworkManager lends now (10.77.0.10 to 10.77.0.254 on the
+/// board), so devices keep their addresses, instead of refusing.
+#[test]
+fn choosing_dnsmasq_with_no_range_takes_the_range_lent_now() {
+    let pool = held(&the_board(), false);
+    let proposal = pool.propose(&typed(&[("way", "dnsmasq")]));
+    assert!(proposal.is_ready(), "{:?}", proposal.problems());
+    let conf = proposal.plan().steps.iter().flat_map(|s| &s.commands).map(Command::shown).find(|c| c.contains("dhcp-range="));
+    assert!(conf.is_some_and(|c| c.contains("dhcp-range=10.77.0.10,10.77.0.254\n")), "the range lent now");
 }

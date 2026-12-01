@@ -163,6 +163,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | `main` | starts everything: reads the settings, starts the lifecycle, builds `Wick`, opens the listeners, starts the ticks | `serve_forever`, `apply_kept_once`, `tick_forever`, `adopt_in_background`, `app` | `server/src/main.rs` |
 | `Wick` | everything a handler can reach: each part of wickd that keeps something between requests, under its own lock; it names no door (ARCH-13) | `web::Data<Wick>` (an `Arc`); `Wick::look_first`, `Wick::run_auto_check`, `wick::note_off`, `look_before_job_pages` | `server/src/wick.rs` |
 | what parts keep | the wrong passwords of a minute, the live graphs' readings | `WrongPasswords`, `Readings` | `server/src/wick/logins.rs`, `server/src/wick/speeds.rs` |
+| the state in memory | the one list of wickd's parts that keep tables in memory, each counting its own (ST-4): plans, endings, the answers kept, logins, answer times, the monitor's histories, the auto check's reports, the graphs' readings, wrong passwords | `state::memory`; each part's table beside it (`said::tables`, `Guard::sessions_state`, `Steady::answer_times_state`, `health::histories_state`) | `server/src/state.rs` |
 | command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `uninstall`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
 | `wickd.json` | the server's own settings: mode, tokens' hashes, listen addresses, parameters | `Config`, `Mode` (`Observe`, `Apply`), `Scope` (`Read`, `Plan`, `Apply`), `Autonomy`, `TokenEntry` | `server/src/config.rs` |
 | guard | the rules every connection and request is judged by: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `Refusal` | `server/src/guard.rs` |
@@ -533,9 +534,9 @@ chapter says what each option does in full.
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
-| `first` | First address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Leave both empty for the program's own range. |
+| `first` | First address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Leave both empty for the range NetworkManager lends in the network (10.77.0.10 to 10.77.0.254 for 10.77.0.1/24), whichever way lends. |
 | `last` | Last address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Must not be lower than the first, and must leave out the router's own address. |
-| `lease_seconds` | How long an address is lent | number, from 0 to 31536000 seconds | `0` | as default | basic | job | 0 means the program's own default. One hour (3600) suits most homes. |
+| `lease_seconds` | How long an address is lent | number, from 0 to 604800 seconds | `0` | as default | basic | job | 0 means the program's own default; any other time is from 120 to 604800 seconds (the two lease limits under Advanced details). One hour (3600) suits most homes. |
 | `fixed` | Fixed addresses | list, up to 256 lines | (empty) | as default | basic | job | One device per line: its hardware (MAC) address, the address it should always get, and a name if you like. |
 | `options` | DHCP options | list, up to 32 lines | (empty) | as default | advanced | job | What the pool tells devices besides their address, one per line: the network's bridge, the option and its value, like br-wick ntp 10.77.0.5. Options: router, dns, domain, ntp, tftp-server, boot (file, server name, server address). Leave empty and the router names itself. |
 | `shortest_lease_seconds` | Shortest lease allowed | number, from 120 to 86400 seconds | `120` | as default | advanced | job | The shortest time this page accepts for lending an address. Very short leases make devices ask again and again. |
@@ -984,7 +985,7 @@ chapter says what each option does in full.
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| The kernel's own files, iw and ip | `kernel-files` | Needs nothing installed and changes nothing; without iw the radios are not known, and a port's top speed and an antenna's kind are known only for boards in wick's list. | no | `packages/router/src/jobs/board/kernel.rs` |
+| The kernel's own files, iw and ip | `kernel-files` | Needs nothing installed and changes nothing; without iw the radios are not known, without ethtool a port's top speed is known only for boards in wick's list, and an antenna's kind is known only for those. | no | `packages/router/src/jobs/board/kernel.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|

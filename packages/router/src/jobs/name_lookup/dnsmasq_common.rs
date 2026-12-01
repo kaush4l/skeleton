@@ -440,6 +440,15 @@ pub fn clock_steps(needed: bool, facts: &DnsmasqFacts) -> Vec<Step> {
     }
 }
 
+/// Nothing is asked (round-5 K-66): the settings are the ones held, and
+/// wick has written none of this job's files yet, so the form came back
+/// unchanged from a router as it was found. Writing the drop-in then would
+/// restart the home network for nobody's change; the first change the
+/// owner plans writes it, with every setting the page shows.
+pub fn nothing_asked(old: &Settings, new: &Settings, facts: &DnsmasqFacts) -> bool {
+    old == new && facts.drop_in.is_none() && facts.hosts.is_none()
+}
+
 /// What both ways plan beside their own steps: dnsmasq's files, the
 /// forced-DNS table, and the clock's way out when `clock_needed`.
 pub fn shared_steps(new: &Settings, upstream: &[String], facts: &DnsmasqFacts, clock_needed: bool) -> Vec<Step> {
