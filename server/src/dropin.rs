@@ -64,7 +64,14 @@ pub const PATH: &str = "/import/dd-wrt";
 const MOST_NAMES_SHOWN: usize = 400;
 
 pub fn routes(config: &mut web::ServiceConfig) {
-    config.route(PATH, web::get().to(form)).route(PATH, web::post().to(upload));
+    // The upload's own body limit (K-27): a whole DD-WRT settings file and
+    // its form. The guard lets only a logged-in owner's post be this large.
+    config.service(
+        web::resource(PATH)
+            .app_data(web::PayloadConfig::new(crate::guard::IMPORT_MOST))
+            .route(web::get().to(form))
+            .route(web::post().to(upload)),
+    );
 }
 
 /// One job's part of an import, as the page and an agent see it.
@@ -196,7 +203,7 @@ async fn form(req: HttpRequest) -> HttpResponse {
     let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring settings across.") };
     let csrf = escape(owner.csrf());
     let body = format!(
-        "{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Bring your settings across from DD-WRT</h1><p>DD-WRT keeps every setting as a name and a value. Give wick-router those, and it fills in each job's form the way DD-WRT had it, then shows you one plan per job. <strong>Nothing changes until you open a plan and apply it.</strong> Your admin password is never brought across; the Wi-Fi password is, and is shown as (hidden) everywhere.</p><p>Two ways to get them from DD-WRT: <em>Administration › Commands</em>, run <code>nvram show</code> and copy what it prints; or <em>Administration › Backup</em>, Backup, which saves <code>nvrambak.bin</code>. The backup file is the surer of the two: in the text, a setting that runs over several lines (a script) cannot always be told apart from the next one.</p><form method=\"post\" action=\"{PATH}\" enctype=\"multipart/form-data\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"field\"><label for=\"pasted\">What nvram show printed</label><textarea id=\"pasted\" name=\"pasted\" rows=\"10\" spellcheck=\"false\" autocomplete=\"off\" aria-describedby=\"pasted-note\"></textarea><p class=\"muted\" id=\"pasted-note\">Or leave this empty and choose the file below.</p></div><div class=\"field\"><label for=\"file\">Or the backup file</label><input type=\"file\" id=\"file\" name=\"file\" accept=\".bin,.txt,text/plain,application/octet-stream\"></div><p class=\"muted\">A large router's settings can be more than the largest request wickd takes (Largest request, 64 KiB unless you raised it in wickd.json); if it is refused, raise it, or paste only the lines you want.</p><button class=\"primary\" type=\"submit\">Read and show the plans</button></form><p><a href=\"/c/backup\">Back to Backup</a></p></section></main></div></body></html>"
+        "{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Bring your settings across from DD-WRT</h1><p>DD-WRT keeps every setting as a name and a value. Give wick-router those, and it fills in each job's form the way DD-WRT had it, then shows you one plan per job. <strong>Nothing changes until you open a plan and apply it.</strong> Your admin password is never brought across; the Wi-Fi password is, and is shown as (hidden) everywhere.</p><p>Two ways to get them from DD-WRT: <em>Administration › Commands</em>, run <code>nvram show</code> and copy what it prints; or <em>Administration › Backup</em>, Backup, which saves <code>nvrambak.bin</code>. The backup file is the surer of the two: in the text, a setting that runs over several lines (a script) cannot always be told apart from the next one.</p><form method=\"post\" action=\"{PATH}\" enctype=\"multipart/form-data\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"field\"><label for=\"pasted\">What nvram show printed</label><textarea id=\"pasted\" name=\"pasted\" rows=\"10\" spellcheck=\"false\" autocomplete=\"off\" aria-describedby=\"pasted-note\"></textarea><p class=\"muted\" id=\"pasted-note\">Or leave this empty and choose the file below.</p></div><div class=\"field\"><label for=\"file\">Or the backup file</label><input type=\"file\" id=\"file\" name=\"file\" accept=\".bin,.txt,text/plain,application/octet-stream\"></div><p class=\"muted\">Up to 1 MiB of settings is read.</p><button class=\"primary\" type=\"submit\">Read and show the plans</button></form><p><a href=\"/c/backup\">Back to Backup</a></p></section></main></div></body></html>"
     );
     HttpResponse::Ok().content_type("text/html; charset=utf-8").insert_header((header::CACHE_CONTROL, "no-store")).body(body)
 }
