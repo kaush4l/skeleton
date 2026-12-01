@@ -41,7 +41,20 @@ Never packet by packet: that would scramble every conversation.
 - **Address sharing and replies.** Each uplink shares the home network's
   addresses with its own address (NAT), so a flow must keep its uplink; and
   replies on the other uplink need the reverse-path check loose (the road
-  rules page says when it is strict).
+  rules page says when it is strict; the gatekeeper keeps it loose).
+- **Each uplink's road back** (policy routing by source, as mwan3 does).
+  With two or more uplinks listed, each gets a routing table of its own
+  holding only its road to the internet (table 201 for the first, 202 for the
+  next...), and a road rule "from this uplink's address, use its table"
+  (rule 9001, 9002...). Without it, a reply to a knock that came in through
+  a spare uplink (a forwarded door, a tunnel's door) would leave by the
+  cheapest road with the spare's address, and the first provider would drop
+  it. The rules come after Tailscale's (5210 to 5270) and before the road
+  rules page's own (10000 and up); only rules and tables in these ranges are
+  ever changed. An uplink whose provider gives it a new address needs a new
+  plan; the page shows each road back with its address. These per-uplink
+  tables also let the gatekeeper and address sharing find every uplink as a
+  machine fact, so failover is guarded and shared.
 
 ## The ways
 
@@ -135,6 +148,20 @@ while it exists. Expert note: parameter `shared_road_cost`.
 How long each internet check waits for an answer (1 to 15 seconds, 5 unless
 you change it). Expert note: parameter `uplink_check_seconds`.
 
+### Table of the first uplink
+
+The routing table number of the first listed uplink's road back; the next
+uplink gets the next number. 201 unless you change it, from 100 to 240: no
+other program should use these (Tailscale uses 52; 253 to 255 are the
+kernel's own). Expert note: parameter `first_uplink_table`.
+
+### Rule number of the first uplink's road back
+
+The road rule number of the first listed uplink's "from its address, use
+its table" rule; the next uplink gets the next number. 9001 unless you
+change it, from 5300 to 9900: after Tailscale's rules and before the road
+rules page's. Expert note: parameter `first_source_rule`.
+
 ## Exactly what Apply does on the board
 
 Every step is **high impact**: it changes which uplink carries the traffic.
@@ -154,6 +181,14 @@ back as it was), and the hash setting as it was.
 
 Sharing off, one step: `ip route del default proto static metric 50`; undo
 puts the road back exactly as it was read.
+
+With two or more uplinks listed, one step for the roads back, when they
+differ: for each uplink, `ip route replace default via <gw> dev <if> table
+<n> proto static` and `ip rule add priority <n> from <its address> lookup
+<n>`; a road back no longer wanted is removed with `ip rule del priority <n>`
+and `ip route del default table <n>`. Undo does the opposite, newest first,
+so the rules and tables are exactly as they were read. If `ip -j rule`
+cannot be read, nothing is planned for two or more uplinks.
 
 What you notice: an uplink's connections may pause for a moment while its
 routes are made again; conversations moved to another uplink start again
