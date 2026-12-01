@@ -473,6 +473,29 @@ fn every_get_path_answers_head_with_its_status_and_headers_and_no_body() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// BB-5, BB-6: an address too long is 414 (a header too long stays 431);
+/// a GET that asks to upgrade the connection (wickd serves no WebSocket) is
+/// answered at once instead of waiting for a body that is not coming.
+#[test]
+fn a_long_address_is_414_and_an_upgrade_is_ignored_at_once() {
+    let (wick, folder) = test_wick("web-heads");
+    let running = start(&wick, limits(), 64);
+    let long = "a".repeat(20_000);
+    let (status, _, _) = exchange(running.address, &format!("GET /style.css?v={long} HTTP/1.1\r\nHost: {HOST}\r\n\r\n"));
+    assert_eq!(status, 414, "an address over header_limit_kib");
+    let (status, _, _) = exchange(running.address, &format!("GET /style.css HTTP/1.1\r\nHost: {HOST}\r\nX-Long: {long}\r\n\r\n"));
+    assert_eq!(status, 431, "a header over it");
+    let began = Instant::now();
+    let (status, _, _) = exchange(
+        running.address,
+        &format!("GET /login HTTP/1.1\r\nHost: {HOST}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"),
+    );
+    assert_eq!(status, 200, "answered as a GET");
+    assert!(began.elapsed() < Duration::from_millis(1000), "at once, not after body_timeout_seconds: {:?}", began.elapsed());
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A real browser's form post to wickd's own page passes, and one whose
 /// Origin is `null` stays refused, through the whole server (the guard's
 /// own tests check the rule; the headless browser cannot post).

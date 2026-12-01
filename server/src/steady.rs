@@ -5,7 +5,8 @@
 //! far too much, and when a page has a bug. This file is the outermost layer
 //! around every request ([`steady`]), and it does five things:
 //!
-//! 1. **Too big a head.** A request with more header lines than
+//! 1. **Too big a head.** An address longer than `header_limit_kib` is
+//!    refused (414); a request with more header lines than
 //!    `most_headers`, or whose first line and headers together are longer
 //!    than `header_limit_kib`, is refused (431) before the guard or any page
 //!    runs; one whose Content-Length is above `request_limit_kib` is refused
@@ -263,6 +264,9 @@ impl Steady {
         }
         // "METHOD /path?query HTTP/1.1\r\n", then "name: value\r\n" each.
         let first_line = req.method().as_str().len() + req.uri().path_and_query().map_or(1, |p| p.as_str().len()) + 12;
+        if first_line > self.head_most {
+            return Some(Refused::AddressTooLong);
+        }
         let size = headers.iter().fold(first_line, |sum, (name, value)| sum + name.as_str().len() + value.len() + 4);
         (size > self.head_most).then_some(Refused::HeadTooBig)
     }
@@ -405,6 +409,7 @@ fn unix_seconds() -> u64 {
 /// Why this layer answered itself instead of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
+    AddressTooLong,
     HeadTooBig,
     BodyTooBig,
     TooSlow,
@@ -414,6 +419,7 @@ enum Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Refused::AddressTooLong => "This request's address is longer than wickd reads (header_limit_kib). Nothing was done.",
             Refused::HeadTooBig => "This request has too many header lines, or they are too long, for wickd (most_headers, header_limit_kib). Nothing was done.",
             Refused::BodyTooBig => "This request says it is larger than wickd reads (request_limit_kib). Nothing was done.",
             Refused::TooSlow => "wickd did not finish this answer in time (answer_time_seconds). Work it had started, such as a change being applied, goes on; the journal and the page say how it ended. Try again in a moment.",
@@ -425,6 +431,7 @@ impl std::fmt::Display for Refused {
 impl ResponseError for Refused {
     fn status_code(&self) -> StatusCode {
         match self {
+            Refused::AddressTooLong => StatusCode::URI_TOO_LONG,
             Refused::HeadTooBig => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Refused::BodyTooBig => StatusCode::PAYLOAD_TOO_LARGE,
             Refused::TooSlow => StatusCode::SERVICE_UNAVAILABLE,
@@ -524,6 +531,12 @@ pub async fn steady(
     // server, which read the request as HEAD, sends GET's head only.
     if method == Method::HEAD {
         req.head_mut().method = Method::GET;
+    }
+    // wickd takes no upgrade (RFC 9110 7.8 lets it ignore the header), but
+    // the HTTP reader gives such a request the connection's rest as its
+    // body, which never ends: it has none.
+    if req.headers().contains_key(header::UPGRADE) {
+        req.set_payload(actix_web::dev::Payload::None);
     }
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
     let answer = match wick.steady.head_problem(&req) {
