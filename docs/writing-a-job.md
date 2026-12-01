@@ -568,7 +568,7 @@ fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
 ```
 
 - **Pick the unit, not a string.** `Reading` has `Count`, `Bytes`, `BitsPerSecond`, `PerMille`
-  (tenths of a percent: `425` is 42.5 %), `Dbm`, `Milliseconds`, `Seconds`, `Megahertz`, `State
+  (tenths of a percent: `425` is 42.5 %), `Dbm`, `Microseconds`, `Milliseconds`, `Seconds`, `Megahertz`, `State
   { words, good }` and `Unknown(why)`. Whole numbers only, so a reading compares and stores
   exactly; `Reading::text` writes it the way a person says it ("12.3 MB", SI prefixes,
   k = 1000).

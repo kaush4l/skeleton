@@ -347,16 +347,16 @@ impl Steady {
         true
     }
 
-    /// The numbers as metrics: each kind's p50, p95 and p99 (milliseconds,
-    /// rounded up, so a time is never shown shorter than it was), and the
-    /// counts.
+    /// The numbers as metrics: each kind's p50, p95 and p99 (in
+    /// microseconds, so an answer under 1 ms reads as it was, RUN-6), and
+    /// the counts.
     pub fn metrics(&self) -> Vec<Metric> {
         let mut metrics = Vec::new();
         for kind in KINDS {
             let s = self.summary(kind);
             for (which, value, words) in [("p50", s.p50, "usual"), ("p95", s.p95, "slow (1 in 20)"), ("p99", s.p99, "slowest (1 in 100)")] {
                 let reading = match value {
-                    Some(micros) => Reading::Milliseconds(micros.div_ceil(1000)),
+                    Some(micros) => Reading::Microseconds(micros),
                     None => Reading::Unknown("no answers of this kind yet".into()),
                 };
                 metrics.push(Metric::new(
@@ -372,7 +372,7 @@ impl Steady {
             [("p50", waits.p50, "usual"), ("p95", waits.p95, "long (1 in 20)"), ("p99", waits.p99, "longest (1 in 100)")]
         {
             let reading = match value {
-                Some(micros) => Reading::Milliseconds(micros.div_ceil(1000)),
+                Some(micros) => Reading::Microseconds(micros),
                 None => Reading::Unknown("not sampled yet".into()),
             };
             metrics.push(Metric::new(
@@ -1184,13 +1184,13 @@ pub mod tests {
     }
 
     #[test]
-    fn the_numbers_are_metrics_with_both_names_and_times_rounded_up() {
+    fn the_numbers_are_metrics_with_both_names_and_times_to_the_microsecond() {
         let s = steady();
         s.record(Kind::Files, Duration::from_micros(310), StatusCode::OK, 1);
         s.closed_at_once();
         let metrics = s.metrics();
         let find = |id: &str| metrics.iter().find(|m| m.id == id).map(|m| m.reading.clone());
-        assert_eq!(find("answer_p99_files"), Some(Reading::Milliseconds(1)), "0.31 ms is shown as 1 ms, never 0");
+        assert_eq!(find("answer_p99_files"), Some(Reading::Microseconds(310)), "0.31 ms, not rounded up to 1 ms (RUN-6)");
         assert!(matches!(find("answer_p50_pages"), Some(Reading::Unknown(_))), "no answers yet is not a zero");
         assert_eq!(find("answers"), Some(Reading::Count(1)));
         assert_eq!(find("connections_closed_at_once"), Some(Reading::Count(1)));

@@ -53,6 +53,9 @@ pub enum Reading {
     PerMille(u16),
     /// A radio strength, in dBm (`-41` is strong, `-85` is weak).
     Dbm(i32),
+    /// A very short time, in microseconds (how long wickd took to answer:
+    /// most answers take well under a millisecond).
+    Microseconds(u64),
     /// A short time, in milliseconds (how long an answer took).
     Milliseconds(u64),
     /// A longer time, in seconds (how long something has been up).
@@ -77,6 +80,7 @@ impl Reading {
             Reading::BitsPerSecond(n) => scaled(*n, "bit/s"),
             Reading::PerMille(n) => format!("{}.{} %", n / 10, n % 10),
             Reading::Dbm(n) => format!("{n} dBm"),
+            Reading::Microseconds(n) => short_time(*n),
             Reading::Milliseconds(n) => format!("{n} ms"),
             Reading::Seconds(n) => longer_time(*n),
             Reading::Megahertz(n) => format!("{n} MHz"),
@@ -84,6 +88,18 @@ impl Reading {
             Reading::State { words, .. } => words.clone(),
             Reading::Unknown(why) => format!("not known: {why}"),
         }
+    }
+}
+
+/// A very short time in milliseconds, with as many decimals as say
+/// something: "0.12 ms", "4.07 ms", "38.4 ms", "250 ms". Under 10
+/// microseconds it is "under 0.01 ms", never a zero.
+fn short_time(micros: u64) -> String {
+    match micros {
+        0..10 => "under 0.01 ms".to_string(),
+        10..10_000 => format!("{}.{:02} ms", micros / 1000, micros % 1000 / 10),
+        10_000..100_000 => format!("{}.{} ms", micros / 1000, micros % 1000 / 100),
+        _ => format!("{} ms", micros / 1000),
     }
 }
 
@@ -159,6 +175,11 @@ mod tests {
         assert_eq!(Reading::Seconds(432_000).text(), "5 d (432000 s)");
         assert_eq!(Reading::Seconds(90_061).text(), "1 d 1 h (90061 s)");
         assert_eq!(Reading::Unknown("it needs root".into()).text(), "not known: it needs root");
+        assert_eq!(Reading::Microseconds(120).text(), "0.12 ms", "RUN-6: an answer under 1 ms is not shown as 1 ms");
+        assert_eq!(Reading::Microseconds(4_071).text(), "4.07 ms");
+        assert_eq!(Reading::Microseconds(38_450).text(), "38.4 ms");
+        assert_eq!(Reading::Microseconds(250_000).text(), "250 ms");
+        assert_eq!(Reading::Microseconds(3).text(), "under 0.01 ms", "never a zero");
     }
 
     #[test]

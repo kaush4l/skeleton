@@ -208,7 +208,7 @@ a radio's noise. Each is named twice (plain words, and the expert term) and carr
 | Type | Plain meaning | Expert note | File |
 |---|---|---|---|
 | `Metric` | one number a job measures now | `id` (stable key), `plain`, `term`, `reading` | `core/src/metric.rs` |
-| `Reading` | the value with its unit; whole numbers only | `Count`, `Bytes`, `BitsPerSecond`, `PerMille` (tenths of a percent), `Dbm`, `Milliseconds`, `Seconds`, `Megahertz`, `State { words, good }`, `Unknown(why)` | `core/src/metric.rs` |
+| `Reading` | the value with its unit; whole numbers only | `Count`, `Bytes`, `BitsPerSecond`, `PerMille` (tenths of a percent), `Dbm`, `Microseconds` (shown in ms with decimals), `Milliseconds`, `Seconds`, `Megahertz`, `State { words, good }`, `Unknown(why)` | `core/src/metric.rs` |
 | `Job::metrics` | the numbers a job measures, from its settings and what it saw | default: none; a number it could not read is `Reading::Unknown` with the reason, never a zero | `core/src/job.rs` |
 
 `Reading::text` writes a value the way a person says it ("12.3 MB", "-41 dBm", "42.5 %"),
