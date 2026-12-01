@@ -51,9 +51,23 @@ internet", so no device tries IPv6 to the internet and waits for nothing.
   profile; unset, the provider chooses. The board's uplink has no IPv6 to
   ask (link-local addresses only, no IPv6 default route), so this is to be
   confirmed on a line with IPv6: that a prefix arrives, that nothing is
-  announced with a non-zero router lifetime before it does (L-4), and which
-  name server the announcements carry (NetworkManager copies the uplink's,
-  so IPv6 name lookups may then go past the router).
+  announced with a non-zero router lifetime before it does (L-4).
+  **Name server.** NetworkManager announces the home profile's merged name
+  servers (RDNSS, RFC 8106), and for shared IPv6 it copies the uplink's
+  into them (NetworkManager 1.46.0, `src/core/devices/nm-device.c`,
+  `nm_device_copy_ip6_dns_config`: "The ipv6.method=shared devices just
+  reuse its DNS configuration"; `src/core/ndisc/nm-ndisc.c`,
+  `nm_ndisc_set_config`). Left alone, home devices would ask the uplink's
+  name servers over IPv6, past the router's name server and its blocklist.
+  So with a delegated prefix the plan also sets `ipv6.dns` to the router's
+  local address (`fd..::1`, where dnsmasq listens) and
+  `ipv6.ignore-auto-dns yes` (the copied ones are dropped: the copy is an
+  automatic source, merged with "no DNS" when that is on); undo puts back
+  both as they were read. Without a delegated prefix dnsmasq announces and
+  the profile names none. Expert note: NetworkManager also hands
+  `ipv6.dns` to systemd-resolved for `br-wick`, but only a link with the
+  default route gets every question (`nm-dns-manager.c`, the wildcard
+  domain), so the router itself keeps asking upstream.
 - **DHCPv6 server** (RFC 7084 L-8). Devices always make their own addresses
   from the announcement. Some also ask over DHCPv6: for the name server only
   (stateless, the O flag in the announcement: dnsmasq's `ra-stateless`), or

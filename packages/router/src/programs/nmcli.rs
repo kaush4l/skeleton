@@ -90,8 +90,7 @@ pub const DEVICE_FIELDS: &str = "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP
 /// The home profile's fields the home-network and IPv6 jobs read: its
 /// bridge, IPv4 setup, spanning tree and IPv6 setup. Every NetworkManager
 /// this project knows has them.
-pub const HOME_FIELDS: &str =
-    "connection.id,connection.uuid,connection.interface-name,ipv4.method,ipv4.addresses,bridge.stp,ipv6.method,ipv6.addresses";
+pub const HOME_FIELDS: &str = "connection.id,connection.uuid,connection.interface-name,ipv4.method,ipv4.addresses,bridge.stp,ipv6.method,ipv6.addresses,ipv6.dns,ipv6.ignore-auto-dns";
 
 pub const READ_HOME: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", HOME_FIELDS, "connection", "show", "*"] };
 

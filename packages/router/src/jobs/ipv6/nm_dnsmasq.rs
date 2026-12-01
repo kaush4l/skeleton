@@ -56,6 +56,7 @@
 //! names keep working over IPv4.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
@@ -110,8 +111,11 @@ pub const WAY: WayAbout = WayAbout {
             "turns IPv6 announcements on the home network on or off, from the next restart of the home network",
         ),
         Change::high(
-            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv6.method", "*", "ipv6.addresses", "?"] },
-            "gives the home bridge its IPv6 address, or takes it away",
+            Allow::Program {
+                program: "nmcli",
+                args: &["connection", "modify", "*", "ipv6.method", "*", "ipv6.addresses", "?", "ipv6.dns", "?", "ipv6.ignore-auto-dns", "*"],
+            },
+            "gives the home bridge its IPv6 address and the name server its announcements name, or takes them away",
         ),
         nmcli::BRING_UP,
         hostapd::RESTART,
@@ -165,6 +169,39 @@ fn ipv6_now(fields: &BTreeMap<String, String>) -> Option<(String, Vec<Prefix>)> 
     let text = fields.get("ipv6.addresses").cloned().unwrap_or_default();
     let addresses = text.split(',').map(str::trim).filter(|a| !a.is_empty()).map(|a| Prefix::parse(a).ok()).collect::<Option<Vec<_>>>()?;
     Some((method, addresses))
+}
+
+/// The name servers the profile's own announcements name (`ipv6.dns`) and
+/// whether it ignores the ones learnt from elsewhere
+/// (`ipv6.ignore-auto-dns`), as read and checked: `None` when either is
+/// missing or odd, so nothing is planned from an unread value (BD-05).
+fn dns_now(fields: &BTreeMap<String, String>) -> Option<(Vec<Ipv6Addr>, bool)> {
+    let text = fields.get("ipv6.dns")?;
+    let servers = text.split(',').map(str::trim).filter(|a| !a.is_empty()).map(|a| a.parse().ok()).collect::<Option<Vec<_>>>()?;
+    let ignore = match fields.get("ipv6.ignore-auto-dns")?.trim() {
+        "yes" => true,
+        "no" => false,
+        _ => return None,
+    };
+    Some((servers, ignore))
+}
+
+/// With a delegated prefix NetworkManager sends the announcements, and the
+/// name servers in them (RDNSS, RFC 8106) are the home profile's own
+/// `ipv6.dns` plus, unless `ipv6.ignore-auto-dns` is on, the ones it
+/// copies from the uplink (NetworkManager 1.46.0,
+/// `nm_device_copy_ip6_dns_config` in `src/core/devices/nm-device.c`: "The
+/// ipv6.method=shared devices just reuse its DNS configuration"; and
+/// `nm_ndisc_set_config` in `src/core/ndisc/nm-ndisc.c`, which announces
+/// the device's merged name servers). So home devices would ask the
+/// uplink's servers, past dnsmasq and the blocklist. Delegated: the router
+/// (its local address, where dnsmasq listens) and nothing copied.
+/// Otherwise dnsmasq announces itself, and the profile names none.
+fn dns_wanted(delegated: bool, router: &Prefix) -> (Vec<Ipv6Addr>, bool) {
+    match (delegated, router.address()) {
+        (true, IpAddr::V6(address)) => (vec![address], true),
+        _ => (Vec::new(), false),
+    }
 }
 
 /// The drop-in's text, from checked values only: the bridge is an
@@ -339,11 +376,27 @@ impl Way<Ipv6> for NmDnsmasq {
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
-        let (Some(bridge), Some((method, addresses))) = (&seen.bridge, ipv6_now(&facts.fields)) else { return Plan::empty() };
+        let (Some(bridge), Some((method, addresses)), Some(dns)) = (&seen.bridge, ipv6_now(&facts.fields), dns_now(&facts.fields)) else {
+            return Plan::empty();
+        };
         let profile = own.profile().to_string();
-        let modify = |method: &str, addresses: &[Prefix]| {
+        let modify = |method: &str, addresses: &[Prefix], (servers, ignore): &(Vec<Ipv6Addr>, bool)| {
             let list: Vec<String> = addresses.iter().map(Prefix::to_string).collect();
-            let args = ["connection", "modify", &profile, "ipv6.method", method, "ipv6.addresses", &list.join(",")];
+            let servers: Vec<String> = servers.iter().map(Ipv6Addr::to_string).collect();
+            let ignore = if *ignore { "yes" } else { "no" };
+            let args = [
+                "connection",
+                "modify",
+                &profile,
+                "ipv6.method",
+                method,
+                "ipv6.addresses",
+                &list.join(","),
+                "ipv6.dns",
+                &servers.join(","),
+                "ipv6.ignore-auto-dns",
+                ignore,
+            ];
             Command::program_with("nmcli", args.map(String::from).to_vec())
         };
         let mut restarts = nmcli::bring_up_bridge(&profile, &facts.access_points);
@@ -354,14 +407,16 @@ impl Way<Ipv6> for NmDnsmasq {
             let Some(router) = new.local_prefix.and_then(|p| p.router()) else { return Plan::empty() };
             let text = announcement(bridge, new);
             let wanted = if new.delegated { "shared" } else { "manual" };
-            if method == wanted && addresses == [router] && facts.drop_in.as_deref() == Some(text.as_str()) {
+            let wanted_dns = dns_wanted(new.delegated, &router);
+            if method == wanted && addresses == [router] && dns == wanted_dns && facts.drop_in.as_deref() == Some(text.as_str()) {
                 return Plan::empty();
             }
             let (says, notice) = if new.delegated {
                 (
                     format!("Ask the uplink for a public IPv6 prefix and hand it to the home network (the local prefix {} stays)", router.network()),
                     format!(
-                        "The home network restarts: every device drops for a few seconds, Wi-Fi devices too. NetworkManager then asks the uplink for a prefix; devices get public IPv6 addresses, reachable from the internet where the gatekeeper allows, once it hands one out.{}",
+                        "The home network restarts: every device drops for a few seconds, Wi-Fi devices too. NetworkManager then asks the uplink for a prefix; devices get public IPv6 addresses, reachable from the internet where the gatekeeper allows, once it hands one out. Its announcements name the router ({}) as the name server, never the uplink's, so lookups still pass the router's own name server and blocklist.{}",
+                        router.address(),
                         if seen.has_upstream() { "" } else { " The uplink has no IPv6 now, so none will arrive until it has." }
                     ),
                 )
@@ -375,7 +430,7 @@ impl Way<Ipv6> for NmDnsmasq {
                 .run(Command::write_file(CHECK_COPY, text.clone()))
                 .run(Command::program("dnsmasq", &["--test", "--conf-file=/var/lib/wick-ipv6/announce.conf"]))
                 .run(Command::write_file(DROP_IN, text))
-                .run(modify(wanted, &[router]))
+                .run(modify(wanted, &[router], &wanted_dns))
                 .notice(notice)
         } else {
             if facts.drop_in.is_none() {
@@ -383,14 +438,14 @@ impl Way<Ipv6> for NmDnsmasq {
             }
             Step::new("Stop announcing IPv6 on the home network and take the bridge's IPv6 address away")
                 .run(Command::remove_file(DROP_IN))
-                .run(modify("disabled", &[]))
+                .run(modify("disabled", &[], &(Vec::new(), false)))
                 .notice("The home network restarts: every device drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.")
         };
         let mut step = step;
         for command in &restarts {
             step = step.run(command.clone());
         }
-        step = step.undo(modify(&method, &addresses));
+        step = step.undo(modify(&method, &addresses, &dns));
         for command in restarts {
             step = step.undo(command);
         }
@@ -504,7 +559,7 @@ mod tests {
                 "write /var/lib/wick-ipv6/announce.conf (11 lines)",
                 "dnsmasq --test --conf-file=/var/lib/wick-ipv6/announce.conf",
                 "write /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf (11 lines)",
-                "nmcli connection modify wick-lan ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64",
+                "nmcli connection modify wick-lan ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64 ipv6.dns '' ipv6.ignore-auto-dns no",
                 "nmcli connection up wick-lan",
                 "systemctl restart hostapd@wlp3s0.service",
             ]
@@ -515,7 +570,7 @@ mod tests {
         assert_eq!(
             undo,
             [
-                "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses ''",
+                "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses '' ipv6.dns '' ipv6.ignore-auto-dns no",
                 "nmcli connection up wick-lan",
                 "systemctl restart hostapd@wlp3s0.service"
             ]
@@ -570,8 +625,16 @@ mod tests {
             !file.contains("enable-ra") && !file.contains("dhcp-range") && file.contains("\nlisten-address=fd4a:7f13:c290::1\n"),
             "{file}"
         );
-        assert_eq!(step.commands[3].shown(), "nmcli connection modify wick-lan ipv6.method shared ipv6.addresses fd4a:7f13:c290::1/64");
-        assert_eq!(step.undo[0].shown(), "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses ''");
+        assert_eq!(
+            step.commands[3].shown(),
+            "nmcli connection modify wick-lan ipv6.method shared ipv6.addresses fd4a:7f13:c290::1/64 ipv6.dns fd4a:7f13:c290::1 ipv6.ignore-auto-dns yes",
+            "its announcements name the router as the name server, never the uplink's copied ones"
+        );
+        assert_eq!(
+            step.undo[0].shown(),
+            "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses '' ipv6.dns '' ipv6.ignore-auto-dns no"
+        );
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("name the router (fd4a:7f13:c290::1) as the name server")));
         assert!(step.notice.as_deref().is_some_and(|n| n.contains("The uplink has no IPv6 now")), "the hotel offers none");
         assert_eq!(proposal.impact(), Impact::High);
         let both = propose(&on_board(guarded_board()), &[("enabled", "on"), ("delegated", "on"), ("dhcpv6", "stateless")]);
@@ -589,7 +652,9 @@ mod tests {
             _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
                 include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
                     .replace("ipv6.method:disabled", "ipv6.method:shared")
-                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
+                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64")
+                    .replace("ipv6.dns:", "ipv6.dns:fd4a:7f13:c290::1")
+                    .replace("ipv6.ignore-auto-dns:no", "ipv6.ignore-auto-dns:yes"),
             ),
             _ => guarded_board()(way, look),
         };
@@ -635,9 +700,11 @@ mod tests {
             shown[..2],
             [
                 "remove /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf",
-                "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses ''"
+                "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses '' ipv6.dns '' ipv6.ignore-auto-dns no"
             ]
         );
-        assert!(proposal.plan().steps[0].undo[0].shown().ends_with("ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64"));
+        assert!(proposal.plan().steps[0].undo[0]
+            .shown()
+            .ends_with("ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64 ipv6.dns '' ipv6.ignore-auto-dns no"));
     }
 }

@@ -561,6 +561,97 @@ mod tests {
         assert!(doors.page().labels().join("\n").contains("The gatekeeper lets connections an IPv6 door marked through"));
     }
 
+    /// A base chain's priority as nft(8) "CHAINS" spells it (`filter`,
+    /// `mangle`, `dstnat`, `filter - 10`), as a number for the inet family.
+    fn priority_number(words: &str) -> Option<i64> {
+        let mut parts = words.split_whitespace();
+        let base = match parts.next()? {
+            "raw" => -300,
+            "mangle" => -150,
+            "dstnat" => -100,
+            "filter" => 0,
+            "security" => 50,
+            "srcnat" => 100,
+            number => number.parse().ok()?,
+        };
+        match (parts.next(), parts.next().and_then(|n| n.parse::<i64>().ok())) {
+            (None, _) => Some(base),
+            (Some("+"), Some(n)) => Some(base + n),
+            (Some("-"), Some(n)) => Some(base - n),
+            _ => None,
+        }
+    }
+
+    /// Each base chain of a table file: its name, hook and priority.
+    fn base_chains(text: &str) -> Vec<(String, String, i64)> {
+        let mut found = Vec::new();
+        let mut chain = String::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix("chain ").and_then(|l| l.strip_suffix(" {")) {
+                chain = name.to_string();
+            }
+            let Some(rest) = line.strip_prefix("type filter hook ") else { continue };
+            let Some((hook, rest)) = rest.split_once(" priority ") else { continue };
+            let Some(priority) = rest.split(';').next().and_then(priority_number) else { continue };
+            found.push((chain.clone(), hook.to_string(), priority));
+        }
+        found
+    }
+
+    /// The contract across two tables (cross item 5 of batch 5): door
+    /// forwarding marks an IPv6 door's first packet with
+    /// `firewall::PINHOLE_MARK` in a forward chain that runs before the
+    /// gatekeeper's, and the gatekeeper's forward chain accepts exactly that
+    /// mark, after replies and the never-allowed sources, before its drops.
+    /// Both files are the ones each job's plan would load.
+    #[test]
+    fn the_pinhole_mark_and_the_gatekeepers_accept_agree_on_value_and_order_across_both_tables() {
+        let doors = file_of(&propose(&ipv6_concept(true), &[("pinholes", "nas tcp 443 2001:db8:77::50")]));
+        let guard = {
+            let board = Simulated::new();
+            let mut gatekeeper = crate::jobs::gatekeeper::concept();
+            gatekeeper.probe(&|thing| board.has(thing));
+            gatekeeper.adopt(&mut |way, look| board.look(way, look));
+            gatekeeper.look(&mut |way, look| board.look(way, look));
+            let typed = [("on".to_string(), "on".to_string())];
+            let proposal = gatekeeper.propose(&typed);
+            assert!(proposal.is_ready(), "{:?}", proposal.problems());
+            proposal
+                .plan()
+                .steps
+                .iter()
+                .flat_map(|s| &s.commands)
+                .find_map(|c| match c {
+                    Command::WriteFile { path, content, .. } if path == crate::jobs::gatekeeper::nftables::TABLE.file => {
+                        Some(content.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let mark = format!("{PINHOLE_MARK:#010x}");
+        assert!(doors.contains(&format!("ct state new ct mark set ct mark or {mark}")), "{doors}");
+        assert!(guard.contains(&format!("ct mark & {mark} == {mark} accept")), "{guard}");
+        let pinholes = base_chains(&doors).into_iter().find(|(name, _, _)| name == "pinholes");
+        let forward = base_chains(&guard).into_iter().find(|(name, _, _)| name == "forward");
+        let (Some((_, hook_a, mark_at)), Some((_, hook_b, accept_at))) = (pinholes, forward) else {
+            panic!("both base chains are written:\n{doors}\n{guard}")
+        };
+        assert_eq!((hook_a.as_str(), hook_b.as_str()), ("forward", "forward"), "the same hook");
+        assert!(mark_at < accept_at, "the mark ({mark_at}) is set before the accept ({accept_at}) is asked");
+        let forward_text = guard.split("chain forward {").nth(1).and_then(|r| r.split("\n\t}").next()).unwrap_or_default();
+        let at = |needle: &str| forward_text.find(needle).unwrap_or_else(|| panic!("{needle} in the forward chain:\n{forward_text}"));
+        let accept = at(&format!("ct mark & {mark} == {mark} accept"));
+        assert!(at("ct state { established, related } accept") < accept, "replies first");
+        assert!(
+            at(&format!("ip6 saddr {} drop", crate::firewall::UNIQUE_LOCAL_V6)) < accept,
+            "unique local addresses never cross, marked or not"
+        );
+        assert!(at("policy drop") < accept, "the chain's own word is drop: only the mark lets a new IPv6 connection in");
+        assert!(!guard.contains("ct mark set"), "the gatekeeper never sets the door mark itself");
+        assert!(!doors.contains("meta mark set"), "door forwarding never sets a road mark");
+    }
+
     #[test]
     fn without_the_gatekeepers_rule_the_page_and_the_plan_say_the_doors_open_nothing() {
         let concept = ipv6_concept(false);
