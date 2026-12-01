@@ -183,7 +183,10 @@ h5 { font-size: var(--body); font-weight: 600; margin: 14px 0 2px }
 p { margin: 0; text-wrap: pretty }
 .muted, small { color: var(--muted); font-size: var(--small); line-height: var(--small-leading); letter-spacing: var(--small-tracking) }
 strong { font-weight: 650 }
-h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:anywhere}
+/* A long word breaks only where it would overflow; it never lets a column
+   shrink to one letter (break-word, not anywhere). */
+h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:break-word}
+.nowrap { white-space: nowrap }
 th small { display: block; font-weight: 400 }
 
 a {
@@ -714,6 +717,7 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
 
 .column { display: flex; flex-direction: column; min-width: 0 }
 .row { display: flex; flex-wrap: wrap; align-items: center; min-width: 0 }
+.row > p:not(.nowrap) { min-width: 0 }
 .gap-sm { gap: var(--gap-sm) }
 .gap-md { gap: var(--gap-md) }
 .column > .badge, .card > .badge { align-self: flex-start }
@@ -1188,6 +1192,10 @@ th, td {
 td > p, th > p { overflow-wrap: break-word }
 td pre { padding: 0; background: none; box-shadow: none; white-space: pre-wrap; word-break: normal; overflow-wrap: normal; font-size: .92em }
 td pre code { overflow-wrap: normal }
+/* An identifier in a cell ("phy0", a hardware address) is never split. */
+:is(td, th) :is(pre, code) { white-space: nowrap }
+/* A row's name has room to be read. */
+tbody th { min-width: 9rem }
 th:first-child, td:first-child { padding-left: 0 }
 th:last-child, td:last-child { padding-right: 0 }
 thead th {

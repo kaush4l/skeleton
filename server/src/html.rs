@@ -183,11 +183,16 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
             out.push_str("</section>");
         }
         Node::Text { text, role } => {
-            let (open, close) = match role {
-                TextRole::Title => ("<h1>", "</h1>"),
-                TextRole::Heading => ("<h2>", "</h2>"),
-                TextRole::Body => ("<p>", "</p>"),
-                TextRole::Muted => ("<p class=\"muted\">", "</p>"),
+            // A short value in a table's cell ("-46 dBm", "Wi-Fi (wlp3s0)")
+            // stays on one line, so a column never sets it letter by letter.
+            let short = pen.in_cell && text.chars().count() <= SHORT_VALUE;
+            let (open, close) = match (role, short) {
+                (TextRole::Title, _) => ("<h1>", "</h1>"),
+                (TextRole::Heading, _) => ("<h2>", "</h2>"),
+                (TextRole::Body, false) => ("<p>", "</p>"),
+                (TextRole::Body, true) => ("<p class=\"nowrap\">", "</p>"),
+                (TextRole::Muted, false) => ("<p class=\"muted\">", "</p>"),
+                (TextRole::Muted, true) => ("<p class=\"muted nowrap\">", "</p>"),
             };
             out.push_str(open);
             if pen.in_cell {
@@ -360,6 +365,9 @@ fn timestamp(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() >= 16 && bytes[..4].iter().all(u8::is_ascii_digit) && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b'T'
 }
+
+/// The longest text a table's cell keeps on one line, in characters.
+const SHORT_VALUE: usize = 16;
 
 /// A number and the short word after it ("-111 dBm", "3600 s", "2 more")
 /// joined by a space that never breaks, so a narrow column cannot leave a
@@ -1857,7 +1865,11 @@ mod tests {
             .iter()
             .map(|s| format!("{scope}{s}"))
             .collect();
-        assert!(stylesheet().contains(&format!("{}{{overflow-wrap:anywhere}}", selectors.join(","))));
+        assert!(
+            stylesheet().contains(&format!("{}{{overflow-wrap:break-word}}", selectors.join(","))),
+            "a long word breaks where it would overflow, never inside a column's words (UX-3)"
+        );
+        assert!(rules_for(".row > p:not(.nowrap)").contains("min-width: 0"), "a paragraph in a row may shrink, so its long word wraps");
         assert!(stylesheet().contains(":where(:root[data-skin]) h1,:where(:root[data-skin]) h2"), "and on a skinned page, from the base");
     }
 
@@ -2116,6 +2128,23 @@ mod tests {
         let banner = rules_for("aside.banners > .card");
         assert!(!banner.contains("--card-filter: var(--bar-filter)"), "a banner in the flow is not glass: {banner}");
         assert!(!banner.contains("--card-shadow: var(--float-shadow)"), "nor does it cast a floating shadow: {banner}");
+    }
+
+    /// UX-3: a word, a number with its unit, or an identifier never breaks
+    /// inside itself: reading text breaks only between words (break-word,
+    /// which does not let a column shrink to one letter), and a short value
+    /// in a cell (a badge and "-46 dBm") stays on one line.
+    #[test]
+    fn a_table_never_breaks_a_word_a_number_or_a_name() {
+        let out = draw(&Node::Table {
+            columns: vec![ColumnName::new("name", "n"), ColumnName::new("signal", "RSSI")],
+            rows: vec![vec![Node::body("pixel-9"), Node::row(vec![Node::badge("strong", Status::Ok), Node::muted("-46 dBm")])]],
+        });
+        assert!(out.contains("<p class=\"muted nowrap\">-46\u{a0}dBm</p>"), "{out}");
+        let words = rules_for(".field-name");
+        assert!(words.replace(' ', "").contains("overflow-wrap:break-word") && !words.contains("anywhere"), "{words}");
+        assert!(rules_for(":is(td, th) :is(pre, code)").contains("white-space: nowrap"));
+        assert!(rules_for(".nowrap").contains("white-space: nowrap"));
     }
 
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
