@@ -162,6 +162,10 @@ that commit (its docs and code disagreed) and was fixed there by the next commit
   `cross-origin-resource-policy: same-origin` header is right and stays.
 - **look member**: key skins on `html[data-layout]` and set the hooks above; tell me any hook
   that is missing rather than overriding a rule.
+- **look member**: on the Side menu place page (`/old/sidebar/1`), the dark-bar skin's grey notes
+  (`#808080`) measure 3.95:1 on white and 3.75:1 under the table headings (AA wants 4.5 for
+  small text): faithful to the old product, but below AA. The Tabs skin was not measured.
+- **guard / main**: compress text responses (the stylesheet is mostly a repeated prefix).
 - **ui member**: a table kind would be cleaner than finding a plan's diff by its expert column
   names ("old value", "new value"): propose `Node::Table` gaining an optional purpose, or a
   `Node::Changes`.
@@ -174,6 +178,42 @@ that commit (its docs and code disagreed) and was fixed there by the next commit
 | glass | a see-through layer that blurs what is behind it | material, `backdrop-filter` |
 | lens | the raised pill that marks what is chosen | selected state indicator |
 | hook | a named style a skin may change | CSS custom property |
+
+### After the skins landed (dev/firmware at `d7e3f0f`, A145, A149)
+
+The look member's skins draw Tabs (blue-tabs, DD-WRT) and Side menu (dark-bar, LuCI); Simple
+and the pages with no frame (live graphs, login, backups) keep wick's own look. Merged into
+this branch, with these choices:
+
+- **Neither look reaches the other.** `<html>` on a skinned page carries the skin's class and
+  `data-skin="<name>"`. `html::stylesheet` now writes the tokens, then the plain base the skins
+  were drawn on (`server/src/base.css`: wick's first rules with its first palette and sizes,
+  kept as they were) only for `html[data-skin]`, then wick's look (`style.css`) only for every
+  other page. `html::scoped` does this by selector, through `:where()`, so no rule gets stronger
+  than it was written (tests: `the_skins_base_and_wicks_look_never_reach_each_other` walks every
+  selector of both; `scoping_keeps_each_rule_as_strong_as_it_was_written`).
+- **A skin's markup is what it was drawn for.** A skinned page gets the old top bar
+  (`skin_header`: badges and tools straight in the bar, the picker inline, the menu inside it for
+  dark-bar) and plain controls (a list, not segments; a checkbox, not a switch:
+  `Pen::plain_controls`). `div.actions`, `.glance` and `.help-column` get no rule from wick's look
+  (the test checks the look's rules never name them).
+- **Checked:** five skinned pages (Tabs: status, Wi-Fi, a place page; Side menu: a place page,
+  Address pool) in three views (desktop light and dark, phone) are pixel for pixel the same as
+  dev/firmware drew them (`skins.js`, `compare.js`: 0.00 % of pixels differ on all 15).
+- **Cost:** the scoping repeats a prefix on every selector: the stylesheet is 71 KB as served
+  (about 12 KB compressed). wickd sends it neither compressed nor cached (see needs).
+- **Gates after this merge:** `scripts/check.sh` passes, 1,614 tests, board binary 7,291,864
+  bytes (budget 8,000,000).
+
+So the **hooks** above are wick's look's own; a skin needs none of them. Propose as a decision:
+**`html[data-skin]` is the line between a skin and wick's look; `base.css` belongs with the
+skins** (the look member may change it; wick's look never reads it).
+
+Contrast on wick's look after the merge (Simple layout and frameless pages; same method):
+desktop light 0 below AA (lowest 4.96), desktop dark 0 (4.90), phone light 0 (5.05), phone dark 0
+real (two runs under the floating tab bar in a 6,000-px capture, as before). Screenshots:
+`shots/round1-simple/` (same names as above, every page in the Simple layout) and
+`shots/skins-firmware/`, `shots/skins-ux/` (the pixel check).
 
 ### Open issues (for round 2)
 
