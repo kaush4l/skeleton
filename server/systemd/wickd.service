@@ -1,0 +1,19 @@
+# wickd: the pages, the JSON API and the MCP endpoint (server/src/main.rs).
+# Install:
+#   cp wickd.service /etc/systemd/system/
+#   systemctl enable --now wickd.service
+# The settings folder is /etc/wick (wickd.json, one file per job); the
+# state folder (journal, undo record) is /var/lib/wick. It runs as root
+# today; how wickd gets only the powers it needs is architecture O2.
+[Unit]
+Description=wick-router: the router's pages, API and MCP endpoint
+After=wick-apply-kept.service NetworkManager.service network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/wickd --settings /etc/wick
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

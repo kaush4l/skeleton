@@ -1,0 +1,21 @@
+# Put back, once at boot, what the owner kept (wickd apply-kept,
+# server/src/boot.rs): firewall tables, queues, road rules, a shared road,
+# the access point. It runs after the firewall's own boot file and the
+# network, and before wickd serves any page. Install:
+#   cp wick-apply-kept.service /etc/systemd/system/
+#   systemctl enable wick-apply-kept.service
+# It does nothing unless wickd.json says "mode": "apply".
+[Unit]
+Description=wick-router: put back the settings the owner kept
+After=nftables.service NetworkManager.service network-online.target
+Wants=network-online.target
+Before=wickd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wickd apply-kept --settings /etc/wick
+# One plan at a time, each with wickd's command time limit; give it room.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

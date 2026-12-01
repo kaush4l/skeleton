@@ -31,6 +31,7 @@
 
 mod account;
 mod api;
+mod boot;
 mod cli;
 mod config;
 mod guard;
@@ -121,6 +122,7 @@ fn main() {
         Ok(Command::Password { settings }) => set_password(&settings_folder(settings, MachineKind::Linux)),
         Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name),
         Ok(Command::Serve(serve)) => serve_forever(serve),
+        Ok(Command::ApplyKept(serve)) => apply_kept_once(serve),
         Err(why) => Err(why),
     };
     if let Err(why) = outcome {
@@ -172,7 +174,18 @@ fn make_token(folder: &Path, scope: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn serve_forever(serve: Serve) -> Result<(), String> {
+/// What both `wickd` and `wickd apply-kept` start from: the settings
+/// folder, wickd.json, and the lifecycle (which undoes an un-kept change
+/// from before a stop, and adopts settings for jobs that have none).
+struct Started {
+    settings: PathBuf,
+    state: PathBuf,
+    mode: Mode,
+    config: Config,
+    life: Lifecycle,
+}
+
+fn start(serve: &Serve) -> Result<Started, String> {
     let settings = settings_folder(serve.settings.clone(), serve.machine);
     let config = Config::load(&settings)?;
     let mode = match serve.mode.as_deref() {
@@ -195,12 +208,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         MachineKind::Linux => Box::new(Linux::new(config.privilege.clone(), seconds(&TIME_LIMIT), answer_limit, state.join("staging"))?),
         MachineKind::Simulated => Box::new(Simulated::new()),
     };
-    let connections = listen::read(machine.as_ref());
-    let listen = listen_addresses(&serve, &config, connections.as_ref())?;
-    let listening =
-        listen.iter().map(|a| (a.to_string(), listen::why_allowed(a.ip(), &config.home_interfaces, connections.as_ref()))).collect();
     let layouts = load_layouts(&settings)?;
-    let default_layout = config.layout.clone().filter(|id| layouts.iter().any(|l| &l.id == id)).unwrap_or_else(|| "tabs".into());
     let rules = Rules {
         mode,
         keep_window: seconds(&KEEP_WINDOW),
@@ -216,6 +224,36 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     let pending = Pending::in_file(state.join("pending-apply.json"), answer_limit);
     let mut life = Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?;
     life.keep_approvals_in(state.join("schedule-approvals.json"));
+    Ok(Started { settings, state, mode, config, life })
+}
+
+/// `wickd apply-kept`: put back what the owner kept, once, then exit
+/// (`boot.rs`). The kept jobs are found before the lifecycle starts, since
+/// starting adopts settings for jobs that have none.
+fn apply_kept_once(serve: Serve) -> Result<(), String> {
+    let kept = boot::kept_jobs(&settings_folder(serve.settings.clone(), serve.machine));
+    let mut started = start(&serve)?;
+    let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO)?;
+    for line in &said {
+        println!("{line}");
+    }
+    let failed = said.iter().filter(|line| line.contains("not put back") || line.contains("undone") || line.contains("could not")).count();
+    if failed > 0 {
+        return Err(format!("{failed} job(s) were not put back; the journal says why."));
+    }
+    Ok(())
+}
+
+fn serve_forever(serve: Serve) -> Result<(), String> {
+    let Started { settings, state, mode, config, life } = start(&serve)?;
+    let get = |p: &Parameter| config.get(p);
+    let seconds = |p: &Parameter| Duration::from_secs(get(p).unsigned_abs());
+    let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
+    let connections = listen::read(life.machine().as_ref());
+    let listen = listen_addresses(&serve, &config, connections.as_ref())?;
+    let listening =
+        listen.iter().map(|a| (a.to_string(), listen::why_allowed(a.ip(), &config.home_interfaces, connections.as_ref()))).collect();
+    let default_layout = config.layout.clone().filter(|id| life.layouts().iter().any(|l| &l.id == id)).unwrap_or_else(|| "tabs".into());
     let limits = Limits {
         idle: seconds(&config::SESSION_IDLE) * 60,
         longest: seconds(&config::SESSION_LONGEST) * 3600,

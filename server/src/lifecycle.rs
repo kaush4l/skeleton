@@ -88,6 +88,9 @@ pub enum Actor {
     Agent(Scope),
     /// wickd's clock, running a timetable line the owner approved.
     Clock,
+    /// wickd at boot, putting back settings the owner kept (`wickd
+    /// apply-kept`, `boot.rs`).
+    Boot,
 }
 
 impl Actor {
@@ -96,6 +99,7 @@ impl Actor {
             Actor::Owner => "the owner",
             Actor::Agent(_) => "the agent (MCP token)",
             Actor::Clock => "a schedule the owner approved",
+            Actor::Boot => "wickd at boot, putting back what the owner kept",
         }
     }
 
@@ -490,6 +494,9 @@ impl Lifecycle {
         if planned.by == Actor::Clock && by != Actor::Clock {
             return Err("This plan was made by a schedule; only the schedule runs it.".into());
         }
+        if (planned.by == Actor::Boot) != (by == Actor::Boot) {
+            return Err("Only wickd at boot runs its own plans, and only its own.".into());
+        }
         if let Actor::Agent(scope) = by {
             if scope < Scope::Apply {
                 return Err("This MCP token may not apply plans (its scope is read or plan).".into());
@@ -610,6 +617,9 @@ impl Lifecycle {
         }
         if by == Actor::Clock && flight.by != Actor::Clock {
             return Err("A schedule may keep only the change it applied itself.".into());
+        }
+        if by == Actor::Boot && flight.by != Actor::Boot {
+            return Err("wickd at boot may keep only the change it applied itself.".into());
         }
         match self.keeper.handle(Event::Keep { now })? {
             Order::SaveSettings => {

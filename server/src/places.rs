@@ -78,6 +78,7 @@ const SERVER_MAIN: &str = crate::SOURCE;
 const SERVER_GUARD: &str = crate::guard::SOURCE;
 const SERVER_HEALTH: &str = crate::health::SOURCE;
 const SERVER_SCHEDULE: &str = crate::schedule::SOURCE;
+const SERVER_BOOT: &str = crate::boot::SOURCE;
 
 /// Every place, stage by stage, in the order a change goes through them.
 pub const PLACES: &[Spot] = &[
@@ -197,6 +198,13 @@ pub const PLACES: &[Spot] = &[
         &["schedule::tick", "schedule::fits"],
         "a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock",
         SERVER_SCHEDULE,
+    ),
+    spot(
+        Stage::Apply,
+        Part::Server,
+        &["apply_kept", "put_back"],
+        "once at boot (wickd apply-kept): for each job whose work a restart wipes, plan from the kept settings and apply and keep what differs, as wickd at boot; apply mode only",
+        SERVER_BOOT,
     ),
     spot(
         Stage::Apply,
@@ -340,6 +348,16 @@ mod tests {
         const END: &str = "<!-- end of the stages -->";
         let doc = source("docs/lifecycle.md");
         let made = markdown();
+        // `WICK_WRITE_DOCS=1 cargo test -p wickd` writes the part afresh
+        // (after a stage, a function or a file moved); review the diff.
+        if std::env::var_os("WICK_WRITE_DOCS").is_some() {
+            if let Some((head, rest)) = doc.split_once(START) {
+                let tail = rest.split_once(END).map_or("", |(_, tail)| tail);
+                let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/lifecycle.md");
+                assert!(std::fs::write(path, format!("{head}{START}{made}{END}{tail}")).is_ok(), "could not write {path}");
+                return;
+            }
+        }
         let part = doc.split_once(START).and_then(|(_, rest)| rest.split_once(END)).map(|(part, _)| part.to_string());
         assert_eq!(part.as_deref(), Some(made.as_str()), "docs/lifecycle.md must hold, between its two markers, exactly:\n\n{made}");
     }

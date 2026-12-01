@@ -6,6 +6,8 @@
 //! wickd password [--settings DIR]     set the admin password (asked, not echoed)
 //! wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply]
 //!                                     make a new named MCP token (shown once)
+//! wickd apply-kept [--settings DIR] [--machine linux|simulated] [--mode observe|apply]
+//!                                     put back, once at boot, what the owner kept
 //! wickd --help
 //! ```
 //!
@@ -26,8 +28,16 @@ pub enum MachineKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Serve(Serve),
-    Password { settings: Option<PathBuf> },
-    Token { settings: Option<PathBuf>, scope: String, name: String },
+    Password {
+        settings: Option<PathBuf>,
+    },
+    Token {
+        settings: Option<PathBuf>,
+        scope: String,
+        name: String,
+    },
+    /// Put back what the owner kept, once at boot, then exit (`boot.rs`).
+    ApplyKept(Serve),
     Help,
 }
 
@@ -65,13 +75,19 @@ wickd: router software you can read.
       (mcp_tokens in wickd.json). The name defaults to \"agent\"; the scope
       is read (look only) unless you say plan or apply. The Admin access
       page lists, makes and revokes tokens too.
+
+  wickd apply-kept [--settings DIR] [--machine linux|simulated] [--mode observe|apply]
+      Once at boot, before wickd serves: for each job whose work a restart
+      wipes (firewall tables, queues, road rules...), plan from the settings
+      the owner kept and apply what differs, journaled; then exit. Only in
+      apply mode, only kept settings; wick-apply-kept.service runs it.
 ";
 
 /// Read the arguments (without the program name).
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut words = args.iter().peekable();
     let sub = match words.peek().map(|w| w.as_str()) {
-        Some("password") | Some("token") => words.next().cloned(),
+        Some("password") | Some("token") | Some("apply-kept") => words.next().cloned(),
         Some("--help") | Some("-h") | Some("help") => return Ok(Command::Help),
         _ => None,
     };
@@ -83,14 +99,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         match word.as_str() {
             "--settings" => serve.settings = Some(PathBuf::from(value("--settings")?)),
             "--listen" if sub.is_none() => serve.listen.push(value("--listen")?),
-            "--machine" if sub.is_none() => {
+            "--machine" if sub.is_none() || sub.as_deref() == Some("apply-kept") => {
                 serve.machine = match value("--machine")?.as_str() {
                     "linux" => MachineKind::Linux,
                     "simulated" => MachineKind::Simulated,
                     other => return Err(format!("--machine is linux or simulated, not \"{other}\".")),
                 }
             }
-            "--mode" if sub.is_none() => {
+            "--mode" if sub.is_none() || sub.as_deref() == Some("apply-kept") => {
                 let mode = value("--mode")?;
                 if mode != "observe" && mode != "apply" {
                     return Err(format!("--mode is observe or apply, not \"{mode}\"."));
@@ -114,6 +130,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     Ok(match sub.as_deref() {
         Some("password") => Command::Password { settings: serve.settings },
         Some("token") => Command::Token { settings: serve.settings, scope, name },
+        Some("apply-kept") => Command::ApplyKept(serve),
         _ => Command::Serve(serve),
     })
 }
@@ -134,6 +151,14 @@ mod tests {
         assert!(serve.dev);
         assert_eq!(serve.listen, ["127.0.0.1:8199", "10.77.0.1:8088"]);
         assert_eq!(serve.mode.as_deref(), Some("apply"));
+    }
+
+    #[test]
+    fn apply_kept_reads_the_settings_machine_and_mode_only() {
+        let parsed = parse(&words("apply-kept --settings /etc/wick --machine simulated --mode apply"));
+        let Ok(Command::ApplyKept(boot)) = parsed else { panic!("{parsed:?}") };
+        assert_eq!((boot.machine, boot.mode.as_deref()), (MachineKind::Simulated, Some("apply")));
+        assert!(parse(&words("apply-kept --listen 127.0.0.1:1")).is_err(), "it serves nothing");
     }
 
     #[test]
