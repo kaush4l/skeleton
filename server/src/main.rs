@@ -282,7 +282,8 @@ fn main() {
     };
     if let Err(why) = outcome {
         eprintln!("wickd: {why}");
-        std::process::exit(1);
+        // `wickd check` promises 2 for "could not run" to its scripts.
+        std::process::exit(if args.first().is_some_and(|a| a == "check") { 2 } else { 1 });
     }
 }
 

@@ -343,12 +343,12 @@ fn itself(machine: &dyn Machine, armed: &Armed, itself: &Itself, unix: u64) -> F
                     let used = Reading::Bytes(bytes).text();
                     if bytes > most_mb.saturating_mul(1_000_000) {
                         status = Status::Warning;
-                        parts.push(format!("it uses {used} of memory, more than {most_mb} MB"));
+                        parts.push(format!("It uses {used} of memory, more than {most_mb} MB"));
                     } else {
-                        parts.push(format!("it uses {used} of memory"));
+                        parts.push(format!("It uses {used} of memory"));
                     }
                 }
-                None => parts.push("its memory is not known on this system (no /proc)".into()),
+                None => parts.push("Its memory is not known on this system (no /proc)".into()),
             }
             parts.push(format!("it has run for {}", drops::duration_words(up.as_secs())));
         }
@@ -387,10 +387,7 @@ fn itself(machine: &dyn Machine, armed: &Armed, itself: &Itself, unix: u64) -> F
             }
         }
     }
-    let says = parts.join("; ");
-    let mut chars = says.chars();
-    let says = chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect());
-    finding(WHAT, status, says + ".")
+    finding(WHAT, status, parts.join("; ") + ".")
 }
 
 /// The worse of two statuses (a problem, then a warning, then not known).

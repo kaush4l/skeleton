@@ -177,6 +177,7 @@ fn every_form_that_changes_something_is_refused_without_its_csrf_token() {
             ("/admin/token", "name=sneaky&scope=apply&password=x"),
             ("/admin/revoke", "name=reader"),
             ("/admin/sign-out-everywhere", ""),
+            ("/admin/auto-check", ""),
         ];
         for (path, body) in forms {
             for form in [body.to_string(), format!("{body}&csrf=0000")] {
@@ -191,6 +192,7 @@ fn every_form_that_changes_something_is_refused_without_its_csrf_token() {
         }
         let journal = shared.journal.recent(100).join("\n");
         assert!(!journal.contains("proposed a change"), "nothing was proposed: {journal}");
+        assert!(!journal.contains("auto check"), "the auto check did not run: {journal}");
         assert!(shared.guard.tokens().iter().any(|t| t.name == "reader"), "no token was revoked");
         assert!(shared.guard.csrf_of(cookie.trim_start_matches("wick_session=")).is_some(), "nobody was logged out");
         let with_token = post("/c/wireless-network")
