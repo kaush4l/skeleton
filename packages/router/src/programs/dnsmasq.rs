@@ -2,8 +2,10 @@
 //!
 //! On the board, NetworkManager's "shared" mode runs dnsmasq as the address
 //! pool (DHCP server, RFC 2131) for the home bridge, and dnsmasq keeps its
-//! leases in `/var/lib/NetworkManager/dnsmasq-<interface>.leases`, one line
-//! per lease:
+//! leases in `/var/lib/NetworkManager/dnsmasq-<interface>.leases`. The
+//! address pool's own dnsmasq way keeps them in
+//! `/var/lib/wick-dnsmasq/<interface>.leases`. Same format, one line per
+//! lease:
 //!
 //! ```text
 //! 1796088963 02:00:00:00:00:0d 10.77.0.203 pixel-9 01:02:00:00:00:00:0d
@@ -15,10 +17,16 @@ use wick_core::{Allow, Look};
 use crate::net::{mac_text, parse_mac};
 
 pub const READ_LEASES: Allow = Allow::File { path: "/var/lib/NetworkManager/dnsmasq-*.leases" };
+pub const READ_OWN_LEASES: Allow = Allow::File { path: "/var/lib/wick-dnsmasq/*.leases" };
 
-/// The lease file of the pool on `interface`.
+/// The lease file of NetworkManager's pool on `interface`.
 pub fn leases(interface: &str) -> Look {
     Look::file(&format!("/var/lib/NetworkManager/dnsmasq-{interface}.leases"))
+}
+
+/// The lease file of the address pool's own dnsmasq on `interface`.
+pub fn own_leases(interface: &str) -> Look {
+    Look::file(&format!("/var/lib/wick-dnsmasq/{interface}.leases"))
 }
 
 /// One address lent to one device.

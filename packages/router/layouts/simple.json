@@ -8,15 +8,15 @@
       "pages": [
         {
           "label": "Wi-Fi",
-          "concept": "wireless-network"
+          "job": "wireless-network"
         },
         {
           "label": "Guests",
-          "concept": "guest-network"
+          "job": "guest-network"
         },
         {
           "label": "Who is connected",
-          "concept": "devices"
+          "job": "devices"
         }
       ]
     },
@@ -25,15 +25,15 @@
       "pages": [
         {
           "label": "Internet connection",
-          "concept": "uplink"
+          "job": "uplink"
         },
         {
           "label": "Is it working?",
-          "concept": "health-checks"
+          "job": "health-checks"
         },
         {
           "label": "Two connections",
-          "concept": "load-balancing"
+          "job": "load-balancing"
         }
       ]
     },
@@ -42,23 +42,23 @@
       "pages": [
         {
           "label": "Home network",
-          "concept": "home-network"
+          "job": "home-network"
         },
         {
           "label": "Addresses",
-          "concept": "address-pool"
+          "job": "address-pool"
         },
         {
           "label": "New addresses (IPv6)",
-          "concept": "ipv6"
+          "job": "ipv6"
         },
         {
           "label": "Names",
-          "concept": "name-lookup"
+          "job": "name-lookup"
         },
         {
           "label": "Block ads",
-          "concept": "blocklist"
+          "job": "blocklist"
         }
       ]
     },
@@ -67,23 +67,23 @@
       "pages": [
         {
           "label": "Firewall",
-          "concept": "gatekeeper"
+          "job": "gatekeeper"
         },
         {
           "label": "Who may go online",
-          "concept": "access-rules"
+          "job": "access-rules"
         },
         {
           "label": "Bedtime",
-          "concept": "schedules"
+          "job": "schedules"
         },
         {
           "label": "Open a door",
-          "concept": "door-forwarding"
+          "job": "door-forwarding"
         },
         {
           "label": "Sharing one address",
-          "concept": "address-sharing"
+          "job": "address-sharing"
         }
       ]
     },
@@ -92,31 +92,31 @@
       "pages": [
         {
           "label": "Roads",
-          "concept": "road-map"
+          "job": "road-map"
         },
         {
           "label": "Road rules",
-          "concept": "road-rules"
+          "job": "road-rules"
         },
         {
           "label": "Private tunnel",
-          "concept": "tunnel"
+          "job": "tunnel"
         },
         {
           "label": "Smooth calls",
-          "concept": "traffic-shaping"
+          "job": "traffic-shaping"
         },
         {
           "label": "Host a service",
-          "concept": "hosting"
+          "job": "hosting"
         },
         {
           "label": "Usage",
-          "concept": "usage"
+          "job": "usage"
         },
         {
           "label": "Find a problem",
-          "concept": "diagnostics"
+          "job": "diagnostics"
         }
       ]
     },
@@ -125,19 +125,19 @@
       "pages": [
         {
           "label": "The router",
-          "concept": "system"
+          "job": "system"
         },
         {
           "label": "Who may change it",
-          "concept": "admin-access"
+          "job": "admin-access"
         },
         {
           "label": "Updates",
-          "concept": "software"
+          "job": "software"
         },
         {
           "label": "Backup",
-          "concept": "backup"
+          "job": "backup"
         }
       ]
     }

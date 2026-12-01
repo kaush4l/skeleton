@@ -71,7 +71,7 @@ pub struct Section {
     pub pages: Vec<Page>,
 }
 
-/// One menu item. It leads to a job (`concept`, maybe a `section` of its
+/// One menu item. It leads to a job (`job`, maybe a `section` of its
 /// page) or says why that item is not planned (`not_planned`), never both.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +80,7 @@ pub struct Page {
     pub label: String,
     /// The job it opens: `wireless-network`.
     #[serde(default)]
-    pub concept: Option<String>,
+    pub job: Option<String>,
     /// The section of that job's page: `pool` (a link anchor).
     #[serde(default)]
     pub section: Option<String>,
@@ -94,8 +94,8 @@ pub struct Page {
 
 impl Layout {
     /// The section a job is in (its first one), for opening the right tab.
-    pub fn section_of(&self, concept: &str) -> Option<&Section> {
-        self.sections.iter().find(|s| s.pages.iter().any(|p| p.concept.as_deref() == Some(concept)))
+    pub fn section_of(&self, job: &str) -> Option<&Section> {
+        self.sections.iter().find(|s| s.pages.iter().any(|p| p.job.as_deref() == Some(job)))
     }
 
     /// Every menu item, numbered in order (the number is the item's address
@@ -118,7 +118,7 @@ pub fn check(layout: &Layout, known: &[&str]) -> Result<(), String> {
         return Err(format!("The layout id \"{}\" must be lower-case letters, digits and -.", layout.id));
     }
     for (_, section, page) in layout.items() {
-        match (&page.concept, &page.not_planned) {
+        match (&page.job, &page.not_planned) {
             (Some(_), None) | (None, Some(_)) => {}
             _ => {
                 let says = format!(
@@ -130,7 +130,7 @@ pub fn check(layout: &Layout, known: &[&str]) -> Result<(), String> {
         }
     }
     let listed: Vec<&str> =
-        layout.items().flat_map(|(_, _, p)| p.concept.iter().chain(p.also.iter()).map(String::as_str).collect::<Vec<_>>()).collect();
+        layout.items().flat_map(|(_, _, p)| p.job.iter().chain(p.also.iter()).map(String::as_str).collect::<Vec<_>>()).collect();
     if let Some(unknown) = listed.iter().find(|id| !known.contains(id)) {
         return Err(format!("The layout {} lists \"{unknown}\", which is not a job here.", layout.id));
     }
@@ -147,12 +147,12 @@ pub fn built_in(known: &[&str]) -> Result<Vec<Layout>, String> {
 
 /// Where the products the layouts follow keep this job:
 /// `("DD-WRT", "Setup › Basic Setup")`.
-pub fn elsewhere(layouts: &[Layout], concept: &str) -> Vec<(String, String)> {
+pub fn elsewhere(layouts: &[Layout], job: &str) -> Vec<(String, String)> {
     let mut places = Vec::new();
     for layout in layouts {
         let Some(product) = &layout.follows else { continue };
         for (_, section, page) in layout.items() {
-            let here = page.concept.as_deref() == Some(concept) || page.also.iter().any(|a| a == concept);
+            let here = page.job.as_deref() == Some(job) || page.also.iter().any(|a| a == job);
             if here {
                 places.push((product.clone(), format!("{} › {}", section.label, page.label)));
             }
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn a_layout_that_forgets_a_job_or_invents_one_is_refused() {
         let known = ["devices", "road-map"];
-        let one = r#"{"id":"x","title":"X","frame":"simple","sections":[{"label":"A","pages":[{"concept":"devices","label":"D"}]}]}"#;
+        let one = r#"{"id":"x","title":"X","frame":"simple","sections":[{"label":"A","pages":[{"job":"devices","label":"D"}]}]}"#;
         let both = one.replace(r#""label":"D""#, r#""label":"D","not_planned":"why""#);
         assert!(parse(&both, &known).is_err_and(|e| e.contains("not both")));
         assert!(parse(one, &known).is_err_and(|e| e.contains("does not list \"road-map\"")));

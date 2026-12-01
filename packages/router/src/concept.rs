@@ -7,16 +7,25 @@
 //! - only the questions the active way declared are asked;
 //! - every typed value is checked against the form before the job sees it;
 //! - the job's checks and the way's checks run before any plan is made;
-//! - every command in a plan must be declared by the way, and no secret may
-//!   ride on a command line ([`wick_core::reach::refused_commands`]);
-//! - settings are stored as JSON: `{"way": "<way id>", "settings": {...}}`.
+//! - every command in a plan must be declared by the way, no secret may ride
+//!   on a command line ([`wick_core::reach::refused_commands`]), and each
+//!   step's impact comes from the declaration, not from the way;
+//! - a change to an advanced setting (a parameter or a safety switch) makes
+//!   the proposal high impact, so an agent cannot loosen its own limits;
+//! - settings are stored as JSON:
+//!   `{"way": "<way id>", "settings": {...}, "way_settings": {...}}`. The
+//!   job reads only `settings`; `way_settings` belongs to the active way
+//!   alone (and is left out when the way has none).
 //!
 //! It lives here rather than in `wick-core` because it reads and writes
 //! JSON, and core depends on serde alone.
 
+use std::marker::PhantomData;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use wick_core::{
-    About, Action, Answer, Answers, Changes, Choice, Field, FieldKind, Job, Look, Need, Node, Plan, Problem, Proposal, Thing, Way,
+    About, Action, Answer, Answers, Changes, Choice, Field, FieldKind, Job, Level, Look, Need, Node, Plan, Problem, Proposal, Thing, Way,
     WayAbout, WayStatus, LOOK_ROUNDS,
 };
 
@@ -26,19 +35,41 @@ pub const SOURCE: &str = file!();
 /// A job, its ways, its settings and the latest look: what the server holds.
 ///
 /// Rust needs one type to keep jobs with different settings in one list, so
-/// the job hides behind a private trait (`Held`) that only [`Concept::new`]
-/// implements. Everything the server can do with a job is a method here.
+/// the job hides behind a private trait (`Held`), and each way, with its own
+/// settings and facts, behind another (`HeldWay`). Only [`Concept::new`]
+/// builds them. Everything the server can do with a job is a method here.
 pub struct Concept {
     held: Box<dyn Held>,
 }
 
+/// A job whose ways are being listed, best first:
+/// `Concept::new(AddressPool).way(NmShared).way(Dnsmasq).build()`.
+pub struct Building<J: Job> {
+    holding: Holding<J>,
+}
+
+impl<J: Job> Building<J> {
+    /// Add a way. When nothing says otherwise, the first way that is
+    /// available and running is used.
+    pub fn way<W: Way<J>>(mut self, way: W) -> Building<J> {
+        let kept = Kept { way, own: W::Own::default(), facts: W::Facts::default(), job: PhantomData };
+        self.holding.ways.push(Box::new(kept));
+        self.holding.missing.push(Vec::new());
+        self
+    }
+
+    pub fn build(self) -> Concept {
+        Concept { held: Box::new(self.holding) }
+    }
+}
+
 impl Concept {
-    /// A job and its ways, in order of preference: when nothing says
-    /// otherwise, the first way that is available and running is used.
-    pub fn new<J: Job>(job: J, ways: Vec<Box<dyn Way<J>>>) -> Concept {
-        let missing = vec![Vec::new(); ways.len()];
-        let held = Holding { job, ways, missing, active: 0, settings: J::Settings::default(), seen: J::Seen::default() };
-        Concept { held: Box::new(held) }
+    /// Start a concept for this job; list its ways with [`Building::way`].
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new<J: Job>(job: J) -> Building<J> {
+        let holding =
+            Holding { job, ways: Vec::new(), missing: Vec::new(), active: 0, settings: J::Settings::default(), seen: J::Seen::default() };
+        Building { holding }
     }
 
     pub fn about(&self) -> About {
@@ -75,8 +106,8 @@ impl Concept {
         self.held.page()
     }
 
-    /// The form: which way (when there is more than one), then the job's
-    /// fields.
+    /// The form: which way (when there is more than one), the job's fields,
+    /// then the active way's own fields, if it has any.
     pub fn fields(&self) -> Vec<Field> {
         self.held.fields()
     }
@@ -86,11 +117,13 @@ impl Concept {
     ///
     /// 1. every typed value is checked against the form (known setting,
     ///    right shape, bounded length) before the job sees it;
-    /// 2. the job and the active way check the new settings;
+    /// 2. the job takes its values and the active way its own; the job and
+    ///    the way check the new settings;
     /// 3. the active way plans; every command in the plan (and in its undo)
-    ///    must be one the way declared, and no secret may ride on a command
-    ///    line (other users of the machine can read command lines), or it is
-    ///    a problem.
+    ///    must be one the way declared, no secret may ride on a command
+    ///    line, and each step is rated from the declaration;
+    /// 4. changes to advanced settings are listed, which makes the proposal
+    ///    high impact.
     pub fn propose(&self, typed: &[(String, String)]) -> Proposal {
         self.held.propose(typed)
     }
@@ -127,53 +160,58 @@ trait Held: Send + Sync {
     fn load(&mut self, text: &str) -> Result<(), String>;
 }
 
-struct Holding<J: Job> {
-    job: J,
-    ways: Vec<Box<dyn Way<J>>>,
-    /// Per way: the needs not installed here.
-    missing: Vec<Vec<Need>>,
-    /// Index of the active way.
-    active: usize,
-    settings: J::Settings,
-    seen: J::Seen,
+/// The private face of one way, with its own settings and facts, for one
+/// job. The job only ever sees its own types through it.
+trait HeldWay<J: Job>: Send + Sync {
+    fn about(&self) -> WayAbout;
+    /// Look in rounds; keep this way's facts, return the job's.
+    fn look(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen);
+    fn in_use(&self, seen: &J::Seen) -> bool;
+    /// Adopt what runs: keep this way's own settings, return the job's.
+    fn adopt(&mut self, seen: &J::Seen) -> J::Settings;
+    fn fields(&self) -> Vec<Field>;
+    /// Take this way's own changes (on a copy), check, plan. The new own
+    /// settings come back as JSON for the settings file.
+    fn propose(
+        &self,
+        old: &J::Settings,
+        new: &J::Settings,
+        seen: &J::Seen,
+        changes: &Changes,
+    ) -> Result<(Option<Value>, Plan), Vec<Problem>>;
+    /// This way's own settings as JSON; `None` when they are the defaults.
+    fn own(&self) -> Option<Value>;
+    fn load_own(&mut self, value: Option<Value>) -> Result<(), String>;
 }
 
-/// The settings file: which way does the job, and the job's settings.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SettingsFile<S> {
-    way: String,
-    settings: S,
+/// One way, with what only it knows.
+struct Kept<J: Job, W: Way<J>> {
+    way: W,
+    own: W::Own,
+    facts: W::Facts,
+    job: PhantomData<fn() -> J>,
 }
 
-/// The form key for choosing a way.
-const WAY_KEY: &str = "way";
+/// Own settings as JSON, left out of the file when they are the defaults.
+fn own_value<O: Serialize + Default + PartialEq>(own: &O) -> Option<Value> {
+    if *own == O::default() {
+        None
+    } else {
+        serde_json::to_value(own).ok()
+    }
+}
 
-impl<J: Job> Holding<J> {
-    fn available(&self, index: usize) -> bool {
-        self.missing.get(index).is_some_and(Vec::is_empty)
+impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
+    fn about(&self) -> WayAbout {
+        self.way.about()
     }
 
-    fn active_way(&self) -> Option<&dyn Way<J>> {
-        if self.available(self.active) {
-            self.ways.get(self.active).map(|w| w.as_ref())
-        } else {
-            None
-        }
-    }
-
-    fn file_text(&self, way: &str, settings: &J::Settings) -> String {
-        let file = SettingsFile { way: way.to_string(), settings: settings.clone() };
-        serde_json::to_string_pretty(&file).unwrap_or_default()
-    }
-
-    /// Look through one way, in rounds.
-    fn look_with(&self, way: &dyn Way<J>, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen) {
-        let about = way.about();
+    fn look(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen) {
+        let about = self.way.about();
         let mut answers = Answers::new();
-        let mut seen = J::Seen::default();
+        let (mut seen, mut facts) = (J::Seen::default(), W::Facts::default());
         for _ in 0..LOOK_ROUNDS {
-            let new: Vec<Look> = way.looks(&self.settings, &seen).into_iter().filter(|l| !answers.has(l)).collect();
+            let new: Vec<Look> = self.way.looks(settings, &self.own, &seen, &facts).into_iter().filter(|l| !answers.has(l)).collect();
             if new.is_empty() {
                 break;
             }
@@ -184,9 +222,102 @@ impl<J: Job> Holding<J> {
                 };
                 answers.insert(question, reply);
             }
-            seen = way.see(&self.settings, &answers);
+            (seen, facts) = self.way.see(settings, &self.own, &answers);
         }
+        self.facts = facts;
         (answers, seen)
+    }
+
+    fn in_use(&self, seen: &J::Seen) -> bool {
+        self.way.in_use(seen, &self.facts)
+    }
+
+    fn adopt(&mut self, seen: &J::Seen) -> J::Settings {
+        let (settings, own) = self.way.adopt(seen, &self.facts);
+        self.own = own;
+        settings
+    }
+
+    fn fields(&self) -> Vec<Field> {
+        self.way.fields(&self.own)
+    }
+
+    fn propose(
+        &self,
+        old: &J::Settings,
+        new: &J::Settings,
+        seen: &J::Seen,
+        changes: &Changes,
+    ) -> Result<(Option<Value>, Plan), Vec<Problem>> {
+        let mut own = self.own.clone();
+        let mut problems = self.way.take(&mut own, changes);
+        problems.extend(self.way.check(old, new, &own, seen, &self.facts));
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok((own_value(&own), self.way.plan(old, new, &own, seen, &self.facts)))
+    }
+
+    fn own(&self) -> Option<Value> {
+        own_value(&self.own)
+    }
+
+    fn load_own(&mut self, value: Option<Value>) -> Result<(), String> {
+        self.own = match value {
+            None => W::Own::default(),
+            Some(value) => serde_json::from_value(value).map_err(|e| format!("way_settings: {e}."))?,
+        };
+        Ok(())
+    }
+}
+
+struct Holding<J: Job> {
+    job: J,
+    ways: Vec<Box<dyn HeldWay<J>>>,
+    /// Per way: the needs not installed here.
+    missing: Vec<Vec<Need>>,
+    /// Index of the active way.
+    active: usize,
+    settings: J::Settings,
+    seen: J::Seen,
+}
+
+/// The settings file: which way does the job, the job's settings, and the
+/// active way's own settings (only that way reads them).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsFile<S> {
+    way: String,
+    settings: S,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    way_settings: Option<Value>,
+}
+
+/// The form key for choosing a way.
+const WAY_KEY: &str = "way";
+
+impl<J: Job> Holding<J> {
+    fn available(&self, index: usize) -> bool {
+        self.missing.get(index).is_some_and(Vec::is_empty)
+    }
+
+    fn active_way(&self) -> Option<&dyn HeldWay<J>> {
+        if self.available(self.active) {
+            self.ways.get(self.active).map(|w| w.as_ref())
+        } else {
+            None
+        }
+    }
+
+    fn file_text(&self, way: &str, settings: &J::Settings, way_settings: Option<Value>) -> String {
+        let file = SettingsFile { way: way.to_string(), settings: settings.clone(), way_settings };
+        serde_json::to_string_pretty(&file).unwrap_or_default()
+    }
+
+    /// The labels of advanced fields whose value these changes alter.
+    fn advanced_changes(&self, fields: &[Field], changes: &Changes) -> Vec<String> {
+        let altered = |f: &&Field| f.level == Level::Advanced && changes.get(&f.key).is_some_and(|new| new != f.value);
+        fields.iter().filter(altered).map(|f| f.label.clone()).collect()
     }
 }
 
@@ -213,8 +344,11 @@ impl<J: Job> Held for Holding<J> {
     }
 
     fn look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers {
-        let Some(way) = self.active_way() else { return Answers::new() };
-        let (answers, seen) = self.look_with(way, answer);
+        if !self.available(self.active) {
+            return Answers::new();
+        }
+        let Some(way) = self.ways.get_mut(self.active) else { return Answers::new() };
+        let (answers, seen) = way.look(&self.settings, answer);
         self.seen = seen;
         answers
     }
@@ -236,12 +370,15 @@ impl<J: Job> Held for Holding<J> {
                 WAY_KEY,
                 "Way",
                 "implementation",
-                "Which program does this job. Each way's trade-off is listed on this page, above the form.",
+                "Which program does this job. Each way's trade-off is listed on this page, above the form. Switching is not written yet: today the way is the one wickd found running when it first started.",
                 FieldKind::Choice { options: options.collect() },
                 current,
             ));
         }
         fields.extend(self.job.fields(&self.settings));
+        if let Some(way) = self.active_way() {
+            fields.extend(way.fields());
+        }
         fields
     }
 
@@ -250,7 +387,8 @@ impl<J: Job> Held for Holding<J> {
             return Proposal::refused(Problem::general("No way of doing this job can run here; this page lists what each way needs."));
         };
         let about = way.about();
-        let changes = match Changes::check(typed, &self.fields()) {
+        let fields = self.fields();
+        let changes = match Changes::check(typed, &fields) {
             Ok(changes) => changes,
             Err(problems) => return Proposal::new(String::new(), problems, Plan::empty()),
         };
@@ -261,12 +399,16 @@ impl<J: Job> Held for Holding<J> {
         let mut wanted = self.settings.clone();
         let mut problems = self.job.take(&mut wanted, &changes);
         problems.extend(self.job.check(&wanted, &self.seen));
-        problems.extend(way.check(&self.settings, &wanted, &self.seen));
-        if !problems.is_empty() {
-            return Proposal::new(String::new(), problems, Plan::empty());
-        }
-        let plan = way.plan(&self.settings, &wanted, &self.seen);
-        Proposal::from_way(about, self.file_text(about.id, &wanted), plan)
+        let (own, plan) = match way.propose(&self.settings, &wanted, &self.seen, &changes) {
+            Ok(done) if problems.is_empty() => done,
+            Ok(_) => return Proposal::new(String::new(), problems, Plan::empty()),
+            Err(more) => {
+                problems.extend(more);
+                return Proposal::new(String::new(), problems, Plan::empty());
+            }
+        };
+        let advanced = self.advanced_changes(&fields, &changes);
+        Proposal::from_way(about, self.file_text(about.id, &wanted, own), plan).changing_advanced(advanced)
     }
 
     fn adopt(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) {
@@ -275,23 +417,29 @@ impl<J: Job> Held for Holding<J> {
             if !self.available(index) {
                 continue;
             }
-            let (_, seen) = self.look_with(self.ways[index].as_ref(), answer);
-            if self.ways[index].in_use(&seen) {
+            let Some(way) = self.ways.get_mut(index) else { continue };
+            let (_, seen) = way.look(&self.settings, answer);
+            if way.in_use(&seen) {
                 self.active = index;
-                self.settings = self.ways[index].adopt(&seen);
+                self.settings = way.adopt(&seen);
                 return;
             }
             first_available.get_or_insert((index, seen));
         }
+        // Nothing runs yet: the first available way, adopting what it saw
+        // (usually its defaults).
         if let Some((index, seen)) = first_available {
             self.active = index;
-            self.settings = self.ways[index].adopt(&seen);
+            if let Some(way) = self.ways.get_mut(index) {
+                self.settings = way.adopt(&seen);
+            }
         }
     }
 
     fn settings(&self) -> String {
-        let way = self.ways.get(self.active).map(|w| w.about().id).unwrap_or_default();
-        self.file_text(way, &self.settings)
+        let way = self.ways.get(self.active);
+        let id = way.map(|w| w.about().id).unwrap_or_default();
+        self.file_text(id, &self.settings, way.and_then(|w| w.own()))
     }
 
     fn load(&mut self, text: &str) -> Result<(), String> {
@@ -303,6 +451,9 @@ impl<J: Job> Held for Holding<J> {
         let Some(index) = self.ways.iter().position(|w| w.about().id == file.way) else {
             return Err(format!("{id}.json names the way \"{}\", which this job does not have.", file.way));
         };
+        if let Some(way) = self.ways.get_mut(index) {
+            way.load_own(file.way_settings).map_err(|e| format!("{id}.json: {e}"))?;
+        }
         self.active = index;
         self.settings = file.settings;
         Ok(())
@@ -312,7 +463,7 @@ impl<J: Job> Held for Holding<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::{Allow, Command, Step};
+    use wick_core::{Allow, Change, Command, Step};
 
     /// A small job for testing: one setting, a name, and two ways.
     struct Greeting;
@@ -337,9 +488,11 @@ mod tests {
             Node::body(format!("hello {}", settings.name))
         }
         fn fields(&self, settings: &Words) -> Vec<Field> {
+            let loudness = Field::new("loudness", "Loudness", "l", "", FieldKind::Number { min: 0, max: 10, unit: "".into() }, "0");
             vec![
                 Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, &settings.name),
                 Field::new("password", "Password", "p", "", FieldKind::Secret { max_len: 63 }, ""),
+                loudness.advanced(),
             ]
         }
         fn take(&self, settings: &mut Words, changes: &Changes) -> Vec<Problem> {
@@ -359,7 +512,8 @@ mod tests {
 
     /// A way that reads one file and plans one restart. `sneaky` adds a
     /// command it did not declare; `leaky` puts a secret on a command line;
-    /// `nosy` asks to read a file it did not declare.
+    /// `nosy` asks to read a file it did not declare. Its own setting is the
+    /// voice it greets in (`way_settings`), which the job never sees.
     #[derive(Default)]
     struct Polite {
         id: &'static str,
@@ -368,7 +522,18 @@ mod tests {
         nosy: bool,
     }
 
+    const GREETER_CHANGES: &[Change] =
+        &[Change::high(Allow::Program { program: "systemctl", args: &["restart", "*"] }, "restarts the greeter")];
+
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Voice {
+        voice: String,
+    }
+
     impl Way<Greeting> for Polite {
+        type Own = Voice;
+        type Facts = String;
+
         fn about(&self) -> WayAbout {
             WayAbout {
                 job: "greeting",
@@ -376,28 +541,45 @@ mod tests {
                 title: self.id,
                 trade_off: "test",
                 reads: &[Allow::File { path: "/greeting/*" }],
-                changes: &[Allow::Program { program: "systemctl", args: &["restart", "*"] }],
+                changes: GREETER_CHANGES,
                 needs: &[Need { thing: Thing::Program("greeter"), why: "says it", install: "apt install greeter" }],
                 source: file!(),
             }
         }
-        fn looks(&self, _: &Words, _: &Heard) -> Vec<Look> {
+        fn looks(&self, _: &Words, _: &Voice, _: &Heard, _: &String) -> Vec<Look> {
             if self.nosy {
                 vec![Look::file("/etc/shadow")]
             } else {
                 vec![Look::file(&format!("/greeting/{}", self.id))]
             }
         }
-        fn see(&self, _: &Words, answers: &Answers) -> Heard {
-            Heard { running: answers.text(&Look::file(&format!("/greeting/{}", self.id))) == Some("running") }
+        fn see(&self, _: &Words, _: &Voice, answers: &Answers) -> (Heard, String) {
+            let said = answers.text(&Look::file(&format!("/greeting/{}", self.id))).unwrap_or_default().to_string();
+            (Heard { running: said == "running" }, said)
         }
-        fn in_use(&self, seen: &Heard) -> bool {
-            seen.running
+        fn in_use(&self, seen: &Heard, facts: &String) -> bool {
+            seen.running && facts == "running"
         }
-        fn adopt(&self, _: &Heard) -> Words {
-            Words { name: format!("from {}", self.id) }
+        fn adopt(&self, _: &Heard, _: &String) -> (Words, Voice) {
+            (Words { name: format!("from {}", self.id) }, Voice { voice: "soft".into() })
         }
-        fn plan(&self, _: &Words, _: &Words, _: &Heard) -> Plan {
+        fn fields(&self, own: &Voice) -> Vec<Field> {
+            vec![Field::new("voice", "Voice", "v", "", FieldKind::Text { max_len: 8 }, &own.voice)]
+        }
+        fn take(&self, own: &mut Voice, changes: &Changes) -> Vec<Problem> {
+            if let Some(voice) = changes.get("voice") {
+                own.voice = voice.to_string();
+            }
+            Vec::new()
+        }
+        fn check(&self, _: &Words, _: &Words, own: &Voice, _: &Heard, _: &String) -> Vec<Problem> {
+            if own.voice == "shout" {
+                vec![Problem::about("voice", "This way cannot shout.")]
+            } else {
+                Vec::new()
+            }
+        }
+        fn plan(&self, _: &Words, _: &Words, _: &Voice, _: &Heard, _: &String) -> Plan {
             let mut step = Step::new("restart the greeter").run(Command::program("systemctl", &["restart", "greeter"]));
             if self.sneaky {
                 step = step.run(Command::program("systemctl", &["stop", "ssh"]));
@@ -410,8 +592,11 @@ mod tests {
     }
 
     fn concept_with(ways: Vec<Polite>) -> Concept {
-        let ways: Vec<Box<dyn Way<Greeting>>> = ways.into_iter().map(|w| Box::new(w) as Box<dyn Way<Greeting>>).collect();
-        let mut concept = Concept::new(Greeting, ways);
+        let mut building = Concept::new(Greeting);
+        for way in ways {
+            building = building.way(way);
+        }
+        let mut concept = building.build();
         concept.probe(&|_| true);
         concept
     }
@@ -429,6 +614,69 @@ mod tests {
             Look::File { path } if path.ends_with(running) => Answer::Text("running".into()),
             _ => Answer::NoSuchFile,
         }
+    }
+
+    #[test]
+    fn a_ways_own_settings_are_kept_apart_from_the_jobs() {
+        let mut c = concept();
+        c.adopt(&mut board("second"));
+        let text = c.settings();
+        let file: Value = serde_json::from_str(&text).unwrap_or_default();
+        assert_eq!(file["way_settings"]["voice"], "soft", "the way's own setting is in its own section");
+        assert!(file["settings"].get("voice").is_none(), "the job's settings never hold it");
+        let proposal = c.propose(&pairs(&[("voice", "low")]));
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert!(proposal.settings().contains("\"voice\": \"low\""));
+        assert!(c.propose(&pairs(&[("voice", "shout")])).problems()[0].says.contains("cannot shout"));
+        let mut fresh = concept();
+        assert!(fresh.load(&text).is_ok());
+        assert_eq!(fresh.settings(), text);
+    }
+
+    #[test]
+    fn a_way_without_own_settings_writes_no_way_section() {
+        struct Plain;
+        impl Way<Greeting> for Plain {
+            type Own = ();
+            type Facts = ();
+            fn about(&self) -> WayAbout {
+                WayAbout {
+                    job: "greeting",
+                    id: "plain",
+                    title: "plain",
+                    trade_off: "",
+                    reads: &[],
+                    changes: &[],
+                    needs: &[],
+                    source: file!(),
+                }
+            }
+            fn looks(&self, _: &Words, _: &(), _: &Heard, _: &()) -> Vec<Look> {
+                Vec::new()
+            }
+            fn see(&self, _: &Words, _: &(), _: &Answers) -> (Heard, ()) {
+                (Heard::default(), ())
+            }
+            fn check(&self, _: &Words, _: &Words, _: &(), _: &Heard, _: &()) -> Vec<Problem> {
+                Vec::new()
+            }
+            fn plan(&self, _: &Words, _: &Words, _: &(), _: &Heard, _: &()) -> Plan {
+                Plan::empty()
+            }
+        }
+        let c = Concept::new(Greeting).way(Plain).build();
+        assert!(!c.settings().contains("way_settings"));
+    }
+
+    #[test]
+    fn changing_an_advanced_setting_makes_the_proposal_high_impact() {
+        let low = concept().propose(&pairs(&[("name", "Ada")]));
+        assert!(low.is_ready() && low.advanced_changes().is_empty());
+        let guarded = concept().propose(&pairs(&[("name", "Ada"), ("loudness", "7")]));
+        assert_eq!(guarded.advanced_changes(), ["Loudness"]);
+        assert_eq!(guarded.impact(), wick_core::Impact::High);
+        let same = concept().propose(&pairs(&[("name", "Ada"), ("loudness", "0")]));
+        assert!(same.advanced_changes().is_empty(), "sending the current value changes nothing");
     }
 
     #[test]

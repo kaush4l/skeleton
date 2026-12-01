@@ -26,6 +26,14 @@
 //! failure, because stopping half way would leave the machine in a state
 //! nobody planned.
 //!
+//! The pending record can never be bigger than what [`recover`] reads back:
+//! both use the record's one size limit, and a record that would be bigger
+//! stops the apply before the next command runs. A record that cannot be
+//! read back at start (unreadable, broken, or naming a way this wickd does
+//! not have) is never overwritten: it is moved aside to
+//! `pending-apply.unrecovered.json`, and the server refuses to apply until
+//! the owner has looked at it ([`Recovery::Unrecoverable`]).
+//!
 //! Keep, the waiting and the decision to undo are not here: they are the
 //! keeper's rules in `wick_core::keep`. The applier only does what it is
 //! told, and writes down everything it does.
@@ -66,6 +74,10 @@ struct DoneStep {
     says: String,
     undo: Vec<Saved>,
     saved: Vec<SavedFile>,
+    /// A command of this step was started. A step that failed before any
+    /// command started has nothing to undo, so its undo commands do not run.
+    #[serde(default)]
+    started: bool,
 }
 
 /// A file as it was before a step wrote over it.
@@ -135,6 +147,25 @@ impl UndoReport {
 /// nowhere in tests that do not need it.
 pub struct Pending {
     path: Option<PathBuf>,
+    /// The most bytes the record may be, written or read.
+    limit: u64,
+}
+
+/// How many full-size answers (old files) one pending record may hold: the
+/// record's limit is this many times the answer limit
+/// (`answer_limit_kib`), so it grows with the largest file wickd may read.
+pub const RECORD_ANSWERS: u64 = 4;
+
+/// What [`recover`] found at start.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recovery {
+    /// No change was waiting for Keep.
+    Nothing,
+    /// A change nobody kept was undone; how that went.
+    Undone { plan: String, report: UndoReport },
+    /// A record was there but could not be used. It was moved to `kept_at`
+    /// (never overwritten), and nothing was undone.
+    Unrecoverable { why: String, kept_at: PathBuf },
 }
 
 /// The pending record on disk.
@@ -147,17 +178,22 @@ struct Record {
     done: Vec<DoneStep>,
 }
 
-/// The most a pending record may be (it holds old files, which are small).
-const LONGEST_RECORD: u64 = 16 * 1024 * 1024;
-
 impl Pending {
-    pub fn in_file(path: PathBuf) -> Pending {
-        Pending { path: Some(path) }
+    /// A record in this file, for a machine whose answers are at most
+    /// `answer_limit` bytes (see [`RECORD_ANSWERS`]).
+    pub fn in_file(path: PathBuf, answer_limit: usize) -> Pending {
+        let limit = u64::try_from(answer_limit).unwrap_or(u64::MAX).saturating_mul(RECORD_ANSWERS);
+        Pending { path: Some(path), limit }
     }
 
     /// Keep no record. Only for tests and tools that never apply for real.
     pub fn nowhere() -> Pending {
-        Pending { path: None }
+        Pending { path: None, limit: u64::MAX }
+    }
+
+    /// Where a record that could not be used is moved to.
+    pub fn unrecovered_path(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_file_name("pending-apply.unrecovered.json"))
     }
 
     fn save(&self, applied: &Applied) -> Result<(), String> {
@@ -169,6 +205,12 @@ impl Pending {
             done: applied.done.clone(),
         };
         let text = serde_json::to_string(&record).map_err(|e| format!("Could not write the pending record: {e}."))?;
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limit {
+            return Err(format!(
+                "the undo record would be larger than wickd reads back after a crash ({} KiB; raise answer_limit_kib or change fewer files at once)",
+                self.limit / 1024
+            ));
+        }
         write_private(path, &text)
     }
 
@@ -204,7 +246,12 @@ pub fn apply(
     let mut applied = Applied { plan: plan_id.to_string(), about: *about, done: Vec::new() };
     for (index, step) in plan.steps.iter().enumerate() {
         let _ = journal.note(plan_id, &format!("step {} of {count}: {}", index + 1, step.says));
-        applied.done.push(DoneStep { says: step.says.clone(), undo: step.undo.iter().map(Saved::from).collect(), saved: Vec::new() });
+        applied.done.push(DoneStep {
+            says: step.says.clone(),
+            undo: step.undo.iter().map(Saved::from).collect(),
+            saved: Vec::new(),
+            started: false,
+        });
         if let Err(why) = run_step(machine, journal, pending, &mut applied, step) {
             let says = format!("Step {} ({}) failed: {why}", index + 1, step.says);
             let _ = journal.note(plan_id, &format!("failed: {says}"));
@@ -225,8 +272,10 @@ pub fn undo(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, app
         for saved in done.saved.iter().rev() {
             carry_out(machine, journal, &applied, &put_back(saved), &mut report);
         }
-        for command in &done.undo {
-            carry_out(machine, journal, &applied, &command.command(), &mut report);
+        if done.started {
+            for command in &done.undo {
+                carry_out(machine, journal, &applied, &command.command(), &mut report);
+            }
         }
     }
     let ending = if report.complete() { "undone".to_string() } else { format!("undone, with {} failures", report.failures.len()) };
@@ -238,33 +287,45 @@ pub fn undo(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, app
     report
 }
 
-/// At start: if a plan was applied and never kept (wickd stopped while it
-/// waited), undo it now. `find_way` turns the recorded job and way ids back
-/// into the way's declaration, so the machine checks undo commands against
-/// it like any other. Returns the plan id and how the undo went.
+/// At start (or after a panic during apply): if a plan was applied and
+/// never kept, undo it now. `find_way` turns the recorded job and way ids
+/// back into the way's declaration, so the machine checks undo commands
+/// against it like any other. A record that cannot be used is moved aside,
+/// never left to be overwritten, and journaled.
 pub fn recover(
     machine: &dyn Machine,
     journal: &mut Journal,
     pending: &Pending,
     find_way: &dyn Fn(&str, &str) -> Option<WayAbout>,
-) -> Option<(String, UndoReport)> {
-    let path = pending.path.as_ref()?;
-    let text = match read_own(path, LONGEST_RECORD) {
-        Ok(Some(text)) => text,
-        Ok(None) => return None,
-        Err(why) => return Some(("unknown".into(), UndoReport { failures: vec![why] })),
+    why: &str,
+) -> Recovery {
+    let Some(path) = pending.path.as_ref() else { return Recovery::Nothing };
+    let record = match read_own(path, pending.limit) {
+        Ok(None) => return Recovery::Nothing,
+        Ok(Some(text)) => serde_json::from_str::<Record>(&text).map_err(|e| format!("The pending record cannot be read: {e}.")),
+        Err(why) => Err(why),
     };
-    let record: Record = match serde_json::from_str(&text) {
-        Ok(record) => record,
-        Err(e) => return Some(("unknown".into(), UndoReport { failures: vec![format!("The pending record cannot be read: {e}.")] })),
-    };
-    let Some(about) = find_way(&record.job, &record.way) else {
-        let why = format!("The pending record names {} ({} way), which this wickd does not have.", record.job, record.way);
-        return Some((record.plan, UndoReport { failures: vec![why] }));
-    };
-    let applied = Applied { plan: record.plan.clone(), about, done: record.done };
-    let report = undo(machine, journal, pending, applied, "wickd stopped before anyone pressed Keep");
-    Some((record.plan, report))
+    let found = record.and_then(|record| match find_way(&record.job, &record.way) {
+        Some(about) => Ok((record, about)),
+        None => Err(format!("The pending record names {} ({} way), which this wickd does not have.", record.job, record.way)),
+    });
+    match found {
+        Ok((record, about)) => {
+            let applied = Applied { plan: record.plan.clone(), about, done: record.done };
+            let report = undo(machine, journal, pending, applied, why);
+            Recovery::Undone { plan: record.plan, report }
+        }
+        Err(problem) => {
+            let kept_at = pending.unrecovered_path().unwrap_or_else(|| path.clone());
+            let moved = std::fs::rename(path, &kept_at).map_err(|e| format!(" It could not be moved aside either ({e})."));
+            let says = format!("{problem}{}", moved.err().unwrap_or_default());
+            let _ = journal.note(
+                "-",
+                &format!("a change from before a stop could not be undone: {says} The record is kept at {}.", kept_at.display()),
+            );
+            Recovery::Unrecoverable { why: says, kept_at }
+        }
+    }
 }
 
 fn run_step(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, applied: &mut Applied, step: &Step) -> Result<(), String> {
@@ -279,8 +340,17 @@ fn run_step(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, app
                 done.saved.push(SavedFile { path: path.clone(), old, secret: command.holds_a_secret() });
             }
         }
-        pending.save(applied).map_err(|why| format!("the undo record could not be saved, so nothing more was run: {why}"))?;
+        if let Err(why) = pending.save(applied) {
+            // This command never runs, so its file has nothing to put back.
+            if matches!(command, Command::WriteFile { .. } | Command::RemoveFile { .. }) {
+                applied.done.last_mut().and_then(|done| done.saved.pop());
+            }
+            return Err(format!("the undo record could not be saved, so nothing more was run: {why}"));
+        }
         let _ = journal.note(&applied.plan, &format!("ran: {}", command.short()));
+        if let Some(done) = applied.done.last_mut() {
+            done.started = true;
+        }
         machine.run(&applied.about, command)?;
     }
     Ok(())
@@ -306,7 +376,7 @@ fn carry_out(machine: &dyn Machine, journal: &mut Journal, applied: &Applied, co
 mod tests {
     use super::*;
     use crate::simulated::Simulated;
-    use wick_core::Allow;
+    use wick_core::{Allow, Change};
 
     const TEST: WayAbout = WayAbout {
         job: "test",
@@ -315,16 +385,17 @@ mod tests {
         trade_off: "",
         reads: &[],
         changes: &[
-            Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
-            Allow::Program { program: "nmcli", args: &["connection", "up", "*"] },
-            Allow::File { path: "/etc/hostapd/*.conf" },
-            Allow::File { path: "/etc/NetworkManager/dnsmasq-shared.d/*.conf" },
+            Change::high(Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] }, "restarts"),
+            Change::high(Allow::Program { program: "nmcli", args: &["connection", "up", "*"] }, "restarts"),
+            Change::high(Allow::File { path: "/etc/hostapd/*.conf" }, "sets the radio"),
+            Change::low(Allow::File { path: "/etc/NetworkManager/dnsmasq-shared.d/*.conf" }, "writes a list"),
         ],
         needs: &[],
         source: "",
     };
 
     const CONF: &str = "/etc/hostapd/wlp3s0.conf";
+    const LIMIT: usize = 4 * 1024 * 1024;
     const SNIPPET: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf";
 
     fn restart() -> Command {
@@ -434,13 +505,14 @@ mod tests {
         let board = Simulated::new();
         let before = board.file(CONF);
         let mut journal = Journal::in_memory();
-        let done = applied(&board, &mut journal, &Pending::in_file(record.clone()));
+        let done = applied(&board, &mut journal, &Pending::in_file(record.clone(), LIMIT));
         assert!(record.exists(), "the undo record is on disk while the plan waits for keep");
         drop(done); // wickd stops: the Applied value in memory is lost.
 
         let find = |job: &str, way: &str| (job == "test" && way == "test").then_some(TEST);
-        let recovered = recover(&board, &mut journal, &Pending::in_file(record.clone()), &find);
-        assert!(recovered.is_some_and(|(plan, report)| plan == "p-1" && report.complete()));
+        let recovered =
+            recover(&board, &mut journal, &Pending::in_file(record.clone(), LIMIT), &find, "wickd stopped before anyone pressed Keep");
+        assert!(matches!(recovered, Recovery::Undone { ref plan, ref report } if plan == "p-1" && report.complete()));
         assert_eq!(board.file(CONF), before, "the old file is back");
         assert!(!record.exists(), "the record is gone once undone");
         assert!(journal.recent(100).join("\n").contains("wickd stopped before anyone pressed Keep"));
@@ -452,7 +524,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let folder = std::env::temp_dir().join(format!("wick-pending-mode-{}", std::process::id()));
         let record = folder.join("pending-apply.json");
-        applied(&Simulated::new(), &mut Journal::in_memory(), &Pending::in_file(record.clone()));
+        applied(&Simulated::new(), &mut Journal::in_memory(), &Pending::in_file(record.clone(), LIMIT));
         let mode = std::fs::metadata(&record).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         assert_eq!(mode, 0o600);
         let _ = std::fs::remove_dir_all(&folder);
@@ -460,7 +532,35 @@ mod tests {
 
     #[test]
     fn with_no_record_there_is_nothing_to_recover() {
-        let pending = Pending::in_file(std::env::temp_dir().join("wick-no-such-pending.json"));
-        assert!(recover(&Simulated::new(), &mut Journal::in_memory(), &pending, &|_, _| None).is_none());
+        let pending = Pending::in_file(std::env::temp_dir().join("wick-no-such-pending.json"), LIMIT);
+        assert_eq!(recover(&Simulated::new(), &mut Journal::in_memory(), &pending, &|_, _| None, "test"), Recovery::Nothing);
+    }
+
+    #[test]
+    fn a_record_too_big_to_read_back_stops_the_apply_before_the_next_command() {
+        let folder = std::env::temp_dir().join(format!("wick-pending-big-{}", std::process::id()));
+        let record = folder.join("pending-apply.json");
+        let tiny = Pending::in_file(record.clone(), 64);
+        let board = Simulated::new();
+        let failure = apply(&board, &mut Journal::in_memory(), &tiny, "p-1", &TEST, &wifi_plan()).err();
+        assert!(failure.is_some_and(|f| f.says.contains("larger than wickd reads back after a crash")));
+        assert!(board.ran().is_empty(), "nothing ran, because a crash could not have been undone");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_unreadable_record_is_moved_aside_and_never_overwritten() {
+        let folder = std::env::temp_dir().join(format!("wick-pending-broken-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let record = folder.join("pending-apply.json");
+        assert!(std::fs::write(&record, "{ broken").is_ok());
+        let pending = Pending::in_file(record.clone(), LIMIT);
+        let mut journal = Journal::in_memory();
+        let found = recover(&Simulated::new(), &mut journal, &pending, &|_, _| None, "test");
+        let kept = folder.join("pending-apply.unrecovered.json");
+        assert!(matches!(&found, Recovery::Unrecoverable { kept_at, .. } if *kept_at == kept));
+        assert!(!record.exists() && std::fs::read_to_string(&kept).is_ok_and(|t| t == "{ broken"));
+        assert!(journal.recent(5).join("\n").contains("could not be undone"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

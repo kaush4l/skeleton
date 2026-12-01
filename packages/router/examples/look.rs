@@ -27,7 +27,7 @@ fn main() {
         }
     }
 
-    let mut wifi = wick_router::concepts::wireless_network::concept();
+    let mut wifi = wick_router::jobs::wireless_network::concept();
     wifi.probe(&|thing| board.has(thing));
     wifi.adopt(&mut |way, look| board.look(way, look));
     wifi.look(&mut |way, look| board.look(way, look));

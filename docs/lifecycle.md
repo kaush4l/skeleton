@@ -11,8 +11,22 @@ Every job follows the same six stages:
 
 This page says, for each stage, what happens, which function does it and in which file, so a new
 developer can follow one change through the whole program. The running app shows the same view at
-`/lifecycle`, built from `file!()` constants in each file (`SOURCE`), so it cannot drift from the
-code; while a plan is in flight it marks the stage that plan has reached.
+`/lifecycle`, with the job and way rows filled in for every built job and its active way, and the
+stage a plan in flight has reached.
+
+**How this page is kept true.** The stage tables below are not typed by hand: they are made from
+one list in the code, `PLACES` in [`server/src/places.rs`](../server/src/places.rs), which the
+`/lifecycle` page is drawn from too. Two tests in that file fail when the code and this page part
+ways: `every_function_named_is_in_its_file` finds `fn <name>` in the named file for every function
+listed (and in every built job's and way's own file for the "each job" and "each way" rows), and
+`the_lifecycle_doc_matches_the_code` checks that the part of this page between the two markers is
+exactly what the list makes. When you move or rename a function, change `PLACES`, run the tests,
+and paste the tables the failing test prints.
+
+The "each job" and "each way" functions (`Job::fields`, `Job::take`, `Job::check`, `Way::looks`,
+`Way::see`, `Way::check`, `Way::plan`) have no default in core: every job and every way writes
+them in its own file, even when there is nothing to do (an empty form, an empty plan), so each
+row points at real code.
 
 Words in **bold** are in [`GLOSSARY.md`](../GLOSSARY.md).
 
@@ -20,122 +34,160 @@ Words in **bold** are in [`GLOSSARY.md`](../GLOSSARY.md).
 
 | Part | Folder | Holds |
 |---|---|---|
-| core | `core/` (`wick-core`) | the `Job` and `Way` traits, the reach rules, plans, the keeper, screens. No input or output. |
+| core | `core/` (`wick-core`) | the `Job` and `Way` traits, the reach rules and impact, plans, the keeper and the stages, screens. No input or output. |
 | router package | `packages/router/` (`wick-router`) | `Concept` (a job with its ways), the jobs, the machine and its two adapters, the applier, the journal |
-| server | `server/` (`wickd`) | the guard, pages, the JSON API, MCP, the server's `Lifecycle`, the tick |
+| server | `server/` (`wickd`) | the guard, pages, the JSON API, MCP, the server's `Lifecycle`, the list of places, the tick |
 
 ## Before any stage: the guard
 
-Every request passes `guard::gate` (`server/src/guard.rs`) first. It refuses a foreign `Host`
-(421), a foreign or `null` `Origin` (403), a cross-site POST (403), and anything without a login
-(pages) or the bearer token (MCP, and the API without a login). Only `/login`, `/style.css` and
-`/keep.js` are public. Then the handler runs, and every handler goes through one object:
-`Lifecycle` (`server/src/lifecycle.rs`), so a person and an agent meet exactly the same rules.
+Every request passes `guard::gate` (`server/src/guard.rs`) first. Each new connection first takes
+one of its address's few slots (`Slots`); more are closed as they open. Then the guard refuses a
+foreign `Host` (421), a foreign or `null` `Origin` (403), a cross-site POST (403), and anything
+without a login (pages) or the bearer token (MCP, and the API without a login). Only `/login`,
+`/style.css` and `/keep.js` are public. Logins and tokens have their own limits, per address and
+overall. Then the handler runs, and every handler goes through one object: `Lifecycle`
+(`server/src/lifecycle.rs`), so a person and an agent meet exactly the same rules.
 
 ## The stages
 
+<!-- stages: made by markdown() in server/src/places.rs; a test checks this part -->
 ### 1. Look
+
+Read what the machine is doing now, through the active way. Only the questions the way declared are asked.
 
 | Who | Function | File |
 |---|---|---|
-| server | `Lifecycle::look` (reuses a look younger than the `look_cache_seconds` parameter), `Lifecycle::screen` | `server/src/lifecycle.rs` |
-| router | `Concept::look` → `Holding::look_with`: ask the active way's questions in rounds (at most `LOOK_ROUNDS`) | `packages/router/src/concept.rs` |
+| server | `Lifecycle::look`, `Lifecycle::screen`: reuse a look younger than look_cache_seconds, or look again; draw the page | `server/src/lifecycle.rs` |
+| router | `Concept::look`: ask the active way's questions, in rounds (at most LOOK_ROUNDS) | `packages/router/src/concept.rs` |
 | core | `reach::check_look`: a question the way did not declare is never asked | `core/src/reach.rs` |
-| way | `Way::looks`, `Way::see` | the way's file, e.g. `concepts/wireless_network/hostapd.rs` |
-| router | `Machine::look` → `admit_look` (the declaration, checked again), then `Linux` runs the program (argv, clean environment, time and size limits) or reads the file; `Simulated` answers from fixtures | `packages/router/src/machine.rs`, `linux.rs`, `simulated.rs` |
-| core | `screen::concept_screen`: ways, facts, form, declaration, what was read, guide | `core/src/screen.rs` |
+| each way | `Way::looks`, `Way::see`: what to read; what the answers mean for the job, and for the way alone | the way's file |
+| router | `Machine::look`, `machine::admit_look`: the declaration checked again, then Linux runs the program or reads the file (simulated: the recordings) | `packages/router/src/machine.rs` |
+| core | `screen::job_screen`: ways, facts, form, declaration with each change's impact, what was read, guide | `core/src/screen.rs` |
 
 ### 2. Choose
 
+The owner (on a page) or an agent (through MCP) changes the settings. Every typed value is checked for shape first.
+
 | Who | Function | File |
 |---|---|---|
-| server | `pages::propose` (`POST /c/{job}`, CSRF checked) or the MCP tool `propose` (`mcp::propose`) | `server/src/pages.rs`, `server/src/mcp.rs` |
-| job | `Job::fields`: what the form shows | the job's `mod.rs` |
-| core | `Changes::check`, `Field::accept`: known keys, right shape, bounded length | `core/src/concept.rs`, `core/src/field.rs` |
+| server | `pages::propose`: POST /c/{job}, with its CSRF token | `server/src/pages.rs` |
+| server | `mcp::propose`: the MCP tool propose | `server/src/mcp.rs` |
+| each job | `Job::fields`, `Job::take`: what the form shows; put the typed values into a copy of the settings | the job's `mod.rs` |
+| core | `Changes::check`: known keys only, the last value of a repeated key | `core/src/job.rs` |
+| core | `Field::accept`: the right shape and a bounded length, one spelling per kind | `core/src/field.rs` |
 
 ### 3. Check
 
+The job and the way list problems in plain words. A plan with problems cannot run.
+
 | Who | Function | File |
 |---|---|---|
-| job | `Job::take` (values into a copy of the settings), `Job::check` | the job's `mod.rs` |
-| way | `Way::check`: what this way cannot do | the way's file |
-| core | `Proposal::new`: a proposal with problems carries no plan and no settings | `core/src/concept.rs` |
+| router | `Concept::propose`: the job's and the way's checks, then the way's plan; a way switch is refused | `packages/router/src/concept.rs` |
+| each job | `Job::check`: rules for every way | the job's `mod.rs` |
+| each way | `Way::check`: what this way cannot do | the way's file |
+| core | `Proposal::new`: a proposal with problems carries no plan and no settings | `core/src/job.rs` |
 
 ### 4. Plan
 
+The way writes the steps: a sentence, the exact commands and how to undo them. Core rates each step's impact from the way's declaration.
+
 | Who | Function | File |
 |---|---|---|
-| way | `Way::plan(old, new, seen)`: steps with a sentence, argv commands, undo commands, a notice, an impact | the way's file |
-| core | `Proposal::from_way` → `reach::refused_commands`: undeclared commands, or a secret on a command line, are problems | `core/src/concept.rs`, `core/src/reach.rs` |
-| server | `Lifecycle::propose`: stores the plan under a random, single-use id; `Lifecycle::plan_screen` → `screen::proposal_screen` | `server/src/lifecycle.rs`, `core/src/screen.rs` |
+| each way | `Way::plan`: steps: a sentence, argv commands, undo commands, a notice | the way's file |
+| core | `Proposal::from_way`, `Proposal::changing_advanced`: rate each step from the declaration; a changed advanced setting is high impact | `core/src/job.rs` |
+| core | `reach::refused_commands`, `reach::impact_of`: undeclared commands and secrets on command lines are problems; a command's impact is its declared change's | `core/src/reach.rs` |
+| server | `Lifecycle::propose`, `Lifecycle::plan_screen`: a random, single-use, short-lived plan id; the plan page | `server/src/lifecycle.rs` |
+| core | `screen::proposal_screen`: every step, its impact, its commands and its undo; Apply, Approve or why not | `core/src/screen.rs` |
 
 ### 5. Apply
 
-| Who | Function | File |
-|---|---|---|
-| server | `pages::act` (`POST /plans/{id}/apply`) or MCP `apply` → `Lifecycle::apply`: observe mode refuses; too-old plans refuse; another change in flight refuses; an agent's high-impact plan waits for the owner | `server/src/pages.rs`, `server/src/mcp.rs`, `server/src/lifecycle.rs` |
-| core | `Keeper::handle(Event::Apply)` → `Order::RunSteps` | `core/src/keep.rs` |
-| router | `applier::apply`: journal first; before each command, the pending record on disk; a copy of every file it writes or removes; on a failure, undo at once | `packages/router/src/applier.rs` |
-| router | `Machine::run` → `admit_command`, then the command | `packages/router/src/machine.rs`, `linux.rs` |
-| router | `Journal::note`: one line per event, secrets hidden, control characters removed | `packages/router/src/journal.rs` |
-
-### 6. Keep, or undo
+The steps run through the machine, in order. A copy of every file is kept first; a failure undoes everything at once.
 
 | Who | Function | File |
 |---|---|---|
-| server | `Lifecycle::keep`: `Keeper` says `SaveSettings`; the job's settings file is written (owner-only) and loaded; the pending record is cleared | `server/src/lifecycle.rs` |
-| server | `Lifecycle::undo` (anyone may undo), `Lifecycle::tick` (once a second from the task in `server/src/main.rs`) | `server/src/lifecycle.rs`, `server/src/main.rs` |
-| core | `Keeper::handle(Event::Keep { now })`, `Event::Tick { now }`: the deadline (`keep_window_seconds`, 90 s by default) | `core/src/keep.rs` |
-| router | `applier::undo`: newest step first; files put back first, then undo commands; keeps going on a failure and reports it | `packages/router/src/applier.rs` |
+| server | `pages::apply`, `pages::act`: POST /plans/{id}/apply (and /approve), with its CSRF token | `server/src/pages.rs` |
+| server | `mcp::apply`: the MCP tool apply | `server/src/mcp.rs` |
+| server | `Lifecycle::apply`, `Lifecycle::run`: mode, blocking problems, age, one change at a time, the agent's rules; a panic is undone from the record | `server/src/lifecycle.rs` |
+| core | `Keeper::handle`: Apply, then Applied or ApplyFailed | `core/src/keep.rs` |
+| router | `applier::apply`: journal first; the undo record before each command; a copy of each file; undo at once on a failure | `packages/router/src/applier.rs` |
+| router | `Machine::run`, `machine::admit_command`: the declaration checked again, then the command | `packages/router/src/machine.rs` |
+| router | `Journal::note`: one line per event, secrets hidden, the file rotated at its size limit | `packages/router/src/journal.rs` |
+
+### 6. Keep or undo
+
+The owner has a short time to press Keep. Without it, every step is undone, newest first.
+
+| Who | Function | File |
+|---|---|---|
+| server | `Lifecycle::keep`, `Lifecycle::undo`, `Lifecycle::tick`: Keep saves the settings and removes the record, or undoes the change if it cannot; Undo; the deadline | `server/src/lifecycle.rs` |
+| server | `tick_forever`: tell the lifecycle the time once a second | `server/src/main.rs` |
+| core | `Keeper::handle`: Keep in time, Undo, or Tick past the keep window's deadline | `core/src/keep.rs` |
+| router | `applier::undo`, `applier::recover`: newest step first, files back before undo commands; after a crash or a panic, from the record | `packages/router/src/applier.rs` |
+
+<!-- end of the stages -->
 
 ## A worked example: a new Wi-Fi channel
 
 1. The owner opens `/c/wireless-network`. `Lifecycle::screen` looks through the active way,
-   `hostapd`: `iw dev`, then (round two, now that the radio `wlp3s0` is known) `hostapd_cli -i
-   wlp3s0 status`, `hostapd_cli -i wlp3s0 all_sta`, `iw dev wlp3s0 station dump` and
-   `/etc/hostapd/wlp3s0.conf`. As a normal user `hostapd_cli` fails, so the page says it read from
-   `iw` instead.
+   `hostapd`: `iw dev` first; then, once the radio `wlp3s0` is known (from the settings, or from
+   `iw dev` when the settings name none), `hostapd_cli -i wlp3s0 status`, `hostapd_cli -i wlp3s0
+   all_sta`, `iw dev wlp3s0 station dump` and `/etc/hostapd/wlp3s0.conf`. As a normal user
+   `hostapd_cli` fails, so the page says it read from `iw` instead. The hostapd file is this way's
+   own fact; the bridge it names is this way's own setting (`way_settings` in the settings file).
 2. The owner picks channel 36 and presses "Check and show the plan". The form posts to
    `POST /c/wireless-network` with its CSRF token.
 3. `Changes::check` accepts `channel=36` (one of the offered choices). `WirelessNetwork::take` puts
    it into a copy of the settings; `check` finds nothing wrong (36 is a 5 GHz channel, 80 MHz
    fits its block); `Hostapd::check` finds a password and a bridge.
 4. `Hostapd::plan` renders the whole hostapd file (`channel=36`,
-   `vht_oper_centr_freq_seg0_idx=42`, the same for `he_`) and returns one high-impact step:
-   write `/etc/hostapd/wlp3s0.conf` (password marked secret), then
+   `vht_oper_centr_freq_seg0_idx=42`, the same for `he_`) and returns one step: write
+   `/etc/hostapd/wlp3s0.conf` (password marked secret), then
    `systemctl restart hostapd@wlp3s0.service`; undo: `systemctl restart hostapd@wlp3s0.service`
-   after the old file is put back. `refused_commands` finds both commands declared.
+   after the old file is put back. `Proposal::from_way` finds both commands declared and rates the
+   step high impact, because the declaration rates both the file and the restart high.
 5. The browser lands on `/plans/p-...`: the sentence, the notice ("Wi-Fi devices drop for about
    5 s ..."), the file with `wpa_passphrase=(hidden)`, the restart, the undo.
 6. In apply mode the owner presses Apply. The applier journals, writes the pending record, keeps
-   a copy of the old file, writes the new one, restarts hostapd, and the keeper starts its 90 s.
-   Every page now shows "Keep them? 87 s left".
-7. The owner rejoins the Wi-Fi and presses Keep within the time. `Lifecycle::keep` saves
-   `wireless-network.json` (mode 0600), loads it into the job, clears the pending record and
-   journals "kept by the owner". If nobody presses Keep, `tick` undoes it: the old file goes back
-   and hostapd restarts.
+   a copy of the old file, writes the new one, restarts hostapd, and the keeper starts the keep
+   window (90 seconds unless `keep_window_seconds` says otherwise). Every page now shows
+   "Keep them? 87 s left".
+7. The owner rejoins the Wi-Fi and presses Keep within the time. `Lifecycle::keep` writes
+   `wireless-network.json` (mode 0600), then removes the pending record, and journals "kept by the
+   owner". If either cannot be done, the change is undone instead and the old settings stay, so
+   the machine and the settings file never disagree. If nobody presses Keep, `tick` undoes it: the
+   old file goes back and hostapd restarts.
 
-## When wickd stops before Keep (a crash or a power cut)
+## When wickd stops before Keep (a crash or a power cut), or an apply panics
 
 The applier wrote `pending-apply.json` (owner-only, in the state folder, by default
 `/var/lib/wick/`) before every command: the plan id, the job and way ids, each step's undo
-commands and the old content of every file it changed. On the next start, `Lifecycle::start`
-calls `applier::recover` before anything else; it finds the way again with
-`registry::find_way`, undoes every step (the machine still checks each command against the way's
-declaration), journals "undo, because wickd stopped before anyone pressed Keep", and removes the
-record. A change nobody kept never outlives the program that was waiting for Keep.
+commands and the old content of every file it changed. The record can never be larger than what
+can be read back: a step that would make it larger fails before its command runs.
+
+On the next start, `Lifecycle::start` calls `applier::recover` before anything else; it finds the
+way again with `registry::find_way`, undoes every step (the machine still checks each command
+against the way's declaration), journals "undo, because wickd stopped before anyone pressed Keep",
+and removes the record. A change nobody kept never outlives the program that was waiting for Keep.
+`Lifecycle::run` does the same, at once, when the apply itself stops on a panic.
+
+When the record cannot be used (unreadable, broken, or naming a way this wickd does not have),
+nothing is guessed: it is moved to `pending-apply.unrecovered.json`, the journal says so, and
+applying stays off, with the reason on every page, until the owner has checked the machine and
+removed that file. The same happens when some undo commands failed.
 
 ## When an agent asks (MCP)
 
 1. `propose` (`mcp::propose` → `Lifecycle::propose` with `Actor::Agent`): the same checks and the
    same plan as a person; the reply lists each step's impact and exact commands.
 2. `apply` of a **low-impact** plan the agent proposed itself, with a token whose scope is
-   `apply` and whose autonomy is `low` (the defaults in `wickd.json`): it runs, and the agent may
-   `keep` it.
-3. `apply` of a **high-impact** plan (any step without `.low_impact()`): nothing runs.
-   `Lifecycle::apply` marks the plan "waiting for the owner", journals it, and returns
-   `WaitingForOwner`. Every page shows a banner, "An agent asks to change ...".
+   `apply` and whose autonomy is `low`: it runs, and the agent may `keep` (or `undo`) it. Only one
+   change is in flight at a time, and after an agent's change ends it must wait
+   `agent_apply_pause_seconds` (300 by default) before applying another.
+3. `apply` of a **high-impact** plan (any step whose commands the way's declaration rates high,
+   such as restarting the home network or the radio, or any change to an advanced setting):
+   nothing runs. `Lifecycle::apply` marks the plan "waiting for the owner", journals it, and
+   returns `WaitingForOwner`. Every page shows a banner, "An agent asks to change ...".
 4. The owner reads the plan and presses "Approve and apply" (`POST /plans/{id}/approve`, login and
    CSRF required; the MCP token cannot reach it). `Lifecycle::approve` runs it as the owner's.
-5. Only the owner can keep it: the agent's `keep` is refused. Anyone, the agent included, may
-   `undo`. Every MCP call is in the journal.
+5. Only the owner can keep it, and an agent may undo only its own changes. Every MCP tool call is
+   in the journal, with the caller's address, the job or plan it names, and what happened.

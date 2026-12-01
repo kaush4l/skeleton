@@ -25,21 +25,27 @@ Every chapter follows the same order, so you always know where to look.
 ## The words
 
 - A **job** is one thing a router does: run the Wi-Fi, hand out addresses,
-  keep a road map. Each job has one page. The code calls a job a concept.
+  keep a road map. Each job has one page. (The code holds each job, with its ways and settings, in a `Concept`.)
 - A **way** is one program that can do a job. The Wi-Fi can be run by
   hostapd or by NetworkManager's hotspot. The page lists every way, says
   which one is in use, and what each one needs to be installed.
 - A **setting** is something you choose: a network name, a channel.
 - A **parameter** is a number that tunes how a job behaves: how many devices
   may join at once, where a "strong" Wi-Fi signal starts. Parameters live
-  under **Advanced details** on each page. Every parameter has a unit, a
-  default and a range, and none is hidden in the code.
+  under **Advanced details** on each page (the server's own are on "How a
+  change happens"). Every parameter has a unit, a default and a range.
+  Numbers that are facts, not choices (a country's channel list, the
+  longest network name the Wi-Fi standard allows), are named constants in
+  the code with a comment saying where they come from.
 - A **plan** is the list of steps that would make the router match your
   settings. Nothing runs until you press Apply.
 - **Impact** says how much harm a step could do if it were wrong. A
-  **low-impact** step cannot cut anyone off or open the router up (adding a
-  fixed address). A **high-impact** step could (changing the Wi-Fi password,
-  restarting the radio, changing a road).
+  **low-impact** step cannot cut anyone off or open the router up, whatever
+  its value (dnsmasq re-reading its list of fixed addresses). A
+  **high-impact** step could (changing the Wi-Fi password, restarting the
+  radio or the home network, changing a road). The plan does not choose:
+  each command a way may run is rated in its declaration (shown on the
+  page), and a step is as risky as its riskiest command.
 
 ## The lifecycle
 
@@ -55,7 +61,7 @@ Every change, on every page, goes through the same six stages.
 5. **Apply.** The steps run in order. Before a file is changed, a copy of
    the old one is kept. If any step fails, everything done so far is undone
    at once.
-6. **Keep or undo.** You have 90 seconds (the server parameter
+6. **Keep or undo.** You have the keep window (90 seconds unless changed; the server parameter
    `keep_window_seconds`) to press **Keep**. If you do not, every step is
    undone, newest first. This is what saves you when a change cuts you off:
    you cannot press Keep, so the router puts itself back.
@@ -84,7 +90,7 @@ flight has got to.
 An AI agent can use the same lifecycle through the router's MCP endpoint,
 with the same checks and plans. It may apply low-impact plans itself. A plan
 with any high-impact step waits on the page until you approve it, and then
-gets the usual 90 seconds to keep or undo.
+gets the usual keep window to keep or undo.
 
 ## Jobs that are not built yet
 

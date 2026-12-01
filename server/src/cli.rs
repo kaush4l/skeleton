@@ -49,8 +49,8 @@ wickd: router software you can read.
       --settings  the settings folder (default /etc/wick; with the simulated
                   machine, a folder in the system's temporary folder)
       --listen    an address to listen on; repeat for more. Only loopback,
-                  private home-network and Tailscale addresses are allowed.
-                  (default 127.0.0.1:8088)
+                  private addresses on the home network's interfaces and
+                  Tailscale's are allowed (default 127.0.0.1:8088)
       --machine   linux drives this computer; simulated answers from outputs
                   recorded on the router board (default linux)
       --mode      observe (look and plan only) or apply (overrides wickd.json)
@@ -61,7 +61,8 @@ wickd: router software you can read.
       not shown; only its Argon2id hash is stored, in wickd.json.
 
   wickd token [--settings DIR] [--scope read|plan|apply]
-      Make a new MCP token, show it once, and store only its hash.
+      Make a new MCP token, show it once, and store only its hash. The
+      scope is read (look only) unless you say plan or apply.
 ";
 
 /// Read the arguments (without the program name).
@@ -73,7 +74,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         _ => None,
     };
     let mut serve = Serve { settings: None, listen: Vec::new(), machine: MachineKind::Linux, mode: None, dev: false };
-    let mut scope = "apply".to_string();
+    let mut scope = "read".to_string();
     while let Some(word) = words.next() {
         let mut value = |name: &str| words.next().cloned().ok_or_else(|| format!("{name} needs a value after it."));
         match word.as_str() {
@@ -146,5 +147,6 @@ mod tests {
     fn subcommands_take_their_own_flags() {
         assert_eq!(parse(&words("password --settings /etc/wick")), Ok(Command::Password { settings: Some("/etc/wick".into()) }));
         assert_eq!(parse(&words("token --scope plan")), Ok(Command::Token { settings: None, scope: "plan".into() }));
+        assert_eq!(parse(&words("token")), Ok(Command::Token { settings: None, scope: "read".into() }), "least power by default");
     }
 }

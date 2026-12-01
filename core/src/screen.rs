@@ -3,17 +3,20 @@
 //! A job draws only its own facts ([`crate::Job::page`]). Everything around
 //! them is the same for every job, so it is built once here:
 //!
-//! - [`concept_screen`]: the title; how the job can be done (its ways, which
+//! - [`job_screen`]: the title; how the job can be done (its ways, which
 //!   one is active, what each needs and costs); the facts; the settings form
 //!   (basic fields first, advanced ones and parameters below); what the
-//!   active way may read and change on the machine (from its declaration);
-//!   what was read just now; and the job's chapter of the guide.
+//!   active way may read and change on the machine (from its declaration,
+//!   each change with its impact); what was read just now; and the job's
+//!   chapter of the guide.
 //! - [`proposal_screen`]: the problems, or the plan: each step's sentence,
-//!   its impact and, under it, the exact commands and how they are undone.
+//!   its impact and, under it, the exact commands and how they are undone;
+//!   then what may be done with it ([`Offer`]: apply, approve, or why not).
 //! - [`keep_banner`] and [`approval_banner`]: shown on every page while a
 //!   change waits for Keep, or an agent's change waits for the owner.
-//! - [`lifecycle_screen`]: the whole flow, look to keep, and for each stage
-//!   which function in which file does it.
+//! - [`lifecycle_screen`]: the whole flow, look to keep, for each stage
+//!   which function in which file does it (the list itself is the server's,
+//!   `server/src/places.rs`), and the server parameters in use.
 //! - [`not_built_screen`], [`overview_screen`] and [`message_screen`].
 //!
 //! These are plain functions from values to a [`Node`] tree, so they are
@@ -22,15 +25,20 @@
 use serde::Serialize;
 
 use crate::action::Action;
-use crate::concept::{About, Answer, Answers, Proposal, WayAbout, WayStatus};
 use crate::field::Field;
+use crate::job::{About, Answer, Answers, Proposal, WayAbout, WayStatus};
+use crate::keep::Stage;
 use crate::node::{ColumnName, Node, Status};
+use crate::parameter::Parameter;
 use crate::plan::{Command, Impact, Step};
-use crate::reach::Allow;
+use crate::reach::{Allow, Change};
+
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
 
 /// A job's page: who it is, its ways, what it sees, its form, its reach,
 /// what was read, and its guide.
-pub fn concept_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields: Vec<Field>, answers: &Answers) -> Node<Action> {
+pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields: Vec<Field>, answers: &Answers) -> Node<Action> {
     let active = ways.iter().find(|w| w.active && w.missing.is_empty());
     let mut children = vec![header(about), ways_card(ways)];
     match active {
@@ -44,7 +52,7 @@ pub fn concept_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fie
         children.push(Node::card(vec![
             Node::heading("Change settings"),
             Node::muted("Nothing runs yet. You will see the plan, with every command, before anything changes."),
-            Node::Form { on_submit: Action::Propose { concept: about.id.to_string() }, fields, submit: "Check and show the plan".into() },
+            Node::Form { on_submit: Action::Propose { job: about.id.to_string() }, fields, submit: "Check and show the plan".into() },
         ]));
     }
     if let Some(way) = active {
@@ -57,11 +65,20 @@ pub fn concept_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fie
     Node::column(children)
 }
 
-/// The reply to a settings change: problems, or the plan.
-///
-/// `apply` says whether Apply may be offered, or why not (observe mode, or
-/// another change still in flight).
-pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, apply: Result<(), String>) -> Node<Action> {
+/// What a plan page offers under the plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Apply it; then Keep within this many seconds (the keep window).
+    Apply { keep_seconds: u64 },
+    /// An agent asked for it and it waits for the owner: approve and apply.
+    Approve { keep_seconds: u64 },
+    /// Apply is off, and why (observe mode, another change in flight...).
+    Off(String),
+}
+
+/// The reply to a settings change: problems, or the plan, and what may be
+/// done with it.
+pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer: Offer) -> Node<Action> {
     let mut children = vec![Node::title(format!("Plan: {}", about.title))];
     if !proposal.is_ready() {
         children.push(problems_card(proposal));
@@ -78,10 +95,19 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, apply:
     if let Some(way) = proposal.way() {
         children.push(Node::muted(format!("Done the {} way.", way.title)));
     }
+    if !proposal.advanced_changes().is_empty() {
+        children.push(Node::card(vec![
+            Node::row(vec![Node::badge("high impact", Status::Warning), Node::heading("Changes advanced settings")]),
+            Node::body(format!(
+                "It changes {}. Parameters and safety switches hold the limits everything else is checked against, so an agent's change to them waits for the owner.",
+                proposal.advanced_changes().join(", ")
+            )),
+        ]));
+    }
     for (number, step) in steps.iter().enumerate() {
         children.push(step_card(number + 1, step));
     }
-    children.push(apply_card(steps.is_empty(), plan_id, apply));
+    children.push(offer_card(steps.is_empty(), plan_id, offer));
     children.push(back_link(about));
     Node::column(children)
 }
@@ -152,51 +178,10 @@ pub fn message_screen(title: &str, says: &str, status: Status) -> Node<Action> {
     Node::column(vec![Node::title(title), Node::card(vec![Node::badge(word, status), Node::body(says)])])
 }
 
-/// The stages of the lifecycle, in order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Phase {
-    Look,
-    Choose,
-    Check,
-    Plan,
-    Apply,
-    Keep,
-}
-
-impl Phase {
-    pub const ALL: [Phase; 6] = [Phase::Look, Phase::Choose, Phase::Check, Phase::Plan, Phase::Apply, Phase::Keep];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Phase::Look => "Look",
-            Phase::Choose => "Choose",
-            Phase::Check => "Check",
-            Phase::Plan => "Plan",
-            Phase::Apply => "Apply",
-            Phase::Keep => "Keep or undo",
-        }
-    }
-
-    pub fn says(self) -> &'static str {
-        match self {
-            Phase::Look => "Read what the machine is doing now, through the active way. Only the questions the way declared are asked.",
-            Phase::Choose => {
-                "The owner (on a page) or an agent (through MCP) changes the settings. Every typed value is checked for shape first."
-            }
-            Phase::Check => "The job and the way list problems in plain words. A plan with problems cannot run.",
-            Phase::Plan => "The way writes the steps: a sentence, the exact commands, how to undo them, and how risky each is.",
-            Phase::Apply => {
-                "The steps run through the machine, in order. A copy of every file is kept first; a failure undoes everything at once."
-            }
-            Phase::Keep => "The owner has a short time to press Keep. Without it, every step is undone, newest first.",
-        }
-    }
-}
-
 /// One place in the code where a stage of the lifecycle happens.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Place {
-    pub phase: Phase,
+    pub stage: Stage,
     /// Who does it: "core", "server", "wireless-network (job)", "hostapd (way)".
     pub who: String,
     /// The function or method: `Way::plan`.
@@ -206,46 +191,31 @@ pub struct Place {
 }
 
 impl Place {
-    pub fn new(phase: Phase, who: &str, code: &str, file: &str) -> Place {
-        Place { phase, who: who.to_string(), code: code.to_string(), file: file.to_string() }
+    pub fn new(stage: Stage, who: &str, code: &str, file: &str) -> Place {
+        Place { stage, who: who.to_string(), code: code.to_string(), file: file.to_string() }
     }
 }
 
-/// Where core does its part of each stage.
-pub fn core_places() -> Vec<Place> {
-    vec![
-        Place::new(Phase::Look, "core", "reach::check_look (refuses undeclared questions)", crate::reach::SOURCE),
-        Place::new(Phase::Choose, "core", "Changes::check, Field::accept (shape and length of typed values)", crate::concept::SOURCE),
-        Place::new(Phase::Check, "core", "Proposal::new (a proposal with problems carries no plan)", crate::concept::SOURCE),
-        Place::new(
-            Phase::Plan,
-            "core",
-            "Proposal::from_way, reach::refused_commands (undeclared commands, secrets on command lines)",
-            crate::reach::SOURCE,
-        ),
-        Place::new(Phase::Keep, "core", "Keeper::handle (the apply-keep-undo rules and the deadline)", crate::keep::SOURCE),
-    ]
-}
-
 /// The whole lifecycle on one page. `places` lists where each stage happens
-/// (core, the router package, the server, the job and its active way).
-/// `now` is the stage a plan in flight has reached, if any.
-pub fn lifecycle_screen(places: &[Place], now: Option<(Phase, String)>) -> Node<Action> {
+/// (core, the router package, the server, each job and its active way).
+/// `now` is the stage a plan in flight has reached, if any. `parameters`
+/// are the server parameters with the values in use.
+pub fn lifecycle_screen(places: &[Place], now: Option<(Stage, String)>, parameters: &[(Parameter, i64)]) -> Node<Action> {
     let mut children = vec![
         Node::title("How a change happens"),
         Node::body("Every job follows the same six stages. Each card says what happens and which code does it, so you can follow a change through the whole program."),
     ];
-    for (number, phase) in Phase::ALL.iter().enumerate() {
-        let mut card = vec![Node::heading(format!("{}. {}", number + 1, phase.name()))];
+    for (number, stage) in Stage::ALL.iter().enumerate() {
+        let mut card = vec![Node::heading(format!("{}. {}", number + 1, stage.name()))];
         if let Some((current, plan)) = &now {
-            if current == phase {
+            if current == stage {
                 card.push(Node::badge(format!("plan {plan} is here now"), Status::Warning));
             }
         }
-        card.push(Node::body(phase.says()));
+        card.push(Node::body(stage.says()));
         let rows: Vec<Vec<Node<Action>>> = places
             .iter()
-            .filter(|p| p.phase == *phase)
+            .filter(|p| p.stage == *stage)
             .map(|p| vec![Node::body(p.who.clone()), Node::code(p.code.clone()), Node::muted(p.file.clone())])
             .collect();
         if !rows.is_empty() {
@@ -253,6 +223,23 @@ pub fn lifecycle_screen(places: &[Place], now: Option<(Phase, String)>) -> Node<
             card.push(Node::Table { columns, rows });
         }
         children.push(Node::card(card));
+    }
+    if !parameters.is_empty() {
+        let rows = parameters
+            .iter()
+            .map(|(p, value)| vec![Node::body(p.label), Node::code(p.key), Node::body(format!("{value} {}", p.unit)), Node::muted(p.help)])
+            .collect();
+        let columns = vec![
+            ColumnName::new("parameter", "name"),
+            ColumnName::new("key in wickd.json", "tuning key"),
+            ColumnName::new("in use", "value"),
+            ColumnName::new("what it does", "help"),
+        ];
+        children.push(Node::card(vec![
+            Node::heading("Server parameters"),
+            Node::muted("Set in wickd.json under \"tuning\" on the router; agents cannot change them."),
+            Node::Table { columns, rows },
+        ]));
     }
     Node::column(children)
 }
@@ -300,12 +287,12 @@ fn problems_card(proposal: &Proposal) -> Node<Action> {
 }
 
 fn step_card(number: usize, step: &Step) -> Node<Action> {
-    let impact = match step.impact {
+    let impact = match step.impact() {
         Impact::Low => Node::badge("low impact", Status::Ok),
         Impact::High => Node::badge("high impact", Status::Warning),
     };
     let mut card = vec![Node::row(vec![Node::heading(format!("Step {number}: {}", step.says)), impact])];
-    card.push(Node::muted(step.impact.says()));
+    card.push(Node::muted(step.impact().says()));
     if let Some(notice) = &step.notice {
         card.push(Node::row(vec![Node::badge("you will notice", Status::Warning), Node::body(notice.clone())]));
     }
@@ -318,27 +305,30 @@ fn step_card(number: usize, step: &Step) -> Node<Action> {
     Node::card(card)
 }
 
-fn apply_card(save_only: bool, plan_id: &str, apply: Result<(), String>) -> Node<Action> {
-    match apply {
-        Ok(()) if save_only => Node::card(vec![Node::button("Save these settings", Action::Apply { plan: plan_id.to_string() }, true)]),
-        Ok(()) => Node::card(vec![
-            Node::body("After Apply you have a short time (90 seconds unless the owner changed it) to press Keep. If you don't, every step is undone."),
-            Node::button("Apply", Action::Apply { plan: plan_id.to_string() }, true),
+fn offer_card(save_only: bool, plan_id: &str, offer: Offer) -> Node<Action> {
+    let plan = plan_id.to_string();
+    let keep_text = |seconds: u64| {
+        format!("After Apply you have {seconds} seconds (the keep window) to press Keep. If you don't, every step is undone.")
+    };
+    match offer {
+        Offer::Apply { .. } if save_only => Node::card(vec![Node::button("Save these settings", Action::Apply { plan }, true)]),
+        Offer::Apply { keep_seconds } => {
+            Node::card(vec![Node::body(keep_text(keep_seconds)), Node::button("Apply", Action::Apply { plan }, true)])
+        }
+        Offer::Approve { keep_seconds } => Node::card(vec![
+            Node::badge("waiting for you", Status::Warning),
+            Node::body("An agent asked to apply this plan. It could cut someone off or open the router up, or it changes advanced settings, so it only runs if you approve it here."),
+            Node::body(keep_text(keep_seconds)),
+            Node::button("Approve and apply", Action::Approve { plan }, true),
         ]),
-        Err(why) => Node::card(vec![Node::badge("apply is off", Status::Warning), Node::body(why)]),
+        Offer::Off(why) => Node::card(vec![Node::badge("apply is off", Status::Warning), Node::body(why)]),
     }
 }
 
 /// "What this page may read and change on the machine", straight from the
 /// active way's declaration, so the page documents the code behind it.
 fn declaration(way: &WayAbout) -> Node<Action> {
-    let list = |allows: &[Allow]| {
-        if allows.is_empty() {
-            "(nothing)".to_string()
-        } else {
-            allows.iter().map(Allow::shown).collect::<Vec<_>>().join("\n")
-        }
-    };
+    let list = |lines: Vec<String>| if lines.is_empty() { "(nothing)".to_string() } else { lines.join("\n") };
     Node::card(vec![
         Node::heading("What this page may read and change on the machine"),
         Node::muted(format!(
@@ -346,9 +336,9 @@ fn declaration(way: &WayAbout) -> Node<Action> {
             way.title
         )),
         Node::muted("Reads:"),
-        Node::code(list(way.reads)),
-        Node::muted("Changes (only when a plan is applied):"),
-        Node::code(list(way.changes)),
+        Node::code(list(way.reads.iter().map(Allow::shown).collect())),
+        Node::muted("Changes (only when a plan is applied), each with its impact:"),
+        Node::code(list(way.changes.iter().map(Change::shown).collect())),
     ])
 }
 
@@ -389,7 +379,7 @@ fn put_back(command: &Command) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::concept::{Answer, Look};
+    use crate::job::{Answer, Look};
     use crate::plan::{Plan, Problem};
     use crate::reach::{Need, Thing};
 
@@ -400,7 +390,10 @@ mod tests {
         title: "First",
         trade_off: "fast but fragile",
         reads: &[],
-        changes: &[Allow::Program { program: "systemctl", args: &["restart", "*"] }, Allow::File { path: "/etc/*.conf" }],
+        changes: &[
+            Change::high(Allow::Program { program: "systemctl", args: &["restart", "*"] }, "restarts a service"),
+            Change::high(Allow::File { path: "/etc/*.conf" }, "changes a service's settings"),
+        ],
         needs: &[],
         source: file!(),
     };
@@ -420,7 +413,7 @@ mod tests {
 
     #[test]
     fn a_plan_shows_every_command_how_it_is_undone_and_its_impact() {
-        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Ok(())));
+        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Offer::Apply { keep_seconds: 120 }));
         assert!(shown.contains("Step 1: Write the file"));
         assert!(shown.contains("systemctl restart x"));
         assert!(shown.contains("put back the old /etc/x.conf"));
@@ -430,15 +423,27 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_page_says_the_keep_window_in_use() {
+        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Offer::Apply { keep_seconds: 120 }));
+        assert!(shown.contains("120 seconds") && !shown.contains("90"));
+    }
+
+    #[test]
+    fn an_agents_waiting_plan_offers_the_owner_approve() {
+        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Offer::Approve { keep_seconds: 90 }));
+        assert!(shown.contains("Approve and apply") && shown.contains("waiting for you"));
+    }
+
+    #[test]
     fn a_plan_never_shows_a_secret() {
-        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Ok(())));
+        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Offer::Apply { keep_seconds: 120 }));
         assert!(!shown.contains("secret-value"));
         assert!(shown.contains("key=(hidden)"));
     }
 
     #[test]
     fn apply_is_replaced_by_the_reason_when_it_is_off() {
-        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Err("wickd runs in observe mode.".into())));
+        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Offer::Off("wickd runs in observe mode.".into())));
         assert!(shown.contains("observe mode"));
         assert!(!shown.lines().any(|l| l == "Apply"));
     }
@@ -446,7 +451,7 @@ mod tests {
     #[test]
     fn problems_are_shown_and_nothing_can_be_applied() {
         let proposal = Proposal::new(String::new(), vec![Problem::about("channel", "Channel 14 is not allowed here.")], Plan::empty());
-        let shown = text(&proposal_screen(&ABOUT, &proposal, "p-1", Ok(())));
+        let shown = text(&proposal_screen(&ABOUT, &proposal, "p-1", Offer::Apply { keep_seconds: 90 }));
         assert!(shown.contains("Channel 14 is not allowed here."));
         assert!(!shown.contains("Apply"));
     }
@@ -466,39 +471,41 @@ mod tests {
             WayStatus { about: WAY, missing: vec![], active: true },
             WayStatus { about: WayAbout { id: "second", title: "Second", ..WAY }, missing: vec![need], active: false },
         ];
-        let shown = text(&concept_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
         assert!(shown.contains("in use") && shown.contains("fast but fragile"));
         assert!(shown.contains("not installed here") && shown.contains("apt install hostapd"));
-        assert!(shown.contains("systemctl restart *"), "the active way's declaration is shown");
+        assert!(shown.contains("systemctl restart *  (high impact: restarts a service)"), "the declaration shows each change's impact");
     }
 
     #[test]
     fn with_no_way_available_the_page_says_so_instead_of_breaking() {
         let need = Need { thing: Thing::Program("iw"), why: "reads the radio", install: "apt install iw" };
         let ways = vec![WayStatus { about: WAY, missing: vec![need], active: true }];
-        let shown = text(&concept_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
         assert!(shown.contains("needs something") && !shown.contains("facts"));
     }
 
     #[test]
     fn the_guide_is_on_the_page() {
         let about = About { guide: "# Wi-Fi\n\nA story.", ..ABOUT };
-        let shown = text(&concept_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new()));
         assert!(shown.contains("A story."));
     }
 
     #[test]
-    fn the_lifecycle_shows_every_stage_and_where_a_plan_is() {
-        let shown = text(&lifecycle_screen(&core_places(), Some((Phase::Keep, "p-7".into()))));
-        for phase in Phase::ALL {
-            assert!(shown.contains(phase.name()));
+    fn the_lifecycle_shows_every_stage_where_a_plan_is_and_the_parameters() {
+        let places = vec![Place::new(Stage::Keep, "core", "Keeper::handle", "core/src/keep.rs")];
+        let shown = text(&lifecycle_screen(&places, Some((Stage::Keep, "p-7".into())), &[(crate::KEEP_WINDOW, 120)]));
+        for stage in Stage::ALL {
+            assert!(shown.contains(stage.name()));
         }
         assert!(shown.contains("plan p-7 is here now"));
         assert!(shown.contains("core/src/keep.rs"));
+        assert!(shown.contains("120 seconds"));
     }
 
     #[test]
-    fn a_planned_concept_says_where_others_keep_it() {
+    fn a_planned_job_says_where_others_keep_it() {
         let shown = text(&not_built_screen(&ABOUT, &[("DD-WRT".into(), "Setup › Basic Setup".into())]));
         assert!(shown.contains("not built yet") && shown.contains("DD-WRT: Setup › Basic Setup"));
     }

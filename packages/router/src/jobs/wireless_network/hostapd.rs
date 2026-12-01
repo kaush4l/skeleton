@@ -10,16 +10,27 @@
 //! allowed (the socket belongs to root), it falls back to `iw`, and the page
 //! says which one it used. It also reads the hostapd file.
 //!
+//! What only this way has: its own setting, the home bridge hostapd puts the
+//! radio in ([`Own`], adopted from the file's `bridge=` line), and its own
+//! fact, the hostapd file as it is now ([`FileState`]). The job never sees
+//! either.
+//!
 //! What Apply does: writes the whole hostapd file (the password marked
 //! secret: the file is owner-only and every display shows "(hidden)") and
 //! restarts `hostapd@<interface>.service`. Undo puts the old file back and
-//! restarts again. The file's fixed lines (radio capabilities, beacon timing)
+//! restarts again. Both are declared high impact: a radio or security change
+//! can cut off every Wi-Fi device, the owner's too. The file's fixed lines (radio capabilities, beacon timing)
 //! follow the template that works on the board today; the password reaches
 //! hostapd only through that file, never a command line.
 
-use wick_core::{Allow, Answer, Answers, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+use serde::{Deserialize, Serialize};
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{interface, notice, Band, OnAir, Security, Seen, Settings, WirelessNetwork, BEACON_INTERVAL, DTIM_PERIOD, MOST_DEVICES};
+use super::{
+    interface, notice, Band, OnAir, Passphrase, Security, Seen, Settings, Ssid, WirelessNetwork, BEACON_INTERVAL, DTIM_PERIOD,
+    MOST_DEVICES, WIDTHS_MHZ,
+};
+use crate::net::is_interface_name;
 use crate::programs::{hostapd as cli, iw};
 
 pub const WAY: WayAbout = WayAbout {
@@ -29,8 +40,11 @@ pub const WAY: WayAbout = WayAbout {
     trade_off: "Full control of the radio (width, WPA2+WPA3 together, every timing) from one file; wickd must write that file as root.",
     reads: &[cli::READ_STATUS, cli::READ_STATIONS, iw::READ_DEVICES, iw::READ_STATIONS, Allow::File { path: "/etc/hostapd/*.conf" }],
     changes: &[
-        Allow::File { path: "/etc/hostapd/*.conf" },
-        Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
+        Change::high(Allow::File { path: "/etc/hostapd/*.conf" }, "sets the radio, the network name and its security"),
+        Change::high(
+            Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
+            "restarts the access point: every Wi-Fi device drops and must rejoin",
+        ),
     ],
     needs: &[
         Need { thing: Thing::Program("hostapd"), why: "runs the access point", install: "apt install hostapd" },
@@ -45,10 +59,23 @@ pub const WAY: WayAbout = WayAbout {
 const HT_FLAGS: &str = "[LDPC][SHORT-GI-20][SHORT-GI-40][TX-STBC][RX-STBC1][MAX-AMSDU-7935]";
 const VHT_FLAGS: &str = "[MAX-MPDU-11454][RXLDPC][SHORT-GI-80][RX-STBC-1][MAX-A-MPDU-LEN-EXP7]";
 
+/// Frequencies below this are the 2.4 GHz band (2400 to 2500 MHz); 5 GHz
+/// channels start at 5150 MHz.
+const BAND_EDGE_MHZ: u32 = 3000;
+
 /// The first channel of each 80 MHz block of four 20 MHz channels.
 const BLOCKS_80: &[u32] = &[36, 52, 100, 116, 132, 149];
 
-/// The hostapd file, as far as it could be read.
+/// This way's own setting: the home bridge hostapd puts the radio in
+/// (`bridge=` in its file), e.g. `br-wick`. Kept in `wireless-network.json`
+/// under `way_settings`; changed by editing that file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    pub bridge: String,
+}
+
+/// This way's own fact: the hostapd file, as far as it could be read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum FileState {
     #[default]
@@ -65,11 +92,14 @@ fn file_path(interface: &str) -> String {
 }
 
 impl Way<WirelessNetwork> for Hostapd {
+    type Own = Own;
+    type Facts = FileState;
+
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, settings: &Settings, seen: &Seen) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, _file: &FileState) -> Vec<Look> {
         let mut looks = vec![iw::devices()];
         if let Some(interface) = interface(settings, seen) {
             looks.push(cli::status(&interface));
@@ -80,13 +110,13 @@ impl Way<WirelessNetwork> for Hostapd {
         looks
     }
 
-    fn see(&self, settings: &Settings, answers: &Answers) -> Seen {
+    fn see(&self, settings: &Settings, _own: &Own, answers: &Answers) -> (Seen, FileState) {
         let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
         let access_points: Vec<String> = radios.iter().filter(|r| r.is_access_point()).map(|r| r.interface.clone()).collect();
         let mut seen = Seen { access_points, ..Seen::default() };
         let Some(interface) = interface(settings, &seen) else {
             seen.source = "iw (no access point found)".into();
-            return seen;
+            return (seen, FileState::NotRead);
         };
         let from_iw = radios.iter().find(|r| r.interface == interface && r.is_access_point()).map(|r| OnAir {
             interface: r.interface.clone(),
@@ -111,7 +141,7 @@ impl Way<WirelessNetwork> for Hostapd {
                 seen.source = format!("iw, because hostapd's control interface could not be asked ({why})");
             }
         }
-        seen.hostapd_file = match answers.get(&Look::file(&file_path(&interface))) {
+        let file = match answers.get(&Look::file(&file_path(&interface))) {
             None => FileState::NotRead,
             Some(Answer::Text(text)) => FileState::Text(text.clone()),
             Some(Answer::NoSuchFile) => FileState::Missing,
@@ -120,44 +150,50 @@ impl Way<WirelessNetwork> for Hostapd {
                 FileState::Unreadable(why.clone())
             }
         };
-        seen
+        (seen, file)
     }
 
-    fn in_use(&self, seen: &Seen) -> bool {
-        matches!(seen.hostapd_file, FileState::Text(_)) && seen.on_air.is_some()
+    fn in_use(&self, seen: &Seen, file: &FileState) -> bool {
+        matches!(file, FileState::Text(_)) && seen.on_air.is_some()
     }
 
-    fn adopt(&self, seen: &Seen) -> Settings {
+    fn adopt(&self, seen: &Seen, file: &FileState) -> (Settings, Own) {
         let interface =
             seen.on_air.as_ref().map(|a| a.interface.clone()).or_else(|| seen.access_points.first().cloned()).unwrap_or_default();
-        match &seen.hostapd_file {
+        match file {
             FileState::Text(text) => from_file(text, &interface),
-            _ => from_radio(seen.on_air.as_ref(), &interface),
+            _ => (from_radio(seen.on_air.as_ref(), &interface), Own::default()),
         }
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _seen: &Seen) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, _file: &FileState) -> Vec<Problem> {
         if new.password.is_empty() {
             return vec![Problem::about("password", "Set a password: without one, anyone nearby could join.")];
         }
-        if new.bridge.is_empty() {
-            return vec![Problem::general("The hostapd way needs the home bridge's name (bridge in wireless-network.json).")];
+        if !is_interface_name(&own.bridge) {
+            let says =
+                "The hostapd way needs the home bridge's name, like br-wick (\"bridge\" under \"way_settings\" in wireless-network.json).";
+            return vec![Problem::general(says)];
+        }
+        // The plan page hides the password wherever it appears in the file;
+        // anywhere but its own line, that would hide a setting too.
+        if hostapd_file(new, own).matches(new.password.expose()).count() > 1 {
+            let says = "The password must not appear anywhere else in the Wi-Fi settings (inside the network name, say), or the plan could not show that part.";
+            return vec![Problem::about("password", says)];
         }
         Vec::new()
     }
 
-    fn plan(&self, old: &Settings, new: &Settings, seen: &Seen) -> Plan {
-        let file = hostapd_file(new);
-        let unchanged = matches!(&seen.hostapd_file, FileState::Text(current) if meaningful(current) == meaningful(&file));
+    fn plan(&self, old: &Settings, new: &Settings, own: &Own, _seen: &Seen, current: &FileState) -> Plan {
+        let file = hostapd_file(new, own);
+        let unchanged = matches!(current, FileState::Text(current) if meaningful(current) == meaningful(&file));
         if unchanged {
             return Plan::empty();
         }
         let path = file_path(&new.interface);
         let service = format!("hostapd@{}.service", new.interface);
-        // High impact (the default): a radio or security change can cut off
-        // every Wi-Fi device, including the owner's.
         let step = Step::new(format!("Write the new Wi-Fi settings to {path} and restart the access point"))
-            .run(Command::write_file(&path, file).hiding(&new.password))
+            .run(Command::write_file(&path, file).hiding(new.password.expose()))
             .run(Command::program("systemctl", &["restart", &service]))
             .undo(Command::program("systemctl", &["restart", &service]))
             .notice(notice(old, new));
@@ -187,16 +223,17 @@ fn on_air_from_status(interface: &str, text: &str) -> Option<OnAir> {
 }
 
 /// The whole hostapd file for these settings, in the order of the template
-/// that works on the board. Every value here was checked: names have no
-/// control characters (so no value can start a second line), the password is
-/// printable ASCII, interface names are strict.
-pub fn hostapd_file(s: &Settings) -> String {
+/// that works on the board. Every value here comes in a checked type: an
+/// [`Ssid`] has no control characters (so it cannot start a second line), a
+/// [`Passphrase`] is printable ASCII, interface names are strict, the rest
+/// are numbers and fixed words.
+pub fn hostapd_file(s: &Settings, own: &Own) -> String {
     let five = s.band == Band::Five;
     let center = center_channel(s.band, s.channel, s.width);
     let wide = if s.width == 80 { 1 } else { 0 };
     let mut lines = vec![
         format!("interface={}", s.interface),
-        format!("bridge={}", s.bridge),
+        format!("bridge={}", own.bridge),
         "driver=nl80211".into(),
         "ctrl_interface=/run/hostapd".into(),
         "ctrl_interface_group=0".into(),
@@ -228,7 +265,7 @@ pub fn hostapd_file(s: &Settings) -> String {
         "he_su_beamformee=1".into(),
         "he_default_pe_duration=4".into(),
         "he_rts_threshold=1023".into(),
-        format!("ssid={}", s.name),
+        format!("ssid={}", s.name.as_str()),
         "utf8_ssid=1".into(),
         format!("ignore_broadcast_ssid={}", u8::from(s.hidden)),
         format!("max_num_sta={}", s.tuning.get(&MOST_DEVICES)),
@@ -237,7 +274,7 @@ pub fn hostapd_file(s: &Settings) -> String {
         "wpa=2".into(),
     ]);
     lines.extend(security_lines(s.security));
-    lines.push(format!("wpa_passphrase={}", s.password));
+    lines.push(format!("wpa_passphrase={}", s.password.expose()));
     lines.join("\n") + "\n"
 }
 
@@ -286,16 +323,17 @@ fn meaningful(text: &str) -> Vec<&str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
 }
 
-/// Read the hostapd file into settings. Values it does not set keep their
-/// defaults.
-fn from_file(text: &str, interface: &str) -> Settings {
+/// Read the hostapd file into settings (the job's and this way's own).
+/// Values it does not set keep their defaults; a name or password the
+/// checked types refuse stays empty, so the first plan asks for one.
+fn from_file(text: &str, interface: &str) -> (Settings, Own) {
     let pairs: Vec<(&str, &str)> = meaningful(text).into_iter().filter_map(|l| l.split_once('=')).collect();
     let get = |key: &str| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     let mut s = Settings { interface: get("interface").unwrap_or(interface).to_string(), ..Settings::default() };
-    s.bridge = get("bridge").unwrap_or_default().to_string();
+    let own = Own { bridge: get("bridge").unwrap_or_default().to_string() };
     s.country = get("country_code").unwrap_or("US").to_string();
-    s.name = get("ssid").unwrap_or_default().to_string();
-    s.password = get("wpa_passphrase").or_else(|| get("sae_password")).unwrap_or_default().to_string();
+    s.name = Ssid::parse(get("ssid").unwrap_or_default()).unwrap_or_default();
+    s.password = Passphrase::parse(get("wpa_passphrase").or_else(|| get("sae_password")).unwrap_or_default()).unwrap_or_default();
     s.band = if get("hw_mode") == Some("g") { Band::TwoPointFour } else { Band::Five };
     s.channel = get("channel").and_then(|c| c.parse().ok()).unwrap_or(s.channel);
     s.width = match (get("vht_oper_chwidth"), get("ht_capab").unwrap_or_default().contains("[HT40")) {
@@ -315,7 +353,7 @@ fn from_file(text: &str, interface: &str) -> Settings {
             s.tuning.set(&parameter, value);
         }
     }
-    s
+    (s, own)
 }
 
 /// When the hostapd file cannot be read, take what the radio reports. The
@@ -323,10 +361,13 @@ fn from_file(text: &str, interface: &str) -> Settings {
 fn from_radio(on_air: Option<&OnAir>, interface: &str) -> Settings {
     let mut s = Settings { interface: interface.to_string(), ..Settings::default() };
     if let Some(on_air) = on_air {
-        s.name = on_air.name.clone().unwrap_or_default();
+        s.name = Ssid::parse(&on_air.name.clone().unwrap_or_default()).unwrap_or_default();
         s.channel = on_air.channel.unwrap_or(s.channel);
-        s.width = on_air.width_mhz.filter(|w| [20, 40, 80].contains(w)).unwrap_or(20);
-        s.band = if on_air.frequency_mhz.unwrap_or(5000) < 3000 { Band::TwoPointFour } else { Band::Five };
+        s.width = on_air.width_mhz.filter(|w| WIDTHS_MHZ.contains(w)).unwrap_or(20);
+        s.band = match on_air.frequency_mhz {
+            Some(mhz) if mhz < BAND_EDGE_MHZ => Band::TwoPointFour,
+            _ => Band::Five,
+        };
     }
     s
 }
@@ -366,14 +407,12 @@ mod tests {
         let concept = adopted();
         assert_eq!(concept.way().map(|w| w.id), Some("hostapd"));
         let settings = concept.settings();
-        for expected in [
-            "\"interface\": \"wlp3s0\"",
-            "\"bridge\": \"br-wick\"",
-            "\"name\": \"Wick\"",
-            "\"channel\": 149",
-            "\"width\": 80",
-            "\"security\": \"wpa2-wpa3\"",
-        ] {
+        let file: serde_json::Value = serde_json::from_str(&settings).unwrap_or_default();
+        assert_eq!(file["way_settings"]["bridge"], "br-wick", "the bridge is the hostapd way's own setting");
+        assert!(file["settings"].get("bridge").is_none(), "the job's settings hold nothing of one way");
+        for expected in
+            ["\"interface\": \"wlp3s0\"", "\"name\": \"Wick\"", "\"channel\": 149", "\"width\": 80", "\"security\": \"wpa2-wpa3\""]
+        {
             assert!(settings.contains(expected), "{expected} in {settings}");
         }
     }
@@ -381,8 +420,8 @@ mod tests {
     #[test]
     fn the_board_template_comes_back_line_for_line() {
         let board_file = crate::programs::fixture("hostapd-wlp3s0.conf");
-        let settings = from_file(&board_file, "wlp3s0");
-        assert_eq!(meaningful(&hostapd_file(&settings)), meaningful(&board_file));
+        let (settings, own) = from_file(&board_file, "wlp3s0");
+        assert_eq!(meaningful(&hostapd_file(&settings, &own)), meaningful(&board_file));
     }
 
     #[test]
@@ -417,7 +456,13 @@ mod tests {
         assert!(file.contains("channel=36\n"));
         assert!(file.contains("vht_oper_centr_freq_seg0_idx=42\n") && file.contains("he_oper_centr_freq_seg0_idx=42\n"));
         assert!(file.contains("ht_capab=[HT40+]"));
-        assert_eq!(steps[0].impact, wick_core::Impact::High);
+        assert_eq!(steps[0].impact(), wick_core::Impact::High);
+    }
+
+    #[test]
+    fn a_password_that_appears_elsewhere_in_the_file_is_refused() {
+        let proposal = propose(&adopted(), &[("password", "ignore_broadcast_ssid=0")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("must not appear anywhere else")));
     }
 
     #[test]
@@ -463,6 +508,13 @@ mod tests {
     fn parameters_reach_the_file() {
         let file = written_file(&propose(&adopted(), &[("most_devices", "10")]));
         assert!(file.contains("max_num_sta=10\n"));
+    }
+
+    #[test]
+    fn a_hand_edited_file_with_a_bad_network_name_is_refused_on_load() {
+        let mut concept = adopted();
+        let text = concept.settings().replace("\"name\": \"Wick\"", "\"name\": \"Wick\\nwps_state=2\"");
+        assert!(concept.load(&text).is_err_and(|e| e.contains("line breaks")));
     }
 
     #[test]

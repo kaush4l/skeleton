@@ -9,10 +9,23 @@
 //!   (IEEE 802 "locally administered"); phones do this on purpose, a new one
 //!   per network, to be harder to track ("private Wi-Fi address").
 //!
+//! - A [`Mac`] is a hardware address that may be given a fixed address:
+//!   one device's own (unicast), never all zeros, never a group address
+//!   (multicast or broadcast: the lowest bit of the first byte set, IEEE 802).
+//! - A [`HostName`] is a name the address pool may publish for a device: an
+//!   RFC 952 / RFC 1123 label, and never a name with a meaning of its own on
+//!   a home network (`wpad` makes Windows send web traffic through whoever
+//!   has it; `localhost` and `isatap` are taken; see [`RESERVED_NAMES`]).
+//!
 //! Everything here reads strictly: anything that is not exactly the expected
-//! shape is `None`, never a guess.
+//! shape is `None` (or a sentence saying why), never a guess. The newtypes
+//! check themselves when settings files are read too, so a hand-edited file
+//! cannot carry a value the form would refuse.
 
+use std::fmt;
 use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
 
 /// An address with a prefix length: `10.77.0.0/24`, `fd7a:115c:a1e0::/48`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,11 +121,14 @@ pub fn is_private_mac(mac: [u8; 6]) -> bool {
     mac[0] & 0b0000_0010 != 0
 }
 
+/// The longest Linux interface name: `IFNAMSIZ` (16) less its final NUL.
+pub const IFNAMSIZ_MOST: usize = 15;
+
 /// A Linux interface name: 1 to 15 bytes of letters, digits, `.`, `_`, `-`
 /// and `@`, and never `.` or `..`. Strict, because names end up in file
 /// paths and command arguments.
 pub fn is_interface_name(name: &str) -> bool {
-    (1..=15).contains(&name.len())
+    (1..=IFNAMSIZ_MOST).contains(&name.len())
         && name != "."
         && name != ".."
         && !name.starts_with('-')
@@ -120,12 +136,118 @@ pub fn is_interface_name(name: &str) -> bool {
 }
 
 /// A device's host name, as DHCP hands it out: letters, digits and `-`,
-/// 1 to 63 bytes, not starting or ending with `-` (RFC 1123).
+/// 1 to 63 bytes (`LABEL_MOST`, RFC 1035), not starting or ending with `-`
+/// (RFC 1123).
 pub fn is_host_name(name: &str) -> bool {
-    (1..=63).contains(&name.len())
+    (1..=LABEL_MOST).contains(&name.len())
         && !name.starts_with('-')
         && !name.ends_with('-')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The longest DNS label (RFC 1035, section 2.3.4).
+pub const LABEL_MOST: usize = 63;
+
+/// Names a fixed address may never publish, whatever the case:
+///
+/// - `wpad`: browsers and Windows look it up to find a web proxy (Web Proxy
+///   Auto-Discovery), so whoever holds it can see and change web traffic;
+/// - `isatap`: Windows looks it up to find an IPv6 tunnel router;
+/// - `localhost`, `localdomain`, `broadcasthost`, `local`, `ip6-localhost`,
+///   `ip6-loopback`: names every machine already uses for itself or its
+///   network (`/etc/hosts`, RFC 6761, RFC 6762).
+pub const RESERVED_NAMES: &[&str] =
+    &["wpad", "isatap", "localhost", "localdomain", "broadcasthost", "local", "ip6-localhost", "ip6-loopback"];
+
+/// A hardware address that may be given a fixed address. Written lower case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Mac([u8; 6]);
+
+impl Mac {
+    /// Read `aa:bb:cc:dd:ee:ff` and refuse what no single device can own.
+    pub fn parse(text: &str) -> Result<Mac, String> {
+        let bytes = parse_mac(text).ok_or_else(|| format!("\"{text}\" is not a MAC address like 02:00:00:00:00:0d."))?;
+        if bytes == [0; 6] {
+            return Err(format!("{text} is all zeros, which no device has."));
+        }
+        if bytes[0] & 1 != 0 {
+            return Err(format!("{text} is a group (multicast or broadcast) address, which no single device has."));
+        }
+        Ok(Mac(bytes))
+    }
+
+    pub fn bytes(self) -> [u8; 6] {
+        self.0
+    }
+}
+
+impl fmt::Display for Mac {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&mac_text(self.0))
+    }
+}
+
+impl TryFrom<String> for Mac {
+    type Error = String;
+    fn try_from(text: String) -> Result<Mac, String> {
+        Mac::parse(&text)
+    }
+}
+
+impl From<Mac> for String {
+    fn from(mac: Mac) -> String {
+        mac.to_string()
+    }
+}
+
+/// A name the pool may publish for one device. Written lower case.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HostName(String);
+
+impl HostName {
+    /// An RFC 952 / RFC 1123 label (letters, digits and `-`, 1 to 63, not
+    /// starting or ending with `-`), not only digits (it would read like an
+    /// address), and not one of [`RESERVED_NAMES`].
+    pub fn parse(text: &str) -> Result<HostName, String> {
+        let name = text.to_ascii_lowercase();
+        if !is_host_name(&name) {
+            return Err(format!(
+                "\"{text}\" is not a host name (letters, digits and -, up to {LABEL_MOST}, not starting or ending with -)."
+            ));
+        }
+        if name.chars().all(|c| c.is_ascii_digit()) {
+            return Err(format!("\"{text}\" is only digits, so it would read like an address."));
+        }
+        if RESERVED_NAMES.contains(&name.as_str()) {
+            return Err(format!("\"{text}\" is a reserved name with a meaning of its own on a home network; choose another."));
+        }
+        Ok(HostName(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for HostName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for HostName {
+    type Error = String;
+    fn try_from(text: String) -> Result<HostName, String> {
+        HostName::parse(&text)
+    }
+}
+
+impl From<HostName> for String {
+    fn from(name: HostName) -> String {
+        name.0
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +298,30 @@ mod tests {
         assert_eq!(parse_mac("00:00:5e:00:53:01").map(is_private_mac), Some(false));
         assert_eq!(parse_mac("00:00:5e:00:53"), None);
         assert_eq!(parse_mac("0:00:5e:00:53:01:02"), None);
+    }
+
+    #[test]
+    fn a_fixed_address_needs_one_devices_own_mac() {
+        assert_eq!(Mac::parse("02:00:00:00:00:0D").map(|m| m.to_string()), Ok("02:00:00:00:00:0d".to_string()));
+        for group in ["ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01", "33:33:00:00:00:01", "00:00:00:00:00:00"] {
+            assert!(Mac::parse(group).is_err(), "{group}");
+        }
+        assert!(Mac::parse("02:00:00:00:00").is_err());
+    }
+
+    #[test]
+    fn reserved_and_badly_shaped_host_names_are_refused() {
+        assert_eq!(HostName::parse("Printer-2").map(|n| n.to_string()), Ok("printer-2".to_string()));
+        for bad in ["wpad", "WPAD", "localhost", "isatap", "broadcasthost", "-x", "x-", "a_b", "a.b", "1234", "", &"a".repeat(64)] {
+            assert!(HostName::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_hand_edited_file_with_a_reserved_name_does_not_load() {
+        assert!(serde_json::from_str::<HostName>("\"wpad\"").is_err());
+        assert!(serde_json::from_str::<Mac>("\"ff:ff:ff:ff:ff:ff\"").is_err());
+        assert!(serde_json::from_str::<HostName>("\"printer\"").is_ok());
     }
 
     #[test]

@@ -58,7 +58,13 @@ timing) from one file; wickd must write that file as root.
   to `iw dev` and `iw dev <radio> station dump` when the control socket
   cannot be used (on the board it belongs to root). The page says which
   source it used. It also reads `/etc/hostapd/<radio>.conf`.
-- Cannot work without a password, and needs the home bridge's name.
+- Cannot work without a password, and needs the home bridge's name. The
+  bridge is this way's own setting: it is read from the file's `bridge=`
+  line and kept in `wireless-network.json` under `way_settings`, apart from
+  the job's settings (the hotspot way has no bridge).
+- Refuses a password that appears anywhere else in the file (inside the
+  network name, say): the plan hides the password wherever it appears, so it
+  would hide that setting too.
 
 ### NetworkManager hotspot
 
@@ -215,14 +221,14 @@ a minute while the radio listens.
 
 ## Safety notes
 
-- **Keep or undo.** After Apply you have 90 seconds (the server parameter
+- **Keep or undo.** After Apply you have the keep window (90 seconds unless changed; the server parameter
   `keep_window_seconds`) to press Keep. If you are on this Wi-Fi and the
   change cut you off, join the network again (with the new name or password)
   and press Keep in time. If you cannot, the router undoes everything by
   itself. If wickd stops before you press Keep, the change is undone when it
   starts again.
 - **Radar channels.** On channels 52 to 144 the radio waits at least 60
-  seconds before it sends. With a 90 second keep window, rejoin quickly.
+  seconds before it sends. With the default 90 second keep window, rejoin quickly (or raise `keep_window_seconds`).
 - **Lock-out.** Changing the Wi-Fi from a device on that Wi-Fi is the
   classic way to lock yourself out. Prefer a cable, or the other band, when
   you change the password or security.

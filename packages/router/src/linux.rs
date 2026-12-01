@@ -3,8 +3,8 @@
 //!
 //! How it keeps the board safe:
 //!
-//! - **Only what the concept declared.** Every look and command is checked
-//!   against the asking concept's declaration first (see `machine.rs`).
+//! - **Only what the way declared.** Every look and command is checked
+//!   against the asking way's declaration first (see `machine.rs`).
 //! - **Never a shell.** A program is started with its exact argument list
 //!   (`std::process::Command`), so a value typed on a page stays one
 //!   argument and can never become a second command.
@@ -20,9 +20,9 @@
 //!   `["sudo", "-n"]`; `-n` makes sudo fail instead of asking for a
 //!   password). A file only root may read is read with `<prefix> cat`.
 //!
-//! The only programs wickd starts on its own, rather than for a concept's
+//! The only programs wickd starts on its own, rather than for a way's
 //! declared command, are `cat`, `install` and `rm`, behind the privilege
-//! prefix, to read, write or remove a file the concept declared.
+//! prefix, to read, write or remove a file the way declared.
 //!
 //! Files are written so a reader never sees half a file: without a prefix,
 //! to a new file next to the old one, then renamed over it; with a prefix,
@@ -42,6 +42,14 @@ use std::time::{Duration, Instant};
 use wick_core::{Answer, Command, Look, Thing, WayAbout};
 
 use crate::machine::{admit_command, admit_look, Machine};
+
+/// How many lines of a failed program's error output a failure sentence
+/// quotes.
+const ERROR_LINES_SHOWN: usize = 3;
+
+/// How often a running program is checked on while wickd waits for it
+/// (only while a command runs; nothing polls when idle).
+const WAIT_STEP: Duration = Duration::from_millis(10);
 
 /// The only folders programs are looked up in.
 const SYSTEM_FOLDERS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
@@ -102,7 +110,7 @@ impl Linux {
             return Err(format!("`{shown}` printed more than wickd reads ({} KiB).", self.answer_limit / 1024));
         }
         if !status.success() {
-            let why = String::from_utf8_lossy(&err).lines().take(3).collect::<Vec<_>>().join(" ");
+            let why = String::from_utf8_lossy(&err).lines().take(ERROR_LINES_SHOWN).collect::<Vec<_>>().join(" ");
             let code = status.code().map_or("a signal".to_string(), |c| format!("exit {c}"));
             return Err(format!("`{shown}` failed ({code}): {}", if why.is_empty() { "it said nothing" } else { &why }));
         }
@@ -217,7 +225,7 @@ fn wait_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitS
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if started.elapsed() < limit => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if started.elapsed() < limit => thread::sleep(WAIT_STEP),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -261,7 +269,7 @@ fn make_private_folder(folder: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::Allow;
+    use wick_core::{Allow, Change};
 
     const TEST: WayAbout = WayAbout {
         job: "test",
@@ -271,7 +279,7 @@ mod tests {
         needs: &[],
         source: "",
         reads: &[Allow::Program { program: "ls", args: &["…"] }, Allow::File { path: "/nonexistent/*" }],
-        changes: &[Allow::File { path: "/etc/hostapd/*.conf" }],
+        changes: &[Change::high(Allow::File { path: "/etc/hostapd/*.conf" }, "sets the radio")],
     };
 
     fn linux(limit: Duration) -> Linux {

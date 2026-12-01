@@ -1,13 +1,13 @@
 //! Parameters: every number that tunes behaviour, named and explained.
 //!
-//! Logic in this project has no magic numbers. "Wait 90 seconds for Keep",
+//! Logic in this project has no magic numbers. "Wait for Keep this long",
 //! "call a signal weak below -70 dBm", "lend an address for an hour": each of
 //! these is a [`Parameter`] with a name, a plain explanation, a unit, a
 //! default and the range it may take. The code reads the parameter; the page
 //! shows it (under "Advanced details"); the owner changes it through the same
 //! check -> plan -> apply flow as any other setting.
 //!
-//! A concept declares its parameters in its [`crate::About`] and keeps the
+//! A job declares its parameters in its [`crate::About`] and keeps the
 //! chosen values in its settings as a [`Tuning`]: only the values the owner
 //! changed are stored, everything else is the default.
 
@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::concept::Changes;
 use crate::field::{Field, FieldKind, Level};
+use crate::job::Changes;
 use crate::plan::Problem;
 
 /// A number that tunes behaviour.
@@ -51,7 +51,7 @@ impl Parameter {
     }
 }
 
-/// The values chosen for a concept's parameters. Only values that differ
+/// The values chosen for a job's parameters. Only values that differ
 /// from the default need to be stored; a missing one means "the default".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]

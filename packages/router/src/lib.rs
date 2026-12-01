@@ -3,11 +3,12 @@
 //!
 //! Read it in this order:
 //!
-//! - [`concepts`]: one folder per job (the Wi-Fi, the address pool, the road
+//! - [`jobs`]: one folder per job (the Wi-Fi, the address pool, the road
 //!   map, the devices list), each with the job in `mod.rs` and one file per
 //!   way of doing it.
-//! - [`concept`]: [`Concept`], a job with its ways, its settings and its
-//!   latest look; the one door the server uses.
+//! - [`concept`]: [`Concept`], a job held with its ways, its settings and its
+//!   latest look; the one door the server uses. ("Concept" means only this
+//!   holder; the idea itself is a job.)
 //! - [`registry`]: the closed list of jobs, built and planned.
 //! - [`machine`]: the seam to the computer, with two adapters,
 //!   [`linux::Linux`] (the real board) and [`simulated::Simulated`]
@@ -26,8 +27,8 @@
 
 pub mod applier;
 pub mod concept;
-pub mod concepts;
 pub mod files;
+pub mod jobs;
 pub mod journal;
 pub mod layout;
 pub mod linux;

@@ -14,6 +14,11 @@
 //! - [`nm_hotspot`]: NetworkManager's hotspot runs the radio from a
 //!   connection profile (what the board ran before).
 //!
+//! Nothing in this file names a way: what only one way needs (the bridge
+//! hostapd joins, the hostapd file, the NetworkManager profile) lives in
+//! that way's own types. A third way is a new file and one more `.way(...)`
+//! in [`concept`].
+//!
 //! Expert terms: an 802.11 access point ("AP mode"); security is WPA2
 //! (pre-shared key, CCMP) or WPA3 (SAE, the "dragonfly" handshake, RFC 7664)
 //! or both at once ("transition mode"); WPA3 requires protected management
@@ -23,6 +28,8 @@
 
 pub mod hostapd;
 pub mod nm_hotspot;
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
@@ -87,8 +94,110 @@ pub const CHANNELS_5: &[u32] =
 /// `iw reg get` on the board lists them.
 pub const RADAR_CHANNELS: std::ops::RangeInclusive<u32> = 52..=144;
 
+/// The longest network name, in bytes (IEEE 802.11: an SSID is 0 to 32 octets).
+pub const SSID_MOST_BYTES: usize = 32;
+
+/// How long a WPA passphrase may be, in characters (IEEE 802.11i: 8 to 63
+/// printable ASCII characters).
+pub const PASSPHRASE_CHARS: std::ops::RangeInclusive<usize> = 8..=63;
+
+/// The channel widths this job offers, in MHz.
+pub const WIDTHS_MHZ: [u32; 3] = [20, 40, 80];
+
+/// The one 5 GHz channel with no neighbour to pair with in the US list.
+pub const LONE_CHANNEL: u32 = 165;
+
+/// How long a radio listens on a radar channel before sending (DFS channel
+/// availability check, at least 60 s in ETSI EN 301 893 and FCC rules).
+pub const RADAR_LISTEN_SECONDS: u32 = 60;
+
 /// The job.
 pub struct WirelessNetwork;
+
+/// A network name (SSID): at most [`SSID_MOST_BYTES`] bytes and no control
+/// characters, so it can never start a new line in a settings file. It may
+/// be empty only until the owner sets one; [`Job::check`] refuses that.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Ssid(String);
+
+impl Ssid {
+    pub fn parse(text: &str) -> Result<Ssid, String> {
+        if text.len() > SSID_MOST_BYTES {
+            return Err(format!("The network name can be at most {SSID_MOST_BYTES} bytes long."));
+        }
+        if text.chars().any(|c| c.is_control()) {
+            return Err("The network name cannot contain line breaks or control characters.".into());
+        }
+        Ok(Ssid(text.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Ssid {
+    type Error = String;
+    fn try_from(text: String) -> Result<Ssid, String> {
+        Ssid::parse(&text)
+    }
+}
+
+impl From<Ssid> for String {
+    fn from(ssid: Ssid) -> String {
+        ssid.0
+    }
+}
+
+/// The Wi-Fi password (WPA passphrase): empty when wickd does not know it,
+/// otherwise 8 to 63 printable ASCII characters, not starting or ending with
+/// a space. `{:?}` never shows it; [`Passphrase::expose`] gives it to the one
+/// place that needs it, the access point's own file.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Passphrase(String);
+
+impl Passphrase {
+    pub fn parse(text: &str) -> Result<Passphrase, String> {
+        if text.is_empty() {
+            return Ok(Passphrase::default());
+        }
+        match check_password(text) {
+            Some(problem) => Err(problem.says),
+            None => Ok(Passphrase(text.to_string())),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The password itself: only for the file the access point reads (and
+    /// marked secret there, so every display shows "(hidden)").
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Passphrase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_empty() { "Passphrase(not known)" } else { "Passphrase((hidden))" })
+    }
+}
+
+impl TryFrom<String> for Passphrase {
+    type Error = String;
+    fn try_from(text: String) -> Result<Passphrase, String> {
+        Passphrase::parse(&text)
+    }
+}
+
+impl From<Passphrase> for String {
+    fn from(passphrase: Passphrase) -> String {
+        passphrase.0
+    }
+}
 
 /// What the owner wants. Stored as `wireless-network.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,14 +207,12 @@ pub struct Settings {
     /// settings file, not the page (moving an access point to another radio
     /// is a bigger job than one plan).
     pub interface: String,
-    /// The home bridge the radio joins, e.g. `br-wick` (hostapd way).
-    pub bridge: String,
     pub country: String,
     /// The network name (SSID).
-    pub name: String,
+    pub name: Ssid,
     /// The password (WPA passphrase). Never shown, never logged. Empty when
     /// the way could not read it (NetworkManager keeps it to itself).
-    pub password: String,
+    pub password: Passphrase,
     pub band: Band,
     pub channel: u32,
     /// MHz: 20, 40 or 80.
@@ -142,10 +249,9 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             interface: String::new(),
-            bridge: String::new(),
             country: "US".into(),
-            name: String::new(),
-            password: String::new(),
+            name: Ssid::default(),
+            password: Passphrase::default(),
             band: Band::Five,
             channel: 36,
             width: 80,
@@ -157,8 +263,9 @@ impl Default for Settings {
     }
 }
 
-/// What the machine is doing, as this job sees it. Both ways fill the first
-/// four facts; each way keeps what it alone needs for planning in its slot.
+/// What the machine is doing, as this job sees it. Both ways fill every
+/// fact, each from its own source; what only one way needs for planning is
+/// in that way's own facts, not here.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     /// What the radio is sending now, if it is an access point.
@@ -171,10 +278,6 @@ pub struct Seen {
     pub notes: Vec<String>,
     /// Every access-point interface the machine has.
     pub access_points: Vec<String>,
-    /// The hostapd way's file.
-    pub hostapd_file: hostapd::FileState,
-    /// The NetworkManager way's profile.
-    pub hotspot: Option<nm_hotspot::Profile>,
 }
 
 /// What a radio in access-point mode is sending.
@@ -206,8 +309,7 @@ impl Job for WirelessNetwork {
     }
 
     fn take(&self, settings: &mut Settings, changes: &Changes) -> Vec<Problem> {
-        take_changes(settings, changes);
-        Vec::new()
+        take_changes(settings, changes)
     }
 
     fn check(&self, settings: &Settings, _seen: &Seen) -> Vec<Problem> {
@@ -238,8 +340,8 @@ fn fields(s: &Settings) -> Vec<Field> {
             "Network name",
             "SSID (1 to 32 bytes)",
             "The name devices show in their Wi-Fi list.",
-            FieldKind::Text { max_len: 32 },
-            &s.name,
+            FieldKind::Text { max_len: SSID_MOST_BYTES },
+            s.name.as_str(),
         ),
         Field::new(
             "password",
@@ -253,7 +355,7 @@ fn fields(s: &Settings) -> Vec<Field> {
             "security",
             "Security",
             "WPA2-PSK / WPA3-SAE / transition mode",
-            "How joining is protected. WPA2 + WPA3 lets new devices use the stronger WPA3 while old ones still join.",
+            "How joining is protected. WPA2 + WPA3 lets new devices use the stronger WPA3 while old ones still join; an attacker nearby can still make a device fall back to WPA2, so choose WPA3 only when every device has it.",
             FieldKind::Choice {
                 options: vec![
                     Choice::new("wpa2-wpa3", "WPA2 + WPA3 (recommended)"),
@@ -330,13 +432,21 @@ fn security_value(security: Security) -> &'static str {
 }
 
 /// Put the owner's changes into the settings. Values were already checked
-/// for shape against the fields; meaning is checked afterwards in [`check`].
-fn take_changes(s: &mut Settings, changes: &Changes) {
+/// for shape against the fields; the name and the password are read into
+/// their checked types here; meaning is checked afterwards in [`check`].
+fn take_changes(s: &mut Settings, changes: &Changes) -> Vec<Problem> {
+    let mut problems = Vec::new();
     if let Some(name) = changes.get("name") {
-        s.name = name.to_string();
+        match Ssid::parse(name) {
+            Ok(name) => s.name = name,
+            Err(why) => problems.push(Problem::about("name", why)),
+        }
     }
     if let Some(password) = changes.get("password") {
-        s.password = password.to_string();
+        match Passphrase::parse(password) {
+            Ok(password) => s.password = password,
+            Err(why) => problems.push(Problem::about("password", why)),
+        }
     }
     match changes.get("security") {
         Some("wpa2") => s.security = Security::Wpa2,
@@ -362,6 +472,7 @@ fn take_changes(s: &mut Settings, changes: &Changes) {
         s.isolation = isolation == "on";
     }
     s.tuning.apply(changes, ABOUT.parameters);
+    problems
 }
 
 // ---------------------------------------------------------------------------
@@ -371,15 +482,11 @@ fn take_changes(s: &mut Settings, changes: &Changes) {
 
 fn check(s: &Settings) -> Vec<Problem> {
     let mut problems = Vec::new();
-    if s.name.is_empty() || s.name.len() > 32 || s.name.chars().any(char::is_control) {
+    if s.name.as_str().is_empty() {
         problems.push(Problem::about("name", "The network name must be 1 to 32 bytes long, with no line breaks or control characters."));
     }
-    if !s.password.is_empty() {
-        problems.extend(check_password(&s.password));
-    }
-    if !is_interface_name(&s.interface) || !(s.bridge.is_empty() || is_interface_name(&s.bridge)) {
-        let says = "The radio and bridge names in wireless-network.json must be interface names like wlp3s0 and br-wick.";
-        problems.push(Problem::general(says));
+    if !is_interface_name(&s.interface) {
+        problems.push(Problem::general("The radio's name in wireless-network.json must be an interface name like wlp3s0."));
     }
     if !COUNTRIES.contains(&s.country.as_str()) {
         let says = format!("The channel rules for country \"{}\" are not written yet; only {} is known.", s.country, COUNTRIES.join(", "));
@@ -392,7 +499,7 @@ fn check(s: &Settings) -> Vec<Problem> {
 /// WPA passphrase rules (IEEE 802.11i: 8 to 63 printable ASCII characters).
 pub fn check_password(password: &str) -> Option<Problem> {
     let problem = |says: &str| Some(Problem::about("password", says));
-    if !(8..=63).contains(&password.chars().count()) {
+    if !PASSPHRASE_CHARS.contains(&password.chars().count()) {
         return problem("The password must be 8 to 63 characters long.");
     }
     if !password.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
@@ -406,7 +513,7 @@ pub fn check_password(password: &str) -> Option<Problem> {
 
 fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
     let problem = |says: String| vec![Problem::about("channel", says)];
-    if ![20, 40, 80].contains(&width) {
+    if !WIDTHS_MHZ.contains(&width) {
         return vec![Problem::about("width", "The channel width must be 20, 40 or 80 MHz.")];
     }
     match band {
@@ -422,8 +529,8 @@ fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
             if !CHANNELS_5.contains(&channel) {
                 return problem(format!("Channel {channel} is not a 5 GHz channel here."));
             }
-            if channel == 165 && width > 20 {
-                return problem("Channel 165 has no neighbour to pair with; it can only be 20 MHz wide.".to_string());
+            if channel == LONE_CHANNEL && width > 20 {
+                return problem(format!("Channel {LONE_CHANNEL} has no neighbour to pair with; it can only be 20 MHz wide."));
             }
         }
     }
@@ -441,7 +548,7 @@ pub fn notice(old: &Settings, new: &Settings) -> String {
     }
     if new.band == Band::Five && RADAR_CHANNELS.contains(&new.channel) {
         says.push(format!(
-            "Channel {} is shared with radar: the radio listens for at least 60 s before it sends, so Wi-Fi is off for over a minute.",
+            "Channel {} is shared with radar: the radio listens for at least {RADAR_LISTEN_SECONDS} s before it sends, so Wi-Fi is off for over a minute.",
             new.channel
         ));
     }
@@ -480,7 +587,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     let mut settings_card = vec![Node::heading("Settings")];
     settings_card.push(facts_table(&[
-        ("Network name", "SSID", s.name.clone()),
+        ("Network name", "SSID", s.name.as_str().to_string()),
         ("Password", "passphrase", if s.password.is_empty() { "not known to wickd".into() } else { "set (never shown)".into() }),
         ("Security", "key management", security_label(s.security).into()),
         ("Band and channel", "hw_mode / channel", format!("{} GHz, channel {}, {} MHz", band_label(s.band), s.channel, s.width)),
@@ -532,7 +639,7 @@ fn yes_no(on: bool) -> String {
 
 /// The concept: this job with its ways, best first.
 pub fn concept() -> crate::concept::Concept {
-    crate::concept::Concept::new(WirelessNetwork, vec![Box::new(hostapd::Hostapd), Box::new(nm_hotspot::NmHotspot)])
+    crate::concept::Concept::new(WirelessNetwork).way(hostapd::Hostapd).way(nm_hotspot::NmHotspot).build()
 }
 
 #[cfg(test)]
@@ -542,9 +649,8 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             interface: "wlp3s0".into(),
-            bridge: "br-wick".into(),
-            name: "Wick".into(),
-            password: "a-good-password".into(),
+            name: Ssid::parse("Wick").unwrap_or_default(),
+            password: Passphrase::parse("a-good-password").unwrap_or_default(),
             ..Settings::default()
         }
     }
@@ -559,7 +665,7 @@ mod tests {
 
     #[test]
     fn an_empty_name_is_a_problem() {
-        let s = Settings { name: String::new(), ..settings() };
+        let s = Settings { name: Ssid::default(), ..settings() };
         assert!(check(&s).iter().any(|p| p.setting.as_deref() == Some("name")));
     }
 
@@ -593,8 +699,17 @@ mod tests {
     }
 
     #[test]
-    fn a_hostile_network_name_is_refused() {
-        let s = Settings { name: "Wick\nwpa=0".into(), ..settings() };
-        assert!(check(&s).iter().any(|p| p.setting.as_deref() == Some("name")));
+    fn a_hostile_network_name_cannot_even_be_held() {
+        assert!(Ssid::parse("Wick\nwpa=0").is_err());
+        assert!(Ssid::parse(&"x".repeat(33)).is_err());
+        let file = r#""Wick\nwpa=0""#;
+        assert!(serde_json::from_str::<Ssid>(file).is_err(), "nor read from a hand-edited file");
+    }
+
+    #[test]
+    fn a_password_never_shows_in_debug_output() {
+        let s = settings();
+        assert!(!format!("{s:?}").contains("a-good-password"));
+        assert!(serde_json::from_str::<Passphrase>("\"short\"").is_err());
     }
 }

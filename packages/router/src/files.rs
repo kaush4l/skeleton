@@ -38,6 +38,22 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
     File::open(folder).and_then(|dir| dir.sync_all()).map_err(|e| format!("Could not flush {}: {e}.", folder.display()))
 }
 
+/// Can wickd make and remove files in this folder (making it if needed)?
+/// Checked at start, so a folder only root may write is found before an
+/// apply needs it.
+pub fn writable_folder(folder: &Path) -> Result<(), String> {
+    fs::create_dir_all(folder).map_err(|e| format!("Could not make {}: {e}.", folder.display()))?;
+    let probe = folder.join(format!(".wickd-write-test-{}", std::process::id()));
+    let _ = fs::remove_file(&probe);
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&probe)
+        .map_err(|e| format!("Could not write in {}: {e}.", folder.display()))?;
+    fs::remove_file(&probe).map_err(|e| format!("Could not remove a file in {}: {e}.", folder.display()))
+}
+
 /// Read a file of wickd's own, at most `limit` bytes. `Ok(None)` when it
 /// does not exist.
 pub fn read_own(path: &Path, limit: u64) -> Result<Option<String>, String> {
@@ -65,6 +81,16 @@ mod tests {
         let mode = fs::metadata(&path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         assert_eq!(mode, 0o600);
         assert_eq!(fs::read_dir(&folder).map(|d| d.count()).unwrap_or(0), 1, "no temporary file is left behind");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_folder_wickd_cannot_write_is_found_at_once() {
+        let folder = std::env::temp_dir().join(format!("wick-files-writable-{}", std::process::id()));
+        assert!(writable_folder(&folder).is_ok());
+        assert!(fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).is_ok());
+        assert!(writable_folder(&folder).is_err_and(|e| e.contains("Could not write")));
+        let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&folder);
     }
 

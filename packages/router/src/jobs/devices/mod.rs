@@ -215,13 +215,16 @@ fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {
     if d.private {
         mac.push(Node::badge("private", Status::Neutral));
     }
-    let lease = d.lease_ends.map_or("-".to_string(), |at| utc_timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)));
+    let lease = d
+        .lease_ends
+        .and_then(|at| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(at)))
+        .map_or("-".to_string(), utc_timestamp);
     vec![Node::body(name), Node::body(d.addresses.join(", ")), Node::body(how), signal, Node::row(mac), Node::muted(lease)]
 }
 
 /// The concept: this job with its ways.
 pub fn concept() -> crate::concept::Concept {
-    crate::concept::Concept::new(Devices, vec![Box::new(neighbours::Neighbours)])
+    crate::concept::Concept::new(Devices).way(neighbours::Neighbours).build()
 }
 
 #[cfg(test)]

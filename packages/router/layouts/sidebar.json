@@ -9,7 +9,7 @@
       "pages": [
         {
           "label": "Overview",
-          "concept": "system",
+          "job": "system",
           "section": "status",
           "also": [
             "devices",
@@ -19,7 +19,7 @@
         },
         {
           "label": "Routing",
-          "concept": "road-map",
+          "job": "road-map",
           "section": "table",
           "also": [
             "devices"
@@ -27,22 +27,22 @@
         },
         {
           "label": "Firewall",
-          "concept": "gatekeeper",
+          "job": "gatekeeper",
           "section": "live"
         },
         {
           "label": "System Log",
-          "concept": "system",
+          "job": "system",
           "section": "logs"
         },
         {
           "label": "System Log › System Log",
-          "concept": "system",
+          "job": "system",
           "section": "logs"
         },
         {
           "label": "System Log › Kernel Log",
-          "concept": "system",
+          "job": "system",
           "section": "logs"
         },
         {
@@ -51,12 +51,12 @@
         },
         {
           "label": "Processes",
-          "concept": "system",
+          "job": "system",
           "section": "processes"
         },
         {
           "label": "Channel Analysis",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "scan"
         },
         {
@@ -65,27 +65,27 @@
         },
         {
           "label": "Realtime Graphs › Load",
-          "concept": "system",
+          "job": "system",
           "section": "status"
         },
         {
           "label": "Realtime Graphs › Bandwidth",
-          "concept": "usage",
+          "job": "usage",
           "section": "now"
         },
         {
           "label": "Realtime Graphs › Wireless",
-          "concept": "devices",
+          "job": "devices",
           "section": "details"
         },
         {
           "label": "Realtime Graphs › Connections",
-          "concept": "usage",
+          "job": "usage",
           "section": "connections"
         },
         {
           "label": "Realtime Graphs › Rate",
-          "concept": "usage",
+          "job": "usage",
           "section": "per-device"
         },
         {
@@ -94,7 +94,7 @@
         },
         {
           "label": "DAWN (Network Overview, Hearing Map)",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "roaming"
         },
         {
@@ -103,22 +103,22 @@
         },
         {
           "label": "Traffic Monitor",
-          "concept": "usage",
+          "job": "usage",
           "section": "history"
         },
         {
           "label": "Traffic Monitor › Graphs",
-          "concept": "usage",
+          "job": "usage",
           "section": "history"
         },
         {
           "label": "Traffic Monitor › Configuration",
-          "concept": "usage",
+          "job": "usage",
           "section": "settings"
         },
         {
           "label": "WireGuard",
-          "concept": "tunnel",
+          "job": "tunnel",
           "section": "status"
         },
         {
@@ -127,27 +127,27 @@
         },
         {
           "label": "MultiWAN Manager",
-          "concept": "load-balancing",
+          "job": "load-balancing",
           "section": "status"
         },
         {
           "label": "MultiWAN Manager › Overview",
-          "concept": "load-balancing",
+          "job": "load-balancing",
           "section": "status"
         },
         {
           "label": "MultiWAN Manager › Status",
-          "concept": "health-checks",
+          "job": "health-checks",
           "section": "history"
         },
         {
           "label": "MultiWAN Manager › Diagnostics",
-          "concept": "diagnostics",
+          "job": "diagnostics",
           "section": "ping"
         },
         {
           "label": "MultiWAN Manager › Troubleshooting",
-          "concept": "diagnostics",
+          "job": "diagnostics",
           "section": "doctor"
         }
       ]
@@ -157,42 +157,42 @@
       "pages": [
         {
           "label": "System",
-          "concept": "system",
+          "job": "system",
           "section": "name"
         },
         {
           "label": "Administration › Router Password",
-          "concept": "admin-access",
+          "job": "admin-access",
           "section": "password"
         },
         {
           "label": "Administration › SSH Access",
-          "concept": "admin-access",
+          "job": "admin-access",
           "section": "ssh"
         },
         {
           "label": "Administration › SSH-Keys",
-          "concept": "admin-access",
+          "job": "admin-access",
           "section": "ssh"
         },
         {
           "label": "Administration › HTTP(S) Access",
-          "concept": "admin-access",
+          "job": "admin-access",
           "section": "https"
         },
         {
           "label": "Administration › Repo Public Keys",
-          "concept": "software",
+          "job": "software",
           "section": "repo-keys"
         },
         {
           "label": "ACL Settings",
-          "concept": "admin-access",
+          "job": "admin-access",
           "section": "users"
         },
         {
           "label": "Software",
-          "concept": "software",
+          "job": "software",
           "section": "missing"
         },
         {
@@ -201,7 +201,7 @@
         },
         {
           "label": "Scheduled Tasks",
-          "concept": "schedules",
+          "job": "schedules",
           "section": "timetable"
         },
         {
@@ -210,17 +210,17 @@
         },
         {
           "label": "Attended Sysupgrade",
-          "concept": "software",
+          "job": "software",
           "section": "updates"
         },
         {
           "label": "Attended Sysupgrade › Overview",
-          "concept": "software",
+          "job": "software",
           "section": "updates"
         },
         {
           "label": "Attended Sysupgrade › Configuration",
-          "concept": "software",
+          "job": "software",
           "section": "settings"
         },
         {
@@ -229,7 +229,7 @@
         },
         {
           "label": "Backup / Flash Firmware",
-          "concept": "backup",
+          "job": "backup",
           "section": "save"
         },
         {
@@ -250,7 +250,7 @@
         },
         {
           "label": "Reboot",
-          "concept": "system",
+          "job": "system",
           "section": "reboot"
         }
       ]
@@ -268,17 +268,17 @@
         },
         {
           "label": "Chrony",
-          "concept": "system",
+          "job": "system",
           "section": "clock"
         },
         {
           "label": "ACME certificates",
-          "concept": "hosting",
+          "job": "hosting",
           "section": "certificates"
         },
         {
           "label": "Dynamic DNS",
-          "concept": "hosting",
+          "job": "hosting",
           "section": "public-name"
         },
         {
@@ -287,41 +287,41 @@
         },
         {
           "label": "Adblock",
-          "concept": "blocklist"
+          "job": "blocklist"
         },
         {
           "label": "Adblock › Overview",
-          "concept": "blocklist",
+          "job": "blocklist",
           "section": "lists"
         },
         {
           "label": "Adblock › Edit Allowlist",
-          "concept": "blocklist",
+          "job": "blocklist",
           "section": "allow"
         },
         {
           "label": "Adblock › Edit Blocklist",
-          "concept": "blocklist",
+          "job": "blocklist",
           "section": "block"
         },
         {
           "label": "Adblock › Custom Feed Editor",
-          "concept": "blocklist",
+          "job": "blocklist",
           "section": "lists"
         },
         {
           "label": "Adblock › DNS Report",
-          "concept": "blocklist",
+          "job": "blocklist",
           "section": "report"
         },
         {
           "label": "Adblock › Log View",
-          "concept": "system",
+          "job": "system",
           "section": "logs"
         },
         {
           "label": "banIP (Overview, Edit Allowlist, Edit Blocklist, Custom Feed Editor, Set Reporting, Firewall Log, Processing Log)",
-          "concept": "blocklist",
+          "job": "blocklist",
           "section": "ip-sets"
         },
         {
@@ -330,12 +330,12 @@
         },
         {
           "label": "NextDNS (Overview, Logs)",
-          "concept": "name-lookup",
+          "job": "name-lookup",
           "section": "upstream"
         },
         {
           "label": "QoS over Nftables",
-          "concept": "traffic-shaping",
+          "job": "traffic-shaping",
           "section": "per-device"
         },
         {
@@ -348,22 +348,22 @@
         },
         {
           "label": "Travelmate",
-          "concept": "uplink",
+          "job": "uplink",
           "section": "wifi"
         },
         {
           "label": "Travelmate › Overview",
-          "concept": "uplink",
+          "job": "uplink",
           "section": "status"
         },
         {
           "label": "Travelmate › Wireless Stations",
-          "concept": "uplink",
+          "job": "uplink",
           "section": "wifi"
         },
         {
           "label": "Travelmate › Log View",
-          "concept": "system",
+          "job": "system",
           "section": "logs"
         },
         {
@@ -372,36 +372,36 @@
         },
         {
           "label": "Bandwidth Monitor",
-          "concept": "usage"
+          "job": "usage"
         },
         {
           "label": "Bandwidth Monitor › Display",
-          "concept": "usage",
+          "job": "usage",
           "section": "per-device"
         },
         {
           "label": "Bandwidth Monitor › Configuration",
-          "concept": "usage",
+          "job": "usage",
           "section": "settings"
         },
         {
           "label": "Bandwidth Monitor › Backup",
-          "concept": "backup",
+          "job": "backup",
           "section": "save"
         },
         {
           "label": "HTTPS DNS Proxy",
-          "concept": "name-lookup",
+          "job": "name-lookup",
           "section": "upstream"
         },
         {
           "label": "Policy Routing",
-          "concept": "road-rules",
+          "job": "road-rules",
           "section": "by-device"
         },
         {
           "label": "Watchcat",
-          "concept": "health-checks",
+          "job": "health-checks",
           "section": "recovery",
           "also": [
             "schedules"
@@ -409,12 +409,12 @@
         },
         {
           "label": "Wake on LAN",
-          "concept": "devices",
+          "job": "devices",
           "section": "wake"
         },
         {
           "label": "AdBlock Fast",
-          "concept": "blocklist",
+          "job": "blocklist",
           "section": "lists"
         },
         {
@@ -491,22 +491,22 @@
         },
         {
           "label": "uHTTPd",
-          "concept": "admin-access",
+          "job": "admin-access",
           "section": "https"
         },
         {
           "label": "UPnP IGD & PCP",
-          "concept": "door-forwarding",
+          "job": "door-forwarding",
           "section": "auto"
         },
         {
           "label": "wifischedule",
-          "concept": "schedules",
+          "job": "schedules",
           "section": "wifi-off"
         },
         {
           "label": "Reverse proxy",
-          "concept": "hosting",
+          "job": "hosting",
           "section": "reverse-proxy"
         }
       ]
@@ -516,7 +516,7 @@
       "pages": [
         {
           "label": "Interfaces",
-          "concept": "home-network",
+          "job": "home-network",
           "also": [
             "uplink",
             "ipv6",
@@ -526,7 +526,7 @@
         },
         {
           "label": "Wireless",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "also": [
             "uplink",
             "guest-network"
@@ -534,12 +534,12 @@
         },
         {
           "label": "Switch",
-          "concept": "home-network",
+          "job": "home-network",
           "section": "vlans"
         },
         {
           "label": "Routing",
-          "concept": "road-map",
+          "job": "road-map",
           "section": "routes",
           "also": [
             "road-rules"
@@ -547,7 +547,7 @@
         },
         {
           "label": "DHCP and DNS",
-          "concept": "address-pool",
+          "job": "address-pool",
           "section": "fixed",
           "also": [
             "name-lookup",
@@ -556,12 +556,12 @@
         },
         {
           "label": "Diagnostics",
-          "concept": "diagnostics",
+          "job": "diagnostics",
           "section": "ping"
         },
         {
           "label": "SQM QoS",
-          "concept": "traffic-shaping",
+          "job": "traffic-shaping",
           "section": "line"
         },
         {
@@ -570,11 +570,11 @@
         },
         {
           "label": "Firewall",
-          "concept": "gatekeeper"
+          "job": "gatekeeper"
         },
         {
           "label": "Firewall › General Settings",
-          "concept": "gatekeeper",
+          "job": "gatekeeper",
           "section": "zones",
           "also": [
             "address-sharing"
@@ -582,12 +582,12 @@
         },
         {
           "label": "Firewall › Port Forwards",
-          "concept": "door-forwarding",
+          "job": "door-forwarding",
           "section": "forwards"
         },
         {
           "label": "Firewall › Traffic Rules",
-          "concept": "gatekeeper",
+          "job": "gatekeeper",
           "section": "rules",
           "also": [
             "access-rules"
@@ -595,17 +595,17 @@
         },
         {
           "label": "Firewall › NAT Rules",
-          "concept": "address-sharing",
+          "job": "address-sharing",
           "section": "snat"
         },
         {
           "label": "Firewall › IP Sets",
-          "concept": "gatekeeper",
+          "job": "gatekeeper",
           "section": "ip-sets"
         },
         {
           "label": "Firewall › BCP38",
-          "concept": "gatekeeper",
+          "job": "gatekeeper",
           "section": "shields"
         },
         {
@@ -614,21 +614,21 @@
         },
         {
           "label": "Usteer",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "roaming"
         },
         {
           "label": "MultiWAN Manager",
-          "concept": "load-balancing"
+          "job": "load-balancing"
         },
         {
           "label": "MultiWAN Manager › Globals",
-          "concept": "load-balancing",
+          "job": "load-balancing",
           "section": "policy"
         },
         {
           "label": "MultiWAN Manager › Interface",
-          "concept": "load-balancing",
+          "job": "load-balancing",
           "section": "uplinks",
           "also": [
             "health-checks"
@@ -636,22 +636,22 @@
         },
         {
           "label": "MultiWAN Manager › Member",
-          "concept": "load-balancing",
+          "job": "load-balancing",
           "section": "uplinks"
         },
         {
           "label": "MultiWAN Manager › Policy",
-          "concept": "load-balancing",
+          "job": "load-balancing",
           "section": "policy"
         },
         {
           "label": "MultiWAN Manager › Rule",
-          "concept": "load-balancing",
+          "job": "load-balancing",
           "section": "rules"
         },
         {
           "label": "MultiWAN Manager › Notify",
-          "concept": "health-checks",
+          "job": "health-checks",
           "section": "notify"
         },
         {
@@ -660,7 +660,7 @@
         },
         {
           "label": "QoS",
-          "concept": "traffic-shaping",
+          "job": "traffic-shaping",
           "section": "priorities"
         }
       ]
@@ -682,7 +682,7 @@
         },
         {
           "label": "OpenVPN",
-          "concept": "tunnel",
+          "job": "tunnel",
           "section": "openvpn"
         }
       ]
@@ -692,7 +692,7 @@
       "pages": [
         {
           "label": "Graphs",
-          "concept": "usage",
+          "job": "usage",
           "section": "history",
           "also": [
             "system"

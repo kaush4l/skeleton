@@ -9,7 +9,10 @@
 //!   that do it, the commands that undo it, what the person will notice
 //!   while it runs ("Wi-Fi devices drop for about 5 s"), and its [`Impact`]:
 //!   whether it could cut someone off or open the router up. A high-impact
-//!   step asked for by an agent waits for a person to approve it.
+//!   step asked for by an agent waits for a person to approve it. The way
+//!   does not choose a step's impact: core works it out from the way's
+//!   declaration (`reach::impact_of`), so a restart is high impact in every
+//!   job that runs it.
 //! - A [`Command`] is a program plus its list of arguments (argv), or "write
 //!   this file", or "remove this file". It is never a shell line, so nothing
 //!   typed on a page can become a second command.
@@ -50,12 +53,14 @@ impl Problem {
 ///
 /// The rule for an agent (MCP) is: low-impact plans it may apply itself;
 /// a plan with any high-impact step waits for the owner to approve it on the
-/// page (docs/standard.md, D-07). Nothing is low impact unless its way says
-/// so: a step starts out high.
+/// page (docs/standard.md, D-07). A step's impact is the highest impact of
+/// everything it runs, undo included, as the way's declaration rates each
+/// command (`Change::high` / `Change::low` in `reach.rs`); a step nobody
+/// rated is high.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Impact {
-    /// Cannot cut anyone off or open the router up: add a fixed address,
-    /// add a name to a block list.
+    /// Cannot cut anyone off or open the router up, whatever the value: a
+    /// program re-reading a list of fixed addresses without restarting.
     Low,
     /// Could cut connectivity or widen exposure: Wi-Fi security or radio,
     /// the home network's address, the firewall, door forwarding, the uplink,
@@ -111,8 +116,10 @@ pub struct Step {
     pub undo: Vec<Command>,
     /// What a person will notice while it runs, if anything.
     pub notice: Option<String>,
-    /// How much harm it could do; high unless the way says otherwise.
-    pub impact: Impact,
+    /// How much harm it could do. Set by core from the way's declaration
+    /// when the plan becomes a proposal (`Proposal::from_way`); high until
+    /// then. A way cannot set it.
+    pub(crate) impact: Impact,
 }
 
 impl Step {
@@ -120,11 +127,9 @@ impl Step {
         Step { says: says.into(), commands: Vec::new(), undo: Vec::new(), notice: None, impact: Impact::High }
     }
 
-    /// Declare this step low impact: it cannot cut anyone off or open the
-    /// router up. Say why in a comment where it is called.
-    pub fn low_impact(mut self) -> Step {
-        self.impact = Impact::Low;
-        self
+    /// How much harm this step could do (see [`Impact`]).
+    pub fn impact(&self) -> Impact {
+        self.impact
     }
 
     /// Add a command this step runs.
@@ -280,12 +285,12 @@ mod tests {
         assert_eq!(step.commands.len(), 1);
         assert_eq!(step.undo.len(), 1);
         assert_eq!(step.notice.as_deref(), Some("Wi-Fi devices drop for about 5 s."));
-        assert_eq!(step.impact, Impact::High, "a step is high impact unless it says otherwise");
+        assert_eq!(step.impact(), Impact::High, "a step is high impact until its declaration says otherwise");
     }
 
     #[test]
     fn a_plan_is_as_risky_as_its_riskiest_step() {
-        let low = Step::new("add a fixed address").low_impact();
+        let low = Step { impact: Impact::Low, ..Step::new("add a fixed address") };
         assert_eq!(Plan::new(vec![low.clone()]).impact(), Impact::Low);
         assert_eq!(Plan::new(vec![low, Step::new("restart the radio")]).impact(), Impact::High);
         assert_eq!(Plan::empty().impact(), Impact::Low);

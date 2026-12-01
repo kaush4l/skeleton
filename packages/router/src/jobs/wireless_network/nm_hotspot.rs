@@ -6,7 +6,8 @@
 //! the name says which radio it drives).
 //!
 //! What it reads: the profile's Wi-Fi fields (`nmcli -t -f ...`, without
-//! secrets), and `iw` for what the radio is doing. What Apply does: changes
+//! secrets), and `iw` for what the radio is doing. The profile as read is
+//! this way's own fact ([`Profile`]); the job never sees it. What Apply does: changes
 //! the profile's fields with `nmcli connection modify` and brings it up
 //! again; undo puts the old values back and brings it up again.
 //!
@@ -21,9 +22,9 @@
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Answers, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{band_label, interface, notice, Band, OnAir, Security, Seen, Settings, WirelessNetwork};
+use super::{interface, notice, Band, OnAir, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ};
 use crate::programs::{iw, nmcli};
 
 /// The profile fields this way reads (never the password).
@@ -36,8 +37,9 @@ pub const WAY: WayAbout = WayAbout {
     trade_off: "Managed by NetworkManager with the rest of the network and no extra program; cannot set the width, mix WPA2 with WPA3, or change the password safely from here.",
     reads: &[iw::READ_DEVICES, iw::READ_STATIONS, Allow::Program { program: "nmcli", args: &["-t", "-f", FIELDS, "connection", "show", "wick-ap-*"] }],
     changes: &[
-        Allow::Program {
-            program: "nmcli",
+        Change::high(
+            Allow::Program {
+                program: "nmcli",
             args: &[
                 "connection",
                 "modify",
@@ -55,8 +57,13 @@ pub const WAY: WayAbout = WayAbout {
                 "802-11-wireless-security.key-mgmt",
                 "?",
             ],
-        },
-        Allow::Program { program: "nmcli", args: &["connection", "up", "wick-ap-*"] },
+            },
+            "changes the network name, channel or security the profile holds",
+        ),
+        Change::high(
+            Allow::Program { program: "nmcli", args: &["connection", "up", "wick-ap-*"] },
+            "restarts the access point: every Wi-Fi device drops and must rejoin",
+        ),
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager", install: "apt install network-manager" },
@@ -91,11 +98,14 @@ fn show(interface: &str) -> Look {
 }
 
 impl Way<WirelessNetwork> for NmHotspot {
+    type Own = ();
+    type Facts = Option<Profile>;
+
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, settings: &Settings, seen: &Seen) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, _profile: &Option<Profile>) -> Vec<Look> {
         let mut looks = vec![iw::devices()];
         if let Some(interface) = interface(settings, seen) {
             looks.push(show(&interface));
@@ -104,11 +114,11 @@ impl Way<WirelessNetwork> for NmHotspot {
         looks
     }
 
-    fn see(&self, settings: &Settings, answers: &Answers) -> Seen {
+    fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Option<Profile>) {
         let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
         let access_points = radios.iter().filter(|r| r.is_access_point()).map(|r| r.interface.clone()).collect();
         let mut seen = Seen { access_points, source: "NetworkManager and iw".into(), ..Seen::default() };
-        let Some(interface) = interface(settings, &seen) else { return seen };
+        let Some(interface) = interface(settings, &seen) else { return (seen, None) };
         seen.on_air = radios.iter().find(|r| r.interface == interface && r.is_access_point()).map(|r| OnAir {
             interface: r.interface.clone(),
             name: r.ssid.clone(),
@@ -117,36 +127,36 @@ impl Way<WirelessNetwork> for NmHotspot {
             width_mhz: r.width_mhz,
         });
         seen.devices = answers.text(&iw::stations(&interface)).map(|t| iw::parse_stations(t).len());
-        match answers.text(&show(&interface)) {
-            Some(text) => seen.hotspot = Some(profile(&profile_name(&interface), &nmcli::parse_fields(text))),
-            None => seen.notes.push(format!("There is no NetworkManager profile called {}.", profile_name(&interface))),
+        let found = answers.text(&show(&interface)).map(|text| profile(&profile_name(&interface), &nmcli::parse_fields(text)));
+        if found.is_none() {
+            seen.notes.push(format!("There is no NetworkManager profile called {}.", profile_name(&interface)));
         }
-        seen
+        (seen, found)
     }
 
-    fn in_use(&self, seen: &Seen) -> bool {
-        seen.hotspot.as_ref().is_some_and(|p| p.state == "activated")
+    fn in_use(&self, _seen: &Seen, profile: &Option<Profile>) -> bool {
+        profile.as_ref().is_some_and(|p| p.state == "activated")
     }
 
-    fn adopt(&self, seen: &Seen) -> Settings {
+    fn adopt(&self, seen: &Seen, profile: &Option<Profile>) -> (Settings, ()) {
         let interface =
             seen.on_air.as_ref().map(|a| a.interface.clone()).or_else(|| seen.access_points.first().cloned()).unwrap_or_default();
         let mut s = Settings { interface, ..Settings::default() };
-        if let Some(p) = &seen.hotspot {
-            s.name = p.ssid.clone();
+        if let Some(p) = profile {
+            s.name = Ssid::parse(&p.ssid).unwrap_or_default();
             s.band = if p.band == "bg" { Band::TwoPointFour } else { Band::Five };
             s.channel = p.channel.parse().unwrap_or(s.channel);
             s.hidden = p.hidden == "yes";
             s.isolation = p.isolation == "1";
             s.security = if p.key_mgmt == "sae" { Security::Wpa3 } else { Security::Wpa2 };
         }
-        s.width = seen.on_air.as_ref().and_then(|a| a.width_mhz).filter(|w| [20, 40, 80].contains(w)).unwrap_or(20);
-        s
+        s.width = seen.on_air.as_ref().and_then(|a| a.width_mhz).filter(|w| WIDTHS_MHZ.contains(w)).unwrap_or(20);
+        (s, ())
     }
 
-    fn check(&self, old: &Settings, new: &Settings, seen: &Seen) -> Vec<Problem> {
+    fn check(&self, old: &Settings, new: &Settings, _own: &(), _seen: &Seen, profile: &Option<Profile>) -> Vec<Problem> {
         let mut problems = Vec::new();
-        if seen.hotspot.is_none() {
+        if profile.is_none() {
             problems.push(Problem::general(format!(
                 "There is no NetworkManager profile {} to change, and creating one is not written yet.",
                 profile_name(&new.interface)
@@ -164,15 +174,15 @@ impl Way<WirelessNetwork> for NmHotspot {
         if new.security == Security::Wpa2Wpa3 {
             problems.push(Problem::about("security", "This way offers WPA2 or WPA3, not both at once; the hostapd way can do both."));
         }
-        if new.name.starts_with('-') {
+        if new.name.as_str().starts_with('-') {
             problems
                 .push(Problem::about("name", "With this way the network name cannot start with \"-\" (nmcli would read it as an option)."));
         }
         problems
     }
 
-    fn plan(&self, old: &Settings, new: &Settings, seen: &Seen) -> Plan {
-        let Some(current) = &seen.hotspot else { return Plan::empty() };
+    fn plan(&self, old: &Settings, new: &Settings, _own: &(), _seen: &Seen, profile: &Option<Profile>) -> Plan {
+        let Some(current) = profile else { return Plan::empty() };
         let wanted = values(new);
         let before = [
             current.ssid.clone(),
@@ -186,7 +196,6 @@ impl Way<WirelessNetwork> for NmHotspot {
             return Plan::empty();
         }
         let name = profile_name(&new.interface);
-        // High impact (the default): the radio restarts with new settings.
         let step = Step::new(format!("Change the NetworkManager profile {name} and bring it up again"))
             .run(modify(&name, &wanted))
             .run(Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]))
@@ -199,10 +208,13 @@ impl Way<WirelessNetwork> for NmHotspot {
 
 /// The values this way sets, in the order of its allowance.
 fn values(s: &Settings) -> [String; 6] {
-    let band = if band_label(s.band) == "2.4" { "bg" } else { "a" };
+    let band = match s.band {
+        Band::TwoPointFour => "bg",
+        Band::Five => "a",
+    };
     let key_mgmt = if s.security == Security::Wpa3 { "sae" } else { "wpa-psk" };
     [
-        s.name.clone(),
+        s.name.as_str().to_string(),
         band.into(),
         s.channel.to_string(),
         if s.hidden { "yes" } else { "no" }.into(),

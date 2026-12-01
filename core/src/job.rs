@@ -1,4 +1,4 @@
-//! Jobs, ways, and the concept that joins them.
+//! Jobs, ways, and what crosses between them and the server.
 //!
 //! A router does a few dozen jobs. Each **job** solves one issue for people
 //! ("phones need a Wi-Fi network to join"). A job can be done in more than
@@ -10,14 +10,16 @@
 //!
 //! - [`Job`]: what a job writer implements. Settings and seen state are the
 //!   job's own types, shared by all its ways.
-//! - [`Way`]: what a way writer implements, for one job.
-//! - `Concept` (in `wick-router`, because it stores settings as JSON): a job
-//!   together with its ways, its current settings and the latest look. It is
-//!   what the server holds, one per job, and the only door into a job. The
-//!   rules it keeps for every job are written here and in [`crate::reach`]:
-//!   only declared looks, only declared commands, typed values checked before
-//!   the job sees them, no secret on a command line, a plan with problems
-//!   cannot run.
+//! - [`Way`]: what a way writer implements, for one job. A way may also have
+//!   settings and facts of its own ([`Way::Own`], [`Way::Facts`]) that the
+//!   job never sees.
+//!
+//! The server never holds a job directly. It holds a **concept**
+//! (`wick_router::Concept`): one job together with its ways, its current
+//! settings and its latest look, which keeps the rules for every job (only
+//! declared looks, only declared commands, typed values checked before the
+//! job sees them, no secret on a command line, a plan with problems cannot
+//! run). It lives in `wick-router` because it stores settings as JSON.
 //!
 //! The values that cross the edge: [`About`] (the job's declaration),
 //! [`WayAbout`] (a way's declaration), [`Look`] and [`Answers`] (questions
@@ -34,8 +36,8 @@ use crate::action::Action;
 use crate::field::Field;
 use crate::node::Node;
 use crate::parameter::Parameter;
-use crate::plan::{Plan, Problem};
-use crate::reach::{Allow, Need};
+use crate::plan::{Impact, Plan, Problem};
+use crate::reach::{Allow, Change, Need};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -54,8 +56,11 @@ pub const LOOK_ROUNDS: usize = 3;
 /// 1. **Job and way are split by what changes.** What the owner wants, what
 ///    is wrong with it, and how it is shown do not depend on the program
 ///    that does the work; they are the [`Job`]. Reading the machine and
-///    changing it do; they are the [`Way`]. A second way is a new file, not
-///    a change to the job.
+///    changing it do; they are the [`Way`]. Whatever only one way needs (the
+///    bridge hostapd joins the radio to, the hostapd file as it is now) lives
+///    in that way's own types, [`Way::Own`] and [`Way::Facts`], which the job
+///    never names. So a new way is a new file and one line in the job's
+///    `concept()`, never a change to the job's types.
 /// 2. **Nobody does input or output.** A way says what it wants to read
 ///    ([`Way::looks`]) and is handed the answers ([`Way::see`]). So jobs and
 ///    ways are pure functions of recorded text, tested against fixtures from
@@ -65,15 +70,20 @@ pub const LOOK_ROUNDS: usize = 3;
 ///    once in the applier and in [`crate::keep`]. A way's whole say over the
 ///    machine is the [`Plan`] it returns, which a person reads before it
 ///    runs, and which is refused if it holds a command the way did not
-///    declare in its [`WayAbout`] ([`Proposal::from_way`]).
+///    declare in its [`WayAbout`] ([`Proposal::from_way`]). The way does not
+///    rate its steps either: core rates each step from the declaration.
 /// 4. **Settings cross the edge as text.** The server stores a job's
 ///    settings as a JSON file and changes them as `key = value` pairs; only
 ///    the job knows their type. That is what lets one server hold a list of
-///    concepts with different settings.
+///    jobs with different settings.
 /// 5. **Changing works on a copy.** Proposing never changes the concept. New
 ///    settings arrive only after the owner kept them.
-/// 6. **Read-only jobs fit without fake settings.** Every settings method has
-///    a default meaning "nothing to set", and a way's plan defaults to empty.
+/// 6. **Every stage has a function to point at.** [`Job::fields`],
+///    [`Job::take`], [`Job::check`], [`Way::check`] and [`Way::plan`] have no
+///    default: a job with nothing to set writes an empty form, and a way that
+///    changes nothing writes an empty plan. Then the lifecycle view
+///    (`/lifecycle`, `docs/lifecycle.md`) names a real function in a real
+///    file for every stage of every job, and a test proves it.
 pub trait Job: Send + Sync + 'static {
     /// What the owner wants. Stored as `<job id>.json`. May hold secrets.
     type Settings: Clone + Default + PartialEq + Serialize + DeserializeOwned + Send + Sync + 'static;
@@ -88,21 +98,16 @@ pub trait Job: Send + Sync + 'static {
     /// the form, the declaration and the guide around it.
     fn page(&self, settings: &Self::Settings, seen: &Self::Seen) -> Node<Action>;
 
-    /// The settings form (parameters included). Empty for a read-only job.
-    fn fields(&self, _settings: &Self::Settings) -> Vec<Field> {
-        Vec::new()
-    }
+    /// The settings form (parameters included). Empty for a job with
+    /// nothing to set.
+    fn fields(&self, settings: &Self::Settings) -> Vec<Field>;
 
     /// Put checked changes into settings. Returns problems for values that
     /// have the right shape but cannot be read (a list line with a typo).
-    fn take(&self, _settings: &mut Self::Settings, _changes: &Changes) -> Vec<Problem> {
-        Vec::new()
-    }
+    fn take(&self, settings: &mut Self::Settings, changes: &Changes) -> Vec<Problem>;
 
     /// Why these settings cannot be applied, in plain sentences.
-    fn check(&self, _settings: &Self::Settings, _seen: &Self::Seen) -> Vec<Problem> {
-        Vec::new()
-    }
+    fn check(&self, settings: &Self::Settings, seen: &Self::Seen) -> Vec<Problem>;
 
     /// Problems with settings read from a file someone may have edited by
     /// hand (a parameter out of range). Any problem refuses the file.
@@ -112,41 +117,65 @@ pub trait Job: Send + Sync + 'static {
 }
 
 /// One way to do a job: a program that does the work, and how to drive it.
-pub trait Way<J: Job>: Send + Sync {
+///
+/// `own` is this way's own settings and `facts` what it alone needs to know
+/// from the machine (see [`Way::Own`], [`Way::Facts`]); a way with neither
+/// sets both types to `()` and ignores them.
+pub trait Way<J: Job>: Send + Sync + 'static {
+    /// Settings only this way has (the hostapd way: the bridge hostapd puts
+    /// the radio in). Stored in the job's settings file beside the job's
+    /// settings, as `"way_settings"`; the job never sees them. Adopted with
+    /// [`Way::adopt`]; on the form only if the way gives [`Way::fields`].
+    type Own: Clone + Default + PartialEq + Serialize + DeserializeOwned + Send + Sync + 'static;
+    /// Facts only this way needs for planning (the hostapd way: its file as
+    /// it is now). Made by [`Way::see`] on every look; never stored.
+    type Facts: Default + Send + Sync + 'static;
+
     /// The way's declaration: what it needs, may read and may change.
     fn about(&self) -> WayAbout;
 
     /// What to read from the machine. Asked again after each [`Way::see`],
     /// with what was seen so far, so a way may ask for more once it knows
     /// more (at most [`LOOK_ROUNDS`] rounds).
-    fn looks(&self, settings: &J::Settings, seen: &J::Seen) -> Vec<Look>;
+    fn looks(&self, settings: &J::Settings, own: &Self::Own, seen: &J::Seen, facts: &Self::Facts) -> Vec<Look>;
 
-    /// Turn every answer so far into the job's facts. A failed look must not
-    /// crash a way; it shows what it could not see instead.
-    fn see(&self, settings: &J::Settings, answers: &Answers) -> J::Seen;
+    /// Turn every answer so far into the job's facts and this way's own. A
+    /// failed look must not crash a way; it shows what it could not see
+    /// instead.
+    fn see(&self, settings: &J::Settings, own: &Self::Own, answers: &Answers) -> (J::Seen, Self::Facts);
 
     /// Is this way the one doing the job on the machine now? Used the first
     /// time, to adopt the way that is already running.
-    fn in_use(&self, _seen: &J::Seen) -> bool {
+    fn in_use(&self, _seen: &J::Seen, _facts: &Self::Facts) -> bool {
         false
     }
 
-    /// Settings from what is running, so nothing changes until the owner
-    /// changes it.
-    fn adopt(&self, _seen: &J::Seen) -> J::Settings {
-        J::Settings::default()
+    /// Settings (the job's and this way's own) from what is running, so
+    /// nothing changes until the owner changes it. With nothing running,
+    /// the defaults.
+    fn adopt(&self, _seen: &J::Seen, _facts: &Self::Facts) -> (J::Settings, Self::Own) {
+        (J::Settings::default(), Self::Own::default())
     }
 
-    /// What this way cannot do that the job allows ("NetworkManager's
-    /// hotspot picks the channel width itself").
-    fn check(&self, _old: &J::Settings, _new: &J::Settings, _seen: &J::Seen) -> Vec<Problem> {
+    /// Form fields for this way's own settings, shown after the job's. Their
+    /// keys must differ from the job's (a registry test checks).
+    fn fields(&self, _own: &Self::Own) -> Vec<Field> {
         Vec::new()
     }
 
-    /// The steps that would take the machine from `old` to `new`.
-    fn plan(&self, _old: &J::Settings, _new: &J::Settings, _seen: &J::Seen) -> Plan {
-        Plan::empty()
+    /// Put checked changes into this way's own settings.
+    fn take(&self, _own: &mut Self::Own, _changes: &Changes) -> Vec<Problem> {
+        Vec::new()
     }
+
+    /// What this way cannot do that the job allows ("NetworkManager's
+    /// hotspot picks the channel width itself"). Empty when it can do
+    /// everything.
+    fn check(&self, old: &J::Settings, new: &J::Settings, own: &Self::Own, seen: &J::Seen, facts: &Self::Facts) -> Vec<Problem>;
+
+    /// The steps that would take the machine from `old` to `new`. Empty when
+    /// nothing on the machine needs to change (or the way changes nothing).
+    fn plan(&self, old: &J::Settings, new: &J::Settings, own: &Self::Own, seen: &J::Seen, facts: &Self::Facts) -> Plan;
 }
 
 /// A job's declaration. Plain words first; the expert term beside them.
@@ -191,8 +220,9 @@ pub struct WayAbout {
     pub trade_off: &'static str,
     /// Programs and files it reads to see what the machine is doing.
     pub reads: &'static [Allow],
-    /// Programs it runs and files it writes when a plan is applied.
-    pub changes: &'static [Allow],
+    /// Programs it runs and files it writes when a plan is applied, each
+    /// with its impact. A step's impact is worked out from these.
+    pub changes: &'static [Change],
     /// What must be installed for it to work.
     pub needs: &'static [Need],
     /// The file the way is written in (`file!()`).
@@ -355,34 +385,70 @@ impl fmt::Debug for Changes {
 ///
 /// The rule "a plan with problems cannot be applied" is kept here, by
 /// construction: a proposal with problems has an empty plan and no settings.
+/// So is the rule that a step's impact comes from the way's declaration
+/// ([`Proposal::from_way`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Proposal {
     settings: String,
     problems: Vec<Problem>,
     plan: Plan,
     way: Option<WayAbout>,
+    /// Advanced settings (parameters and safety switches) this proposal
+    /// changes, by label. Changing them is high impact even when nothing
+    /// runs: an agent must not loosen the limits that hold it.
+    guarded: Vec<String>,
 }
 
 impl Proposal {
     /// `settings` is the text of the settings file the plan leads to.
     pub fn new(settings: String, problems: Vec<Problem>, plan: Plan) -> Proposal {
         if problems.is_empty() {
-            Proposal { settings, problems, plan, way: None }
+            Proposal { settings, problems, plan, way: None, guarded: Vec::new() }
         } else {
-            Proposal { settings: String::new(), problems, plan: Plan::empty(), way: None }
+            Proposal { settings: String::new(), problems, plan: Plan::empty(), way: None, guarded: Vec::new() }
         }
     }
 
     /// A ready proposal from one way: its new settings file and its plan.
     /// Problems found in the plan's commands (see
-    /// [`crate::reach::refused_commands`]) turn it into a refusal.
-    pub fn from_way(way: WayAbout, settings: String, plan: Plan) -> Proposal {
+    /// [`crate::reach::refused_commands`]) turn it into a refusal. Each
+    /// step's impact is set here, from the declaration: the highest impact
+    /// of every command it runs and every undo command.
+    pub fn from_way(way: WayAbout, settings: String, mut plan: Plan) -> Proposal {
         let refused = crate::reach::refused_commands(&way, &plan);
+        for step in &mut plan.steps {
+            let everything = step.commands.iter().chain(&step.undo);
+            step.impact = everything.map(|c| crate::reach::impact_of(&way, c)).max().unwrap_or(Impact::Low);
+        }
         let mut proposal = Proposal::new(settings, refused, plan);
         if proposal.is_ready() {
             proposal.way = Some(way);
         }
         proposal
+    }
+
+    /// Say which advanced settings (parameters, safety switches) this
+    /// proposal changes, by label. Any makes it high impact.
+    pub fn changing_advanced(mut self, labels: Vec<String>) -> Proposal {
+        if self.is_ready() {
+            self.guarded = labels;
+        }
+        self
+    }
+
+    /// The advanced settings this proposal changes, by label.
+    pub fn advanced_changes(&self) -> &[String] {
+        &self.guarded
+    }
+
+    /// How much harm applying it could do: its riskiest step, and high when
+    /// it changes an advanced setting.
+    pub fn impact(&self) -> Impact {
+        if self.guarded.is_empty() {
+            self.plan.impact()
+        } else {
+            Impact::High
+        }
     }
 
     /// A proposal that cannot go ahead, for one reason.
@@ -474,20 +540,52 @@ mod tests {
 
     #[test]
     fn a_proposal_from_a_way_with_an_undeclared_command_is_refused() {
-        const WAY: WayAbout = WayAbout {
-            job: "test",
-            id: "test",
-            title: "test",
-            trade_off: "",
-            reads: &[],
-            changes: &[Allow::Program { program: "systemctl", args: &["restart", "*"] }],
-            needs: &[],
-            source: "",
-        };
         let ok = Plan::new(vec![Step::new("restart").run(Command::program("systemctl", &["restart", "x"]))]);
         assert_eq!(Proposal::from_way(WAY, "{}".into(), ok).way().map(|w| w.id), Some("test"));
         let bad = Plan::new(vec![Step::new("stop").run(Command::program("systemctl", &["stop", "ssh"]))]);
         let refused = Proposal::from_way(WAY, "{}".into(), bad);
         assert!(!refused.is_ready() && refused.way().is_none());
+    }
+
+    const WAY: WayAbout = WayAbout {
+        job: "test",
+        id: "test",
+        title: "test",
+        trade_off: "",
+        reads: &[],
+        changes: &[
+            Change::high(Allow::Program { program: "systemctl", args: &["restart", "*"] }, "restarts a service"),
+            Change::low(Allow::Program { program: "systemctl", args: &["reload", "*"] }, "re-reads a list"),
+        ],
+        needs: &[],
+        source: "",
+    };
+
+    #[test]
+    fn a_steps_impact_is_the_highest_of_its_commands_and_its_undo() {
+        let reload = || Command::program("systemctl", &["reload", "pool"]);
+        let restart = || Command::program("systemctl", &["restart", "pool"]);
+        let gentle = Step::new("re-read").run(reload()).undo(reload());
+        let rough_undo = Step::new("re-read, undo restarts").run(reload()).undo(restart());
+        let proposal = Proposal::from_way(WAY, "{}".into(), Plan::new(vec![gentle, rough_undo]));
+        let impacts: Vec<Impact> = proposal.plan().steps.iter().map(Step::impact).collect();
+        assert_eq!(impacts, [Impact::Low, Impact::High]);
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn a_way_cannot_lower_a_steps_impact_itself() {
+        let mut step = Step::new("restart").run(Command::program("systemctl", &["restart", "pool"]));
+        step.impact = Impact::Low;
+        let proposal = Proposal::from_way(WAY, "{}".into(), Plan::new(vec![step]));
+        assert_eq!(proposal.plan().steps[0].impact(), Impact::High);
+    }
+
+    #[test]
+    fn changing_an_advanced_setting_is_high_impact_even_when_nothing_runs() {
+        let proposal = Proposal::from_way(WAY, "{}".into(), Plan::empty());
+        assert_eq!(proposal.impact(), Impact::Low);
+        let guarded = proposal.changing_advanced(vec!["Allow changing the road to the internet".into()]);
+        assert_eq!(guarded.impact(), Impact::High);
     }
 }

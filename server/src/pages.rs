@@ -21,13 +21,13 @@
 
 use std::net::IpAddr;
 
-use actix_web::http::header;
+use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::screen::{approval_banner, core_places, keep_banner, lifecycle_screen, message_screen, overview_screen, Phase, Place};
+use wick_core::screen::{approval_banner, keep_banner, lifecycle_screen, message_screen, overview_screen};
 use wick_core::{Action, Node, Status};
 use wick_router::registry;
 
-use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
+use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
 use crate::html::{self, escape, Frame};
 use crate::lifecycle::{Actor, Outcome};
 use crate::{secrets, Wick};
@@ -82,13 +82,16 @@ fn show(wick: &Wick, req: &HttpRequest, title: &str, current: Option<&str>, body
         ])]));
     }
     let flight = life.in_flight(wick.now());
+    if let (true, Some(blocked)) = (logged_in, life.blocked()) {
+        banners.push(Node::card(vec![Node::row(vec![Node::badge("apply is off", Status::Problem), Node::body(blocked)])]));
+    }
     if logged_in {
         if let Some((_, _, seconds)) = &flight {
             banners.push(keep_banner(*seconds));
         }
         for waiting in life.waiting_for_owner() {
-            let concept = life.concept(&waiting.concept).map(|c| c.about().title).unwrap_or("a job");
-            banners.push(approval_banner(&waiting.id, concept, "An agent"));
+            let title = life.concept(&waiting.job).map(|c| c.about().title).unwrap_or("a job");
+            banners.push(approval_banner(&waiting.id, title, "An agent"));
         }
     }
     let frame = Frame {
@@ -111,12 +114,16 @@ fn message(wick: &Wick, req: &HttpRequest, title: &str, says: &str, status: Stat
     show(wick, req, title, None, &body)
 }
 
+/// A message page with an HTTP status other than 200 (404 for "not found").
+fn message_with(wick: &Wick, req: &HttpRequest, code: StatusCode, title: &str, says: &str) -> HttpResponse {
+    let mut response = message(wick, req, title, says, Status::Problem);
+    *response.status_mut() = code;
+    response
+}
+
 /// A form without its CSRF token: refused with 403, and a page that says so.
 fn forged(wick: &Wick, req: &HttpRequest) -> HttpResponse {
-    let mut response =
-        message(wick, req, "Refused", "The form was missing its security token. Reload the page and try again.", Status::Problem);
-    *response.status_mut() = actix_web::http::StatusCode::FORBIDDEN;
-    response
+    message_with(wick, req, StatusCode::FORBIDDEN, "Refused", "The form was missing its security token. Reload the page and try again.")
 }
 
 /// Run blocking work (anything that may run a command) off the async
@@ -134,7 +141,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         for section in layout.iter().flat_map(|l| &l.sections) {
             let mut jobs = Vec::new();
             for page in &section.pages {
-                let Some(id) = &page.concept else { continue };
+                let Some(id) = &page.job else { continue };
                 let about = life
                     .concept(id)
                     .map(|c| (c.about(), true))
@@ -145,7 +152,8 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
             }
             sections.push((section.label.clone(), jobs));
         }
-        overview_screen(&sections, &life.recent(10))
+        let shown = usize::try_from(wick.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
+        overview_screen(&sections, &life.recent(shown))
     };
     show(&wick, &req, "Overview", None, &body)
 }
@@ -162,7 +170,7 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
     .flatten();
     match body {
         Some(body) => show(&wick, &req, &id, Some(&id), &body),
-        None => message(&wick, &req, "Not found", "There is no job with that name.", Status::Problem),
+        None => message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no job with that name."),
     }
 }
 
@@ -190,12 +198,12 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
     let screen = wick.life().plan_screen(&plan, wick.now());
     match screen {
         Some(screen) => show(&wick, &req, "Plan", None, &screen),
-        None => message(
+        None => message_with(
             &wick,
             &req,
+            StatusCode::NOT_FOUND,
             "No such plan",
             "That plan was applied, replaced by a newer change, or is too old. Check the settings again.",
-            Status::Neutral,
         ),
     }
 }
@@ -236,7 +244,7 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
             Step::Apply(plan) => life.apply(&plan, Actor::Owner, now).map(outcome_says),
             Step::Approve(plan) => life.approve(&plan, now).map(outcome_says),
             Step::Keep => life.keep(Actor::Owner, now),
-            Step::Undo => life.undo(Actor::Owner),
+            Step::Undo => life.undo(Actor::Owner, now),
         }
     })
     .await;
@@ -267,8 +275,8 @@ async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(Stri
         })
     };
     match found {
-        Some((_, _, page)) if page.concept.is_some() => {
-            HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/c/{}", page.concept.unwrap_or_default()))).finish()
+        Some((_, _, page)) if page.job.is_some() => {
+            HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/c/{}", page.job.unwrap_or_default()))).finish()
         }
         Some((product, section, page)) => {
             let body = Node::column(vec![
@@ -282,52 +290,15 @@ async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(Stri
             ]);
             show(&wick, &req, &page.label, None, &body)
         }
-        None => message(&wick, &req, "Not found", "There is no such menu item.", Status::Problem),
+        None => message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such menu item."),
     }
 }
 
 async fn lifecycle(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let body = {
         let life = wick.life();
-        let mut places = core_places();
-        places.extend(crate::lifecycle_places());
-        for concept in life.concepts() {
-            let about = concept.about();
-            places.push(Place::new(Phase::Choose, &format!("{} (job)", about.id), "Job::fields, Job::take", about.source));
-            places.push(Place::new(Phase::Check, &format!("{} (job)", about.id), "Job::check", about.source));
-            if let Some(way) = concept.way() {
-                let who = format!("{} ({} way)", about.id, way.id);
-                places.push(Place::new(Phase::Look, &who, "Way::looks, Way::see", way.source));
-                places.push(Place::new(Phase::Check, &who, "Way::check", way.source));
-                places.push(Place::new(Phase::Plan, &who, "Way::plan", way.source));
-            }
-        }
-        let mut screen = lifecycle_screen(&places, life.phase());
-        if let Node::Column { children, .. } = &mut screen {
-            let rows = crate::config::PARAMETERS
-                .iter()
-                .map(|p| {
-                    vec![
-                        Node::body(p.label),
-                        Node::code(p.key),
-                        Node::body(format!("{} {}", wick.parameter(p), p.unit)),
-                        Node::muted(p.help),
-                    ]
-                })
-                .collect();
-            let columns = vec![
-                wick_core::ColumnName::new("parameter", "name"),
-                wick_core::ColumnName::new("key in wickd.json", "tuning key"),
-                wick_core::ColumnName::new("in use", "value"),
-                wick_core::ColumnName::new("what it does", "help"),
-            ];
-            children.push(Node::card(vec![
-                Node::heading("Server parameters"),
-                Node::muted("Set in wickd.json under \"tuning\" on the router; agents cannot change them."),
-                Node::Table { columns, rows },
-            ]));
-        }
-        screen
+        let parameters: Vec<_> = crate::config::PARAMETERS.iter().map(|p| (*p, wick.parameter(p))).collect();
+        lifecycle_screen(&crate::places::all(&life), life.stage(), &parameters)
     };
     show(&wick, &req, "How a change happens", None, &body)
 }
@@ -364,16 +335,28 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     if expected.is_empty() || !secrets::same(expected.as_bytes(), sent.as_bytes()) {
         return login_form(&wick, Some("The login form had expired. Try again."));
     }
-    if let Some(seconds) = wick.guard.paused(source) {
-        wick.life().note(&format!("login refused from {source}: paused after wrong passwords"));
-        return login_form(&wick, Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")));
-    }
     let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
     let shared = wick.clone();
-    let right = blocking(move || shared.guard.check_password(source, &password)).await.unwrap_or(false);
-    if !right {
-        wick.life().note(&format!("wrong password from {source}"));
-        return login_form(&wick, Some("That password is not right."));
+    let tried = blocking(move || shared.guard.login(source, &password)).await.unwrap_or(Login::Wrong);
+    match tried {
+        Login::Right => {}
+        Login::Wrong => {
+            wick.life().note(&format!("wrong password from {source}"));
+            return login_form(&wick, Some("That password is not right."));
+        }
+        Login::Paused { seconds, tell } => {
+            if tell {
+                wick.life()
+                    .note(&format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"));
+            }
+            return login_form(&wick, Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")));
+        }
+        Login::Busy { seconds, tell } => {
+            if tell {
+                wick.life().note("too many login attempts from all addresses this minute; logins wait (further refusals are not written)");
+            }
+            return login_form(&wick, Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")));
+        }
     }
     let Ok(session) = wick.guard.start_session() else { return login_form(&wick, Some("wickd could not start a session.")) };
     wick.life().note(&format!("the owner logged in from {source}"));

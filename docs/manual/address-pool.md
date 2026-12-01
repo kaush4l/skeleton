@@ -29,44 +29,104 @@ ACKs it, with a lease time. Clients renew before the lease runs out.
   range must not include the network's first address (the network itself),
   its last address (broadcast) or the router's own address.
 - **Static leases.** A reservation ties a MAC address to one address. The
-  address must be inside the subnet; it may be outside the dynamic range.
+  address must be inside the subnet; it may be inside or outside the dynamic
+  range (dnsmasq never lends a reserved address to another device).
 - **IPv6.** Handing out IPv6 addresses (DHCPv6, RFC 9915, which obsoletes
   RFC 8415; and router advertisements, RFC 4861) is not part of this page
   yet.
 
 ## The ways
 
-One way does this job today. Later ways could be a standalone dnsmasq, or
-odhcpd.
+Two ways do this job. The board runs the first.
 
 ### NetworkManager shared mode (dnsmasq)
 
 Trade-off: nothing extra to install, and it follows the home network's
-profile; every change restarts the home network for a few seconds.
+profile; every change restarts the home network for a few seconds, and before
+NetworkManager 1.52 the range and the lease time are NetworkManager's own.
 
 On the board, the home network is the NetworkManager profile `wick-lan`
 (bridge `br-wick`, address 10.77.0.1/24) in "shared" mode. NetworkManager
-starts its own dnsmasq for the bridge, and that dnsmasq is the pool.
-NetworkManager 1.46 has two settings for it: `ipv4.shared-dhcp-range` and
-`ipv4.shared-dhcp-lease-time`. Fixed addresses go in a dnsmasq file,
+starts its own dnsmasq for the bridge, and that dnsmasq is the pool. Fixed
+addresses go in a dnsmasq file,
 `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`, which the
 dnsmasq of every shared profile reads when it starts.
 
+The range and the lease time: NetworkManager 1.46 (the board's) has no
+setting for them. It lends a range it works out from the profile's address
+(for 10.77.0.1/24: 10.77.0.10 to 10.77.0.254; up to eight addresses next to
+the router are left for fixed ones) for one hour. The page shows that range
+and says NetworkManager chose it. Changing the range or the lease with this
+way is refused with a sentence that points to the dnsmasq way. NetworkManager
+1.52 added `ipv4.shared-dhcp-range` and `ipv4.shared-dhcp-lease-time`; with
+1.52 or later this way reads and changes them.
+
 - Needs: `nmcli` (`apt install network-manager`) and `dnsmasq`
   (`apt install dnsmasq-base`).
-- Reads: the profile's address and pool settings
-  (`nmcli -t -f ... connection show wick-lan`), `ip -j addr` and `iw dev`
-  (to find the access points that are ports of the bridge), the fixed-address
-  file, and the lease file `/var/lib/NetworkManager/dnsmasq-br-wick.leases`.
-- The profile's name is kept in `address-pool.json` (`profile`); it is not
-  on the page.
+- Reads: `nmcli --version` (to know which fields exist), the profile's
+  interface, method and address
+  (`nmcli -t -f connection.interface-name,ipv4.method,ipv4.addresses connection show wick-lan`),
+  the pool fields only from 1.52 on, `ip -j addr` and `iw dev` (to find the
+  access points that are ports of the bridge), the fixed-address file, the
+  lease file `/var/lib/NetworkManager/dnsmasq-br-wick.leases` and
+  `/etc/hostname` (the router's own name, which no device may take).
+- Its own setting: the profile's name, kept in `address-pool.json` under
+  `way_settings` (`profile`); it is not on the page.
+
+### dnsmasq of its own
+
+Trade-off: you choose the range and the lease time, and a new fixed address
+needs only a reload (nobody drops); it needs its own systemd unit installed,
+and the home network must not also be a NetworkManager shared profile (two
+pools on one network would fight).
+
+wickd writes a dnsmasq configuration of its own, and one dnsmasq runs per home
+network as `wick-dnsmasq@<interface>.service`:
+
+- `/etc/wick-dnsmasq/br-wick.conf`: the interface, the range and lease
+  (`dhcp-range=`), the lease file, the fixed-address file, and two lines that
+  make dnsmasq ignore a device calling itself `wpad`;
+- `/etc/wick-dnsmasq/br-wick.hosts`: one fixed address per line
+  (`02:00:00:00:00:0d,10.77.0.50,printer`), re-read on `systemctl reload`;
+- `/var/lib/wick-dnsmasq/br-wick.leases`: who has which address now.
+
+Like NetworkManager's shared mode, this dnsmasq also answers name lookups on
+the home network, passing them on to the router's own resolver.
+
+The unit is something you install once (the page lists it under "needs
+something" until it is there). Save this as
+`/etc/systemd/system/wick-dnsmasq@.service`, then run
+`systemctl daemon-reload`:
+
+```
+[Unit]
+Description=wick-router address pool (dnsmasq) on %i
+After=network.target
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/wick-dnsmasq/%i.conf
+ExecReload=/bin/kill -HUP $MAINPID
+StateDirectory=wick-dnsmasq
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- Needs: `dnsmasq` (`apt install dnsmasq-base`) and the unit above.
+- Reads: `ip -j addr`, its two files, its lease file, `/etc/hostname`, and
+  `systemctl show -p ActiveState --value wick-dnsmasq@br-wick.service`.
+- Its own setting: the interface it serves (`br-wick` unless
+  `address-pool.json` says otherwise under `way_settings`).
+- Not yet run on the board, which uses NetworkManager's shared mode; it is
+  tested with hand-written answers.
 
 ## What this page shows
 
 - **The pool now**: the home network (subnet with the router's address), the
-  interface it is served on, the range lent now ("the program's own default"
-  when none is set), the lease time, and how many addresses are lent right
-  now. "Read from" says where the facts came from, and anything that could
+  interface it is served on, the range lent now and the lease time (with who
+  chose them, when it was the program and not you), and how many addresses
+  are lent right now. "Read from" says where the facts came from, and anything that could
   not be read is listed. A link leads to the Devices page.
 - **Fixed addresses**: a table of each device's hardware address, the
   address it always gets, and its name.
@@ -74,6 +134,13 @@ dnsmasq of every shared profile reads when it starts.
   what was read just now.
 
 ## Settings
+
+### Way
+
+Which way does the job: NetworkManager shared mode or dnsmasq of its own.
+Each way's trade-off is listed at the top of the page. Switching ways is not
+written yet: the way is the one wickd found running when it first started.
+Expert note: implementation.
 
 ### First address to lend
 
@@ -89,9 +156,9 @@ inside the home network. Expert note: dynamic range end.
 
 ### How long an address is lent
 
-In seconds. 0 means the program's own default. One hour (3600) suits most
-homes. Any other value must lie between the two parameters below. Expert
-note: lease time.
+In seconds. 0 means the program's own default (one hour for both ways). One
+hour (3600) suits most homes. Any other value must lie between the two
+parameters below. Expert note: lease time.
 
 ### Fixed addresses
 
@@ -104,8 +171,19 @@ always get, and a name if you like, separated by spaces:
 
 Each address must be a free address inside the home network (not the
 router's own, not the first or last), each device may appear once, and each
-address may be given once. A name uses letters, digits and `-`, up to 63
-characters. Expert note: static leases (`dhcp-host`).
+address may be given once. An address another device holds right now is
+refused: giving it away would cut that device off.
+
+The hardware address must be one device's own: not all zeros, and not a
+group address (multicast or broadcast, like `ff:ff:ff:ff:ff:ff`).
+
+A name uses letters, digits and `-`, up to 63 characters, not only digits,
+and not starting or ending with `-` (RFC 952 and RFC 1123). Some names are
+refused because they mean something on a home network: `wpad` (Windows and
+browsers ask for it to find a web proxy, so a device with that name could see
+everyone's web traffic), `isatap`, `localhost`, `localdomain`, `local` and
+`broadcasthost`. So are the router's own name and a name another device uses
+now. Expert note: static leases (`dhcp-host`).
 
 ### Shortest lease allowed
 
@@ -125,20 +203,25 @@ range 1 to 4096.
 
 ## Exactly what Apply does on the board
 
+### With NetworkManager shared mode
+
 One step: "Change the address pool and restart the home network (wick-lan)".
 It holds only the parts that change:
 
 ```
 write /etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf   (only if the fixed list changed)
-nmcli connection modify wick-lan ipv4.shared-dhcp-range 10.77.0.100,10.77.0.200 ipv4.shared-dhcp-lease-time 3600   (only if the range or lease changed)
+nmcli connection modify wick-lan ipv4.shared-dhcp-range 10.77.0.100,10.77.0.200 ipv4.shared-dhcp-lease-time 3600   (NetworkManager 1.52 or later, only if the range or lease changed)
 nmcli connection up wick-lan
 systemctl restart hostapd@wlp3s0.service
 ```
 
-The fixed-address file has a header line and one line per device:
+The fixed-address file has a header line, the two `wpad` lines, and one line
+per device:
 
 ```
 # Written by wick-router (address pool). Fixed addresses for the home network.
+dhcp-name-match=set:wpad-ignore,wpad
+dhcp-ignore-names=tag:wpad-ignore
 dhcp-host=02:00:00:00:00:0d,10.77.0.50,pixel-9
 ```
 
@@ -148,29 +231,49 @@ without the radio. Restarting hostapd for every access point in the bridge
 puts it back.
 
 Undo: put back the old fixed-address file (or remove it, if there was none),
-set the old range and lease again (for example
-`nmcli connection modify wick-lan ipv4.shared-dhcp-range '' ipv4.shared-dhcp-lease-time 0`
-for the default), then `nmcli connection up wick-lan` and
-`systemctl restart hostapd@wlp3s0.service`.
+set the old range and lease again (1.52 and later), then
+`nmcli connection up wick-lan` and `systemctl restart hostapd@wlp3s0.service`.
+
+### With dnsmasq of its own
+
+A change to the range or lease writes `/etc/wick-dnsmasq/br-wick.conf` (and
+the hosts file, if it changed too) and runs
+`systemctl restart wick-dnsmasq@br-wick.service`. A change to the fixed
+addresses alone writes `/etc/wick-dnsmasq/br-wick.hosts` and runs
+`systemctl reload wick-dnsmasq@br-wick.service`: dnsmasq re-reads the list
+and nobody is dropped. Undo puts the old files back and restarts or reloads
+again.
 
 If nothing differs from what the machine has, nothing runs.
 
 ### Impact and what you will notice
 
-- A change to the fixed addresses alone is **low impact**: it cannot cut
-  anyone off or open the router up, and the restart recovers by itself. An
-  agent may apply it without asking you.
-- A new range or lease time is **high impact**: it changes what every device
-  gets. An agent's plan waits for your approval.
+Impact is not chosen by the plan: each command a way may run is rated in its
+declaration (shown on this page), and a step is as risky as its riskiest
+command.
 
-You will notice: the home network restarts. Every device drops for a few
-seconds, and Wi-Fi devices too, because the access point is restarted to
-rejoin the bridge. Devices keep their addresses until their lease ends.
+- With NetworkManager shared mode every plan is **high impact**, a fixed
+  address too: `nmcli connection up` restarts the whole home network. An
+  agent's plan waits for your approval.
+- With dnsmasq of its own, a fixed-address change is **low impact** (the
+  write and the reload are rated low: nobody is dropped, and an address
+  another device holds is refused). A new range or lease is **high impact**:
+  it changes what every device gets, and dnsmasq restarts.
+- Changing a parameter on this page (the advanced settings) is high impact
+  for an agent too, even though nothing runs: parameters are the limits the
+  checks use.
+
+You will notice (NetworkManager shared mode): the home network restarts.
+Every device drops for a few seconds, and Wi-Fi devices too, because the
+access point is restarted to rejoin the bridge. Devices keep their addresses
+until their lease ends. (dnsmasq of its own: a restart makes devices that ask
+for an address wait a few seconds; a reload is not noticed.)
 
 ## Safety notes
 
-- **Keep or undo.** After Apply you have 90 seconds (the server parameter
-  `keep_window_seconds`) to press Keep. If the restart cut you off and you
+- **Keep or undo.** After Apply you have the keep window (the server
+  parameter `keep_window_seconds`, 90 seconds unless the owner changed it)
+  to press Keep. If the restart cut you off and you
   cannot press Keep, everything goes back by itself. If wickd stops before
   you press Keep, the change is undone when it starts again.
 - **The bridge and the radio.** Never bring `wick-lan` up by hand without
@@ -181,6 +284,8 @@ rejoin the bridge. Devices keep their addresses until their lease ends.
 - **Untrusted names.** The names devices give themselves come from the
   network. They are shown escaped and cut to 63 characters, and they are
   never written into a configuration file: only the names you type in the
-  fixed list are, after checking.
+  fixed list are, after checking. A device that calls itself `wpad` is
+  ignored by dnsmasq (the two `wpad` lines above).
 - **Agents.** An AI agent using MCP goes through the same checks and plans.
-  It may add fixed addresses; a new range or lease waits for you.
+  With NetworkManager shared mode every pool change waits for you; with
+  dnsmasq of its own, an agent may add a fixed address itself (low impact).

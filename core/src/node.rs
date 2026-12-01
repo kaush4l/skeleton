@@ -1,6 +1,6 @@
 //! The view tree: what a page looks like, as data.
 //!
-//! A concept never writes HTML. It returns a tree of [`Node`]s (a column of
+//! A job never writes HTML. It returns a tree of [`Node`]s (a column of
 //! cards, a table, a badge), and a renderer translates the tree: the server
 //! turns it into HTML for browsers and into plain text for MCP agents. The
 //! tree is the whole contract with renderers, so it stays small: every kind

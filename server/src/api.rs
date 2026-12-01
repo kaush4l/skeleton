@@ -1,7 +1,8 @@
 //! The JSON API: the same facts as the pages, for scripts.
 //!
-//! - `GET /api/concepts`: every job, built or planned, with its ways.
-//! - `GET /api/concepts/{id}`: one job: its declaration, ways, settings
+//! - `GET /api/jobs`: every job, built or planned, with its ways.
+//! - `GET /api/jobs/{id}`: one job: its declaration, ways (each change with
+//!   its impact), settings
 //!   form (secrets never filled in), its page as text, and what was read.
 //!
 //! Read-only. It needs a login (the session cookie) or the MCP token. Text
@@ -17,7 +18,7 @@ use crate::text::{clean, render};
 use crate::Wick;
 
 pub fn routes(config: &mut web::ServiceConfig) {
-    config.route("/api/concepts", web::get().to(list)).route("/api/concepts/{id}", web::get().to(one));
+    config.route("/api/jobs", web::get().to(list)).route("/api/jobs/{id}", web::get().to(one));
 }
 
 async fn list(wick: web::Data<Wick>) -> HttpResponse {
@@ -40,7 +41,7 @@ async fn list(wick: web::Data<Wick>) -> HttpResponse {
             .iter()
             .map(|a| json!({ "id": a.id, "title": a.title, "expert": a.expert, "summary": a.summary, "built": false, "ways": [] })),
     );
-    HttpResponse::Ok().json(json!({ "concepts": jobs }))
+    HttpResponse::Ok().json(json!({ "jobs": jobs }))
 }
 
 async fn one(wick: web::Data<Wick>, id: web::Path<String>) -> HttpResponse {

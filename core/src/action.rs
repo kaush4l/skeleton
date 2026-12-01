@@ -4,17 +4,17 @@
 //! address: it holds an [`Action`], and each renderer decides what that means
 //! for it. The HTML renderer turns `Open` into a link and `Apply` into a small
 //! form that posts to the server; a terminal renderer could turn them into
-//! keys. That keeps concepts free of URLs.
+//! keys. That keeps jobs free of URLs.
 
 use serde::Serialize;
 
 /// One thing a person can do from a page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Action {
-    /// Go to a concept's page.
-    Open { concept: String },
-    /// Send a concept's settings form: check the changes and make a plan.
-    Propose { concept: String },
+    /// Go to a job's page.
+    Open { job: String },
+    /// Send a job's settings form: check the changes and make a plan.
+    Propose { job: String },
     /// Show a plan again (an agent's plan waiting for the owner, say).
     OpenPlan { plan: String },
     /// Run a plan that was shown (only in apply mode).
@@ -28,7 +28,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn open(concept: &str) -> Action {
-        Action::Open { concept: concept.to_string() }
+    pub fn open(job: &str) -> Action {
+        Action::Open { job: job.to_string() }
     }
 }

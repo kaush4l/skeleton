@@ -1,6 +1,6 @@
-//! The machine: the one seam between concepts and the real computer.
+//! The machine: the one seam between jobs and the real computer.
 //!
-//! Concepts never touch the computer. They ask read-only questions
+//! Jobs and ways never touch the computer. They ask read-only questions
 //! ([`Look`]) and hand over plans made of [`Command`]s. Something has to
 //! answer those questions and carry out those commands; that something is a
 //! [`Machine`]. There are two:
@@ -11,13 +11,13 @@
 //!   board (the fixtures), keeps written files in memory, and records every
 //!   command it was asked to run. Laptops and tests use it.
 //!
-//! Two adapters are what make this a real seam: the same concept code and the
+//! Two adapters are what make this a real seam: the same job code and the
 //! same applier run against both.
 //!
 //! Every call says which way is asking (its [`WayAbout`]), and both adapters
 //! first check the request against that way's declaration
-//! ([`wick_core::reach`]): a program, a first argument or a file the concept
-//! did not declare is refused before anything happens, with a sentence that
+//! ([`wick_core::reach`]): a program, an argument that does not fit its pattern,
+//! or a file the way did not declare is refused before anything happens, with a sentence that
 //! starts with "Refused". Core already checked; this is the second lock on
 //! the same door, so a mistake in one place is not enough to get through.
 
@@ -52,7 +52,7 @@ pub const TIME_LIMIT: Parameter = Parameter {
 };
 
 /// Answers questions and carries out commands, on a real or simulated
-/// computer, for one concept at a time.
+/// computer, for one way at a time.
 pub trait Machine: Send + Sync {
     /// "linux" or "simulated": shown on every page, so nobody mistakes one
     /// for the other.

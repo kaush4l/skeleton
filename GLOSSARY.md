@@ -8,14 +8,29 @@ learners can look it up.
 
 | Word | Meaning |
 |---|---|
-| **job** | One issue a router solves for people, such as handing out addresses or forwarding a door. The same thing as a **concept**. One folder per job in `packages/router/src/concepts/`: the job in `mod.rs`, one file per way. Written once: its settings, checks, page and guide. |
-| **concept** | A job together with its ways, its current settings and its latest look: the `Concept` the server holds, one per job. In plain talk "concept" and "job" mean the same. Every concept has the same lifecycle. |
-| **way** | One alternative implementation of a job: a program that does the work (hostapd, or NetworkManager's hotspot, for the wireless network). A way supplies only what differs: what it needs installed, what it reads and changes, how it looks at the machine, and its plan. The owner's settings say which way is active. |
-| **declaration** | What a job or way says about itself, as data at the top of its file (`About`, `WayAbout`): its name, what it reads, what it changes, what it needs, its parameters. Each page shows it ("What this page may read and change on the machine"). |
-| **allowance** | One line of a way's declaration: a program with the exact shape of its arguments (`iw dev * station dump`; `*` is one name, `?` one value, a final `…` any further values, none starting with `-`) or a file path (`/etc/hostapd/*.conf`). Anything not allowed is refused by core and again by the machine. |
+| **job** | One issue a router solves for people, such as handing out addresses or forwarding a door. One folder per job in `packages/router/src/jobs/`: the job in `mod.rs`, one file per way. Written once: its settings, checks, page and guide (`wick_core::Job`, in `core/src/job.rs`). |
+| **concept** | Only this: the `Concept` the server holds, one per job: the job together with its ways, its current settings and its latest look (`packages/router/src/concept.rs`). It keeps the rules every job follows. In plain talk, say "job". |
+| **way** | One alternative implementation of a job: a program that does the work (hostapd, or NetworkManager's hotspot, for the wireless network). A way supplies only what differs: what it needs installed, what it reads and changes, how it looks at the machine, and its plan (`wick_core::Way`). The owner's settings say which way is active. |
+| **way settings** | Settings only one way has, which the job never sees (the hostapd way's bridge, the NetworkManager way's profile name): the way's `Own` type, stored in the job's settings file under `"way_settings"`. |
+| **way facts** | What only one way needs to know from the machine to plan (the hostapd file as it is now): the way's `Facts` type, made on every look, never stored. |
+| **declaration** | What a job or way says about itself, as data at the top of its file (the code types are `About` and `WayAbout`): its name, what it reads, what it changes and how much harm each change could do, what it needs, its parameters. Each page shows it ("What this page may read and change on the machine"). |
+| **allowance** | One line of a way's declaration: a program with the exact shape of its arguments (`iw dev * station dump`; `*` is one name, `?` one value, a final `…` (the one Unicode character) any further values, none starting with `-`) or a file path (`/etc/hostapd/*.conf`). The code module is `reach`. Anything not allowed is refused by core and again by the machine. |
+| **rated change** | An allowance in a way's `changes`, with its impact and what it does to people (`Change::high(..., "restarts the access point: ...")`). A step's impact comes from these, never from the way. |
 | **need** | Something a way needs installed (the `hostapd` program), with how to install it. At start the server probes every need; a way with a need missing cannot be active, and the page says what to install instead of breaking. |
 | **lifecycle** | look -> choose -> check -> plan -> apply -> keep (or undo). The same for every job and every way. |
-| **lifecycle view** | The page `/lifecycle` (and `docs/lifecycle.md`): every stage, what happens, and which function in which file does it, for core, the router package, the server and each job and its active way. It shows where a plan in flight is. |
+| **stage** | One of the lifecycle's six steps: look, choose, check, plan, apply, keep (`wick_core::Stage`). The word means only these. |
+| **keep state** | Where the one change in flight stands for the keeper: quiet, applying, waiting for Keep, undoing (`KeepState`). |
+| **lifecycle view** | The page `/lifecycle` (and `docs/lifecycle.md`): every stage, what happens, and which function in which file does it, for core, the router package, the server and each job and its active way. Both are made from one list, `PLACES` in `server/src/places.rs`, and tests check every function is in its file and the doc matches. It shows where a plan in flight is. |
+| **look** | One read-only question for the machine: a program to run or a file to read (`Look`). A way asks only the looks it declared, in up to three rounds. |
+| **answers** | What the machine said to each look: the text, "no such file", or why it failed (`Answers`). |
+| **proposal** | The reply to changes: problems, or a plan with the settings it leads to (`Proposal`). Problems mean no plan. |
+| **tuning** | The values chosen for a job's parameters; only those that differ from the default are stored (`Tuning`). |
+| **keeper** | Core's apply-keep-undo rules, a small state machine with the keep window's deadline (`Keeper`, `core/src/keep.rs`). |
+| **pending record** | `pending-apply.json` in the state folder: how to undo the change in flight, written before each command, so a crash is undone at the next start. One that cannot be used is moved to `pending-apply.unrecovered.json`, and applying stays off until the owner has looked. |
+| **in flight** | The one change applied and not yet kept or undone. |
+| **actor** | Who asked: the owner (logged in on the pages) or the agent (MCP token). |
+| **notice** | What people will notice while a step runs ("Wi-Fi devices drop for about 5 s"). |
+| **trade-off** | One line per way saying why to pick it over another, cost included. |
 | **seen** | What the machine is doing right now, read fresh on every look (reused for a couple of seconds at most). Never stored. |
 | **settings** | What the owner wants for one job. Stored as JSON in `<settings folder>/<job-id>.json`, as `{"way": "<way id>", "settings": {...}}`, readable by its owner only (it may hold the Wi-Fi password). Saved only when the owner keeps a change. |
 | **parameter** | A number that tunes behaviour, named and explained: its key, plain help, unit, default and allowed range (the keep window, signal cut-offs, size limits, timeouts). Logic reads parameters, never magic numbers. Job parameters are shown under "Advanced details" and changed through the lifecycle; server parameters live in `wickd.json`. |
@@ -23,13 +38,13 @@ learners can look it up.
 | **problem** | A plain-language reason settings cannot be applied ("the pool's first address is outside the home network"). A plan with problems cannot run. |
 | **plan** | The ordered steps that would make the machine match the settings. Shown before anything runs. |
 | **step** | One sentence of what will happen, the exact commands that do it, the commands that undo it, what the owner will notice, and its impact. |
-| **impact** | How much harm a step could do if it were wrong. **Low**: it cannot cut anyone off or open the router up (add a fixed address). **High**: it could (Wi-Fi radio or security, the home network, routes, the firewall). A step is high unless its way says otherwise. A plan is as risky as its riskiest step. |
-| **approval** | An agent's (MCP) plan with a high-impact step does not run: it waits for the owner, who approves it on the page, logged in. Only then does it run, and only the owner can keep it. |
+| **impact** | How much harm a step could do if it were wrong. **Low**: it cannot cut anyone off or open the router up, whatever its value (dnsmasq re-reading its fixed-address list). **High**: it could (restarting a network, a bridge or the radio, Wi-Fi security, routes, the firewall, the uplink, admin settings). A step's impact is the highest of its commands' (undo included), as the way's declaration rates them; a plan is as risky as its riskiest step; changing an advanced setting (a parameter or a safety switch) is high impact too. |
+| **approval** | An agent's (MCP) high-impact plan does not run: it waits for the owner, who approves it on the page, logged in. Only then does it run, and only the owner can keep it. |
 | **command** | A program and its list of arguments (argv), or "write this file", or "remove this file". Never a shell line. A secret inside a command is shown as "(hidden)" everywhere, and may only travel in a file, never on a command line. |
 | **apply** | Run a plan's steps in order through the machine, keeping a copy of every file first and an undo record on disk. |
-| **keep** | The owner confirms an applied plan within the keep window (90 seconds by default). Without it, the plan is undone. |
+| **keep** | The owner confirms an applied plan within the keep window (the `keep_window_seconds` parameter, 90 by default). Without it, the plan is undone. Keep saves the settings and removes the pending record; if either cannot be done, the change is undone instead. |
 | **undo** | Put back files that were overwritten, then run each step's undo commands, newest first. Also runs at start for a change a crash left un-kept. |
-| **journal** | The append-only record: one line per event (apply, each command, keep, undo, logins and wrong passwords, every agent call), with the time, the plan and what happened. Never holds a secret; a line can never become two. |
+| **journal** | The append-only record: one line per event (apply, each command, keep, undo, logins, the first refusal of a pause, every agent tool call with its address), with the time, the plan and what happened. Never holds a secret; a line can never become two. Put aside as `journal.log.1` at its size limit, a few old files kept. |
 | **mode** | `observe` (look and plan only; the default) or `apply` (plans may run). |
 | **machine** | The seam between jobs and the real computer. Two adapters: `linux` (runs programs, never through a shell) and `simulated` (answers from fixtures, records commands). Both check every request against the asking way's declaration before doing anything. |
 | **fixture** | A real command output recorded from the router board (with private values replaced), used by tests and the simulated machine. A few hand-written ones are marked **synthetic** in their first line. |
@@ -39,7 +54,8 @@ learners can look it up.
 | **layout** | A JSON file that arranges pages into a menu (tabs like DD-WRT, a side menu like OpenWrt's LuCI, or a simple one). Changes no behaviour. An old menu item we do not plan keeps its place with the reason. |
 | **theme** | Colour and size tokens; the renderer reads them and nothing else for style. |
 | **health check** | A repeated test (ping, TCP connect, HTTP status, DNS lookup) of a link or any local service, with an up/down rule ("down after 3 failures in a row, up after 2 successes"). |
-| **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle through five tools (look, propose, apply, keep, undo), with a bearer token whose scope and autonomy are set in `wickd.json`. |
+| **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle through five tools (look, propose, apply, keep, undo), with a bearer token whose scope (read by default) and autonomy are set in `wickd.json`. |
+| **home interfaces** | The interfaces of the home network (`home_interfaces` in `wickd.json`, `br-wick` by default). wickd listens only on loopback, their private addresses and Tailscale's. |
 
 ## Networking concepts
 

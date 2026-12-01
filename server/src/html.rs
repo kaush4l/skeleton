@@ -51,9 +51,9 @@ fn path_part(id: &str) -> String {
 /// Where an action goes: the method and the path.
 pub fn target(action: &Action) -> (&'static str, String) {
     match action {
-        Action::Open { concept } if concept.is_empty() => ("GET", "/".into()),
-        Action::Open { concept } => ("GET", format!("/c/{}", path_part(concept))),
-        Action::Propose { concept } => ("POST", format!("/c/{}", path_part(concept))),
+        Action::Open { job } if job.is_empty() => ("GET", "/".into()),
+        Action::Open { job } => ("GET", format!("/c/{}", path_part(job))),
+        Action::Propose { job } => ("POST", format!("/c/{}", path_part(job))),
         Action::OpenPlan { plan } => ("GET", format!("/plans/{}", path_part(plan))),
         Action::Apply { plan } => ("POST", format!("/plans/{}/apply", path_part(plan))),
         Action::Approve { plan } => ("POST", format!("/plans/{}/approve", path_part(plan))),
@@ -487,9 +487,9 @@ fn header(frame: &Frame, out: &mut String) {
 /// Where a menu item goes: its job's page (and section), or the honest
 /// "not planned" page, addressed by layout and item number.
 fn href(layout: &Layout, number: usize, page: &Page) -> String {
-    match (&page.concept, &page.section) {
-        (Some(concept), Some(section)) => format!("/c/{}#section-{}", path_part(concept), path_part(section)),
-        (Some(concept), None) => format!("/c/{}", path_part(concept)),
+    match (&page.job, &page.section) {
+        (Some(job), Some(section)) => format!("/c/{}#section-{}", path_part(job), path_part(section)),
+        (Some(job), None) => format!("/c/{}", path_part(job)),
         (None, _) => format!("/old/{}/{number}", path_part(&layout.id)),
     }
 }
@@ -499,7 +499,7 @@ fn menu(frame: &Frame, out: &mut String) {
         return;
     }
     let layout = frame.layout;
-    let is_current = |page: &Page| page.concept.as_deref().is_some_and(|c| Some(c) == frame.current);
+    let is_current = |page: &Page| page.job.as_deref().is_some_and(|c| Some(c) == frame.current);
     let open_section = layout.sections.iter().position(|s| s.pages.iter().any(is_current));
     let items: Vec<_> = layout.items().collect();
     match layout.frame {
@@ -667,7 +667,7 @@ mod tests {
     fn every_form_and_button_carries_the_csrf_token() {
         let fields = vec![Field::new("name", "Name", "SSID", "help", FieldKind::Text { max_len: 32 }, "Wick")];
         let out = draw(&Node::column(vec![
-            Node::Form { on_submit: Action::Propose { concept: "wireless-network".into() }, fields, submit: "Check".into() },
+            Node::Form { on_submit: Action::Propose { job: "wireless-network".into() }, fields, submit: "Check".into() },
             Node::button("Keep", Action::Keep, true),
         ]));
         assert_eq!(out.matches("name=\"csrf\" value=\"token123\"").count(), 2);

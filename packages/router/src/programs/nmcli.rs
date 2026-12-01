@@ -5,19 +5,61 @@
 //! prints one `field:value` line per field. A `:` or `\` inside a value is
 //! written as `\:` or `\\`; the reader undoes that. An unset value prints as
 //! nothing after the colon.
+//!
+//! Asking for a field this NetworkManager does not have fails the whole
+//! command ("invalid field"), so fields that came later are asked only when
+//! `nmcli --version` says they exist: the shared-mode pool fields arrived in
+//! NetworkManager 1.52 (its NEWS file: "Add new ipv4.shared-dhcp-range and
+//! ipv4.shared-dhcp-lease-time"); the board runs 1.46.
 
 use std::collections::BTreeMap;
 
 use wick_core::{Allow, Look};
 
-/// The fields the address pool reads from the home network's profile.
-pub const POOL_FIELDS: &str = "connection.interface-name,ipv4.method,ipv4.addresses,ipv4.shared-dhcp-range,ipv4.shared-dhcp-lease-time";
+/// The profile fields every NetworkManager this project knows has.
+pub const PROFILE_FIELDS: &str = "connection.interface-name,ipv4.method,ipv4.addresses";
 
-pub const READ_PROFILE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", POOL_FIELDS, "connection", "show", "*"] };
+/// The shared-mode pool fields, only in NetworkManager 1.52 and later.
+pub const POOL_FIELDS: &str = "ipv4.shared-dhcp-range,ipv4.shared-dhcp-lease-time";
 
-/// `nmcli -t -f <pool fields> connection show <profile>`
-pub fn pool_profile(profile: &str) -> Look {
-    Look::command("nmcli", &["-t", "-f", POOL_FIELDS, "connection", "show", profile])
+/// The first NetworkManager version with [`POOL_FIELDS`].
+pub const POOL_FIELDS_SINCE: Version = Version(1, 52, 0);
+
+pub const READ_PROFILE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", PROFILE_FIELDS, "connection", "show", "*"] };
+pub const READ_POOL: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", POOL_FIELDS, "connection", "show", "*"] };
+pub const READ_VERSION: Allow = Allow::Program { program: "nmcli", args: &["--version"] };
+
+/// A NetworkManager version: major, minor, micro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+/// `nmcli -t -f <profile fields> connection show <profile>`
+pub fn profile(name: &str) -> Look {
+    Look::command("nmcli", &["-t", "-f", PROFILE_FIELDS, "connection", "show", name])
+}
+
+/// `nmcli -t -f <pool fields> connection show <profile>` (1.52 and later).
+pub fn pool(name: &str) -> Look {
+    Look::command("nmcli", &["-t", "-f", POOL_FIELDS, "connection", "show", name])
+}
+
+/// `nmcli --version`
+pub fn version() -> Look {
+    Look::command("nmcli", &["--version"])
+}
+
+/// Read `nmcli tool, version 1.46.0` (other lines are skipped).
+pub fn parse_version(text: &str) -> Option<Version> {
+    let line = text.lines().find(|l| l.starts_with("nmcli tool, version "))?;
+    let number = line.trim_start_matches("nmcli tool, version ").split(['-', ' ']).next()?;
+    let mut parts = number.split('.').map(|p| p.parse::<u32>().ok());
+    Some(Version(parts.next()??, parts.next()??, parts.next().flatten().unwrap_or(0)))
 }
 
 /// Read terse `field:value` lines into a map. Lines without a colon (or
@@ -61,8 +103,17 @@ mod tests {
         let fields = parse_fields(&fixture("nmcli-wick-lan.txt"));
         assert_eq!(fields.get("ipv4.method").map(String::as_str), Some("shared"));
         assert_eq!(fields.get("ipv4.addresses").map(String::as_str), Some("10.77.0.1/24"));
-        assert_eq!(fields.get("ipv4.shared-dhcp-range").map(String::as_str), Some(""));
         assert_eq!(fields.get("connection.interface-name").map(String::as_str), Some("br-wick"));
+        assert!(!fields.contains_key("ipv4.shared-dhcp-range"), "1.46 has no such field, so it is never asked");
+    }
+
+    #[test]
+    fn the_boards_networkmanager_is_too_old_for_the_pool_fields() {
+        let version = parse_version(&fixture("nmcli-version.txt"));
+        assert_eq!(version, Some(Version(1, 46, 0)));
+        assert!(version.is_some_and(|v| v < POOL_FIELDS_SINCE));
+        assert_eq!(parse_version("nmcli tool, version 1.52.0-1ubuntu1\n"), Some(Version(1, 52, 0)));
+        assert_eq!(parse_version("Error: something"), None);
     }
 
     #[test]

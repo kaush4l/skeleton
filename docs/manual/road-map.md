@@ -45,7 +45,9 @@ Trade-off: takes effect at once with nothing extra installed; the kernel
 forgets added roads when the router restarts.
 
 - Needs: the `ip` program (`apt install iproute2`).
-- Reads: `ip -j route show table all` and `ip -j -6 route show table all`.
+- Reads: `ip -j -4 route show table all` and `ip -j -6 route show table all`,
+  one family each (without `-4`, iproute2 6.1 prints both families, which
+  listed every IPv6 road twice).
 - Marks every road it adds with `proto static`, so the next look knows which
   roads are yours. Roads the kernel, DHCP or a VPN made are shown, never
   owned or replaced.
@@ -77,23 +79,43 @@ One road per line:
 ```
 
 `to` is an address range like `10.20.0.0/24` (no bits set after the
-prefix), or `default`. A road needs a next router (`via`), a connection
-(`out`), or both. `table` is `main` or a number from 1 to 252; the `local`
-and `default` tables belong to the kernel. The expert words `dev` and
-`metric` work too. Expert note: static routes.
+prefix), or `default`. Destinations are compared as ranges, not as text:
+`default`, `0.0.0.0/0` and `::/0` (IPv6) are all the road to everywhere
+else. A road needs a next router (`via`), a connection (`out`), or both.
+`table` is `main` or a number from 1 to 252; the `local` and `default`
+tables belong to the kernel. The expert words `dev` and `metric` work too.
+Expert note: static routes.
 
-Checks: two roads may not go to the same place in the same table with the
-same cost; the next router and the destination must both be IPv4 or both
-IPv6; the next router must be on a network the router is connected to (and
-through `out`, when given); a road may not replace one the kernel, DHCP or a
-VPN made at the same destination, table and cost (use another cost).
+Checks:
+
+- two roads may not go to the same place in the same table with the same
+  cost;
+- no road may lead to this machine itself (127.0.0.0/8, ::1), link-local
+  addresses (169.254.0.0/16, fe80::/10), group addresses (multicast) or the
+  broadcast address, nor to one of the router's own addresses;
+- no road may lead into a network the router reaches directly (the home
+  network, the uplink's network): it would pull that network's traffic away;
+- the next router and the destination must both be IPv4 or both IPv6; the
+  next router must be another machine on a network the router is connected
+  to (and through `out`, when given): not the router itself, not the
+  network's first or last address. A link-local next router (`fe80::1`)
+  needs `out` and is reached on that connection. `out` must be a connection
+  the router has;
+- a numbered table that another program made (Tailscale's table 52, say)
+  is not yours;
+- a road may not replace one the kernel, DHCP or a VPN made at the same
+  destination, table and cost (use another cost), unless it is the road to
+  the internet and you allowed that.
 
 ### Allow changing the road to the internet
 
 Off keeps the road to the internet (the default road the uplink made) safe
-from a typo: a `default` road in `main` is refused. Turn it on only if you
-mean to change it. Expert note: replace the default route in the main table.
-This is under Advanced details.
+from a typo: in `main`, a `default` road is refused, however it is written,
+and so is any road wider than a /8 (IPv4) or a /16 (IPv6), because two halves
+like `0.0.0.0/1` and `128.0.0.0/1` take over from the default road without
+touching it. Turn it on only if you mean to change it. Expert note: replace
+the default route in the main table. This is under Advanced details; an
+agent's change to it waits for your approval.
 
 ### Most roads you can add
 
@@ -116,16 +138,24 @@ A new or changed road, for example "Add the road to 10.20.0.0/24":
 ip route replace 10.20.0.0/24 via 10.77.0.5 dev br-wick metric 10 table main proto static
 ```
 
-`replace` adds the road, or replaces your earlier road at the same
-destination, table and cost. Undo: if you had an earlier road there, it is
-put back with `ip route replace`; otherwise the new road is removed:
+`replace` adds the road, or replaces the road at the same destination,
+table and cost. Undo puts back exactly the road that was there, as it was
+read (its next router, connection, source address and maker), or removes
+the new road when there was none:
 
 ```
 ip route del 10.20.0.0/24 via 10.77.0.5 dev br-wick metric 10 table main proto static
 ```
 
+So replacing the road to the internet (allowed by the switch above) is
+undone by putting back the uplink's own road, never by deleting it:
+
+```
+ip route replace default via 192.168.8.1 dev wlx020000000a90 src 192.168.10.212 metric 100 table main proto dhcp
+```
+
 An IPv6 road uses `ip -6 route ...`. A road you removed from the list runs
-`ip route del ...`; undo adds it again with `ip route replace ...`.
+`ip route del ...`; undo puts it back as it was read.
 
 ### Impact and what you will notice
 
@@ -136,7 +166,7 @@ new road.
 
 ## Safety notes
 
-- **Keep or undo.** After Apply you have 90 seconds (the server parameter
+- **Keep or undo.** After Apply you have the keep window (90 seconds unless changed; the server parameter
   `keep_window_seconds`) to press Keep. If a road cut you off, you cannot
   press Keep, and the road is undone by itself. If wickd stops before you
   press Keep, the change is undone when it starts again.

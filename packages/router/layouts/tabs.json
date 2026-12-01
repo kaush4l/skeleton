@@ -9,7 +9,7 @@
       "pages": [
         {
           "label": "Basic Setup",
-          "concept": "uplink",
+          "job": "uplink",
           "section": "kind",
           "also": [
             "system",
@@ -22,22 +22,22 @@
         },
         {
           "label": "IPv6",
-          "concept": "ipv6",
+          "job": "ipv6",
           "section": "uplink-v6"
         },
         {
           "label": "DDNS",
-          "concept": "hosting",
+          "job": "hosting",
           "section": "public-name"
         },
         {
           "label": "MAC Address Clone",
-          "concept": "uplink",
+          "job": "uplink",
           "section": "mac-clone"
         },
         {
           "label": "Advanced Routing",
-          "concept": "address-sharing",
+          "job": "address-sharing",
           "section": "masquerade",
           "also": [
             "road-map",
@@ -46,12 +46,12 @@
         },
         {
           "label": "Switch Config",
-          "concept": "home-network",
+          "job": "home-network",
           "section": "vlans"
         },
         {
           "label": "Networking",
-          "concept": "home-network",
+          "job": "home-network",
           "section": "vlans",
           "also": [
             "uplink",
@@ -63,7 +63,7 @@
         },
         {
           "label": "Tunnels",
-          "concept": "tunnel",
+          "job": "tunnel",
           "section": "wireguard",
           "also": [
             "road-rules",
@@ -79,7 +79,7 @@
       "pages": [
         {
           "label": "Basic Settings",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "radio",
           "also": [
             "uplink",
@@ -101,22 +101,22 @@
         },
         {
           "label": "Wireless Security",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "network"
         },
         {
           "label": "Roaming",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "roaming"
         },
         {
           "label": "MAC Filter",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "who-may-join"
         },
         {
           "label": "Advanced Settings",
-          "concept": "wireless-network",
+          "job": "wireless-network",
           "section": "advanced",
           "also": [
             "schedules"
@@ -133,7 +133,7 @@
       "pages": [
         {
           "label": "Services",
-          "concept": "address-pool",
+          "job": "address-pool",
           "section": "fixed",
           "also": [
             "uplink",
@@ -154,7 +154,7 @@
         },
         {
           "label": "VPN",
-          "concept": "tunnel",
+          "job": "tunnel",
           "section": "openvpn"
         },
         {
@@ -183,7 +183,7 @@
         },
         {
           "label": "SpeedChecker",
-          "concept": "diagnostics",
+          "job": "diagnostics",
           "section": "speed"
         }
       ]
@@ -193,7 +193,7 @@
       "pages": [
         {
           "label": "Firewall",
-          "concept": "gatekeeper",
+          "job": "gatekeeper",
           "section": "policy",
           "also": [
             "blocklist",
@@ -202,7 +202,7 @@
         },
         {
           "label": "VPN Passthrough",
-          "concept": "address-sharing",
+          "job": "address-sharing",
           "section": "helpers"
         }
       ]
@@ -212,7 +212,7 @@
       "pages": [
         {
           "label": "WAN Access",
-          "concept": "access-rules",
+          "job": "access-rules",
           "section": "block-device",
           "also": [
             "blocklist"
@@ -225,17 +225,17 @@
       "pages": [
         {
           "label": "Port Forwarding",
-          "concept": "door-forwarding",
+          "job": "door-forwarding",
           "section": "forwards"
         },
         {
           "label": "Port Range Forwarding",
-          "concept": "door-forwarding",
+          "job": "door-forwarding",
           "section": "forwards"
         },
         {
           "label": "IP Forwarding",
-          "concept": "address-sharing",
+          "job": "address-sharing",
           "section": "one-to-one"
         },
         {
@@ -244,17 +244,17 @@
         },
         {
           "label": "UPnP",
-          "concept": "door-forwarding",
+          "job": "door-forwarding",
           "section": "auto"
         },
         {
           "label": "DMZ",
-          "concept": "door-forwarding",
+          "job": "door-forwarding",
           "section": "dmz"
         },
         {
           "label": "QoS",
-          "concept": "traffic-shaping",
+          "job": "traffic-shaping",
           "section": "line"
         },
         {
@@ -268,7 +268,7 @@
       "pages": [
         {
           "label": "Management",
-          "concept": "admin-access",
+          "job": "admin-access",
           "section": "password",
           "also": [
             "schedules",
@@ -278,7 +278,7 @@
         },
         {
           "label": "Keep Alive",
-          "concept": "schedules",
+          "job": "schedules",
           "section": "reboot",
           "also": [
             "health-checks"
@@ -294,22 +294,22 @@
         },
         {
           "label": "WOL",
-          "concept": "devices",
+          "job": "devices",
           "section": "wake"
         },
         {
           "label": "Factory Defaults",
-          "concept": "backup",
+          "job": "backup",
           "section": "factory-reset"
         },
         {
           "label": "Firmware Upgrade",
-          "concept": "software",
+          "job": "software",
           "section": "updates"
         },
         {
           "label": "Backup",
-          "concept": "backup",
+          "job": "backup",
           "section": "save"
         }
       ]
@@ -319,12 +319,12 @@
       "pages": [
         {
           "label": "Router",
-          "concept": "system",
+          "job": "system",
           "section": "status"
         },
         {
           "label": "WAN",
-          "concept": "uplink",
+          "job": "uplink",
           "section": "status",
           "also": [
             "diagnostics",
@@ -333,7 +333,7 @@
         },
         {
           "label": "LAN",
-          "concept": "devices",
+          "job": "devices",
           "section": "list",
           "also": [
             "home-network"
@@ -341,7 +341,7 @@
         },
         {
           "label": "Wireless",
-          "concept": "devices",
+          "job": "devices",
           "section": "details",
           "also": [
             "wireless-network"
@@ -353,22 +353,22 @@
         },
         {
           "label": "OpenVPN",
-          "concept": "tunnel",
+          "job": "tunnel",
           "section": "status"
         },
         {
           "label": "Bandwidth",
-          "concept": "usage",
+          "job": "usage",
           "section": "now"
         },
         {
           "label": "Syslog",
-          "concept": "system",
+          "job": "system",
           "section": "logs"
         },
         {
           "label": "Crashlog",
-          "concept": "system",
+          "job": "system",
           "section": "logs"
         },
         {

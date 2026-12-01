@@ -12,7 +12,7 @@
 //! `ip -j route` answers next. Only files change. The pages say "simulated"
 //! so nobody mistakes it for the board.
 //!
-//! It checks every request against the asking concept's declaration, like
+//! It checks every request against the asking way's declaration, like
 //! the real machine (see `machine.rs`), so a plan that would be refused on
 //! the board is refused here too. Every program counts as installed, unless a
 //! test says otherwise ([`Simulated::without`]).
@@ -29,7 +29,7 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["ip", "-j", "addr"], include_str!("../fixtures/board/ip-addr.json")),
     (&["ip", "-j", "link"], include_str!("../fixtures/board/ip-link.json")),
     (&["ip", "-j", "neigh"], include_str!("../fixtures/board/ip-neigh.json")),
-    (&["ip", "-j", "route", "show", "table", "all"], include_str!("../fixtures/board/ip-route-all.json")),
+    (&["ip", "-j", "-4", "route", "show", "table", "all"], include_str!("../fixtures/board/ip4-route-all.json")),
     (&["ip", "-j", "-6", "route", "show", "table", "all"], include_str!("../fixtures/board/ip6-route-all.json")),
     (&["ip", "-j", "rule"], include_str!("../fixtures/board/ip-rule.json")),
     (&["iw", "dev"], include_str!("../fixtures/board/iw-dev.txt")),
@@ -37,23 +37,17 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["iw", "dev", "wlp3s0", "station", "dump"], include_str!("../fixtures/board/iw-wlp3s0-station-dump.txt")),
     (&["iw", "reg", "get"], include_str!("../fixtures/board/iw-reg.txt")),
     (
-        &[
-            "nmcli",
-            "-t",
-            "-f",
-            "connection.interface-name,ipv4.method,ipv4.addresses,ipv4.shared-dhcp-range,ipv4.shared-dhcp-lease-time",
-            "connection",
-            "show",
-            "wick-lan",
-        ],
+        &["nmcli", "-t", "-f", "connection.interface-name,ipv4.method,ipv4.addresses", "connection", "show", "wick-lan"],
         include_str!("../fixtures/board/nmcli-wick-lan.txt"),
     ),
+    (&["nmcli", "--version"], include_str!("../fixtures/board/nmcli-version.txt")),
 ];
 
 /// Files the pretend board starts with.
 const STARTING_FILES: &[(&str, &str)] = &[
     ("/etc/hostapd/wlp3s0.conf", include_str!("../fixtures/board/hostapd-wlp3s0.conf")),
     ("/var/lib/NetworkManager/dnsmasq-br-wick.leases", include_str!("../fixtures/board/dnsmasq-br-wick.leases")),
+    ("/etc/hostname", include_str!("../fixtures/board/hostname.txt")),
 ];
 
 /// The pretend board.
@@ -156,7 +150,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::Allow;
+    use wick_core::{Allow, Change};
 
     const TEST: WayAbout = WayAbout {
         job: "test",
@@ -167,10 +161,28 @@ mod tests {
         source: "",
         reads: &[Allow::Program { program: "iw", args: &["dev"] }, Allow::Program { program: "ip", args: &["-j", "…"] }],
         changes: &[
-            Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
-            Allow::File { path: "/etc/NetworkManager/dnsmasq-shared.d/*.conf" },
+            Change::high(Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] }, "restarts the access point"),
+            Change::low(Allow::File { path: "/etc/NetworkManager/dnsmasq-shared.d/*.conf" }, "writes a list"),
         ],
     };
+
+    #[test]
+    fn the_simulated_road_map_lists_each_route_once() {
+        let way = WayAbout { reads: &[crate::programs::ip::READ_ROUTES_V4, crate::programs::ip::READ_ROUTES_V6], ..TEST };
+        let routes = |args: &[&str]| match Simulated::new().look(&way, &Look::command("ip", args)) {
+            Answer::Text(text) => crate::programs::ip::parse_routes(&text, args.contains(&"-6")).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut all = routes(&["-j", "-4", "route", "show", "table", "all"]);
+        all.extend(routes(&["-j", "-6", "route", "show", "table", "all"]));
+        assert!(all.len() > 20);
+        let key = |r: &crate::programs::ip::Route| format!("{} {} {} {:?} {:?} {:?}", r.ipv6, r.kind(), r.dst, r.table, r.dev, r.metric);
+        let mut keys: Vec<String> = all.iter().map(key).collect();
+        let count = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), count, "no route appears twice");
+    }
 
     #[test]
     fn it_answers_with_the_board_recordings() {

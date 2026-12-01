@@ -6,18 +6,23 @@
 //! 1. [`cli`] reads the command line; `wickd password` and `wickd token`
 //!    set the admin password or make an MCP token, and stop.
 //! 2. [`config`] reads `wickd.json` from the settings folder.
-//! 3. [`listen`] refuses any listen address the internet could reach.
+//! 3. The state folder (journal, undo record) must be writable for apply
+//!    mode; in observe mode wickd says so and goes on.
 //! 4. The machine is chosen: the real one (`wick_router::linux`) or the
 //!    simulated one (`wick_router::simulated`).
-//! 5. [`lifecycle`] starts: it undoes any change a crash left un-kept,
+//! 5. [`listen`] refuses any listen address the internet could reach,
+//!    asking the machine which connection holds each address.
+//! 6. [`lifecycle`] starts: it undoes any change a crash left un-kept,
 //!    checks what each way needs, and loads (or adopts) every job's
 //!    settings.
-//! 6. The web server starts with one worker by default. Every request
-//!    passes the [`guard`] first; then [`pages`] (HTML, drawn by [`html`]),
+//! 7. The web server starts with one worker by default. Each new connection
+//!    takes one of its address's few slots (the [`guard`]'s `Slots`), every
+//!    request passes the guard; then [`pages`] (HTML, drawn by [`html`]),
 //!    [`api`] (JSON) or [`mcp`] (agents; text drawn by [`text`]) answer,
-//!    always through the lifecycle.
-//! 7. One background task ticks once a second, so a change nobody kept is
-//!    undone on time.
+//!    always through the lifecycle. [`places`] lists where each stage of a
+//!    change happens in the code, for the lifecycle page.
+//! 8. One background task ticks once a second ([`tick_forever`]), so a
+//!    change nobody kept is undone on time.
 
 mod api;
 mod cli;
@@ -28,6 +33,7 @@ mod lifecycle;
 mod listen;
 mod mcp;
 mod pages;
+mod places;
 mod secrets;
 mod text;
 
@@ -37,10 +43,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use actix_web::{middleware, web, App, HttpServer};
-use wick_core::screen::{Phase, Place};
 use wick_core::{Parameter, KEEP_WINDOW};
 use wick_router::applier::Pending;
-use wick_router::journal::Journal;
+use wick_router::journal::{Journal, JOURNAL_KEPT, JOURNAL_MOST};
 use wick_router::layout::{self, Layout};
 use wick_router::linux::Linux;
 use wick_router::machine::{bytes_from_kib, Machine, ANSWER_LIMIT, TIME_LIMIT};
@@ -49,8 +54,17 @@ use wick_router::{files, registry};
 
 use cli::{Command, MachineKind, Serve};
 use config::{Config, Mode, Scope};
-use guard::{Guard, Limits};
+use guard::{Guard, Limits, Slots};
 use lifecycle::{Lifecycle, Rules};
+
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
+
+/// Where wickd listens when nothing else is said.
+const DEFAULT_LISTEN: &str = "127.0.0.1:8088";
+
+/// How often the keep deadline is checked: its resolution.
+const TICK: Duration = Duration::from_secs(1);
 
 /// Everything a request handler can reach.
 pub struct Wick {
@@ -77,27 +91,6 @@ impl Wick {
     fn parameter(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
     }
-}
-
-/// Where the router package and the server do their part of each stage,
-/// for the lifecycle page.
-pub fn lifecycle_places() -> Vec<Place> {
-    vec![
-        Place::new(Phase::Look, "router", "Concept::look (asks the active way, in rounds)", wick_router::concept::SOURCE),
-        Place::new(Phase::Look, "router", "Machine::look (Linux or simulated; checks the declaration again)", wick_router::machine::SOURCE),
-        Place::new(Phase::Choose, "server", "pages::propose, mcp tool propose", pages::SOURCE),
-        Place::new(Phase::Plan, "router", "Concept::propose (job and way checks, then the way's plan)", wick_router::concept::SOURCE),
-        Place::new(Phase::Plan, "server", "Lifecycle::propose (a random, single-use, short-lived plan id)", lifecycle::SOURCE),
-        Place::new(Phase::Apply, "server", "Lifecycle::apply (mode, impact and approval rules)", lifecycle::SOURCE),
-        Place::new(
-            Phase::Apply,
-            "router",
-            "applier::apply (copies of files, the pending record, undo on failure)",
-            wick_router::applier::SOURCE,
-        ),
-        Place::new(Phase::Keep, "server", "Lifecycle::keep, undo, tick (the clock ticks once a second)", lifecycle::SOURCE),
-        Place::new(Phase::Keep, "router", "applier::undo, applier::recover (after a crash)", wick_router::applier::SOURCE),
-    ]
 }
 
 fn main() {
@@ -151,7 +144,6 @@ fn make_token(folder: &Path, scope: &str) -> Result<(), String> {
 fn serve_forever(serve: Serve) -> Result<(), String> {
     let settings = settings_folder(serve.settings.clone(), serve.machine);
     let config = Config::load(&settings)?;
-    let listen = listen_addresses(&serve, &config)?;
     let mode = match serve.mode.as_deref() {
         Some("apply") => Mode::Apply,
         Some(_) => Mode::Observe,
@@ -161,35 +153,44 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         MachineKind::Linux => PathBuf::from("/var/lib/wick"),
         MachineKind::Simulated => settings.join("state"),
     });
+    if let Some(warning) = state_folder_problem(mode, &state)? {
+        eprintln!("wickd: {warning}");
+    }
     let get = |p: &Parameter| config.get(p);
     let seconds = |p: &Parameter| Duration::from_secs(get(p).unsigned_abs());
+    let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
+    let answer_limit = bytes_from_kib(get(&ANSWER_LIMIT));
     let machine: Box<dyn Machine> = match serve.machine {
-        MachineKind::Linux => {
-            Box::new(Linux::new(config.privilege.clone(), seconds(&TIME_LIMIT), bytes_from_kib(get(&ANSWER_LIMIT)), state.join("staging"))?)
-        }
+        MachineKind::Linux => Box::new(Linux::new(config.privilege.clone(), seconds(&TIME_LIMIT), answer_limit, state.join("staging"))?),
         MachineKind::Simulated => Box::new(Simulated::new()),
     };
+    let connections = listen::Connections::read(machine.as_ref());
+    let listen = listen_addresses(&serve, &config, connections.as_ref())?;
     let layouts = load_layouts(&settings)?;
     let default_layout = config.layout.clone().filter(|id| layouts.iter().any(|l| &l.id == id)).unwrap_or_else(|| "tabs".into());
     let rules = Rules {
         mode,
         keep_window: seconds(&KEEP_WINDOW),
-        plan_lifetime: Duration::from_secs(get(&config::PLAN_LIFETIME).unsigned_abs() * 60),
-        most_plans: usize::try_from(get(&config::MOST_PLANS)).unwrap_or(32),
+        plan_lifetime: seconds(&config::PLAN_LIFETIME) * 60,
+        most_plans: count(&config::MOST_PLANS),
         look_cache: seconds(&config::LOOK_CACHE),
         agent_scope: config.mcp_scope,
         agent_autonomy: config.mcp_autonomy,
+        agent_pause: seconds(&config::AGENT_PAUSE),
     };
-    let journal = Journal::in_file(state.join("journal.log"));
-    let pending = Pending::in_file(state.join("pending-apply.json"));
+    let journal_most = u64::try_from(bytes_from_kib(get(&JOURNAL_MOST))).unwrap_or(u64::MAX);
+    let journal = Journal::in_file(state.join("journal.log"), journal_most, u32::try_from(get(&JOURNAL_KEPT)).unwrap_or(1));
+    let pending = Pending::in_file(state.join("pending-apply.json"), answer_limit);
     let life = Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?;
     let limits = Limits {
-        idle: Duration::from_secs(get(&config::SESSION_IDLE).unsigned_abs() * 60),
-        longest: Duration::from_secs(get(&config::SESSION_LONGEST).unsigned_abs() * 3600),
-        most_sessions: usize::try_from(get(&config::MOST_SESSIONS)).unwrap_or(16),
-        tries: u32::try_from(get(&config::LOGIN_TRIES)).unwrap_or(5),
+        idle: seconds(&config::SESSION_IDLE) * 60,
+        longest: seconds(&config::SESSION_LONGEST) * 3600,
+        most_sessions: count(&config::MOST_SESSIONS),
+        tries: u32::try_from(get(&config::LOGIN_TRIES)).unwrap_or(u32::MAX),
         pause: seconds(&config::LOGIN_PAUSE),
-        mcp_per_minute: u32::try_from(get(&config::MCP_CALLS)).unwrap_or(60),
+        longest_pause: seconds(&config::LOGIN_PAUSE_MOST),
+        attempts_per_minute: u32::try_from(get(&config::LOGIN_ATTEMPTS_ALL)).unwrap_or(u32::MAX),
+        mcp_per_minute: u32::try_from(get(&config::MCP_CALLS)).unwrap_or(u32::MAX),
     };
     let guard =
         Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), config.mcp_token_hash.clone(), serve.dev, limits)?;
@@ -202,20 +203,14 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         agent_scope: config.mcp_scope,
         tuning: config.tuning.clone(),
     });
-    announce(&serve, &settings, &state, &listen, mode, &config);
     let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
-    let workers = usize::try_from(get(&config::WORKERS)).unwrap_or(1);
-    let connections = usize::try_from(get(&config::MOST_CONNECTIONS)).unwrap_or(64);
+    let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS));
+    let workers = count(&config::WORKERS);
+    let most_connections = count(&config::MOST_CONNECTIONS);
+    let (request_timeout, disconnect_timeout, keep_alive) =
+        (seconds(&config::REQUEST_TIMEOUT), seconds(&config::DISCONNECT_TIMEOUT), seconds(&config::KEEP_ALIVE));
     actix_web::rt::System::new().block_on(async move {
-        let ticking = wick.clone();
-        actix_web::rt::spawn(async move {
-            let mut clock = actix_web::rt::time::interval(Duration::from_secs(1));
-            loop {
-                clock.tick().await;
-                let wick = ticking.clone();
-                let _ = web::block(move || wick.life().tick(wick.now())).await;
-            }
-        });
+        actix_web::rt::spawn(tick_forever(wick.clone()));
         let shared = wick.clone();
         let mut server = HttpServer::new(move || {
             App::new()
@@ -229,27 +224,62 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
                 .route("/mcp", web::get().to(mcp::not_allowed))
                 .route("/mcp", web::delete().to(mcp::not_allowed))
         })
+        .on_connect(move |io, extensions| slots.on_connect(io, extensions))
         .workers(workers)
-        .max_connections(connections)
-        .client_request_timeout(Duration::from_secs(5))
-        .client_disconnect_timeout(Duration::from_secs(2))
-        .keep_alive(Duration::from_secs(5));
+        .max_connections(most_connections)
+        .client_request_timeout(request_timeout)
+        .client_disconnect_timeout(disconnect_timeout)
+        .keep_alive(keep_alive);
         for address in &listen {
-            server = server.bind(address).map_err(|e| format!("Could not listen on {address}: {e}."))?;
+            server = match server.bind(address) {
+                Ok(bound) => bound,
+                Err(e) => {
+                    let why = format!("Could not listen on {address}: {e}.");
+                    wick.life().note(&format!("wickd stopped: {why}"));
+                    return Err(why);
+                }
+            };
         }
+        announce(&serve, &settings, &state, &listen, mode, &config);
         server.run().await.map_err(|e| format!("The web server stopped: {e}."))
     })
 }
 
-fn listen_addresses(serve: &Serve, config: &Config) -> Result<Vec<SocketAddr>, String> {
+/// Tell the lifecycle the time once a second, so a change nobody kept is
+/// undone on time. It runs on the blocking pool: an undo runs commands.
+async fn tick_forever(wick: web::Data<Wick>) {
+    let mut clock = actix_web::rt::time::interval(TICK);
+    loop {
+        clock.tick().await;
+        let wick = wick.clone();
+        let _ = web::block(move || wick.life().tick(wick.now())).await;
+    }
+}
+
+/// Can wickd write its journal and undo record in `state`? Apply mode needs
+/// both, so it refuses to start without them; observe mode starts and the
+/// returned sentence says what is missing.
+fn state_folder_problem(mode: Mode, state: &Path) -> Result<Option<String>, String> {
+    match (files::writable_folder(state), mode) {
+        (Ok(()), _) => Ok(None),
+        (Err(why), Mode::Apply) => Err(format!(
+            "Apply mode needs a state folder wickd can write, for the journal and the undo record: {why} Make it writable (or set \"state\" in wickd.json), or start in observe mode."
+        )),
+        (Err(why), Mode::Observe) => Ok(Some(format!(
+            "The journal and the undo record cannot be written: {why} Observe mode works; apply mode would be refused until the folder is writable."
+        ))),
+    }
+}
+
+fn listen_addresses(serve: &Serve, config: &Config, connections: Option<&listen::Connections>) -> Result<Vec<SocketAddr>, String> {
     let wanted = if !serve.listen.is_empty() {
         serve.listen.clone()
     } else if !config.listen.is_empty() {
         config.listen.clone()
     } else {
-        vec!["127.0.0.1:8088".to_string()]
+        vec![DEFAULT_LISTEN.to_string()]
     };
-    wanted.iter().map(|text| listen::check(text)).collect()
+    wanted.iter().map(|text| listen::check(text, &config.home_interfaces, connections)).collect()
 }
 
 /// The built-in layouts, plus any `*.json` in `<settings>/layouts/`.
@@ -278,5 +308,21 @@ fn announce(serve: &Serve, settings: &Path, state: &Path, listen: &[SocketAddr],
         eprintln!("wickd: DEVELOPMENT MODE: no login and no MCP token. Only with the simulated machine.");
     } else if config.admin_password_hash.is_none() {
         eprintln!("wickd: no admin password is set, so nobody can log in. Run: wickd password");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_mode_refuses_to_start_without_a_writable_state_folder() {
+        let folder = std::env::temp_dir().join(format!("wickd-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(state_folder_problem(Mode::Apply, &folder), Ok(None));
+        let blocked = Path::new("/nonexistent-wick-root/state");
+        assert!(state_folder_problem(Mode::Apply, blocked).is_err_and(|e| e.contains("Apply mode needs a state folder")));
+        assert!(state_folder_problem(Mode::Observe, blocked).is_ok_and(|w| w.is_some_and(|w| w.contains("Observe mode works"))));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

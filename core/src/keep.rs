@@ -1,14 +1,14 @@
-//! The apply -> keep -> undo rules: a small state machine with a deadline.
+//! The lifecycle's six [`Stage`]s, and the apply -> keep -> undo rules: a
+//! small state machine with a deadline.
 //!
-//! After a plan is applied, the owner has 90 seconds (the [`KEEP_WINDOW`]
-//! parameter) to press "Keep". If they
-//! don't (because the change cut them off, or they changed their mind), the
-//! change is undone. This is the safety net OpenWrt's web interface uses
+//! After a plan is applied, the owner has the keep window (the
+//! [`KEEP_WINDOW`] parameter) to press "Keep". If they don't (because the
+//! change cut them off, or they changed their mind), the change is undone. This is the safety net OpenWrt's web interface uses
 //! (LuCI's "apply with rollback"), and the reason a bad Wi-Fi change can
 //! never lock the owner out for good.
 //!
 //! Only one change is in flight at a time. The [`Keeper`] holds which one and
-//! where it stands ([`Stage`]); the server tells it what happened
+//! where it stands ([`KeepState`]: quiet, applying, waiting, undoing); the server tells it what happened
 //! ([`Event`]) and it answers what to do next ([`Order`]), or refuses with a
 //! sentence. It never reads a clock: every event that needs the time carries
 //! `now`, measured by the caller from any fixed start (the server uses the
@@ -27,6 +27,8 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
+
 use crate::parameter::Parameter;
 
 /// This file, for the lifecycle view.
@@ -44,9 +46,53 @@ pub const KEEP_WINDOW: Parameter = Parameter {
     max: 600,
 };
 
+/// The stages every change goes through, in order: look, choose, check,
+/// plan, apply, keep (or undo). The word "stage" means only these six.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Stage {
+    Look,
+    Choose,
+    Check,
+    Plan,
+    Apply,
+    Keep,
+}
+
+impl Stage {
+    pub const ALL: [Stage; 6] = [Stage::Look, Stage::Choose, Stage::Check, Stage::Plan, Stage::Apply, Stage::Keep];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Look => "Look",
+            Stage::Choose => "Choose",
+            Stage::Check => "Check",
+            Stage::Plan => "Plan",
+            Stage::Apply => "Apply",
+            Stage::Keep => "Keep or undo",
+        }
+    }
+
+    pub fn says(self) -> &'static str {
+        match self {
+            Stage::Look => "Read what the machine is doing now, through the active way. Only the questions the way declared are asked.",
+            Stage::Choose => {
+                "The owner (on a page) or an agent (through MCP) changes the settings. Every typed value is checked for shape first."
+            }
+            Stage::Check => "The job and the way list problems in plain words. A plan with problems cannot run.",
+            Stage::Plan => {
+                "The way writes the steps: a sentence, the exact commands and how to undo them. Core rates each step's impact from the way's declaration."
+            }
+            Stage::Apply => {
+                "The steps run through the machine, in order. A copy of every file is kept first; a failure undoes everything at once."
+            }
+            Stage::Keep => "The owner has a short time to press Keep. Without it, every step is undone, newest first.",
+        }
+    }
+}
+
 /// Where the one change in flight stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Stage {
+pub enum KeepState {
     /// Nothing is in flight; a plan may be applied.
     Quiet,
     /// A plan's steps are running.
@@ -60,17 +106,17 @@ pub enum Stage {
 /// Why a change is being undone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndoReason {
-    /// The owner pressed Undo.
-    OwnerAsked,
-    /// The 90 seconds ran out without Keep.
-    NoKeepInTime,
+    /// Someone pressed Undo (or an agent called undo): who, in words.
+    Asked { who: &'static str },
+    /// The keep window ran out without Keep; it was this many seconds.
+    NoKeepInTime { window_seconds: u64 },
 }
 
 impl UndoReason {
-    pub fn says(self) -> &'static str {
+    pub fn says(self) -> String {
         match self {
-            UndoReason::OwnerAsked => "the owner asked to undo it",
-            UndoReason::NoKeepInTime => "nobody pressed Keep within 90 seconds",
+            UndoReason::Asked { who } => format!("{who} asked to undo it"),
+            UndoReason::NoKeepInTime { window_seconds } => format!("nobody pressed Keep within {window_seconds} seconds"),
         }
     }
 }
@@ -86,8 +132,8 @@ pub enum Event {
     ApplyFailed,
     /// The owner pressed Keep.
     Keep { now: Duration },
-    /// The owner pressed Undo.
-    Undo,
+    /// Someone asked to undo: who, in words ("the owner").
+    Undo { who: &'static str },
     /// Time passed (the server sends one every second).
     Tick { now: Duration },
     /// The undo finished (whether or not every undo command worked).
@@ -110,7 +156,7 @@ pub enum Order {
 /// Holds the one change in flight and applies the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keeper {
-    stage: Stage,
+    stage: KeepState,
     window: Duration,
 }
 
@@ -123,17 +169,22 @@ impl Default for Keeper {
 impl Keeper {
     /// A keeper whose window is the [`KEEP_WINDOW`] parameter's value.
     pub fn new(window: Duration) -> Keeper {
-        Keeper { stage: Stage::Quiet, window }
+        Keeper { stage: KeepState::Quiet, window }
     }
 
-    pub fn stage(&self) -> &Stage {
+    pub fn stage(&self) -> &KeepState {
         &self.stage
+    }
+
+    /// The keep window this keeper was made with.
+    pub fn window(&self) -> Duration {
+        self.window
     }
 
     /// Whole seconds left to press Keep, while waiting.
     pub fn seconds_left(&self, now: Duration) -> Option<u64> {
         match &self.stage {
-            Stage::Waiting { deadline, .. } => Some(deadline.saturating_sub(now).as_secs()),
+            KeepState::Waiting { deadline, .. } => Some(deadline.saturating_sub(now).as_secs()),
             _ => None,
         }
     }
@@ -141,59 +192,63 @@ impl Keeper {
     /// The plan in flight, if any.
     pub fn plan(&self) -> Option<&str> {
         match &self.stage {
-            Stage::Quiet => None,
-            Stage::Applying { plan } | Stage::Waiting { plan, .. } | Stage::Undoing { plan, .. } => Some(plan),
+            KeepState::Quiet => None,
+            KeepState::Applying { plan } | KeepState::Waiting { plan, .. } | KeepState::Undoing { plan, .. } => Some(plan),
         }
     }
 
     /// Apply one event. Returns what to do next, or a sentence saying why
     /// the event makes no sense now (the stage is then unchanged).
     pub fn handle(&mut self, event: Event) -> Result<Order, String> {
-        let stage = std::mem::replace(&mut self.stage, Stage::Quiet);
+        let stage = std::mem::replace(&mut self.stage, KeepState::Quiet);
         let (next, result) = self.step(stage, event);
         self.stage = next;
         result
     }
 
-    fn step(&self, stage: Stage, event: Event) -> (Stage, Result<Order, String>) {
+    fn ran_out(&self) -> UndoReason {
+        UndoReason::NoKeepInTime { window_seconds: self.window.as_secs() }
+    }
+
+    fn step(&self, stage: KeepState, event: Event) -> (KeepState, Result<Order, String>) {
         match (stage, event) {
-            (Stage::Quiet, Event::Apply { plan }) => (Stage::Applying { plan }, Ok(Order::RunSteps)),
+            (KeepState::Quiet, Event::Apply { plan }) => (KeepState::Applying { plan }, Ok(Order::RunSteps)),
             (stage, Event::Apply { .. }) => {
                 let busy = "Another change is still in flight. Keep it or undo it first.".to_string();
                 (stage, Err(busy))
             }
 
-            (Stage::Applying { plan }, Event::Applied { now }) => {
-                (Stage::Waiting { plan, deadline: now + self.window }, Ok(Order::Nothing))
+            (KeepState::Applying { plan }, Event::Applied { now }) => {
+                (KeepState::Waiting { plan, deadline: now + self.window }, Ok(Order::Nothing))
             }
-            (Stage::Applying { .. }, Event::ApplyFailed) => (Stage::Quiet, Ok(Order::Nothing)),
+            (KeepState::Applying { .. }, Event::ApplyFailed) => (KeepState::Quiet, Ok(Order::Nothing)),
 
-            (Stage::Waiting { plan, deadline }, Event::Keep { now }) => {
+            (KeepState::Waiting { plan, deadline }, Event::Keep { now }) => {
                 if now < deadline {
-                    (Stage::Quiet, Ok(Order::SaveSettings))
+                    (KeepState::Quiet, Ok(Order::SaveSettings))
                 } else {
-                    let why = UndoReason::NoKeepInTime;
-                    (Stage::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
+                    let why = self.ran_out();
+                    (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
                 }
             }
-            (Stage::Waiting { plan, .. }, Event::Undo) => {
-                let why = UndoReason::OwnerAsked;
-                (Stage::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
+            (KeepState::Waiting { plan, .. }, Event::Undo { who }) => {
+                let why = UndoReason::Asked { who };
+                (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
             }
-            (Stage::Waiting { plan, deadline }, Event::Tick { now }) => {
+            (KeepState::Waiting { plan, deadline }, Event::Tick { now }) => {
                 if now >= deadline {
-                    let why = UndoReason::NoKeepInTime;
-                    (Stage::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
+                    let why = self.ran_out();
+                    (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
                 } else {
-                    (Stage::Waiting { plan, deadline }, Ok(Order::Nothing))
+                    (KeepState::Waiting { plan, deadline }, Ok(Order::Nothing))
                 }
             }
 
-            (Stage::Undoing { .. }, Event::Undone) => (Stage::Quiet, Ok(Order::Nothing)),
+            (KeepState::Undoing { .. }, Event::Undone) => (KeepState::Quiet, Ok(Order::Nothing)),
 
             (stage, Event::Tick { .. }) => (stage, Ok(Order::Nothing)),
             (stage, Event::Keep { .. }) => (stage, Err("There is no change waiting to be kept.".to_string())),
-            (stage, Event::Undo) => (stage, Err("There is no applied change to undo.".to_string())),
+            (stage, Event::Undo { .. }) => (stage, Err("There is no applied change to undo.".to_string())),
             (stage, other) => {
                 let wrong = format!("The keeper was told {other:?} while {stage:?}; that cannot happen, so nothing was done.");
                 (stage, Err(wrong))
@@ -218,33 +273,42 @@ mod tests {
     }
 
     #[test]
-    fn keep_within_ninety_seconds_saves_the_settings() {
+    fn keep_within_the_keep_window_saves_the_settings() {
         let mut k = applied_at(100);
         assert_eq!(k.seconds_left(secs(110)), Some(80));
         assert_eq!(k.handle(Event::Keep { now: secs(189) }), Ok(Order::SaveSettings));
-        assert_eq!(k.stage(), &Stage::Quiet);
+        assert_eq!(k.stage(), &KeepState::Quiet);
     }
 
     #[test]
-    fn no_keep_in_ninety_seconds_undoes_the_change() {
+    fn no_keep_within_the_keep_window_undoes_the_change() {
         let mut k = applied_at(100);
         assert_eq!(k.handle(Event::Tick { now: secs(189) }), Ok(Order::Nothing));
-        assert_eq!(k.handle(Event::Tick { now: secs(190) }), Ok(Order::UndoSteps(UndoReason::NoKeepInTime)));
+        assert_eq!(k.handle(Event::Tick { now: secs(190) }), Ok(Order::UndoSteps(UndoReason::NoKeepInTime { window_seconds: 90 })));
         assert_eq!(k.handle(Event::Undone), Ok(Order::Nothing));
-        assert_eq!(k.stage(), &Stage::Quiet);
+        assert_eq!(k.stage(), &KeepState::Quiet);
     }
 
     #[test]
     fn keep_pressed_after_the_deadline_undoes_instead() {
         let mut k = applied_at(0);
-        assert_eq!(k.handle(Event::Keep { now: secs(90) }), Ok(Order::UndoSteps(UndoReason::NoKeepInTime)));
+        assert_eq!(k.handle(Event::Keep { now: secs(90) }), Ok(Order::UndoSteps(UndoReason::NoKeepInTime { window_seconds: 90 })));
+    }
+
+    #[test]
+    fn the_undo_reason_says_the_keep_window_in_use_not_the_default() {
+        let mut k = Keeper::new(secs(120));
+        let _ = k.handle(Event::Apply { plan: "p-1".into() });
+        let _ = k.handle(Event::Applied { now: secs(0) });
+        let Ok(Order::UndoSteps(why)) = k.handle(Event::Tick { now: secs(120) }) else { panic!("the window ran out") };
+        assert_eq!(why.says(), "nobody pressed Keep within 120 seconds");
     }
 
     #[test]
     fn undo_pressed_undoes_at_once() {
         let mut k = applied_at(0);
-        assert_eq!(k.handle(Event::Undo), Ok(Order::UndoSteps(UndoReason::OwnerAsked)));
-        assert!(matches!(k.stage(), Stage::Undoing { why: UndoReason::OwnerAsked, .. }));
+        assert_eq!(k.handle(Event::Undo { who: "the owner" }), Ok(Order::UndoSteps(UndoReason::Asked { who: "the owner" })));
+        assert!(matches!(k.stage(), KeepState::Undoing { why: UndoReason::Asked { who: "the owner" }, .. }));
     }
 
     #[test]
@@ -260,14 +324,14 @@ mod tests {
         let mut k = Keeper::default();
         let _ = k.handle(Event::Apply { plan: "p-1".into() });
         assert_eq!(k.handle(Event::ApplyFailed), Ok(Order::Nothing));
-        assert_eq!(k.stage(), &Stage::Quiet);
+        assert_eq!(k.stage(), &KeepState::Quiet);
     }
 
     #[test]
     fn keep_or_undo_with_nothing_applied_is_refused_in_plain_words() {
         let mut k = Keeper::default();
         assert_eq!(k.handle(Event::Keep { now: secs(1) }), Err("There is no change waiting to be kept.".into()));
-        assert_eq!(k.handle(Event::Undo), Err("There is no applied change to undo.".into()));
+        assert_eq!(k.handle(Event::Undo { who: "the owner" }), Err("There is no applied change to undo.".into()));
     }
 
     #[test]

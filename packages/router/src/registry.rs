@@ -4,13 +4,13 @@
 //! with their ways ([`built`]), and the planned ones by name only
 //! ([`PLANNED`]), so every layout can show every job, and a planned one can
 //! say honestly that it is not built yet. Adding a job means: write its
-//! folder under `concepts/`, move its line from `PLANNED` to `built`, and
-//! check the layouts (`docs/writing-a-concept.md` walks through it).
+//! folder under `jobs/`, move its line from `PLANNED` to `built`, and
+//! check the layouts (`docs/writing-a-job.md` walks through it).
 
 use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
-use crate::concepts::{address_pool, devices, road_map, wireless_network};
+use crate::jobs::{address_pool, devices, road_map, wireless_network};
 
 /// Every built job, each with its ways, in the order the overview lists them.
 pub fn built() -> Vec<Concept> {
@@ -180,6 +180,34 @@ mod tests {
                     concept.about().id,
                     field.label
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn every_forms_keys_are_unique_job_and_way_together() {
+        for concept in built() {
+            let mut keys: Vec<String> = concept.fields().into_iter().map(|f| f.key).collect();
+            let count = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), count, "{}: a way's own field may not reuse a job's key", concept.about().id);
+        }
+    }
+
+    #[test]
+    fn every_way_rates_every_change_it_declares_with_a_reason() {
+        for concept in built() {
+            for way in concept.ways() {
+                for change in way.about.changes {
+                    assert!(
+                        change.does.len() > 10,
+                        "{} ({}): say what {} does to people",
+                        way.about.job,
+                        way.about.id,
+                        change.allow.shown()
+                    );
+                }
             }
         }
     }

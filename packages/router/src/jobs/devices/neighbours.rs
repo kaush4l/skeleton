@@ -5,7 +5,8 @@
 //! 2. `iw dev <ap> station dump`: every device joined to an access point,
 //!    with its signal.
 //! 3. The pool's lease file: the name a device gave and how long its address
-//!    is lent.
+//!    is lent (NetworkManager's, or the address pool's own dnsmasq's,
+//!    whichever exists).
 //!
 //! Which networks count as "home": the bridges our access points are ports
 //! of (from `ip -j addr`), or the access points themselves if they are not
@@ -15,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use wick_core::{Answers, Look, Need, Thing, Way, WayAbout};
+use wick_core::{Answers, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{Device, Devices, Seen, Settings};
 use crate::net::{is_private_mac, mac_text, parse_mac};
@@ -26,7 +27,7 @@ pub const WAY: WayAbout = WayAbout {
     id: "neighbours",
     title: "Neighbour table, station list and leases",
     trade_off: "Needs nothing extra and changes nothing; a device that is asleep may be missing until it talks again.",
-    reads: &[ip::READ_NEIGHBOURS, ip::READ_ADDRESSES, iw::READ_DEVICES, iw::READ_STATIONS, dnsmasq::READ_LEASES],
+    reads: &[ip::READ_NEIGHBOURS, ip::READ_ADDRESSES, iw::READ_DEVICES, iw::READ_STATIONS, dnsmasq::READ_LEASES, dnsmasq::READ_OWN_LEASES],
     changes: &[],
     needs: &[
         Need { thing: Thing::Program("ip"), why: "reads the neighbour table", install: "apt install iproute2" },
@@ -53,20 +54,23 @@ fn home(answers: &Answers) -> (Vec<String>, Vec<String>) {
 }
 
 impl Way<Devices> for Neighbours {
+    type Own = ();
+    type Facts = ();
+
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, seen: &Seen) -> Vec<Look> {
+    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Look> {
         // First round: these three. Second round, once the first found the
         // access points and home networks: their station lists and leases.
         let mut looks = vec![ip::neighbours(), ip::addresses(), iw::devices()];
         looks.extend(seen.access_points.iter().map(|ap| iw::stations(ap)));
-        looks.extend(seen.homes.iter().map(|home| dnsmasq::leases(home)));
+        looks.extend(seen.homes.iter().flat_map(|home| [dnsmasq::leases(home), dnsmasq::own_leases(home)]));
         looks
     }
 
-    fn see(&self, _settings: &Settings, answers: &Answers) -> Seen {
+    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
         let (homes, access_points) = home(answers);
         let mut seen = Seen::default();
         let mut by_mac: BTreeMap<String, Device> = BTreeMap::new();
@@ -99,8 +103,8 @@ impl Way<Devices> for Neighbours {
                 device.connected_seconds = station.connected_seconds;
             }
         }
-        for bridge in &homes {
-            match answers.get(&dnsmasq::leases(bridge)) {
+        for (bridge, file) in homes.iter().flat_map(|b| [(b, dnsmasq::leases(b)), (b, dnsmasq::own_leases(b))]) {
+            match answers.get(&file) {
                 Some(wick_core::Answer::Text(text)) => {
                     for lease in dnsmasq::parse_leases(text) {
                         let device = by_mac.entry(lease.mac.clone()).or_insert_with(|| new_device(&lease.mac));
@@ -119,11 +123,21 @@ impl Way<Devices> for Neighbours {
         seen.source = "the neighbour table, the station lists and the lease files".into();
         seen.homes = homes;
         seen.access_points = access_points;
-        seen
+        (seen, ())
     }
 
-    fn in_use(&self, _seen: &Seen) -> bool {
+    fn in_use(&self, _seen: &Seen, _facts: &()) -> bool {
         true
+    }
+
+    fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Problem> {
+        // Reading only: there is nothing this way cannot do.
+        Vec::new()
+    }
+
+    fn plan(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Plan {
+        // This way changes nothing on the machine; new settings are saved.
+        Plan::empty()
     }
 }
 

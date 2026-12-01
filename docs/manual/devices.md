@@ -29,7 +29,10 @@ address:
   have been connected. Read with `iw dev <radio> station dump`.
 - **The lease file** of the address pool: the address each device was lent,
   until when, and the host name it gave (DHCP option 12). On the board:
-  `/var/lib/NetworkManager/dnsmasq-br-wick.leases`.
+  `/var/lib/NetworkManager/dnsmasq-br-wick.leases` (NetworkManager's shared
+  mode), or `/var/lib/wick-dnsmasq/br-wick.leases` (the address pool's own
+  dnsmasq); both are asked, and the one that does not exist shows as "no such
+  file".
 
 A MAC address whose first byte has the second-lowest bit set is "locally
 administered" (an IEEE 802 rule): it was made up rather than assigned by the

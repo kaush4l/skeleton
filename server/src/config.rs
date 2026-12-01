@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use wick_core::{Impact, Parameter, Tuning, KEEP_WINDOW};
 use wick_router::files::{read_own, write_private};
+use wick_router::journal::{JOURNAL_KEPT, JOURNAL_MOST};
 use wick_router::machine::{ANSWER_LIMIT, TIME_LIMIT};
 
 /// The most `wickd.json` may be.
@@ -75,11 +76,31 @@ pub const LOGIN_TRIES: Parameter = Parameter {
 pub const LOGIN_PAUSE: Parameter = Parameter {
     key: "login_pause_seconds",
     label: "First login pause",
-    help: "How long logins pause after too many wrong passwords. It doubles each time, up to an hour, and the right password works again after it.",
+    help: "How long logins pause after too many wrong passwords. It doubles each time, up to the longest pause, and the right password works again after it.",
     unit: "seconds",
     default: 60,
     min: 10,
     max: 3_600,
+};
+
+pub const LOGIN_PAUSE_MOST: Parameter = Parameter {
+    key: "login_pause_most_seconds",
+    label: "Longest login pause",
+    help: "The doubling login pause stops growing here, so nobody can lock the owner out for longer.",
+    unit: "seconds",
+    default: 3_600,
+    min: 60,
+    max: 86_400,
+};
+
+pub const LOGIN_ATTEMPTS_ALL: Parameter = Parameter {
+    key: "login_attempts_per_minute",
+    label: "Login attempts per minute, from everywhere",
+    help: "How many password checks wickd does in a minute, from all addresses together. More wait for the next minute, so a crowd of addresses cannot guess faster than one.",
+    unit: "attempts",
+    default: 20,
+    min: 3,
+    max: 600,
 };
 
 pub const PLAN_LIFETIME: Parameter = Parameter {
@@ -105,11 +126,21 @@ pub const MOST_PLANS: Parameter = Parameter {
 pub const MCP_CALLS: Parameter = Parameter {
     key: "mcp_calls_per_minute",
     label: "Most agent calls per minute",
-    help: "How many MCP requests an agent may make in a minute; more are refused until the minute is over.",
+    help: "How many MCP and API requests the token may make in a minute, and how many any one address may send; more are refused until the minute is over. Requests without the right token count only against their own address.",
     unit: "calls",
     default: 60,
     min: 1,
     max: 6_000,
+};
+
+pub const AGENT_PAUSE: Parameter = Parameter {
+    key: "agent_apply_pause_seconds",
+    label: "Pause between an agent's changes",
+    help: "After an agent's change ends (kept or undone), how long before the agent may apply another. One change at a time, and never a quick loop of them.",
+    unit: "seconds",
+    default: 300,
+    min: 0,
+    max: 86_400,
 };
 
 pub const MOST_CONNECTIONS: Parameter = Parameter {
@@ -117,9 +148,59 @@ pub const MOST_CONNECTIONS: Parameter = Parameter {
     label: "Most connections at once",
     help: "How many browser or agent connections wickd serves at the same time (per worker).",
     unit: "connections",
-    default: 64,
+    default: 256,
     min: 8,
     max: 4_096,
+};
+
+pub const CONNECTIONS_PER_ADDRESS: Parameter = Parameter {
+    key: "connections_per_address",
+    label: "Most connections from one address",
+    help: "How many connections one address may hold open at once. More are closed as soon as they open, so one device cannot use up every connection.",
+    unit: "connections",
+    default: 8,
+    min: 1,
+    max: 256,
+};
+
+pub const REQUEST_TIMEOUT: Parameter = Parameter {
+    key: "request_timeout_seconds",
+    label: "Time to send a request",
+    help: "A connection that has not sent a whole request (its first line and headers) this long after it opened is closed.",
+    unit: "seconds",
+    default: 3,
+    min: 1,
+    max: 60,
+};
+
+pub const DISCONNECT_TIMEOUT: Parameter = Parameter {
+    key: "disconnect_timeout_seconds",
+    label: "Time to say goodbye",
+    help: "How long a closing connection may take to finish before it is cut.",
+    unit: "seconds",
+    default: 2,
+    min: 1,
+    max: 60,
+};
+
+pub const KEEP_ALIVE: Parameter = Parameter {
+    key: "keep_alive_seconds",
+    label: "Idle connection kept for",
+    help: "How long an idle connection is kept open for the next request.",
+    unit: "seconds",
+    default: 5,
+    min: 1,
+    max: 300,
+};
+
+pub const RECENT_SHOWN: Parameter = Parameter {
+    key: "recent_changes_shown",
+    label: "Journal lines on the overview",
+    help: "How many of the newest journal lines the overview shows.",
+    unit: "lines",
+    default: 10,
+    min: 0,
+    max: 200,
 };
 
 pub const WORKERS: Parameter = Parameter {
@@ -153,12 +234,22 @@ pub const PARAMETERS: &[Parameter] = &[
     MOST_SESSIONS,
     LOGIN_TRIES,
     LOGIN_PAUSE,
+    LOGIN_PAUSE_MOST,
+    LOGIN_ATTEMPTS_ALL,
     PLAN_LIFETIME,
     MOST_PLANS,
     MCP_CALLS,
+    AGENT_PAUSE,
     MOST_CONNECTIONS,
+    CONNECTIONS_PER_ADDRESS,
+    REQUEST_TIMEOUT,
+    DISCONNECT_TIMEOUT,
+    KEEP_ALIVE,
     WORKERS,
     LOOK_CACHE,
+    JOURNAL_MOST,
+    JOURNAL_KEPT,
+    RECENT_SHOWN,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).
@@ -170,16 +261,18 @@ pub enum Mode {
     Apply,
 }
 
-/// What the MCP token may do.
+/// What the MCP token may do. Each scope may do everything the ones before
+/// it may: the order of the list is the order of power (`Read < Plan <
+/// Apply`), which is what `<` compares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
-    /// Look only.
+    /// Look only (the default: least power unless the owner gives more).
+    #[default]
     Read,
     /// Look and propose.
     Plan,
-    /// Look, propose, apply (within its autonomy), keep its own, undo.
-    #[default]
+    /// Look, propose, apply (within its autonomy), keep and undo its own.
     Apply,
 }
 
@@ -201,12 +294,16 @@ impl Autonomy {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Addresses to listen on; see `listen.rs` for which are allowed.
     #[serde(default)]
     pub listen: Vec<String>,
+    /// The home network's interfaces: wickd may listen on their private
+    /// addresses. Default `["br-wick"]`, the board's home bridge.
+    #[serde(default = "home_interfaces")]
+    pub home_interfaces: Vec<String>,
     #[serde(default)]
     pub mode: Mode,
     /// Names browsers may use for the router (`router.lan`), on top of the
@@ -234,6 +331,29 @@ pub struct Config {
     /// Server parameter values that differ from their defaults.
     #[serde(default)]
     pub tuning: Tuning,
+}
+
+fn home_interfaces() -> Vec<String> {
+    vec!["br-wick".to_string()]
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            listen: Vec::new(),
+            home_interfaces: home_interfaces(),
+            mode: Mode::default(),
+            hostnames: Vec::new(),
+            admin_password_hash: None,
+            mcp_token_hash: None,
+            mcp_scope: Scope::default(),
+            mcp_autonomy: Autonomy::default(),
+            privilege: Vec::new(),
+            state: None,
+            layout: None,
+            tuning: Tuning::default(),
+        }
+    }
 }
 
 impl Config {
@@ -323,6 +443,12 @@ mod tests {
         assert_eq!(config.mode, Mode::Apply);
         assert_eq!(config.admin_password_hash.as_deref(), Some("$argon2id$x"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_token_may_only_look_unless_the_owner_gives_it_more() {
+        assert_eq!(Config::default().mcp_scope, Scope::Read);
+        assert!(Scope::Read < Scope::Plan && Scope::Plan < Scope::Apply);
     }
 
     #[test]

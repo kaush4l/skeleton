@@ -30,9 +30,18 @@ pub fn random_bytes(count: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// How many bytes of randomness a token holds (256 bits).
+const TOKEN_BYTES: usize = 32;
+
 /// A random token: 32 bytes (256 bits), written as 64 hex characters.
 pub fn token() -> Result<String, String> {
-    Ok(random_bytes(32)?.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(random_bytes(TOKEN_BYTES)?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Could this be a token [`token`] made (64 lower-case hex characters)?
+/// Anything else is wrong without hashing it.
+pub fn looks_like_token(text: &str) -> bool {
+    text.len() == TOKEN_BYTES * 2 && text.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 /// Do two secrets match? Every byte is compared, whatever the first
@@ -127,7 +136,9 @@ mod tests {
     fn tokens_are_long_random_and_different() {
         let (a, b) = (token(), token());
         assert!(a.as_ref().is_ok_and(|t| t.len() == 64 && t.chars().all(|c| c.is_ascii_hexdigit())));
+        assert!(a.as_deref().is_ok_and(looks_like_token));
         assert_ne!(a, b);
+        assert!(!looks_like_token("short") && !looks_like_token(&"F".repeat(64)));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! What Linux programs print, turned into Rust values.
 //!
-//! One file per program the concepts read from. Each file holds three things
-//! for every question it can answer: the allowance a concept puts in its
+//! One file per program the ways read from. Each file holds three things
+//! for every question it can answer: the allowance a way puts in its
 //! declaration (`Allow`), the question itself (`Look`), and a strict parser
 //! for the answer, tested against the outputs recorded on the board.
 //!

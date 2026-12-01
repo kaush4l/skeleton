@@ -17,19 +17,52 @@
 //! one.
 //!
 //! The journal is a file on the board (`/var/lib/wick/journal.log`), or a
-//! list in memory for tests and the simulated machine.
+//! list in memory for tests and the simulated machine. The file never grows
+//! past its size limit (the `journal_most_kib` parameter): when a line would
+//! take it past, it becomes `journal.log.1` (the one before that
+//! `journal.log.2`, and so on), and the oldest beyond `journal_files_kept`
+//! is removed. So a flood of lines (wrong passwords from a stranger, say)
+//! can fill neither the disk nor the undo record's folder, and the newest
+//! history is always kept.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use wick_core::Parameter;
+
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
 
 /// The longest a journal line may be.
 const LONGEST_LINE: usize = 600;
 
 /// How much of the end of the file [`Journal::recent`] reads.
 const TAIL_BYTES: u64 = 64 * 1024;
+
+/// The largest one journal file may grow before it is rotated.
+pub const JOURNAL_MOST: Parameter = Parameter {
+    key: "journal_most_kib",
+    label: "Largest journal file",
+    help: "When the journal reaches this size it is put aside as journal.log.1 and a new one starts, so a flood of lines can never fill the disk.",
+    unit: "KiB",
+    default: 1024,
+    min: 64,
+    max: 65_536,
+};
+
+/// How many put-aside journal files are kept.
+pub const JOURNAL_KEPT: Parameter = Parameter {
+    key: "journal_files_kept",
+    label: "Old journal files kept",
+    help: "How many put-aside journal files (journal.log.1, .2, ...) are kept; the oldest beyond this is removed.",
+    unit: "files",
+    default: 4,
+    min: 1,
+    max: 32,
+};
 
 /// Where journal lines go.
 pub struct Journal {
@@ -38,14 +71,20 @@ pub struct Journal {
 }
 
 enum Target {
-    File(PathBuf),
+    /// The file, its size limit in bytes, and how many old files to keep.
+    File {
+        path: PathBuf,
+        most: u64,
+        kept: u32,
+    },
     Memory(Vec<String>),
 }
 
 impl Journal {
-    /// A journal kept in a file, appended to, readable by its owner only.
-    pub fn in_file(path: PathBuf) -> Journal {
-        Journal { target: Target::File(path), clock: SystemTime::now }
+    /// A journal kept in a file, appended to, readable by its owner only,
+    /// rotated at `most` bytes with `kept` old files kept.
+    pub fn in_file(path: PathBuf, most: u64, kept: u32) -> Journal {
+        Journal { target: Target::File { path, most, kept }, clock: SystemTime::now }
     }
 
     /// A journal kept in memory.
@@ -62,7 +101,7 @@ impl Journal {
     /// Where the journal is, in words.
     pub fn place(&self) -> String {
         match &self.target {
-            Target::File(path) => path.display().to_string(),
+            Target::File { path, .. } => path.display().to_string(),
             Target::Memory(_) => "memory (it is lost when wickd stops)".to_string(),
         }
     }
@@ -76,7 +115,10 @@ impl Journal {
                 lines.push(line);
                 Ok(())
             }
-            Target::File(path) => append(path, &line),
+            Target::File { path, most, kept } => {
+                rotate_if_full(path, *most, *kept, line.len())?;
+                append(path, &line)
+            }
         }
     }
 
@@ -84,14 +126,33 @@ impl Journal {
     pub fn recent(&self, count: usize) -> Vec<String> {
         let lines: Vec<String> = match &self.target {
             Target::Memory(lines) => lines.clone(),
-            Target::File(path) => read_tail(path).lines().map(str::to_string).collect(),
+            Target::File { path, .. } => read_tail(path).lines().map(str::to_string).collect(),
         };
         let skip = lines.len().saturating_sub(count);
         lines.into_iter().skip(skip).collect()
     }
 }
 
-fn append(path: &PathBuf, line: &str) -> Result<(), String> {
+/// When one more line would take the file past `most` bytes, put it aside
+/// as `<name>.1` (moving `.1` to `.2` and so on, dropping the oldest).
+fn rotate_if_full(path: &Path, most: u64, kept: u32, adding: usize) -> Result<(), String> {
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if size == 0 || size.saturating_add(u64::try_from(adding).unwrap_or(u64::MAX)) < most {
+        return Ok(());
+    }
+    let old = |n: u32| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{n}"));
+        PathBuf::from(name)
+    };
+    let _ = fs::remove_file(old(kept));
+    for n in (1..kept).rev() {
+        let _ = fs::rename(old(n), old(n + 1));
+    }
+    fs::rename(path, old(1)).map_err(|e| format!("Could not put the full journal {} aside: {e}.", path.display()))
+}
+
+fn append(path: &Path, line: &str) -> Result<(), String> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|e| format!("Could not make the journal folder {}: {e}.", folder.display()))?;
     }
@@ -105,7 +166,7 @@ fn append(path: &PathBuf, line: &str) -> Result<(), String> {
 }
 
 /// The last few kilobytes of the file, starting at a whole line.
-fn read_tail(path: &PathBuf) -> String {
+fn read_tail(path: &Path) -> String {
     let Ok(mut file) = fs::File::open(path) else { return String::new() };
     let length = file.metadata().map(|m| m.len()).unwrap_or(0);
     let start = length.saturating_sub(TAIL_BYTES);
@@ -184,11 +245,28 @@ mod tests {
     fn a_file_journal_appends_and_reads_back_the_newest_lines() {
         let path = std::env::temp_dir().join(format!("wick-journal-test-{}.log", std::process::id()));
         let _ = fs::remove_file(&path);
-        let mut journal = Journal::in_file(path.clone()).with_clock(board_time);
+        let mut journal = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time);
         for n in 0..5 {
             assert!(journal.note("p-1", &format!("line {n}")).is_ok());
         }
         assert_eq!(journal.recent(2), ["2026-12-01T00:35:57Z p-1 line 3", "2026-12-01T00:35:57Z p-1 line 4"]);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_flood_of_lines_never_grows_the_journal_past_its_limit() {
+        let folder = std::env::temp_dir().join(format!("wick-journal-flood-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let mut journal = Journal::in_file(path.clone(), 4096, 2).with_clock(board_time);
+        for n in 0..2000 {
+            assert!(journal.note("-", &format!("wrong password from 10.77.0.{}", n % 250)).is_ok());
+        }
+        let size = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let total: u64 = fs::read_dir(&folder).map(|d| d.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0);
+        assert!(size(&path) < 4096 && total < 3 * 4096, "three files of 4 KiB at most, whatever the flood");
+        assert!(!folder.join("journal.log.3").exists());
+        assert!(journal.recent(1)[0].ends_with("10.77.0.249"), "the newest line is kept");
+        let _ = fs::remove_dir_all(&folder);
     }
 }

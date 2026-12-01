@@ -3,15 +3,20 @@
 //! `ip -j` prints JSON, so these readers are serde structs with only the
 //! fields we use; any other field is ignored, a missing optional one is
 //! `None`. Expert names: `ip -j addr` lists interfaces and their addresses,
-//! `ip -j route show table all` every routing table, `ip -j neigh` the
-//! neighbour table (ARP for IPv4, NDP for IPv6: which hardware address
-//! answered for which IP address).
+//! `ip -j -4 route show table all` and `ip -j -6 route show table all` every
+//! routing table of each family, `ip -j neigh` the neighbour table (ARP for
+//! IPv4, NDP for IPv6: which hardware address answered for which IP
+//! address).
+//!
+//! Routes are always asked one family at a time: on iproute2 6.1 (the
+//! board's) `ip -j route show table all` without `-4` already prints both
+//! families, so asking it and `-6` listed every IPv6 route twice.
 
 use serde::Deserialize;
 use wick_core::{Allow, Look};
 
 pub const READ_ADDRESSES: Allow = Allow::Program { program: "ip", args: &["-j", "addr"] };
-pub const READ_ROUTES: Allow = Allow::Program { program: "ip", args: &["-j", "route", "show", "table", "all"] };
+pub const READ_ROUTES_V4: Allow = Allow::Program { program: "ip", args: &["-j", "-4", "route", "show", "table", "all"] };
 pub const READ_ROUTES_V6: Allow = Allow::Program { program: "ip", args: &["-j", "-6", "route", "show", "table", "all"] };
 pub const READ_NEIGHBOURS: Allow = Allow::Program { program: "ip", args: &["-j", "neigh"] };
 
@@ -19,8 +24,8 @@ pub fn addresses() -> Look {
     Look::command("ip", &["-j", "addr"])
 }
 
-pub fn routes() -> Look {
-    Look::command("ip", &["-j", "route", "show", "table", "all"])
+pub fn routes_v4() -> Look {
+    Look::command("ip", &["-j", "-4", "route", "show", "table", "all"])
 }
 
 pub fn routes_v6() -> Look {
@@ -78,6 +83,10 @@ pub struct Route {
     pub kind: Option<String>,
     #[serde(default)]
     pub flags: Vec<String>,
+    /// Which family's table it came from. `ip` writes "default" for both
+    /// families, so this is what tells the two default routes apart.
+    #[serde(skip)]
+    pub ipv6: bool,
 }
 
 impl Route {
@@ -108,8 +117,13 @@ pub fn parse_interfaces(text: &str) -> Result<Vec<Interface>, String> {
     serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j addr`: {e}."))
 }
 
-pub fn parse_routes(text: &str) -> Result<Vec<Route>, String> {
-    serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j route`: {e}."))
+/// Read `ip -j -4|-6 route show table all`; `ipv6` says which was asked.
+pub fn parse_routes(text: &str, ipv6: bool) -> Result<Vec<Route>, String> {
+    let mut routes: Vec<Route> = serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j route`: {e}."))?;
+    for route in &mut routes {
+        route.ipv6 = ipv6;
+    }
+    Ok(routes)
 }
 
 pub fn parse_neighbours(text: &str) -> Result<Vec<Neighbour>, String> {
@@ -132,7 +146,7 @@ mod tests {
 
     #[test]
     fn routes_without_a_table_are_in_the_main_table() {
-        let routes = parse_routes(&fixture("ip-route-all.json")).unwrap_or_default();
+        let routes = parse_routes(&fixture("ip4-route-all.json"), false).unwrap_or_default();
         let default = routes.iter().find(|r| r.dst == "default");
         assert!(default.is_some_and(|r| r.table() == "main" && r.gateway.as_deref() == Some("192.168.8.1") && r.metric == Some(100)));
         assert!(routes.iter().any(|r| r.table() == "52" && r.dev.as_deref() == Some("tailscale0")));
@@ -141,8 +155,16 @@ mod tests {
 
     #[test]
     fn ipv6_routes_read_the_same_way() {
-        let routes = parse_routes(&fixture("ip6-route-all.json")).unwrap_or_default();
-        assert!(routes.iter().any(|r| r.dst == "fd7a:115c:a1e0::/48" && r.table() == "52"));
+        let routes = parse_routes(&fixture("ip6-route-all.json"), true).unwrap_or_default();
+        assert!(routes.iter().any(|r| r.dst == "fd7a:115c:a1e0::/48" && r.table() == "52" && r.ipv6));
+    }
+
+    #[test]
+    fn the_ipv4_recording_holds_no_ipv6_route() {
+        let routes = parse_routes(&fixture("ip4-route-all.json"), false).unwrap_or_default();
+        assert!(
+            !routes.is_empty() && routes.iter().all(|r| !r.dst.contains(':') && !r.gateway.as_deref().unwrap_or_default().contains(':'))
+        );
     }
 
     #[test]
@@ -155,6 +177,6 @@ mod tests {
 
     #[test]
     fn output_that_is_not_json_is_a_sentence_not_a_crash() {
-        assert!(parse_routes("Error: ipv4: FIB table does not exist.").is_err_and(|e| e.starts_with("Could not read")));
+        assert!(parse_routes("Error: ipv4: FIB table does not exist.", false).is_err_and(|e| e.starts_with("Could not read")));
     }
 }

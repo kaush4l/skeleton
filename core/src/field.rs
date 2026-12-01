@@ -1,14 +1,14 @@
 //! One line of a settings form: what it is called, what it holds, and what
 //! kind of value it takes.
 //!
-//! A concept lists its fields; the renderer draws them (a text box, a
+//! A job lists its fields; the renderer draws them (a text box, a
 //! drop-down, a checkbox) and the server sends back what the owner typed.
 //! Every field has plain help (shown behind a "?" beside it) and an expert
 //! note, and is either **basic** (shown first) or **advanced** (shown under
 //! "Advanced details", where parameters live).
-//! Before a concept ever sees a typed value, [`Field::accept`] checks its
+//! Before a job ever sees a typed value, [`Field::accept`] checks its
 //! shape: not too long, a number in range, one of the offered choices. That
-//! check is the same for every concept, so every concept gets bounded input
+//! check is the same for every job, so every job gets bounded input
 //! for free and only checks meaning (is this channel allowed?).
 //!
 //! A secret field (a password) is never filled in: its value is always
@@ -17,6 +17,9 @@
 use serde::Serialize;
 
 use crate::plan::Problem;
+
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
 
 /// The longest any single value may be, whatever its field says. A bound for
 /// every input, so nothing typed can grow without limit.
@@ -105,13 +108,18 @@ impl Field {
         matches!(self.kind, FieldKind::Secret { .. })
     }
 
-    /// Check the shape of a typed value and return it tidied up (toggles
-    /// become "on" or "off", numbers lose stray spaces, line ends become
-    /// "\n"). Meaning is the concept's job; shape is checked here.
+    /// Check the shape of a typed value and return it tidied up (line ends
+    /// become "\n"). Only one spelling is accepted for each kind: a toggle
+    /// is `on` or `off`, a number is digits with an optional `-`. Meaning is
+    /// the job's to check; shape is checked here.
     pub fn accept(&self, typed: &str) -> Result<String, Problem> {
         let problem = |says: String| Problem::about(&self.key, says);
         if typed.len() > LONGEST_VALUE {
             return Err(problem(format!("{} is far too long.", self.label)));
+        }
+        // The form reader puts U+FFFD where the bytes sent were not UTF-8.
+        if typed.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(problem(format!("{} holds bytes that are not readable text (not UTF-8).", self.label)));
         }
         match &self.kind {
             FieldKind::Text { max_len } | FieldKind::Secret { max_len } => {
@@ -123,20 +131,23 @@ impl Field {
                 }
                 Ok(typed.to_string())
             }
-            FieldKind::Number { min, max, unit } => match typed.trim().parse::<i64>() {
-                Ok(n) if n >= *min && n <= *max => Ok(n.to_string()),
-                _ => Err(problem(format!("{} must be a whole number from {min} to {max} {unit}.", self.label))),
-            },
-            FieldKind::Choice { options } => match options.iter().find(|o| o.value == typed.trim()) {
+            FieldKind::Number { min, max, unit } => {
+                let digits = typed.strip_prefix('-').unwrap_or(typed);
+                let plain = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+                match typed.parse::<i64>() {
+                    Ok(n) if plain && n >= *min && n <= *max => Ok(n.to_string()),
+                    _ => Err(problem(format!("{} must be a whole number from {min} to {max} {unit}.", self.label))),
+                }
+            }
+            FieldKind::Choice { options } => match options.iter().find(|o| o.value == typed) {
                 Some(option) => Ok(option.value.clone()),
                 None => {
                     let allowed: Vec<&str> = options.iter().map(|o| o.value.as_str()).collect();
                     Err(problem(format!("{} must be one of: {}.", self.label, allowed.join(", "))))
                 }
             },
-            FieldKind::Toggle => match typed.trim() {
-                "on" | "true" | "yes" | "1" => Ok("on".to_string()),
-                "off" | "false" | "no" | "0" | "" => Ok("off".to_string()),
+            FieldKind::Toggle => match typed {
+                "on" | "off" => Ok(typed.to_string()),
                 _ => Err(problem(format!("{} must be on or off.", self.label))),
             },
             FieldKind::Lines { max_lines, .. } => {
@@ -181,9 +192,11 @@ mod tests {
     #[test]
     fn numbers_must_be_whole_and_in_range() {
         let f = field(FieldKind::Number { min: 1, max: 10, unit: "seconds".into() });
-        assert_eq!(f.accept(" 7 ").ok().as_deref(), Some("7"));
+        assert_eq!(f.accept("7").ok().as_deref(), Some("7"));
         assert!(f.accept("11").is_err_and(|p| p.says.contains("from 1 to 10 seconds")));
-        assert!(f.accept("7.5").is_err());
+        for odd in ["7.5", " 7 ", "+7", "07x", ""] {
+            assert!(f.accept(odd).is_err(), "{odd:?} has one spelling only");
+        }
     }
 
     #[test]
@@ -194,11 +207,18 @@ mod tests {
     }
 
     #[test]
-    fn toggles_become_on_or_off() {
+    fn a_toggle_is_on_or_off_and_nothing_else() {
         let f = field(FieldKind::Toggle);
-        assert_eq!(f.accept("true").ok().as_deref(), Some("on"));
-        assert_eq!(f.accept("").ok().as_deref(), Some("off"));
-        assert!(f.accept("maybe").is_err());
+        assert_eq!(f.accept("on").ok().as_deref(), Some("on"));
+        assert_eq!(f.accept("off").ok().as_deref(), Some("off"));
+        for odd in ["true", "yes", "1", "", "maybe"] {
+            assert!(f.accept(odd).is_err(), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn bytes_that_were_not_utf8_are_refused() {
+        assert!(field(FieldKind::Text { max_len: 30 }).accept("\u{fffd}\u{fffd}abc").is_err_and(|p| p.says.contains("not UTF-8")));
     }
 
     #[test]
