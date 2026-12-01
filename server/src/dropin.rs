@@ -268,14 +268,14 @@ fn form_words(form: Option<Form>) -> &'static str {
 /// The page: what was read, each job's plan in the order to apply them,
 /// and every setting left out with why.
 pub fn page(imported: &Imported) -> Node<Action> {
-    let plans = imported.made.iter().filter(|m| m.plan.is_some()).count();
     let mut cards = vec![
         Node::title("Settings from DD-WRT"),
         Node::card(vec![
             Node::body(format!(
-                "Read {} settings from {}. Nothing has changed on this router. {plans} job(s) have a plan to read below, in the order to apply them.",
+                "Read {} settings from {}. Nothing has changed on this router. {}",
                 imported.pairs,
-                form_words(imported.form)
+                form_words(imported.form),
+                summary(&imported.made)
             )),
             Node::body("Open a plan, read it, apply it, keep it; then the next. Applying one plan makes the others stale (they were made against the router as it was), so wick forgets them: after you keep one, bring the same settings here again. What already matches is skipped."),
             Node::muted("A list (doors, fixed addresses, roads) is replaced by DD-WRT's, not added to; each plan shows the lines that go. The Wi-Fi password and logins are carried into the plans and shown as (hidden). The admin password is never brought across."),
@@ -325,6 +325,22 @@ pub fn page(imported: &Imported) -> Node<Action> {
     Node::column(cards)
 }
 
+/// How many jobs have a plan ready, how many need a change first (their
+/// plan has problems and cannot run), and how many already match
+/// (docs/board UI-12).
+fn summary(made: &[Made]) -> String {
+    let ready = made.iter().filter(|m| m.plan.is_some() && m.ready).count();
+    let problems = made.iter().filter(|m| !m.ready).count();
+    let same = made.iter().filter(|m| m.plan.is_none() && m.ready).count();
+    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    format!(
+        "{} to read below, in the order to apply them; {} first; {}.",
+        count(ready, "plan ready", "plans ready"),
+        count(problems, "job needs a change", "jobs need a change"),
+        count(same, "already matches", "already match")
+    )
+}
+
 fn job_card(made: &Made) -> Node<Action> {
     let badge = match (&made.plan, made.ready) {
         (None, true) => Node::badge("already matches", Status::Ok),
@@ -353,7 +369,9 @@ fn job_card(made: &Made) -> Node<Action> {
     for problem in &made.problems {
         children.push(Node::text(problem.clone(), wick_core::TextRole::Body));
     }
-    if let Some(plan) = &made.plan {
+    // A plan with problems cannot run: only a ready one is offered; a job
+    // with problems is changed on its own page, linked below.
+    if let (Some(plan), true) = (&made.plan, made.ready) {
         children.push(Node::link("Open this plan", Action::OpenPlan { plan: plan.clone() }));
     }
     children.push(Node::link(format!("Open the {} page", made.title), Action::open(&made.job)));
@@ -455,6 +473,35 @@ mod tests {
         assert_eq!(found[1].1, b"DD-WRT\x01\x00\x01a\x02\x00\xff\r", "bytes kept whole, a lone CR inside too");
         assert!(parts(b"no boundary", "q").is_err());
         assert!(parts(b"--q\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nno end", "q").is_err());
+    }
+
+    fn made(job: &str, plan: Option<&str>, ready: bool) -> Made {
+        Made {
+            job: job.into(),
+            title: job.into(),
+            plan: plan.map(str::to_string),
+            ready,
+            impact: "low impact".into(),
+            steps: 1,
+            problems: if ready { Vec::new() } else { vec!["Write it like Europe/Berlin.".into()] },
+            settings: Vec::new(),
+            same: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_summary_counts_ready_plans_and_problems_apart_and_a_problem_offers_its_page() {
+        let mut list = vec![made("wireless-network", Some("p-01"), true), made("dns", None, true)];
+        list.extend(["system", "time-server", "uplink", "doors", "devices"].map(|job| made(job, Some("p-02"), false)));
+        let imported = Imported { pairs: 13, form: Some(Form::Text), made: list, ..Imported::default() };
+        let text = crate::text::render(&page(&imported));
+        assert!(
+            text.contains("1 plan ready to read below, in the order to apply them; 5 jobs need a change first; 1 already matches."),
+            "{text}"
+        );
+        let mut html = String::new();
+        crate::html::node(&page(&imported), "token", &mut html);
+        assert_eq!(html.matches("/plans/").count(), 1, "only a ready plan is offered: {html}");
     }
 
     #[test]
