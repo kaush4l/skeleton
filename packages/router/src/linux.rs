@@ -480,6 +480,7 @@ impl Running for Child {
 /// ended (round-5 RUN-15: a test counts these instead of timing them).
 struct Waited {
     status: Option<ExitStatus>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "only PC-1's test counts the steps (RUN-15)"))]
     steps_run_out: u32,
 }
 
