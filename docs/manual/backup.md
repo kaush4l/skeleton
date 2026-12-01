@@ -376,7 +376,7 @@ write /var/lib/wick/backups/<name>.json.asc
 
 Undo removes it. Text that is not a backup gets one problem under the box, saying what is
 wrong with it (a sealed copy starts with `-----BEGIN PGP MESSAGE-----`, a plain one with `{`);
-an empty box gets "Paste the whole text of the backup to add."
+an empty box is asked for the whole text of the backup.
 
 ### Open a backup (low impact)
 
