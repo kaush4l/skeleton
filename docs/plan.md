@@ -6,8 +6,8 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` after the links merge (`2aed58c`). The gate at the pages
-merge before it (`c847705`): 1,963 tests pass, the board binary is 8,232,792 of 12,000,000
+Last update: 2026-12-01, `dev/firmware` after the joins merge (`2fe3ce8`). The gate at the ux
+merge before it (`16ff8a0`): 2,017 tests pass, the board binary is 8,301,344 of 12,000,000
 bytes (A153). Tickets live on the board
 ([board/README.md](board/README.md)); this page keeps the waves and the feature tracker.
 
@@ -61,10 +61,11 @@ the look 5.5.
 **Wave 1 of the fixes**, merged one lane at a time with the gate after each: docs, firewall,
 lifecycle, shield (two passes), wifi, flow, door, steady, health, structure (the code rule as a
 gate test), machine, rest (what the server lanes left), install (`wickd install`), pages (first
-half) and links (public names, security fixes by themselves). **In work now**: ux (round 3),
-joins (what the merged lanes asked of each other), and the planner's third pass over the board.
-**Round 5** starts when joins is in: each department checks its Testing tickets, sweeps what
-round 4 did not reach, and scores again; use and the look follow the ux lane.
+half), links (public names, security fixes by themselves), ux (the look's third round) and joins
+(what the merged lanes asked of each other). **In work now**: the planner's third pass over the
+board. **Round 5** runs on `16ff8a0`, all seven departments on one build: each checks its
+Testing tickets by the ticket's own steps, sweeps what round 4 did not reach, and scores again.
+The second rounds of the lanes (lifecycle, steady, pages) and ARCH-1 start beside it.
 
 **The hosting study** (the owner, 2026-12-01: "a router with a space and hosting, we can write
 the base infrastructure to host personal stuff, because they can connect to this using their
@@ -129,7 +130,7 @@ most files:
 | Kids' networking course; engineer manual | built | [learn/](learn/), [engineering/](engineering/) |
 | Wi-Fi channel planner | built; the channel map picture can now use pictures after anchors (A151) | Wireless network page |
 | Ad block and known threat lists | built: eight lists with keeper and licence, a list of your own by its HTTPS address (F-31), per-device exemptions, Spamhaus DROP, six hardening presets; no list text is held in wickd's memory, a look or a plan (S-1) | Blocklist and Gatekeeper pages |
-| Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look built in two rounds; the critic's third look is on the board (`UX`) | Tabs and Side menu layouts; Simple layout |
+| Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look built in three rounds (the third answered the critic's 25 tickets; round 5 scores it again) | Tabs and Side menu layouts; Simple layout |
 | p99, drops, auto check | built: answer times kept an hour (and a p99 a minute for a day), drops with start and end, a timeline, the auto check by drop, button, `wickd check` and MCP `check`; a lossy link is judged apart from a slow one (NET-3), each check reports its jitter | Status and Health checks pages |
 | Web server stability promise | built: named limits, a page's bug answered 500 while wickd goes on, wickd's own p50/p95/p99, static files kept and gzipped; a 30-minute soak of 1.46 M answers with none broken, on a Mac (the board's run is Wave E; memory under a crowd is O31) | Status page, `GET /api/wickd`, `server/src/steady.rs` |
 | DD-WRT drop-in, settings import | settings import built (47 names plus about 23 per radio fill 54 fields in 13 jobs, one plan per job); about 80 % parity, 9 items needed for a drop-in claim; the image base is open (O29) | Backup page, `/import/dd-wrt` |
@@ -154,7 +155,7 @@ most files:
 
 | Item | State |
 |---|---|
-| One static binary for arm64, under budget | done (8,232,792 of 12,000,000 bytes at `c847705`) |
+| One static binary for arm64, under budget | done (8,301,344 of 12,000,000 bytes at `16ff8a0`) |
 | Service units (wickd, root helper, apply-kept, first guard) | done (`server/systemd/`) |
 | First start is safe: observe mode, nothing changed | done |
 | A plan stopped by a crash is undone at the next start | done (C1 fixed) |
