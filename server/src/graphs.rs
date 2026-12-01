@@ -196,7 +196,8 @@ fn read_counters(wick: &Wick) -> Result<Reading, String> {
 pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>, theme: Option<&str>) -> String {
     let refresh = pace.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
     let mut out = crate::html::bare_page_start("Live speed", theme, &refresh);
-    out.push_str("<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>");
+    // The title on the air, as on every other page; the cards under it.
+    out.push_str("<div class=\"frame simple\"><main id=\"main\"><div class=\"column\"><h1>Live speed of each connection</h1></div><section class=\"card\">");
     match pace {
         Some(seconds) => {
             let _ = write!(out, "<p>This page reloads itself every {seconds} s. Each reload reads every connection's counters once; wickd keeps the last {READINGS_KEPT} readings in its memory, only while you watch.</p>");
@@ -208,42 +209,46 @@ pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Opti
     if let Some(note) = note {
         let _ = write!(out, "<p><strong>Could not read:</strong> {}</p>", escape(note));
     }
-    let drawn: Vec<&(String, Vec<(f64, f64)>)> = speeds.iter().filter(|(_, points)| !points.is_empty()).collect();
-    if drawn.is_empty() {
+    if speeds.iter().all(|(_, points)| points.is_empty()) {
         out.push_str("<p>The first points appear after the next reload.</p>");
     }
     out.push_str("</section>");
-    // One card per connection, busiest first.
-    for (name, points) in drawn {
+    // One card per connection, busiest first; one with nothing to draw yet
+    // says so where its picture goes, with no scale over nothing.
+    for (name, points) in speeds {
         let (rx, tx) = points.last().copied().unwrap_or_default();
+        let chart = if peak(points) > 0.0 {
+            format!("<span class=\"scale\" aria-hidden=\"true\">{}</span>{}", rate(peak(points)), svg(name, points))
+        } else {
+            "<p class=\"empty\">no traffic yet</p>".to_string()
+        };
         let _ = write!(
             out,
-            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now <span class=\"received-text\">{} received</span>, <span class=\"sent-text\">{} sent</span>; peak {}</p><div class=\"chart\"><span class=\"scale\" aria-hidden=\"true\">{}</span>{}</div></section>",
+            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now <span class=\"received-text\">{} received</span>, <span class=\"sent-text\">{} sent</span>; peak {}</p><div class=\"chart\">{chart}</div></section>",
             escape(name),
             rate(rx),
             rate(tx),
             rate(peak(points)),
-            rate(peak(points).max(1.0)),
-            svg(name, points)
         );
     }
     out.push_str("<p><a href=\"/c/usage\">Back to Usage</a></p></main></div></body></html>");
     out
 }
 
-/// The links that change the pace: each offered pace, and pause (or, when
-/// paused, read once more). The pace in use is marked as the current one.
+/// The links that change the pace: a track of equal segments, each offered
+/// pace and Pause, its label outside it; the pace in use is the current
+/// one. Paused, a button beside it reads once more.
 fn paces(pace: Option<i64>, out: &mut String) {
-    out.push_str("<nav aria-label=\"Reload pace\" class=\"pace\"><span class=\"muted\">Reload every:</span>");
+    out.push_str("<div class=\"row gap-sm\"><span class=\"muted\">Reload every</span><nav aria-label=\"Reload pace\" class=\"pace\">");
     for seconds in PACES.iter().filter(|s| RELOAD.allows(**s)) {
         let current = if pace == Some(*seconds) { " aria-current=\"true\"" } else { "" };
         let _ = write!(out, "<a href=\"/graphs?every={seconds}\"{current}>{seconds} s</a>");
     }
-    match pace {
-        Some(_) => out.push_str("<a href=\"/graphs?every=pause\">Pause</a>"),
-        None => out.push_str("<a href=\"/graphs?every=pause\" aria-current=\"true\">Paused: read once more</a>"),
-    }
-    out.push_str("</nav>");
+    let (current, again) = match pace {
+        Some(_) => ("", ""),
+        None => (" aria-current=\"true\"", "<a class=\"button secondary\" href=\"/graphs?every=pause\">Read once more</a>"),
+    };
+    let _ = write!(out, "<a href=\"/graphs?every=pause\"{current}>Pause</a></nav>{again}</div>");
 }
 
 /// One connection's picture: two lines, scaled to the window's peak (its
@@ -347,7 +352,26 @@ mod tests {
     fn a_paused_page_does_not_reload_and_offers_to_read_once_more() {
         let html = page(&[], None, None, None);
         assert!(!html.contains("http-equiv=\"refresh\""));
-        assert!(html.contains("Paused: read once more") && html.contains("href=\"/graphs?every=5\""));
+        assert!(html.contains(">Read once more</a>") && html.contains("href=\"/graphs?every=5\""));
+    }
+
+    #[test]
+    fn the_title_stands_on_the_air_and_the_pace_is_one_track() {
+        // UX-24: the page has the shape of every other page: its title
+        // before any card; the pace a track of five equal segments with
+        // its label outside; a picture with nothing to draw says so.
+        let html = page(&[], None, None, None);
+        let title = html.find("<h1>").unwrap_or(usize::MAX);
+        assert!(title < html.find("<section class=\"card\">").unwrap_or(0), "{html}");
+        assert!(html.contains("<span class=\"muted\">Reload every</span><nav aria-label=\"Reload pace\" class=\"pace\">"), "{html}");
+        assert!(html.contains("aria-current=\"true\">Pause</a></nav>"), "{html}");
+        let quiet = page(&[("eth0".into(), vec![(0.0, 0.0), (0.0, 0.0)])], None, Some(10), None);
+        assert!(quiet.contains("<p class=\"empty\">no traffic yet</p>") && !quiet.contains("class=\"scale\""), "{quiet}");
+        let first = page(&[("eth0".into(), Vec::new())], None, Some(10), None);
+        assert!(
+            first.contains("<h2>eth0</h2>") && first.contains("no traffic yet"),
+            "a connection's card is drawn before its first reading: {first}"
+        );
     }
 
     #[test]

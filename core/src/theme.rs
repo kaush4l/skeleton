@@ -10,7 +10,8 @@
 //! 1. **The air** ([`Theme::background`] and three soft [`Theme::glows`]):
 //!    the lit wall at the back. Nothing is written straight on it except a
 //!    page's title and a few quiet lines.
-//! 2. **Cards** ([`Theme::card`]): the content, on see-through glass.
+//! 2. **Cards** ([`Theme::card`]): the content, on a see-through tint (not
+//!    glass: only what floats over content blurs it).
 //! 3. **Wells** ([`Theme::well`]): inside a card, the calm boxes you type
 //!    in, and code.
 //! 4. **Bars** ([`Theme::bar`]): what floats above the content: the top
@@ -164,6 +165,14 @@ pub struct Theme {
     pub control: Rgb,
     /// A switch that is on: its track.
     pub on: Rgb,
+    /// The clear amber a warning banner is tinted with (`banner_tint` of it
+    /// over the surface: a little more by night, so it stays amber). Not
+    /// the warning's text colour: a dark brown tint turns grey.
+    pub warning_tint: Rgb,
+    pub banner_tint: f64,
+    /// How dark the page goes behind a sheet: black at this alpha, more by
+    /// night, where the page is dark already.
+    pub scrim: f64,
     /// Status colours: text and tint of a badge.
     pub ok: Rgb,
     pub warning: Rgb,
@@ -182,6 +191,11 @@ pub const SHADOW_SPILL: f64 = 0.07;
 
 /// How strongly a badge's own colour tints its pill.
 pub const BADGE_TINT: f64 = 0.14;
+
+/// How solid a sheet over the dimmed page is (the surface at this alpha):
+/// thick enough that its words read whatever is under it, black or white,
+/// while a little of the page shows through, blurred.
+pub const SHEET_ALPHA: f64 = 0.86;
 
 /// Size tokens in logical pixels (CSS `px`).
 #[derive(Debug, PartialEq)]
@@ -212,12 +226,18 @@ pub struct Sizes {
 /// The corners, from small to large.
 #[derive(Debug, PartialEq)]
 pub struct Radii {
-    /// A box you type in, a select, a code block.
+    /// The least corner of what sits in a card (a box you type in, a
+    /// select, a code block, a tile, a row of a menu): the stylesheet makes
+    /// it concentric with its card, the card's corner less its padding,
+    /// never under this.
     pub control: f32,
     /// A card.
     pub card: f32,
-    /// A floating bar or sheet.
+    /// A floating bar or a sheet opened under it.
     pub bar: f32,
+    /// A sheet over a phone's bottom edge, rounder, like the screen's own
+    /// corner 8 px out.
+    pub sheet: f32,
 }
 
 /// A size that grows with the screen: `phone` at a phone's width
@@ -269,9 +289,10 @@ pub struct TypeStep {
 pub struct TypeScale {
     /// A page's title (h1).
     pub large_title: TypeStep,
-    /// A chapter heading in the guide.
+    /// A card's name (its h2, or the link to its job), a chapter in the
+    /// guide, a number in a tile.
     pub title: TypeStep,
-    /// A card's heading (h2).
+    /// A heading inside a card, under its name.
     pub headline: TypeStep,
     /// Reading text. A little larger on a phone, so a phone never zooms
     /// into a text box (it does below 16 px).
@@ -283,7 +304,7 @@ pub struct TypeScale {
 }
 
 pub const SIZES: Sizes = Sizes {
-    radius: Radii { control: 12.0, card: 22.0, bar: 26.0 },
+    radius: Radii { control: 10.0, card: 22.0, bar: 26.0, sheet: 30.0 },
     gap_xs: 4.0,
     gap_sm: 8.0,
     gap_md: 16.0,
@@ -295,12 +316,12 @@ pub const SIZES: Sizes = Sizes {
     touch: 44.0,
     sidebar: 248.0,
     text: TypeScale {
-        large_title: TypeStep { size: Span { phone: 28.0, wide: 34.0 }, leading: 1.12, tracking: -0.01, weight: 700 },
-        title: TypeStep { size: Span { phone: 20.0, wide: 22.0 }, leading: 1.25, tracking: -0.016, weight: 650 },
+        large_title: TypeStep { size: Span { phone: 28.0, wide: 34.0 }, leading: 1.12, tracking: -0.022, weight: 700 },
+        title: TypeStep { size: Span { phone: 20.0, wide: 22.0 }, leading: 1.25, tracking: -0.016, weight: 600 },
         headline: TypeStep { size: Span { phone: 17.0, wide: 17.0 }, leading: 1.3, tracking: -0.012, weight: 600 },
         body: TypeStep { size: Span { phone: 16.0, wide: 15.0 }, leading: 1.5, tracking: -0.006, weight: 400 },
         footnote: TypeStep { size: Span { phone: 13.5, wide: 13.0 }, leading: 1.45, tracking: 0.0, weight: 400 },
-        caption: TypeStep { size: Span { phone: 12.0, wide: 12.0 }, leading: 1.3, tracking: 0.012, weight: 550 },
+        caption: TypeStep { size: Span { phone: 12.0, wide: 12.0 }, leading: 1.3, tracking: 0.012, weight: 500 },
     },
 };
 
@@ -432,9 +453,9 @@ pub static LIGHT: Theme = Theme {
     background: Rgb(0xee, 0xf1, 0xf6),
     glows: [Rgb(0xc4, 0xe2, 0xff), Rgb(0xe4, 0xdc, 0xff), Rgb(0xc6, 0xf2, 0xe3)],
     glow: 0.9,
-    card: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.62, blur: 20.0, saturate: 1.6 },
+    card: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.62, blur: 0.0, saturate: 1.0 },
     well: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.7, blur: 0.0, saturate: 1.0 },
-    bar: Material { tint: Rgb(0xf8, 0xf9, 0xfc), alpha: 0.7, blur: 28.0, saturate: 1.8 },
+    bar: Material { tint: Rgb(0xf8, 0xf9, 0xfc), alpha: 0.58, blur: 28.0, saturate: 1.8 },
     surface: Rgb(0xff, 0xff, 0xff),
     lens: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.92, blur: 0.0, saturate: 1.0 },
     rim: Rgb(0xff, 0xff, 0xff),
@@ -450,6 +471,9 @@ pub static LIGHT: Theme = Theme {
     border: Rgb(0xd5, 0xd9, 0xe2),
     control: Rgb(0x6c, 0x73, 0x80),
     on: Rgb(0x15, 0x80, 0x3d),
+    warning_tint: Rgb(245, 158, 11),
+    banner_tint: 0.14,
+    scrim: 0.32,
     ok: Rgb(0x0d, 0x6a, 0x33),
     warning: Rgb(0x8a, 0x43, 0x00),
     problem: Rgb(0xa8, 0x20, 0x1a),
@@ -463,7 +487,7 @@ pub static DARK: Theme = Theme {
     background: Rgb(0x06, 0x08, 0x0d),
     glows: [Rgb(0x1d, 0x4f, 0x9c), Rgb(0x4b, 0x2a, 0x99), Rgb(0x0f, 0x5f, 0x57)],
     glow: 0.5,
-    card: Material { tint: Rgb(0x1b, 0x1e, 0x27), alpha: 0.58, blur: 20.0, saturate: 1.6 },
+    card: Material { tint: Rgb(0x1b, 0x1e, 0x27), alpha: 0.58, blur: 0.0, saturate: 1.0 },
     well: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.06, blur: 0.0, saturate: 1.0 },
     bar: Material { tint: Rgb(0x15, 0x17, 0x1e), alpha: 0.7, blur: 28.0, saturate: 1.8 },
     surface: Rgb(0x17, 0x19, 0x20),
@@ -481,6 +505,9 @@ pub static DARK: Theme = Theme {
     border: Rgb(0x33, 0x37, 0x42),
     control: Rgb(0x7d, 0x84, 0x94),
     on: Rgb(0x30, 0xc1, 0x5c),
+    warning_tint: Rgb(251, 191, 36),
+    banner_tint: 0.16,
+    scrim: 0.5,
     ok: Rgb(0x4a, 0xde, 0x80),
     warning: Rgb(0xfb, 0xbf, 0x24),
     problem: Rgb(0xff, 0x8a, 0x80),
@@ -542,6 +569,70 @@ impl Theme {
         all
     }
 
+    /// One palette's colours as CSS custom properties. Each colour once as
+    /// `#rrggbb` (`--text`), and the ones drawn at many strengths also as
+    /// channels (`--text-rgb: 14 17 22`), for `rgb(var(--text-rgb) / 12%)`.
+    pub fn css(&self) -> String {
+        let mut css = String::new();
+        for (name, colour) in [
+            ("background", self.background),
+            ("surface", self.surface),
+            ("text", self.text),
+            ("muted", self.muted),
+            ("accent", self.accent),
+            ("primary", self.primary),
+            ("primary-top", self.primary_top),
+            ("on-accent", self.on_accent),
+            ("border", self.border),
+            ("control", self.control),
+            ("on", self.on),
+            ("ok", self.ok),
+            ("warning", self.warning),
+            ("problem", self.problem),
+            ("received", self.received),
+            ("sent", self.sent),
+        ] {
+            css.push_str(&format!("--{name}:{};", colour.hex()));
+        }
+        for (name, colour) in [
+            ("surface", self.surface),
+            ("text", self.text),
+            ("muted", self.muted),
+            ("accent", self.accent),
+            ("ok", self.ok),
+            ("warning", self.warning),
+            ("problem", self.problem),
+            ("rim", self.rim),
+            ("shadow", self.shadow),
+            ("glow-1", self.glows[0]),
+            ("glow-2", self.glows[1]),
+            ("glow-3", self.glows[2]),
+            ("warning-tint", self.warning_tint),
+        ] {
+            let name = if name == "shadow" { "shadow".to_string() } else { format!("{name}-rgb") };
+            css.push_str(&format!("--{name}:{};", colour.channels()));
+        }
+        for (name, m) in [("card", self.card), ("well", self.well), ("bar", self.bar), ("lens", self.lens)] {
+            css.push_str(&format!(
+                "--{name}-tint:rgb({} / {});--{name}-blur:{}px;--{name}-saturate:{}%;",
+                m.tint.channels(),
+                m.alpha,
+                m.blur,
+                (m.saturate * 100.0).round()
+            ));
+        }
+        css.push_str(&format!(
+            "--glow:{};--banner-tint:{};--scrim:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
+            self.glow,
+            self.banner_tint,
+            self.scrim,
+            (BADGE_TINT * 100.0).round(),
+            self.rim_alpha,
+            self.hairline_alpha
+        ));
+        css
+    }
+
     /// Every colour a control sits on: a card, a well, a bar, the surface.
     pub fn control_grounds(&self) -> Vec<Rgb> {
         let air = self.air();
@@ -554,6 +645,68 @@ impl Theme {
 }
 
 impl Sizes {
+    /// Sizes, type, shadows and motion as CSS custom properties: the same in
+    /// both palettes.
+    pub fn css(&self) -> String {
+        let mut css = format!(
+            "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;--radius-sheet:{}px;\
+    --gap-xs:{}px;--gap-sm:{}px;--gap-md:{}px;--gap-lg:{}px;--padding:{};--card:{}px;--content:{}px;--measure:{}ch;--touch:{}px;--sidebar:{}px;\
+    --font:{};--font-rounded:{};--font-mono:{};",
+            self.radius.card,
+            self.radius.control,
+            self.radius.card,
+            self.radius.bar,
+            self.radius.sheet,
+            self.gap_xs,
+            self.gap_sm,
+            self.gap_md,
+            self.gap_lg,
+            self.padding.clamp(),
+            self.card_width,
+            self.content_width,
+            self.measure,
+            self.touch,
+            self.sidebar,
+            FONT,
+            FONT_ROUNDED,
+            FONT_MONO,
+        );
+        css.push_str(&format!("--sheet-alpha:{};", SHEET_ALPHA));
+        let text = &self.text;
+        for (name, step) in [
+            ("title", text.large_title),
+            ("heading-lg", text.title),
+            ("heading", text.headline),
+            ("body", text.body),
+            ("small", text.footnote),
+            ("caption", text.caption),
+        ] {
+            css.push_str(&format!(
+                "--{name}:{};--{name}-leading:{};--{name}-tracking:{}em;--{name}-weight:{};",
+                step.size.clamp(),
+                step.leading,
+                step.tracking,
+                step.weight
+            ));
+        }
+        let shadows = |list: &[Shadow; 2]| list.iter().map(Shadow::css).collect::<Vec<_>>().join(",");
+        let e = &ELEVATION;
+        css.push_str(&format!("--shadow-card:{};--shadow-bar:{};--shadow-float:{};", shadows(&e.card), shadows(&e.bar), shadows(&e.float)));
+        let d = &DURATIONS;
+        css.push_str(&format!(
+            "--spring:{};--spring-ms:{}ms;--spring-bounce:{};--spring-bounce-ms:{}ms;--ease-out:{};--press-ms:{}ms;--hover-ms:{}ms;--exit-ms:{}ms;",
+            SPRING.css_linear(SPRING_POINTS),
+            SPRING.settle_ms(),
+            SPRING_BOUNCE.css_linear(SPRING_POINTS),
+            SPRING_BOUNCE.settle_ms(),
+            EASE_OUT,
+            d.press,
+            d.hover,
+            d.exit
+        ));
+        css
+    }
+
     /// The pixel value of a view-tree gap.
     pub fn gap(&self, gap: crate::node::Gap) -> f32 {
         match gap {
@@ -562,6 +715,10 @@ impl Sizes {
         }
     }
 }
+
+/// How many points a spring's CSS curve has: enough that the eye cannot
+/// see the corners, few enough to stay small.
+pub const SPRING_POINTS: usize = 28;
 
 #[cfg(test)]
 mod tests {
@@ -635,6 +792,52 @@ mod tests {
         }
     }
 
+    /// UX-8: one type scale: six steps, four weights, and letters drawn a
+    /// little closer as the size grows.
+    #[test]
+    fn one_type_scale_with_four_weights_and_tracking_falling_as_size_grows() {
+        let t = &LIGHT.size.text;
+        let steps = [t.large_title, t.title, t.headline, t.body, t.footnote, t.caption];
+        for step in steps {
+            assert!([400, 500, 600, 700].contains(&step.weight), "weight {}", step.weight);
+        }
+        for pair in steps.windows(2) {
+            assert!(pair[0].size.wide > pair[1].size.wide && pair[0].tracking < pair[1].tracking, "{pair:?}");
+        }
+        assert!((t.large_title.tracking + 0.022).abs() < 1e-6 && (t.caption.tracking - 0.012).abs() < 1e-6);
+    }
+
+    /// UX-14: a sheet dims the page more by night, is rounder than a bar,
+    /// and is thick enough that every word on it reads whatever is under
+    /// it, black or white.
+    #[test]
+    fn a_sheet_dims_the_page_and_its_words_read_over_anything() {
+        assert!(LIGHT.scrim > 0.2 && DARK.scrim > LIGHT.scrim && DARK.scrim < 0.7);
+        assert!(LIGHT.size.radius.sheet > LIGHT.size.radius.bar);
+        for theme in [&LIGHT, &DARK] {
+            let fills: Vec<Rgb> = [Rgb(0, 0, 0), Rgb(255, 255, 255)].iter().map(|under| theme.surface.over(SHEET_ALPHA, *under)).collect();
+            for (name, colour) in [("text", theme.text), ("muted", theme.muted), ("accent", theme.accent)] {
+                let (ratio, fill) = worst(colour, &fills);
+                assert!(ratio >= TEXT_CONTRAST, "{} {name} on a sheet over {}: {ratio:.2}", theme.name.label(), fill.hex());
+            }
+        }
+    }
+
+    /// UX-17: a warning banner keeps its hue (an amber, not a grey), and
+    /// every text colour reads on it.
+    #[test]
+    fn a_warning_banner_is_amber_and_its_words_read() {
+        for theme in [&LIGHT, &DARK] {
+            let fill = theme.warning_tint.over(theme.banner_tint, theme.surface);
+            let Rgb(red, _, blue) = fill;
+            assert!(i32::from(red) - i32::from(blue) >= 25, "{} banner {} keeps its hue", theme.name.label(), fill.hex());
+            for (name, colour) in [("text", theme.text), ("muted", theme.muted), ("accent", theme.accent)] {
+                let ratio = colour.contrast(fill);
+                assert!(ratio >= TEXT_CONTRAST, "{} {name} on the banner {}: {ratio:.2}", theme.name.label(), fill.hex());
+            }
+        }
+    }
+
     #[test]
     fn every_control_outline_stands_out_from_what_it_sits_on() {
         for theme in [&LIGHT, &DARK] {
@@ -660,12 +863,17 @@ mod tests {
         }
     }
 
+    /// UX-6: glass is the layer that floats over content (the bars, the
+    /// sheets, the menu rail); content is not glass, and glass never sits
+    /// on glass. The bar is thin enough by day to show what it floats over.
     #[test]
-    fn floating_glass_is_thicker_than_cards_and_wells_are_never_blurred() {
+    fn only_what_floats_is_glass() {
         for theme in [&LIGHT, &DARK] {
-            assert!(theme.bar.blur > theme.card.blur && theme.bar.alpha >= theme.card.alpha);
+            assert!(theme.bar.blur > 0.0, "{} bars blur", theme.name.label());
+            assert_eq!(theme.card.blur, 0.0, "{} cards are content, not glass", theme.name.label());
             assert_eq!(theme.well.blur, 0.0, "glass on glass muddies");
         }
+        assert!(LIGHT.bar.alpha <= 0.6, "the day bar shows what is behind it: {}", LIGHT.bar.alpha);
     }
 
     #[test]
