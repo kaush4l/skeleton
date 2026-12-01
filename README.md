@@ -354,7 +354,7 @@ page:
 | `login_pause_most_seconds` | 3600 | 60 to 86400 | The longest login pause. |
 | `login_attempts_per_minute` | 20 | 3 to 600 | Password checks per minute from all addresses that guessed wrong together, and as many again from addresses that have not; an address the right password came from is not held. |
 | `plan_lifetime_minutes` | 15 | 1 to 1440 | How long a shown plan may still be applied. |
-| `most_plans` | 32 | 4 to 256 | Shown plans kept for Apply. |
+| `most_plans` | 32 | 4 to 256 | Shown plans kept for Apply, per asker. |
 | `mcp_calls_per_minute` | 60 | 1 to 6000 | Agent requests per minute, for the token and for each address. |
 | `agent_apply_pause_seconds` | 300 | 0 to 86400 | After an agent's change ends, the wait before it may apply another. |
 | `most_connections` | 256 | 8 to 4096 | Connections served at once (per worker). |

@@ -128,7 +128,7 @@ pub const PLAN_LIFETIME: Parameter = Parameter {
 pub const MOST_PLANS: Parameter = Parameter {
     key: "most_plans",
     label: "Most plans kept",
-    help: "How many shown plans are kept for Apply; the oldest is forgotten first.",
+    help: "How many shown plans each asker (the owner, each agent token) keeps for Apply. A newer plan for the same job replaces that asker's older one; past this number the asker's own oldest is forgotten first.",
     unit: "plans",
     default: 32,
     min: 4,

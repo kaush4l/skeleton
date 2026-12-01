@@ -856,13 +856,6 @@ impl Lifecycle {
     /// it changes as one more row with the value hidden on both sides (UI-9:
     /// a secret's field never holds its value, so the form alone cannot
     /// tell). The plan page and MCP both show this, never their own.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and mcp.rs call it in place of their own changed_fields (UI-9); this goes when they do"
-        )
-    )]
     pub fn setting_changes(&self, plan_id: &str) -> Vec<Changed> {
         let Some(planned) = self.plan(plan_id) else { return Vec::new() };
         let Some(concept) = self.concept(&planned.job) else { return Vec::new() };

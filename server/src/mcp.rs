@@ -43,7 +43,7 @@ use actix_web::http::StatusCode;
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use wick_core::screen::{changed_fields, Changed, FileChange, MOST_CHANGED_LINES};
+use wick_core::screen::{Changed, FileChange, MOST_CHANGED_LINES};
 use wick_core::{Answer, Reading};
 use wick_router::journal::{Kind, NO_PLAN};
 
@@ -585,7 +585,7 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
             .collect();
         let impact = proposal.impact();
         let (changed, files) = if proposal.is_ready() {
-            what_changes(&mut life, &planned_job, &plan_id, proposal, now)
+            what_changes(&mut life, &planned_job, &plan_id, now)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -635,14 +635,13 @@ fn what_changes(
     life: &mut crate::lifecycle::Lifecycle,
     job: &str,
     plan_id: &str,
-    proposal: &wick_core::Proposal,
     now: std::time::Duration,
 ) -> (Vec<Changed>, Vec<FileChange>) {
-    let before = life.concept(job).map(|c| c.fields()).unwrap_or_default();
-    let after = crate::pages::fields_after(job, proposal.settings()).unwrap_or_else(|| before.clone());
+    // The lifecycle's own rows, the same the plan page shows (UI-9: a
+    // changed password is a row hidden on both sides).
     let answers = life.look(job, now).unwrap_or_default();
     let files = life.file_changes(plan_id, &answers);
-    (changed_fields(&before, &after), files)
+    (life.setting_changes(plan_id), files)
 }
 
 /// The same, as lines for the agent's text: at most
@@ -769,8 +768,7 @@ mod tests {
         let now = Duration::from_secs(1);
         let typed = vec![("channel".to_string(), "36".to_string())];
         let plan = life.propose("wireless-network", &typed, Actor::Owner, now).unwrap_or_default();
-        let proposal = life.plan(&plan).map(|p| p.proposal.clone()).unwrap_or_else(|| panic!("a plan"));
-        let (changed, files) = what_changes(&mut life, "wireless-network", &plan, &proposal, now);
+        let (changed, files) = what_changes(&mut life, "wireless-network", &plan, now);
         let text = what_changes_text(&changed, &files).join("\n");
         assert!(text.starts_with("What changes:"), "{text}");
         assert!(text.contains("-> 36"), "the setting, old to new: {text}");
