@@ -320,13 +320,17 @@ fn may_be(kind: &FieldKind) -> String {
 /// followed by a heading), so nobody scrolls through a whole page to find
 /// one part. None for a page with fewer than two sections.
 fn on_this_page(page: &Node<Action>) -> Option<Node<Action>> {
-    let sections = page.sections();
-    if sections.len() < 2 {
-        return None;
-    }
+    // Several anchors before one heading (a menu item for each) lead to
+    // one part of the page: it is named once, at the first (K-42).
+    let mut named: Vec<&str> = Vec::new();
     let mut links = vec![Node::muted("On this page:")];
-    links.extend(sections.into_iter().map(|(id, heading)| Node::link(heading, Action::to_section(id))));
-    Some(Node::row(links))
+    for (id, heading) in page.sections() {
+        if !named.iter().any(|seen| std::ptr::eq(*seen, heading)) {
+            named.push(heading);
+            links.push(Node::link(heading, Action::to_section(id)));
+        }
+    }
+    (named.len() >= 2).then(|| Node::row(links))
 }
 
 /// What a plan page offers under the plan.
@@ -983,6 +987,20 @@ mod tests {
         needs: &[],
         source: file!(),
     };
+
+    /// K-42: a card with several anchors before one heading (a menu item
+    /// for each) is one part of the page, so "On this page" names it once,
+    /// at its first anchor.
+    #[test]
+    fn on_this_page_names_a_heading_once_however_many_anchors_lead_to_it() {
+        let page = Node::column(vec![
+            Node::card(vec![Node::anchor("road"), Node::anchor("wan"), Node::anchor("dhcp"), Node::heading("The road to the internet now")]),
+            Node::card(vec![Node::anchor("port"), Node::heading("The port")]),
+        ]);
+        let Some(Node::Row { children, .. }) = on_this_page(&page) else { panic!("two parts make a line") };
+        let links: Vec<_> = children.iter().filter_map(|c| if let Node::Link { label, .. } = c { Some(label.as_str()) } else { None }).collect();
+        assert_eq!(links, ["The road to the internet now", "The port"]);
+    }
 
     fn ready() -> Proposal {
         let step = Step::new("Write the file")
