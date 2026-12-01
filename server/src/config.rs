@@ -395,6 +395,13 @@ pub const PARAMETERS: &[Parameter] = &[
     crate::steady::ANSWER_SEND,
 ];
 
+/// Where a tuning value is set, as a page tells the owner: the key under
+/// `"tuning"`, with its value, so the words can be copied into wickd.json
+/// as they are (UI-25: a key put at the top stops wickd from starting).
+pub fn tuning_advice(parameter: &Parameter, value: i64) -> String {
+    format!("\"tuning\": {{\"{}\": {value}}}", parameter.key)
+}
+
 /// Observe (look and plan only) or apply (plans may run).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -666,6 +673,22 @@ mod tests {
     fn no_file_means_defaults_and_no_password() {
         let config = Config::load(&folder("none"));
         assert!(config.as_ref().is_ok_and(|c| c.admin_password_hash.is_none() && c.mode == Mode::Observe));
+    }
+
+    /// UI-25: the words a page says when the tokens are full name the place
+    /// in wickd.json; written there as they say, wickd starts with them.
+    #[test]
+    fn the_tokens_full_advice_can_be_followed_and_wickd_starts() {
+        let dir = folder("advice");
+        let says = crate::account::tokens_full(12);
+        // The advice: from the first quoted key to " in wickd.json".
+        let advice = says.find('"').and_then(|at| says[at..].split_once(" in wickd.json")).map(|(advice, _)| advice);
+        let advice = advice.unwrap_or_default();
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        assert!(write_private(&dir.join("wickd.json"), &format!("{{{advice}}}")).is_ok());
+        let loaded = Config::load(&dir);
+        assert!(loaded.as_ref().is_ok_and(|c| c.get(&MOST_TOKENS) == 12), "{says}: {:?}", loaded.err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
