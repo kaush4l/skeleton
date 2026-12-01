@@ -180,6 +180,12 @@ lost ones.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how many copies are kept out of "Most backups kept", how many other files are in the folder, and how many secrets a restore would keep from the router.
+
 ## Settings
 
 The action, the name, a pasted backup and the passphrase are for one plan

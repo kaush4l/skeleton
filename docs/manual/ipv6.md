@@ -197,14 +197,20 @@ needs a dnsmasq of each network's own (not built yet).
 - The settings form, what this way may read and change, what was read, and
   this guide.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: the local prefix, the home network's /64, and the router's IPv6 addresses on the bridge.
+
 ## Settings
 
 ### Use IPv6 at home
 
 When on, home devices also get IPv6 addresses from the local prefix, and
 reach each other and the router over IPv6. Without IPv6 from the uplink they
-keep using the old addresses for the internet. Expert note: router
-advertisements with a ULA prefix.
+keep using the old addresses for the internet. Default: off. Expert note:
+router advertisements with a ULA prefix.
 
 ### Local prefix
 
@@ -220,8 +226,8 @@ When on, the router asks the uplink for a public IPv6 prefix and hands a
 /64 of it to the home network, so devices reach the internet over IPv6.
 Refused while wick's gatekeeper is not running: public addresses can be
 reached from the whole internet. With no IPv6 on the uplink nothing
-arrives, and devices keep the local prefix. Expert note: DHCPv6 prefix
-delegation (IA_PD, RFC 7084 WPD-1) through NetworkManager's
+arrives, and devices keep the local prefix. Default: off. Expert note:
+DHCPv6 prefix delegation (IA_PD, RFC 7084 WPD-1) through NetworkManager's
 `ipv6.method shared`.
 
 ### Also answer DHCPv6
@@ -231,20 +237,22 @@ only" (devices make their own addresses and learn the name server from the
 announcement), "Name server only (stateless)", or "Addresses too
 (stateful)", from `::1000` to `::1fff` of the home /64, while devices
 without DHCPv6 still make their own. Not with a public prefix from the
-uplink (NetworkManager runs no DHCPv6 server then). Expert note: RFC 7084
+uplink (NetworkManager runs no DHCPv6 server then). Default: No:
+announcements only (`off`). Expert note: RFC 7084
 L-8, dnsmasq `ra-stateless` or `slaac` with a range.
 
 ### Time between announcements
 
-How often the router announces the prefix, 4 to 1800 seconds (600 unless you
-change it). Devices that join ask at once, so a long interval costs nothing.
+How often the router announces the prefix. Unit: seconds. Default 600,
+range 4 to 1800. Devices that join ask at once, so a long interval costs
+nothing.
 Expert note: parameter `announce_every_seconds`, RFC 4861 MaxRtrAdvInterval,
 dnsmasq `ra-param`.
 
 ### Address lifetime in announcements
 
 How long devices may keep an address made from the prefix without hearing
-the router again, 600 to 2700 seconds (2700 unless you change it). Expert
+the router again. Unit: seconds. Default 2700, range 600 to 2700. Expert
 note: parameter `address_lifetime_seconds`, prefix lifetimes capped as RFC
 9096 asks.
 
@@ -292,9 +300,17 @@ while IPv6 is off runs nothing.
 
 ## Sources
 
-- RFC 4193, Unique Local IPv6 Unicast Addresses: https://www.rfc-editor.org/rfc/rfc4193.html
-- RFC 4861, Neighbor Discovery: https://www.rfc-editor.org/rfc/rfc4861.html
-- RFC 4862, IPv6 Stateless Address Autoconfiguration: https://www.rfc-editor.org/rfc/rfc4862.html
+- RFC 4193, Unique Local IPv6 Unicast Addresses: §3.1 (the format: `fd`,
+  a 40-bit global ID, a /48 per site), §3.2 (the global ID is
+  pseudo-random), §3.2.3 (how unlikely two sites collide):
+  https://www.rfc-editor.org/rfc/rfc4193.html
+- RFC 4861, Neighbor Discovery: §4.2 (the M and O flags; a Router Lifetime
+  of 0 means "not a default router"), §4.6.2 (the prefix's valid and
+  preferred lifetimes, the L and A flags), §6.2.1 (MaxRtrAdvInterval, 4 to
+  1800 s, default 600): https://www.rfc-editor.org/rfc/rfc4861.html
+- RFC 4862, IPv6 Stateless Address Autoconfiguration: §5.5.3 (an address
+  is made only when the prefix and the interface identifier add up to 128
+  bits): https://www.rfc-editor.org/rfc/rfc4862.html
 - RFC 7084, Basic Requirements for IPv6 Customer Edge Routers: §4.1
   (general, G-4), §4.3 (LAN side, L-2, L-4, L-13, ULA-1, ULA-2), §4.5
   (security considerations, S-1); §4.2 (WAN side, WPD-1):
@@ -304,7 +320,8 @@ while IPv6 is off runs nothing.
 - RFC 9096, CE router reaction to renumbering: §3.4 (LAN-side option
   lifetimes, L-16), §4 (ND_PREFERRED_LIMIT 2700 s, ND_VALID_LIMIT 5400 s):
   https://www.rfc-editor.org/rfc/rfc9096.html
-- RFC 9915, DHCPv6 (IA_PD for prefix delegation): https://www.rfc-editor.org/rfc/rfc9915.html
+- RFC 9915, DHCPv6: §6.3 (DHCP for prefix delegation), §21.21 (the IA_PD
+  option): https://www.rfc-editor.org/rfc/rfc9915.html
 - RFC 7084 §4.2 (WPD-1) and §4.3 (L-8, the LAN's DHCPv6 server).
 - dnsmasq manual (`enable-ra`, `dhcp-range` with `constructor:`, `ra-only`,
   `ra-stateless` and `slaac`, `ra-param`; "By default, the managed address
@@ -313,6 +330,7 @@ while IPv6 is off runs nothing.
   ("requests a prefix from an upstream DHCPv6 server, assigns an address to
   the interface, and announces the prefix") and `dhcp-pd-hint` (since 1.44):
   https://networkmanager.dev/docs/api/1.46.0/nm-settings-nmcli.html
-- RFC 4213 (6in4), RFC 5969 (6rd) and RFC 6296 (NPTv6, Experimental): not
-  built, for the reasons above.
+- RFC 4213 (6in4), §3.5 (the IPv4 header's protocol 41); RFC 5969 (6rd),
+  §1 (IPv6 over a provider's IPv4 network); RFC 6296 (NPTv6), its header
+  ("Category: Experimental"): not built, for the reasons above.
 - The research notes behind this chapter: `docs/research/networking-sources.md`, sections 1 and 5.

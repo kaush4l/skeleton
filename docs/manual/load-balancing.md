@@ -123,6 +123,12 @@ not say "none"); unread routes stop sharing and the roads back, and the page
 does not say "no road"; an unreadable health results file says "not known",
 never "no check bound to it" (a missing file is a fact: no check runs).
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: each uplink's cost (metric), its weight when sharing, and its table number.
+
 ## Settings
 
 ### Uplinks, preferred first
@@ -146,14 +152,14 @@ multipath default route, layer-4 hash.
 
 When on, each time this page is looked at the router asks the check address
 once through each uplink with a road to the internet, and shows which ones
-really reach it. That address learns the router's public addresses. Expert
-note: connectivity probe per WAN interface.
+really reach it. That address learns the router's public addresses.
+Default: off. Expert note: connectivity probe per WAN interface.
 
 ### Uplink check address
 
-The web address each check asks; it must answer `204`, with no content
-(`http://connectivitycheck.gstatic.com/generate_204` unless you change it).
-Expert note: probe URL.
+The web address each check asks; it must answer `204`, with no content.
+Default: `http://connectivitycheck.gstatic.com/generate_204`, the one Android
+phones use. Expert note: probe URL.
 
 ### Cost of the first uplink
 
@@ -257,6 +263,12 @@ once.
 
 - ip-route(8) (multipath `nexthop ... weight`): https://man7.org/linux/man-pages/man8/ip-route.8.html
 - Kernel IP sysctls (`fib_multipath_hash_policy`, `rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
-- RFC 2991 and RFC 2992, multipath next-hop selection: https://www.rfc-editor.org/rfc/rfc2991.html and https://www.rfc-editor.org/rfc/rfc2992.html
-- OpenWrt mwan3 (the model for per-flow sharing with tracking): https://openwrt.org/docs/guide-user/network/wan/multiwan/mwan3
+- RFC 2991 and RFC 2992, multipath next-hop selection: RFC 2991 section 2
+  (splitting one flow packet by packet reorders it) and section 3 (each flow
+  keeps one path), RFC 2992 section 1 (hash-threshold: a hash of the flow's
+  header fields picks the next hop): https://www.rfc-editor.org/rfc/rfc2991.html and https://www.rfc-editor.org/rfc/rfc2992.html
+- OpenWrt mwan3 (the model for per-flow sharing with tracking), "How mwan3
+  load-balancing works" (per connection, never one download over two
+  uplinks) and "Architecture of mwan3" (a routing table and a mark per
+  uplink; `mwan3track` checks each one): https://openwrt.org/docs/guide-user/network/wan/multiwan/mwan3
 - The research notes behind this chapter: `docs/research/networking-sources.md`, sections 8 and 13.

@@ -107,13 +107,19 @@ says **not known**, never "nobody shares": a page draws no conclusion from
 something it could not read (round-2 board run, BD-05). The same holds for
 the road to the internet when the routes cannot be read.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how long a shared conversation is remembered, each timer beside the minimum its RFC sets.
+
 ## Settings
 
 ### Share the uplink's address
 
 On: home devices reach the internet through the router's one outside
-address. Off cuts the whole home off the internet. Expert: masquerade on the
-uplink.
+address. Off cuts the whole home off the internet. Default: off. Expert:
+masquerade on the uplink.
 
 ### Shared networks
 
@@ -126,13 +132,16 @@ Expert: the source interfaces of the masquerade rule.
 On: the router tells each new TCP connection through the uplink the largest
 segment the route carries. Expert: TCP MSS clamping,
 `tcp option maxseg size set rt mtu`. Only the wick-table way can do it.
+Default: off.
 
 ### Way
 
 Which way shares the address: NetworkManager's shared mode, or wick's own
 table. Choosing the other makes one handover plan (see "The ways"). Always
-high impact. Expert note: a handover plan between two ways of one job
-(architecture A67).
+high impact. Default: the way found running when wickd first started; on a
+machine where none runs yet, the first that can run here, `nm-shared`
+(NetworkManager shared mode). Expert note: a handover plan between two ways
+of one job (architecture A67).
 
 ### Rewriting rules
 
@@ -208,7 +217,8 @@ on keep their old address until they end.
 
 ## Sources
 
-- RFC 3022, traditional NAT: https://www.rfc-editor.org/rfc/rfc3022.html
+- RFC 3022, traditional NAT: section 2.2 (NAPT: many home addresses and
+  ports behind one outside address): https://www.rfc-editor.org/rfc/rfc3022.html
 - RFC 2663, NAT terminology: §4.1.1 (static address assignment, one-to-one):
   https://www.rfc-editor.org/rfc/rfc2663.html
 - nft(8), nftables 1.0.9: "NAT statements" (`snat`, `dnat`, `ip to` in the
@@ -219,7 +229,9 @@ on keep their old address until they end.
   https://www.rfc-editor.org/rfc/rfc5382.html
 - RFC 6092, simple security for IPv6 home routers: §3.2.4 (IPsec and IKE,
   REC-21 to REC-24): https://www.rfc-editor.org/rfc/rfc6092.html
-- Linux conntrack sysctls:
+- Linux conntrack sysctls: `nf_conntrack_tcp_timeout_established`
+  (default 432000 s, 5 days), `nf_conntrack_udp_timeout_stream` (120 s),
+  `nf_conntrack_udp_timeout` (30 s):
   https://docs.kernel.org/networking/nf_conntrack-sysctl.html
 - NetworkManager's shared-mode rules: `src/core/nm-firewall-utils.c`
   (NetworkManager 1.46).

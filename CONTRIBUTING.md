@@ -19,7 +19,13 @@ Found a security problem? Do not open a public issue: read [SECURITY.md](SECURIT
    high impact), looking, the form and checks, the plan's safety rules, the manual
    chapter, the tests, and registering the job. Section 15 answers the questions the
    first writers hit.
-3. **Run the gates:** `scripts/check.sh`. It runs every gate, in order, the same as CI:
+3. **[docs/engineering/](docs/engineering/README.md).** The engineer's manual: how the whole
+   program runs, from `main` to a kept change, an agent's change and a crash, with the function
+   and file of every step ([working.md](docs/engineering/working.md)); who owns each value,
+   which lock guards it and how the memory budget is spent
+   ([ownership.md](docs/engineering/ownership.md)); and an index of every concept, job, way,
+   option and parameter ([concepts.md](docs/engineering/concepts.md)).
+4. **Run the gates:** `scripts/check.sh`. It runs every gate, in order, the same as CI:
    the pinned compiler (rustc 1.100.0), formatting, lints, tests, the board's binary and
    its size budget, and the supply-chain checks when `cargo-deny` and `cargo-audit` are
    installed. Exit code 0 means every gate that ran passed; run it before you say a
@@ -64,6 +70,12 @@ which promise broke.
 - Some docs are tested too: `docs/lifecycle.md` must match the code (its tables and the
   functions its prose names), every form field needs a `### <label>` heading in its
   job's manual chapter, and every layout link must land on an anchor its page draws.
+  `packages/router/tests/every_concept_is_explained.rs` keeps the concept index
+  (`docs/engineering/concepts.md`) equal to the code, checks that every job, way and option
+  (every way's, not only the one in use) is explained in its chapter with its default (and a
+  number with its unit and range), that every chapter says what its job measures, and that
+  every function the engineer's manual names is real. When you add a job, a way or an option,
+  run it with `WICK_WRITE_DOCS=1` and commit the index's diff with your change.
 - A commit that deletes a test named in a judging report's Fixes table updates that
   table.
 
@@ -86,9 +98,12 @@ The owner asked for "0 dependencies apart from serde" (architecture A12, A13, A2
 Today:
 
 - **core** (`wick-core`) depends on serde alone, and does no input or output;
-- **the router package** (`wick-router`) adds serde_json and x25519-dalek;
-- **the server** (`wickd`) adds actix-web, argon2, blake2 and subtle, and for TLS
-  rustls, rustls-graviola, graviola and rcgen.
+- **the router package** (`wick-router`) adds serde_json, x25519-dalek, qrcode (a new
+  tunnel end's QR code) and libc (open flags only, no function called);
+- **the server** (`wickd`) adds actix-web, argon2, blake2 and subtle, libc (the same open
+  flags), and for TLS rustls, rustls-graviola, graviola, rcgen, pem and actix-tls.
+
+Each one's reason is the comment beside it in its `Cargo.toml`.
 
 A new crate needs a real reason, written as a comment beside it in `Cargo.toml`, an
 exact pin (`=x.y.z`), and a row in architecture's Decided table. It must be **pure

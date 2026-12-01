@@ -132,6 +132,12 @@ be read, the page says so instead of showing an empty log.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how long the router has been on (uptime), the three load averages, and memory free of total with the share in use.
+
 ## Settings
 
 ### The router's name
@@ -156,13 +162,14 @@ Leave it empty to keep the zone the router has. Expert note: IANA time zone
 ### Set the clock from the internet
 
 Keep this on. This board has no battery clock, so without time sync its time
-is wrong after every start. Expert note: NTP time sync through
+is wrong after every start. Default: on. Expert note: NTP time sync through
 systemd-timesyncd (`timedatectl set-ntp`).
 
 ### Restart the router now
 
 Switches the router off and on again. Everyone is cut off for about a minute.
-It is never stored: after the restart the form shows it off again. Restart
+Default: off. It is never stored: after the restart the form shows it off
+again. Restart
 as a change of its own; mixed with other changes it is refused, because
 nobody could press Keep while the router restarts and the other changes
 would be undone when it comes back. Expert note: `systemctl reboot`.
@@ -178,7 +185,7 @@ router only.
 
 UDP (RFC 5426), what most log servers take, or TCP (RFC 6587), which does
 not lose lines when the network is busy. Either way rsyslog keeps up to
-10000 lines while the server is away.
+10000 lines while the server is away. Default: UDP.
 
 ### System log lines shown
 
@@ -262,15 +269,24 @@ saves the settings.
 
 ## Sources
 
-- systemd `hostnamectl(1)`, `timedatectl(1)`, `journalctl(1)`,
-  `systemd.journal-fields(7)`, `systemd-timesyncd.service(8)` (systemd 255).
-- RFC 5905, Network Time Protocol Version 4.
-- RFC 5424, The Syslog Protocol (priority levels); RFC 5426 (syslog over
-  UDP, section 3.3: port 514); RFC 6587 (syslog over TCP).
+- systemd 255: `hostnamectl(1)`, "Description" (the static host name, at
+  most 64 characters) and `hostname [NAME]`; `timedatectl(1)`,
+  `set-timezone`, `list-timezones`, `set-ntp` and `show`; `journalctl(1)`,
+  `-o json` and `-n`; `systemd.journal-fields(7)`, `MESSAGE=`, `PRIORITY=`
+  (0 "emerg" to 7 "debug"), `SYSLOG_IDENTIFIER=` and
+  `__REALTIME_TIMESTAMP=` (microseconds); `systemd-timesyncd.service(8)`,
+  "Description" (SNTP only).
+- RFC 5905, Network Time Protocol Version 4, section 14 (SNTP, the simple
+  client).
+- RFC 5424, The Syslog Protocol, section 6.2.1 (priority levels, 0
+  Emergency to 7 Debug); RFC 5426 (syslog over UDP, section 3.3: port 514);
+  RFC 6587 (syslog over TCP), section 3 (TCP gives the reliability).
 - rsyslog 8.2312 documentation: `omfwd` (target, port, protocol), action
   queues (`queue.type`, `queue.size`, `action.resumeRetryCount`), and
   `rsyslogd -N1` (check the configuration): https://www.rsyslog.com/doc/
-- RFC 952 and RFC 1123 (host names).
+- RFC 952, "ASSUMPTIONS" item 1 (letters, digits and `-`, not ending in
+  `-`), and RFC 1123, section 2.1 (a first digit allowed, 63 characters)
+  (host names).
 - IANA Time Zone Database ([iana.org/time-zones](https://www.iana.org/time-zones)).
 - Linux `proc(5)`: `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.
 - docs/standard.md L-08 (clock without a battery), O-04 (logs), O-05 (status).
