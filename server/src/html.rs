@@ -2635,7 +2635,7 @@ mod tests {
         assert!(out.contains("<table class=\"records\">"), "{out}");
         assert!(out.contains("<td data-label=\"hardware address\"><p class=\"nowrap\">hardware address</p></td>"), "{out}");
         let numbers: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
-        let figures: Vec<Node<Action>> = (0..names.len()).map(|n| Node::body(&format!("{n} ms"))).collect();
+        let figures: Vec<Node<Action>> = (0..names.len()).map(|n| Node::body(format!("{n} ms"))).collect();
         assert!(!draw(&Node::Table { columns: numbers, rows: vec![figures] }).contains("records"), "numbers keep their columns");
         assert!(minify(STYLE).contains("@container (max-width: 1099px){.records,.records>tbody{display: block"));
         assert!(rules_for(".table-wrap:has(> table.records)").contains("container-type: inline-size"));
