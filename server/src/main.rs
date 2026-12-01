@@ -586,13 +586,20 @@ fn simulated_machine() -> Result<Box<dyn Machine>, String> {
 fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
     let kept = boot::kept_jobs(&settings_folder(serve.settings.clone(), serve.machine));
     let mut started = start(&serve, For::Boot)?;
+    // The start itself may undo a change the stop left un-kept: that is
+    // not a job that failed to come back.
+    let undone_at_start = started.life.last_undo().cloned();
     let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage);
     for line in &said {
         println!("{line}");
     }
-    let failed = said.iter().filter(|line| line.contains("not put back") || line.contains("undone") || line.contains("could not")).count();
-    if failed > 0 {
-        return Err(format!("{failed} job(s) were not put back; the journal says why."));
+    // A change undone while putting back is read from the lifecycle's own
+    // record (RQ-M5), not from the words of a line.
+    let undone = started.life.last_undo().is_some_and(|last| Some(last) != undone_at_start.as_ref());
+    let failed = said.iter().filter(|line| line.contains("not put back") || line.contains("could not")).count();
+    if undone || failed > 0 {
+        let undone = if undone { "a change was undone while putting back; " } else { "" };
+        return Err(format!("{undone}{failed} job(s) were not put back; the journal says why."));
     }
     Ok(())
 }

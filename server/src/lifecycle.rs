@@ -681,13 +681,6 @@ impl Lifecycle {
     /// The last change that was undone, and why (research RQ-M5): what the
     /// pages' "undone by itself" notice and `wickd apply-kept` read, instead
     /// of matching the journal's sentences.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and main.rs read it, off the journal's words (RQ-M5); this goes when they do"
-        )
-    )]
     pub fn last_undo(&self) -> Option<&LastUndo> {
         self.last_undo.as_ref()
     }
