@@ -111,7 +111,10 @@ impl Way<AdminAccess> for Wickd {
             ..Seen::default()
         };
         match answers.get(&ss::sockets()) {
-            Some(Answer::Text(text)) => seen.listeners = ss::parse_sockets(text).into_iter().filter(ss::Socket::is_listening).collect(),
+            Some(Answer::Text(text)) => {
+                seen.listeners = ss::parse_sockets(text).into_iter().filter(ss::Socket::is_listening).collect();
+                seen.listeners_read = true;
+            }
             Some(Answer::Failed(why)) => seen.notes.push(format!("What listens could not be read: {why}")),
             _ => {}
         }

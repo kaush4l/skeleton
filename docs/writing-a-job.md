@@ -10,13 +10,18 @@ for people. A job is done in one or more **ways**: one program that does the wor
 drive it. The server holds each job, with its ways and settings, in a **concept** (`Concept`);
 you never write that part.
 
+For what happens around your job (who calls each of your functions, on which thread, under
+which lock, and who owns the values you return), read the engineer's manual:
+[`docs/engineering/working.md`](engineering/working.md) and
+[`docs/engineering/ownership.md`](engineering/ownership.md).
+
 ## 1. What you write, and what you do not
 
 You write two kinds of thing, both pure Rust with no input or output:
 
 | You write | Trait | It owns |
 |---|---|---|
-| the **job**, once | `wick_core::Job` (`core/src/job.rs`) | settings, the form, checks, the page, the guide, parameters |
+| the **job**, once | `wick_core::Job` (`core/src/job.rs`) | settings, the form, checks, the page, the guide, parameters, the numbers it measures (metrics) |
 | each **way** | `wick_core::Way<J>` (same file) | what it needs installed, what it may read and change (each change rated), how it looks, its plan, and anything only it needs: its own settings (`type Own`) and facts (`type Facts`) |
 
 You never write:
@@ -91,7 +96,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Address pool",
     expert: "DHCP server (DHCPv4, RFC 2131): range, leases, static leases",
     summary: "Hands each device a free address when it joins, for a while.",
-    parameters: &[SHORTEST_LEASE, LONGEST_LEASE, MOST_FIXED],
+    parameters: &[SHORTEST_LEASE, LONGEST_LEASE, MOST_FIXED, MOST_OPTIONS],
     guide: include_str!("../../../../../docs/manual/address-pool.md"),
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
@@ -502,7 +507,42 @@ form, the declaration, what was read and the guide around it.
   when the item shows state. Each part's form makes its own job's plan, never one across jobs.
   So keep two promises: `Job::take` changes only the keys it is sent (a field the place did not
   show is not in `changes`), and a field's key, once a layout names it, does not change (test
-  `every_word_and_field_a_built_in_layout_names_is_a_real_field`, `layout.rs`).
+  `the_built_in_layouts_have_no_mistakes`, `layout.rs`).
+
+### 9.4 Metrics: the numbers the job measures
+
+A **metric** is one number the job measures now: devices on the Wi-Fi, bytes sent today, names
+the ad block turned away, a radio's noise. The job lists them in `Job::metrics`, from its
+settings and what it saw; the default returns none. Each is a `Metric` (`core/src/metric.rs`):
+a stable key, the plain words, the expert term, and a `Reading` that carries its unit.
+
+```rust
+fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+    let joined = match &seen.stations {
+        Ok(list) => Reading::Count(list.len() as u64),
+        Err(why) => Reading::Unknown(why.clone()),
+    };
+    vec![Metric::new("devices_joined", "Devices on the Wi-Fi", "associated stations", joined)]
+}
+```
+
+- **Pick the unit, not a string.** `Reading` has `Count`, `Bytes`, `BitsPerSecond`, `PerMille`
+  (tenths of a percent: `425` is 42.5 %), `Dbm`, `Milliseconds`, `Seconds`, `Megahertz`, `State
+  { words, good }` and `Unknown(why)`. Whole numbers only, so a reading compares and stores
+  exactly; `Reading::text` writes it the way a person says it ("12.3 MB", SI prefixes,
+  k = 1000).
+- **Never a zero for "not known".** A number the job could not read (the source needs root, the
+  program is missing) is `Reading::Unknown` with the reason, so no page draws a conclusion from a
+  source it could not read (judging BD-05).
+- **From the look only.** Metrics are worked out from `Seen` (and the settings), like the page:
+  no extra input or output. A number only the way can read goes into `Seen` from `Way::see`.
+- **Keys are for good.** A metric's key, once shipped, does not change: pages, MCP and the
+  concept index find it by key.
+- **The chapter lists it** under `## What this job measures` (section 12): key, what it counts,
+  its unit and where it is read from.
+
+(`Concept` does not yet hand a job's metrics to the server: the member adding the metrics card
+adds that method. Until then, test `Job::metrics` through the job itself.)
 
 ## 10. The plan: safety rules
 
@@ -612,17 +652,24 @@ order:
 2. `## How it really works`: standard names; RFC numbers only where you are sure.
 3. `## The ways`: every way, its trade-off, what it needs, what it reads, what it cannot do.
 4. `## What this page shows`.
-5. `## Settings`: a `### <exact field label>` heading for **every** field, the job's parameters
-   and each way's own parameters included. Each field's `?` links to
+5. `## What this job measures`: each metric (`Job::metrics`, section 9.4) with its key, what it
+   counts, its unit and where it is read from; or, while the job measures nothing, a sentence
+   that says so and names the numbers the page shows as facts.
+6. `## Settings`: a `### <exact field label>` heading for **every** field, the job's parameters
+   and each way's own parameters included (every way's, not only the one in use). Each field's `?` links to
    `#guide-<slug of the label>`, so the heading text must match the label exactly (the registry
    test `every_field_has_a_heading_in_its_guide_so_its_help_can_link_there` checks). Under a
    number's heading, give its **unit, default and range** as the code declares them:
-   "Unit: devices. Default 32, range 1 to 2007." A job whose ways hand over has a `### Way`
-   heading too (section 15.9).
-6. `## Exactly what Apply does on the board`: the exact commands, the undo, the impact, what
+   "Unit: devices. Default 32, range 1 to 2007." Every other option states its default too
+   ("Default: off.", "Default: automatic."), except a secret, a list or an empty text. A job
+   whose ways hand over has a `### Way` heading too (section 15.9); its default is the way found
+   running at first start, else the first that can run. The test
+   `every_job_way_and_option_is_explained` (`packages/router/tests/every_concept_is_explained.rs`)
+   checks every heading, default, unit and range, for every way's options.
+7. `## Exactly what Apply does on the board`: the exact commands, the undo, the impact, what
    people notice.
-7. `## Safety notes`.
-8. `## Sources`: the primary sources the chapter leans on (RFCs, the program's own manual or
+8. `## Safety notes`.
+9. `## Sources`: the primary sources the chapter leans on (RFCs, the program's own manual or
    source at a named version, the kernel's documentation), each with the section the claim comes
    from: "RFC 4787, section 4.3 (REQ-5)", not only "RFC 4787". A number quoted from a document
    (a timer, a limit) names its section where it is used too.
@@ -690,8 +737,12 @@ Tests that check every built job for you, so a new job is held to them with no w
   `every_way_rates_every_change_it_declares_with_a_reason`, and
   `every_job_has_exactly_one_entry` (it also counts the jobs: change its count, 28 today, when you add one);
 - `on_the_recorded_board_at_most_one_way_of_each_job_says_it_runs` (`concept.rs`, section 8);
-- `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` and
-  `every_word_and_field_a_built_in_layout_names_is_a_real_field` (`layout.rs`);
+- `the_built_in_layouts_have_no_mistakes` (`layout.rs`): every section a layout links to is
+  an anchor the job's page draws, and every field and word it names is a real field;
+- the concept index's (`packages/router/tests/every_concept_is_explained.rs`):
+  `every_job_way_and_option_is_explained` (section 12), `every_chapter_says_what_its_job_measures`,
+  and `the_concepts_index_matches_the_code` (your job, ways and options get rows in
+  `docs/engineering/concepts.md`: run it with `WICK_WRITE_DOCS=1` and commit the diff);
 - `the_declaration_names_every_jobs_settings_file_and_never_wickd_json` (`jobs/backup/mod.rs`,
   section 14);
 - `the_helpers_unit_lets_root_write_exactly_the_declared_folders` (`server/src/helper.rs`,
@@ -728,7 +779,7 @@ Tests that check every built job for you, so a new job is held to them with no w
    your page, and in an `also` list where an old page held your job with others (section 9.3).
    Every `section` must be drawn on your page as `Node::anchor("<section>")` at the card it means;
    a part you do not do yet gets its anchor on a `Node::not_here(&[("<section>", "why")])` card.
-   The test `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` (`layout.rs`)
+   The test `the_built_in_layouts_have_no_mistakes` (`layout.rs`)
    checks it.
 7. Schedules: if the clock must never change your job while nobody watches (as for backup,
    admin access and software), add it to `schedules::NOT_SCHEDULABLE` with the reason. (Moving

@@ -50,7 +50,7 @@ mod way_in_tests;
 pub mod wireguard_nm;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan::{Claim, Prefix};
 
@@ -178,6 +178,33 @@ impl Job for Tunnel {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the tunnel measures now: is it up, how many other ends it
+/// has, how many addresses this end holds in it, and what it carries.
+/// When its program could not be asked, whether it runs is not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let kind = if seen.kind.is_empty() { "the tunnel" } else { seen.kind.as_str() };
+    let running = match seen.running {
+        Some(true) => Reading::State { words: "up".into(), good: Some(true) },
+        Some(false) => Reading::State { words: "down".into(), good: None },
+        None => Reading::Unknown(format!("{kind} did not say whether it runs")),
+    };
+    let ends = match seen.running {
+        None => Reading::Unknown(format!("{kind} did not say whether it runs")),
+        Some(_) => count(seen.peers.len()),
+    };
+    vec![
+        Metric::new("tunnel_up", "Tunnel up", "tunnel interface state (WireGuard or Tailscale)", running),
+        Metric::new("tunnel_peers", "Other ends", "peers", ends),
+        Metric::new("tunnel_addresses", "Addresses in the tunnel", "this end's tunnel addresses", count(seen.addresses.len())),
+        Metric::new("tunnel_carries", "Networks it carries", "allowed IPs and routes through the tunnel", count(seen.carries.len())),
+    ]
 }
 
 /// Does this range carry most of the internet (a full tunnel)?
@@ -292,6 +319,19 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert_eq!(on_board("tunnel_up"), Some(Reading::State { words: "up".into(), good: Some(true) }), "the board runs Tailscale");
+        assert_eq!(on_board("tunnel_peers"), Some(Reading::Count(1)));
+        assert_eq!(on_board("tunnel_addresses"), Some(Reading::Count(2)), "an IPv4 and an IPv6 address");
+    }
+
+    #[test]
+    fn a_tunnel_nobody_asked_is_not_known() {
+        assert!(metrics(&Seen::default()).iter().take(2).all(|m| matches!(m.reading, Reading::Unknown(_))));
+    }
 
     fn prefix(text: &str) -> Prefix {
         Prefix::parse(text).unwrap_or_else(|e| panic!("{e}"))

@@ -110,6 +110,7 @@ impl Way<GuestNetwork> for Nftables {
         let mut seen = Seen {
             source: "nft -j list ruleset, ip -j addr, ip -j route, iw dev, and the wall's own file".into(),
             running: facts.running(),
+            ruleset_read: facts.ruleset.is_some(),
             drift: facts.drift.clone(),
             at_boot: facts.at_boot,
             notes: facts.notes.clone(),

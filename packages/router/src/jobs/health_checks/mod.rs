@@ -48,7 +48,8 @@ use std::net::{IpAddr, SocketAddr};
 use serde::{Deserialize, Serialize};
 use wick_core::health::{DOWN_AFTER, UP_AFTER};
 use wick_core::{
-    Action, Changes, ColumnName, Field, FieldKind, Health, Job, Node, Parameter, Problem, Status, Tuning, UpDownRule, Verdict,
+    Action, Changes, ColumnName, Field, FieldKind, Health, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning, UpDownRule,
+    Verdict,
 };
 
 use crate::journal::utc_timestamp;
@@ -437,6 +438,41 @@ impl Job for HealthChecks {
     fn check_file(&self, s: &Settings) -> Vec<Problem> {
         s.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the health checks measure now: how many checks are armed,
+/// how many are up, down or not decided yet, the slowest last answer, and
+/// when the results were written. Before the health tick has written any
+/// results, the verdicts are not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let armed = seen.armed.as_ref().map_or(0, |a| a.checks.len());
+    let no_results = || Reading::Unknown("the health tick has written no results yet".into());
+    let verdicts =
+        |verdict: Verdict| seen.state.as_ref().map_or_else(no_results, |s| count(s.checks.iter().filter(|c| c.verdict == verdict).count()));
+    let slowest = match &seen.state {
+        None => no_results(),
+        Some(state) => match state.checks.iter().filter_map(|c| c.last.as_ref().and_then(|l| l.ms)).max() {
+            Some(ms) => Reading::Milliseconds(ms),
+            None => Reading::State { words: "no answer timed yet".into(), good: None },
+        },
+    };
+    let written = match &seen.state {
+        Some(state) => Reading::State { words: state.updated.clone(), good: None },
+        None => no_results(),
+    };
+    vec![
+        Metric::new("checks_armed", "Checks armed", "health probes configured", count(armed)),
+        Metric::new("checks_up", "Checks up", "probes with verdict up", verdicts(Verdict::Up)),
+        Metric::new("checks_down", "Checks down", "probes with verdict down", verdicts(Verdict::Down)),
+        Metric::new("checks_undecided", "Checks not decided yet", "probes with too few results", verdicts(Verdict::Unknown)),
+        Metric::new("slowest_last_answer", "Slowest last answer", "highest latency of the newest results", slowest),
+        Metric::new("results_written", "Results written at", "state file timestamp (UTC)", written),
+    ]
 }
 
 /// Read one line: `<name> <kind> <what>`.
@@ -776,6 +812,20 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("checks_armed"), Some(Reading::Count(_))), "{:?}", on_board("checks_armed"));
+    }
+
+    #[test]
+    fn before_any_result_the_verdicts_are_not_known() {
+        let metrics = metrics(&Seen::default());
+        for id in ["checks_up", "checks_down", "checks_undecided", "slowest_last_answer", "results_written"] {
+            assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
+        }
+    }
 
     fn check(line: &str) -> Check {
         parse_check(line).unwrap_or_else(|e| panic!("{line}: {e}"))

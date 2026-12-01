@@ -58,8 +58,8 @@ pub mod table;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{
-    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Node, Parameter, Problem,
-    Status, Step, Tuning,
+    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Metric, Node, Parameter,
+    Problem, Reading, Status, Step, Tuning,
 };
 
 use crate::net::is_interface_name;
@@ -325,6 +325,56 @@ impl Job for TrafficShaping {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers traffic shaping measures now: the uplink's queue, whether
+/// wick's shaping is in place as asked, the speeds it shapes to, the
+/// per-device caps, and the kernel parts it lacks. With no uplink or no
+/// queue read, the queue is not known.
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let queue = match (&seen.uplink, &seen.root_kind) {
+        (None, _) => Reading::Unknown("no road to the internet was found, so there is no uplink queue".into()),
+        (Some(uplink), None) => Reading::Unknown(format!("the queues of {uplink} could not be read")),
+        (Some(_), Some(kind)) => Reading::State { words: kind.clone(), good: None },
+    };
+    let wanted = s.upload_kbit > 0 || s.download_kbit > 0;
+    let shaping = Reading::State {
+        words: match (seen.ours, wanted) {
+            (true, _) => "on",
+            (false, true) => "off, but asked for",
+            (false, false) => "off",
+        }
+        .into(),
+        good: Some(seen.ours == wanted),
+    };
+    let rate = |shape: Option<&Shape>| match shape {
+        Some(shape) => Reading::BitsPerSecond(u64::from(shape.kbit) * 1000),
+        None => Reading::State { words: "not shaped".into(), good: None },
+    };
+    let applied = seen.applied.as_ref();
+    vec![
+        Metric::new("uplink_queue", "Queue on the uplink", "root qdisc", queue),
+        Metric::new("shaping", "Shaping", "wick's qdisc on the uplink", shaping),
+        Metric::new("upload_shaped_to", "Uploads shaped to", "egress shaper rate", rate(applied.and_then(|a| a.upload.as_ref()))),
+        Metric::new(
+            "download_shaped_to",
+            "Downloads shaped to",
+            "ingress shaper rate (IFB)",
+            rate(applied.and_then(|a| a.download.as_ref())),
+        ),
+        Metric::new("device_caps", "Speed caps for devices", "per-device rate limits", count(s.limits.len())),
+        Metric::new(
+            "kernel_parts_missing",
+            "Kernel parts missing",
+            "qdisc kernel modules not available",
+            count(seen.modules.iter().filter(|(_, has)| *has == Some(false)).count()),
+        ),
+    ]
 }
 
 impl Settings {
@@ -779,6 +829,20 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("uplink_queue"), Some(Reading::State { .. })), "{:?}", on_board("uplink_queue"));
+        assert_eq!(on_board("shaping"), Some(Reading::State { words: "off".into(), good: Some(true) }));
+        assert_eq!(on_board("upload_shaped_to"), Some(Reading::State { words: "not shaped".into(), good: None }));
+    }
+
+    #[test]
+    fn a_queue_nobody_could_read_is_not_known() {
+        let seen = Seen { uplink: Some("end0".into()), ..Seen::default() };
+        assert!(matches!(&metrics(&Settings::default(), &seen)[0].reading, Reading::Unknown(why) if why.contains("end0")));
+    }
 
     fn seen() -> Seen {
         Seen { uplink: Some("wlx020000000a90".into()), ..Seen::default() }

@@ -10,6 +10,9 @@ learners can look it up.
 |---|---|
 | **job** | One issue a router solves for people, such as handing out addresses or forwarding a door. One folder per job in `packages/router/src/jobs/`: the job in `mod.rs`, one file per way. Written once: its settings, checks, page and guide (`wick_core::Job`, in `core/src/job.rs`). |
 | **concept** | Only this: the `Concept` the server holds, one per job: the job together with its ways, its current settings and its latest look (`packages/router/src/concept.rs`). It keeps the rules every job follows. In plain talk, say "job". |
+| **concepts page** | `/concepts`: every concept on one page, grouped by **area** (internet, home network, Wi-Fi, safety, names, speed, watching, the router itself; `registry::AREAS`), each with its names, the issue it solves, its ways, every option and its numbers, read from the program itself (`server/src/concepts.rs`). Linked from every page's top bar. |
+| **number** (metric: a gauge or a counter) | One thing a job measures now (devices joined, bytes sent, leases in use), named plainly and expertly, with its unit (`Reading`). Code: `core::metric::Metric`, from `Job::metrics`. Shown in a job's "Numbers now" card, on the concepts page and in MCP's `look`. A number that could not be read is "not known" with the reason, never zero (BD-05). Not a route's metric, which is its **cost**. |
+| **option** (setting, parameter, form field) | Anything a job can be told: a setting on its form or a parameter that tunes it. A job's "Every option" card lists each with what it does, its value now, its default and what it may be. |
 | **way** | One alternative implementation of a job: a program that does the work (hostapd, or NetworkManager's hotspot, for the wireless network). A way supplies only what differs: what it needs installed, what it reads and changes, how it looks at the machine, and its plan (`wick_core::Way`). The way is the one found running at first start (or the first that can run); the settings file records it. Moving the job to another way is a **handover**, offered only between two ways that both take part (architecture A67); for every other job switching is not offered (A31). |
 | **way settings** | Settings only one way has, which the job never sees (the hostapd way's bridge, the NetworkManager way's profile name): the way's `Own` type, stored in the job's settings file under `"way_settings"`. |
 | **way facts** | What only one way needs to know from the machine to plan (the hostapd file as it is now): the way's `Facts` type, made on every look, never stored. |
@@ -25,6 +28,9 @@ learners can look it up.
 | **answers** | What the machine said to each look: the text, "no such file", or why it failed (`Answers`). |
 | **proposal** | The reply to changes: problems, or a plan with the settings it leads to (`Proposal`). Problems mean no plan. |
 | **tuning** | The values chosen for a job's parameters; only those that differ from the default are stored (`Tuning`). |
+| **metric** | One number a job measures now (devices joined, bytes sent, names turned away), named twice, plain and expert, with its unit (`Metric`, `core/src/metric.rs`; a job's `Job::metrics`). A number the job could not read is "not known" with the reason, never a zero. Each chapter lists its job's under "What this job measures". |
+| **reading** | A metric's value with its unit: a count, bytes, bits per second, tenths of a percent, dBm, milliseconds, seconds, megahertz, a state in words, or not known and why (`Reading`). Whole numbers only. |
+| **concept index** | `docs/engineering/concepts.md`: every type, part, parameter, job, way and option of the project in one place; its job and parameter tables are made from the code, and `packages/router/tests/every_concept_is_explained.rs` keeps them equal to it and checks every one is explained in its chapter. |
 | **keeper** | Core's apply-keep-undo rules, a small state machine with the keep window's deadline (`Keeper`, `core/src/keep.rs`). |
 | **pending record** | `pending-apply.json` in the state folder: how to undo the change in flight, written before each command, so a crash is undone at the next start. One that cannot be used is moved to `pending-apply.unrecovered.json`, and applying stays off until the owner has looked. |
 | **in flight** | The one change applied and not yet kept or undone. |
@@ -137,6 +143,11 @@ learners can look it up.
 | **guest Wi-Fi** | second BSS (multiple BSSID), guest SSID | A second network name on the same radio, in the guest bridge, on the air only behind the guest wall. |
 | **survey** | site survey, AP scan (`scan ap-force`) | The access point listens to the networks around, only when asked. |
 | **transmit power** | tx power, mBm | How loud the radio may send; capped within the channel's legal limit. |
+| **busy time** | channel survey: busy / active time (`iw dev <radio> survey dump`, nl80211 GET_SURVEY) | How much of the time the radio listened on a channel the air was in use; read without disturbing anyone. |
+| **best channel** | channel planner (co-channel and adjacent-channel interference, DFS, PSD) | The Wi-Fi page's ranking of every channel and width the radio may use, by named weights, for speed, stability or a balance; it recommends, the owner applies. |
+| **same channel / overlapping** | co-channel / overlapping BSS | Networks whose main channel is ours take turns with us; networks whose block shares a 20 MHz part (2.4 GHz: channels within 4) talk over us. |
+| **block** | bonded channel (HT40, VHT80, VHT160) | The 20 MHz channels a network uses together, with its main (primary) one. |
+| **channel map** | spectrum occupancy chart (SVG) | Every network heard drawn as a bar over the frequencies it uses, as tall as it is loud; drawn, not yet on a page. |
 | **fast handover** | 802.11r fast BSS transition (FT-PSK) | Moving between access points without the full login. |
 | **RADIUS server** | 802.1X authentication server | Checks each person's login with Enterprise security. |
 | **login on the cable** | PPPoE (RFC 2516) | The router logs in with the provider's name and password before anything passes; packets are 8 bytes smaller (1492). |
@@ -264,3 +275,75 @@ learners can look it up.
 | **other end** | peer (WireGuard) | One device at the far end of a tunnel, with its public key and the addresses it may use. |
 | **full tunnel** | AllowedIPs `0.0.0.0/0` / `::/0`, or an exit node | A tunnel that carries all the router's internet traffic; it needs its own switch. |
 | **exit node** | Tailscale exit node | Another Tailscale device the router's whole internet goes out through. |
+
+## Words added by the networking course (`docs/learn/`, 2026-12-01)
+
+The basic networking words the course for young learners uses, each explained in the lesson named in the last column (`docs/learn/NN-*.md`).
+
+| Plain word | Expert term | Meaning | Lesson |
+|---|---|---|---|
+| **device** | host | Anything that sends or receives messages on a network: a phone, a laptop, a printer, the router itself. | 1 |
+| **link** | link (physical or radio) | A road between devices: a cable, or radio waves. | 1 |
+| **network** | network | Devices joined by links, all able to send messages to each other. | 1 |
+| **router** | router (RFC 1812) | The box that passes messages from one network to another; at home, the edge between the home network and the uplink. | 1 |
+| **protocol** | protocol | The agreed rules for how messages look and what each part means (Wi-Fi, IP, DNS, DHCP). | 1 |
+| **internet** | the Internet | A network of networks, joined by routers. | 1 |
+| **bit** | binary digit | One 0 or 1. | 2 |
+| **byte** | octet | Eight bits: a number from 0 to 255. | 2 |
+| **hex** | hexadecimal | Writing numbers with 16 digits, 0 to 9 and a to f; one byte is two hex digits (`ff` is 255). | 2 |
+| **packet** | IP packet | One piece of a message, with its own label (header) in front of the piece itself (payload). | 2 |
+| **header** | header | The label at the front of a packet: where it goes, where it came from, how long it is. | 2 |
+| **frame** | Ethernet or 802.11 frame | The envelope one link carries a packet in, with the hardware addresses of the two ends of that link. | 2 |
+| **port (on the box)** | network interface, Ethernet port | Where one cable plugs in; Linux names each one (`end0`, `wlp3s0`). Not the same as a door (a TCP or UDP port number). | 3 |
+| **switch** | Ethernet switch, learning bridge | A box with many ports that passes each frame only to the port its receiver is behind. | 3 |
+| **bridge** | Linux bridge | A switch made of software inside the router; the home network's is `br-wick`, and the router's own address lives on it. | 3 |
+| **spanning tree** | STP (IEEE 802.1D, in 802.1Q) | Switches off one path when cables make a loop; a port then waits about 30 s before it carries anything. | 3 |
+| **VLAN** | 802.1Q VLAN tag | A four-byte label with a number from 1 to 4094 on every frame of one network, so one cable carries several networks apart. | 3 |
+| **frequency** | frequency (Hz) | How many times a radio wave waves each second; Wi-Fi uses 2.4 GHz and 5 GHz. | 4 |
+| **channel** | 802.11 channel | A numbered slice of a band; its centre is 2407 + 5 x n MHz on 2.4 GHz and 5000 + 5 x n MHz on 5 GHz. | 4 |
+| **channel overlap** | adjacent-channel interference | 2.4 GHz channels are 5 MHz apart but 20 MHz wide, so only 1, 6 and 11 never touch. | 4 |
+| **channel width** | 20, 40 or 80 MHz (HT40, VHT80) | How wide a slice a network uses: wider carries more at once but meets more neighbours. | 4 |
+| **network name** | SSID | The name a Wi-Fi network calls out, 1 to 32 bytes. | 4 |
+| **name call** | beacon | The Wi-Fi network's regular announcement of its name, every 100 time units of 1.024 ms unless changed. | 4 |
+| **signal strength** | received signal strength (RSSI), dBm | How loud a radio sounds when it arrives; closer to zero is stronger (wick: strong from -60, weak below -70). | 4 |
+| **dBm** | decibels relative to 1 mW | 0 dBm is 1 mW and every 10 dBm more is ten times as much (20 dBm is 100 mW). | 4 |
+| **noise** | noise floor | The hiss of everything else in the air, often around -90 dBm or lower; wick does not read it yet. | 4 |
+| **signal-to-noise ratio** | SNR (dB) | The gap between signal and noise; the bigger, the faster and steadier the link. | 4 |
+| **Wi-Fi lock** | WPA2-PSK, WPA3-SAE | How joining a Wi-Fi is protected; WPA3 makes a recorded join useless for guessing the password. | 4 |
+| **hardware address** | MAC address | A device's six-byte name on a link; when the second-lowest bit of the first byte is set, the device made it up (a private address). | 5 |
+| **IP address** | IPv4 address | A device's 32-bit house number on a network, written as four numbers from 0 to 255 (`10.77.0.203`). | 5 |
+| **subnet** | prefix, CIDR | A block of addresses sharing their first bits, written with a slash: `10.77.0.0/24`. | 5 |
+| **mask** | subnet mask | The same as the slash, written as an address: /24 is `255.255.255.0`. | 5 |
+| **network address** | network address | A subnet's first address: the street itself, never a device. | 5 |
+| **broadcast address** | directed broadcast | A subnet's last address: everyone on the street (`10.77.0.255`), never one device. | 5 |
+| **private address** | RFC 1918 address | An address from `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, used inside homes and never on the internet. | 5 |
+| **lease** | DHCP lease | An address lent to a device for a time; renewed at half the lease, from any server at seven eighths. | 6 |
+| **DHCP client** | DHCP client | A device (or the router, on its uplink) that asks for an address. | 6 |
+| **cache** | DNS cache, TTL | The router's memory of answers, each kept for its time to live. | 7 |
+| **DNSSEC** | DNS Security Extensions (RFC 4033) | Signatures on answers that chain up to the root's trust anchor, so a forged answer is refused. | 7 |
+| **DNS over TLS** | DoT (RFC 7858) | Name questions sent encrypted on TCP port 853. | 7 |
+| **DNS over HTTPS** | DoH (RFC 8484) | Name questions hidden in ordinary web traffic on port 443; designed in wick, not built. | 7 |
+| **longest-prefix match** | longest-prefix match | The most exact road that fits a packet wins: a /24 before a /22 before the default. | 8 |
+| **default route** | default route (0.0.0.0/0, ::/0) | The road to everywhere else, usually out to the internet. | 8 |
+| **packet-size fix** | TCP MSS clamping | New TCP conversations are told the largest piece the route carries, so pages do not stall behind a smaller uplink. | 9 |
+| **carrier-grade NAT** | CGN (RFC 6888), shared address space `100.64.0.0/10` (RFC 6598) | The internet company shares one address among many homes; doors from outside cannot reach them. | 9 |
+| **in and through** | input and forward hooks | Traffic for the router itself (in), and traffic it passes between connections (through). | 10 |
+| **default deny** | drop policy | Whatever no rule accepts is dropped. | 10 |
+| **conversation state** | conntrack state (new, established, related, invalid) | How the gatekeeper remembers: replies pass because they belong to a conversation already allowed. | 10 |
+| **link-local address** | `fe80::/10` (IPv6), `169.254.0.0/16` (IPv4) | An address used only on one link, never routed. | 11 |
+| **router lifetime 0** | RA router lifetime 0 | A router announcement that says "do not use me as the road to the internet". | 11 |
+| **split tunnel** | split tunnel | A tunnel that carries only the listed ranges. | 12 |
+| **allowed addresses** | WireGuard AllowedIPs (cryptokey routing) | Where the router sends traffic for a tunnel's other end, and the only sender addresses it accepts from it. | 12 |
+| **kill switch** | kill switch | Traffic meant for a tunnel stops when the tunnel is down instead of leaving the normal way (the road rules' else block). | 12 |
+| **failover** | failover | One uplink carries everything; the next cheapest takes over when it goes. | 13 |
+| **conversation** | flow | All the packets of one exchange; it stays on one uplink, never split packet by packet. | 13 |
+| **speed** | bandwidth, throughput (bit/s) | How many bits pass each second. | 14 |
+| **delay** | latency (ms) | How long one packet takes to arrive; calls and games need it small. | 14 |
+| **waiting line** | queue, buffer, qdisc | Where packets wait their turn to leave. | 14 |
+| **bufferbloat** | bufferbloat | A waiting line so long that delay soars whenever the line is busy. | 14 |
+| **fair queueing** | FQ-CoDel, CAKE, active queue management | One short queue per conversation, served in turn; packets that waited too long are dropped or marked. | 14 |
+| **line overhead** | link-layer overhead | Bytes a line adds to every packet (38 on Ethernet as CAKE is told); a shaper must count them. | 14 |
+| **allow list** | allowlist | Names the blocklist never blocks, with every name under them. | 15 |
+| **scrambled copy** | password hash (Argon2id) | How the admin password is kept: a copy that cannot be turned back into the password. | 16 |
+| **interface counters** | rx and tx bytes (stats64) | Each connection's byte meter, which starts again at zero when the router starts. | 17 |
+| **keep window** | rollback timeout (`keep_window_seconds`) | The time after Apply to press Keep (90 s unless changed, 30 to 600); without Keep everything is undone. | 18 |

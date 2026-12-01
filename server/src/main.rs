@@ -38,6 +38,7 @@ mod api;
 mod backups;
 mod boot;
 mod cli;
+mod concepts;
 mod config;
 mod graphs;
 mod guard;
@@ -650,6 +651,7 @@ fn app(
         .wrap(middleware::from_fn(look_before_job_pages))
         .wrap(middleware::from_fn(guard::gate))
         .configure(pages::routes)
+        .configure(concepts::routes)
         .configure(account::routes)
         .configure(backups::routes)
         .configure(new_end::routes)

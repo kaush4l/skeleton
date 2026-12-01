@@ -298,6 +298,12 @@ not, devices still renew by broadcast at seven eighths of the lease (RFC
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how many addresses are lent right now on each home network, and the lease time.
+
 ## Settings
 
 ### First address to lend
@@ -316,7 +322,8 @@ inside the home network. Expert note: dynamic range end.
 
 In seconds. 0 means the program's own default (one hour for both ways). One
 hour (3600) suits most homes. Any other value must lie between the two
-parameters below. Expert note: lease time.
+parameters below. Unit: seconds. Default 0, range 0 to 31,536,000 (one
+year). Expert note: lease time.
 
 ### Fixed addresses
 
@@ -390,8 +397,11 @@ Which program lends the addresses: NetworkManager's own dnsmasq (shared
 mode), or a dnsmasq of its own. Choosing the other makes one handover plan
 (see "Moving the pool to the other way"): devices keep their addresses, and
 without Keep it all goes back. Offered only when the other way can run here
-(dnsmasq of its own needs its unit installed). Always high impact. Expert
-note: a handover plan between two ways of one job (architecture A67).
+(dnsmasq of its own needs its unit installed). Always high impact.
+Default: the way found running when wickd first started; on a machine where
+none runs yet, the first that can run here, `nm-shared` (NetworkManager
+shared mode). Expert note: a handover plan between two ways of one job
+(architecture A67).
 
 ### Shortest lease allowed
 
@@ -563,13 +573,16 @@ for an address wait a few seconds; a reload is not noticed.)
   15), §8.3 (NTP servers, 42), §9.2 (lease time, option 51), §9.4 (TFTP
   server name, 66), §9.5 (boot file name, 67):
   https://www.rfc-editor.org/rfc/rfc2132.html
-- RFC 3442, classless static routes (option 121), and CVE-2024-3661
-  (TunnelVision), for why options by number are not offered:
+- RFC 3442, classless static routes: "Classless Route Option Format"
+  (option 121), and CVE-2024-3661 (TunnelVision), for why options by number
+  are not offered:
   https://www.rfc-editor.org/rfc/rfc3442.html
 - RFC 1542, section 4 (relay agents), for why a pool serves only its own
   network: https://www.rfc-editor.org/rfc/rfc1542.html
-- RFC 9915, DHCPv6 (obsoletes RFC 8415), for the IPv6 part this page does
-  not do yet: https://www.rfc-editor.org/rfc/rfc9915.html
+- RFC 9915, DHCPv6 (obsoletes RFC 8415): section 6.2 (DHCP for
+  non-temporary address assignment: handing out IPv6 addresses), for the
+  IPv6 part this page does not do yet:
+  https://www.rfc-editor.org/rfc/rfc9915.html
 - dnsmasq(8), version 2.90 (`dhcp-range`, `dhcp-host`, `dhcp-hostsdir`, the
   quoted lines on re-reading a folder; `dhcp-option`, `dhcp-boot`,
   `dhcp-ignore`, `--test`, `--no-ping`, `port=0`; NOTES, the interface's own
@@ -578,4 +591,5 @@ for an address wait a few seconds; a reload is not noticed.)
 - nm-settings-nmcli(5), NetworkManager (`ipv4.method shared`, and from 1.52
   `ipv4.shared-dhcp-range` and `ipv4.shared-dhcp-lease-time`):
   https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html
-- The research notes behind this chapter: `docs/research/networking-sources.md`.
+- The research notes behind this chapter: `docs/research/networking-sources.md`,
+  section 5 (DHCP server, leases, static leases).

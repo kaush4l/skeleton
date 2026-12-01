@@ -191,7 +191,36 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
             let id = pen.unique(&format!("section-{}", path_part(id)), &[]);
             out.push_str(&format!("<span id=\"{id}\"></span>"));
         }
+        Node::Metrics { items } => metrics(items, out),
+        Node::Fold { summary, children } => {
+            out.push_str(&format!("<details class=\"fold\"><summary>{}</summary>", escape(summary)));
+            for child in children {
+                draw(child, pen, out);
+            }
+            out.push_str("</details>");
+        }
     }
+}
+
+/// A job's numbers as a description list, one group per number: its plain
+/// name with the expert term beside it (small print, and on hover), then
+/// its value with the unit. Good or bad news is a class on the group
+/// (`ok`, `problem`, `warning` for a number nobody could read); the value's
+/// own words say it too ("up", "not known: ..."), so colour is never the
+/// only sign.
+fn metrics(items: &[wick_core::Metric], out: &mut String) {
+    out.push_str("<dl class=\"metrics\">");
+    for metric in items {
+        out.push_str(&format!(
+            "<div class=\"metric {}\"><dt title=\"{}\">{} <small>{}</small></dt><dd>{}</dd></div>",
+            status_class(metric.status()),
+            escape(&metric.term),
+            escape(&metric.plain),
+            escape(&metric.term),
+            escape(&metric.reading.text())
+        ));
+    }
+    out.push_str("</dl>");
 }
 
 fn children_in(class: &str, children: &[Node<Action>], pen: &mut Pen, out: &mut String) {
@@ -812,7 +841,7 @@ fn header(frame: &Frame, out: &mut String) {
         Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
     };
     let machine = if frame.machine == "simulated" { "<span class=\"badge warning\">simulated machine</span>" } else { "" };
-    out.push_str(&format!("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\"><a href=\"/\">Status</a><a href=\"/guide\">Guide</a><a href=\"/lifecycle\">How a change happens</a>"));
+    out.push_str(&format!("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\"><a href=\"/\">Status</a><a href=\"/guide\">Guide</a><a href=\"/concepts\">Concepts</a><a href=\"/lifecycle\">How a change happens</a>"));
     if frame.logged_in {
         out.push_str(&format!(
             "<form method=\"post\" action=\"/prefs\" class=\"inline prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
@@ -1058,6 +1087,7 @@ nav.sidebar details,nav.simple details{margin-bottom:8px}nav.sidebar li{padding:
 nav.simple{display:flex;flex-wrap:wrap;gap:var(--gap-md)}nav.simple li{display:inline-block;margin-right:10px}\
 .guide h3{font-size:var(--heading)}.guide table{font-size:var(--small)}\
 svg.graph{display:block;max-width:100%}svg.graph .frame-line{stroke:var(--control)}svg.graph .received{stroke:var(--received)}svg.graph .sent{stroke:var(--sent)}\
+dl.metrics{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:var(--gap-sm);margin:0}dl.metrics .metric{border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px}dl.metrics dt small{display:block;color:var(--muted);font-size:var(--small)}dl.metrics dd{margin:4px 0 0;font-size:var(--heading);font-weight:600;overflow-wrap:anywhere}dl.metrics .ok dd{color:var(--ok)}dl.metrics .problem dd{color:var(--problem)}dl.metrics .warning dd{color:var(--warning);font-size:var(--small);font-weight:400}details.fold>summary{cursor:pointer}\
 @media (max-width:720px){.frame.sidebar{grid-template-columns:minmax(0,1fr)}header.top{padding:10px}nav.tools{margin-left:0}.frame{padding:12px}}\
 ";
 

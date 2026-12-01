@@ -17,6 +17,14 @@ The same radio can call out a second name, for visitors: a guest network
 with its own password, in a room of its own. It can also listen for a
 moment to the other routers nearby, to find a quieter lane.
 
+Which lane is best? Two routers in the same lane take turns, like two
+people sharing one phone line. Two whose lanes only partly overlap talk
+over each other, which is worse. The page compares every lane the radio
+may use, gives each one points against it, and tells you the best one for
+what you want most: **speed** (a wide, empty lane) or **stability** (a
+narrow lane with no radar and nobody talking over it), or a balance. It
+never moves by itself: you press the button, and you can take it back.
+
 This page shows what the radio is doing now and who has joined, and lets you
 change the name, the password, the channel and how wide a lane it uses, add
 a guest name, and choose how loud the radio may call.
@@ -107,6 +115,53 @@ are called stations.
   during the survey, and with a few drivers they drop, so it runs only when
   you ask. What was heard is read back with `iw dev <radio> scan dump`,
   which needs no root and makes the radio do nothing.
+- **How busy each channel is.** The radio counts, for every channel it
+  listened on, how many milliseconds it listened, how many of those the
+  air was busy, and the background noise. `iw dev <radio> survey dump`
+  reads those counts (nl80211's channel survey): it only reads what the
+  kernel already counted, so nobody's Wi-Fi pauses, and it is read with
+  every look. Other channels are counted when the radio last listened
+  there (when the access point started, or during your last survey), a
+  sample of tens of milliseconds each; on the channel in use, this
+  network's own devices count as busy too. A driver may leave numbers out
+  (the board's USB radio reports no noise, and once a busy time longer
+  than it listened: such a count is not used).
+- **Choosing a channel (the channel planner).** Best channel scores every
+  channel and width the radio may start a network on (both bands; 20, 40
+  and 80 MHz, and 160 MHz for comparison, since wick writes up to 80).
+  Points against a block, every weight a parameter below:
+  - each network whose **main channel** is the block's main channel (10
+    points when loud): they take turns (CSMA/CA);
+  - each other network whose block **overlaps** it (15 points when loud):
+    a 2.4 GHz signal is 22 MHz wide on channels 5 MHz apart, so 2.4 GHz
+    channels within 4 of each other overlap (1, 6 and 11 never do); on 5
+    GHz two blocks overlap when they share any 20 MHz part, taken from the
+    main channel and the 40, 80 or 160 MHz block each network announces
+    (its HT and VHT operation elements). Overlap costs more than sharing:
+    a radio waits for a signal it can decode from -82 dBm but for other
+    energy only from -62 dBm (clear channel assessment), so overlapping
+    networks talk over each other instead of taking turns;
+  - "loud" runs from nothing at -90 dBm to full at -60 dBm;
+  - **busy air**: 40 points for a channel busy all the time, in proportion;
+  - **noise**: 2 points per dB above -95 dBm;
+  - **range**: 1 point per dB the rules allow less than the band's
+    strongest channels (24 dBm on 36 to 144 against 30 on 149 to 165 on
+    the board's radio), plus 3 dB each time the width doubles (the same
+    power spread over twice the spectrum);
+  - **2.4 GHz**: 20 points (three clean channels, older devices, Bluetooth
+    and microwave ovens);
+  - **radar**: 5 points with the speed goal, 30 with stability (the
+    minute of listening at every start, and a forced move when radar is
+    heard);
+  - **width** (speed only): 15 points off for each doubling.
+  Balanced takes half of the speed and the stability numbers. 40 MHz on
+  2.4 GHz is never suggested while the last survey heard networks on 2.4
+  GHz (or when there was no survey): it covers two of the three channels
+  that never overlap and slows the neighbours down; such rows go to the
+  bottom of the table and say why. A move is
+  suggested only when it wins by at least 10 points, because every device
+  must join again. A channel the radio did not listen on counts no busy or
+  noise points, and its table row says "unknown".
 - **Enterprise (802.1X).** With WPA2/WPA3-Enterprise each person logs in
   with their own name and password, and the router passes the login (EAP)
   to a RADIUS server, which says yes or no (RFC 2865, RFC 3579). The router
@@ -219,11 +274,28 @@ password safely from here.
   on.
 - **Guest Wi-Fi**: off, or its name, whether its password is set, and
   whether guests are kept apart; an open guest network gets a warning.
-- **The air around**: after a survey, the networks heard per channel with
-  the strongest, their names (hidden ones as "(hidden)"), and the quietest
-  channel this radio may use at the width in use (radar channels marked).
-  Without a survey, what one does and what it costs; on a radio that
-  cannot listen while serving, that it is not offered.
+- **Best channel**: the goal; the recommendation (a green "this channel is
+  fine", or "a better channel exists" with the reason and a button that
+  plans the move); this network's place among the blocks the radio may use;
+  a ranked table (place, channel, width, centre frequency, networks on the
+  same channel, overlapping networks, busy share, noise, radar, points and
+  what to expect), the ten best plus this network's row; the 160 MHz
+  blocks the radio could use, for comparison; and what the ranking was made
+  from.
+- **The air around**: after a survey, each network heard (hidden ones as
+  "(hidden)"): its main channel, the channels its block uses and their
+  frequencies, how loud it is, and how long ago it was heard. The kernel
+  forgets what it heard after about 30 seconds, so look soon after a
+  survey. Without a survey, what one does and what it costs; on a radio
+  that cannot listen while serving, that it is not offered.
+- **The channel map** (drawn, not shown yet): the band's frequencies from
+  left to right with the channel numbers, each network heard as a bar over
+  the frequencies it uses, as tall as it is loud, this network's block
+  shaded, the planner's best block dashed when it recommends a move, and a
+  strip showing how busy each channel was; it describes itself to screen
+  readers and needs no JavaScript. The router draws it already, but a page
+  cannot show a picture yet; until it can, the table under The air around
+  holds the same networks.
 - **Not here**, with the reason: a list of devices that may join (a MAC
   address is easy to copy); one-button pairing (WPS: its eight-digit PIN is
   checked in two halves, so about 11,000 guesses find it, US-CERT
@@ -235,6 +307,23 @@ password safely from here.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
+## What this job measures
+
+Nine numbers (`Job::metrics`), all read by the same look as the page; one
+that could not be read is "not known" with the reason, never a zero.
+
+| Key | Plain name | Expert term | Unit | Read from |
+|---|---|---|---|---|
+| `channel` | Channel | primary channel (IEEE 802.11 channel number) | a state (the number) | `iw dev` or hostapd |
+| `channel_width` | Channel width | operating channel width | MHz | `iw dev` or hostapd |
+| `frequency` | Frequency | primary channel centre frequency | MHz | `iw dev` or hostapd |
+| `devices_joined` | Devices on the Wi-Fi | associated stations | count | `hostapd_cli all_sta` or `iw dev <radio> station dump` |
+| `busy_share` | Air busy on this channel | channel busy time / active time | tenths of a percent, shown as % | `iw dev <radio> survey dump`, the channel `[in use]` |
+| `noise_floor` | Background noise | noise floor | dBm | `iw dev <radio> survey dump`, the channel `[in use]` |
+| `best_signal` | Strongest device signal | highest station signal (RSSI) | dBm | `iw dev <radio> station dump` |
+| `networks_on_our_channel` | Other networks on this channel | co-channel BSSs (last survey) | count | `iw dev <radio> scan dump`; not known when the last survey is older than about 30 s |
+| `better_channel` | A better channel | channel planner recommendation | a state: "stay on ..." (good) or the better block and by how many points | Best channel, from all of the above and `iw phy` |
+
 ## Settings
 
 ### Wi-Fi on
@@ -245,6 +334,8 @@ can switch it at set times, for example Wi-Fi off at night:
 `night daily 23:00-07:00 wireless-network on=off/on`. Expert note: hostapd's
 unit stopped or started, or the NetworkManager profile brought down or up.
 A file from before this switch means on.
+
+Default: on.
 
 ### Network name
 
@@ -270,11 +361,15 @@ Expert note: WPA2-PSK (`ieee80211w=1`), transition mode (`WPA-PSK SAE`,
 `ieee80211w=1`, `sae_require_mfp=1`, `sae_pwe=2`), or WPA3-SAE
 (`ieee80211w=2`, `sae_pwe=2`, `transition_disable=0x01`).
 
+Default: WPA2 + WPA3 (`wpa2-wpa3`).
+
 ### Band
 
 5 GHz is faster but reaches less far through walls. 2.4 GHz reaches further
 but is slower and busier. Expert note: 2.4 GHz (802.11b/g/n/ax) or 5 GHz
 (802.11a/n/ac/ax).
+
+Default: 5 GHz.
 
 ### Channel
 
@@ -284,11 +379,20 @@ with a radio that can listen for radar as an access point; the radio's own
 rules (`iw phy`) decide, and a channel it cannot use is refused with a
 reason. Expert note: the 802.11 channel number, US rules.
 
+Default: 36 (5 GHz) for a fresh copy; the board's adopted settings keep 149, as hostapd runs it.
+
 ### Channel width
 
 Wider is faster but uses more of the air. 80 MHz exists only on 5 GHz and
-needs a channel inside one block. Expert note: 20, 40 or 80 MHz (HT40,
+needs a channel inside one block. 40 MHz on 2.4 GHz is allowed but warned
+about, on the page and in the plan: it covers two of the three 2.4 GHz
+channels that never overlap (1, 6 and 11), so it talks over the networks
+around and slows them down, and hostapd narrows it to 20 MHz anyway when it
+hears them. The warning names the 20 MHz channel Best channel would use
+instead. Expert note: 20, 40 or 80 MHz (HT40,
 VHT80/HE80).
+
+Default: 80 MHz.
 
 ### Hide the network name
 
@@ -296,11 +400,15 @@ Devices must type the name to join. This hides nothing from anyone who
 looks, and some devices struggle with it. Expert note:
 `ignore_broadcast_ssid`.
 
+Default: off.
+
 ### Keep devices apart
 
 Devices on this Wi-Fi can reach the internet but not each other. Good for
 guests; it breaks casting to a TV. Expert note: client isolation
 (`ap_isolate`).
+
+Default: off.
 
 ### Survey the air now
 
@@ -312,6 +420,32 @@ listen while it is the access point. It is never stored. Expert note:
 `iw dev <radio> scan ap-force`, then `iw dev <radio> scan dump` on the
 next look.
 
+Default: off (it is a one-time request).
+
+### Channel goal
+
+What Best channel aims for when it compares channels. **Speed** picks the
+widest clean block, a radar channel too if it is clean. **Stability** picks
+a narrow channel without radar, with the least overlap and busy air.
+**Balanced** (the default) weighs both. Changing it moves nothing: it only
+changes the recommendation. Expert note: the planner's objective; balanced
+is the mean of the speed and stability weights.
+
+### Check for a better channel
+
+For a schedule. It reads again how busy each channel is (`iw dev <radio>
+survey dump`, nobody's Wi-Fi pauses) and compares the channels for the
+channel goal. When a better channel exists it stops with a note saying
+which and why: the schedule's line "did not run", and every page shows the
+note until you open the Schedules page. When none is better it only reads,
+and nothing changes. It never moves the channel. Make the line while this
+channel is the best (apply the recommendation first), for example
+`channel-watch daily 06:00 wireless-network channel_check=on`. It is a
+change of its own and never stored. Expert note: low impact; the plan's one
+step runs `iw dev <radio> survey dump`.
+
+Default: off (it is a one-time request).
+
 ### Guest Wi-Fi on
 
 A second Wi-Fi name on the same radio for visitors, in the guest network
@@ -320,6 +454,8 @@ is refused until the guest network's bridge exists and the guest wall is
 loaded, so guests are walled in from their first moment, and on a radio
 that cannot run two access points. Expert note: a second BSS, hostapd
 `bss=<radio>-guest`, `bridge=br-guest`, and its own `bssid=`.
+
+Default: off.
 
 ### Guest network name
 
@@ -340,10 +476,14 @@ nearby joins, and anyone nearby can read what a guest sends that is not
 encrypted by itself (most websites are). Expert note: the same lines as the
 home network's choice, or none (`wpa=0`).
 
+Default: WPA2 + WPA3 (`wpa2-wpa3`).
+
 ### Keep guests apart
 
 Guests reach the internet but not each other's phones. On unless you
 choose otherwise. Expert note: `ap_isolate=1` in the guest block.
+
+Default: on.
 
 ### Tell devices about access points near
 
@@ -351,12 +491,16 @@ Under "Advanced details". A phone may ask which access points of this
 network are near. With one access point the answer names only this one.
 Expert note: 802.11k neighbour report, hostapd `rrm_neighbor_report=1`.
 
+Default: off.
+
 ### Suggest a better access point
 
 Under "Advanced details". The router may suggest to a phone that another
 access point would serve it better. With one there is no other to suggest;
 it does no harm. Expert note: 802.11v BSS transition management, hostapd
 `bss_transition=1`.
+
+Default: off.
 
 ### Fast handover between access points
 
@@ -370,6 +514,8 @@ with each other, which wick does not write yet. Expert note: 802.11r FT-PSK
 name (so wick access points with one name agree; set it by hand on another
 make), `ft_over_ds=0`, `ft_psk_generate_local=1`, `nas_identifier` = the
 radio's address.
+
+Default: off.
 
 ### RADIUS server
 
@@ -416,6 +562,80 @@ the Wi-Fi. The cap covers the guest network too (same radio). Expert note:
 `iw phy <phy> set txpower limit <mBm>` or `auto` (the access point's
 interface, `iw dev`, only when the radio's name could not be read).
 
+Default: as the radio decides (`auto`).
+
+### Networks count from
+
+Under "Advanced details", like every planner weight below. A network heard
+this faintly or fainter counts for nothing when channels are compared.
+Unit: dBm. Default -90, range -100 to -40. It must be below "Networks count
+fully from".
+
+### Networks count fully from
+
+A network heard this loudly or louder counts fully; between the two levels
+it counts in proportion. Unit: dBm. Default -60, range -90 to -20. Expert
+note: around the -62 dBm energy-detect level of clear channel assessment.
+
+### Points per network on the same channel
+
+Points against a channel for each loud network whose main channel it is.
+Unit: points. Default 10, range 0 to 100.
+
+### Points per overlapping network
+
+Points against a channel for each loud network that overlaps it without
+sharing its main channel. Unit: points. Default 15, range 0 to 100.
+
+### Points for air that is always busy
+
+Points against a channel whose air was busy all the time the radio
+listened; half busy is half of this. Unit: points. Default 40, range 0 to
+200.
+
+### Noise counts from
+
+Noise at or below this level costs nothing. Unit: dBm. Default -95, range
+-120 to -50.
+
+### Points per dB of noise
+
+Points for each dB of noise above "Noise counts from". Unit: points per dB.
+Default 2, range 0 to 20.
+
+### Points per dB of range lost
+
+Points for each dB a channel reaches less far: the rules allow less power
+there, or a wider block spreads the same power thinner (3 dB per
+doubling). Unit: points per dB. Default 1, range 0 to 20.
+
+### Points for the 2.4 GHz band
+
+Points against every 2.4 GHz channel. Unit: points. Default 20, range 0 to
+200.
+
+### Speed: points won per doubling of width
+
+With the speed goal, points taken off for each doubling of the width (40
+MHz once, 80 twice, 160 three times); balanced gets half. Unit: points.
+Default 15, range 0 to 100.
+
+### Speed: points for a radar channel
+
+With the speed goal, points against a channel shared with radar. Unit:
+points. Default 5, range 0 to 200.
+
+### Stability: points for a radar channel
+
+With the stability goal, points against a channel shared with radar;
+balanced takes the middle of the two. Unit: points. Default 30, range 0 to
+200.
+
+### Suggest a move from
+
+A move is suggested only when it is at least this many points better than
+the channel in use. Unit: points. Default 10, range 0 to 100.
+
 ### Resist key reinstallation
 
 The hostapd way only, under "Advanced details". On: the radio never resends
@@ -424,6 +644,8 @@ the messages that install keys, which protects devices that never got the
 reliably with it on, so it is off unless you choose it (as in OpenWrt).
 Changing it is high impact. Expert note: hostapd
 `wpa_disable_eapol_key_retries=1`.
+
+Default: off.
 
 ### Most devices at once
 
@@ -436,7 +658,7 @@ Unit: devices. Default 32, range 1 to 2007. Expert note: hostapd
 
 How often the radio announces the network name. 100 is the usual value;
 longer saves a little power but devices find the network more slowly. The
-kernel takes at most 10000. Unit: time units of 1.024 ms. Default 100, range
+kernel takes at most 10000. Unit: time units (1.024 ms). Default 100, range
 15 to 10000. Expert note: hostapd `beacon_int`; the ceiling is the kernel's
 (cfg80211 refuses a beacon interval above 10000, and hostapd would not start
 the access point).
@@ -552,6 +774,23 @@ Undo: the same `modify` with the values read before, then
 Off is `nmcli connection down wick-ap-wlp3s0` (undo: `up`); on again is
 `nmcli connection up wick-ap-wlp3s0` (undo: `down`).
 
+### The recommended move
+
+The button under Best channel sends the band, channel and width fields,
+filled with the recommendation, through the same check and plan as the
+settings form: with hostapd the file is written with the new `channel=`,
+`ht_capab` HT40 flag and centre lines, and the access point restarts (high
+impact). Every device joins again on the new channel. Without Keep, or with
+Undo, the old file comes back and the access point restarts on the old
+channel.
+
+### The schedule's check
+
+"Check for a better channel" plans one low-impact step, "Read again how
+busy each channel is (wlp3s0); nothing changes", running `iw dev wlp3s0
+survey dump`, with nothing to undo; or, when a better channel exists,
+nothing at all (its check stops with the note).
+
 ### Impact and what you will notice
 
 Every Wi-Fi step is **high impact**: a radio or security change can cut off
@@ -588,6 +827,11 @@ a minute while the radio listens.
   password. An open guest network is marked on the page.
 - **Transmit power and surveys** can cut off far devices or pause every
   device: both are high impact and wait for the owner.
+- **The channel planner never moves the channel.** It recommends; you apply
+  the move as a plan, and Keep or Undo decide. A schedule can only say that
+  a better channel exists. A 2.4 GHz 40 MHz channel may come up 20 MHz
+  wide: hostapd listens first and narrows it when other networks are there
+  (20/40 MHz coexistence).
 - **The RADIUS secret** is treated like a password: never shown, never on
   a command line, owner-only files.
 - **Agents.** An AI agent using MCP sees the same checks and plans, cannot
@@ -647,3 +891,19 @@ a minute while the radio listens.
   and Fragmentation" (USENIX Security 2021): https://www.fragattacks.com/
 - Vanhoef and Piessens, "Key Reinstallation Attacks" (ACM CCS 2017):
   https://www.krackattacks.com/
+- The channel planner: IEEE 802.11-2020 clause 15 (DSSS: 2.4 GHz channels
+  5 MHz apart, a 22 MHz wide signal), clause 17.3.10.6 (CCA: -82 dBm for a
+  decodable OFDM PPDU, -62 dBm for any energy), the HT Operation and VHT
+  Operation elements (a network's main channel, secondary channel offset,
+  channel width and centre segments; 160 MHz as a width of 1 with a second
+  centre 8 channels away), Annex E (the US channel sets; 160 MHz centres 50
+  and 114); FCC KDB 905462 D02 (DFS: channel availability check 60 s,
+  channel move time 10 s, non-occupancy period 30 minutes) with 47 CFR
+  §15.407(h) (find publication 905462 in the FCC's Knowledge Database,
+  https://apps.fcc.gov/oetcf/kdb/); ETSI EN 301 893 for the same rules in
+  Europe.
+- nl80211's channel survey (`NL80211_CMD_GET_SURVEY`: noise, channel time,
+  busy, receive and transmit time) and iw's `survey dump`; iw's `scan.c`,
+  which prints the HT and VHT operation elements read here; cfg80211's
+  `IEEE80211_SCAN_RESULT_EXPIRE` (30 s), after which `scan dump` no longer
+  lists a network: https://git.kernel.org/pub/scm/linux/kernel/git/jberg/iw.git

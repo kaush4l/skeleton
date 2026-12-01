@@ -89,6 +89,13 @@ fn walk(n: &Node<Action>, lines: &mut Vec<String>) {
             }
         }
         Node::Badge { .. } | Node::Link { .. } | Node::Button { .. } => lines.push(inline(n)),
+        Node::Metrics { items } => {
+            lines.extend(items.iter().map(|m| format!("{}: {} ({})", clean(&m.plain), clean(&m.reading.text()), clean(&m.term))));
+        }
+        Node::Fold { summary, children } => {
+            lines.push(clean(summary));
+            children.iter().for_each(|c| walk(c, lines));
+        }
         Node::Form { .. } | Node::Markdown { .. } | Node::Anchor { .. } => {}
     }
 }
@@ -101,7 +108,8 @@ fn inline(n: &Node<Action>) -> String {
         Node::Row { children, .. } | Node::Column { children, .. } | Node::Card { children } => {
             children.iter().map(inline).collect::<Vec<_>>().join(" ")
         }
-        Node::Table { .. } | Node::Form { .. } | Node::Markdown { .. } | Node::Anchor { .. } => String::new(),
+        Node::Fold { summary, .. } => clean(summary),
+        Node::Table { .. } | Node::Form { .. } | Node::Markdown { .. } | Node::Anchor { .. } | Node::Metrics { .. } => String::new(),
     }
 }
 
