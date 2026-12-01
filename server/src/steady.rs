@@ -273,13 +273,10 @@ impl Steady {
         let says = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
         // The DD-WRT import takes a whole settings file (K-27); who may send
         // that much is the guard's to say, after it knows who asks.
-        let most = if req.method() == Method::POST && req.path() == crate::dropin::PATH {
-            self.body_most.max(crate::guard::IMPORT_MOST)
-        } else {
-            self.body_most
-        };
+        let importing = req.method() == Method::POST && req.path() == crate::dropin::PATH;
+        let most = if importing { self.body_most.max(crate::guard::IMPORT_MOST) } else { self.body_most };
         if says.is_some_and(|length| length > u64::try_from(most).unwrap_or(u64::MAX)) {
-            return Some(Refused::BodyTooBig);
+            return Some(if importing { Refused::ImportTooBig } else { Refused::BodyTooBig });
         }
         // "METHOD /path?query HTTP/1.1\r\n", then "name: value\r\n" each.
         let first_line = req.method().as_str().len() + req.uri().path_and_query().map_or(1, |p| p.as_str().len()) + 12;
@@ -431,6 +428,8 @@ enum Refused {
     AddressTooLong,
     HeadTooBig,
     BodyTooBig,
+    /// A DD-WRT import longer than the importer reads (BB-15).
+    ImportTooBig,
     TooSlow,
     Bug,
 }
@@ -441,6 +440,7 @@ impl Refused {
             Refused::AddressTooLong => "This request's address is longer than wickd reads (header_limit_kib). Nothing was done.",
             Refused::HeadTooBig => "This request has too many header lines, or they are too long, for wickd (most_headers, header_limit_kib). Nothing was done.",
             Refused::BodyTooBig => "This request says it is larger than wickd reads (request_limit_kib). Nothing was done.",
+            Refused::ImportTooBig => crate::guard::IMPORT_TOO_BIG_SAYS,
             Refused::TooSlow => "wickd did not finish this answer in time (answer_time_seconds). Work it had started, such as a change being applied, goes on; the journal and the page say how it ended. Try again in a moment.",
             Refused::Bug => "wickd hit a bug while answering this. The journal says where; other pages keep working.",
         }
@@ -459,7 +459,7 @@ impl Refused {
         match self {
             Refused::AddressTooLong => StatusCode::URI_TOO_LONG,
             Refused::HeadTooBig => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            Refused::BodyTooBig => StatusCode::PAYLOAD_TOO_LARGE,
+            Refused::BodyTooBig | Refused::ImportTooBig => StatusCode::PAYLOAD_TOO_LARGE,
             Refused::TooSlow => StatusCode::SERVICE_UNAVAILABLE,
             Refused::Bug => StatusCode::INTERNAL_SERVER_ERROR,
         }

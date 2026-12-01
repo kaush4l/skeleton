@@ -641,3 +641,94 @@ fn a_request_whose_chunked_body_never_ends_has_its_connection_closed_after_its_a
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// BB-15: the refusals the black-box department still found in plain
+/// text, an empty body or 200 each come in the asker's shape (A174): a
+/// page for a person, JSON-RPC at `/mcp`; none is empty, none is 200.
+#[test]
+fn the_last_plain_refusals_have_the_askers_shape() {
+    let (wick, folder) = test_wick("web-last-plain");
+    let (cookie, csrf) = owner(&wick);
+    let big = "a".repeat(70 * 1024);
+    let file = "a".repeat(1_048_577);
+    let import = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"nvrambak.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{file}\r\n--b--\r\n"
+    );
+    let asks = vec![
+        ("a page form over the limit", TestRequest::post().uri("/c/system").set_payload(big.clone()), "text/html"),
+        ("an agent's call over the limit", TestRequest::post().uri("/mcp").set_payload(big), "application/json"),
+        ("a form from another site", TestRequest::post().uri("/prefs").insert_header(("origin", "http://evil.example")), "text/html"),
+        ("a backup that is not there", TestRequest::get().uri("/backups/nope"), "text/html"),
+        (
+            "a backup sent as a plain form",
+            TestRequest::post()
+                .uri("/backups")
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("csrf={csrf}")),
+            "text/html",
+        ),
+        (
+            "a DD-WRT file one byte too large",
+            TestRequest::post()
+                .uri("/import/dd-wrt")
+                .insert_header(("content-type", "multipart/form-data; boundary=b"))
+                .set_payload(import),
+            "text/html",
+        ),
+    ];
+    let answers = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut answers = Vec::new();
+        for (what, ask, wanted) in asks {
+            let asked = ask
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("cookie", cookie.as_str()))
+                .to_request();
+            let answer = match try_call_service(&app, asked).await {
+                Ok(response) => response.into_parts().1.map_into_boxed_body(),
+                Err(error) => error.error_response(),
+            };
+            let status = answer.status().as_u16();
+            let shape = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            let body = actix_web::body::to_bytes(answer.into_body()).await.map(|b| b.len()).unwrap_or(0);
+            answers.push((what, wanted, status, shape, body));
+        }
+        answers
+    });
+    let wrong: Vec<String> = answers
+        .iter()
+        .filter(|(_, wanted, status, shape, body)| !shape.starts_with(*wanted) || *status < 400 || *body == 0)
+        .map(|(what, wanted, status, shape, body)| format!("{what}: {status} {shape} ({body} bytes), wanted {wanted}"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// BB-15 (6): a DD-WRT import over its limit is told the importer's limit
+/// (1 MiB of settings), not `request_limit_kib`, which does not apply to it:
+/// when its length says so at once, and when a chunked body runs over.
+#[test]
+fn an_import_over_its_limit_is_told_the_imports_limit() {
+    let (wick, folder) = test_wick("web-import-limit");
+    let running = start(&wick, limits(), 64);
+    let (cookie, _) = owner(&wick);
+    let head = format!("POST /import/dd-wrt HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\nOrigin: http://{HOST}\r\nContent-Type: multipart/form-data; boundary=b\r\n");
+    let said = body_of(running.address, &format!("{head}Content-Length: 5242880\r\n\r\n"));
+    let said = String::from_utf8_lossy(&said).into_owned();
+    assert!(said.contains("1 MiB") && !said.contains("request_limit_kib"), "{said}");
+    let mut stream = connect(running.address);
+    assert!(stream.write_all(format!("{head}Transfer-Encoding: chunked\r\n\r\n").as_bytes()).is_ok());
+    let chunk = "a".repeat(64 * 1024);
+    for _ in 0..40 {
+        if stream.write_all(format!("{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes()).is_err() {
+            break;
+        }
+    }
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    assert!(answer.starts_with("HTTP/1.1 413") && answer.contains("1 MiB"), "{answer}");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}

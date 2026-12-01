@@ -43,7 +43,7 @@ use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde_json::{json, Value};
 use wick_core::{Action, ColumnName, Impact, Node, Status};
-use wick_router::dropin::nvram::{Form, Nvram};
+use wick_router::dropin::nvram::{Form, Nvram, LARGEST_INPUT};
 use wick_router::dropin::{dd_wrt, LeftOut};
 
 use crate::guard::{Guard, Visitor};
@@ -241,15 +241,20 @@ async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> Ht
     let nvram = match Nvram::read(given) {
         Ok(nvram) => nvram,
         Err(why) => {
-            let body = Node::column(vec![wick_core::screen::message_screen("Not read", &why, Status::Problem)]);
-            return crate::pages::show(&wick, &req, "Not read", None, body).await;
+            // A refusal is not 200 (BB-10, BB-15): too large is 413, anything
+            // else that cannot be read is 422.
+            let code = if given.len() > LARGEST_INPUT { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::UNPROCESSABLE_ENTITY };
+            return crate::pages::message_with(&wick, &req, code, "Not read", &why).await;
         }
     };
     let shared = wick.clone();
     let made = web::block(move || import(&shared, &nvram, Actor::Owner)).await;
     match made {
         Ok(imported) => crate::pages::show(&wick, &req, "Settings from DD-WRT", None, page(&imported)).await,
-        Err(_) => HttpResponse::InternalServerError().body("wickd could not finish that request."),
+        Err(_) => {
+            let says = "wickd could not finish that request.";
+            crate::pages::message_with(&wick, &req, StatusCode::INTERNAL_SERVER_ERROR, "Not done", says).await
+        }
     }
 }
 

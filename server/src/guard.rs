@@ -351,6 +351,11 @@ const WRONG_TOKENS: Refusal =
 const BODY_TOO_SLOW: Refusal =
     Refusal::Plain(StatusCode::REQUEST_TIMEOUT, "The request's body did not arrive in time (body_timeout_seconds).");
 const BODY_TOO_BIG: Refusal = Refusal::Plain(StatusCode::PAYLOAD_TOO_LARGE, "The request is larger than wickd reads (request_limit_kib).");
+/// What a DD-WRT import over its limit is told: the importer's own limit,
+/// which is not `request_limit_kib` (BB-15).
+pub const IMPORT_TOO_BIG_SAYS: &str =
+    "A DD-WRT settings file is read up to 1 MiB, with room for the form around it; this one is larger. Nothing was done.";
+const IMPORT_TOO_BIG: Refusal = Refusal::Plain(StatusCode::PAYLOAD_TOO_LARGE, IMPORT_TOO_BIG_SAYS);
 const BODY_BROKEN: Refusal = Refusal::Plain(StatusCode::BAD_REQUEST, "The request's body could not be read.");
 
 /// The guard's limits, from the server parameters.
@@ -1149,8 +1154,10 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
     };
     let verdict = match (verdict, req.app_data::<web::Data<Wick>>().map(|w| w.guard.body_limits())) {
         (Ok(visitor), Some((time, most))) => {
-            let most = body_most_for(&visitor, req.method(), req.path(), most);
-            whole_body_in_time(&mut req, time, most).await.map(|()| visitor)
+            let allowed = body_most_for(&visitor, req.method(), req.path(), most);
+            let importing = allowed > most;
+            let read = whole_body_in_time(&mut req, time, allowed).await;
+            read.map(|()| visitor).map_err(|refusal| if importing && refusal == BODY_TOO_BIG { IMPORT_TOO_BIG } else { refusal })
         }
         (verdict, _) => verdict,
     };
