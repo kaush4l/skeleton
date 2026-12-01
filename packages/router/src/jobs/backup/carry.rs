@@ -22,7 +22,8 @@
 
 use std::fmt;
 
-use super::{Copy, Kind, FORMAT, VERSION};
+use super::archive::{BackupFile, FORMAT, VERSION};
+use super::Kind;
 
 /// The first and last line of an armoured OpenPGP message.
 const ARMOUR_BEGIN: &str = "-----BEGIN PGP MESSAGE-----";
@@ -112,7 +113,7 @@ fn is_base64(line: &str) -> bool {
 /// checked again, strictly, when it is opened.
 fn plain(lines: &[&str]) -> Result<String, String> {
     let text = lines.join("\n") + "\n";
-    match serde_json::from_str::<Copy>(&text) {
+    match serde_json::from_str::<BackupFile>(&text) {
         Ok(copy) if copy.format == FORMAT && copy.version == VERSION => Ok(text),
         Ok(_) => Err(format!("The plain backup pasted is not one this page can read (format {FORMAT}, version {VERSION}).")),
         Err(e) => Err(format!("The plain backup pasted is not a backup this page made, or not all of it ({e}).")),

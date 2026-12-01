@@ -311,7 +311,7 @@ fn gpg(middle: &[&str]) -> Command {
 /// exist in the owner-only staging folder, for the length of this step.
 fn save_step(name: &BackupName, own: &Own, seen: &Seen) -> Step {
     let sealed = Kept { name: name.clone(), kind: Kind::SealedText };
-    let copy = super::archive(seen, None);
+    let copy = super::archive::make_copy(seen, None);
     Step::new(format!("Seal a copy of the settings of {} jobs as {}", seen.files.len(), sealed.file()))
         .run(Command::program("install", &["-d", "-m", "700", BACKUPS_FOLDER]))
         .run(Command::program("install", &["-d", "-m", "700", STAGING_FOLDER]))

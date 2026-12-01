@@ -9,11 +9,13 @@
 //! (like the Wi-Fi password) are either locked inside the copy with a
 //! passphrase only you know, or left out of it altogether.
 //!
-//! This file is the **job**: settings, form, checks and page, and what both
-//! ways share (the copy's format, which files are in it, the restore
-//! steps). Two helper files serve both ways: [`restored`] compares a copy
-//! with what is kept now and fills each job's form from it, and [`carry`]
-//! takes a pasted copy in. Two ways do the job, each in its own file:
+//! This file is the **job**: settings, form, checks, looks and page, and the
+//! steps both ways share (add a pasted copy, restore, close, forget). Three
+//! helper files serve both ways: [`archive`] is the copy's format (what it
+//! holds, leaving secrets out, checking an opened one), [`restored`]
+//! compares a copy with what is kept now and fills each job's form from it,
+//! and [`carry`] takes a pasted copy in. Two ways do the job, each in its
+//! own file:
 //!
 //! - [`gpg`]: seals every copy with a passphrase (OpenPGP symmetric
 //!   encryption, AES-256, made by the `gpg` program). Secrets stay inside.
@@ -58,12 +60,12 @@
 //! - **Close** (low impact): remove the opened copy without restoring it.
 //! - **Forget** (low impact): remove the restored settings waiting here.
 
+pub mod archive;
 pub mod carry;
 pub mod gpg;
 pub mod plain;
 pub mod restored;
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -75,8 +77,9 @@ use wick_core::{
 
 use crate::concept::Concept;
 use crate::programs::date;
+use archive::{check_opened, leaves_out, secrets_in_copy, without_secrets, Opened, Restoring};
 use carry::{Pasted, PASTED_LINES_MOST};
-use restored::{Comparison, Difference, Hidden};
+use restored::{Comparison, Difference};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "backup",
@@ -138,26 +141,15 @@ pub const OPENED: &str = "/var/lib/wick/backup-staging/restore.json";
 /// the settings the owner kept, `/etc/wick/<job id>.json`.
 pub const RESTORED_FOLDER: &str = "/etc/wick/restored";
 
-/// The first word of every copy, and its version.
-const FORMAT: &str = "wick-backup";
-const VERSION: u32 = 1;
-
 /// The longest name a copy may have (before its `.json` or `.json.asc`).
 const NAME_MOST: usize = 48;
 
-/// The largest settings file of one job a restore takes: wickd itself
-/// reads no settings file larger (`LONGEST_SETTINGS` in
-/// `server/src/lifecycle.rs`).
-const LONGEST_SETTINGS_FILE: usize = 256 * 1024;
+/// The most characters of a job's own reason for refusing settings that the
+/// page repeats.
+const REASON_SHOWN_MOST: usize = 200;
 
 /// How many differences of one job the page lists; the rest are counted.
 const DIFFERENCES_SHOWN: usize = 40;
-
-/// Key names that hold a secret in any job, whatever the job calls its
-/// fields: a second net under the keys of each job's secret fields. Only
-/// text values are left out by this rule (a number such as a parameter
-/// named `most_tokens` is not a secret).
-const SECRET_WORDS: &[&str] = &["password", "passphrase", "secret", "psk", "private_key", "token"];
 
 // What both ways read and may change. Each way lists them in its own
 // declaration; they are named once here so both say the same thing.
@@ -431,33 +423,6 @@ pub struct Seen {
     pub notes: Vec<String>,
 }
 
-/// An opened copy, checked against what the router has now.
-#[derive(Debug, Default)]
-pub struct Opened {
-    /// When it was made (UTC), as written in it.
-    pub made: String,
-    /// Each job in it, and what restoring would do.
-    pub jobs: Vec<Restoring>,
-    /// Why it cannot be restored. Empty: it can.
-    pub problems: Vec<String>,
-}
-
-/// One job's settings file as a restore would leave it in the waiting room.
-#[derive(Debug)]
-pub struct Restoring {
-    pub id: String,
-    /// The job's plain name ("Wireless network").
-    pub title: &'static str,
-    /// The file to write (pretty JSON, as wickd writes settings files).
-    pub text: PrivateText,
-    /// Every secret in it, to hide on the plan page, value by value.
-    pub hidden: Hidden,
-    /// What differs from the settings kept now, secrets hidden.
-    pub comparison: Comparison,
-    /// Secrets left out of a plain copy, kept from the file there now.
-    pub kept_secrets: usize,
-}
-
 /// Restored settings of one job, waiting in the waiting room.
 #[derive(Debug)]
 pub struct Waiting {
@@ -475,16 +440,6 @@ pub struct Shown {
     pub copy: Kept,
     /// Its text, or why it cannot be shown.
     pub text: Result<String, String>,
-}
-
-/// A settings file's text, which may hold a secret: `{:?}` never shows it.
-#[derive(Clone, PartialEq)]
-pub struct PrivateText(pub String);
-
-impl fmt::Debug for PrivateText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PrivateText((hidden))")
-    }
 }
 
 impl Job for Backup {
@@ -587,7 +542,7 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
                     "No job settings files were found in {SETTINGS_FOLDER}, so there is nothing to copy (is wickd using another settings folder?)."
                 )));
             }
-            let size = archive(seen, None).len();
+            let size = archive::make_copy(seen, None).len();
             if size > largest(s) {
                 problems.push(Problem::general(format!(
                     "This backup would be {} KiB, more than \"Largest backup\" allows ({} KiB).",
@@ -857,21 +812,6 @@ fn see_shown(settings: &Settings, seen: &Seen, answers: &Answers) -> Option<Show
     Some(Shown { copy, text })
 }
 
-/// A plain copy's text with every secret shown as "(hidden)": a copy made
-/// here has none, but a pasted one may hold anything, and a page never
-/// shows a secret.
-fn without_secrets(text: &str) -> String {
-    secrets_in_copy(text).iter().fold(text.to_string(), |shown, secret| shown.replace(secret.as_str(), wick_core::plan::HIDDEN))
-}
-
-/// Every secret value in a plain copy's settings files, by the same rule
-/// that leaves secrets out of plain copies.
-fn secrets_in_copy(text: &str) -> Vec<String> {
-    let known = Known::now();
-    let copy: Option<Copy> = serde_json::from_str(text).ok();
-    copy.iter().flat_map(|c| &c.files).flat_map(|(id, file)| restored::secret_texts(file, known.secret_keys(id)).0).collect()
-}
-
 /// `ls -1` of the backups folder: copies this page made, and how many
 /// other files are there. Strict: a name that is not a backup name is not a
 /// copy.
@@ -891,252 +831,6 @@ fn parse_list(text: &str) -> (Vec<Kept>, usize) {
     (kept, others)
 }
 
-/// One step in a JSON path: a key of an object, or a place in a list.
-type Path = Vec<Value>;
-
-/// Does this key hold a secret? A key of one of the job's secret fields
-/// always; a key named like a secret when its value is text.
-fn is_secret(key: &str, value: &Value, secret_keys: &[String]) -> bool {
-    let lower = key.to_ascii_lowercase();
-    secret_keys.iter().any(|k| k == key) || (value.is_string() && SECRET_WORDS.iter().any(|word| lower.contains(word)))
-}
-
-/// Take every secret out of a settings file (under `settings` and
-/// `way_settings`, at any depth). Returns where each one was.
-fn strip(file: &mut Value, secret_keys: &[String]) -> Vec<Path> {
-    let mut left_out = Vec::new();
-    for part in ["settings", "way_settings"] {
-        if let Some(inner) = file.get_mut(part) {
-            strip_inside(inner, &mut vec![Value::from(part)], secret_keys, &mut left_out);
-        }
-    }
-    left_out
-}
-
-fn strip_inside(value: &mut Value, at: &mut Path, secret_keys: &[String], left_out: &mut Vec<Path>) {
-    match value {
-        Value::Object(map) => {
-            let secret: Vec<String> = map.iter().filter(|(k, v)| is_secret(k, v, secret_keys)).map(|(k, _)| k.clone()).collect();
-            for key in secret {
-                map.remove(&key);
-                let mut path = at.clone();
-                path.push(Value::from(key));
-                left_out.push(path);
-            }
-            for (key, inner) in map.iter_mut() {
-                at.push(Value::from(key.as_str()));
-                strip_inside(inner, at, secret_keys, left_out);
-                at.pop();
-            }
-        }
-        Value::Array(list) => {
-            for (index, inner) in list.iter_mut().enumerate() {
-                at.push(Value::from(index));
-                strip_inside(inner, at, secret_keys, left_out);
-                at.pop();
-            }
-        }
-        _ => {}
-    }
-}
-
-/// A path as a person reads it: `settings.password`, `settings.peers.0.key`.
-fn path_text(path: &[Value]) -> String {
-    path.iter()
-        .map(|step| match step {
-            Value::String(key) => key.clone(),
-            other => other.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-/// The value at a path, if it is there.
-fn at_path<'a>(value: &'a Value, path: &[Value]) -> Option<&'a Value> {
-    path.iter().try_fold(value, |inner, step| match (inner, step) {
-        (Value::Object(map), Value::String(key)) => map.get(key),
-        (Value::Array(list), Value::Number(n)) => list.get(usize::try_from(n.as_u64()?).ok()?),
-        _ => None,
-    })
-}
-
-/// Put a value back at a path whose last step is an object key.
-fn put_at(value: &mut Value, path: &[Value], new: Value) -> bool {
-    let Some((Value::String(key), parent)) = path.split_last() else { return false };
-    let mut inner = value;
-    for step in parent {
-        inner = match (inner, step) {
-            (Value::Object(map), Value::String(k)) => match map.get_mut(k) {
-                Some(next) => next,
-                None => return false,
-            },
-            (Value::Array(list), Value::Number(n)) => {
-                match n.as_u64().and_then(|n| usize::try_from(n).ok()).and_then(|i| list.get_mut(i)) {
-                    Some(next) => next,
-                    None => return false,
-                }
-            }
-            _ => return false,
-        };
-    }
-    match inner {
-        Value::Object(map) => {
-            map.insert(key.clone(), new);
-            true
-        }
-        _ => false,
-    }
-}
-
-/// What a plain copy would leave out, by job id, as people read it.
-fn leaves_out(seen: &Seen) -> Vec<(String, Vec<String>)> {
-    let known = Known::now();
-    seen.files
-        .iter()
-        .filter_map(|(id, file)| {
-            let mut copy = file.0.clone();
-            let left = strip(&mut copy, known.secret_keys(id));
-            (!left.is_empty()).then(|| (id.clone(), left.iter().map(|p| path_text(p)).collect()))
-        })
-        .collect()
-}
-
-/// A new copy's text: every settings file found, as one JSON document.
-/// With `strip_with` set (the plain way), every secret is taken out and
-/// listed under `left_out`.
-fn archive(seen: &Seen, strip_with: Option<&Known>) -> String {
-    let mut files = serde_json::Map::new();
-    let mut left = serde_json::Map::new();
-    for (id, file) in &seen.files {
-        let mut file = file.0.clone();
-        if let Some(known) = strip_with {
-            let paths = strip(&mut file, known.secret_keys(id));
-            if !paths.is_empty() {
-                left.insert(id.clone(), Value::Array(paths.into_iter().map(Value::Array).collect()));
-            }
-        }
-        files.insert(id.clone(), file);
-    }
-    let mut document = serde_json::Map::new();
-    document.insert("format".into(), Value::from(FORMAT));
-    document.insert("version".into(), Value::from(VERSION));
-    document.insert("made".into(), Value::from(seen.now.clone().unwrap_or_else(|| "unknown".into())));
-    document.insert("files".into(), Value::Object(files));
-    if strip_with.is_some() {
-        document.insert("left_out".into(), Value::Object(left));
-    }
-    serde_json::to_string_pretty(&Value::Object(document)).unwrap_or_default() + "\n"
-}
-
-/// A copy as it is read back. Strict: an unknown key refuses it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Copy {
-    format: String,
-    version: u32,
-    made: String,
-    files: BTreeMap<String, Value>,
-    #[serde(default)]
-    left_out: BTreeMap<String, Vec<Path>>,
-}
-
-/// Check an opened copy, and work out what restoring it would leave in the
-/// waiting room. The whole copy is refused when it is too large, not in
-/// this job's format, or holds anything but settings of jobs this router
-/// knows, each naming one of that job's ways, small enough for wickd to
-/// read, and loading into that job as it is now. A plain copy's left-out
-/// secrets are kept from the files there now, and a file whose secret this
-/// router does not have is refused (it would come back empty).
-fn check_opened(text: &str, current: &[(String, Private)], known: &Known, largest: usize) -> Opened {
-    let refuse = |says: String| Opened { made: "unknown".into(), jobs: Vec::new(), problems: vec![says] };
-    if text.len() > largest {
-        return refuse(format!("it is {} KiB, more than \"Largest backup\" allows ({} KiB).", text.len() / 1024, largest / 1024));
-    }
-    let copy: Copy = match serde_json::from_str(text) {
-        Ok(copy) => copy,
-        Err(e) => return refuse(format!("it is not a backup this page made ({e}).")),
-    };
-    if copy.format != FORMAT || copy.version != VERSION {
-        return refuse(format!("it is not a backup this page can read (format {FORMAT}, version {VERSION})."));
-    }
-    let made = if date::is_utc_time(&copy.made) || copy.made == "unknown" { copy.made.clone() } else { "unknown".into() };
-    let mut opened = Opened { made, ..Opened::default() };
-    for id in copy.left_out.keys() {
-        if !copy.files.contains_key(id) {
-            opened.problems.push(format!("it lists left-out secrets for {}, which it does not hold.", clean(id)));
-        }
-    }
-    for (id, file) in &copy.files {
-        let Some(known_id) = known.ids().find(|k| *k == id.as_str()) else {
-            opened.problems.push(not_a_job(id));
-            continue;
-        };
-        if let Some(problem) = check_file_shape(known_id, file, known) {
-            opened.problems.push(problem);
-            continue;
-        }
-        if known_id == ABOUT.id {
-            // The backup job's own settings stay as they are.
-            continue;
-        }
-        let now = current.iter().find(|(c, _)| c == id).map(|(_, v)| &v.0);
-        let mut file = file.clone();
-        let left = copy.left_out.get(id).map(Vec::as_slice).unwrap_or_default();
-        let mut kept_secrets = 0;
-        for path in left {
-            match now.and_then(|now| at_path(now, path)) {
-                Some(value) if put_at(&mut file, path, value.clone()) => kept_secrets += 1,
-                Some(_) => opened.problems.push(format!("{id}: the left-out {} does not fit the backup.", path_text(path))),
-                None => opened.problems.push(format!(
-                    "{id}: this plain backup left out {}, and this router has none to keep, so it would come back empty. Use a sealed backup, or set it on that job's page first.",
-                    path_text(path)
-                )),
-            }
-        }
-        let text = serde_json::to_string_pretty(&file).unwrap_or_default();
-        if text.len() > LONGEST_SETTINGS_FILE {
-            opened.problems.push(format!("{id}: its settings are larger than wickd reads ({} KiB).", LONGEST_SETTINGS_FILE / 1024));
-            continue;
-        }
-        match restored::compare(known_id, now, &file, known) {
-            Ok(comparison) => {
-                let hidden = restored::secret_texts(&file, known.secret_keys(id));
-                let title = known.title(id);
-                opened.jobs.push(Restoring { id: id.clone(), title, text: PrivateText(text), hidden, comparison, kept_secrets });
-            }
-            Err(why) => opened.problems.push(format!("{id}: its settings cannot be used here: {}", clean_long(&why))),
-        }
-    }
-    opened
-}
-
-/// Why a file in a copy that names no job here is refused. wickd's own
-/// settings get a plain word of their own.
-fn not_a_job(id: &str) -> String {
-    if id == "wickd" {
-        return "it holds wickd's own settings (the admin password, the agents' tokens, where the pages answer). A restore never writes them, so a copy holding them is refused.".to_string();
-    }
-    format!("it holds settings for \"{}\", which is not a job on this router.", clean(id))
-}
-
-/// A settings file must be `{"way": "<one of the job's ways>", "settings":
-/// {...}}`, with `way_settings` beside them if the way has its own.
-fn check_file_shape(id: &str, file: &Value, known: &Known) -> Option<String> {
-    let Value::Object(map) = file else { return Some(format!("{id}: its settings are not a JSON object.")) };
-    if let Some(extra) = map.keys().find(|k| !["way", "settings", "way_settings"].contains(&k.as_str())) {
-        return Some(format!("{id}: it holds \"{}\", which no settings file has.", clean(extra)));
-    }
-    if !map.get("settings").is_some_and(Value::is_object) {
-        return Some(format!("{id}: it has no settings."));
-    }
-    let Some(way) = map.get("way").and_then(Value::as_str) else { return Some(format!("{id}: it names no way.")) };
-    match known.job(id) {
-        Some(job) if job.ways.contains(&way) => None,
-        Some(_) => Some(format!("{id}: this router has no way called \"{}\" for it.", clean(way))),
-        None => Some(format!("{id}: that job is not built on this router, so it has no settings to restore.")),
-    }
-}
-
 /// Text from a file, made safe to repeat in a sentence.
 fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect()
@@ -1144,7 +838,7 @@ fn clean(text: &str) -> String {
 
 /// A longer reason (a job's own refusal), made safe to repeat.
 fn clean_long(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(NAME_MOST * 4).collect()
+    text.chars().filter(|c| !c.is_control()).take(REASON_SHOWN_MOST).collect()
 }
 
 /// The step both ways run to restore: leave the opened copy's settings of
@@ -1435,6 +1129,7 @@ pub fn concept() -> crate::concept::Concept {
 
 #[cfg(test)]
 mod tests {
+    use super::archive::{make_copy, path_text, strip, LONGEST_SETTINGS_FILE};
     use super::*;
     use crate::machine::Machine;
     use crate::simulated::Simulated;
@@ -1593,7 +1288,7 @@ mod tests {
     fn the_archive_never_holds_wickd_json_and_lists_what_it_left_out() {
         let known = Known::now();
         assert!(!known.ids().any(|id| id == "wickd"), "no job is called wickd, so its file is never a path this job builds");
-        let text = archive(&seen_with(vec![("wireless-network", wifi_file())]), Some(&known));
+        let text = make_copy(&seen_with(vec![("wireless-network", wifi_file())]), Some(&known));
         assert!(!text.contains("example-passphrase"));
         assert!(text.contains("\"left_out\"") && text.contains("\"password\""));
         assert!(text.contains("\"made\": \"2026-12-01T00:35:58Z\""));

@@ -34,7 +34,8 @@ use serde_json::Value;
 use wick_core::plan::HIDDEN;
 use wick_core::Field;
 
-use super::{clean, is_secret, Known};
+use super::archive::is_secret;
+use super::{clean, Known};
 
 /// The most characters of one value the page shows.
 const VALUE_SHOWN_MOST: usize = 80;

@@ -108,7 +108,7 @@ impl Way<Backup> for Plain {
 /// Write a plain copy, secrets left out. It is shown whole on the plan
 /// page: what you see is what is kept.
 fn save_step(name: &str, seen: &Seen) -> Step {
-    let copy = super::archive(seen, Some(&super::Known::now()));
+    let copy = super::archive::make_copy(seen, Some(&super::Known::now()));
     Step::new(format!("Write a plain copy of the settings of {} jobs as {name}.json, every secret left out", seen.files.len()))
         .run(Command::program("install", &["-d", "-m", "700", BACKUPS_FOLDER]))
         .run(Command::write_file(&format!("{BACKUPS_FOLDER}/{name}.json"), copy))
