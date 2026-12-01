@@ -173,6 +173,11 @@ are called stations.
     minute of listening at every start, and a forced move when radar is
     heard);
   - **width** (speed only): 15 points off for each doubling.
+  On 2.4 GHz only channels 1, 6 and 11 are ranked (and their 40 MHz
+  pairs): busy time measured on a channel between them undercounts the
+  neighbours whose edges it hears, so it would look quieter than it is,
+  and a network there overlaps two of the three without taking turns with
+  either.
   Balanced takes half of the speed and the stability numbers. 40 MHz on
   2.4 GHz is never suggested while the last survey heard networks on 2.4
   GHz (or when there was no survey): it covers two of the three channels
@@ -398,7 +403,9 @@ Which slice of the air to use. Pick one your neighbours use less. Channels
 marked "radar check" wait at least a minute before sending, and only work
 with a radio that can listen for radar as an access point; the radio's own
 rules (`iw phy`) decide, for the country it follows, and a channel that
-country does not allow is refused, saying so. Expert note: the 802.11
+country does not allow is refused, saying so. A 2.4 GHz channel other
+than 1, 6 or 11 is allowed, but the page and the plan say which of the
+three it overlaps and suggest them instead. Expert note: the 802.11
 channel number; 2.4 GHz 1 to 13 and 5 GHz 36 to 165 are offered, each
 country allows some of them.
 

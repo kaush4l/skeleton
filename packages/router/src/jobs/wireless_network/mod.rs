@@ -1454,6 +1454,11 @@ pub fn notice(old: &Settings, new: &Settings, radio: Option<&RadioRules>) -> Str
     if (new.band, new.width) == (Band::TwoPointFour, 40) && (old.band, old.width) != (new.band, new.width) {
         says.push(format!("Check this: {}. Best channel suggests 20 MHz there.", channel_plan::TWO_FOUR_WIDE));
     }
+    if (old.band, old.channel) != (new.band, new.channel) {
+        if let Some(warning) = channel_plan::off_the_three_warning(new) {
+            says.push(format!("Check this: {warning}"));
+        }
+    }
     if is_radar(radio, new.band, new.channel, new.width) {
         let wait = radar_wait_seconds(radio, new.band, new.channel, new.width);
         says.push(format!(
@@ -1581,6 +1586,9 @@ fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
     }
     if let Some(warning) = country_warning(s, seen) {
         card.push(Node::row(vec![Node::badge("country", Status::Warning), Node::body(warning)]));
+    }
+    if let Some(warning) = channel_plan::off_the_three_warning(s) {
+        card.push(Node::row(vec![Node::badge("overlaps the neighbours", Status::Warning), Node::body(warning)]));
     }
     if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(s, seen).as_ref(), s) {
         card.push(Node::row(vec![Node::badge("slows the neighbours", Status::Warning), Node::body(warning)]));

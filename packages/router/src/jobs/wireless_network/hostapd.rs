@@ -1212,6 +1212,16 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_for_channel_3_says_it_overlaps_1_and_6() {
+        let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "3"), ("width", "20")]);
+        assert!(proposal.is_ready(), "a warning, not a refusal: {:?}", proposal.problems());
+        let notice = proposal.plan().steps[0].notice.clone().unwrap_or_default();
+        assert!(notice.contains("Check this: Channel 3 overlaps 1 and 6") && notice.contains("Use 1, 6 or 11"), "{notice}");
+        let six = propose(&adopted(), &[("band", "2.4"), ("channel", "6"), ("width", "20")]);
+        assert!(!six.plan().steps[0].notice.clone().unwrap_or_default().contains("overlaps"));
+    }
+
+    #[test]
     fn the_us_board_refuses_channel_12_saying_whose_rules_say_so() {
         let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "12"), ("width", "20")]);
         let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();

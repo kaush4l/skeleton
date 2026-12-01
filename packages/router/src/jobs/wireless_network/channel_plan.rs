@@ -59,7 +59,7 @@
 use serde::{Deserialize, Serialize};
 use wick_core::{Parameter, Tuning};
 
-use super::{check_channel, check_radio, radar_wait_seconds, Band, Settings, BLOCKS_80, CHANNELS_2_4, CHANNELS_5, HT_40_MHZ};
+use super::{check_channel, check_radio, radar_wait_seconds, Band, Settings, BLOCKS_80, CHANNELS_5, HT_40_MHZ};
 use crate::programs::iw::{channel_frequency, ChannelLoad, Neighbour, RadioRules, CHANNEL_MHZ};
 
 // ---------------------------------------------------------------------------
@@ -591,7 +591,7 @@ impl Air<'_> {
 
     /// Every block this radio may start a network on, on both bands.
     pub fn blocks(&self) -> Vec<Block> {
-        let two = CHANNELS_2_4.flat_map(|channel| [20, 40].map(|width| Block { band: Band::TwoPointFour, channel, width }));
+        let two = CLEAN_2_4.iter().flat_map(|&channel| [20, 40].map(|width| Block { band: Band::TwoPointFour, channel, width }));
         let five = CHANNELS_5.iter().flat_map(|&channel| WIDTHS_SCORED.map(|width| Block { band: Band::Five, channel, width }));
         two.chain(five).filter(|&b| self.allows(b)).collect()
     }
@@ -601,6 +601,28 @@ impl Air<'_> {
 /// ("Supported Channel Width Set", bits 2 and 3 of the VHT Capabilities
 /// Information field, IEEE 802.11-2020: 1 is 160, 2 is 160 and 80+80).
 pub const VHT_160_MHZ: u32 = 0b1100;
+
+/// The three 2.4 GHz channels that do not overlap each other: a 22 MHz
+/// wide DSSS signal on a 5 MHz raster (IEEE 802.11-2020 clause 15) needs
+/// five channels between neighbours. Only these are ranked: busy time
+/// measured on a channel between them undercounts the neighbours whose
+/// edges it hears, so it looks quieter than it is, and a network there
+/// overlaps two of them without being able to take turns with either.
+pub const CLEAN_2_4: [u32; 3] = [1, 6, 11];
+
+/// The warning for settings on a 2.4 GHz channel other than 1, 6 or 11:
+/// which of them it overlaps. `None` on 5 GHz or on one of the three.
+pub fn off_the_three_warning(s: &Settings) -> Option<String> {
+    if s.band != Band::TwoPointFour || CLEAN_2_4.contains(&s.channel) {
+        return None;
+    }
+    let overlapped: Vec<String> = CLEAN_2_4.iter().filter(|&&clean| clean.abs_diff(s.channel) < 5).map(u32::to_string).collect();
+    Some(format!(
+        "Channel {} overlaps {} without sharing it: neighbours there cannot take turns with this network, so each hears the other as noise. Use 1, 6 or 11 (Best channel ranks them).",
+        s.channel,
+        overlapped.join(" and ")
+    ))
+}
 
 /// Give a candidate its points for a goal.
 pub fn score(mut c: Candidate, w: &Weights, goal: Goal) -> Candidate {
@@ -915,6 +937,32 @@ mod tests {
         list.iter().map(|h| h.name.as_str()).collect()
     }
 
+    /// NET-7's scene: the board's radio on 2.4 GHz only. Networks at -75
+    /// dBm on 1, 6 and 11 (two on 11); the air 70 % busy on 1 and 6 and
+    /// 30 % on 3 and 4, as a listen off the centre of a neighbour reads it
+    /// (it undercounts that neighbour's energy). Made up.
+    #[test]
+    fn on_2_4_ghz_only_the_three_channels_that_do_not_overlap_are_ranked() {
+        let mut radio = board_radio();
+        radio.channels.retain(|c| c.frequency_mhz < 3000);
+        let heard: Vec<Neighbour> = [("One", 2412), ("Six", 2437), ("Eleven", 2462), ("Eleven too", 2462)]
+            .map(|(name, mhz)| network(name, mhz, None, -75))
+            .to_vec();
+        let load = |frequency_mhz, busy| ChannelLoad { frequency_mhz, active_ms: Some(100), busy_ms: Some(busy), ..ChannelLoad::default() };
+        let loads = [load(2412, 70), load(2437, 70), load(2422, 30), load(2427, 30)];
+        let s = Settings { band: Band::TwoPointFour, channel: 11, width: 20, ..Settings::default() };
+        let ranking = rank(&s, &Air { radio: &radio, heard: &heard, loads: &loads });
+        let ranked: Vec<u32> = ranking.best_first.iter().map(|c| c.block.channel).collect();
+        assert!(ranked.iter().all(|c| CLEAN_2_4.contains(c)), "only 1, 6 and 11: {ranked:?}");
+        if let Advice::Move { to, .. } = ranking.advice() {
+            assert!(CLEAN_2_4.contains(&to.block.channel), "{}", ranking.says());
+        }
+        let off = Settings { channel: 3, ..s.clone() };
+        let warning = off_the_three_warning(&off).unwrap_or_default();
+        assert!(warning.contains("Channel 3 overlaps") && warning.contains("1, 6 or 11"), "{warning}");
+        assert_eq!(off_the_three_warning(&s), None);
+    }
+
     #[test]
     fn the_boards_own_air_keeps_channel_149_at_80_mhz_for_speed_and_for_a_balance() {
         let radio = board_radio();
@@ -980,7 +1028,12 @@ mod tests {
             &Settings { band: Band::TwoPointFour, channel: 6, width: 20, ..Settings::default() },
             &Air { radio: &radio, heard: &heard, loads: &[] },
         );
-        let at = |channel: u32| candidate(&ranking, channel, 20).map(|c| (c.sharing.len(), c.overlapping.len()));
+        // Every channel's geometry, ranked or not (only 1, 6 and 11 are ranked).
+        let air = Air { radio: &radio, heard: &heard, loads: &[] };
+        let at = |channel: u32| {
+            let c = air.facts(Block { band: Band::TwoPointFour, channel, width: 20 });
+            Some((c.sharing.len(), c.overlapping.len()))
+        };
         assert_eq!(at(3), Some((1, 0)), "channel 3 is its own channel: they take turns");
         for channel in [1, 2, 4, 5, 6, 7] {
             assert_eq!(at(channel), Some((0, 1)), "channel {channel} is within 4 of 3");
