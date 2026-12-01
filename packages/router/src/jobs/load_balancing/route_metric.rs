@@ -12,14 +12,16 @@
 //!
 //! What it reads: NetworkManager's device list (which interfaces could be
 //! uplinks, and their profiles), each profile's route cost
-//! (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric
-//! connection show <profile>`), the IPv4 routes (each uplink's road to the
+//! (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric,
+//! ipv6.route-metric connection show <profile>`), the IPv4 routes (each uplink's road to the
 //! internet, and the shared road), the multipath hash setting
 //! (`/proc/sys/net/ipv4/fib_multipath_hash_policy`) and, when the owner
 //! turns it on, the internet check through each uplink.
 //!
 //! What Apply does: one step per uplink whose cost changes, `nmcli connection
-//! modify <profile> ipv4.route-metric <cost>` and, when it is connected,
+//! modify <profile> ipv4.route-metric <cost> ipv6.route-metric <cost>` (the
+//! same cost for both families, so IPv6 fails over in the same order as
+//! IPv4; row 78) and, when it is connected,
 //! `nmcli device reapply <interface>` (the new cost without bringing it
 //! down); undo sets the cost back as it was read (`""` for NetworkManager's
 //! default) and reapplies. Sharing is one step: `sysctl -w
@@ -64,7 +66,7 @@ pub const WAY: WayAbout = WayAbout {
     ],
     changes: &[
         Change::high(
-            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.route-metric", "?"] },
+            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.route-metric", "?", "ipv6.route-metric", "?"] },
             "changes an uplink's cost: which uplink carries the traffic",
         ),
         Change::high(
@@ -116,6 +118,9 @@ pub struct Facts {
     pub profiles: BTreeMap<String, String>,
     /// Each profile's cost as read (`-1`: NetworkManager's default).
     pub costs: BTreeMap<String, i64>,
+    /// Each profile's IPv6 route cost as read (`-1`: NetworkManager's
+    /// default), set to the same cost as IPv4's.
+    pub costs_v6: BTreeMap<String, i64>,
     /// Interfaces NetworkManager has connected now.
     pub connected: Vec<String>,
     /// The shared road this page made, if it is there.
@@ -226,7 +231,11 @@ impl Way<LoadBalancing> for RouteMetric {
         for (interface, profile) in &facts.profiles {
             match answers.get(&nmcli::show(nmcli::METRIC_FIELDS, profile)) {
                 Some(Answer::Text(text)) => {
-                    let cost = nmcli::parse_fields(text).get("ipv4.route-metric").and_then(|m| m.trim().parse::<i64>().ok());
+                    let fields = nmcli::parse_fields(text);
+                    let cost = fields.get("ipv4.route-metric").and_then(|m| m.trim().parse::<i64>().ok());
+                    if let Some(cost_v6) = fields.get("ipv6.route-metric").and_then(|m| m.trim().parse::<i64>().ok()) {
+                        facts.costs_v6.insert(profile.clone(), cost_v6);
+                    }
                     if let Some(cost) = cost {
                         facts.costs.insert(profile.clone(), cost);
                         if let Some(uplink) = seen.uplinks.iter_mut().find(|u| &u.interface == interface) {
@@ -302,7 +311,7 @@ impl Way<LoadBalancing> for RouteMetric {
                     "uplinks",
                     format!("{} has no NetworkManager profile yet (a cable port gets one when a cable is first plugged in), so its cost cannot be set.", member.interface),
                 )),
-                Some(profile) if !facts.costs.contains_key(profile) => {
+                Some(profile) if !facts.costs.contains_key(profile) || !facts.costs_v6.contains_key(profile) => {
                     problems.push(Problem::about("uplinks", format!("The cost of {profile} could not be read, so a change could not be undone exactly.")));
                 }
                 Some(_) => {}
@@ -316,21 +325,23 @@ impl Way<LoadBalancing> for RouteMetric {
         for (place, member) in super::working_order(new, seen).into_iter().enumerate() {
             let interface = member.interface.as_str();
             let (Some(profile), wanted) = (facts.profiles.get(interface), cost(new, place)) else { continue };
-            let Some(&now) = facts.costs.get(profile) else { continue };
-            if now == wanted {
+            let (Some(&now), Some(&now_v6)) = (facts.costs.get(profile), facts.costs_v6.get(profile)) else { continue };
+            if now == wanted && now_v6 == wanted {
                 continue;
             }
-            let modify = |value: String| {
-                Command::program_with("nmcli", ["connection", "modify", profile, "ipv4.route-metric", &value].map(String::from).to_vec())
+            let modify = |v4: String, v6: String| {
+                let args = ["connection", "modify", profile, "ipv4.route-metric", &v4, "ipv6.route-metric", &v6];
+                Command::program_with("nmcli", args.map(String::from).to_vec())
             };
+            let as_read = |cost: i64| if cost < 0 { String::new() } else { cost.to_string() };
             let reapply = Command::program_with("nmcli", vec!["device".into(), "reapply".into(), interface.to_string()]);
-            let mut step =
-                Step::new(format!("Make {interface} uplink number {} (cost {wanted})", place + 1)).run(modify(wanted.to_string()));
+            let mut step = Step::new(format!("Make {interface} uplink number {} (cost {wanted}, IPv4 and IPv6)", place + 1))
+                .run(modify(wanted.to_string(), wanted.to_string()));
             let connected = facts.connected.iter().any(|c| c == interface);
             if connected {
                 step = step.run(reapply.clone());
             }
-            step = step.undo(modify(if now < 0 { String::new() } else { now.to_string() }));
+            step = step.undo(modify(as_read(now), as_read(now_v6)));
             if connected {
                 step = step.undo(reapply);
             }
@@ -535,9 +546,12 @@ mod tests {
         let step = &proposal.plan().steps[0];
         assert_eq!(
             shown(&step.commands),
-            ["nmcli connection modify guest-a9000 ipv4.route-metric 100", "nmcli device reapply wlx020000000a90"]
+            ["nmcli connection modify guest-a9000 ipv4.route-metric 100 ipv6.route-metric 100", "nmcli device reapply wlx020000000a90"]
         );
-        assert_eq!(shown(&step.undo), ["nmcli connection modify guest-a9000 ipv4.route-metric ''", "nmcli device reapply wlx020000000a90"]);
+        assert_eq!(
+            shown(&step.undo),
+            ["nmcli connection modify guest-a9000 ipv4.route-metric '' ipv6.route-metric ''", "nmcli device reapply wlx020000000a90"]
+        );
         assert_eq!(proposal.impact(), Impact::High);
     }
 
@@ -595,7 +609,9 @@ mod tests {
         let answer = move |way: &WayAbout, look: &Look| match look {
             _ if look == &nmcli::device_list() => Answer::Text(devices.into()),
             _ if look == &ip::routes_v4() => Answer::Text(routes.clone()),
-            _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => Answer::Text("ipv4.route-metric:-1\n".into()),
+            _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => {
+                Answer::Text("ipv4.route-metric:-1\nipv6.route-metric:-1\n".into())
+            }
             _ if look == &Look::file(health_checks::STATE) => health.clone().map_or(Answer::NoSuchFile, Answer::Text),
             _ if look == &Look::file(HASH_POLICY) && !hash_readable => Answer::Failed("Permission denied".into()),
             // end0 has an address of its own from its provider (synthetic).
@@ -623,15 +639,24 @@ mod tests {
         let proposal = propose(&concept, &[("uplinks", "wlx020000000a90\nend0")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let commands: Vec<String> = proposal.plan().steps.iter().flat_map(|s| shown(&s.commands)).collect();
-        assert!(commands.contains(&"nmcli connection modify wired-uplink ipv4.route-metric 100".to_string()), "{commands:?}");
-        assert!(commands.contains(&"nmcli connection modify guest-a9000 ipv4.route-metric 200".to_string()), "{commands:?}");
+        assert!(
+            commands.contains(&"nmcli connection modify wired-uplink ipv4.route-metric 100 ipv6.route-metric 100".to_string()),
+            "{commands:?}"
+        );
+        assert!(
+            commands.contains(&"nmcli connection modify guest-a9000 ipv4.route-metric 200 ipv6.route-metric 200".to_string()),
+            "{commands:?}"
+        );
         assert!(proposal.plan().steps.iter().any(|s| s.notice.as_deref().is_some_and(|n| n.contains("internet is dead"))));
         let page = concept.page().labels().join("\n");
         assert!(page.contains("down (uplink-router)") && page.contains("taken out"), "{page}");
         let healthy = two_uplinks_with_health(false, Some(health_file("up")));
         let commands: Vec<String> =
             propose(&healthy, &[("uplinks", "wlx020000000a90\nend0")]).plan().steps.iter().flat_map(|s| shown(&s.commands)).collect();
-        assert!(commands.contains(&"nmcli connection modify wired-uplink ipv4.route-metric 200".to_string()), "the owner's order stands");
+        assert!(
+            commands.contains(&"nmcli connection modify wired-uplink ipv4.route-metric 200 ipv6.route-metric 200".to_string()),
+            "the owner's order stands"
+        );
     }
 
     #[test]
@@ -703,7 +728,7 @@ mod tests {
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 4, "two costs, the roads back and the shared road");
-        assert_eq!(shown(&steps[1].commands)[0], "nmcli connection modify wired-uplink ipv4.route-metric 200");
+        assert_eq!(shown(&steps[1].commands)[0], "nmcli connection modify wired-uplink ipv4.route-metric 200 ipv6.route-metric 200");
         assert_eq!(
             shown(&steps[3].commands),
             [

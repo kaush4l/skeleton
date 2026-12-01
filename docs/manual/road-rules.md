@@ -41,6 +41,9 @@ range of numbers, 10000 to 19999.
 - **Reverse-path check.** With rules by sender, replies may come back on
   another road than the kernel expects; a strict check (`rp_filter` 1) drops
   them. Loose (2) is the usual setting with policy routing; the board's is 2.
+  The kernel uses the larger of `conf/all` and the interface's own value
+  (ip-sysctl.rst, "rp_filter"), so the page reads both, for each uplink
+  and each interface a rule arrives on, and names the strict ones (NW-11).
 
 ## The ways
 
@@ -55,7 +58,9 @@ the rules when the router restarts.
 - Needs: `ip` (`apt install iproute2`).
 - Reads: `ip -j rule` and `ip -j -6 rule`, `ip -j -4 route show table all`
   and `ip -j -6 route show table all` (which maps have roads), `ip -j addr`
-  (interface names) and `/proc/sys/net/ipv4/conf/all/rp_filter`.
+  (interface names), `/proc/sys/net/ipv4/conf/all/rp_filter`, and
+  `/proc/sys/net/ipv4/conf/<interface>/rp_filter` for each uplink and each
+  `iif` a rule names.
 - A rule in wick's range that uses something this page does not write
   (`uidrange`, `ipproto`, `not`, `suppress_prefixlength`...) is refused,
   never changed or removed.

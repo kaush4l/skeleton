@@ -290,6 +290,11 @@ pub struct Seen {
     pub interfaces: Vec<String>,
     /// `net.ipv4.conf.all.rp_filter`: 1 is strict, 2 loose.
     pub reverse_path_filter: Option<u8>,
+    /// The connections the roads to the internet leave by.
+    pub uplinks: Vec<String>,
+    /// The check the kernel uses on each uplink and each interface a rule
+    /// arrives on: the larger of `all` and the interface's own (NW-11).
+    pub reverse_path_by: Vec<(String, u8)>,
     /// Both rule lists could be read: only then is a missing rule a fact.
     pub rules_read: bool,
     /// Both families' routes could be read: only then is an empty table a fact.
@@ -299,6 +304,30 @@ pub struct Seen {
     pub marked: Option<Vec<String>>,
     pub source: String,
     pub notes: Vec<String>,
+}
+
+impl Seen {
+    /// The interfaces whose own reverse-path setting counts: each uplink and
+    /// each interface a rule arrives on (`iif`), once each.
+    pub fn checked_interfaces(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for name in self.uplinks.iter().chain(self.rules.iter().filter_map(|r| r.iif.as_ref())) {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        out
+    }
+
+    /// Where the check is strict: `all` itself, or each interface whose
+    /// larger value is 1 (the kernel's rule, ip-sysctl.rst "rp_filter").
+    pub fn strict_interfaces(&self) -> Vec<String> {
+        let mut strict: Vec<String> = self.reverse_path_by.iter().filter(|(_, v)| *v == 1).map(|(i, _)| i.clone()).collect();
+        if self.reverse_path_by.is_empty() && self.reverse_path_filter == Some(1) {
+            strict.push("every interface (conf/all)".into());
+        }
+        strict
+    }
 }
 
 impl Seen {
@@ -537,10 +566,11 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     more.push(Node::link("The gatekeeper's roads by port or protocol", Action::open("gatekeeper")));
     more.push(Node::heading("Worth knowing"));
-    if seen.reverse_path_filter == Some(1) && s.rules.iter().any(|r| r.from.is_some()) {
+    let strict = seen.strict_interfaces();
+    if !strict.is_empty() && s.rules.iter().any(|r| r.from.is_some()) {
         more.push(Node::row(vec![
             Node::badge("strict check", Status::Warning),
-            Node::body("The kernel's reverse-path check is strict (rp_filter 1): replies that come back on another road than the one their sender would use are dropped. With rules by sender, loose (2) is usually needed."),
+            Node::body(format!("The kernel's reverse-path check is strict (rp_filter 1) on {}: replies that come back on another road than the one their sender would use are dropped. With rules by sender, loose (2) is usually needed.", strict.join(", "))),
         ]));
     }
     more.push(Node::body("A road map with no road for a packet lets it fall through to the next rule (in the end, the main map). \"else block\" stops it instead: use it for traffic that must never leave any other way."));

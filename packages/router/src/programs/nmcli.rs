@@ -95,7 +95,7 @@ pub const HOME_FIELDS: &str = "connection.id,connection.uuid,connection.interfac
 pub const READ_HOME: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", HOME_FIELDS, "connection", "show", "*"] };
 
 /// A profile's route cost (`-1`: NetworkManager's default for its kind).
-pub const METRIC_FIELDS: &str = "connection.id,connection.interface-name,ipv4.route-metric";
+pub const METRIC_FIELDS: &str = "connection.id,connection.interface-name,ipv4.route-metric,ipv6.route-metric";
 
 pub const READ_METRIC: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", METRIC_FIELDS, "connection", "show", "*"] };
 

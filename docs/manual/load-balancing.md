@@ -18,7 +18,9 @@ Never packet by packet: that would scramble every conversation.
   goes down; the next cheapest then carries everything at once. So failover is
   just "give the preferred uplink the lowest cost". NetworkManager keeps each
   uplink's cost in its profile (`ipv4.route-metric`; -1 means its default,
-  100 for a Wi-Fi uplink on the board).
+  100 for a Wi-Fi uplink on the board). wick gives IPv6 the same cost
+  (`ipv6.route-metric`), so an uplink with IPv6 fails over in the same
+  order; sharing (below) is IPv4 only.
 - **Sharing (per flow).** One more default route, cheaper than all, with
   several next hops and a weight each (weighted ECMP:
   `ip route replace default ... nexthop via A dev X weight 2 nexthop via B dev
@@ -72,7 +74,7 @@ again when an uplink's next router changes.
   (`apt install iproute2`).
 - Reads: NetworkManager's device list (cable ports and Wi-Fi radios it
   manages, and their profiles), each profile's cost
-  (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric connection show <profile>`),
+  (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric,ipv6.route-metric connection show <profile>`),
   `ip -j -4 route show table all` (each uplink's road, and the shared road),
   `/proc/sys/net/ipv4/fib_multipath_hash_policy`, the health checks' results
   file `/var/lib/wick/health/state.json`, and, only when you turn it
@@ -183,9 +185,9 @@ parameter `first_source_rule`.
 Every step is **high impact**: it changes which uplink carries the traffic.
 
 For each listed uplink whose cost changes, one step:
-`nmcli connection modify <profile> ipv4.route-metric <cost>`, then, when it
+`nmcli connection modify <profile> ipv4.route-metric <cost> ipv6.route-metric <cost>`, then, when it
 is connected, `nmcli device reapply <interface>` (the new cost without
-bringing it down). Undo sets the cost back as it was read (`''` puts back
+bringing it down). Undo sets both costs back as they were read (`''` puts back
 NetworkManager's default; whether nmcli 1.46 takes `''` for that is
 unverified on the board) and reapplies.
 

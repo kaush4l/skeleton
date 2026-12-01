@@ -3,7 +3,10 @@
 //! What it reads: `ip -j rule` and `ip -j -6 rule` (the two rule lists),
 //! `ip -j -4 route show table all` and `ip -j -6 route show table all`
 //! (which road maps have roads), `ip -j addr` (interface names),
-//! `/proc/sys/net/ipv4/conf/all/rp_filter` (the reverse-path check) and
+//! `/proc/sys/net/ipv4/conf/all/rp_filter` (the reverse-path check), then
+//! `conf/<interface>/rp_filter` for each uplink and each interface a rule
+//! arrives on (the kernel uses the larger of `all` and the interface's own,
+//! Linux `Documentation/networking/ip-sysctl.rst`, "rp_filter"; NW-11), and
 //! `nft -j list ruleset` (which roads the gatekeeper marks now, by its
 //! rules' reasons; it needs root, and without it the page says not known).
 //!
@@ -33,6 +36,14 @@ use crate::programs::nft;
 
 /// The kernel's reverse-path check for every interface.
 const RP_FILTER: &str = "/proc/sys/net/ipv4/conf/all/rp_filter";
+
+/// One interface's own reverse-path setting.
+const RP_FILTER_OF: &str = "/proc/sys/net/ipv4/conf/*/rp_filter";
+
+/// `/proc/sys/net/ipv4/conf/<interface>/rp_filter`, for a checked name.
+fn rp_filter_of(interface: &str) -> Option<Look> {
+    crate::net::is_interface_name(interface).then(|| Look::file(&RP_FILTER_OF.replace('*', interface)))
+}
 
 /// Fields `ip -j rule` prints that this way does not model: a rule with any
 /// of them is not wick's to change.
@@ -64,6 +75,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ROUTES_V6,
         ip::READ_ADDRESSES,
         Allow::File { path: RP_FILTER },
+        Allow::File { path: RP_FILTER_OF },
         nft::READ_RULESET,
     ],
     changes: &[
@@ -220,8 +232,12 @@ impl Way<RoadRules> for Iproute2Rules {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        vec![ip::rules_v4(), ip::rules_v6(), ip::routes_v4(), ip::routes_v6(), ip::addresses(), Look::file(RP_FILTER), nft::ruleset()]
+    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Look> {
+        let mut looks =
+            vec![ip::rules_v4(), ip::rules_v6(), ip::routes_v4(), ip::routes_v6(), ip::addresses(), Look::file(RP_FILTER), nft::ruleset()];
+        // Second round: each uplink's and each arriving interface's own.
+        looks.extend(seen.checked_interfaces().iter().filter_map(|i| rp_filter_of(i)));
+        looks
     }
 
     fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
@@ -267,6 +283,15 @@ impl Way<RoadRules> for Iproute2Rules {
             .map(|i| i.ifname)
             .collect();
         seen.reverse_path_filter = answers.text(&Look::file(RP_FILTER)).and_then(|t| t.trim().parse().ok());
+        let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
+        seen.uplinks = ip::uplinks(&routes);
+        for interface in seen.checked_interfaces() {
+            let own: Option<u8> = rp_filter_of(&interface).and_then(|l| answers.text(&l)).and_then(|t| t.trim().parse().ok());
+            // The kernel uses the larger of `all` and the interface's own.
+            if let Some(used) = own.max(seen.reverse_path_filter).filter(|_| own.is_some()) {
+                seen.reverse_path_by.push((interface, used));
+            }
+        }
         seen.marked = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok()).map(|ruleset| {
             let marks = ruleset.rules_of(nft::FAMILY, crate::firewall::GUARD_TABLE).filter(|r| r.chain == "marks");
             let mut roads: Vec<String> = marks.filter_map(|r| r.comment.clone()).collect();
@@ -425,6 +450,38 @@ mod tests {
         assert_eq!(shown(&proposal.plan().steps[1].commands), ["ip rule add priority 10031 fwmark 0x02000000/0x07000000 unreachable"]);
         let page = adopted().page().labels().join("\n");
         assert!(page.contains("The gatekeeper marks no road now."), "{page}");
+    }
+
+    /// Ask this way's questions round by round, as the concept does.
+    fn seen_with(answer: &dyn Fn(&Look) -> Answer) -> Seen {
+        let (mut answers, mut seen) = (Answers::new(), Seen::default());
+        for _ in 0..wick_core::LOOK_ROUNDS {
+            for look in Iproute2Rules.looks(&Settings::default(), &(), &seen, &()) {
+                assert!(wick_core::reach::check_look(&WAY, &look).is_ok(), "{} is declared", look.shown());
+                answers.insert(look.clone(), answer(&look));
+            }
+            seen = Iproute2Rules.see(&Settings::default(), &(), &answers).0;
+        }
+        seen
+    }
+
+    #[test]
+    fn a_strict_uplink_is_found_even_when_conf_all_is_off_nw_11() {
+        let board = Simulated::new();
+        let board = &board;
+        let file = |all: &'static str, uplink: &'static str| {
+            move |look: &Look| match look {
+                Look::File { path } if path == RP_FILTER => Answer::Text(format!("{all}\n")),
+                Look::File { path } if path == "/proc/sys/net/ipv4/conf/wlx020000000a90/rp_filter" => Answer::Text(format!("{uplink}\n")),
+                _ => board.look(&WAY, look),
+            }
+        };
+        let seen = seen_with(&file("0", "1"));
+        assert_eq!(seen.uplinks, ["wlx020000000a90"]);
+        assert_eq!(seen.strict_interfaces(), ["wlx020000000a90"], "the interface's own 1 wins over all's 0");
+        assert!(seen_with(&file("2", "1")).strict_interfaces().is_empty(), "the larger, loose 2, is used");
+        assert_eq!(seen_with(&file("1", "2")).strict_interfaces(), Vec::<String>::new(), "all 1, the uplink's own 2: loose there");
+        assert_eq!(seen_with(&file("1", "1")).strict_interfaces(), ["wlx020000000a90"]);
     }
 
     #[test]
