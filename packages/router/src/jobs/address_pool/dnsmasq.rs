@@ -11,7 +11,10 @@
 //!
 //! - `/etc/wick-dnsmasq/<if>.conf`: the interface, the range and the lease
 //!   time; the lease file and the fixed-address file it uses; two lines that
-//!   make dnsmasq ignore a device calling itself `wpad`.
+//!   make dnsmasq ignore a device calling itself `wpad`; then the owner's
+//!   DHCP options for this network ([`super::options`]). It is checked first:
+//!   a copy, `/etc/wick-dnsmasq/<if>.check`, goes through `dnsmasq --test`
+//!   before the real file is written (docs/writing-a-job.md, rule 11).
 //! - `/etc/wick-dnsmasq/<if>.hosts`: one fixed address per line
 //!   (`<mac>,<address>[,<name>]`, dnsmasq's `dhcp-hostsfile`), which dnsmasq
 //!   re-reads when it gets SIGHUP (`systemctl reload`), without dropping
@@ -25,6 +28,15 @@
 //!
 //! Like NetworkManager's shared mode, this dnsmasq also answers name lookups
 //! on the home network, passing them on to the router's own resolver.
+//!
+//! **Handed over from NetworkManager** ([`super::handover`]): on a bridge
+//! NetworkManager still shares (it keeps the bridge, the NAT, the names and
+//! the IPv6 announcements), its drop-in `wick-no-pool-<if>.conf` makes
+//! NetworkManager's dnsmasq ignore DHCP there, and this dnsmasq lends the
+//! addresses only: `port=0` (no name server: NetworkManager's answers on the
+//! router's address), so it must name that name server itself
+//! (`dhcp-option=option:dns-server,<router>`): dnsmasq names itself only
+//! when it answers names on port 53.
 //!
 //! What Apply does: a change to the range or the lease time writes the
 //! configuration and restarts this dnsmasq (high impact: devices asking for
@@ -42,15 +54,21 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
+use super::options::{self, DhcpOption};
 use super::{AddressPool, Fixed, Seen, Settings};
 use crate::net::{is_interface_name, Cidr};
-use crate::programs::{dnsmasq, hostname, ip, nmcli, systemctl};
+use crate::programs::{dnsmasq, hostapd, hostname, ip, iw, nmcli, systemctl};
 
 /// The home bridge this way serves, when the settings name none.
 const DEFAULT_INTERFACE: &str = nmcli::HOME_BRIDGE;
 
 /// The unit every instance runs from. The owner installs it (a need).
-const UNIT_FILE: &str = "/etc/systemd/system/wick-dnsmasq@.service";
+pub const UNIT_FILE: &str = "/etc/systemd/system/wick-dnsmasq@.service";
+
+/// The lease file this dnsmasq keeps, per interface. The handover writes
+/// NetworkManager's leases there before it starts, so devices keep their
+/// addresses.
+pub const OWN_LEASES: &str = "/var/lib/wick-dnsmasq/*.leases";
 
 pub const WAY: WayAbout = WayAbout {
     job: "address-pool",
@@ -63,19 +81,46 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: "/etc/wick-dnsmasq/*.conf" },
         dnsmasq::READ_OWN_FIXED_ADDRESSES,
         hostname::READ,
-        Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "wick-dnsmasq@*.service"] },
+        dnsmasq::READ_POOL_UNIT,
+        dnsmasq::READ_NO_POOL,
+        // What the handover from NetworkManager reads (super::handover):
+        // the shared profile, its access points, its leases, the fixed
+        // addresses and options it leaves, and wick's drop-in.
+        nmcli::READ_PROFILE,
+        iw::READ_DEVICES,
+        dnsmasq::READ_LEASES,
+        dnsmasq::READ_FIXED_ADDRESSES,
+        dnsmasq::READ_OPTIONS,
+        dnsmasq::READ_DROP_IN,
     ],
     changes: &[
-        Change::high(Allow::File { path: "/etc/wick-dnsmasq/*.conf" }, "sets the range and lease time every device gets"),
-        Change::high(
-            Allow::Program { program: "systemctl", args: &["restart", "wick-dnsmasq@*.service"] },
-            "restarts the address pool: devices asking for an address wait a few seconds",
+        Change::low(Allow::File { path: "/etc/wick-dnsmasq/*.check" }, "writes a copy of the settings for dnsmasq to check; nothing uses it"),
+        Change::low(
+            Allow::Program { program: "dnsmasq", args: &["--test", "--conf-file=/etc/wick-dnsmasq/*.check"] },
+            "checks the copy's spelling; it changes nothing",
         ),
+        Change::high(Allow::File { path: "/etc/wick-dnsmasq/*.conf" }, "sets the range, lease time and options every device gets"),
+        dnsmasq::RESTART_POOL_UNIT,
         Change::low(Allow::File { path: dnsmasq::OWN_FIXED_ADDRESSES }, "writes the fixed-address list; nothing reads it until a reload"),
         Change::low(
             Allow::Program { program: "systemctl", args: &["reload", "wick-dnsmasq@*.service"] },
             "makes dnsmasq re-read its fixed-address list; nobody is dropped",
         ),
+        // The handover from NetworkManager's shared mode (super::handover).
+        Change::high(
+            Allow::File { path: OWN_LEASES },
+            "carries the addresses lent now over to this dnsmasq, which reads them when it starts",
+        ),
+        dnsmasq::WRITE_NO_POOL,
+        Change::low(
+            Allow::File { path: dnsmasq::FIXED_ADDRESSES },
+            "removes the NetworkManager way's fixed-address list; its dnsmasq forgets it when the home network restarts",
+        ),
+        dnsmasq::WRITE_OPTIONS,
+        nmcli::BRING_UP,
+        hostapd::RESTART,
+        dnsmasq::ENABLE_POOL_UNIT,
+        dnsmasq::DISABLE_POOL_UNIT,
     ],
     needs: &[
         Need { thing: Thing::Program("dnsmasq"), why: "is the address pool", install: "apt install dnsmasq-base" },
@@ -108,17 +153,33 @@ impl Own {
     }
 }
 
-/// What only this way needs to know: its two files as they are now, and
-/// whether its dnsmasq runs.
+/// What only this way needs to know: its two files as they are now,
+/// whether its dnsmasq runs, and whether NetworkManager still shares the
+/// bridge with its pool handed over (its no-pool drop-in is there).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     pub conf: Option<String>,
     pub hosts: Option<String>,
     pub running: bool,
+    pub handed_over: bool,
 }
 
 fn conf_path(interface: &str) -> String {
     format!("/etc/wick-dnsmasq/{interface}.conf")
+}
+
+fn check_path(interface: &str) -> String {
+    format!("/etc/wick-dnsmasq/{interface}.check")
+}
+
+/// `dnsmasq --test --conf-file=/etc/wick-dnsmasq/<if>.check`
+pub fn check(interface: &str) -> Command {
+    Command::program_with("dnsmasq", vec!["--test".into(), format!("--conf-file={}", check_path(interface))])
+}
+
+/// The lease file of this dnsmasq on one interface.
+pub fn own_leases_path(interface: &str) -> String {
+    OWN_LEASES.replace('*', interface)
 }
 
 /// The fixed-address file other jobs read too (`programs::dnsmasq`).
@@ -127,11 +188,11 @@ fn hosts_path(interface: &str) -> String {
 }
 
 fn unit(interface: &str) -> String {
-    format!("wick-dnsmasq@{interface}.service")
+    dnsmasq::pool_unit(interface)
 }
 
 fn state(interface: &str) -> Look {
-    systemctl::active_state(&unit(interface))
+    dnsmasq::pool_unit_state(interface)
 }
 
 impl Way<AddressPool> for Dnsmasq {
@@ -151,6 +212,7 @@ impl Way<AddressPool> for Dnsmasq {
             dnsmasq::own_leases(interface),
             hostname::look(),
             state(interface),
+            Look::file(&dnsmasq::no_pool(interface)),
         ]
     }
 
@@ -192,6 +254,7 @@ impl Way<AddressPool> for Dnsmasq {
         }
         seen.router_names = hostname::router_names(answers.text(&hostname::look()));
         facts.running = systemctl::running(answers.get(&state(interface))) == Some(true);
+        facts.handed_over = matches!(answers.get(&Look::file(&dnsmasq::no_pool(interface))), Some(Answer::Text(_)));
         (seen, facts)
     }
 
@@ -199,10 +262,17 @@ impl Way<AddressPool> for Dnsmasq {
         facts.running
     }
 
-    fn adopt(&self, seen: &Seen, _facts: &Facts) -> (Settings, Own) {
+    fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
         let (first, last) = seen.range.map_or((None, None), |(a, b)| (Some(a), Some(b)));
-        let settings =
-            Settings { first, last, lease_seconds: seen.lease_seconds.unwrap_or(0), fixed: seen.fixed.clone(), tuning: Default::default() };
+        let options = facts.conf.as_deref().unwrap_or_default().lines().filter_map(options::from_dnsmasq_line).collect();
+        let settings = Settings {
+            first,
+            last,
+            lease_seconds: seen.lease_seconds.unwrap_or(0),
+            fixed: seen.fixed.clone(),
+            options,
+            tuning: Default::default(),
+        };
         (settings, Own { interface: DEFAULT_INTERFACE.to_string() })
     }
 
@@ -219,16 +289,17 @@ impl Way<AddressPool> for Dnsmasq {
         Vec::new()
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Plan {
+    fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         let interface = own.interface();
-        let (Some(first), Some(last)) = (new.first, new.last) else { return Plan::empty() };
-        let conf = conf_file(interface, first, last, new.lease_seconds);
+        let Some(conf) = conf_text(interface, new, handed_over_router(seen, facts)) else { return Plan::empty() };
         let hosts = hosts_file(&new.fixed);
         let conf_changes = facts.conf.as_deref() != Some(conf.as_str());
         let hosts_changes = facts.hosts.as_deref() != Some(hosts.as_str());
         let service = unit(interface);
         if conf_changes {
             let mut step = Step::new(format!("Write the pool's settings for {interface} and restart its dnsmasq"))
+                .run(Command::write_file(&check_path(interface), conf.clone()))
+                .run(check(interface))
                 .run(Command::write_file(&conf_path(interface), conf));
             if hosts_changes {
                 step = step.run(Command::write_file(&hosts_path(interface), hosts));
@@ -250,8 +321,49 @@ impl Way<AddressPool> for Dnsmasq {
     }
 }
 
-/// The configuration for one interface. Every value is a checked type (an
-/// interface name, two IPv4 addresses, a number).
+/// The router's address on the bridge, when NetworkManager still answers
+/// names there because the pool was handed over to this way.
+fn handed_over_router(seen: &Seen, facts: &Facts) -> Option<Ipv4Addr> {
+    match (facts.handed_over, seen.home.map(|h| h.address)) {
+        (true, Some(IpAddr::V4(router))) => Some(router),
+        _ => None,
+    }
+}
+
+/// The configuration for one interface, from the settings: `None` without
+/// a range (this way has none of its own). With `names_by` (the router's
+/// address, when NetworkManager's dnsmasq answers names on the bridge) this
+/// dnsmasq lends addresses only and names that name server itself.
+pub fn conf_text(interface: &str, new: &Settings, names_by: Option<Ipv4Addr>) -> Option<String> {
+    let (first, last) = (new.first?, new.last?);
+    let mut text = conf_file(interface, first, last, new.lease_seconds);
+    if let Some(router) = names_by {
+        text.push_str(
+            "# NetworkManager's dnsmasq answers names here; this one lends addresses only (wick-no-pool drop-in).
+",
+        );
+        text.push_str(
+            "port=0
+",
+        );
+        let owners_own = new.options.iter().any(|o| o.network.as_str() == interface && matches!(o.says, options::Says::NameServers(_)));
+        if !owners_own {
+            text.push_str(&format!(
+                "dhcp-option=option:dns-server,{router}
+"
+            ));
+        }
+    }
+    let mine: Vec<&DhcpOption> = new.options.iter().filter(|o| o.network.as_str() == interface).collect();
+    for option in mine {
+        text.push_str(&option.dnsmasq_line());
+        text.push('\n');
+    }
+    Some(text)
+}
+
+/// The configuration's first lines for one interface. Every value is a
+/// checked type (an interface name, two IPv4 addresses, a number).
 fn conf_file(interface: &str, first: Ipv4Addr, last: Ipv4Addr, lease_seconds: u32) -> String {
     let range = if lease_seconds == 0 { format!("{first},{last}") } else { format!("{first},{last},{lease_seconds}") };
     [
@@ -270,7 +382,7 @@ fn conf_file(interface: &str, first: Ipv4Addr, last: Ipv4Addr, lease_seconds: u3
 }
 
 /// The fixed-address list: one `<mac>,<address>[,<name>]` per line.
-fn hosts_file(fixed: &[Fixed]) -> String {
+pub fn hosts_file(fixed: &[Fixed]) -> String {
     fixed.iter().map(|f| f.dhcp_host() + "\n").collect()
 }
 
@@ -378,6 +490,62 @@ mod tests {
         let ways = concept.ways();
         let mine = ways.iter().find(|w| w.about.id == "dnsmasq");
         assert!(mine.is_some_and(|w| w.missing.iter().any(|n| n.install.contains("wick-dnsmasq@.service"))));
+    }
+
+    #[test]
+    fn options_go_into_its_own_file_checked_first_and_read_back() {
+        let proposal = propose(&running(), &[("options", "br-wick ntp 10.77.0.5\nbr-wick boot pxelinux.0 nas 10.77.0.5")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let shown: Vec<String> = proposal.plan().steps[0].commands.iter().map(Command::short).collect();
+        assert_eq!(
+            shown,
+            [
+                "write /etc/wick-dnsmasq/br-wick.check (11 lines)",
+                "dnsmasq --test --conf-file=/etc/wick-dnsmasq/br-wick.check",
+                "write /etc/wick-dnsmasq/br-wick.conf (11 lines)",
+                "systemctl restart wick-dnsmasq@br-wick.service",
+            ]
+        );
+        let conf = proposal.plan().steps[0].commands[2].shown();
+        assert!(
+            conf.ends_with("dhcp-option=tag:br-wick,option:ntp-server,10.77.0.5\ndhcp-boot=tag:br-wick,pxelinux.0,nas,10.77.0.5\n"),
+            "{conf}"
+        );
+        let settings = Settings {
+            first: Some(Ipv4Addr::new(10, 77, 0, 100)),
+            last: Some(Ipv4Addr::new(10, 77, 0, 200)),
+            options: vec![options::DhcpOption::parse("br-wick ntp 10.77.0.5").unwrap_or_else(|e| panic!("{e}"))],
+            ..Settings::default()
+        };
+        let text = conf_text("br-wick", &settings, None).unwrap_or_default();
+        let back: Vec<DhcpOption> = text.lines().filter_map(options::from_dnsmasq_line).collect();
+        assert_eq!(back, settings.options);
+    }
+
+    #[test]
+    fn an_option_for_another_network_is_refused_because_this_dnsmasq_serves_one() {
+        let proposal = propose(&running(), &[("options", "br-guest ntp 10.78.0.1")]);
+        assert!(
+            proposal.problems().iter().any(|p| p.says.contains("not a network this pool serves (br-wick)")),
+            "{:?}",
+            proposal.problems()
+        );
+    }
+
+    #[test]
+    fn handed_over_from_networkmanager_it_lends_addresses_only_and_names_the_name_server() {
+        let settings =
+            Settings { first: Some(Ipv4Addr::new(10, 77, 0, 100)), last: Some(Ipv4Addr::new(10, 77, 0, 200)), ..Settings::default() };
+        let conf = conf_text("br-wick", &settings, Some(Ipv4Addr::new(10, 77, 0, 1))).unwrap_or_default();
+        assert!(conf.starts_with(&CONF.replace(",3600", "")), "the first lines are the same as ever");
+        assert!(conf.ends_with("port=0\ndhcp-option=option:dns-server,10.77.0.1\n"), "{conf}");
+        let own_dns =
+            Settings { options: vec![options::DhcpOption::parse("br-wick dns 192.0.2.53").unwrap_or_else(|e| panic!("{e}"))], ..settings };
+        let conf = conf_text("br-wick", &own_dns, Some(Ipv4Addr::new(10, 77, 0, 1))).unwrap_or_default();
+        assert!(
+            !conf.contains("option:dns-server,10.77.0.1") && conf.contains("option:dns-server,192.0.2.53"),
+            "the owner's name servers win"
+        );
     }
 
     #[test]

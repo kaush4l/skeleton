@@ -15,8 +15,18 @@ Some devices are easier to find if they always live at the same number, like
 a printer. You can write that down once: "the device with this hardware
 address always gets 10.77.0.50". That is a fixed address.
 
+With the number, the router tells the phone a few more things: "send
+letters for far away to me" (the gateway), "ask me for names" (the name
+server). Usually the router names itself. You can name someone else, like a
+time server or the computer that other computers start from over the cable:
+those are DHCP options.
+
+A home can have more than one street (a guest network, a street for
+cameras: the Home network page makes them). Each street has its own pool.
+
 This page shows the home network, which numbers the pool lends and for how
-long, how many are lent right now, and your list of fixed addresses.
+long, how many are lent right now, the pools on the other networks, your
+list of fixed addresses and your DHCP options.
 
 ## How it really works
 
@@ -33,6 +43,18 @@ the lease, and from any server at seven eighths (RFC 2131 §4.4.5).
 - **Static leases.** A reservation ties a MAC address to one address. The
   address must be inside the subnet; it may be inside or outside the dynamic
   range (dnsmasq never lends a reserved address to another device).
+- **Options.** With the address the server sends options (RFC 2132):
+  the router (option 3, section 3.5), the name servers (6, section 3.8), the
+  domain name (15, section 3.17), the NTP servers (42, section 8.3), the
+  TFTP server name (66, section 9.4) and the boot file (67, section 9.5;
+  with the BOOTP `file` and `sname` fields and `siaddr`, RFC 2131 section
+  2, that is how a computer starts over the network, PXE). An option's
+  length is one octet (RFC 2132 section 2), so a list holds at most 63
+  IPv4 addresses.
+- **Several networks.** Each home network is its own subnet with its own
+  DHCP server. A client's first DHCP message is a broadcast, which never
+  crosses a router, so each pool serves only the devices of its own network
+  (a relay agent would carry it across, RFC 1542 section 4; none is used).
 - **IPv6.** Handing out IPv6 addresses (DHCPv6, RFC 9915, which obsoletes
   RFC 8415; and router advertisements, RFC 4861) is not part of this page
   yet.
@@ -43,10 +65,10 @@ Two ways do this job. The board runs the first.
 
 One way does the job at a time: the one wickd found running when it
 first started (or, when none was running, the first that can run here).
-The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other), which is not written yet, so it is not
-offered; a settings file edited by hand to name the other way is
-refused, and the page says why (architecture A31).
+The form offers no way choice: moving to the other way is a handover plan
+(below, "Moving the pool to the other way"), offered once wickd's handover
+seam calls it; until then a settings file edited by hand to name the other
+way is refused, and the page says why (architecture A31).
 
 ### NetworkManager shared mode (dnsmasq)
 
@@ -78,6 +100,25 @@ An older wick kept fixed addresses in
 still reads it, and removes it (with one restart) the next time the pool
 changes.
 
+**Other networks.** Every other bridge NetworkManager keeps on disk and runs
+in shared mode (the guest network `br-guest` that the Home network page
+makes, a VLAN's network) has a dnsmasq of its own, started the same way.
+This way finds them in the profile list (Docker's bridges are kept in
+memory only and are never asked), shows each one's pool, and accepts a
+fixed address on any of them: the one fixed-address file is read by every
+shared dnsmasq, and each serves only its own subnet.
+
+**DHCP options** go in one more drop-in,
+`/etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf`. Every shared
+dnsmasq reads that folder, so each line is limited to its network by the
+bridge's own tag: dnsmasq sets "a tag whose name is the name of the
+interface on which the request arrived" (dnsmasq(8), NOTES), and
+`dhcp-option=tag:br-guest,...` reaches only devices on `br-guest`. dnsmasq
+reads the file when it starts, so a change is checked first
+(`dnsmasq --test` on a copy, `/etc/wick-dnsmasq/shared-options.check`),
+then restarts each network whose lines changed. Options work on
+NetworkManager 1.46: they are not something it fixes itself.
+
 The range and the lease time: NetworkManager 1.46 (the board's) has no
 setting for them. It lends a range it works out from the profile's address
 (for 10.77.0.1/24: 10.77.0.10 to 10.77.0.254; up to eight addresses next to
@@ -95,8 +136,12 @@ way is refused with a sentence that points to the dnsmasq way. NetworkManager
   the pool fields only from 1.52 on, `ip -j addr` and `iw dev` (to find the
   access points that are ports of the bridge), wick's drop-in, the
   fixed-address file (and the older one, if it is there), the lease file
-  `/var/lib/NetworkManager/dnsmasq-br-wick.leases` and `/etc/hostname` (the
-  router's own name, which no device may take).
+  `/var/lib/NetworkManager/dnsmasq-br-wick.leases`, `/etc/hostname` (the
+  router's own name, which no device may take), the profile list
+  (`nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME connection show`) and
+  each other shared bridge's profile and lease file, the options drop-in,
+  and `wick-no-pool-br-wick.conf` (if it is there, the pool on `br-wick`
+  was handed to dnsmasq of its own, and this way says it does not run it).
 - Its own setting: the profile's name, kept in `address-pool.json` under
   `way_settings` (`profile`); it is not on the page.
 
@@ -111,14 +156,22 @@ wickd writes a dnsmasq configuration of its own, and one dnsmasq runs per home
 network as `wick-dnsmasq@<interface>.service`:
 
 - `/etc/wick-dnsmasq/br-wick.conf`: the interface, the range and lease
-  (`dhcp-range=`), the lease file, the fixed-address file, and two lines that
-  make dnsmasq ignore a device calling itself `wpad`;
+  (`dhcp-range=`), the lease file, the fixed-address file, two lines that
+  make dnsmasq ignore a device calling itself `wpad`, then the DHCP options
+  for `br-wick`; a copy, `/etc/wick-dnsmasq/br-wick.check`, is checked with
+  `dnsmasq --test --conf-file=/etc/wick-dnsmasq/br-wick.check` before the
+  real file is written;
 - `/etc/wick-dnsmasq/br-wick.hosts`: one fixed address per line
   (`02:00:00:00:00:0d,10.77.0.50,printer`), re-read on `systemctl reload`;
 - `/var/lib/wick-dnsmasq/br-wick.leases`: who has which address now.
 
 Like NetworkManager's shared mode, this dnsmasq also answers name lookups on
-the home network, passing them on to the router's own resolver.
+the home network, passing them on to the router's own resolver. When the
+pool was handed over from NetworkManager, NetworkManager still shares the
+bridge and answers names there, so this dnsmasq lends addresses only:
+`port=0`, and `dhcp-option=option:dns-server,10.77.0.1` names
+NetworkManager's name server (dnsmasq names itself only when it answers
+names on port 53), unless your own `dns` option names others.
 
 The unit is something you install once (the page lists it under "needs
 something" until it is there). Save this as
@@ -141,12 +194,70 @@ WantedBy=multi-user.target
 ```
 
 - Needs: `dnsmasq` (`apt install dnsmasq-base`) and the unit above.
-- Reads: `ip -j addr`, its two files, its lease file, `/etc/hostname`, and
-  `systemctl show -p ActiveState --value wick-dnsmasq@br-wick.service`.
+- Reads: `ip -j addr`, its two files, its lease file, `/etc/hostname`,
+  `systemctl show -p ActiveState --value wick-dnsmasq@br-wick.service`, and
+  `wick-no-pool-br-wick.conf` (whether NetworkManager still shares the
+  bridge); for the handover, also what the NetworkManager way reads.
+- It serves one network: a fixed address or an option on another network
+  is refused with it.
 - Its own setting: the interface it serves (`br-wick` unless
   `address-pool.json` says otherwise under `way_settings`).
 - Not yet run on the board, which uses NetworkManager's shared mode; it is
   tested with hand-written answers.
+
+## Moving the pool to the other way
+
+The board runs NetworkManager's shared mode, which chooses the range and the
+lease time itself (before 1.52). To choose them, the pool moves to dnsmasq of
+its own on the same bridge. NetworkManager keeps the bridge, the name
+server, the IPv6 announcements and the internet sharing; only the lending
+of addresses moves. One high-impact step does all of it, and undo puts all
+of it back:
+
+```
+write /etc/wick-dnsmasq/br-wick.check                       (the new settings, to check)
+dnsmasq --test --conf-file=/etc/wick-dnsmasq/br-wick.check
+write /etc/wick-dnsmasq/br-wick.conf                        (range, lease, options, port=0)
+write /etc/wick-dnsmasq/br-wick.hosts                       (your fixed addresses, carried across)
+write /var/lib/wick-dnsmasq/br-wick.leases                  (NetworkManager's leases as read, carried across)
+write /etc/NetworkManager/dnsmasq-shared.d/wick-no-pool-br-wick.conf   (dhcp-ignore=tag:br-wick)
+remove /etc/wick/dnsmasq/dhcp-hosts.d/address-pool          (if it is there)
+remove /etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf     (if it is there)
+nmcli connection up wick-lan
+systemctl restart hostapd@wlp3s0.service
+systemctl enable --now wick-dnsmasq@br-wick.service
+```
+
+`dhcp-ignore=tag:br-wick` (dnsmasq(8), `--dhcp-ignore`, with the
+interface's own tag) makes NetworkManager's dnsmasq ignore every DHCP
+request on `br-wick` while it keeps answering names and announcing IPv6
+there. Undo: put every file back, then
+`systemctl disable --now wick-dnsmasq@br-wick.service`,
+`nmcli connection up wick-lan` and `systemctl restart hostapd@wlp3s0.service`.
+
+Before it: choose a range (dnsmasq of its own has none), and keep fixed
+addresses and options on `br-wick` only (dnsmasq of its own serves one
+network; the other networks stay with NetworkManager). After it, names that
+devices give themselves are no longer answered by the router: give a name
+that matters a line on the Name lookup page.
+
+Moving back writes NetworkManager's files again (turning wick's folders on
+the first time), removes the no-pool drop-in,
+`systemctl disable --now wick-dnsmasq@br-wick.service`, and restarts the
+home network. On NetworkManager before 1.52 it needs the range and lease
+left empty. NetworkManager's dnsmasq does not know the leases the other
+gave, but it pings an address before lending it (dnsmasq(8), `--no-ping`
+is not set) and accepts a device renewing a free address in its range.
+
+Every other plan that rebuilds the bridge (the Home network page's) restarts
+`wick-dnsmasq@br-wick.service` when it runs: it was bound to the old bridge.
+
+To verify on the board before apply mode offers it: that the no-pool
+drop-in silences NetworkManager's dnsmasq on `br-wick` only, and that
+renewals sent to the router reach `wick-dnsmasq@br-wick` (both bind port 67,
+as dnsmasq allows several instances to with `bind-interfaces`); if they do
+not, devices still renew by broadcast at seven eighths of the lease (RFC
+2131, section 4.4.5).
 
 ## What this page shows
 
@@ -155,8 +266,13 @@ WantedBy=multi-user.target
   chose them, when it was the program and not you), and how many addresses
   are lent right now. "Read from" says where the facts came from, and anything that could
   not be read is listed. A link leads to the Devices page.
+- **Pools on the other home networks**: each network's bridge, the
+  router's address, the range lent (and who chose it), the lease time and
+  how many addresses are lent now.
 - **Fixed addresses**: a table of each device's hardware address, the
   address it always gets, and its name.
+- **DHCP options**: each line, its network, and the line exactly as
+  dnsmasq reads it.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
@@ -189,10 +305,10 @@ always get, and a name if you like, separated by spaces:
 02:00:00:00:00:0d 10.77.0.50 printer
 ```
 
-Each address must be a free address inside the home network (not the
-router's own, not the first or last), each device may appear once, and each
-address may be given once. An address another device holds right now is
-refused: giving it away would cut that device off.
+Each address must be a free address inside one of the pool's networks (not
+the router's own, not the first or last), each device may appear once, and
+each address may be given once. An address another device holds right now,
+on any network, is refused: giving it away would cut that device off.
 
 The hardware address must be one device's own: not all zeros, and not a
 group address (multicast or broadcast, like `ff:ff:ff:ff:ff:ff`).
@@ -204,6 +320,35 @@ browsers ask for it to find a web proxy, so a device with that name could see
 everyone's web traffic), `isatap`, `localhost`, `localdomain`, `local` and
 `broadcasthost`. So are the router's own name and a name another device uses
 now. Expert note: static leases (`dhcp-host`).
+
+### DHCP options
+
+What the pool tells devices besides their address, one per line: the
+network's bridge, the option and its value. Under "Advanced details":
+a wrong gateway or name server cuts a network off.
+
+```
+br-wick ntp 10.77.0.5
+br-wick dns 10.77.0.1,192.0.2.53
+br-guest domain guest.home.arpa
+br-wick boot pxelinux.0 nas 10.77.0.5
+```
+
+The options: `router` (the gateway, one address on that network: a device
+can only send to a gateway on its own network, RFC 2132 section 3.5), `dns`
+(name servers, comma-separated, up to 63), `domain` (a domain name), `ntp`
+(time servers, comma-separated; this router does not run one), `tftp-server`
+(the address a phone or a boot loader fetches files from, option 66) and
+`boot` (the boot file, the boot server's name and its address: what a
+computer starting over the network asks for; the router hands it out but
+runs no TFTP server). Each network appears with each option once. The
+network must be one the pool serves. Options by number are not offered on
+purpose: option 252 (web proxy auto-discovery) would let one line send
+every browser through a proxy, and option 121 (classless static routes, RFC
+3442) can steer a device's traffic past its VPN (TunnelVision,
+CVE-2024-3661). Expert note: DHCP options (RFC 2132), written as dnsmasq's
+`dhcp-option=tag:<bridge>,option:<name>,...` and
+`dhcp-boot=tag:<bridge>,<file>,<server name>,<server address>`.
 
 ### Shortest lease allowed
 
@@ -220,6 +365,11 @@ devices that left. Unit: seconds. Default 604800 (one week), range 3600 to
 
 How many fixed addresses the list may hold. Unit: addresses. Default 256,
 range 1 to 4096.
+
+### Most DHCP options
+
+How many lines the DHCP options list may hold. Unit: options. Default 32,
+range 1 to 256.
 
 ## Exactly what Apply does on the board
 
@@ -253,6 +403,20 @@ nmcli connection up wick-lan
 systemctl restart hostapd@wlp3s0.service
 ```
 
+When the DHCP options change, three more commands come first in that
+step (or, when only another network's options change, in a step that
+restarts only that network: `nmcli connection up wick-net-<name>`):
+
+```
+write /etc/wick-dnsmasq/shared-options.check
+dnsmasq --test --conf-file=/etc/wick-dnsmasq/shared-options.check
+write /etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf
+```
+
+with one `dhcp-option=tag:<bridge>,option:<name>,<value>` (or
+`dhcp-boot=tag:<bridge>,...`) line per option. With no options left, the
+file is removed instead.
+
 The drop-in turns on both folders and keeps the two `wpad` lines for every
 job:
 
@@ -278,9 +442,11 @@ dnsmasq reads the drop-in and watches the folder, before apply mode is used.
 
 ### With dnsmasq of its own
 
-A change to the range or lease writes `/etc/wick-dnsmasq/br-wick.conf` (and
-the hosts file, if it changed too) and runs
-`systemctl restart wick-dnsmasq@br-wick.service`. A change to the fixed
+A change to the range, lease or options writes the copy
+`/etc/wick-dnsmasq/br-wick.check`, runs
+`dnsmasq --test --conf-file=/etc/wick-dnsmasq/br-wick.check`, writes
+`/etc/wick-dnsmasq/br-wick.conf` (and the hosts file, if it changed too) and
+runs `systemctl restart wick-dnsmasq@br-wick.service`. A change to the fixed
 addresses alone writes `/etc/wick-dnsmasq/br-wick.hosts` and runs
 `systemctl reload wick-dnsmasq@br-wick.service`: dnsmasq re-reads the list
 and nobody is dropped. Undo puts the old files back and restarts or reloads
@@ -332,6 +498,12 @@ for an address wait a few seconds; a reload is not noticed.)
   never written into a configuration file: only the names you type in the
   fixed list are, after checking. A device that calls itself `wpad` is
   ignored by dnsmasq (the two `wpad` lines above).
+- **Options redirect people.** A `router` or `dns` line decides where a
+  whole network's traffic and names go: a name server outside the router
+  also skips the blocklist and local names. That is why options sit under
+  "Advanced details" (an agent's change waits for you), why only named
+  options exist, and why WPAD (252) and classless routes (121) are not
+  among them.
 - **Agents.** An AI agent using MCP goes through the same checks and plans.
   With either way an agent may add a fixed address itself (low impact);
   every other pool change waits for you.
@@ -341,12 +513,24 @@ for an address wait a few seconds; a reload is not noticed.)
 - RFC 2131, DHCP: §3.1 (the DISCOVER, OFFER, REQUEST, ACK exchange), §4.4.5
   (renewing at half the lease, rebinding at seven eighths):
   https://www.rfc-editor.org/rfc/rfc2131.html
-- RFC 2132, DHCP options: §3.14 (host name, option 12), §9.2 (lease time,
-  option 51): https://www.rfc-editor.org/rfc/rfc2132.html
+- RFC 2131, DHCP: section 2 (the `file`, `sname` and `siaddr` fields used
+  for network boot).
+- RFC 2132, DHCP options: §2 (one octet of length), §3.5 (router, option 3),
+  §3.8 (name servers, 6), §3.14 (host name, option 12), §3.17 (domain name,
+  15), §8.3 (NTP servers, 42), §9.2 (lease time, option 51), §9.4 (TFTP
+  server name, 66), §9.5 (boot file name, 67):
+  https://www.rfc-editor.org/rfc/rfc2132.html
+- RFC 3442, classless static routes (option 121), and CVE-2024-3661
+  (TunnelVision), for why options by number are not offered:
+  https://www.rfc-editor.org/rfc/rfc3442.html
+- RFC 1542, section 4 (relay agents), for why a pool serves only its own
+  network: https://www.rfc-editor.org/rfc/rfc1542.html
 - RFC 9915, DHCPv6 (obsoletes RFC 8415), for the IPv6 part this page does
   not do yet: https://www.rfc-editor.org/rfc/rfc9915.html
 - dnsmasq(8), version 2.90 (`dhcp-range`, `dhcp-host`, `dhcp-hostsdir`, the
-  quoted lines on re-reading a folder):
+  quoted lines on re-reading a folder; `dhcp-option`, `dhcp-boot`,
+  `dhcp-ignore`, `--test`, `--no-ping`, `port=0`; NOTES, the interface's own
+  tag):
   https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html
 - nm-settings-nmcli(5), NetworkManager (`ipv4.method shared`, and from 1.52
   `ipv4.shared-dhcp-range` and `ipv4.shared-dhcp-lease-time`):

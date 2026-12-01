@@ -6,6 +6,15 @@
 //! devices, like a printer, should always get the same number: that is a
 //! fixed address.
 //!
+//! A router can have more than one home network (the guest network, a
+//! network for cameras): each has its own pool, and the page shows them
+//! all. A fixed address may be on any network a pool serves.
+//!
+//! Besides the address, the pool tells each device a few things: the
+//! gateway, the name servers, the time servers, a boot server. Usually the
+//! router names itself; the **DHCP options** list names others, per
+//! network ([`options`]).
+//!
 //! This file is the **job**: settings, form, checks and page. Two ways do
 //! it, each in its own file:
 //!
@@ -17,8 +26,14 @@
 //! - [`dnsmasq`]: a standalone dnsmasq that wickd configures, for machines
 //!   without NetworkManager's shared mode, or to choose the range.
 //!
+//! Moving from one way to the other is a **handover** ([`handover`]): the
+//! plans that stop NetworkManager's pool on the bridge and start the
+//! dnsmasq way's unit with the fixed addresses and leases carried across,
+//! and back (architecture O6). The concept's handover seam calls them.
+//!
 //! Expert terms: a DHCP server (DHCPv4, RFC 2131) with a dynamic range,
-//! leases with a lifetime, and static leases (reservations) by MAC address.
+//! leases with a lifetime, static leases (reservations) by MAC address, and
+//! DHCP options (RFC 2132), one pool per home network (subnet).
 //! IPv6 address handout (DHCPv6, RFC 9915; router advertisements) is not
 //! part of this page yet.
 //!
@@ -29,7 +44,9 @@
 //! another device holds right now (that would cut it off).
 
 pub mod dnsmasq;
+pub mod handover;
 pub mod nm_shared;
+pub mod options;
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -38,13 +55,14 @@ use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parame
 
 use crate::net::{Cidr, HostName, Mac};
 use crate::programs::dnsmasq::Lease;
+pub use options::DhcpOption;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "address-pool",
     title: "Address pool",
     expert: "DHCP server (DHCPv4, RFC 2131): range, leases, static leases",
     summary: "Hands each device a free address when it joins, for a while.",
-    parameters: &[SHORTEST_LEASE, LONGEST_LEASE, MOST_FIXED],
+    parameters: &[SHORTEST_LEASE, LONGEST_LEASE, MOST_FIXED, MOST_OPTIONS],
     guide: include_str!("../../../../../docs/manual/address-pool.md"),
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
@@ -80,6 +98,16 @@ pub const MOST_FIXED: Parameter = Parameter {
     max: 4_096,
 };
 
+pub const MOST_OPTIONS: Parameter = Parameter {
+    key: "most_dhcp_options",
+    label: "Most DHCP options",
+    help: "How many lines the DHCP options list may hold.",
+    unit: "options",
+    default: 32,
+    min: 1,
+    max: 256,
+};
+
 /// The longest IPv4 address as text: `255.255.255.255`.
 const IPV4_TEXT_MOST: usize = 15;
 
@@ -97,6 +125,9 @@ pub struct Settings {
     /// How long an address is lent. 0: the program's own default.
     pub lease_seconds: u32,
     pub fixed: Vec<Fixed>,
+    /// What the pool tells devices besides their address, per network.
+    #[serde(default)]
+    pub options: Vec<DhcpOption>,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -134,6 +165,19 @@ impl Fixed {
     }
 }
 
+/// The pool on another home network (the guest network, a VLAN's
+/// network), as it runs now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OtherPool {
+    pub bridge: String,
+    /// The router's address on it, with its prefix.
+    pub home: Cidr,
+    pub range: Option<(Ipv4Addr, Ipv4Addr)>,
+    pub lease_seconds: Option<u32>,
+    pub chosen_by: Option<String>,
+    pub leases: Option<Vec<Lease>>,
+}
+
 /// What the machine is doing, as this job sees it. Every way fills these.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
@@ -153,8 +197,25 @@ pub struct Seen {
     pub leases: Option<Vec<Lease>>,
     /// The router's own names (`/etc/hostname`).
     pub router_names: Vec<String>,
+    /// The pools on the other home networks this way serves too.
+    pub others: Vec<OtherPool>,
     pub source: String,
     pub notes: Vec<String>,
+}
+
+impl Seen {
+    /// Every network this pool serves, with its bridge: the main one first
+    /// (when its address could be read), then the others.
+    pub fn networks(&self) -> Vec<(String, Cidr)> {
+        let main = self.home.map(|home| (self.bridge.clone().unwrap_or_default(), home));
+        main.into_iter().chain(self.others.iter().map(|o| (o.bridge.clone(), o.home))).collect()
+    }
+
+    /// Every address lent right now, on every network.
+    fn all_leases(&self) -> Vec<&Lease> {
+        let main = self.leases.iter().flatten();
+        main.chain(self.others.iter().flat_map(|o| o.leases.iter().flatten())).collect()
+    }
 }
 
 impl Job for AddressPool {
@@ -171,7 +232,9 @@ impl Job for AddressPool {
 
     fn fields(&self, s: &Settings) -> Vec<Field> {
         let fixed_lines: Vec<String> = s.fixed.iter().map(Fixed::line).collect();
+        let option_lines: Vec<String> = s.options.iter().map(DhcpOption::line).collect();
         let most = usize::try_from(s.tuning.get(&MOST_FIXED)).unwrap_or(0);
+        let most_options = usize::try_from(s.tuning.get(&MOST_OPTIONS)).unwrap_or(0);
         let text = |address: Option<Ipv4Addr>| address.map(|a| a.to_string()).unwrap_or_default();
         let mut fields = vec![
             Field::new(
@@ -207,6 +270,16 @@ impl Job for AddressPool {
                 fixed_lines.join("\n"),
             )
             .rows(&["hardware address (MAC)", "address", "name (if you like)"]),
+            Field::new(
+                "options",
+                "DHCP options",
+                "DHCP options (RFC 2132): router, dns, domain, ntp, tftp-server, boot",
+                "What the pool tells devices besides their address, one per line: the network's bridge, the option and its value, like br-wick ntp 10.77.0.5. Options: router, dns, domain, ntp, tftp-server, boot (file, server name, server address). Leave empty and the router names itself.",
+                FieldKind::Lines { example: "br-wick ntp 10.77.0.5".into(), max_lines: most_options },
+                option_lines.join("\n"),
+            )
+            .advanced()
+            .rows(&["network (bridge)", "option", "value"]),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -229,6 +302,11 @@ impl Job for AddressPool {
         }
         match changes.lines("fixed", parse_fixed) {
             Some(Ok(list)) => s.fixed = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
+        match changes.lines("options", DhcpOption::parse) {
+            Some(Ok(list)) => s.options = list,
             Some(Err(bad)) => problems.extend(bad),
             None => {}
         }
@@ -297,18 +375,35 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         problems.push(Problem::about("lease_seconds", format!("A lease must be 0 (the default) or from {shortest} to {longest} seconds.")));
     }
     for (index, fixed) in s.fixed.iter().enumerate() {
-        problems.extend(check_fixed(fixed, &s.fixed[..index], seen, home, &usable));
+        problems.extend(check_fixed(fixed, &s.fixed[..index], seen));
     }
+    problems.extend(check_options(s, seen));
     problems
 }
 
-/// One fixed address, against the home network, the ones before it in the
+/// The networks a fixed address may be on, in words: "the home network
+/// 10.77.0.1/24", or "a home network (10.77.0.1/24, 10.78.0.1/24)".
+fn networks_words(seen: &Seen) -> String {
+    let networks: Vec<String> = seen.networks().iter().map(|(_, home)| home.to_string()).collect();
+    match networks.as_slice() {
+        [one] => format!("the home network {one}"),
+        many => format!("a home network ({})", many.join(", ")),
+    }
+}
+
+/// Is this a free address for one device on one of the pool's networks:
+/// inside it, not its first or last address, not the router's own?
+fn usable_anywhere(seen: &Seen, address: Ipv4Addr) -> bool {
+    seen.networks().iter().any(|(_, home)| options::usable_in(*home, address) && home.address != IpAddr::V4(address))
+}
+
+/// One fixed address, against the home networks, the ones before it in the
 /// list, and the devices that hold addresses right now.
-fn check_fixed(fixed: &Fixed, before: &[Fixed], seen: &Seen, home: Cidr, usable: &dyn Fn(u32) -> bool) -> Vec<Problem> {
+fn check_fixed(fixed: &Fixed, before: &[Fixed], seen: &Seen) -> Vec<Problem> {
     let problem = |says: String| Problem::about("fixed", says);
     let mut problems = Vec::new();
-    if !home.contains(IpAddr::V4(fixed.address)) || !usable(u32::from(fixed.address)) {
-        problems.push(problem(format!("Fixed address {} is not a free address inside the home network {home}.", fixed.address)));
+    if !usable_anywhere(seen, fixed.address) {
+        problems.push(problem(format!("Fixed address {} is not a free address inside {}.", fixed.address, networks_words(seen))));
     }
     if before.iter().any(|other| other.mac == fixed.mac) {
         problems.push(problem(format!("{} is listed twice.", fixed.mac)));
@@ -316,7 +411,7 @@ fn check_fixed(fixed: &Fixed, before: &[Fixed], seen: &Seen, home: Cidr, usable:
     if before.iter().any(|other| other.address == fixed.address) {
         problems.push(problem(format!("Address {} is given to two devices.", fixed.address)));
     }
-    let leases = seen.leases.as_deref().unwrap_or_default();
+    let leases = seen.all_leases();
     if let Some(holder) = leases.iter().find(|l| l.address == fixed.address.to_string() && l.mac != fixed.mac.to_string()) {
         problems.push(problem(format!(
             "Address {} is lent right now to another device ({}); giving it to {} would cut that device off. Choose a free address.",
@@ -335,6 +430,40 @@ fn check_fixed(fixed: &Fixed, before: &[Fixed], seen: &Seen, home: Cidr, usable:
             .find(|l| l.mac != fixed.mac.to_string() && l.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name.as_str())));
         if let Some(other) = taken {
             problems.push(problem(format!("Another device ({}) uses the name {name} now; choose another name.", other.mac)));
+        }
+    }
+    problems
+}
+
+/// Every option line: on a network this pool serves, one of each kind per
+/// network, a gateway inside its own network, within the list's limit.
+fn check_options(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let problem = |says: String| Problem::about("options", says);
+    let mut problems = Vec::new();
+    let most = s.tuning.get(&MOST_OPTIONS);
+    if i64::try_from(s.options.len()).unwrap_or(i64::MAX) > most {
+        problems.push(problem(format!("At most {most} DHCP options (the parameter Most DHCP options).")));
+    }
+    let networks = seen.networks();
+    for (index, option) in s.options.iter().enumerate() {
+        let bridge = option.network.as_str();
+        let Some((_, home)) = networks.iter().find(|(b, _)| b == bridge) else {
+            let served: Vec<&str> = networks.iter().map(|(b, _)| b.as_str()).collect();
+            problems.push(problem(format!(
+                "{bridge} is not a network this pool serves ({}); options are given per network's bridge.",
+                served.join(", ")
+            )));
+            continue;
+        };
+        if s.options[..index].iter().any(|o| o.network == option.network && o.says.word() == option.says.word()) {
+            problems.push(problem(format!("{bridge} has two {} lines; write one, with every value in it.", option.says.word())));
+        }
+        if let options::Says::Router(gateway) = option.says {
+            if !options::usable_in(*home, gateway) {
+                problems.push(problem(format!(
+                    "The gateway {gateway} is not on {bridge}'s network {home}: a device can only send to a gateway on its own network (RFC 2132, section 3.5)."
+                )));
+            }
         }
     }
     problems
@@ -387,7 +516,57 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         ];
         fixed.push(Node::Table { columns, rows });
     }
-    Node::column(vec![Node::card(now), Node::card(fixed)])
+    Node::column(vec![Node::card(now), others_card(seen), Node::card(fixed), options_card(s)])
+}
+
+/// The pools on the other home networks (the guest network, a VLAN's).
+fn others_card(seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("networks"), Node::heading("Pools on the other home networks")];
+    if seen.others.is_empty() {
+        card.push(Node::muted("None: only the home network has a pool. Each network the Home network page makes gets its own."));
+        return Node::card(card);
+    }
+    let rows = seen
+        .others
+        .iter()
+        .map(|o| {
+            let by = o.chosen_by.as_ref().map(|who| format!(" (chosen by {who})")).unwrap_or_default();
+            let range = o.range.map_or("unknown".to_string(), |(a, b)| format!("{a} to {b}{by}"));
+            let lease = o.lease_seconds.map_or("unknown".to_string(), |l| format!("{l} s"));
+            let lent = o.leases.as_ref().map_or("unknown".to_string(), |l| l.len().to_string());
+            vec![Node::code(o.bridge.clone()), Node::body(o.home.to_string()), Node::body(range), Node::body(lease), Node::body(lent)]
+        })
+        .collect();
+    let columns = vec![
+        ColumnName::new("network", "bridge"),
+        ColumnName::new("router's address", "subnet"),
+        ColumnName::new("addresses lent", "dynamic range"),
+        ColumnName::new("lent for", "lease time"),
+        ColumnName::new("lent right now", "active leases"),
+    ];
+    card.push(Node::Table { columns, rows });
+    Node::card(card)
+}
+
+/// The DHCP options the owner set, per network.
+fn options_card(s: &Settings) -> Node<Action> {
+    let mut card = vec![Node::anchor("options"), Node::heading("DHCP options")];
+    if s.options.is_empty() {
+        card.push(Node::muted("None: each network's router names itself as gateway and name server, and nothing else is sent."));
+    } else {
+        let rows = s
+            .options
+            .iter()
+            .map(|o| vec![Node::code(o.network.to_string()), Node::body(o.says.word()), Node::code(o.dnsmasq_line())])
+            .collect();
+        let columns = vec![
+            ColumnName::new("network", "bridge"),
+            ColumnName::new("option", "RFC 2132 option"),
+            ColumnName::new("as dnsmasq reads it", "line"),
+        ];
+        card.push(Node::Table { columns, rows });
+    }
+    Node::card(card)
 }
 
 /// The concept: this job with its ways, best first.

@@ -53,6 +53,13 @@
 //! root. Every value in them comes in a checked type ([`crate::net`]), so a
 //! line can never carry a second line or an option.
 //!
+//! The address pool leaves two more files in NetworkManager's folder, and
+//! a unit other jobs must know about (each named below, where it is used):
+//! [`OPTIONS_DROP_IN`] (DHCP options for every shared network, each line
+//! limited to one bridge by its tag), [`NO_POOL`] (one bridge whose
+//! addresses another dnsmasq lends) and `wick-dnsmasq@<bridge>.service`
+//! ([`pool_unit`]), which a job that rebuilds the bridge restarts.
+//!
 //! **To verify on the board** (NetworkManager 1.46, dnsmasq 2.90): that the
 //! shared dnsmasq reads the drop-in, watches both folders and starts when a
 //! folder holds only an empty file. Apply mode must not be used on the
@@ -196,6 +203,29 @@ pub const RESTART_POOL_UNIT: Change = Change::high(
     Allow::Program { program: "systemctl", args: &["restart", "wick-dnsmasq@*.service"] },
     "restarts the address pool's own dnsmasq: devices asking for an address wait a few seconds",
 );
+
+/// Starting the pool's own dnsmasq on a bridge for good: now and at every
+/// boot (the handover to the dnsmasq way).
+pub const ENABLE_POOL_UNIT: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["enable", "--now", "wick-dnsmasq@*.service"] },
+    "starts the address pool's own dnsmasq on a home network, now and at every boot",
+);
+
+/// Stopping it for good (the handover back, or undoing the handover).
+pub const DISABLE_POOL_UNIT: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["disable", "--now", "wick-dnsmasq@*.service"] },
+    "stops the address pool's own dnsmasq on a home network, now and at boot",
+);
+
+/// `systemctl enable --now wick-dnsmasq@<bridge>.service`
+pub fn enable_pool_unit(bridge: &str) -> Command {
+    Command::program_with("systemctl", vec!["enable".into(), "--now".into(), pool_unit(bridge)])
+}
+
+/// `systemctl disable --now wick-dnsmasq@<bridge>.service`
+pub fn disable_pool_unit(bridge: &str) -> Command {
+    Command::program_with("systemctl", vec!["disable".into(), "--now".into(), pool_unit(bridge)])
+}
 
 /// `wick-dnsmasq@<bridge>.service`
 pub fn pool_unit(bridge: &str) -> String {
