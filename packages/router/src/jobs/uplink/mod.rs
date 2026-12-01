@@ -105,7 +105,7 @@ pub const JOIN_SECONDS: Parameter = Parameter {
 /// most three (`MAXNS` in glibc's `resolv.h`).
 pub const MOST_NAME_SERVERS: usize = 3;
 
-/// The profile fields both ways read. Never a secret: nmcli shows secrets
+/// The profile fields every way reads. Never a secret: nmcli shows secrets
 /// only when asked with `-s`, which no way declares. Fields of a setting the
 /// profile does not have (the Wi-Fi name of a cable profile) are left out of
 /// the answer.
@@ -170,7 +170,7 @@ pub struct Settings {
     pub tuning: Tuning,
 }
 
-/// What the uplink is doing now, as both ways see it.
+/// What the uplink is doing now, as every way sees it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     /// The uplink's interface (`wlx020000000a90`).
@@ -397,7 +397,7 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     problems
 }
 
-/// What both ways read the same way about the uplink's interface: its
+/// What every way reads the same way about the uplink's interface: its
 /// addresses and DHCP answer from NetworkManager, the Wi-Fi link, the
 /// internet check, the other uplinks and every address block.
 pub(crate) fn see_interface(seen: &mut Seen, settings: &Settings, interface: &str, answers: &Answers) {
