@@ -13,6 +13,8 @@
 //!   the `nvrambak.bin` backup file).
 //! - [`dd_wrt`]: what each DD-WRT setting means in wick: which job, which
 //!   setting, which value, or why it is left out.
+//! - [`uci`] and [`openwrt`]: the same for OpenWrt's settings, as
+//!   `uci export` prints them (a first part: features 12.9, F-61).
 //! - This file: what an import is ([`Import`]): per job the settings it
 //!   would change ([`JobImport`]), and every DD-WRT setting left out with
 //!   why ([`LeftOut`]); and [`JobImport::fit`], which checks the values
@@ -37,6 +39,8 @@
 pub mod countries;
 pub mod dd_wrt;
 pub mod nvram;
+pub mod openwrt;
+pub mod uci;
 
 use std::collections::BTreeSet;
 use std::fmt;

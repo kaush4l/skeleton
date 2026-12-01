@@ -233,7 +233,7 @@ fn is_hardware(name: &str) -> bool {
 }
 
 /// `255.255.255.0` -> 24. Only a mask whose ones come first is a mask.
-fn prefix_of(mask: &str) -> Option<u8> {
+pub(super) fn prefix_of(mask: &str) -> Option<u8> {
     let bits = u32::from(mask.parse::<Ipv4Addr>().ok()?);
     let ones = bits.leading_ones();
     (ones + bits.trailing_zeros() == 32 && ones > 0).then(|| u8::try_from(ones).ok()).flatten()
@@ -309,7 +309,7 @@ fn system(r: &mut Reader) {
 /// A time zone by place, as the zone database names it: `Europe/Berlin`,
 /// `America/Argentina/Salta`, `UTC`. The system job checks it against the
 /// zones this router knows.
-fn is_zone_name(zone: &str) -> bool {
+pub(super) fn is_zone_name(zone: &str) -> bool {
     let part = |p: &str| {
         (1..=30).contains(&p.len())
             && p.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -796,7 +796,7 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
 }
 
 /// A WPA pass phrase: 8 to 63 plain characters (not a raw 64-digit key).
-fn is_pass_phrase(phrase: &str) -> bool {
+pub(super) fn is_pass_phrase(phrase: &str) -> bool {
     (8..=63).contains(&phrase.len()) && phrase.chars().all(|c| c.is_ascii() && !c.is_ascii_control())
 }
 
@@ -1012,7 +1012,7 @@ fn door(entry: &str, range: bool) -> Result<Door, String> {
 /// or `198.51.100.0/24`; `None` for everyone (`0.0.0.0/0`). A network
 /// written with host bits, an IPv6 one or a word is refused, so the door
 /// is left out rather than opened to more senders than DD-WRT allowed.
-fn sender_network(text: &str) -> Result<Option<String>, String> {
+pub(super) fn sender_network(text: &str) -> Result<Option<String>, String> {
     let refuse = "this door was only for some senders, written in a way that is not one IPv4 address or network like 198.51.100.0/24; it is left out rather than opened to everyone. Add it on the Door forwarding page.";
     let cidr = Cidr::parse(text).filter(|c| c.address.is_ipv4() && c.is_network()).ok_or(refuse)?;
     Ok(match cidr.prefix {
@@ -1024,7 +1024,7 @@ fn sender_network(text: &str) -> Result<Option<String>, String> {
 
 /// A short name for a door or rule (wick's labels: letters, digits, `-`,
 /// `_`, at most 32), made from DD-WRT's, each used once.
-fn unique_label(wanted: &str, taken: &mut BTreeSet<String>, number: usize) -> String {
+pub(super) fn unique_label(wanted: &str, taken: &mut BTreeSet<String>, number: usize) -> String {
     let tidy: String =
         wanted.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(LABEL_MOST - 4).collect();
     let base = if Label::parse(&tidy).is_ok() && !tidy.chars().all(|c| c == '-') { tidy } else { format!("door-{number}") };
@@ -1256,7 +1256,7 @@ fn features(r: &mut Reader) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A DD-WRT router's settings, made up here (no real backup, no private
@@ -1611,7 +1611,7 @@ size: 32775 bytes (-7 left)
     }
 
     /// The jobs as the registry builds them, looked at on the simulated board.
-    fn looked_concepts() -> Vec<crate::concept::Concept> {
+    pub(crate) fn looked_concepts() -> Vec<crate::concept::Concept> {
         use crate::machine::Machine;
         let machine = crate::simulated::Simulated::new();
         let mut concepts = crate::registry::built();
