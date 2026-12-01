@@ -116,9 +116,23 @@ either: it opens doors for whichever home device sent the trigger.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these as facts: each door with its outside door number, and the rules of the doors' table as they run.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `doors_table` | Doors table | nftables table inet wick_doors | a state, in words |
+| `doors_open` | Doors open | IPv4 port forwards (DNAT) | count |
+| `ipv6_doors_open` | IPv6 doors open | IPv6 pinholes | count |
+| `every_other_knock` | Every other knock goes to | DMZ host | a state, in words |
+| `router_doors` | Doors the router answers on | listening sockets reachable from the WAN | count |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: each door with its outside door number, and the rules of the doors' table as they run.
 
 ## Settings
 
