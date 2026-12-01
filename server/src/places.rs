@@ -241,7 +241,7 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Plan,
         Part::Server,
-        &["schedule::approvals", "schedule::preview"],
+        &["schedule::lines", "schedule::preview"],
         "a schedules plan: what each timetable line would run, shown for the owner to approve by keeping it",
         SERVER_SCHEDULE,
     ),
@@ -270,7 +270,7 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Apply,
         Part::Server,
-        &["schedule::tick", "schedule::fits"],
+        &["schedule::tick", "schedule::run"],
         "a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock",
         SERVER_SCHEDULE,
     ),

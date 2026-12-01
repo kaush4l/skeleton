@@ -156,7 +156,12 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
             Answer::Failed(why) => return Err(format!("The config could not be read: {why}")),
         };
         let name = new_end::waiting_name(&text).unwrap_or_else(|| "(unnamed)".into());
-        let removed = machine.run(&way, &Command::remove_file(new_end::FILE));
+        let removed = crate::lifecycle::outside_a_plan(
+            &*machine,
+            crate::lifecycle::OutsideAPlan::ShownTunnelEnd,
+            &way,
+            &Command::remove_file(new_end::FILE),
+        );
         shared.note(&format!(
             "the owner was shown the new tunnel end {name}'s config once; {}",
             match &removed {

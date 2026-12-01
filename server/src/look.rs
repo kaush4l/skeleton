@@ -110,7 +110,7 @@ pub async fn stylesheet(name: web::Path<String>) -> HttpResponse {
     let wanted = name.into_inner();
     match SKINS.into_iter().find(|skin| format!("{}.css", skin.name()) == wanted) {
         Some(skin) => HttpResponse::Ok().content_type("text/css; charset=utf-8").body(skin.css()),
-        None => HttpResponse::NotFound().content_type("text/plain; charset=utf-8").body("There is no such skin."),
+        None => crate::pages::bare_message(actix_web::http::StatusCode::NOT_FOUND, "Not found", "There is no such skin."),
     }
 }
 
@@ -260,6 +260,16 @@ fn has_anchor(node: &Node<Action>, anchor: &str) -> bool {
 mod tests {
     use super::*;
     use wick_core::FieldKind;
+
+    /// BB-15 (4): an unknown skin is a page in the asker's shape, like
+    /// every other refusal, not bare text.
+    #[test]
+    fn an_unknown_skin_is_a_page_not_plain_text() {
+        let answer = actix_web::rt::System::new().block_on(stylesheet(web::Path::from("glitter.css".to_string())));
+        assert_eq!(answer.status(), actix_web::http::StatusCode::NOT_FOUND);
+        let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        assert!(kind.starts_with("text/html"), "{kind}");
+    }
 
     /// The names a skin must never draw or carry: the products whose looks
     /// the skins follow, and the projects they come from.

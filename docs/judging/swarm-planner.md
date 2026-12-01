@@ -768,3 +768,92 @@ Owner 44. Doing 9 (High 1), all merged in part. Testing 65. Ready 103. Backlog 1
 122. Won't do 3. Open 306: High 6 (SEC-9, BB-13, DOC-22, DOC-23; UX-1 in part; UI-3), Medium
 39, Low 106, tiered 111, Owner 44. Features: 179 built, 32 partly, 103 missing of 352.
 `python3 -I scripts/board-count.py` ends with "No problems".
+
+---
+
+# Fourth pass: round 5 whole, nine lanes merged, the hosting record, the next cut of lanes
+
+At `dev/firmware` `2cfa9e2` for the code (`ac55108` with the lead's decisions A175 to A186).
+The lead asked for six things: what the merged lanes mended, to
+Testing; the critic's 25 tickets; the hosting record's tickets, stories and choices; numbers
+for what builders found and no ticket held; a second brief for the lanes that start as
+places free (`scratchpad/board/plan/next-lanes-2.md`); and the commit. While it was written
+the stability department filed (RUN-12 to RUN-15), and three more merges landed: steady's
+part 1, install's second round, roads. All are in.
+
+## 37. What changed
+
+- **Nine lanes merged since round 5's build**: docs, shield, security, the lifecycle's
+  part 1, ST-1, ARCH-1, steady's part 1, install's second round, roads. 45 tickets are in
+  Testing on the builders' records. What a record calls "in part" or "not done" stays open
+  with what is left: fifteen rows in Doing with no lane for the rest, six more whose rest is
+  in a lane that runs.
+- **Round 5 is whole**: the critic (7.0) and stability (8.3) filed last. 79 tickets in the
+  round, 145 seen fixed and in Done. 26 tickets that were fixed in part closed, each with its
+  rest under a new id.
+- **Two of my rows were the departments' findings and went**: K-51 (SEC-15) and K-74
+  (UX-42, UX-43, UX-45).
+- **The hosting record**: ARCH-20 to ARCH-26; 35 stories (RM 8, SR 9, AD 12, RC 6) under
+  F-88 to F-92, all in Backlog; H1 to H15 in the Owner list, ordered by what waits on each.
+  OW-26 now holds the record's five smaller questions.
+- **Fourteen new rows from the builders' records**, K-76 to K-89. K-76 was a High; it is
+  mended and in Testing.
+- **The count script** takes `H` and a number as an id.
+- **The catalogue**: 181 built, 31 partly, 104 missing of 354. An agent within limits
+  (14.11) and taking wick off a machine (12.29) are built, in Testing; two rows are new
+  (13.27, 13.28); each row of storage and hosting names its stories.
+
+## 38. How the new rows were checked
+
+| Row | How |
+|---|---|
+| K-76 | read in the documents builder's record and the security builder's; mended by install's second round, on the recorder and the lab. Not run: no Linux here |
+| K-77 | the steady builder's P-1, and the lead's word that part 2 does it first |
+| K-78 | read in the code at `69faa10`: the words are at `jobs/gatekeeper/nftables.rs:1229` and `jobs/hosting/nm_dnsmasq_curl.rs:137` |
+| K-79 | from the security builder's record only. What the Schedules page says of such a line was not looked at |
+| K-80 | the steady lane's commits `b6c928d` and `da46091` name both parameters: it went straight to Testing |
+| K-82 | read in the code: the header still says only deSEC's file holds a user and token, and shows `--fail` |
+| K-84 | read in the code: `registry.rs:303` splits at the first `#[cfg(test)]` |
+| K-85 | from the black-box department's "known" list and the shield builder's P-2; not tried |
+| K-86 to K-89 | from the install and roads builders' records, each with its file; not looked at in the code |
+| Two needs with no row | `cli.rs` lines 136 and 196 already read as the docs and shield builders asked |
+
+## 39. Choices of mine the lead may want to undo
+
+1. **A ticket fixed in part closes when its rest has an id.** So UX-1, a High, is Done, and
+   its rest is two Mediums (UX-38, UX-35). The critic rated them; I did not.
+2. **A merged ticket whose record says "in part" stays in Doing**, not Testing: SEC-15,
+   BB-15, UI-25, UI-26, ARCH-17, ARCH-1, ARCH-18, W-3, K-39, K-53, UX-46.
+3. **ARCH-24 is Ready**, as the lead said, though its first step is a check on the board.
+4. **ARCH-22 is in machine's round and ARCH-23 in door's**, by file.
+5. **RUN-15 carries the blocklist's 10-second test too**: one ticket for tests that bound
+   wall time, as the lead proposed.
+6. **K-86 is Medium**: nothing on a page says the first guard is held. The rating is mine.
+7. **The features score reads 6.5**: eleven gaps among the 60 features nearly everyone
+   expects, where round 4 had nineteen. It is my own count, as before.
+8. **The order of the next lanes** puts small job lanes above their score, because ARCH-4
+   cannot start until every one of them is merged.
+9. **OW-26 is kept** for the third record's five smaller questions, where OW-22 was retired
+   when the space study's choices became rows.
+
+## 40. What I could not place, or did not check
+
+- **Fourteen Testing rows were in round 5's scope and in no department's table** (the
+  board's Testing column names them). They keep their place.
+- **Five needs fall in running lanes' files and are on no list** (the brief names them).
+- **The page published for the owner's fifteen choices**: I have not seen it; the Owner
+  list's cells are written from `docs/research/hosting.md`.
+- **The sizes and tiers of the 35 stories**: the sizes are the architect's; the tier is T2
+  for all, the epics' own.
+- **RUN-12 against BB-14's mend**: RUN measured `16ff8a0`; whether the kept places shorten
+  the 25.7 s wait is for RUN to see.
+- Nothing was run for this pass: no server, no build, no test. Line numbers from a round 5
+  ticket are of `16ff8a0`.
+
+## 41. Counts at `2cfa9e2`
+
+Owner 59. Doing 46: 31 in the three lanes that run, 15 merged in part. Testing 59 (High 6:
+SEC-9, BB-13, DOC-22, DOC-23, K-76, and the web lane's RQ-H2). Ready 87 (High 3: UX-26, UX-27, UX-28). Backlog 176
+(High 1: UI-3). Done 165. Won't do 3. Open 368: High 4, Medium 47, Low 114, tiered 144,
+Owner 59. Without storage and hosting, 306. Features: 181 built, 31 partly, 104 missing of
+354. `python3 -I scripts/board-count.py` ends with "No problems".

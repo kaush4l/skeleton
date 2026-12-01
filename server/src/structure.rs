@@ -232,7 +232,6 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "packages/router/src/jobs/load_balancing/route_metric.rs", "see", 111, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/rules.rs", "check_lists", 110, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 105, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "shield_card", 104, "ARCH-15"),
     // 2. Files over 1,500 lines outside their tests.
     known(FileLength, "packages/router/src/jobs/wireless_network/mod.rs", "the file", 2055, "ARCH-15"),
     known(FileLength, "server/src/pages.rs", "the file", 1864, "ARCH-15"),
@@ -282,14 +281,7 @@ pub const KNOWN: &[Known] = &[
     known(LayerCrossing, "server/src/schedule.rs", SERVER_JOB, 1, "ARCH-9"),
     // 9. The lifecycle driven from outside it.
     known(RunsACommand, "server/src/boot.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/health.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/listen.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/new_end.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/schedule.rs", RUNS, 1, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/schedule.rs", "run", 4, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/boot.rs", "put_back", 3, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/pages.rs", "act", 3, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/boot.rs", "put_back_watched", 2, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "propose", 2, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "keep_or_undo", 2, "ARCH-3"),
 ];
