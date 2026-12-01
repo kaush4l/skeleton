@@ -31,8 +31,9 @@ use crate::Wick;
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// How long the tick sleeps when nothing is armed (the default interval).
-const IDLE_SECONDS: u64 = 10;
+/// How long the tick sleeps when nothing is armed: the health checks'
+/// own default interval, read from its parameter, not typed again here.
+const IDLE_SECONDS: u64 = health_checks::TEST_EVERY.default.unsigned_abs();
 
 /// Sleep, wake when a check is due, test, sleep again: forever.
 pub async fn health_forever(wick: web::Data<Wick>) {

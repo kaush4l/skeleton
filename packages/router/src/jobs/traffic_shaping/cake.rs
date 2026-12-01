@@ -14,7 +14,7 @@
 //!   the priority marks strangers set), and everything arriving on the
 //!   uplink is redirected there.
 //!
-//! Its own setting, "Priority classes" (row 71): CAKE sorts traffic into
+//! Its own setting, "Priority classes" (parity.md 3.3 row 71): CAKE sorts traffic into
 //! tins by the DSCP field (tc-cake(8)): `besteffort` one tin, `diffserv3`
 //! (CAKE's default when no word is given) three, `diffserv4` four (Bulk,
 //! Best Effort, Video, Voice), the one a fresh start chooses. The job's

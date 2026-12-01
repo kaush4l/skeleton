@@ -26,7 +26,7 @@
 //!   can jump, or stops being set); undo with the switch read before;
 //! - restart: `systemctl reboot` (high impact), with no undo command: a
 //!   restart cannot be taken back;
-//! - the log's copy (row 94): write `/etc/rsyslog.d/60-wick-remote.conf`
+//! - the log's copy (parity.md 3.3 row 94): write `/etc/rsyslog.d/60-wick-remote.conf`
 //!   (or remove it), `rsyslogd -N1`, `systemctl restart rsyslog.service`
 //!   (high impact: the file decides where the router's diary goes); undo
 //!   puts the file back and restarts rsyslog again.

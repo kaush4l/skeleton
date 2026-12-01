@@ -41,7 +41,7 @@
 //! Two lists, the same for both ways, live in the job's own firewall table
 //! ([`table`], `table inet wick_shaping`): a speed limit per device (row
 //! 70: a policer in the forward path, as LuCI's nft-qos writes it) and
-//! priority rules that set the DSCP field (row 71) for CAKE's tins to read
+//! priority rules that set the DSCP field (parity.md 3.3 row 71) for CAKE's tins to read
 //! (the CAKE way's "Priority classes", `diffserv4` for a fresh start; the
 //! HTB way has one queue and refuses the rules). No packet mark is set.
 //!
@@ -124,10 +124,10 @@ pub struct Settings {
     /// Shape what leaves to this, in kbit/s. 0: do not shape uploads.
     pub upload_kbit: u32,
     pub link: LinkLayer,
-    /// Speed caps for single devices (row 70).
+    /// Speed caps for single devices (parity.md 3.3 row 70).
     #[serde(default)]
     pub limits: Vec<DeviceLimit>,
-    /// Priority rules: what to label voice, video or bulk (row 71).
+    /// Priority rules: what to label voice, video or bulk (parity.md 3.3 row 71).
     #[serde(default)]
     pub priorities: Vec<PriorityRule>,
     #[serde(default)]

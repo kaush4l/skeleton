@@ -32,7 +32,7 @@
 //! password and token hashes are never shown or kept), and SSH's files
 //! (`sshd_config` to see it is installed, wick's drop-in and key file,
 //! `/etc/passwd` for the account names). **What Apply does**: only SSH's
-//! login rules, when the owner lets wick keep them (row 100): it writes the
+//! login rules, when the owner lets wick keep them (parity.md 3.3 row 100): it writes the
 //! owner's public keys to `/etc/ssh/wick-keys/<account>` and a drop-in,
 //! `/etc/ssh/sshd_config.d/01-wick.conf`, that may switch password logins
 //! off; checks them with `sshd -t`; and makes SSH read them again. Undo puts
@@ -101,7 +101,7 @@ pub struct Settings {
     pub tuning: Tuning,
 }
 
-/// SSH's login rules, when wick keeps them (row 100).
+/// SSH's login rules, when wick keeps them (parity.md 3.3 row 100).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ssh {

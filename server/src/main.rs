@@ -871,8 +871,8 @@ mod tests {
         }
         // Declarations are fixed patterns written out in full (a static
         // pattern cannot be built from a constant), so each one the backup
-        // job keeps for wickd is tied to the settings folder here: the 27
-        // settings files it reads by name, and the restored settings it
+        // job keeps for wickd is tied to the settings folder here: each job's
+        // settings file it reads by name, and the restored settings it
         // leaves for each job's own plan (docs/judging CD-02, WB2-03).
         let settings_files = backup::READS.iter().filter_map(|allow| match allow {
             wick_core::Allow::File { path } => Some(*path),

@@ -1,12 +1,13 @@
 //! The jobs, one folder each: the job in `mod.rs`, one file per way.
-//! Twenty-seven jobs, grouped here by what they look after.
+//! Every job, grouped here by what they look after (the registry counts
+//! them; its test says how many).
 //!
 //! The links: how the router reaches the internet and the home.
 //!
-//! - [`uplink`]: the road to the internet (ways: a cable, someone else's
-//!   Wi-Fi).
-//! - [`home_network`]: the home bridge and its address (way: NetworkManager
-//!   bridge in shared mode).
+//! - [`uplink`]: the road to the internet (ways: a cable, a login on the
+//!   cable (PPPoE), someone else's Wi-Fi; they hand over).
+//! - [`home_network`]: the home bridge and its address (ways: NetworkManager
+//!   bridge in shared mode, or a plain routed bridge; they hand over).
 //! - [`wireless_network`]: the Wi-Fi (ways: hostapd, NetworkManager hotspot).
 //! - [`guest_network`]: visitors get the internet only (way: its own
 //!   firewall table).

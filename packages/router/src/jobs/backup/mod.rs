@@ -283,7 +283,7 @@ pub enum Task {
     Close,
     /// Remove the restored settings waiting in the waiting room.
     Forget,
-    /// Leave every other job's defaults in the waiting room (row 98).
+    /// Leave every other job's defaults in the waiting room (parity.md 3.3 row 98).
     Reset,
 }
 

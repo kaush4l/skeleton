@@ -1,6 +1,6 @@
 //! Traffic shaping's own firewall table, `table inet wick_shaping`, shared
-//! by both ways: a speed limit for one device (row 70), and priority marks
-//! by device or door (row 71).
+//! by both ways: a speed limit for one device (parity.md 3.3 row 70), and priority marks
+//! by device or door (parity.md 3.3 row 71).
 //!
 //! In plain words: the queue on the uplink keeps the line smooth and shares
 //! it fairly. Sometimes the owner wants more: "the kids' tablet never gets

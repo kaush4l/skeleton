@@ -130,6 +130,10 @@ pub const VLAN_IDS: std::ops::RangeInclusive<u16> = 1..=4094;
 /// The longest `address/prefix` text.
 const ADDRESS_TEXT_MOST: usize = 18;
 
+/// The most characters of a refused value a problem sentence echoes back
+/// (`wick_core::plan::shown` drops control characters too).
+const ECHO_MOST: usize = 40;
+
 pub struct HomeNetwork;
 
 /// A short name for another home network: `guest`, `cameras`. Its bridge
@@ -142,7 +146,7 @@ pub struct HomeNetworkName(String);
 
 impl HomeNetworkName {
     pub fn parse(text: &str) -> Result<HomeNetworkName, String> {
-        let shown: String = text.chars().filter(|c| !c.is_control()).take(40).collect();
+        let shown = wick_core::plan::shown(text, ECHO_MOST);
         let fits = (1..=NETWORK_NAME_MOST).contains(&text.len())
             && text.starts_with(|c: char| c.is_ascii_lowercase())
             && !text.ends_with('-')
@@ -241,7 +245,7 @@ pub struct VlanId(u16);
 
 impl VlanId {
     pub fn parse(text: &str) -> Result<VlanId, String> {
-        let shown: String = text.chars().filter(|c| !c.is_control()).take(12).collect();
+        let shown = wick_core::plan::shown(text, ECHO_MOST);
         let number = (!text.starts_with('0') && text.chars().all(|c| c.is_ascii_digit())).then(|| text.parse::<u16>().ok()).flatten();
         number.and_then(|n| VlanId::try_from(n).ok()).ok_or_else(|| format!("\"{shown}\" is not a VLAN id: a number from 1 to 4094."))
     }

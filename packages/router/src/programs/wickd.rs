@@ -60,7 +60,7 @@ pub fn version() -> String {
     format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
 }
 
-/// The public key a wickd release must be signed with (row 99), pinned in
+/// The public key a wickd release must be signed with (parity.md 3.3 row 99), pinned in
 /// the program at build time. `None` today: no release signing key exists
 /// yet, so wickd refuses to update itself, and says so. The design, for
 /// when it does (docs/manual/software.md, "wickd updating itself"): an

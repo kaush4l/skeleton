@@ -12,8 +12,8 @@
 //! that cannot serve). chrony's `allow <subnet>` lets clients on that
 //! subnet ask (RFC 5905 section 9 calls the server's half "server mode");
 //! NTP is UDP port 123. DHCP option 42 tells devices the server's address
-//! (RFC 2132 section 8.3); the address pool hands it out (the lan builder's
-//! part, see the page).
+//! (RFC 2132 section 8.3); the address pool hands it out (its own page says
+//! so, read from the machine, architecture A73).
 //!
 //! What is read: the home networks' addresses (`ip -j addr`), wick's chrony
 //! file, and `chronyc -n -c tracking` (whether chrony has the right time).

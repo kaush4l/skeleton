@@ -141,7 +141,7 @@ pub struct Settings {
     /// Upgrade exactly these packages, in this order (line order).
     #[serde(skip)]
     pub upgrade: Vec<PackageName>,
-    /// Update wickd itself from a signed release (row 99). Refused while no
+    /// Update wickd itself from a signed release (parity.md 3.3 row 99). Refused while no
     /// release signing key is pinned.
     #[serde(skip)]
     pub update_wickd: bool,

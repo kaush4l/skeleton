@@ -21,7 +21,7 @@
 //! What Apply does: one step per uplink whose cost changes, `nmcli connection
 //! modify <profile> ipv4.route-metric <cost> ipv6.route-metric <cost>` (the
 //! same cost for both families, so IPv6 fails over in the same order as
-//! IPv4; row 78) and, when it is connected,
+//! IPv4; parity.md 3.3 row 78) and, when it is connected,
 //! `nmcli device reapply <interface>` (the new cost without bringing it
 //! down); undo sets the cost back as it was read (`""` for NetworkManager's
 //! default) and reapplies. Sharing is one step: `sysctl -w

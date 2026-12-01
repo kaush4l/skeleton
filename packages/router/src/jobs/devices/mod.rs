@@ -9,7 +9,7 @@
 //!
 //! This job mostly shows. Its settings are parameters (where "strong" and
 //! "weak" signal start), which change nothing on the machine. The one thing
-//! it does is wake a sleeping computer (row 86): the owner presses "Wake"
+//! it does is wake a sleeping computer (parity.md 3.3 row 86): the owner presses "Wake"
 //! beside a device, which writes its hardware address into the form's
 //! "Wake these devices now" box; the plan sends one Wake-on-LAN packet to
 //! the home network, as `wickd wake <MAC> <broadcast>` (wickd sends it

@@ -24,14 +24,14 @@
 //! file, the one file wick wrote itself, whenever the file is written again.
 //! The page shows only the public key, worked out from it ([`super::keys`]).
 //!
-//! **Pre-shared keys** (row 54): an end marked `psk` shares a 32-byte
+//! **Pre-shared keys** (parity.md 3.3 row 54): an end marked `psk` shares a 32-byte
 //! secret with the router, mixed into the handshake (WireGuard's optional
 //! symmetric layer). The router makes it from the kernel's random bytes; it
 //! lives only in the profile file (`preshared-key`, flags 0: stored there),
 //! and reaches the other end only inside that end's one-time config. So only
 //! an end the router makes gets one.
 //!
-//! **A new end the router makes** (row 58): an end written with the key
+//! **A new end the router makes** (parity.md 3.3 row 58): an end written with the key
 //! word `new` (`phone new 10.8.0.2/32`) gets its key pair and a pre-shared
 //! key from 64 fresh random bytes ([`super::new_end`]). The settings keep
 //! only its public key ([`Way::make`]); the plan writes it into the profile

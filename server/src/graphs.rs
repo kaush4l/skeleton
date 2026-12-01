@@ -1,6 +1,6 @@
 //! Realtime graphs: each connection's speed over the last few minutes,
 //! drawn by the server as a picture (SVG) on a page that reloads itself,
-//! with no JavaScript (row 96; LuCI's Status › Realtime Graphs, DD-WRT's
+//! with no JavaScript (parity.md 3.3 row 96; LuCI's Status › Realtime Graphs, DD-WRT's
 //! Status › Bandwidth).
 //!
 //! In plain words: every few seconds the page asks again ([`RELOAD`], 10 s

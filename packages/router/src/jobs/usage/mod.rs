@@ -18,7 +18,7 @@
 //! them only in the router's memory (the kernel's counters), never in a
 //! file (`docs/standard.md` K-01, K-02).
 //!
-//! Three more parts, the same for both ways (rows 91, 92):
+//! Three more parts, the same for both ways (parity.md 3.3 rows 91, 92):
 //!
 //! - **History by month** (per connection, never per device): a snapshot
 //!   of every connection's counters is added to `/var/lib/wick/usage/history`
@@ -436,7 +436,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![Node::card(links), Node::card(devices), history_card(seen), table_card(s, seen)])
 }
 
-/// Traffic by month, per connection (row 91).
+/// Traffic by month, per connection (parity.md 3.3 row 91).
 fn history_card(seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("history"), Node::anchor("settings"), Node::heading("Traffic by month")];
     let rows: Vec<Vec<Node<Action>>> = months(&seen.history)
@@ -475,7 +475,7 @@ fn stamp(at: u64) -> String {
     crate::journal::utc_timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at))
 }
 
-/// The connection tracking table: how full, and the list when asked (row 92).
+/// The connection tracking table: how full, and the list when asked (parity.md 3.3 row 92).
 fn table_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("conntrack"), Node::heading("Conversations through the router now")];
     card.push(match seen.tracked {

@@ -107,7 +107,8 @@ pub const ABOUT: wick_core::About = wick_core::About {
 - `wickd` says what the job asks of wickd beyond the lifecycle every job shares
   (`wick_core::FromWickd`, `core/src/job.rs`). Most jobs ask nothing more:
   `FromWickd::NOTHING`. Otherwise change only the part you need and keep the rest, as in
-  `FromWickd { card: Some(WickdCard::Logins), ..FromWickd::NOTHING }`. It has three parts:
+  `FromWickd { card: Some(WickdCard::Logins), ..FromWickd::NOTHING }`. It has four parts
+  (quoted from `core/src/job.rs`; when the struct changes, change this list with it):
   - `at_restart` (`AtRestart`): what a restart does to the job's work, and so what
     `wickd apply-kept` does at boot (`server/src/boot.rs`, architecture A29):
     - `Kept`: the work lives in files programs read by themselves (a NetworkManager profile, a
@@ -118,17 +119,24 @@ pub const ABOUT: wick_core::About = wick_core::About {
       and if there is none or it will not load, the first guard stays (architecture A37, A102).
     - `FirewallTable { table_file }`: one firewall table of its own, loaded from its kept file
       before the network comes up, after the guard (door forwarding, address sharing, access
-      rules, guest network, usage).
-    - `PlannedAgain { why }`: other work the kernel forgets (roads, rules, queues, whether the
-      access point is on): once the network is up, wickd plans the job from its kept settings
-      and applies what differs. `why` says what a restart wipes, in a few words.
+      rules, guest network, usage, name lookup's forced DNS, load balancing's arrival marks).
+    - `PlannedAgain { why, watched }`: other work the kernel forgets (roads, rules, queues,
+      whether the access point is on): once the network is up, wickd plans the job from its
+      kept settings and applies what differs. `why` says what a restart wipes, in a few words;
+      `watched: true` also puts it back once a minute while wickd runs, for work that can
+      vanish without a restart (traffic shaping: a PPPoE login makes `ppp0` again; A101).
+      Most jobs: `watched: false`.
   - `card` (`Option<WickdCard>`): a card of facts only wickd knows, drawn after the job's own
-    page (`Logins`, `JournalChain`, `TimetableApprovals`, `BackupFiles`). The job draws
+    page (`Logins`, `JournalChain`, `TimetableApprovals`, `BackupFiles`, `NewTunnelEnd`). The job draws
     nothing of it; `server/src/pages.rs` `wickds_own_card` hands it in. A new kind of card is
     a new `WickdCard` variant and one arm there: the only server change a job can need.
   - `after_keep` (`AfterKeep`): what wickd does once the job's plan is kept, besides saving
     its settings. `SaveSettings` for every job but the schedules job
     (`StoreTimetableApprovals`).
+  - `needs_guard` (`Option<&'static str>`): which of the job's rules work only while the
+    router's guard (the gatekeeper's table) runs, in a few words, or `None`. While that table
+    is not loaded, the job's page and plans say those rules do nothing yet (A135). Road rules
+    set it for their `mark road N` rules.
 
 ## 5. Parameters: no magic numbers
 
@@ -680,7 +688,7 @@ Tests that check every built job for you, so a new job is held to them with no w
   `every_field_has_a_heading_in_its_guide_so_its_help_can_link_there`,
   `every_forms_keys_are_unique_job_and_way_together`,
   `every_way_rates_every_change_it_declares_with_a_reason`, and
-  `every_job_has_exactly_one_entry` (it also counts the jobs: change its 27 when you add one);
+  `every_job_has_exactly_one_entry` (it also counts the jobs: change its count, 28 today, when you add one);
 - `on_the_recorded_board_at_most_one_way_of_each_job_says_it_runs` (`concept.rs`, section 8);
 - `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` and
   `every_word_and_field_a_built_in_layout_names_is_a_real_field` (`layout.rs`);
@@ -769,7 +777,9 @@ meanwhile.
    that reads more settings from elsewhere (section 7.4).
 5. **Two jobs touching one program or folder.** Each job writes its own file, named exactly in
    its allowance (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`, not `*.conf`, so one
-   job can never overwrite another's). **Jobs never import jobs** (architecture A33). What one job
+   job can never overwrite another's). **Jobs never import jobs** (architecture A33, A139; the
+   registry test `no_job_imports_another_job_in_its_production_code` fails on
+   `crate::jobs::<other>` in a job's code). What one job
    leaves on the machine for another (a file, a folder, a table name) is named once, in
    `programs/<program>.rs` beside the program that reads it: the address pool's fixed-address
    file is `programs::dnsmasq::FIXED_ADDRESSES`, which door forwarding and the home network read
@@ -866,9 +876,10 @@ meanwhile.
     checker as the first command, then the live file.
 13. **Test answers that depend on settings or versions.** Section 13: a closure board, or files
     put on the simulated board through `Machine::run`.
-14. **The server side.** Nothing to change (section 14). Four jobs have a card of facts only
+14. **The server side.** Nothing to change (section 14). Five jobs have a card of facts only
     wickd knows (admin access: the owner's logins; system: the journal's chain; schedules: the
-    timetable's approvals; backup: the download links and the file upload). Each says so in its
+    timetable's approvals; backup: the download links and the file upload; tunnel: a new end's
+    one-time config). Each says so in its
     declaration (`About::wickd.card`, section 4); the job draws the card with a `pub fn` from a
     plain struct, and `server/src/pages.rs` hands the facts in (`wickds_own_card`). A job that must
     work in the background (the health checks) writes what it found to a file under

@@ -95,7 +95,7 @@ exact pin (`=x.y.z`), and a row in architecture's Decided table. It must be **pu
 Rust**: one `cargo build --target aarch64-unknown-linux-musl` makes the board's static
 binary, and the board has no C toolchain (`deny.toml` refuses C and OpenSSL crates).
 **No cryptography written by hand**, and randomness only from the operating system
-(A27). Watch the board binary's budget: the gate refuses a binary over 7,000,000 bytes,
+(A27). Watch the board binary's budget: the gate refuses a binary over 8,000,000 bytes (`scripts/check.sh`),
 so growth beyond it is a decision, written down with its size.
 
 ## Safety while you work

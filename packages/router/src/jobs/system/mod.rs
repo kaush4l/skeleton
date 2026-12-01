@@ -29,7 +29,7 @@
 //! clock), or restarts the router (`systemctl reboot`, high impact, never
 //! stored, and with nothing to undo). Undo puts back the name, time zone and
 //! time sync the machine had, as read just before. It can also send a copy
-//! of the system log to another computer (row 94): one rsyslog drop-in,
+//! of the system log to another computer (parity.md 3.3 row 94): one rsyslog drop-in,
 //! `/etc/rsyslog.d/60-wick-remote.conf`, checked with `rsyslogd -N1` before
 //! rsyslog restarts; high impact, since a wrong address would hand the
 //! router's diary to a stranger.
