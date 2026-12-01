@@ -1008,7 +1008,7 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     // the menu follows it, in the order it is read and tabbed. On the
     // status page (`home`) every section of it is open.
     let menu_after = shape == Shape::Simple;
-    let home = if shape == Shape::Simple && is_home(frame) { " home" } else { "" };
+    let home = if shape == Shape::Simple && frame.path == "/" { " home" } else { "" };
     out.push_str(&format!("<div class=\"frame {}{home}\">", shape_class(shape)));
     if !skin.is_some_and(Skin::menu_on_top) && !menu_after {
         menu(frame, &mut out);
@@ -1019,16 +1019,21 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
+    let mut notes = String::new();
     if !frame.banners.is_empty() {
-        let mut aside = String::from("<aside class=\"banners\" aria-label=\"Waiting for you\">");
+        notes.push_str("<aside class=\"banners\" aria-label=\"Waiting for you\">");
         for banner in &frame.banners {
-            draw(banner, &mut pen, &mut aside);
+            draw(banner, &mut pen, &mut notes);
         }
-        aside.push_str("</aside>");
-        // The page's own title first, then what waits for the owner.
-        let at = drawn.find("</h1>").map_or(0, |end| end + "</h1>".len());
-        drawn.insert_str(at, &aside);
+        notes.push_str("</aside>");
     }
+    // The simulated machine says what it remembers and what it answers as recorded.
+    if frame.machine == "simulated" {
+        notes.push_str(&format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS)));
+    }
+    // The page's own title first, then what waits for the owner.
+    let at = drawn.find("</h1>").map_or(0, |end| end + "</h1>".len());
+    drawn.insert_str(at, &notes);
     out.push_str(&drawn);
     if skin.is_some_and(Skin::has_help_column) {
         crate::look::help_column(body, &mut out);
@@ -1063,11 +1068,6 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> St
     )
 }
 
-/// Is this the status page, where Simple's menu is the index?
-fn is_home(frame: &Frame) -> bool {
-    frame.path == "/"
-}
-
 fn shape_class(shape: Shape) -> &'static str {
     match shape {
         Shape::Tabs => "tabs",
@@ -1076,7 +1076,6 @@ fn shape_class(shape: Shape) -> &'static str {
     }
 }
 
-/// The links in the top bar, always there.
 /// The tools in the bar: where each goes, its words, and the sign a phone's
 /// tab bar draws over them (`sign-<name>` in the stylesheet).
 const TOOLS: [(&str, &str, &str); 4] = [
@@ -1285,7 +1284,7 @@ fn menu(frame: &Frame, out: &mut String) {
                 let on_top = Skin::of(layout).is_some_and(Skin::menu_on_top);
                 // Simple opens every section on the status page (it is the
                 // index) and, elsewhere, the one holding the page.
-                let simple_home = layout.frame == Shape::Simple && is_home(frame);
+                let simple_home = layout.frame == Shape::Simple && frame.path == "/";
                 let open = if (Some(index) == open_section && !on_top) || simple_home { " open" } else { "" };
                 out.push_str(&format!("<details{open}><summary>{}</summary><ul>", escape(&section.label)));
                 for (number, page) in pages {
@@ -2366,6 +2365,20 @@ mod tests {
         assert!(switch.contains("position:absolute") && switch.contains("inset:-7px0"), "{switch}");
         assert!(rules_for(".segmented label").contains("min-height: 44px"));
         assert!(rules_for("details.lines > summary").contains("min-height: 44px"));
+    }
+
+    /// The machine lane's ask: on the simulated machine (as with --dev) a
+    /// page says, in one muted line under its banners, what the lab
+    /// remembers and what it answers as recorded; a real machine's never.
+    #[test]
+    fn the_simulated_machine_says_what_it_remembers() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/c/wireless-network");
+        let body = Node::column(vec![Node::title("Wireless network")]);
+        let line = format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS));
+        assert!(page("Wireless network", &frame, &body).contains(&format!("</h1>{line}")));
+        frame.machine = "local";
+        assert!(!page("Wireless network", &frame, &body).contains("The simulated machine remembers"));
     }
 
     /// UX-5: the bar floats with the same gap all round, its ends on the
