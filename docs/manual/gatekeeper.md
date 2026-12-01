@@ -99,8 +99,16 @@ rules (`docs/standard.md` A-05).
   way with a private address may say "too big"); replies are not touched,
   so a hotel's private name server still answers (RFC 6092 §3.1 REC-3, REC-6;
   B-09). Home devices may send to the internet only from the home
-  network's own addresses (BCP 38, RFC 6092 REC-5); with no IPv6 prefix of
-  its own from the uplink, no IPv6 from home leaves at all. Unique local
+  network's own addresses (BCP 38, RFC 6092 REC-5), or from a network
+  behind a home device that a road you added on the Road map names (a lab
+  router, a second router in router mode: `ip route` with `proto static`
+  in the main table, out through a home connection, no wider than a /8 or
+  an IPv6 /16). Such a network is inside only because you said so: a road
+  DHCP, the kernel or a VPN made never counts, and any other source is
+  still dropped (networking NET-24). With no IPv6 prefix of its own from
+  the uplink and no such road, no IPv6 from home leaves at all. A network
+  behind a home device also counts as inside for the road marks, and the
+  uplink turns its IPv6 away like the home's own prefix. Unique local
   IPv6 (`fc00::/7`) never crosses the uplink, in or out (REC-7). A
   `prerouting` chain drops a packet from a home or guest connection whose
   source address that connection does not route back to

@@ -111,6 +111,40 @@ pub fn networks_on(interfaces: &[Interface], names: &[&str], family: &str) -> Ve
     out
 }
 
+/// A road at least this wide (a shorter prefix) reaches most of the
+/// internet, so it is never a network behind a home device: more than one
+/// /8 of IPv4, or more than one /16 of IPv6 (the road map counts the same
+/// widths as roads to the internet).
+pub const WIDEST_BEHIND_V4: u8 = 8;
+pub const WIDEST_BEHIND_V6: u8 = 16;
+
+/// Who made a road the owner added on the Road map: it runs
+/// `ip route replace … proto static`, and `ip -j route` reads it back so.
+pub const OWNERS_ROAD: &str = "static";
+
+/// The networks behind a device on these connections, for one family: each
+/// road the owner added on the Road map (`proto static`, the main table)
+/// that leaves through one of them, as a network (`192.168.50.0/24`). A
+/// network behind a home device (a lab router, a second router in router
+/// mode) is inside only because the owner said so: a road the kernel, DHCP
+/// or a VPN made is never one, nor is a road wide enough to be a road to
+/// the internet (networking NET-24).
+pub fn networks_behind(routes: &[Route], connections: &[&str], ipv6: bool) -> Vec<Cidr> {
+    let widest = if ipv6 { WIDEST_BEHIND_V6 } else { WIDEST_BEHIND_V4 };
+    let mut out: Vec<Cidr> = Vec::new();
+    let owners = routes.iter().filter(|r| r.ipv6 == ipv6 && r.kind() == "unicast" && r.table() == "main");
+    for route in owners.filter(|r| r.protocol.as_deref() == Some(OWNERS_ROAD)) {
+        if !route.dev.as_deref().is_some_and(|d| connections.contains(&d)) {
+            continue;
+        }
+        let Some(network) = Cidr::parse(&route.dst).map(crate::address_plan::network) else { continue };
+        if network.prefix >= widest && !out.contains(&network) {
+            out.push(network);
+        }
+    }
+    out
+}
+
 /// Read a list of connection names, separated by spaces or commas:
 /// `br-wick br-lab`. Empty text is an empty list; a name twice is refused.
 pub fn parse_names(text: &str) -> Result<Vec<IfName>, String> {

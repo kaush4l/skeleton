@@ -104,7 +104,7 @@ use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metr
 
 use crate::firewall::{interface_holding, names_text, parse_names, Label, Ports, Protocol};
 use crate::net::{Cidr, IfName};
-use crate::programs::ip::Interface;
+use crate::programs::ip::{Interface, Route};
 use crate::programs::nft::{Dropped, Ruleset};
 use crate::programs::ss::{self, Socket};
 use known::{KnownChoice, KnownList, KNOWN};
@@ -539,9 +539,10 @@ pub const DNS_PORT: u16 = 53;
 pub struct Seen {
     /// Every interface and its addresses (`ip -j addr`).
     pub interfaces: Vec<Interface>,
-    /// The connections the roads to the internet leave by now, in any
-    /// routing table ([`crate::firewall::roads_out`]).
+    /// The connections the roads to the internet leave by now, in any routing table ([`crate::firewall::roads_out`]).
     pub uplinks_now: Vec<String>,
+    /// Every road in every table, both families: the networks behind a home device come from them (NET-24).
+    pub routes: Vec<Route>,
     /// Every socket, if `ss` could be read.
     pub sockets: Option<Vec<Socket>>,
     /// SSH's door and every door sshd or wickd listens on.
@@ -579,8 +580,7 @@ pub struct Seen {
     /// `/etc/nftables.conf`, if there is one: does it load wick's files, and
     /// does it flush every table first (NW-15)?
     pub boot_file: Option<String>,
-    /// The routes could be read (both families): only then do the roads out
-    /// say anything (round-2 board, BD-05).
+    /// The routes could be read (both families): only then do the roads out say anything (round-2 board, BD-05).
     pub roads_read: bool,
     /// `ip -j addr` could be read.
     pub interfaces_read: bool,

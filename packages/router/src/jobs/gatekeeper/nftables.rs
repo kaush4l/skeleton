@@ -408,6 +408,7 @@ impl Way<Gatekeeper> for Nftables {
             }
         }
         seen.uplinks_now = firewall::roads_out(&routes);
+        seen.routes = routes;
         match answers.get(&ss::sockets()) {
             Some(Answer::Text(text)) => {
                 let sockets = ss::parse_sockets(text);
@@ -688,7 +689,9 @@ struct Machine<'a> {
     /// a neighbour, so its private source address is allowed.
     uplink_networks: Vec<Cidr>,
     /// The home connections' own networks, IPv4 and IPv6 (link-local left
-    /// out): the only sources home devices may send to the internet from.
+    /// out), and the networks behind a home device that the owner's roads
+    /// name (NET-24): the only sources home devices may send to the
+    /// internet from.
     home_v4: Vec<Cidr>,
     home_v6: Vec<Cidr>,
     admin_doors: &'a [u16],
@@ -728,16 +731,24 @@ impl<'a> Machine<'a> {
         let door_targets: Vec<IfName> = s.home.iter().chain(&s.guest).chain(s.zones.iter().flat_map(|z| &z.members)).cloned().collect();
         let door_target_names = names(&door_targets);
         let tailnet = inside.iter().any(|i| i.as_str().starts_with("tailscale"));
+        // A network behind a home device is inside only because the
+        // owner's road names it: it joins the home's own networks, never
+        // any source (NET-24).
+        let with_behind = |mut own: Vec<Cidr>, ipv6: bool| {
+            let names: Vec<&str> = home_names.iter().map(String::as_str).collect();
+            own.extend(firewall::networks_behind(&seen.routes, &names, ipv6).into_iter().filter(|n| !own.contains(n)).collect::<Vec<_>>());
+            own
+        };
         Machine {
             door_targets,
             uplink_networks: on(&uplink_names, "inet"),
-            home_v4: on(&home_names, "inet"),
-            home_v6: on(&home_names, "inet6"),
+            home_v4: with_behind(on(&home_names, "inet"), false),
+            home_v6: with_behind(on(&home_names, "inet6"), true),
             uplinks,
             admin_doors: &seen.admin_doors,
             wireguard: &seen.wireguard,
-            inside_v4: with_the_tailnet(on(&inside_names, "inet"), tailnet, TAILNET_V4),
-            inside_v6: with_the_tailnet(on(&inside_names, "inet6"), tailnet, TAILNET_V6),
+            inside_v4: with_behind(with_the_tailnet(on(&inside_names, "inet"), tailnet, TAILNET_V4), false),
+            inside_v6: with_behind(with_the_tailnet(on(&inside_names, "inet6"), tailnet, TAILNET_V6), true),
             own_v4: own_addresses(seen, &door_target_names, "inet"),
             inside,
             lists: rules::lists(s, seen),
@@ -1273,7 +1284,7 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
         if !facts.home_v4.is_empty() {
             c.rule(
                 &format!("iifname {home} oifname {uplink} ip saddr != {} drop", nft_networks(&facts.home_v4)),
-                "home devices may send to the internet only from a home address (BCP 38, RFC 6092 REC-5)",
+                "home devices send out only from a home address or a network a road names behind one (BCP 38, RFC 6092 REC-5)",
             );
         }
         if facts.home_v6.iter().any(|n| !Cidr::parse(UNIQUE_LOCAL_V6).is_some_and(|ula| ula.contains(n.address))) {
@@ -1285,7 +1296,7 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
                 .collect();
             c.rule(
                 &format!("iifname {home} oifname {uplink} ip6 saddr != {} drop", nft_networks(&public)),
-                "home devices may send IPv6 to the internet only from the home's own prefix (RFC 6092 REC-5)",
+                "home devices send IPv6 out only from the home's prefix or a network a road names behind one (RFC 6092 REC-5)",
             );
         } else {
             c.rule(
@@ -1806,6 +1817,54 @@ mod tests {
         }
         let accept_home = forward.find("iifname \"br-wick\" oifname \"wlx020000000a90\" accept").unwrap_or(0);
         assert!(forward.find("ip saddr != 10.77.0.0/24 drop").unwrap_or(usize::MAX) < accept_home, "the check comes first");
+    }
+
+    /// The board with roads to networks behind home devices (synthetic):
+    /// one the owner added on the Road map (`proto static`), one DHCP
+    /// made, one too wide to be anything but a road to the internet, one in
+    /// a table of its own, one through the uplink, and an IPv6 one.
+    fn with_roads_behind_home(way: &WayAbout, look: &Look) -> Answer {
+        let added = |file: &str, roads: &str| {
+            let routes = crate::programs::fixture(file);
+            Answer::Text(routes.replacen('[', &format!("[{roads}"), 1))
+        };
+        if look == &ip::routes_v4() {
+            return added(
+                "ip4-route-all.json",
+                r#"{"dst":"192.168.50.0/24","gateway":"10.77.0.20","dev":"br-wick","protocol":"static","flags":[]},
+                {"dst":"192.168.60.0/24","gateway":"10.77.0.21","dev":"br-wick","protocol":"dhcp","flags":[]},
+                {"dst":"0.0.0.0/1","gateway":"10.77.0.20","dev":"br-wick","protocol":"static","flags":[]},
+                {"dst":"192.168.70.0/24","gateway":"10.77.0.22","dev":"br-wick","protocol":"static","table":"100","flags":[]},
+                {"dst":"203.0.113.0/24","gateway":"192.168.8.5","dev":"wlx020000000a90","protocol":"static","flags":[]},"#,
+            );
+        }
+        if look == &ip::routes_v6() {
+            return added(
+                "ip6-route-all.json",
+                r#"{"dst":"3fff:50::/48","gateway":"fe80::20","dev":"br-wick","protocol":"static","flags":[]},"#,
+            );
+        }
+        Simulated::new().look(way, look)
+    }
+
+    /// NET-24: a network behind a home device reaches the internet only
+    /// when the owner's road names it; any other source from home is still
+    /// dropped (BCP 38), and the network is never taken for the internet.
+    #[test]
+    fn a_network_behind_a_home_device_that_a_road_names_may_go_out_and_no_other_source_may() {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut with_roads_behind_home);
+        concept.look(&mut with_roads_behind_home);
+        let text = file_of(&propose(&concept, &[("on", "on")]));
+        let forward = text.split("chain forward").nth(1).unwrap_or_default();
+        assert!(
+            forward.contains("iifname \"br-wick\" oifname \"wlx020000000a90\" ip saddr != { 10.77.0.0/24, 192.168.50.0/24 } drop"),
+            "only the owner's road joins the home's own network; 192.168.60.0/24 (DHCP's), 0.0.0.0/1, table 100's and the uplink's road stay out, so their sources are dropped:\n{forward}"
+        );
+        assert!(forward.contains("iifname \"br-wick\" oifname \"wlx020000000a90\" ip6 saddr != 3fff:50::/48 drop"), "{forward}");
+        assert!(text.contains("3fff:50::/48 } drop"), "the network behind home never comes from the internet: {text}");
     }
 
     #[test]
