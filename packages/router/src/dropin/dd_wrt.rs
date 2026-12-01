@@ -359,7 +359,7 @@ fn address_pool(r: &mut Reader) {
     if let Some(leases) = r.get("static_leases") {
         fixed_addresses(r, leases);
     }
-    pool_after_home(r);
+    after_home(r, "address-pool");
     if r.nvram.get("static_leasenum").is_some() {
         r.understand("static_leasenum", "a count of the rows on DD-WRT's page; the list itself is static_leases.");
     }
@@ -376,19 +376,17 @@ fn address_pool(r: &mut Reader) {
     }
 }
 
-/// DD-WRT's pool and fixed addresses lend on DD-WRT's home network, which
-/// this router takes on only when the Home network plan is kept; until
-/// then the pool job checks them against the home network it has now, and
-/// would call them wrong. So they come after that plan (docs/board NET-25).
-fn pool_after_home(r: &mut Reader) {
-    if !r.has("home-network", "address") || !r.jobs.contains_key("address-pool") {
+/// DD-WRT's pool, fixed addresses and doors name addresses on DD-WRT's
+/// home network, which this router takes on only when the Home network
+/// plan is kept; until then `job` checks them against the home network it
+/// has now, and would call them wrong. So they come after that plan
+/// (docs/board NET-25).
+fn after_home(r: &mut Reader, job: &'static str) {
+    if !r.has("home-network", "address") || !r.jobs.contains_key(job) {
         return;
     }
     let home = r.jobs.get("home-network").and_then(|s| s.iter().find(|s| s.key() == "address")).map(|s| s.shown()).unwrap_or_default();
-    let why = format!(
-        "ready after the Home network plan: DD-WRT lent these addresses on its home network {home}, and this router checks the pool against the home network it has. Keep the Home network plan, then bring the file again; the pool is checked against {home} then."
-    );
-    r.after.insert("address-pool", After { job: "home-network", why });
+    r.after.insert(job, After { job: "home-network", why: super::after_home_network("DD-WRT", &home) });
 }
 
 fn pool_range(r: &mut Reader, home: Option<Ipv4Addr>) {
@@ -945,6 +943,7 @@ fn door_forwarding(r: &mut Reader) {
     } else if r.get("dmz_ipaddr").is_some() {
         r.understand("dmz_ipaddr", "the DMZ was off in DD-WRT; nothing to bring.");
     }
+    after_home(r, "door-forwarding");
 }
 
 enum Door {
@@ -1569,6 +1568,15 @@ size: 32775 bytes (-7 left)
         let before = lan("192.168.49.5");
         assert_eq!(value(&before, "address-pool", "first"), None);
         assert!(before.left_out.iter().any(|l| l.key == "dhcp_start" && l.why.contains("192.168.50.1")), "{:?}", before.left_out);
+        let door = import(&Nvram::from_pairs(&[
+            ("lan_ipaddr", "192.168.50.1"),
+            ("lan_netmask", "255.255.255.0"),
+            ("forward_spec", "cam:on:tcp:554>192.168.50.52:554"),
+        ]));
+        assert!(
+            door.job("door-forwarding").and_then(|j| j.after.as_ref()).is_some_and(|a| a.job == "home-network"),
+            "doors name DD-WRT's addresses too"
+        );
         let over_router = lan("1");
         assert!(over_router.left_out.iter().any(|l| l.why.contains("router's own address")), "{:?}", over_router.left_out);
     }

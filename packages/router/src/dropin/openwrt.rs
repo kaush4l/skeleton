@@ -43,6 +43,7 @@ pub fn import(text: &str) -> Import {
     wireless(&mut out);
     uplink(&mut out);
     doors(&mut out);
+    after_home(&mut out, "door-forwarding", home);
     out.finish()
 }
 
@@ -202,10 +203,7 @@ fn address_pool(out: &mut Out, home: Option<Cidr>) {
     if !fixed.is_empty() {
         out.set("address-pool", "fixed", fixed.join("\n"), &["dhcp.@host".to_string()]);
     }
-    if out.jobs.contains_key("address-pool") && home.is_some() {
-        let why = format!("ready after the Home network plan: OpenWrt lent these addresses on its home network {}, and this router checks the pool against the home network it has. Keep the Home network plan, then bring the text again; the pool is checked against it then.", home.map(|h| h.to_string()).unwrap_or_default());
-        out.after.insert("address-pool", After { job: "home-network", why });
-    }
+    after_home(out, "address-pool", home);
 }
 
 /// `start` is a count from the network's address, `limit` how many: the
@@ -485,6 +483,14 @@ fn doors(out: &mut Out) {
     }
 }
 
+/// The pool and the doors name addresses on OpenWrt's home network: they
+/// come after the Home network plan (as DD-WRT's do, docs/board NET-25).
+fn after_home(out: &mut Out, job: &'static str, home: Option<Cidr>) {
+    if let (true, Some(home)) = (out.jobs.contains_key(job), home) {
+        out.after.insert(job, After { job: "home-network", why: super::after_home_network("OpenWrt", &home.to_string()) });
+    }
+}
+
 /// One `redirect` as wick writes a door after its name:
 /// `tcp 8080 192.168.1.50:80 198.51.100.0/24`.
 fn door(redirect: &Section) -> Result<String, String> {
@@ -652,7 +658,9 @@ config redirect
         assert_eq!(value(&i, "address-pool", "last").as_deref(), Some("192.168.50.149"));
         assert_eq!(value(&i, "address-pool", "lease_seconds").as_deref(), Some("43200"));
         assert_eq!(value(&i, "address-pool", "fixed").as_deref(), Some("02:00:00:00:00:0d 192.168.50.50 printer"));
-        assert!(i.job("address-pool").and_then(|j| j.after.as_ref()).is_some_and(|a| a.job == "home-network"));
+        for job in ["address-pool", "door-forwarding"] {
+            assert!(i.job(job).and_then(|j| j.after.as_ref()).is_some_and(|a| a.job == "home-network"), "{job} waits for the home network");
+        }
         assert_eq!(value(&i, "uplink", "way").as_deref(), Some("pppoe"));
         assert_eq!(value(&i, "uplink", "pppoe_password").as_deref(), Some(super::super::HIDDEN));
         assert!(!format!("{i:?}").contains("made-up-line-password") && !format!("{i:?}").contains("sample-pass-phrase-5"));

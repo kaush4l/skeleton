@@ -521,7 +521,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `ppp_username` or `pppoe_username`, `ppp_passwd` or `pppoe_passwd` | uplink › pppoe_user, pppoe_password (secret) | both spellings appear in public dumps [N1, K11] |
 | `mtu_enable`, `wan_mtu` | uplink › mtu | only when DD-WRT's MTU was set by hand [N1] |
 | `mac_clone_enable`, `def_hwaddr` | uplink › cable_mac | cable only [N3] |
-| `forward_spec` | door-forwarding › doors | `name:on:tcp:8080>192.168.1.50:80`; switched-off entries skipped; a `<senders` suffix is the source DD-WRT gives the firewall for that door (one address or network) [K2, D1], and comes across as the door's "only from" column (`cam tcp 554 10.77.0.52 198.51.100.0/24`); `0.0.0.0/0` is everyone; senders written another way (host bits set, IPv6, a word) leave the door out rather than open it to everyone |
+| `forward_spec` | door-forwarding › doors | `name:on:tcp:8080>192.168.1.50:80`; switched-off entries skipped; a `<senders` suffix is the source DD-WRT gives the firewall for that door (one address or network) [K2, D1], and comes across as the door's "only from" column (`cam tcp 554 10.77.0.52 198.51.100.0/24`); `0.0.0.0/0` is everyone; senders written another way (host bits set, IPv6, a word) leave the door out rather than open it to everyone. Like the pool, the doors **come after** the Home network plan when the import brings the home network (their devices are on DD-WRT's network) |
 | `forward_port` | door-forwarding › doors | `name:on:both:6000:6010>192.168.1.50` [K3] |
 | `dmz_enable`, `dmz_ipaddr` | door-forwarding › dmz | the last number or a whole address [K4] |
 | `wshaper_enable`, `wshaper_downlink`, `wshaper_uplink` | traffic-shaping › download_kbit, upload_kbit | kbit/s [K5] |

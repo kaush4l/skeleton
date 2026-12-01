@@ -238,6 +238,14 @@ impl JobImport {
     }
 }
 
+/// Why a part waits for the Home network plan: its addresses are on the old
+/// router's home network `home` (`firmware` is DD-WRT or OpenWrt).
+pub(crate) fn after_home_network(firmware: &str, home: &str) -> String {
+    format!(
+        "ready after the Home network plan: these addresses are on {firmware}'s home network {home}, and this router checks them against the home network it has now. Keep the Home network plan, then bring the file again; they are checked against {home} then."
+    )
+}
+
 /// The settings that wait for another plan, as one line naming every DD-WRT
 /// name they came from; `None` when there are none.
 fn waiting(settings: &[&Setting], why: String) -> Option<LeftOut> {
