@@ -290,7 +290,7 @@ pub fn summary(files: &dyn Files, own: &[String]) -> String {
     let mut out = String::new();
     let dot_names: Vec<DomainName> = files.read(RESOLVED_FILE).ok().flatten().map(|t| dot_names(&t)).unwrap_or_default();
     let needed = needed_names(&dot_names);
-    let mut kept: BTreeSet<String> = BTreeSet::new();
+    let mut kept: BTreeSet<KeptName> = BTreeSet::new();
     let ids = CATALOGUE.iter().map(|l| l.id.to_string()).chain(own.iter().filter(|id| is_own_id(id)).cloned());
     for id in ids {
         let Some(path) = download_path(&id) else { continue };
@@ -302,7 +302,7 @@ pub fn summary(files: &dyn Files, own: &[String]) -> String {
                 let wide = below(&id);
                 for name in read.names.lines() {
                     if needed.iter().any(|n| within(name, n) || (wide && within(n, name))) {
-                        kept.insert(name.to_string());
+                        kept.insert(KeptName(name.to_string()));
                     }
                 }
             }
@@ -325,10 +325,45 @@ pub fn summary(files: &dyn Files, own: &[String]) -> String {
     out.push_str(&format!("kept {}", kept.len()));
     for name in kept.iter().take(KEPT_SHOWN) {
         out.push(' ');
-        out.push_str(name);
+        out.push_str(&name.0);
     }
     out.push('\n');
     out
+}
+
+/// One name a list holds that the router needs, kept in order. Its order
+/// and equality are the name's; under test each comparison is counted
+/// ([`COMPARISONS`]), so a test shows the summary's work grows with a
+/// list's length, not its square (round-4 SEC-2), without a clock.
+#[derive(Clone, Debug)]
+struct KeptName(String);
+
+impl PartialEq for KeptName {
+    fn eq(&self, other: &KeptName) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for KeptName {}
+
+impl PartialOrd for KeptName {
+    fn partial_cmp(&self, other: &KeptName) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for KeptName {
+    fn cmp(&self, other: &KeptName) -> std::cmp::Ordering {
+        #[cfg(test)]
+        COMPARISONS.with(|count| count.set(count.get() + 1));
+        self.0.cmp(&other.0)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Comparisons between kept names on this thread since it was last set.
+    pub static COMPARISONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Read [`summary`]'s lines back. A line it does not know is left out.
