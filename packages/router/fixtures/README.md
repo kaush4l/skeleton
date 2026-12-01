@@ -52,6 +52,8 @@ other recordings give it):
 | `iw-dev.txt` | `iw dev`: which radio serves which interface (`wlp3s0` is on phy0), recorded with `iw phy`; the access point on channel 149, as `hostapd-wlp3s0.conf` says |
 | `hostapd-v.txt` | `hostapd -v` (2>&1): hostapd 2.10; its copyright line, which names its author's e-mail address, is cut (the private-values test refuses e-mail addresses) |
 | `dnsmasq-version.txt` | `dnsmasq --version`: dnsmasq 2.90, built with IPv6, DHCP, DHCPv6, conntrack, ipset, nftset, DNSSEC, TFTP and IDN2 (recorded read-only on 2026-12-01; nothing private in it) |
+| `iw-wlp3s0-survey-dump.txt` | `iw dev wlp3s0 survey dump` (recorded read-only at about 10:10 UTC; nothing private in it): how busy each of 99 channels (2.4, 5 and 6 GHz) was when the access point's radio last listened there, with its noise floor; channel 149 (5745 MHz) is `[in use]`; no receive or transmit times |
+| `iw-a9000-survey-dump.txt` | `iw dev wlx020000000a90 survey dump`, the uplink's USB radio, recorded with the one above and cleaned with the script (its interface name holds its MAC): 98 channels, no noise, 0 ms everywhere but 6 GHz channel 1, where it reports being busy longer than it listened (a count wick does not use) |
 
 Not recorded (they need root on the board): the nftables ruleset and the DHCP lease
 file. Files for those, when present, are marked **synthetic** in their first lines.
