@@ -232,6 +232,8 @@ pub struct Seen {
     /// The Wi-Fi network it is joined to, and how well it hears it.
     pub network: Option<String>,
     pub signal_dbm: Option<i32>,
+    /// The speed the radios agreed to receive at, in bit/s (`rx bitrate`).
+    pub link_rate: Option<u64>,
     /// What the internet check found.
     pub internet: Internet,
     /// The sign-in page the network named in its DHCP answer (RFC 8910).
@@ -444,6 +446,11 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
             None => Reading::Unknown("iw did not say how well the router hears the network".into()),
         };
         metrics.push(Metric::new("uplink_signal", "Signal from the network", "RSSI", signal));
+        let rate = match seen.link_rate {
+            Some(bits) => Reading::BitsPerSecond(bits),
+            None => Reading::Unknown("iw did not say the link rate".into()),
+        };
+        metrics.push(Metric::new("uplink_rate", "Link rate from the network", "PHY receive bitrate (iw rx bitrate)", rate));
     }
     metrics
 }
@@ -529,6 +536,7 @@ pub(crate) fn see_interface(seen: &mut Seen, settings: &Settings, interface: &st
         if let Some(link) = iw::parse_link(text) {
             seen.network = link.ssid.map(|s| safe(&s));
             seen.signal_dbm = link.signal_dbm;
+            seen.link_rate = iw::parse_link_rates(text).0;
         }
     }
     if settings.check_internet {
@@ -812,6 +820,7 @@ mod tests {
         assert_eq!(on_board("uplink_connected"), Some(Reading::State { words: "connected".into(), good: Some(true) }));
         assert_eq!(on_board("uplink_addresses"), Some(Reading::Count(1)));
         assert_eq!(on_board("uplink_signal"), Some(Reading::Dbm(-63)), "the board's uplink is someone else's Wi-Fi");
+        assert_eq!(on_board("uplink_rate"), Some(Reading::BitsPerSecond(270_000_000)), "the speed the radios agreed, not traffic");
         assert_eq!(on_board("lease_seconds"), Some(Reading::Seconds(3600)));
         assert!(matches!(on_board("internet"), Some(Reading::Unknown(why)) if why.contains("the check is off")));
     }
