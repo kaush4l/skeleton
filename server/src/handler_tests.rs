@@ -498,7 +498,8 @@ fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
         }
         let (tabs, side, simple) = (&pages[0], &pages[1], &pages[2]);
         assert!(tabs.starts_with("<!doctype html><html lang=\"en\" class=\"skin-blue-tabs\""), "{tabs}");
-        assert!(tabs.contains("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css\">"));
+        // Linked by the static files' version, so a browser keeps it (steady.rs).
+        assert!(tabs.contains(&format!("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css?v={}\">", crate::steady::asset_version())));
         assert!(tabs.contains("<dl class=\"glance\" aria-label=\"This router now\">") && tabs.contains("<dt>Router name</dt>"));
         assert!(!tabs.contains("<dd>unknown</dd>"), "the simulated board answers every line of the glance");
         assert!(tabs.contains("<aside class=\"help-column\" aria-label=\"Help\">"), "the help column beside the form");
