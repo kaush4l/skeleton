@@ -10,7 +10,7 @@ learners can look it up.
 |---|---|
 | **job** | One issue a router solves for people, such as handing out addresses or forwarding a door. One folder per job in `packages/router/src/jobs/`: the job in `mod.rs`, one file per way. Written once: its settings, checks, page and guide (`wick_core::Job`, in `core/src/job.rs`). |
 | **concept** | Only this: the `Concept` the server holds, one per job: the job together with its ways, its current settings and its latest look (`packages/router/src/concept.rs`). It keeps the rules every job follows. In plain talk, say "job". |
-| **way** | One alternative implementation of a job: a program that does the work (hostapd, or NetworkManager's hotspot, for the wireless network). A way supplies only what differs: what it needs installed, what it reads and changes, how it looks at the machine, and its plan (`wick_core::Way`). The way is the one found running at first start (or the first that can run); the settings file records it, and switching ways is not offered until handover plans exist (architecture A31). |
+| **way** | One alternative implementation of a job: a program that does the work (hostapd, or NetworkManager's hotspot, for the wireless network). A way supplies only what differs: what it needs installed, what it reads and changes, how it looks at the machine, and its plan (`wick_core::Way`). The way is the one found running at first start (or the first that can run); the settings file records it. Moving the job to another way is a **handover**, offered only between two ways that both take part (architecture A67); for every other job switching is not offered (A31). |
 | **way settings** | Settings only one way has, which the job never sees (the hostapd way's bridge, the NetworkManager way's profile name): the way's `Own` type, stored in the job's settings file under `"way_settings"`. |
 | **way facts** | What only one way needs to know from the machine to plan (the hostapd file as it is now): the way's `Facts` type, made on every look, never stored. |
 | **declaration** | What a job or way says about itself, as data at the top of its file (the code types are `About` and `WayAbout`): its name, what it reads, what it changes and how much harm each change could do, what it needs, its parameters. Each page shows it ("What this page may read and change on the machine"). |
@@ -117,6 +117,59 @@ learners can look it up.
 | **gatekeeper banner** | — | The line every page shows in apply mode while wick's gatekeeper is not running: other high-impact changes wait for it (A38). |
 | **left out at boot** | — | A job whose settings file `wickd apply-kept` cannot read or load: it alone is skipped, journaled, and the rest go on; if it is the guard, the fail-closed table goes up (A64). |
 | **backup file** | configuration export and import | A kept copy downloaded from `/backups/<name>`, or brought back from a file on `/backups`, which only proposes the backup job's plan (A66). |
+
+## Words added in batch 5 (parity, 2026-12-01)
+
+| Plain word | Expert term | Meaning |
+|---|---|---|
+| **handover** | way switch with a joint plan (A67) | One plan that moves a job from the way in use to another: the old way's **stop** steps, then the new way's **start**; undone whole without Keep. Offered only between ways that both take part (`Way::HANDOVER`); the address pool's carries fixed addresses and leases across. |
+| **old way / new way** | — | The two ways of a handover; each step says which, and runs with that way's declaration. |
+| **watched** | reconciled while running (`AtRestart::PlannedAgain { watched: true }`) | A job whose work can vanish without a restart (traffic shaping on a `ppp0` a PPPoE login made again); wickd puts back what was kept within a minute (A101). |
+| **forced DNS** | DNS redirect (DNAT to :53) | Home devices' name questions to other servers are answered by the router. |
+| **trust anchor** | DNSSEC trust anchor (DS of the root KSK) | The root zone's keys every signature chains up to: 20326 and 38696. |
+| **pre-shared key** | WireGuard PresharedKey | A 32-byte secret one pair of tunnel ends share, mixed into the handshake. |
+| **new end** | router-generated peer | A tunnel end whose keys the router makes; its config is shown once. |
+| **one-time config** | ephemeral peer config | A new end's config, kept in memory until shown once after the password. |
+| **other home network** | additional LAN bridge and subnet (NetworkManager shared mode) | A second (third...) street at home: its own bridge `br-<name>`, addresses and address pool; the guest network is one. |
+| **VLAN port** | 802.1Q VLAN interface as a bridge port | Frames tagged with one number on one cable port, joined to a home network, so one cable to a managed switch carries several networks apart. |
+| **DHCP option** | DHCP option (RFC 2132) | Something the address pool tells a device with its address: the gateway, name servers, time servers, a boot server. |
+| **no-pool drop-in** | `dhcp-ignore=tag:<bridge>` in NetworkManager's dnsmasq folder | Tells NetworkManager's dnsmasq not to lend addresses on one bridge, because the pool's own dnsmasq does. |
+| **guest Wi-Fi** | second BSS (multiple BSSID), guest SSID | A second network name on the same radio, in the guest bridge, on the air only behind the guest wall. |
+| **survey** | site survey, AP scan (`scan ap-force`) | The access point listens to the networks around, only when asked. |
+| **transmit power** | tx power, mBm | How loud the radio may send; capped within the channel's legal limit. |
+| **fast handover** | 802.11r fast BSS transition (FT-PSK) | Moving between access points without the full login. |
+| **RADIUS server** | 802.1X authentication server | Checks each person's login with Enterprise security. |
+| **login on the cable** | PPPoE (RFC 2516) | The router logs in with the provider's name and password before anything passes; packets are 8 bytes smaller (1492). |
+| **provider VLAN** | 802.1Q-tagged WAN | A number the provider wants on every frame; the uplink then runs on `<port>.<id>`. |
+| **borrowed hardware address** | MAC clone (`cloned-mac-address`) | The port shows the provider another device's hardware address. |
+| **largest packet** | MTU | The biggest packet a link carries: 1500 on Ethernet, 1492 with PPPoE, at least 1280 for IPv6. |
+| **phone over USB** | USB tethering (`rndis_host`, `ipheth`) | A phone sharing its internet over USB; it is one more Ethernet port. |
+| **public prefix from the uplink** | DHCPv6 prefix delegation (IA_PD) via NM `ipv6.method shared` | The router asks the provider for a block of public IPv6 addresses and hands a piece to the home; its announcements name the router as the only name server. |
+| **IPv6 door** | pinhole (RFC 6092 section 2) | New connections from the internet to one device's own IPv6 address and door may come in; nothing is rewritten. |
+| **door mark** | `ct mark` bit `PINHOLE_MARK` (`0x08000000`) | The bit door forwarding puts on a connection it lets in, which the gatekeeper accepts. |
+| **road mark** | firewall mark (`meta mark`, `ip rule fwmark`) in wick's bits `0x07000000` | A road number 1 to 7 the gatekeeper puts on traffic by its kind; a road rule picks its road map. |
+| **roads by port or protocol** | fwmark-based policy routing (pbr, mwan3 rules) | The gatekeeper's list that marks traffic for a road, with an optional kill switch. |
+| **rules for traffic passing through** | forward (traffic) rules | Small accept, drop or reject rules on top of the zones, by zone, address or list, protocol and door. |
+| **other zones** | named firewall zones by interface | Zones the owner adds (a network's bridge), behaving like home, like guests, or isolated. |
+| **isolated zone** | IoT / camera zone (guest-like policy) | A zone for cameras and smart plugs: the internet yes, the other networks no, from the router only an address, names and the ICMP IP needs. |
+| **address list** | named set (nftables interval set, LuCI IP Sets) | Addresses and networks by name, typed or downloaded. |
+| **downloaded address list** | IP feed (banIP model) | An address list fetched from an HTTPS address the owner names, checked line by line. |
+| **lists to turn away** | blocklisted sets, dropped both ways | Lists whose addresses the router never talks to through the uplink. |
+| **turned away lately** | logged drops (kernel `nf_log` lines) | The newest packets the rules turned away, from the journal. |
+| **sites kept from one device** | per-device DNS-based blocking (dnsmasq `nftset`) | Sites whose looked-up addresses one device may not reach. |
+| **rewriting rule** | static SNAT | A home network's traffic leaves with an outside address the owner names. |
+| **one-to-one address** | 1:1 NAT | An outside address that belongs to one home device, both ways. |
+| **not known** | unread source (A83) | What a page says instead of a conclusion when it could not read the source (BD-05). |
+| **time server** | NTP server (chrony `allow`) | The router answers home devices' time questions; the address pool then tells devices to ask it (DHCP option 42). |
+| **wake-up packet** | Wake-on-LAN magic packet | Six bytes `FF` and a device's hardware address sixteen times, sent to the home network so a sleeping computer starts. |
+| **snapshot** | counter sample | The connections' byte counters written down once, so a month's traffic can be added up later. |
+| **connection table** | conntrack table | The kernel's list of conversations passing the router; full means new ones are refused. |
+| **device limit** | per-host policer | A speed cap for one device; what is over is dropped. |
+| **priority rule** | DSCP marking rule | A label (voice, video, bulk) on some traffic, which CAKE's classes read. |
+| **priority classes** | CAKE tins (`diffserv4`) | The queues CAKE sorts traffic into by its label. |
+| **log server** | remote syslog target | Another computer that keeps a copy of every log line. |
+| **factory reset** | restore of defaults | Every job's defaults offered as proposals, one plan each; nothing wiped blindly. |
+| **live graph** | realtime bandwidth graph | wickd's page that draws each connection's speed and reloads itself. |
 
 ## Networking concepts
 

@@ -1,6 +1,6 @@
 # Writing a job (and its ways)
 
-This is the standard every job in `packages/router/src/jobs/` follows. All 27 jobs are built.
+This is the standard every job in `packages/router/src/jobs/` follows. All 28 jobs are built.
 Read this page with a few of them open beside you: `wireless_network/` (two ways, and a way with
 numbers of its own), `address_pool/` (two ways), `road_map/` and `devices/` (one way each). If
 this page and those files ever disagree, the files win and this page is wrong: fix it.
@@ -697,7 +697,7 @@ Tests that check every built job for you, so a new job is held to them with no w
 1. Add `pub mod <job_id>;` to `packages/router/src/jobs/mod.rs` (and a line in its header list).
 2. Add `<job_id>::concept()` to `registry::built()` in `packages/router/src/registry.rs`, where
    the overview should list it, and change the count in `every_job_has_exactly_one_entry`.
-   (`registry::PLANNED` is empty today: all 27 jobs are built. A job named before it is written
+   (`registry::PLANNED` is empty today: all 28 jobs are built. A job named before it is written
    goes there as `About::planned(...)`, and its line comes out when it is built.)
 3. Fill in `About::wickd` (section 4): `FromWickd::NOTHING` unless a restart wipes the job's
    work, its page needs a card of wickd's facts, or wickd must do something after Keep.
@@ -874,7 +874,7 @@ scripts/check.sh
 3. **Tests**: `cargo test --workspace --locked`.
 4. **The board binary**: `cargo build --release --locked -p wickd --target
    aarch64-unknown-linux-musl` (still pure Rust, still builds), then its size against the budget
-   (`BOARD_BINARY_MOST`, 7,000,000 bytes) and a check that no simulated-machine fixture is inside
+   (`BOARD_BINARY_MOST`, 8,000,000 bytes since batch 5; the release profile is `opt-level = "z"`) and a check that no simulated-machine fixture is inside
    it. A job that pushes the binary over the budget is a decision: say why, with the size, and
    raise the budget in the same commit, or make the job smaller.
 5. **Supply chain**: `cargo deny check` and `cargo audit`, when they are installed; the script
