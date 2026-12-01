@@ -95,7 +95,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         .with_journal(journal.clone());
     let wick = Wick {
         life: Mutex::new(life),
-        guard,
+        guard: std::sync::Arc::new(guard),
         started: Instant::now(),
         css: html::stylesheet(),
         default_layout: "tabs".into(),
@@ -500,7 +500,7 @@ fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
         let (tabs, side, simple) = (&pages[0], &pages[1], &pages[2]);
         assert!(tabs.starts_with("<!doctype html><html lang=\"en\" class=\"skin-blue-tabs\""), "{tabs}");
         // Linked by the static files' version, so a browser keeps it (steady.rs).
-        assert!(tabs.contains(&format!("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css?v={}\">", crate::steady::asset_version())));
+        assert!(tabs.contains(&format!("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css?v={}\">", crate::assets::asset_version())));
         assert!(tabs.contains("<dl class=\"glance\" aria-label=\"This router now\">") && tabs.contains("<dt>Router name</dt>"));
         assert!(!tabs.contains("<dd>unknown</dd>"), "the simulated board answers every line of the glance");
         assert!(tabs.contains("<aside class=\"help-column\" aria-label=\"Help\">"), "the help column beside the form");
@@ -873,7 +873,7 @@ fn a_dd_wrt_file_that_says_its_length_is_taken_by_the_import_only() {
             }
             format!("--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"pasted\"\r\n\r\n{nvram}\r\n--b--\r\n")
         };
-        let over = crate::guard::IMPORT_MOST + 1;
+        let over = crate::gate::IMPORT_MOST + 1;
         let (login, agent) = (("cookie", cookie.clone()), ("authorization", format!("Bearer {TOKEN}")));
         // A stranger and an agent (whose door is /mcp and /api/) are refused
         // before a byte of the body is read: the larger limit is the owner's.

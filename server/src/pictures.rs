@@ -41,7 +41,10 @@ use wick_core::history::{Better, History, Summary};
 use wick_core::metric::Reading;
 use wick_router::monitoring::{drops, Event, Kind};
 
+use crate::auto_check::unix_now;
 use crate::html::escape;
+use crate::steady::Steady;
+use crate::Wick;
 
 /// A history picture's size, in SVG units: 120 px tall at a desk (96 on a
 /// phone, by the stylesheet).
@@ -293,6 +296,124 @@ pub fn event_words(event: &Event, now: u64) -> String {
     format!("{}: {} from {} {until}: {}", event.what, event.kind.word(), time(event.started), event.says)
 }
 
+/// Draw every picture a page left a mark for, once the page is drawn and
+/// the lifecycle let go: the monitor's and the jobs' ([`PICTURE_MARK`]),
+/// and wickd's own answer times (`steady::PICTURES`). A page with neither
+/// comes back as it was.
+pub fn on_the_page(wick: &Wick, html: String) -> String {
+    wickds_answers(&wick.steady, monitors_and_jobs(wick, html))
+}
+
+/// What a picture's anchor looks like once drawn (`html.rs` draws an
+/// anchor `x` as `<span id="section-x"></span>`).
+const PICTURE_MARK: &str = "<span id=\"section-picture-";
+
+/// Draw wickd's pictures after the anchors a page left for them. A page
+/// without such an anchor comes back as it was, untouched and without
+/// taking any lock.
+fn monitors_and_jobs(wick: &Wick, mut html: String) -> String {
+    if !html.contains(PICTURE_MARK) {
+        return html;
+    }
+    let names: Vec<String> = html
+        .match_indices(PICTURE_MARK)
+        .filter_map(|(at, _)| html[at + PICTURE_MARK.len()..].split('"').next().map(str::to_string))
+        .collect();
+    let (swatches, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|name| name.starts_with(SWATCH));
+    let (ours, jobs): (Vec<String>, Vec<String>) = names.into_iter().partition(|name| drawn_from_the_monitor(name));
+    let mut drawn = monitors_pictures(wick, ours);
+    // A job's picture may ask the machine (the channel map runs `iw`), so it
+    // is drawn after the monitor's lock is let go: a slow answer must not
+    // hold up the health tick or another page (K-41).
+    drawn.extend(jobs.into_iter().filter_map(|job| {
+        let svg = wick_router::registry::picture(&job, wick.machine.as_ref(), &wick.settings)?;
+        Some((job, svg))
+    }));
+    for (name, svg) in drawn {
+        let mark = format!("{PICTURE_MARK}{name}\"></span>");
+        if let Some(at) = html.find(&mark) {
+            html.insert_str(at + mark.len(), &svg);
+        }
+    }
+    // A drop's swatch stands in place of its mark, so the row has no empty
+    // first item (UX-20).
+    for name in swatches {
+        if let Some(swatch) = swatch(&name) {
+            html = html.replacen(&format!("{PICTURE_MARK}{name}\"></span>"), &swatch, 1);
+        }
+    }
+    html
+}
+
+/// Is this picture drawn from the monitor's own numbers (its histories and
+/// drops), not by a job?
+fn drawn_from_the_monitor(name: &str) -> bool {
+    matches!(name, "timeline" | "numbers") || name.starts_with("check-")
+}
+
+/// The monitor's own pictures, drawn under its lock from numbers only: no
+/// machine is asked here.
+fn monitors_pictures(wick: &Wick, names: Vec<String>) -> Vec<(String, String)> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let now = unix_now();
+    let monitor = wick.health.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let rules = monitor.rules();
+    let day = now.saturating_sub(rules.get(&drops::DAY_HOURS) * 3_600);
+    let detail = now.saturating_sub(rules.get(&drops::DETAIL_MINUTES) * 60);
+    let lower = wick_core::history::Better::Lower;
+    let ms = |v: u64| Reading::Milliseconds(v);
+    let number = |n: &wick_router::monitoring::Number| {
+        let unit = n.unit;
+        history_svg(&n.history, day, now, &format!("{}, the last day", n.plain), n.better, &|v| unit.reading(v))
+    };
+    let check = |check: &str| {
+        let (_, times) = monitor.answer_times().into_iter().find(|(n, _)| *n == check)?;
+        let hour: &History = &times.detail;
+        Some(
+            history_svg(hour, detail, now, &format!("{check}, every answer time"), lower, &ms)
+                + &history_svg(&times.day, day, now, &format!("{check}, each step's p99, the last day"), lower, &ms),
+        )
+    };
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let svg = match name.as_str() {
+                "timeline" => timeline_svg(&monitor.events().collect::<Vec<_>>(), day, now),
+                "numbers" => monitor.numbers().iter().map(number).collect(),
+                other => check(other.strip_prefix("check-")?)?,
+            };
+            Some((name, svg))
+        })
+        .collect()
+}
+
+/// Each kind's kept answer times drawn after the card's picture anchor,
+/// with the monitor's drawing of a history (`pictures::history_svg`: the
+/// times, and p50/p95/p99 written beside them). Called once the page is
+/// drawn and the lifecycle let go; a page without the card is unchanged.
+fn wickds_answers(steady: &Steady, mut html: String) -> String {
+    let mark = format!("<span id=\"section-{}\"></span>", crate::steady::PICTURES);
+    let Some(at) = html.find(&mark) else { return html };
+    let now = crate::steady::unix_seconds();
+    let svg: String = crate::steady::KINDS
+        .iter()
+        .filter_map(|kind| {
+            let history = steady.history(*kind);
+            let from = history.samples().next()?.at;
+            let title = format!("{}, the newest answer times", kind.plain());
+            // Kept in microseconds and drawn as they were: an answer under
+            // 1 ms is not rounded up to 1 ms (K-75).
+            let ms = |micros: u64| Reading::Microseconds(micros);
+            // An answer time is better lower: its bad end is the high tail.
+            Some(history_svg(&history, from, now, &title, wick_core::history::Better::Lower, &ms))
+        })
+        .collect();
+    html.insert_str(at + mark.len(), &svg);
+    html
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,5 +524,83 @@ mod tests {
         assert!(svg.contains("aria-hidden=\"true\""), "screen readers read the list beside it");
         assert_eq!(event_words(&outage, 2_000), "internet: outage from 00:16:40 to 00:16:45 UTC (5 s): no answer");
         assert!(event_words(&slow, 50_120).ends_with("UTC, still going (2 min so far): <slow>"));
+    }
+
+    /// UX-20: a drop's swatch stands in place of its mark.
+    #[test]
+    fn a_swatch_stands_in_place_of_its_mark() {
+        let html = format!("<div>{PICTURE_MARK}swatch-slowdown-2\"></span> slow</div>");
+        let (wick, folder) = crate::handler_tests::wick("pictures-swatch");
+        assert_eq!(on_the_page(&wick, html), "<div><span class=\"swatch slowdown\" aria-hidden=\"true\"></span> slow</div>");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// The simulated machine, whose first look waits until the test lets it
+    /// go, saying when it has begun: a slow `iw`, held still.
+    struct HeldLook {
+        inner: wick_router::simulated::Simulated,
+        began: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl wick_router::machine::Machine for HeldLook {
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+        fn look(&self, asking: &wick_core::WayAbout, look: &wick_core::Look) -> wick_core::Answer {
+            if let Some(began) = self.began.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                let _ = began.send(());
+                let _ = self.go.lock().unwrap_or_else(|p| p.into_inner()).recv_timeout(std::time::Duration::from_secs(10));
+            }
+            self.inner.look(asking, look)
+        }
+        fn run(&self, asking: &wick_core::WayAbout, command: &wick_core::Command) -> Result<String, String> {
+            self.inner.run(asking, command)
+        }
+        fn has(&self, thing: &wick_core::Thing) -> bool {
+            self.inner.has(thing)
+        }
+    }
+
+    /// K-41: the channel map asks the machine (`iw`); while it waits for the
+    /// answer, the health tick and every other page may take the monitor's
+    /// lock.
+    #[test]
+    fn the_monitors_lock_is_free_while_a_picture_asks_the_machine() {
+        let (wick, folder) = crate::handler_tests::wick("monitor-held-look");
+        let (began, has_begun) = std::sync::mpsc::channel();
+        let (go, gone) = std::sync::mpsc::channel();
+        let mut wick = wick.into_inner();
+        let held = HeldLook {
+            inner: wick_router::simulated::Simulated::new(),
+            began: std::sync::Mutex::new(Some(began)),
+            go: std::sync::Mutex::new(gone),
+        };
+        if let Some(own) = std::sync::Arc::get_mut(&mut wick) {
+            own.machine = std::sync::Arc::new(held);
+        }
+        let shared = std::sync::Arc::clone(&wick);
+        let page = format!("<p>{PICTURE_MARK}wifi-channel-map\"></span></p>");
+        let drawing = std::thread::spawn(move || on_the_page(&shared, page));
+        let asked = has_begun.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+        let free = wick.health.try_lock().is_ok();
+        let _ = go.send(());
+        let drawn = drawing.join().unwrap_or_default();
+        assert!(asked, "the channel map asks the machine");
+        assert!(free, "the monitor's lock is not held while the machine answers");
+        assert!(drawn.contains("<svg"), "and the map is still drawn: {drawn}");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// K-75: the answer-time picture draws a time under 1 ms as it was, not
+    /// rounded up to a whole millisecond.
+    #[test]
+    fn the_answer_time_picture_keeps_times_under_a_millisecond() {
+        let layer = Steady::new(&wick_core::Tuning::default());
+        let (api, ok) = (crate::steady::Kind::Api, actix_web::http::StatusCode::OK);
+        layer.record(api, std::time::Duration::from_micros(120), ok, crate::steady::unix_seconds());
+        let html = wickds_answers(&layer, format!("<span id=\"section-{}\"></span>", crate::steady::PICTURES));
+        assert!(html.contains("0.12 ms"), "{html}");
+        assert!(!html.contains(">1 ms") && !html.contains(" 1 ms"), "{html}");
     }
 }

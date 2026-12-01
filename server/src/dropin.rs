@@ -56,7 +56,7 @@ use crate::Wick;
 pub const SOURCE: &str = file!();
 
 /// The address of the form.
-pub const PATH: &str = "/import/dd-wrt";
+pub const PATH: &str = crate::gate::IMPORT_PATH;
 
 /// The most names listed on the page or to an agent in one list of names
 /// (hardware facts, names with no rule): a full DD-WRT nvram has a
@@ -68,7 +68,7 @@ pub fn routes(config: &mut web::ServiceConfig) {
     // its form. The guard lets only a logged-in owner's post be this large.
     config.service(
         web::resource(PATH)
-            .app_data(web::PayloadConfig::new(crate::guard::IMPORT_MOST))
+            .app_data(web::PayloadConfig::new(crate::gate::IMPORT_MOST))
             .route(web::get().to(form))
             .route(web::post().to(upload)),
     );

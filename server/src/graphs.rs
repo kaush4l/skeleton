@@ -34,26 +34,14 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::{Answer, Parameter};
+use wick_core::Answer;
 use wick_router::jobs::usage::{self, link_counters};
 use wick_router::programs::ip;
 
+use crate::config::RELOAD;
 use crate::guard::Visitor;
 use crate::html::escape;
 use crate::Wick;
-
-/// How often the page reloads itself, and so how far apart the points are.
-/// Slow by default: each reload starts a screen reader again, and the page
-/// offers faster paces and a pause (docs/judging UI3-09).
-pub const RELOAD: Parameter = Parameter {
-    key: "graphs_reload_seconds",
-    label: "Live graphs reload every",
-    help: "How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused.",
-    unit: "seconds",
-    default: 10,
-    min: 2,
-    max: 20,
-};
 
 /// The paces the page offers beside its default, in seconds.
 const PACES: [i64; 4] = [3, 5, 10, 20];

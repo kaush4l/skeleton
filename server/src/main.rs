@@ -39,6 +39,7 @@
 
 mod account;
 mod api;
+mod assets;
 mod auto_check;
 mod backups;
 mod boot;
@@ -46,6 +47,7 @@ mod cli;
 mod concepts;
 mod config;
 mod dropin;
+mod gate;
 mod graphs;
 mod guard;
 #[cfg(test)]
@@ -67,6 +69,7 @@ mod new_end;
 mod pages;
 mod pictures;
 mod places;
+mod refused;
 mod reset;
 mod schedule;
 mod secrets;
@@ -108,6 +111,13 @@ use lifecycle::{Lifecycle, Rules};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
+// The lifecycle's own defaults (`lifecycle/said.rs`, which its tests use)
+// are these parameters' defaults: checked when wickd is built.
+const _: () = assert!(
+    config::ANSWERS_KEPT_MOST.default * 1024 == crate::lifecycle::ANSWERS_KEPT_MOST as i64
+        && config::SURVEY_KEPT.default * 60 == crate::lifecycle::SURVEY_KEPT.as_secs() as i64
+);
+
 /// Where wickd listens when nothing else is said.
 const DEFAULT_LISTEN: &str = "127.0.0.1:8088";
 
@@ -117,7 +127,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// Everything a request handler can reach.
 pub struct Wick {
     life: Mutex<Lifecycle>,
-    guard: Guard,
+    /// Shared with the gate, which reaches it as the app's own data.
+    guard: Arc<Guard>,
     started: Instant,
     css: String,
     default_layout: String,
@@ -735,7 +746,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     let machine = life.machine();
     let wick = web::Data::new(Wick {
         life: Mutex::new(life),
-        guard,
+        guard: Arc::new(guard),
         started: Instant::now(),
         css: html::stylesheet(),
         default_layout,
@@ -913,12 +924,18 @@ fn app(
     wick: web::Data<Wick>,
     request_limit: usize,
 ) -> App<impl ServiceFactory<ServiceRequest, Config = (), Response = ServiceResponse<impl MessageBody>, Error = Error, InitError = ()>> {
+    assets::keep_version(steady::files_version);
     App::new()
+        // The guard, the web layer and the journal handle, as the app's own
+        // data: the gate and the web layer reach them without `Wick`.
+        .app_data(web::Data::from(Arc::clone(&wick.guard)))
+        .app_data(web::Data::from(Arc::clone(&wick.steady)))
+        .app_data(web::Data::new(wick.journal.clone()))
         .app_data(wick)
         .app_data(web::FormConfig::default().limit(request_limit))
         .app_data(web::PayloadConfig::new(request_limit))
         .wrap(middleware::from_fn(look_before_job_pages))
-        .wrap(middleware::from_fn(guard::gate))
+        .wrap(middleware::from_fn(gate::gate))
         .wrap(middleware::from_fn(steady::steady))
         .configure(pages::routes)
         .configure(concepts::routes)

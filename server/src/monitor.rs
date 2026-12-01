@@ -31,7 +31,6 @@
 
 use actix_web::http::header;
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::history::History;
 use wick_core::metric::Reading;
 use wick_core::{Action, ColumnName, Node, Status};
 use wick_router::monitoring::{self, drops, Event, Kind};
@@ -46,10 +45,6 @@ const EVENTS_LISTED: usize = 12;
 
 /// The older auto check reports listed under the newest one.
 const OLDER_REPORTS_LISTED: usize = 3;
-
-/// What a picture's anchor looks like once drawn (`html.rs` draws an
-/// anchor `x` as `<span id="section-x"></span>`).
-const PICTURE_MARK: &str = "<span id=\"section-picture-";
 
 type Form = web::Form<Vec<(String, String)>>;
 
@@ -224,87 +219,6 @@ fn auto_check_card(wick: &Wick) -> Node<Action> {
     Node::card(card)
 }
 
-/// Draw wickd's pictures after the anchors a page left for them. A page
-/// without such an anchor comes back as it was, untouched and without
-/// taking any lock.
-pub fn with_pictures(wick: &Wick, mut html: String) -> String {
-    if !html.contains(PICTURE_MARK) {
-        return html;
-    }
-    let names: Vec<String> = html
-        .match_indices(PICTURE_MARK)
-        .filter_map(|(at, _)| html[at + PICTURE_MARK.len()..].split('"').next().map(str::to_string))
-        .collect();
-    let (swatches, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|name| name.starts_with(pictures::SWATCH));
-    let (ours, jobs): (Vec<String>, Vec<String>) = names.into_iter().partition(|name| drawn_from_the_monitor(name));
-    let mut drawn = monitors_pictures(wick, ours);
-    // A job's picture may ask the machine (the channel map runs `iw`), so it
-    // is drawn after the monitor's lock is let go: a slow answer must not
-    // hold up the health tick or another page (K-41).
-    drawn.extend(jobs.into_iter().filter_map(|job| {
-        let svg = wick_router::registry::picture(&job, wick.machine.as_ref(), &wick.settings)?;
-        Some((job, svg))
-    }));
-    for (name, svg) in drawn {
-        let mark = format!("{PICTURE_MARK}{name}\"></span>");
-        if let Some(at) = html.find(&mark) {
-            html.insert_str(at + mark.len(), &svg);
-        }
-    }
-    // A drop's swatch stands in place of its mark, so the row has no empty
-    // first item (UX-20).
-    for name in swatches {
-        if let Some(swatch) = pictures::swatch(&name) {
-            html = html.replacen(&format!("{PICTURE_MARK}{name}\"></span>"), &swatch, 1);
-        }
-    }
-    html
-}
-
-/// Is this picture drawn from the monitor's own numbers (its histories and
-/// drops), not by a job?
-fn drawn_from_the_monitor(name: &str) -> bool {
-    matches!(name, "timeline" | "numbers") || name.starts_with("check-")
-}
-
-/// The monitor's own pictures, drawn under its lock from numbers only: no
-/// machine is asked here.
-fn monitors_pictures(wick: &Wick, names: Vec<String>) -> Vec<(String, String)> {
-    if names.is_empty() {
-        return Vec::new();
-    }
-    let now = unix_now();
-    let monitor = lock(&wick.health);
-    let rules = monitor.rules();
-    let day = now.saturating_sub(rules.get(&drops::DAY_HOURS) * 3_600);
-    let detail = now.saturating_sub(rules.get(&drops::DETAIL_MINUTES) * 60);
-    let lower = wick_core::history::Better::Lower;
-    let ms = |v: u64| Reading::Milliseconds(v);
-    let number = |n: &monitoring::Number| {
-        let unit = n.unit;
-        pictures::history_svg(&n.history, day, now, &format!("{}, the last day", n.plain), n.better, &|v| unit.reading(v))
-    };
-    let check = |check: &str| {
-        let (_, times) = monitor.answer_times().into_iter().find(|(n, _)| *n == check)?;
-        let hour: &History = &times.detail;
-        Some(
-            pictures::history_svg(hour, detail, now, &format!("{check}, every answer time"), lower, &ms)
-                + &pictures::history_svg(&times.day, day, now, &format!("{check}, each step's p99, the last day"), lower, &ms),
-        )
-    };
-    names
-        .into_iter()
-        .filter_map(|name| {
-            let svg = match name.as_str() {
-                "timeline" => pictures::timeline_svg(&monitor.events().collect::<Vec<_>>(), day, now),
-                "numbers" => monitor.numbers().iter().map(number).collect(),
-                other => check(other.strip_prefix("check-")?)?,
-            };
-            Some((name, svg))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,10 +239,6 @@ mod tests {
         let Node::Row { children, .. } = drop_row(&event, 200) else { panic!("a row") };
         assert_eq!(children.first(), Some(&Node::anchor("picture-swatch-slowdown")), "the swatch's mark comes first");
         assert!(matches!(children.get(1), Some(Node::Badge { text, .. }) if text == "slow or lossy"), "{children:?}");
-        let html = format!("<div>{PICTURE_MARK}swatch-slowdown-2\"></span> slow</div>");
-        let (wick, folder) = crate::handler_tests::wick("monitor-swatch");
-        assert_eq!(with_pictures(&wick, html), "<div><span class=\"swatch slowdown\" aria-hidden=\"true\"></span> slow</div>");
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// K-74: each check's answer times are tiles (usual, 1 in 20, 1 in 100,
@@ -343,62 +253,5 @@ mod tests {
         assert_eq!(items[4].reading, Reading::Count(1));
         let Node::Metrics { items } = answer_time_tiles(&wick_core::history::Summary::of([None])) else { panic!("tiles") };
         assert!(matches!(&items[0].reading, Reading::Unknown(_)), "no good answer yet is said, never a zero");
-    }
-
-    /// The simulated machine, whose first look waits until the test lets it
-    /// go, saying when it has begun: a slow `iw`, held still.
-    struct HeldLook {
-        inner: wick_router::simulated::Simulated,
-        began: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
-        go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
-    }
-
-    impl wick_router::machine::Machine for HeldLook {
-        fn name(&self) -> &'static str {
-            self.inner.name()
-        }
-        fn look(&self, asking: &wick_core::WayAbout, look: &wick_core::Look) -> wick_core::Answer {
-            if let Some(began) = lock(&self.began).take() {
-                let _ = began.send(());
-                let _ = lock(&self.go).recv_timeout(std::time::Duration::from_secs(10));
-            }
-            self.inner.look(asking, look)
-        }
-        fn run(&self, asking: &wick_core::WayAbout, command: &wick_core::Command) -> Result<String, String> {
-            self.inner.run(asking, command)
-        }
-        fn has(&self, thing: &wick_core::Thing) -> bool {
-            self.inner.has(thing)
-        }
-    }
-
-    /// K-41: the channel map asks the machine (`iw`); while it waits for the
-    /// answer, the health tick and every other page may take the monitor's
-    /// lock.
-    #[test]
-    fn the_monitors_lock_is_free_while_a_picture_asks_the_machine() {
-        let (wick, folder) = crate::handler_tests::wick("monitor-held-look");
-        let (began, has_begun) = std::sync::mpsc::channel();
-        let (go, gone) = std::sync::mpsc::channel();
-        let mut wick = wick.into_inner();
-        let held = HeldLook {
-            inner: wick_router::simulated::Simulated::new(),
-            began: std::sync::Mutex::new(Some(began)),
-            go: std::sync::Mutex::new(gone),
-        };
-        if let Some(own) = std::sync::Arc::get_mut(&mut wick) {
-            own.machine = std::sync::Arc::new(held);
-        }
-        let shared = std::sync::Arc::clone(&wick);
-        let page = format!("<p>{PICTURE_MARK}wifi-channel-map\"></span></p>");
-        let drawing = std::thread::spawn(move || with_pictures(&shared, page));
-        let asked = has_begun.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
-        let free = wick.health.try_lock().is_ok();
-        let _ = go.send(());
-        let drawn = drawing.join().unwrap_or_default();
-        assert!(asked, "the channel map asks the machine");
-        assert!(free, "the monitor's lock is not held while the machine answers");
-        assert!(drawn.contains("<svg"), "and the map is still drawn: {drawn}");
-        let _ = std::fs::remove_dir_all(folder);
     }
 }

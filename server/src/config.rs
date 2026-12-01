@@ -295,12 +295,31 @@ pub const SURVEY_KEPT: Parameter = Parameter {
     max: 30,
 };
 
-// The lifecycle's own defaults (`lifecycle/said.rs`, which its tests use)
-// are these parameters' defaults: checked when wickd is built.
-const _: () = assert!(
-    ANSWERS_KEPT_MOST.default * 1024 == crate::lifecycle::ANSWERS_KEPT_MOST as i64
-        && SURVEY_KEPT.default * 60 == crate::lifecycle::SURVEY_KEPT.as_secs() as i64
-);
+/// How often the live graphs page (`graphs.rs`) reloads itself, and so how
+/// far apart the points are.
+/// Slow by default: each reload starts a screen reader again, and the page
+/// offers faster paces and a pause (docs/judging UI3-09).
+pub const RELOAD: Parameter = Parameter {
+    key: "graphs_reload_seconds",
+    label: "Live graphs reload every",
+    help: "How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused.",
+    unit: "seconds",
+    default: 10,
+    min: 2,
+    max: 20,
+};
+
+/// How long an answer may wait to be taken by its client (A147, BB-1),
+/// read by the web layer (`steady.rs`).
+pub const ANSWER_SEND: Parameter = Parameter {
+    key: "answer_send_seconds",
+    label: "Longest time to send one answer",
+    help: "An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds.",
+    unit: "seconds",
+    default: 30,
+    min: 5,
+    max: 600,
+};
 
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
@@ -413,7 +432,7 @@ pub const PARAMETERS: &[Parameter] = &[
     REAUTH_WINDOW,
     MOST_TOKENS,
     LOGINS_SHOWN,
-    crate::graphs::RELOAD,
+    RELOAD,
     MOST_HEADERS,
     HEADER_LIMIT,
     ANSWER_TIME,
@@ -421,7 +440,7 @@ pub const PARAMETERS: &[Parameter] = &[
     BLOCKING_THREADS,
     ANSWER_TIMES_KEPT,
     AUTO_CHECK_SPACING,
-    crate::steady::ANSWER_SEND,
+    ANSWER_SEND,
 ];
 
 /// Where a tuning value is set, as a page tells the owner: the key under
@@ -770,7 +789,7 @@ mod tests {
     fn the_live_graphs_pace_is_a_tuning_key_within_its_range() {
         let dir = folder("graphs");
         assert!(set_key(&dir, "tuning", serde_json::json!({ "graphs_reload_seconds": 5 })).is_ok());
-        assert!(Config::load(&dir).is_ok_and(|c| c.tuning.get(&crate::graphs::RELOAD) == 5));
+        assert!(Config::load(&dir).is_ok_and(|c| c.tuning.get(&RELOAD) == 5));
         assert!(set_key(&dir, "tuning", serde_json::json!({ "graphs_reload_seconds": 1 })).is_ok());
         assert!(Config::load(&dir).is_err_and(|e| e.contains("Live graphs reload every must be from 2 to 20")));
         let _ = std::fs::remove_dir_all(&dir);

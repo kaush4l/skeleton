@@ -239,7 +239,6 @@ pub const KNOWN: &[Known] = &[
     known(FileLength, "packages/router/src/jobs/gatekeeper/mod.rs", "the file", 1763, "ARCH-15"),
     // 3. Functions nested deeper than 6 levels.
     known(Nesting, "packages/router/src/jobs/tunnel/wireguard_nm.rs", "read_file", 8, "ARCH-15"),
-    known(Nesting, "server/src/guard.rs", "gate", 7, "ARCH-15"),
     known(Nesting, "packages/router/src/jobs/gatekeeper/mod.rs", "log_card", 7, "ARCH-15"),
     known(Nesting, "server/src/schedule.rs", "tick", 7, "ARCH-15"),
     known(Nesting, "packages/router/src/jobs/board/mod.rs", "temperatures_card", 7, "ARCH-15"),

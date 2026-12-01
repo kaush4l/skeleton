@@ -387,7 +387,7 @@ fn static_files_are_cached_by_their_version_gzipped_and_pages_never_cached() {
     let (wick, folder) = test_wick("web-cache");
     let running = start(&wick, limits(), 64);
     let (cookie, _) = owner(&wick);
-    let version = steady::asset_version();
+    let version = crate::assets::asset_version();
     let get = |path: &str, extra: &str| format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\n{extra}\r\n");
     let (status, head, length) = exchange(running.address, &get(&format!("/style.css?v={version}"), ""));
     assert_eq!(status, 200);
