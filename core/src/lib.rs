@@ -48,7 +48,7 @@ pub mod theme;
 pub use action::Action;
 pub use field::{Choice, Field, FieldKind, Level};
 pub use health::{Health, UpDownRule, Verdict};
-pub use history::{History, Sample, Summary};
+pub use history::{Better, History, Sample, Summary, Tail};
 pub use job::{
     About, AfterKeep, Answer, Answers, AtRestart, Changes, FromWickd, Job, Look, Probe, ProbeKind, Proposal, Way, WayAbout, WayStatus,
     WickdCard, LOOK_ROUNDS,
