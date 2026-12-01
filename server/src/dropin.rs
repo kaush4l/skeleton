@@ -204,7 +204,7 @@ async fn form(req: HttpRequest) -> HttpResponse {
 async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> HttpResponse {
     let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring settings across.") };
     let content_type = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let parts = crate::backups::boundary_of(content_type).and_then(|boundary| parts(&body, &boundary));
+    let parts = crate::backups::boundary_of(content_type, PATH).and_then(|boundary| parts(&body, &boundary));
     let parts = match parts {
         Ok(parts) => parts,
         Err(why) => return HttpResponse::BadRequest().content_type("text/plain; charset=utf-8").body(why),

@@ -620,3 +620,41 @@ fn a_login_goes_back_to_the_page_asked_for_once_and_logging_out_says_so() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UI-5, BB-11: a file that is not a backup is answered on the upload form,
+/// the problem under the file field in the words of what was done, the
+/// name kept; a post that is not multipart names the form it came from.
+#[test]
+fn a_file_that_is_not_a_backup_is_answered_on_the_upload_form() {
+    let (wick, folder) = wick("backup-wrong-file");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let body = format!(
+            "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nold-one\r\n--b\r\nContent-Disposition: form-data; name=\"backup\"; filename=\"old.json\"\r\n\r\n{{\"made\":\"up\"}}\r\n--b--\r\n"
+        );
+        let request = post("/backups")
+            .insert_header(("cookie", cookie.as_str()))
+            .insert_header(("content-type", "multipart/form-data; boundary=b"))
+            .set_payload(body)
+            .to_request();
+        let answer = call_service(&app, request).await;
+        assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+        assert!(page.contains("id=\"file\" name=\"backup\"") && page.contains("aria-describedby=\"file-problem\""), "{page}");
+        assert!(page.contains("This file is not a wick-router backup") && !page.contains("line 1 column"), "{page}");
+        assert!(page.contains("value=\"old-one\""), "the name is kept");
+        for form in ["/backups", "/import/dd-wrt"] {
+            let plain = post(form)
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("csrf={csrf}&pasted=a=b"))
+                .to_request();
+            let answer = call_service(&app, plain).await;
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+            let says = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            assert!(says.contains(&format!("the form on {form} ")), "{form}: {says}");
+        }
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

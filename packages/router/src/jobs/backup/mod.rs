@@ -606,7 +606,7 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
                 Some(pasted) if pasted.text.len() > largest(s) => problems.push(Problem::about(
                     "pasted",
                     format!(
-                        "The pasted backup is {} KiB, more than \"Largest backup\" allows ({} KiB).",
+                        "The backup is {} KiB, more than \"Largest backup\" allows ({} KiB).",
                         pasted.text.len() / 1024,
                         largest(s) / 1024
                     ),
