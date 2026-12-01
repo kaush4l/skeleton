@@ -864,3 +864,32 @@ fn while_answers_not_taken_hold_too_much_no_new_page_is_made() {
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UI-27: the DD-WRT import's text box lets the browser keep what was
+/// pasted, so Back after reading the plans shows it again (with the page's
+/// `private, no-cache`, UI-12).
+#[test]
+fn the_dd_wrt_import_box_keeps_its_text_for_back() {
+    let (wick, folder) = test_wick("web-import-back");
+    let (cookie, _) = owner(&wick);
+    let page = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let asked = TestRequest::get()
+            .uri("/import/dd-wrt")
+            .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+            .insert_header(("host", HOST))
+            .insert_header(("cookie", cookie.as_str()))
+            .to_request();
+        match try_call_service(&app, asked).await {
+            Ok(response) => actix_web::body::to_bytes(response.into_body())
+                .await
+                .map(|b| String::from_utf8_lossy(b.as_ref()).into_owned())
+                .unwrap_or_default(),
+            Err(_) => String::new(),
+        }
+    });
+    let _ = std::fs::remove_dir_all(folder);
+    let textarea = page.split("<textarea").nth(1).and_then(|rest| rest.split('>').next()).unwrap_or_default();
+    assert!(textarea.contains("id=\"pasted\""), "{page}");
+    assert!(!textarea.contains("autocomplete=\"off\""), "Back keeps the pasted text: {textarea}");
+}
