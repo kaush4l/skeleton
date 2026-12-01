@@ -73,6 +73,7 @@ use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOS
 use wick_router::layout::{self, Layout};
 use wick_router::linux::{Linux, Powers};
 use wick_router::machine::{bytes_from_kib, Machine, ANSWER_LIMIT, SETTINGS_FOLDER, STATE_FOLDER, TIME_LIMIT};
+use wick_router::programs::wickd as wickd_program;
 use wick_router::{files, registry};
 
 use cli::{Command, MachineKind, Serve};
@@ -245,6 +246,17 @@ fn main() {
         Ok(Command::Serve(serve)) => serve_forever(serve),
         Ok(Command::ApplyKept(serve, stage)) => apply_kept_once(serve, stage),
         Ok(Command::Helper(options)) => helper::serve(&options),
+        Ok(Command::Version) => {
+            println!("wickd {}", wickd_program::version());
+            Ok(())
+        }
+        Ok(Command::Wake { mac, broadcast }) => wickd_program::wake_words(&mac, &broadcast)
+            .and_then(|(mac, broadcast)| wickd_program::send_wake(mac, broadcast))
+            .map(|said| print!("{said}")),
+        Ok(Command::UsageSnapshot { months }) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            wickd_program::take_snapshot(months, now).map(|said| print!("{said}"))
+        }
         Err(why) => Err(why),
     };
     if let Err(why) = outcome {
@@ -317,7 +329,18 @@ enum For {
     Boot,
 }
 
-fn start(serve: &Serve, purpose: For) -> Result<Started, String> {
+/// What start-up reads before the slow part: the settings folder,
+/// `wickd.json`, the mode, the state folder and the machine. Cheap: no job
+/// looks yet, so `wickd` can open its listeners right after it (BD-06).
+struct Prepared {
+    settings: PathBuf,
+    state: PathBuf,
+    mode: Mode,
+    config: Config,
+    machine: Box<dyn Machine>,
+}
+
+fn prepare(serve: &Serve, purpose: For) -> Result<Prepared, String> {
     let settings = settings_folder(serve.settings.clone(), serve.machine);
     let config = Config::load(&settings)?;
     let mode = match serve.mode.as_deref() {
@@ -336,17 +359,31 @@ fn start(serve: &Serve, purpose: For) -> Result<Started, String> {
     if let Some(warning) = state_folder_problem(mode, &state)? {
         eprintln!("wickd: {warning}");
     }
+    let seconds = |p: &Parameter| Duration::from_secs(config.get(p).unsigned_abs());
+    let machine: Box<dyn Machine> = match serve.machine {
+        MachineKind::Linux => {
+            let powers = serve.helper.clone().or_else(|| config.helper.clone()).map_or(Powers::Own, Powers::Helper);
+            Box::new(Linux::new(powers, seconds(&TIME_LIMIT), bytes_from_kib(config.get(&ANSWER_LIMIT))))
+        }
+        MachineKind::Simulated => simulated_machine()?,
+    };
+    Ok(Prepared { settings, state, mode, config, machine })
+}
+
+fn start(serve: &Serve, purpose: For) -> Result<Started, String> {
+    start_prepared(prepare(serve, purpose)?, purpose)
+}
+
+/// The slow part of start-up: the lifecycle undoes an un-kept change, probes
+/// every way's needs, and loads every job's settings, or, for a job with
+/// no settings file yet (the first start), looks at the machine to adopt
+/// what runs. Those adopting looks are what took 5.9 s on the board (BD-06).
+fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
+    let Prepared { settings, state, mode, config, machine } = prepared;
     let get = |p: &Parameter| config.get(p);
     let seconds = |p: &Parameter| Duration::from_secs(get(p).unsigned_abs());
     let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
     let answer_limit = bytes_from_kib(get(&ANSWER_LIMIT));
-    let machine: Box<dyn Machine> = match serve.machine {
-        MachineKind::Linux => {
-            let powers = serve.helper.clone().or_else(|| config.helper.clone()).map_or(Powers::Own, Powers::Helper);
-            Box::new(Linux::new(powers, seconds(&TIME_LIMIT), answer_limit))
-        }
-        MachineKind::Simulated => simulated_machine()?,
-    };
     let (layouts, layout_warnings) = load_layouts(&settings)?;
     for warning in &layout_warnings {
         eprintln!("wickd: {warning}");
@@ -451,7 +488,16 @@ fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
 }
 
 fn serve_forever(serve: Serve) -> Result<(), String> {
-    let Started { settings, state, mode, config, mut life, layout_warnings } = start(&serve, For::Serving)?;
+    // Listen first, then do the slow part of start-up (BD-06): the listen
+    // rule needs only the machine's addresses, so the doors are open within
+    // a moment; a browser that knocks meanwhile waits in the kernel's queue
+    // and is answered (through the guard, as always) once the jobs are
+    // loaded.
+    let prepared = prepare(&serve, For::Serving)?;
+    let connections = listen::read(prepared.machine.as_ref());
+    let listen = listen_addresses(&serve, &prepared.config, connections.as_ref())?;
+    let listeners = open_listeners(&listen)?;
+    let Started { settings, state, mode, config, mut life, layout_warnings } = start_prepared(prepared, For::Serving)?;
     if let Err(why) = listen::publish_names(life.machine().as_ref(), &config.hostnames) {
         let says = format!("the names wickd answers to could not be published for name lookup ({why}); name lookup then cannot refuse a local name that takes one");
         eprintln!("wickd: {says}");
@@ -460,8 +506,6 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     let get = |p: &Parameter| config.get(p);
     let seconds = |p: &Parameter| Duration::from_secs(get(p).unsigned_abs());
     let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
-    let connections = listen::read(life.machine().as_ref());
-    let listen = listen_addresses(&serve, &config, connections.as_ref())?;
     let listening =
         listen.iter().map(|a| (a.to_string(), listen::why_allowed(a.ip(), &config.home_interfaces, connections.as_ref()))).collect();
     let default_layout = config.layout.clone().filter(|id| life.layouts().iter().any(|l| &l.id == id)).unwrap_or_else(|| "tabs".into());
@@ -529,10 +573,10 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
             .client_request_timeout(request_timeout)
             .client_disconnect_timeout(disconnect_timeout)
             .keep_alive(keep_alive);
-        for address in &listen {
+        for (address, listener) in listen.iter().zip(listeners) {
             let bound = match &served {
-                Some(served) => server.bind_rustls_0_23(address, served.config.clone()),
-                None => server.bind(address),
+                Some(served) => server.listen_rustls_0_23(listener, served.config.clone()),
+                None => server.listen(listener),
             };
             server = match bound {
                 Ok(bound) => bound,
@@ -649,6 +693,14 @@ fn state_folder_problem(mode: Mode, state: &Path) -> Result<Option<String>, Stri
             "The journal and the undo record cannot be written: {why} Observe mode works; apply mode would be refused until the folder is writable."
         ))),
     }
+}
+
+/// Open every checked address before start-up looks at the jobs (BD-06).
+/// Each socket listens at once; the web server takes them over when it
+/// runs. The same address rules as before: only what `listen::check`
+/// allowed.
+fn open_listeners(listen: &[SocketAddr]) -> Result<Vec<std::net::TcpListener>, String> {
+    listen.iter().map(|address| std::net::TcpListener::bind(address).map_err(|e| format!("Could not listen on {address}: {e}."))).collect()
 }
 
 fn listen_addresses(serve: &Serve, config: &Config, connections: Option<&listen::Connections>) -> Result<Vec<SocketAddr>, String> {
@@ -783,6 +835,57 @@ mod tests {
         let built_in = layout::built_in(&registry::all_ids()).unwrap_or_default();
         assert_eq!(loaded.len(), built_in.len(), "the built-in layouts are all there");
         assert!(warnings.len() == 1 && warnings[0].contains("broken.json was skipped"), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The simulated board, counting every look it is asked.
+    struct Counting(wick_router::simulated::Simulated, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Machine for Counting {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, asking: &wick_core::WayAbout, look: &wick_core::Look) -> wick_core::Answer {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.0.look(asking, look)
+        }
+        fn run(&self, asking: &wick_core::WayAbout, command: &wick_core::Command) -> Result<String, String> {
+            self.0.run(asking, command)
+        }
+        fn has(&self, thing: &wick_core::Thing) -> bool {
+            self.0.has(thing)
+        }
+    }
+
+    /// BD-06, measured: what start-up asks the machine. The first start
+    /// (no settings files) looks at every job to adopt what runs; a later
+    /// start loads the files and asks nothing. The listeners open before
+    /// either (`serve_forever`: `open_listeners`, then `start_prepared`).
+    #[test]
+    fn only_the_first_start_looks_at_the_machine_and_the_listeners_open_before_it() {
+        let folder = std::env::temp_dir().join(format!("wickd-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let count = |looks: &std::sync::Arc<std::sync::atomic::AtomicUsize>| looks.load(std::sync::atomic::Ordering::Relaxed);
+        let start_once = || {
+            let looks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let machine = Box::new(Counting(wick_router::simulated::Simulated::new(), looks.clone()));
+            let config = Config::load(&folder).unwrap_or_else(|e| panic!("{e}"));
+            let prepared = Prepared { settings: folder.clone(), state: folder.join("state"), mode: Mode::Observe, config, machine };
+            let started = std::time::Instant::now();
+            let life = start_prepared(prepared, For::Serving).map(|s| s.life.concepts().len()).unwrap_or_else(|e| panic!("{e}"));
+            (life, count(&looks), started.elapsed())
+        };
+        let (jobs, first, first_took) = start_once();
+        let (_, later, later_took) = start_once();
+        eprintln!(
+            "start-up: first start {first} looks ({first_took:?} on the simulated board), later starts {later} looks ({later_took:?})"
+        );
+        assert_eq!(jobs, registry::built().len());
+        assert!(first >= jobs, "the first start adopts every job: {first} looks");
+        assert_eq!(later, 0, "with every settings file in place, start-up asks the machine nothing");
+        let listener = open_listeners(&["127.0.0.1:0".parse().unwrap_or_else(|e| panic!("{e}"))]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(listener[0].local_addr().is_ok(), "a listener is open before start_prepared runs");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

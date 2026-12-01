@@ -36,6 +36,8 @@
 //! - [`journalctl`]: the newest lines of the system log. JSON lines.
 //! - [`proc`]: the kernel's `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.
 //! - [`systemctl`]: one unit's state, and the loaded timers. Text.
+//! - [`wickd`]: wickd itself as a program a plan runs: its version, a
+//!   Wake-on-LAN packet, the daily snapshot of the link counters.
 //!
 //! Parsers never panic and never guess: a line they do not understand is
 //! skipped, a whole answer they cannot read is an error sentence.
@@ -61,6 +63,7 @@ pub mod systemctl;
 pub mod tailscale;
 pub mod tc;
 pub mod timedatectl;
+pub mod wickd;
 pub mod wpa;
 
 /// The text of a fixture recorded on the board, for parser tests.

@@ -214,7 +214,7 @@ fn unsupported(requested: &str) -> HeaderProblem {
 }
 
 fn server_info() -> Value {
-    json!({ "name": "wickd", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "wickd", "version": wick_router::programs::wickd::version() })
 }
 
 fn initialize(keep_seconds: u64) -> Value {

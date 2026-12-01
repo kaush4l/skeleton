@@ -432,7 +432,7 @@ fn wickd_card() -> Node<Action> {
         Node::heading("wickd, this program"),
         Node::body(format!(
             "Version {}, {build} for {} ({}).",
-            env!("CARGO_PKG_VERSION"),
+            crate::programs::wickd::version(),
             std::env::consts::ARCH,
             std::env::consts::OS
         )),

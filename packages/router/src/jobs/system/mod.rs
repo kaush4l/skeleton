@@ -403,6 +403,7 @@ fn status_card(seen: &Seen) -> Node<Action> {
             ("Switched on for", "uptime", uptime),
             ("How busy", "load average over 1, 5 and 15 minutes", load),
             ("Memory", "MemAvailable of MemTotal", memory),
+            ("This program", "wickd --version", Node::code(format!("wickd {}", crate::programs::wickd::version()))),
         ]),
         Node::muted(
             "A load near the number of processor cores means the router is fully busy; much higher means programs wait their turn.",
