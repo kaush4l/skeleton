@@ -590,6 +590,15 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         layout_warnings,
         graphs: Mutex::new(graphs::Readings::default()),
     });
+    // The owner's layout files checked against the jobs as loaded: in the
+    // log once, as well as on the status page (round-3 UI3-08).
+    {
+        let mut life = wick.life();
+        for mistake in pages::layout_mistakes_found(&wick, &mut life) {
+            eprintln!("wickd: layout: {mistake}");
+            life.note(&format!("layout: {mistake}"));
+        }
+    }
     let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
     let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS), peers);
     let workers = count(&config::WORKERS);

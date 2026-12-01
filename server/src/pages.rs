@@ -504,13 +504,29 @@ fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
 /// The owner's layout files checked against the jobs as they are loaded
 /// (`layout::mistakes`): a card listing every section, field or word that
 /// names nothing, or `None` when there is no owner's layout or nothing is
-/// wrong. Only the jobs' held facts are drawn; nothing is read from the
-/// machine.
+/// wrong.
 fn layout_mistakes(wick: &Wick, life: &mut Lifecycle) -> Option<Node<Action>> {
+    let found = layout_mistakes_found(wick, life);
+    if found.is_empty() {
+        return None;
+    }
+    let mut card = vec![Node::row(vec![
+        Node::badge("layout file", Status::Warning),
+        Node::body("Your layout files name things the jobs here do not have. The pages still work; fix these in <settings>/layouts/ and start wickd again."),
+    ])];
+    card.extend(found.into_iter().map(Node::body));
+    Some(Node::card(card))
+}
+
+/// Every mistake in the owner's layout files, one sentence each: shown on
+/// the status page, and printed and journaled once at start (`main.rs`),
+/// so they are in the log too (UI3-08). Only the jobs' held facts are
+/// drawn; nothing is read from the machine.
+pub(crate) fn layout_mistakes_found(wick: &Wick, life: &mut Lifecycle) -> Vec<String> {
     let known = registry::all_ids();
     let owners: Vec<&Layout> = wick.layouts.iter().filter(|l| !layout::is_built_in(l, &known)).collect();
     if owners.is_empty() {
-        return None;
+        return Vec::new();
     }
     let mut offered: Vec<(String, Offers)> = Vec::new();
     for job in life.concepts().iter().map(|c| c.about().id).collect::<Vec<_>>() {
@@ -525,16 +541,7 @@ fn layout_mistakes(wick: &Wick, life: &mut Lifecycle) -> Option<Node<Action>> {
         offered.push((job.to_string(), Offers { fields, anchors }));
     }
     let find = |job: &str| offered.iter().find(|(id, _)| id == job).map(|(_, o)| o.clone());
-    let found: Vec<String> = owners.iter().flat_map(|l| layout::mistakes(l, &find)).collect();
-    if found.is_empty() {
-        return None;
-    }
-    let mut card = vec![Node::row(vec![
-        Node::badge("layout file", Status::Warning),
-        Node::body("Your layout files name things the jobs here do not have. The pages still work; fix these in <settings>/layouts/ and start wickd again."),
-    ])];
-    card.extend(found.into_iter().map(Node::body));
-    Some(Node::card(card))
+    owners.iter().flat_map(|l| layout::mistakes(l, &find)).collect()
 }
 
 /// Every job, by the layout's sections, each once: a job an item opens
