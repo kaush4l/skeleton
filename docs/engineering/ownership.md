@@ -85,7 +85,10 @@ serve_forever (stack frame, lives until wickd stops)
       ├─ looking: Mutex<BTreeSet<String>> + look_done: Condvar   one look per job
       ├─ health: Mutex<Monitor>         the health tick's tally
       ├─ clock: Mutex<schedule::Runner> the schedules runner's memory
-      ├─ wrong_passwords, graphs: Mutex<...>
+      ├─ checks: Mutex<auto_check::Reports>  the auto check's newest reports, and whether one runs
+      ├─ wrong_passwords, graphs, chain_checked: Mutex<...>   chain_checked: the journal chain's last check
+      ├─ machine: Arc<dyn Machine>      the same machine the lifecycle holds, for reads without it
+      ├─ steady: Arc<Steady>            the web server's limits and answer times (steady.rs)
       └─ css, layouts, pages: Vec<About>, settings path, listening: fixed at start, read-only
 ```
 
@@ -195,7 +198,7 @@ convention, guarantees that a change in flight is kept or undone once.
 
 **`Arc<T>`** ("atomically reference counted") lets several owners share one value; it is
 freed when the last owner drops its `Arc`. `web::Data<Wick>` is an `Arc<Wick>`: the web
-server's app, the three background tasks and every blocking closure each hold one.
+server's app, the background tasks and every blocking closure each hold one.
 `Arc<dyn Machine>` is shared between the lifecycle, a look's copy and the health tick. An
 `Arc` gives shared, read-only access; to change what is inside, wick puts it in a
 **`Mutex`**.
@@ -214,9 +217,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 That is safe here because the one thing that may panic while holding the lifecycle lock,
 an apply, is caught (`catch_unwind` in `Lifecycle::run`) and undone from the record before
-the lock is released. There is no `RwLock`, no `Rc` and no `RefCell` in the three crates:
-every shared value is behind a `Mutex` (or an atomic counter: the TLS switch in the guard,
-the helper's count of requests at once).
+the lock is released. There is no `RwLock` in the three crates: every value shared between
+threads is behind a `Mutex` (or an atomic counter: the TLS switch in the guard, the helper's
+count of requests at once, `Steady`'s counts of cut, refused and failed answers). `Rc` and
+`Cell` appear in one place, `steady.rs`'s `Connection`: it belongs to one connection on
+one worker thread, so it is never shared between threads, and its send watcher holds it by
+a weak link (`Rc::downgrade`), so the watcher ends when the connection does. (A test's
+pretend files in the blocklist's `build.rs` use a `RefCell` too.)
 
 **The locks, and how long each is held:**
 
@@ -230,6 +237,9 @@ the helper's count of requests at once).
 | the guard's (`sessions`, `tokens`, `passwords`, `per_address`, `per_token`, ...) | logins, tokens, counters | one check | no |
 | `Guard::hashing` | nothing: it makes Argon2 hashes run one at a time | one hash (19 MiB each, the argon2 crate's default parameters) | no |
 | `Slots::held` | open connections per address | one count | no |
+| `Wick::checks` | the auto check's reports, and whether one runs | starting and ending a run (`Reports::begin`, `Reports::finish`); the checks run between, with no lock | no |
+| `Wick::chain_checked` | the journal chain's last check | one copy in or out; the chain is walked with no lock | no |
+| `Steady`'s `times`, `waits` and `journaled` | answer times by kind, each worker's lateness, the places that panicked | one record | no |
 
 **Looks run outside the lifecycle lock** (architecture A45, judging WB2-07). A look may run
 commands for many seconds (a diagnostics ping), and every page needs the lock, so a look
@@ -398,7 +408,7 @@ once:
 
 | Holder | Live heap | Share |
 |---|---|---|
-| the nftables ruleset as JSON trees: `programs::nft::parse_ruleset` keeps each rule's statements as `serde_json::Value` (`Rule::expr: Vec<Value>`), and every job whose look reads `nft -j list ruleset` keeps its own parsed copy in its `Seen` (11 job files call it, at 2026-12-01) | 3.8 MB | 59 % |
+| the nftables ruleset as JSON trees: `programs::nft::parse_ruleset` keeps each rule's statements as `serde_json::Value` (`Rule::expr: Vec<Value>`), and every job whose look reads `nft -j list ruleset` keeps its own parsed copy in its `Seen` (11 job files call it, at 2026-12-01). Measured before RQ-H3: since then `Ruleset` holds its parts behind an `Arc` (`programs/nft.rs`), so a clone shares them; not measured again | 3.8 MB | 59 % |
 | the look cache's answers (`Lifecycle::looked`), one copy per job looked at | 0.87 MB | 14 % |
 | other JSON parsing (settings files, `ip -j` outputs) | 0.67 MB | 10 % |
 | the web server and the async runtime | 0.16 MB | 3 % |

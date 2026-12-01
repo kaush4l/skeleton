@@ -414,15 +414,21 @@ pub fn summary_command(words: &[String]) -> Result<String, String> {
     }
 }
 
-/// `wickd blocklist-build exact|wildcard|restore-exact|restore-wildcard`,
+/// The exact build asked for when a list in use is left out (round-5
+/// SEC-10): it builds the same files as `exact`, but the way declares it
+/// high impact, so an agent's request to take a protection away waits for
+/// the owner (core rates a step by the commands it runs).
+pub const EXACT_FEWER: &str = "exact-fewer";
+
+/// `wickd blocklist-build exact|exact-fewer|wildcard|restore-exact|restore-wildcard`,
 /// on the disk.
 pub fn build_command(words: &[String]) -> Result<String, String> {
     let said = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["exact"] => build(Mode::Exact, &Disk),
+        ["exact"] | [EXACT_FEWER] => build(Mode::Exact, &Disk),
         ["wildcard"] => build(Mode::Wildcard, &Disk),
         ["restore-exact"] => restore(Mode::Exact, &Disk),
         ["restore-wildcard"] => restore(Mode::Wildcard, &Disk),
-        _ => return Err("wickd blocklist-build takes one word: exact, wildcard, restore-exact or restore-wildcard.".into()),
+        _ => return Err("wickd blocklist-build takes one word: exact, exact-fewer, wildcard, restore-exact or restore-wildcard.".into()),
     }?;
     Ok(format!("{said}\n"))
 }
