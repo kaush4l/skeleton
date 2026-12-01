@@ -388,7 +388,7 @@ class on the recommended base.
 | #5 | LTE modem | partial | later | Tethering is built; a modem is niche on DD-WRT homes |
 | #33, #40, #41, #42, #44, #54 | Forward rules, doors, DMZ, hairpin, 1:1 NAT, WireGuard for phones | partial (shared mode) | **needed**, and **solved by the base** | On (a2) the home network is wick's routed bridge from the first start: no NetworkManager shared table to turn doors away |
 | #78 | Multi-WAN failover acting alone | partial | not needed (DD-WRT has no multi-WAN) | O19 |
-| #81 | Dynamic DNS | partial (two providers) | **needed** | DD-WRT offers about ten providers and a custom URL; add a custom-URL provider (its token a secret) and the common ones |
+| #81 | Dynamic DNS | partial (DuckDNS, deSEC, any dyndns2 server, an update address of the owner's own; an IPv6 record) | **needed** | DD-WRT offers about ten providers by name; the dyndns2 kind and the own address reach most of them. Cloudflare is missing: it needs two calls and the address written into the request |
 | #88 | Connection watchdog acting | partial | **needed** | DD-WRT's Keep Alive restarts the router when pings fail; decide O19, then let health checks act |
 | #99 | Firmware upgrade | partial | **needed** | A flashed router upgrades by image: `sysupgrade` way with signed images |
 | #52 | NPTv6 | designed only | not needed | DD-WRT lacks it |
