@@ -19,7 +19,9 @@
 //! again: `simulated/outputs.rs`), runs wickd's own job commands on the files it keeps,
 //! remembers the NetworkManager profiles plans change, add or remove, with
 //! the bridges and shared-mode tables they make (`simulated/network_manager.rs`), and
-//! the extra Wi-Fi names hostapd puts on the air (`simulated/access_points.rs`).
+//! the extra Wi-Fi names hostapd puts on the air (`simulated/access_points.rs`)
+//! and the roads `ip route replace` and `del` make or remove
+//! (`simulated/roads.rs`).
 //! [`WHAT_IT_PRETENDS`] says, in a few sentences for the pages, what it
 //! pretends and what it still does not do. The pages say "simulated" so
 //! nobody mistakes it for the board.
@@ -57,13 +59,14 @@ use crate::registry::{run_job_command_on, JobFiles};
 mod access_points;
 mod network_manager;
 mod outputs;
+mod roads;
 
 use network_manager::NetworkManager;
 use outputs::Sealed;
 
 /// What the simulated machine still only pretends, for the pages beside
 /// the "simulated machine" badge.
-pub const WHAT_IT_PRETENDS: &str = "The simulated machine remembers the files plans write, the firewall tables they load (their chains, and each rule by its comment, with no counters), the services they start or stop and the NetworkManager profiles they change, add or remove (with a new bridge's address). It fetches and seals nothing: a download is a stand-in of three documentation names, and a sealed backup opens only here. Everything else answers as recorded on the board: a route, a Wi-Fi setting or an address set any other way reads back as it was.";
+pub const WHAT_IT_PRETENDS: &str = "The simulated machine remembers the files plans write, the firewall tables they load (their chains, and each rule by its comment, with no counters), the services they start or stop, the roads they make or remove, and the NetworkManager profiles they change, add or remove (with a new bridge's address). It fetches and seals nothing: a download is a stand-in of three documentation names, and a sealed backup opens only here. Everything else answers as recorded on the board: a Wi-Fi setting, or an address or a route set any other way, reads back as it was.";
 
 /// The board's clock when the recordings were made (the time in
 /// timedatectl.txt), as `date -u` prints it. Synthetic. A file a plan
@@ -262,6 +265,8 @@ pub struct Simulated {
     sealed: Mutex<BTreeMap<String, Sealed>>,
     /// The extra Wi-Fi names hostapd put on the air, by radio.
     access_points: Mutex<BTreeMap<String, Vec<access_points::Bss>>>,
+    /// The roads plans made or removed (`ip route replace`, `del`).
+    roads: Mutex<roads::Roads>,
     ran: Mutex<Vec<Command>>,
     fail_when: Mutex<Vec<String>>,
     missing: Vec<Thing>,
@@ -287,6 +292,7 @@ impl Simulated {
             network: Mutex::new(NetworkManager::default()),
             sealed: Mutex::new(BTreeMap::new()),
             access_points: Mutex::new(BTreeMap::new()),
+            roads: Mutex::new(roads::Roads::default()),
             ran: Mutex::new(Vec::new()),
             fail_when: Mutex::new(Vec::new()),
             missing: Vec::new(),
@@ -446,6 +452,12 @@ impl Simulated {
         root.to_string()
     }
 
+    /// The recorded roads of one family (`ip -j -4|-6 route show table all`).
+    fn recorded_roads(ipv6: bool) -> Option<&'static str> {
+        let family = if ipv6 { "-6" } else { "-4" };
+        Simulated::recorded("ip", &["-j", family, "route", "show", "table", "all"].map(String::from))
+    }
+
     /// A recorded NetworkManager profile, by name, from the recorded list.
     fn recorded_profile(name: &str) -> Option<nmcli::Profile> {
         nmcli::parse_list(include_str!("../fixtures/board/nmcli-connections-files.txt")).into_iter().find(|p| p.name == name)
@@ -467,6 +479,7 @@ impl Simulated {
             ("curl", _) => {
                 lock(&self.files).extend(outputs::download(&words));
             }
+            ("ip", _) => lock(&self.roads).run(&words, &Simulated::recorded_roads),
             ("gpg", _) => outputs::gpg(&words, &mut lock(&self.files), &mut lock(&self.sealed))?,
             ("nmcli", _) => {
                 lock(&self.network).run(&words)?;
@@ -536,6 +549,10 @@ impl Simulated {
                 let with_addresses = words[1] == "addr";
                 let interfaces = network.interfaces(recorded, with_addresses, &|interface| gone.iter().any(|g| g == interface));
                 access_points::with_interfaces(&interfaces, &self.extra_names(), with_addresses)
+            }
+            ("ip", ["-j", family @ ("-4" | "-6"), "route", "show", "table", "all"]) => {
+                let ipv6 = *family == "-6";
+                lock(&self.roads).answer(Simulated::recorded_roads(ipv6)?, ipv6)
             }
             ("iw", ["dev"]) => access_points::iw_devices(Simulated::recorded(program, args)?, &self.extra_names()),
             _ => return None,
@@ -1171,5 +1188,31 @@ mod tests {
         let words = page_words(&held(&board, crate::jobs::guest_network::concept()));
         assert_eq!(words.matches("| there |").count(), 5, "every part is there: {words}");
         assert!(words.contains("10.78.0.1/24"), "{words}");
+    }
+
+    /// NET-24 on the showcase (the firewall lane's need): a road a kept
+    /// plan made is read back, so a network behind a home device is inside
+    /// for the jobs that read the roads, and a plan again has nothing to do.
+    #[test]
+    fn on_the_showcase_a_road_a_plan_made_is_read_back() {
+        let board = Simulated::showcase();
+        // With its connection named: the kernel always names one, and road
+        // map compares the whole road (a road without `out` is planned again
+        // on the board too; written down for the road map's owner).
+        let road = [("roads", "192.168.50.0/24 via 10.77.0.20 out br-wick")];
+        kept(&board, crate::jobs::road_map::concept(), &road);
+        let way = crate::jobs::road_map::concept().way().unwrap_or(TEST);
+        let Answer::Text(text) = board.look(&way, &crate::programs::ip::routes_v4()) else { panic!("no roads") };
+        let roads = crate::programs::ip::parse_routes(&text, false).unwrap_or_default();
+        let made = roads.iter().find(|r| r.dst == "192.168.50.0/24");
+        assert!(made.is_some_and(|r| r.dev.as_deref() == Some("br-wick") && r.protocol.as_deref() == Some("static")), "{text}");
+        let again = held(&board, crate::jobs::road_map::concept());
+        let typed: Vec<(String, String)> = road.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let plan = again.propose(&typed);
+        assert!(
+            plan.plan().is_empty(),
+            "{:?}",
+            plan.plan().steps.iter().map(|s| s.commands.iter().map(Command::shown).collect::<Vec<_>>()).collect::<Vec<_>>()
+        );
     }
 }
