@@ -26,6 +26,8 @@
 //! | `GET /old/{layout}` | every old menu item wick-router does not do, with the reason |
 //! | `GET /old/{layout}/{n}` | an old menu item: a page that held several jobs (each part in order), or why it is not planned |
 //! | `GET /guide`, `GET /guide/glossary` | how to read the guide, and the glossary |
+//! | `GET /guide/{job}` | one job's chapter of the manual on a page of its own (the concepts page links here) |
+//! | `GET /concepts` | every job with its ways, options and numbers (`concepts.rs`) |
 //! | `GET /lifecycle` | how a change happens, and which code does each stage |
 //! | `GET/POST /login`, `POST /logout`, `POST /prefs` | login, and the layout and theme picker |
 //! | `POST /admin/...` | the owner's password, tokens and logins (`account.rs`) |
@@ -1318,6 +1320,19 @@ fn built_now(pages: &[About], not_here: &[(String, String)]) -> String {
 
 async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
     let name = page.into_inner();
+    // A job's chapter on a page of its own (`/guide/<job>`), the same text
+    // as the end of its job's page, for the concepts page to link to.
+    if let Some(about) = wick.pages.iter().find(|a| a.id == name && !a.guide.is_empty()) {
+        let title = format!("{}: the guide", about.title);
+        let body = Node::column(vec![
+            Node::title(title.clone()),
+            Node::card(vec![
+                Node::row(vec![Node::muted(about.expert), Node::link(format!("Open the {} page", about.title), Action::open(about.id))]),
+                Node::Markdown { text: about.guide.to_string() },
+            ]),
+        ]);
+        return render(&wick, &req, &title, Here::Nowhere, body).await;
+    }
     let Some((_, text)) = GUIDE_PAGES.iter().find(|(n, _)| *n == name) else {
         return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such page in the guide.").await;
     };
