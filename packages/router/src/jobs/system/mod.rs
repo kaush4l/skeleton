@@ -93,6 +93,10 @@ const ZONE_PARTS_MOST: usize = 3;
 /// The longest part of a time zone name between two `/`.
 const ZONE_PART_MOST: usize = 32;
 
+/// The most time zone names the clock card lists, from the region the
+/// router's zone is in (America alone has about 150).
+const ZONES_SHOWN: usize = 160;
+
 /// How many hex characters of a journal line's chain hash the page shows.
 const CHAIN_SHOWN: usize = 8;
 
@@ -472,7 +476,28 @@ fn clock_card(seen: &Seen) -> Node<Action> {
     if clock.local_rtc {
         card.push(Node::muted("The battery clock keeps local time, not UTC; daylight-saving changes can then move the clock."));
     }
+    card.extend(zone_names(seen, &clock.time_zone));
     Node::card(card)
+}
+
+/// The names "Time zone" accepts, so nobody has to guess the spelling: the
+/// regions every name starts with, and every name in the router's own
+/// region (`timedatectl list-timezones`).
+fn zone_names(seen: &Seen, now: &str) -> Vec<Node<Action>> {
+    let Some(zones) = &seen.zones else { return Vec::new() };
+    let mut regions: Vec<&str> = zones.iter().filter_map(|zone| zone.split_once('/').map(|(region, _)| region)).collect();
+    regions.dedup();
+    let mut nodes =
+        vec![Node::muted(format!("\"Time zone\" takes a name this router knows, written Region/City. Regions: {}.", regions.join(", ")))];
+    let region = now.split_once('/').map_or(now, |(region, _)| region);
+    let nearby: Vec<&str> = zones.iter().map(String::as_str).filter(|zone| zone.starts_with(&format!("{region}/"))).collect();
+    if !nearby.is_empty() && region != "Etc" {
+        let more = nearby.len().saturating_sub(ZONES_SHOWN);
+        let listed = nearby.iter().take(ZONES_SHOWN).copied().collect::<Vec<_>>().join(", ");
+        let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
+        nodes.push(Node::muted(format!("In {region}: {listed}{tail}.")));
+    }
+    nodes
 }
 
 fn logs_card(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -623,6 +648,16 @@ mod tests {
         Settings { time_zone: TimeZone::parse(zone).ok(), ..Settings::default() }
     }
 
+    #[test]
+    fn the_clock_card_lists_the_zones_of_the_routers_own_region() {
+        let zones = ["Africa/Abidjan", "America/Los_Angeles", "America/New_York", "Etc/UTC", "Europe/Berlin"];
+        let seen = Seen { zones: Some(zones.iter().map(|z| z.to_string()).collect()), ..Seen::default() };
+        let text = Node::column(zone_names(&seen, "America/New_York")).labels().join("\n");
+        assert!(text.contains("Regions: Africa, America, Etc, Europe."), "{text}");
+        assert!(text.contains("In America: America/Los_Angeles, America/New_York."), "{text}");
+        let utc = Node::column(zone_names(&seen, "Etc/UTC")).labels().join("\n");
+        assert!(!utc.contains("In Etc"), "the Etc names are not places: {utc}");
+    }
     #[test]
     fn a_time_zone_the_router_does_not_know_is_a_problem() {
         assert!(says(&check_settings(&with_zone("Mars/Olympus_Mons"), &seen())).contains("not a time zone this router knows"));
