@@ -156,7 +156,7 @@ handler runs:
 3. **The request.** `guard::gate` is the outermost middleware. It calls `Guard::admit`:
    a foreign `Host` is 421, a foreign or `null` `Origin` 403, a cross-site POST 403; a page
    needs a login session (cookie), MCP and the API need the bearer token
-   (`Guard::check_token`, constant-time against the Argon2id hash), counted per address and
+   (`Guard::check_token`: the token's first characters pick its entry, then the token is verified against that entry's Argon2id hash), counted per address and
    per token. Only `/login`, `/style.css` and `/keep.js` are public. Then
    `guard::whole_body_in_time` reads the body within `body_timeout_seconds` and at most
    `request_limit_kib`, so a slow sender cannot hold a connection. The visitor

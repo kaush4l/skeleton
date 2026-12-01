@@ -250,6 +250,24 @@ copy. `order.run()` then runs every command with no lock held, and the second `s
 takes the lock again only to hand the answers back. `_turn` is a named variable (not `_`),
 so it lives to the end of the function; its `Drop` ends the job's turn.
 
+**Copy a little to let go of a lock before slow work.** `Guard::check_token` must check a
+token against its Argon2id hash, which takes tens of milliseconds and 19 MiB. It does not
+hold the token list's lock for that: it clones the one or two matching entries inside a
+block, so the lock is released at the block's end, and only then hashes, one at a time:
+
+```rust
+// server/src/guard.rs, Guard::check_token
+let candidates: Vec<Token> = {
+    let tokens = lock(&self.tokens);
+    let named: Vec<Token> = tokens.iter().filter(|t| !t.id.is_empty() && token.starts_with(&t.id)).cloned().collect();
+    ...
+};
+let found = candidates.into_iter().find(|candidate| {
+    let _one_at_a_time = lock(&self.hashing);
+    secrets::verify(token, &candidate.hash)
+});
+```
+
 **A rule of thumb for temporaries.** `let x = self.life().something();` holds the lock for
 that one statement. `let mut life = self.life();` holds it until `life` goes out of scope or
 is `drop(life)`ped, as `tick_forever` does before it writes the wrong-password lines.
@@ -402,10 +420,13 @@ not show in the idle numbers, but they raise the peak):
 
 **The other memory in the budget:**
 
-- **A login.** Checking a password (or a token's first use) runs Argon2id with the argon2
-  crate's default parameters: 19 MiB of memory for a moment. `Guard::hashing` makes hashes
-  run one at a time, so the peak is one hash, never one per visitor. It is not idle memory,
-  and it is the largest short-lived cost wickd has.
+- **A login, and every agent request.** Checking a password, and checking the bearer token
+  of every MCP or API request (`Guard::check_token` verifies the token against its stored
+  hash each time), runs Argon2id with the argon2 crate's default parameters: 19 MiB of memory
+  for a moment. `Guard::hashing` makes hashes run one at a time, so the peak is one hash,
+  never one per visitor. It is not idle memory, and it is the largest short-lived cost wickd
+  has. (The measurements above ran with `--dev`, which has no token, so they do not include
+  it.)
 - **Command outputs.** Each answer is at most `answer_limit_kib` (4 MiB); a look asks a few
   questions in at most 3 rounds, and one look per job runs at a time (`Wick::turn_to_look`).
 - **Bounded lists.** Plans: `most_plans` (32). Sessions: `most_sessions` (16). Tokens:
