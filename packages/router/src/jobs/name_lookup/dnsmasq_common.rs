@@ -91,8 +91,11 @@ pub const CHECK_THE_COPY: Change = Change::low(
 ///   here and never forwarded (RFC 8375), and devices that ask for an
 ///   address get it handed out;
 /// - `cache-size=`: how many names are remembered;
-/// - `stop-dns-rebind` and `rebind-domain-ok=/a/b/`: rebinding protection
-///   and its exceptions;
+/// - `stop-dns-rebind` and `rebind-domain-ok=/<local domain>/a/b/`:
+///   rebinding protection and the domains let through, the local domain
+///   first (its names are answered here, never from the internet, so it is
+///   let through by name: a server added for it later could not be cut off
+///   by the protection), then the owner's exceptions;
 /// - then the lines the way in use hands in for where unanswered questions
 ///   go (`upstream`): the plain-DNS way's `no-resolv` and `server=` lines,
 ///   or none, so dnsmasq asks the router's own resolver as
@@ -110,10 +113,9 @@ pub fn drop_in_text(s: &Settings, upstream: &[String]) -> String {
     ];
     if s.rebinding_protection {
         lines.push("stop-dns-rebind".into());
-        if !s.rebinding_exceptions.is_empty() {
-            let domains: Vec<&str> = s.rebinding_exceptions.iter().map(DomainName::as_str).collect();
-            lines.push(format!("rebind-domain-ok=/{}/", domains.join("/")));
-        }
+        let mut domains: Vec<&str> = vec![domain.as_str()];
+        domains.extend(s.rebinding_exceptions.iter().map(DomainName::as_str).filter(|d| *d != domain.as_str()));
+        lines.push(format!("rebind-domain-ok=/{}/", domains.join("/")));
     }
     // Firefox leaves its own DNS over HTTPS off when this name does not
     // exist (Mozilla's canary domain); answered here, so it never does.
@@ -147,7 +149,11 @@ pub fn read_drop_in(text: &str, hosts: Option<&str>) -> Settings {
         } else if line == "dnssec" {
             s.dnssec = true;
         } else if let Some(domains) = line.strip_prefix("rebind-domain-ok=") {
-            s.rebinding_exceptions = domains.split('/').filter(|d| !d.is_empty()).filter_map(|d| DomainName::parse(d).ok()).collect();
+            // The local domain (written first, `domain=` before it) is
+            // always let through; only the owner's exceptions are settings.
+            let local = s.domain();
+            let listed = domains.split('/').filter(|d| !d.is_empty()).filter_map(|d| DomainName::parse(d).ok());
+            s.rebinding_exceptions = listed.filter(|d| *d != local).collect();
         } else if let Some(entry) = line.strip_prefix("server=/").and_then(read_domain_server) {
             s.domain_servers.push(entry);
         } else if let Some(Ok(address)) = line.strip_prefix("server=").map(str::parse::<IpAddr>) {

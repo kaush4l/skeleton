@@ -211,7 +211,7 @@ impl Way<NameLookup> for ResolvedDot {
     }
 
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
-        let mut settings = seen.written.clone().unwrap_or_default();
+        let mut settings = seen.written.clone().unwrap_or_else(|| Settings::first(seen));
         if let Some(text) = &facts.resolved_file {
             settings.servers = read_resolved(text);
             settings.dnssec = checks_signatures(text);

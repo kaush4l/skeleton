@@ -183,7 +183,7 @@ impl Way<NameLookup> for Upstream {
     }
 
     fn adopt(&self, seen: &Seen, _facts: &DnsmasqFacts) -> (Settings, Own) {
-        (seen.written.clone().unwrap_or_default(), Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
+        (seen.written.clone().unwrap_or_else(|| Settings::first(seen)), Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Vec<Problem> {
@@ -289,6 +289,21 @@ mod tests {
         assert!(text.contains("readable on the way") && text.contains("off (wick has written no settings yet)"));
     }
 
+    /// WB3-11: a router wick has never written for starts with rebinding
+    /// protection on, the resolver's own routed domain (Tailscale's ts.net)
+    /// let through; the first plan carries it, and nothing runs before.
+    #[test]
+    fn a_router_never_written_for_starts_with_rebinding_protection_on_and_tailscales_domain_let_through() {
+        let concept = adopted();
+        let settings = concept.settings();
+        assert!(settings.contains("\"rebinding_protection\": true") && settings.contains("\"ts.net\""), "{settings}");
+        let first = propose(&concept, &[("servers", "9.9.9.9")]);
+        let drop_in = first.plan().steps[0].commands.iter().map(Command::shown).find(|c| c.contains("wick-name-lookup.conf:"));
+        assert!(drop_in.is_some_and(|d| d.contains("\nstop-dns-rebind\nrebind-domain-ok=/home.arpa/ts.net/\n")));
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("on by default"), "the page says what it does: {page}");
+    }
+
     #[test]
     fn choosing_servers_checks_the_file_writes_it_and_restarts_once_at_high_impact() {
         let proposal = propose(&adopted(), &[("servers", "9.9.9.9\n149.112.112.112"), ("rebinding_protection", "on")]);
@@ -296,18 +311,20 @@ mod tests {
         assert_eq!(
             short(&proposal),
             [
-                "write /var/lib/wick-name-lookup/check.conf (10 lines)",
+                "write /var/lib/wick-name-lookup/check.conf (11 lines)",
                 "dnsmasq --test --conf-file=/var/lib/wick-name-lookup/check.conf",
                 "write /etc/wick/dnsmasq/hosts.d/wick-folder (0 lines)",
                 "write /etc/wick/dnsmasq/dhcp-hosts.d/wick-folder (0 lines)",
                 "write /etc/NetworkManager/dnsmasq-shared.d/wick.conf (6 lines)",
-                "write /etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf (10 lines)",
+                "write /etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf (11 lines)",
                 "nmcli connection up wick-lan",
                 "systemctl restart hostapd@wlp3s0.service",
             ]
         );
         let step = &proposal.plan().steps[0];
-        assert!(step.commands[5].shown().contains("stop-dns-rebind\nno-resolv\nserver=9.9.9.9\nserver=149.112.112.112\n"));
+        assert!(step.commands[5]
+            .shown()
+            .contains("stop-dns-rebind\nrebind-domain-ok=/home.arpa/ts.net/\nno-resolv\nserver=9.9.9.9\nserver=149.112.112.112\n"));
         let undo: Vec<String> = step.undo.iter().map(Command::shown).collect();
         assert_eq!(undo, ["nmcli connection up wick-lan", "systemctl restart hostapd@wlp3s0.service"]);
         assert_eq!(step.impact(), Impact::High);
