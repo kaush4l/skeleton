@@ -317,7 +317,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     // A skinned frame shows the router at a glance (`look.rs`); only an
     // owner sees it. Its ways are taken now, its reads made after the
     // lifecycle is let go.
-    let glance_ways = (logged_in && crate::look::Skin::of(layout).is_some()).then(|| crate::look::glance_ways(&life));
+    let glance_ways = (logged_in && crate::look::Skin::of(layout).is_some()).then(|| crate::look::glance_ways(&life, wick.now()));
     // The last change undone without the owner asking, as the lifecycle's
     // value (RQ-M5), unless a later change was kept (the owner moved on, M4).
     let last_undo = life.last_undo().filter(|u| u.cause.by_itself() && !life.kept_after(&u.when)).cloned();

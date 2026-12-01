@@ -31,6 +31,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -476,10 +477,13 @@ impl fmt::Debug for Answer {
     }
 }
 
-/// Every answer from one look, by question.
+/// Every answer from one look, by question. An answer is shared (`Arc`):
+/// the server keeps what the machine said once per question and hands the
+/// same answer to every job that asks it (P-24), so a look holds a pointer
+/// to it, never a copy.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Answers {
-    answers: BTreeMap<Look, Answer>,
+    answers: BTreeMap<Look, Arc<Answer>>,
 }
 
 impl Answers {
@@ -488,19 +492,29 @@ impl Answers {
     }
 
     pub fn insert(&mut self, look: Look, answer: Answer) {
+        self.answers.insert(look, Arc::new(answer));
+    }
+
+    /// Keep an answer that is shared with others, without copying it.
+    pub fn insert_shared(&mut self, look: Look, answer: Arc<Answer>) {
         self.answers.insert(look, answer);
     }
 
     /// The text answer to a look, if it was asked and answered.
     pub fn text(&self, look: &Look) -> Option<&str> {
-        match self.answers.get(look) {
+        match self.get(look) {
             Some(Answer::Text(text)) => Some(text),
             _ => None,
         }
     }
 
     pub fn get(&self, look: &Look) -> Option<&Answer> {
-        self.answers.get(look)
+        self.answers.get(look).map(Arc::as_ref)
+    }
+
+    /// The answer to a look as a shared handle, if it was asked.
+    pub fn get_shared(&self, look: &Look) -> Option<Arc<Answer>> {
+        self.answers.get(look).map(Arc::clone)
     }
 
     pub fn has(&self, look: &Look) -> bool {
@@ -508,6 +522,11 @@ impl Answers {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&Look, &Answer)> {
+        self.answers.iter().map(|(look, answer)| (look, answer.as_ref()))
+    }
+
+    /// Every answer as a shared handle, to keep beside another look's.
+    pub fn iter_shared(&self) -> impl Iterator<Item = (&Look, &Arc<Answer>)> {
         self.answers.iter()
     }
 }
