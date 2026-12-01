@@ -19,6 +19,17 @@
 //!   networks chosen here through whichever connection the road to the
 //!   internet leaves by, and can fix the packet size (MSS clamping).
 //!
+//! The two hand the job to each other ([`wick_core::Way::HANDOVER`],
+//! round-3 judging CD3-01, NW3-01): choosing wick's own table under Way is
+//! one plan that loads it while NetworkManager keeps sharing as it does
+//! (two masquerades of one network do no harm: the first that matches a
+//! new conversation decides). It is the second of the steps that take the
+//! home network out of NetworkManager's shared mode, so doors, the DMZ,
+//! one-to-one addresses and the packet-size fix can work (the Home network
+//! page leads through them). Handing back unloads wick's table, and is
+//! refused while NetworkManager shares nothing (the home would lose the
+//! internet).
+//!
 //! Two more rewriting rules, for owners with more than one outside address
 //! (wick-table way only):
 //!
@@ -50,8 +61,8 @@ use crate::address_plan::Prefix;
 use crate::firewall::{ipv4_networks, names_text, parse_names, Label};
 use crate::net::Cidr;
 use crate::net::IfName;
-use crate::programs::ip;
 use crate::programs::nft::{self, Ruleset};
+use crate::programs::{dnsmasq, ip};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "address-sharing",
@@ -240,6 +251,9 @@ pub struct Seen {
     /// Both families' routes could be read. When not, `uplinks_now` says
     /// nothing, and nothing is concluded from it (round-2 board, BD-05).
     pub routes_read: bool,
+    /// The fixed addresses the address pool keeps on the machine (A33);
+    /// `None` when none of its files could be read.
+    pub fixed_addresses: Option<Vec<Ipv4Addr>>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -351,7 +365,12 @@ impl Job for AddressSharing {
 
 /// Rewriting rules and one-to-one addresses: unique names, sharing on,
 /// home devices inside a home network, and never the router's own home
-/// address or a home address as the outside one.
+/// address or a home address as the outside one. A one-to-one address also
+/// never takes the router's own uplink address (every door of the router,
+/// Tailscale's and WireGuard's included, would go to the device), its device
+/// must keep its address (a fixed address in the address pool), and its
+/// outside address must not be one door forwarding already forwards doors
+/// on (round-3 judging, WB3-10).
 fn check_rewrites(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !s.share && (!s.snat.is_empty() || !s.one_to_one.is_empty()) {
@@ -378,6 +397,32 @@ fn check_rewrites(s: &Settings, seen: &Seen) -> Vec<Problem> {
         }
         if at_home(one.outside).is_some() {
             problems.push(problem(format!("{} is a home address; the outside address must be one the internet reaches.", one.outside)));
+        }
+        if seen.uplink_addresses.contains(&one.outside) {
+            problems.push(problem(format!(
+                "{} is the router's own address on the uplink: every knock on the router (its admin doors, Tailscale's and WireGuard's ports) would go to {}. Use an outside address of its own.",
+                one.outside, one.inside
+            )));
+        }
+        match &seen.fixed_addresses {
+            Some(fixed) if !fixed.contains(&one.inside) => problems.push(problem(format!(
+                "{} is not a fixed address: the address pool could lend it to another device, which would then answer the internet at {}. Give the device a fixed address on the Address pool page first.",
+                one.inside, one.outside
+            ))),
+            Some(_) => {}
+            None => problems.push(problem(
+                "whether the device keeps its address is not known: the address pool's fixed-address files could not be read.".into(),
+            )),
+        }
+        let doors = seen.ruleset.as_ref().map_or(0, doors_on_every_address);
+        if doors > 0 {
+            problems.push(problem(format!(
+                "door forwarding forwards {doors} door(s) on every outside address of the uplink ({}), {} included: a knock on one of them would go to that door's device, not to {}. Forward doors to {} only through this line, or remove those doors first.",
+                nft::DOORS.shown(),
+                one.outside,
+                one.inside,
+                one.inside
+            )));
         }
         let before = &s.one_to_one[..index];
         if before.iter().any(|o| o.inside == one.inside || o.outside == one.outside) {
@@ -507,6 +552,19 @@ fn rewrites_card(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::card(card)
 }
 
+/// How many rules in door forwarding's table pass a knock on to a home
+/// device whatever outside address it came to (a `dnat` with no `ip daddr`
+/// match), read from the running rules.
+fn doors_on_every_address(ruleset: &Ruleset) -> usize {
+    let rules = ruleset.rules_of("inet", nft::DOORS.name);
+    rules
+        .filter(|r| {
+            let text = serde_json::Value::Array(r.expr.clone()).to_string();
+            text.contains("\"dnat\"") && !text.contains("\"daddr\"")
+        })
+        .count()
+}
+
 /// Who shares what, from the running ruleset's masquerade rules.
 pub fn sharing(ruleset: &Ruleset) -> Vec<Sharing> {
     let foreign = ruleset.foreign();
@@ -534,9 +592,11 @@ pub fn seconds_in(text: Option<&str>) -> Option<u64> {
 }
 
 /// What both ways read from the machine, the same way: the running rules,
-/// the connections and roads, and how long Linux remembers conversations.
-pub fn machine_looks() -> Vec<Look> {
-    vec![
+/// the connections and roads, how long Linux remembers conversations, and
+/// the address pool's fixed addresses (its own file on each home network
+/// once the networks are known, from `seen`).
+pub fn machine_looks(seen: &Seen) -> Vec<Look> {
+    let mut looks = vec![
         nft::ruleset(),
         ip::addresses(),
         ip::routes_v4(),
@@ -544,7 +604,10 @@ pub fn machine_looks() -> Vec<Look> {
         Look::file(TCP_ESTABLISHED_FILE),
         Look::file(UDP_FILE),
         Look::file(UDP_STREAM_FILE),
-    ]
+    ];
+    let homes: Vec<String> = seen.networks_now.iter().map(|(_, dev)| dev.clone()).collect();
+    looks.extend(dnsmasq::fixed_address_looks(&homes));
+    looks
 }
 
 /// Read the answers to [`machine_looks`] into what this job sees.
@@ -591,6 +654,8 @@ pub fn see_machine(answers: &Answers, source: &str) -> Seen {
         })
         .collect();
     seen.networks_now = networks.into_iter().filter(|(_, dev)| dev != "lo" && !seen.uplinks_now.contains(dev)).collect();
+    let homes: Vec<String> = seen.networks_now.iter().map(|(_, dev)| dev.clone()).collect();
+    seen.fixed_addresses = dnsmasq::fixed_addresses(answers, &homes).ok().map(|f| f.into_iter().map(|f| f.address).collect());
     seen.remembers = Remembers {
         tcp_established: seconds_in(answers.text(&Look::file(TCP_ESTABLISHED_FILE))),
         udp_one_way: seconds_in(answers.text(&Look::file(UDP_FILE))),

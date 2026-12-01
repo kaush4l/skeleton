@@ -11,17 +11,23 @@
 //! that does not belong to it.
 //!
 //! What it reads: the running ruleset (to find `nm-shared-<connection>`
-//! tables with a masquerade rule), the connections and roads, and how long
-//! Linux remembers conversations. It writes nothing: **NetworkManager does
-//! this.** Any change is refused with that sentence: to choose for yourself,
-//! the wick-table way does it, which needs the home network out of shared
-//! mode first (a handover between these two ways is not written yet).
+//! tables with a masquerade rule), the connections and roads, how long
+//! Linux remembers conversations, and the address pool's fixed addresses.
+//! It writes nothing: **NetworkManager does this.** Any change is refused
+//! with that sentence: to choose for yourself, hand the job to the
+//! wick-table way (Way, under Advanced details).
+//!
+//! **Handing over** ([`Way::HANDOVER`], round-3 judging CD3-01, NW3-01): to
+//! wick's table, this way's stop is one step that runs nothing and says
+//! NetworkManager keeps sharing until the home network leaves shared mode;
+//! from wick's table, its start refuses while NetworkManager shares nothing,
+//! so handing back never leaves the home without the internet.
 
-use wick_core::{Answers, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Answers, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{machine_looks, see_machine, AddressSharing, Seen, Settings, TCP_ESTABLISHED_FILE, UDP_FILE, UDP_STREAM_FILE};
 use crate::net::IfName;
-use crate::programs::{ip, nft};
+use crate::programs::{dnsmasq, ip, nft};
 
 pub const WAY: WayAbout = WayAbout {
     job: "address-sharing",
@@ -36,6 +42,9 @@ pub const WAY: WayAbout = WayAbout {
         wick_core::Allow::File { path: TCP_ESTABLISHED_FILE },
         wick_core::Allow::File { path: UDP_FILE },
         wick_core::Allow::File { path: UDP_STREAM_FILE },
+        dnsmasq::READ_FIXED_ADDRESSES,
+        dnsmasq::READ_OLD_FIXED_ADDRESSES,
+        dnsmasq::READ_OWN_FIXED_ADDRESSES,
     ],
     changes: &[],
     needs: &[
@@ -44,6 +53,10 @@ pub const WAY: WayAbout = WayAbout {
     ],
     source: file!(),
 };
+
+/// Said when sharing is wanted from NetworkManager while it shares
+/// nothing: its shared mode is off for every network.
+const NOTHING_SHARED: &str = "NetworkManager shares no network now (the home network is out of its shared mode): sharing cannot be handed to it, or the home would lose the internet. Put the home network back in shared mode first (Home network page), or choose wick's own table under Way (Advanced details).";
 
 /// The table NetworkManager keeps for a shared connection starts so.
 const TABLE_PREFIX: &str = "nm-shared-";
@@ -59,13 +72,14 @@ pub struct Facts {
 impl Way<AddressSharing> for NmShared {
     type Own = ();
     type Facts = Facts;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        machine_looks()
+    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        machine_looks(seen)
     }
 
     fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
@@ -96,6 +110,9 @@ impl Way<AddressSharing> for NmShared {
                 "What NetworkManager's shared mode shares is not known: the running firewall rules could not be read (nft -j list ruleset needs root). Nothing can be planned here until they can.",
             )];
         }
+        if facts.shared.is_empty() && new.share {
+            return vec![Problem::general(NOTHING_SHARED)];
+        }
         let (as_is, ()) = self.adopt(&Seen::default(), facts);
         let mut wanted = new.networks.clone();
         let mut shared = as_is.networks.clone();
@@ -111,8 +128,28 @@ impl Way<AddressSharing> for NmShared {
             format!("it shares {} and nothing else, and never fixes the packet size", crate::firewall::names_text(&facts.shared))
         };
         vec![Problem::general(format!(
-            "NetworkManager does this: {now}. Its rules are its own and not wick's to change. To choose for yourself, the wick-table way does it, which needs the home network out of shared mode first (a handover between these two ways is not written yet)."
+            "NetworkManager does this: {now}. Its rules are its own and not wick's to change. To choose for yourself, choose \"nftables: wick's own table\" under Way (Advanced details): one plan loads wick's table beside NetworkManager's; then the home network can leave shared mode (Home network page), which doors, the DMZ and one-to-one addresses need."
         ))]
+    }
+
+    /// Hand the job to wick's table: nothing of NetworkManager's is taken
+    /// off (its rules are its own); one step that runs nothing says so.
+    fn stop(&self, _settings: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        let shared = crate::firewall::names_text(&facts.shared);
+        vec![Step::new(format!(
+            "NetworkManager's shared mode keeps sharing {shared} as it does now, until the home network leaves shared mode (Home network page); wick's table shares it too meanwhile, and the first rule that matches a new conversation decides"
+        ))
+        .notice("Nobody notices: devices keep sharing the uplink's address.")]
+    }
+
+    /// Take the job back from wick's table: NetworkManager shares by
+    /// itself, so nothing is planned here, and the move is refused while it
+    /// shares nothing (the home would lose the internet with wick's table).
+    fn start(&self, old: &Settings, new: &Settings, own: &(), seen: &Seen, facts: &Facts) -> Result<Plan, Vec<Problem>> {
+        if facts.shared.is_empty() {
+            return Err(vec![Problem::general(NOTHING_SHARED)]);
+        }
+        Ok(self.plan(old, new, own, seen, facts))
     }
 
     fn plan(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Plan {

@@ -163,6 +163,9 @@ pub struct Facts {
     pub running: bool,
     /// NetworkManager's home profile on this bridge is in shared mode.
     pub shared_by_nm: bool,
+    /// NetworkManager's dnsmasq was told not to lend on this bridge (the
+    /// no-pool drop-in is there): the pool was handed to this way.
+    pub handed_over: bool,
     /// NetworkManager's lease file on this bridge, while this way's
     /// dnsmasq does not run: its text, or why it could not be read. A
     /// missing file is no leases (`Ok("")`).
@@ -223,6 +226,7 @@ impl Way<AddressPool> for Dnsmasq {
             dnsmasq::own_leases(interface),
             hostname::look(),
             state(interface),
+            Look::file(&dnsmasq::no_pool(interface)),
         ];
         looks.extend(chrony::looks());
         // Only the bridge wick makes has NetworkManager's home profile on
@@ -276,6 +280,7 @@ impl Way<AddressPool> for Dnsmasq {
         facts.running = systemctl::running(answers.get(&state(interface))) == Some(true);
         let home = dnsmasq::see_shared_home(answers, dnsmasq::DEFAULT_PROFILE);
         facts.shared_by_nm = home.shared && home.bridge.as_deref() == Some(interface);
+        facts.handed_over = matches!(answers.get(&Look::file(&dnsmasq::no_pool(interface))), Some(Answer::Text(_)));
         facts.nm_leases = match answers.get(&dnsmasq::leases(interface)) {
             Some(Answer::Text(text)) => Some(Ok(text.clone())),
             Some(Answer::NoSuchFile) => Some(Ok(String::new())),
@@ -426,9 +431,11 @@ fn may_be_handed_the_pool(seen: &Seen, facts: &Facts) -> bool {
 }
 
 /// The router's address on the bridge, when NetworkManager answers names
-/// there (it shares the bridge, and only lending was handed to this way).
+/// there: it shares the bridge, and only lending was handed to this way
+/// (its no-pool drop-in is there). Once the bridge leaves shared mode,
+/// NetworkManager's dnsmasq is gone and this one answers names itself.
 fn handed_over_router(seen: &Seen, facts: &Facts) -> Option<Ipv4Addr> {
-    match (facts.shared_by_nm, seen.home.map(|h| h.address)) {
+    match (facts.shared_by_nm && facts.handed_over, seen.home.map(|h| h.address)) {
         (true, Some(IpAddr::V4(router))) => Some(router),
         _ => None,
     }
