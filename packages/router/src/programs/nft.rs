@@ -54,6 +54,7 @@
 //! the door, each parsed as its type, since every one came from the network.
 
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use serde_json::Value;
 use wick_core::{Allow, Command, Look, Problem, Step};
@@ -169,14 +170,46 @@ pub const GUEST: OwnTable =
     OwnTable { name: "wick_guest", file: "/etc/wick/nftables/wick_guest.nft", check_file: "/etc/wick/nftables/wick_guest.check" };
 
 /// The whole ruleset, as `nft -j list ruleset` printed it.
+///
+/// Read once and shared: many jobs keep the ruleset in what they saw, and
+/// what a job saw is copied often, so a copy of a `Ruleset` points at the
+/// same [`RulesetParts`] instead of copying every rule (research-quality
+/// RQ-H3: a parsed ruleset is about 18 times the size of its text). Its
+/// parts are read through it, as `ruleset.rules`. Changing them (only tests
+/// do) first makes that one ruleset its own copy, so no other holder sees
+/// the change.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ruleset {
+pub struct Ruleset(Arc<RulesetParts>);
+
+/// What a [`Ruleset`] holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RulesetParts {
     /// The nftables version (`metainfo`).
     pub version: Option<String>,
     pub tables: Vec<Table>,
     pub chains: Vec<Chain>,
     pub rules: Vec<Rule>,
     pub sets: Vec<Set>,
+}
+
+impl std::ops::Deref for Ruleset {
+    type Target = RulesetParts;
+
+    fn deref(&self) -> &RulesetParts {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Ruleset {
+    fn deref_mut(&mut self) -> &mut RulesetParts {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<RulesetParts> for Ruleset {
+    fn from(parts: RulesetParts) -> Ruleset {
+        Ruleset(Arc::new(parts))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -261,14 +294,49 @@ pub struct Masquerade {
 
 /// Read `nft -j list ruleset`. Anything that is not the expected JSON is an
 /// error sentence; objects of kinds this file does not use are skipped.
+///
+/// The same text is read once (research-quality RQ-M1): every firewall job
+/// reads the same answer in one look, and the look runs again under the
+/// lifecycle's lock. While anyone still holds what was read from a text,
+/// reading that text again hands back the same [`Ruleset`].
 pub fn parse_ruleset(text: &str) -> Result<Ruleset, String> {
-    let root: Value = serde_json::from_str(text).map_err(|e| format!("Could not read the output of `nft -j list ruleset`: {e}."))?;
-    let items = root
-        .get("nftables")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "The output of `nft -j list ruleset` has no \"nftables\" list.".to_string())?;
-    let mut ruleset = Ruleset::default();
-    for item in items {
+    if let Some(known) = already_read(text) {
+        return Ok(known);
+    }
+    let ruleset = Ruleset::from(parse_parts(text)?);
+    remember(text, &ruleset);
+    Ok(ruleset)
+}
+
+/// The rulesets read lately, each with its text, held weakly: an entry
+/// whose ruleset nobody keeps any more is forgotten at the next read, so
+/// this holds texts, never a ruleset nobody uses.
+static READ_LATELY: Mutex<Vec<(String, Weak<RulesetParts>)>> = Mutex::new(Vec::new());
+
+/// The ruleset read from exactly this text, if someone still holds it.
+fn already_read(text: &str) -> Option<Ruleset> {
+    // A panic elsewhere while the list was held leaves it whole (it only
+    // ever gains or loses whole entries), so a poisoned lock is used as is.
+    let lately = READ_LATELY.lock().unwrap_or_else(PoisonError::into_inner);
+    lately.iter().find(|(read, _)| read == text).and_then(|(_, parts)| parts.upgrade()).map(Ruleset)
+}
+
+/// Remember what was read from this text, and forget every entry nobody holds.
+fn remember(text: &str, ruleset: &Ruleset) {
+    let mut lately = READ_LATELY.lock().unwrap_or_else(PoisonError::into_inner);
+    lately.retain(|(read, parts)| parts.strong_count() > 0 && read != text);
+    lately.push((text.to_string(), Arc::downgrade(&ruleset.0)));
+}
+
+/// The parsing itself. Values are taken out of the JSON tree, not copied
+/// out of it: the tree is this function's own (RQ-H3).
+fn parse_parts(text: &str) -> Result<RulesetParts, String> {
+    let mut root: Value = serde_json::from_str(text).map_err(|e| format!("Could not read the output of `nft -j list ruleset`: {e}."))?;
+    let Some(Value::Array(items)) = root.get_mut("nftables").map(Value::take) else {
+        return Err("The output of `nft -j list ruleset` has no \"nftables\" list.".to_string());
+    };
+    let mut ruleset = RulesetParts::default();
+    for mut item in items {
         if let Some(meta) = item.get("metainfo") {
             ruleset.version = meta.get("version").and_then(Value::as_str).map(String::from);
         } else if let Some(t) = item.get("table") {
@@ -283,12 +351,16 @@ pub fn parse_ruleset(text: &str) -> Result<Ruleset, String> {
                 priority: c.get("prio").and_then(Value::as_i64),
                 policy: c.get("policy").and_then(Value::as_str).map(String::from),
             });
-        } else if let Some(r) = item.get("rule") {
+        } else if let Some(r) = item.get_mut("rule") {
+            let expr = match r.get_mut("expr").map(Value::take) {
+                Some(Value::Array(statements)) => statements,
+                _ => Vec::new(),
+            };
             ruleset.rules.push(Rule {
                 family: field(r, "family"),
                 table: field(r, "table"),
                 chain: field(r, "chain"),
-                expr: r.get("expr").and_then(Value::as_array).cloned().unwrap_or_default(),
+                expr,
                 comment: r.get("comment").and_then(Value::as_str).map(String::from),
             });
         } else if let Some(s) = item.get("set") {
@@ -1005,6 +1077,37 @@ mod tests {
 
     fn board() -> Ruleset {
         parse_ruleset(&fixture("nft-ruleset.json")).unwrap_or_default()
+    }
+
+    /// Do two rulesets hold the very same rules in memory, not two copies?
+    fn share_one_copy(a: &Ruleset, b: &Ruleset) -> bool {
+        std::ptr::eq(a.rules.as_ptr(), b.rules.as_ptr()) && std::ptr::eq(a.tables.as_ptr(), b.tables.as_ptr())
+    }
+
+    #[test]
+    fn a_copy_of_a_ruleset_shares_its_rules_instead_of_copying_them() {
+        // RQ-H3: every job keeps the ruleset in what it saw, and what a job
+        // saw is copied; each copy used to be a deep copy of every rule's
+        // JSON (265 KB for the board's 15 KB ruleset).
+        let read = board();
+        let copy = read.clone();
+        assert!(!read.rules.is_empty());
+        assert!(share_one_copy(&read, &copy), "a copy points at the same rules");
+        assert_eq!(read, copy);
+    }
+
+    #[test]
+    fn reading_the_same_text_again_hands_back_the_ruleset_already_read() {
+        // RQ-M1: fourteen jobs read the same `nft -j list ruleset` answer in
+        // one look, and a look runs again under the lifecycle's lock; each
+        // used to parse it again and keep its own copy.
+        let text = fixture("nft-ruleset.json");
+        let first = parse_ruleset(&text).unwrap_or_default();
+        let again = parse_ruleset(&text).unwrap_or_default();
+        assert!(share_one_copy(&first, &again), "the second read is the first one, shared");
+        let other = parse_ruleset(&text.replacen("nm-shared-br-wick", "nm-shared-br-wifi", 1)).unwrap_or_default();
+        assert!(!share_one_copy(&first, &other), "other text is read for itself");
+        assert_ne!(first.tables, other.tables);
     }
 
     #[test]
