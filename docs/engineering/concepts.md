@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 304 options on the job pages (118 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 305 options on the job pages (119 of them
 numbers; 33 belong to a way, not to the job), 42 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -877,7 +877,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Repeated small tests that say whether a link or a service is up.
 - **Code:** `packages/router/src/jobs/health_checks/mod.rs`; **chapter:** [health-checks.md](../manual/health-checks.md)
 - **From wickd:** at restart: kept by the machine across a restart
-- **Numbers it reports:** `checks_armed`, `checks_up`, `checks_down`, `checks_undecided`, `slowest_last_answer`, `results_written`
+- **Numbers it reports:** `checks_armed`, `checks_up`, `checks_down`, `checks_undecided`, `slowest_last_answer`, `most_lost_lately`, `most_jitter`, `results_written`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -894,11 +894,12 @@ chapter says what each option does in full.
 | `most_checks` | Most checks | number, 1 to 64 checks | `16` | as default | advanced | job | How many checks the list may hold. Every check sends a test every interval, so keep it modest. |
 | `detail_minutes` | Full detail kept for | number, 10 to 120 minutes | `60` | as default | advanced | job | How far back every single answer time is kept (in memory). The page's p50, p95 and p99 for the last hour are read from these. |
 | `day_history_hours` | Day history covers | number, 1 to 48 hours | `24` | as default | advanced | job | How far back the coarser history reaches: one number per step (below) for each check, and the uplink's signal and link rate. |
-| `day_pace_seconds` | Day history step | number, 60 to 900 seconds | `60` | as default | advanced | job | The day history keeps one number per step: the step's p99 (the answer time 99 in 100 answers beat), or a miss when any test in it got no good answer. |
+| `day_pace_seconds` | Day history step | number, 60 to 900 seconds | `60` | as default | advanced | job | The day history keeps one number per step: the p99 of the step's answers (the answer time 99 in 100 answers beat), or a miss when no test in it got a good answer. Tests lost in a step are judged on their own ("Lossy when tests lost"). |
 | `drop_minutes` | A drop lasts at least | number, 2 to 60 minutes | `5` | as default | advanced | job | A slowdown or a speed drop is only called one when it holds for most of this many minutes, so one slow answer or one weak reading is not. |
 | `learn_minutes` | Learn what is usual for | number, 10 to 1440 minutes | `30` | as default | advanced | job | Nothing is called slow or dropped until the monitor has read this long: it first learns what is usual. A restart of wickd starts learning again. |
 | `slower_percent` | Slow when answers take | number, 150 to 2000 % of usual | `300` | as default | advanced | job | A check is slow when its recent p99 is this share of its usual p99 or more: 300 % means three times as long as usual. |
 | `slower_by_ms` | Slow only if longer by | number, 5 to 5000 ms | `50` | as default | advanced | job | And it must be longer than usual by at least this much, so a 1 ms answer that becomes 3 ms on the home network is not called slow. |
+| `lossy_percent` | Lossy when tests lost | number, 1 to 90 % of tests | `10` | as default | advanced | job | A check that is up counts as slow too when, over the last "A drop lasts at least" minutes, this share of its tests or more got no good answer. 10 % is 3 tests in 30 (a test every 10 s for 5 minutes): a healthy link almost never loses that many by chance, a bad one does. |
 | `signal_drop_db` | Signal drop | number, 3 to 40 dB | `10` | as default | advanced | job | The uplink's Wi-Fi signal has dropped when it is this many decibels below its usual strength. Every 3 dB is half the power; 10 dB is a tenth. |
 | `rate_drop_percent` | Link rate drop | number, 10 to 90 % of usual | `50` | as default | advanced | job | The uplink's link rate (the speed the two radios agreed, not the traffic) has dropped when it falls to this share of its usual value or below. Little traffic is never a drop. |
 | `sample_every_seconds` | Read the watched numbers every | number, 10 to 900 seconds | `60` | as default | advanced | job | How often wickd reads the numbers a speed drop is judged on (the uplink's Wi-Fi signal and link rate) by looking at the job that measures them, the same look its page uses. It runs even when no check is armed. |

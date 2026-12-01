@@ -10,10 +10,15 @@
 //!   [`wick_core::health`] decides; the outage starts at the first failed
 //!   test of the run and ends at the first passed test of the run that
 //!   brought it back up);
-//! - a **slowdown**: for most of the last few minutes ([`DROP_MINUTES`]),
-//!   each minute's p99 was several times its usual value ([`SLOWER_PERCENT`])
-//!   and longer by a real amount ([`SLOWER_BY_MS`]), so a 1 ms answer that
-//!   becomes 3 ms on the home network is not called slow;
+//! - a **slowdown**, slow or lossy: for most of the last few minutes
+//!   ([`DROP_MINUTES`]), each minute's p99 of the answers that came was
+//!   several times its usual value ([`SLOWER_PERCENT`]) and longer by a
+//!   real amount ([`SLOWER_BY_MS`]), so a 1 ms answer that becomes 3 ms on
+//!   the home network is not called slow; or, over those minutes, a share
+//!   of the tests got no answer at all ([`LOSSY_PERCENT`], [`Loss`]), while
+//!   the check was not down. A link that loses one test in four is as bad
+//!   as a slow one, and its answers are judged apart from its losses, so
+//!   the one cannot hide the other (NET-3);
 //! - a **speed drop**: a number in [`WATCHED`] fell well below its usual
 //!   value for most of the last few minutes: today the uplink's Wi-Fi
 //!   signal and its link rate (the speed the two radios agreed). They are
@@ -40,8 +45,10 @@
 //!
 //! Expert terms: percentile by nearest rank (`core::history`), per-interval
 //! p99 rollup, rolling median over a window, baseline (p50 of the history
-//! before the window), hysteresis by window, RSSI in dBm, PHY link rate
-//! (`rx bitrate`).
+//! before the window), hysteresis by window, round-trip packet loss ratio
+//! (RFC 2681 round trips, RFC 7680 loss), IP packet delay variation between
+//! neighbouring answers (jitter; RFC 3393, RFC 5481), RSSI in dBm, PHY link
+//! rate (`rx bitrate`).
 
 use std::collections::VecDeque;
 
@@ -75,7 +82,7 @@ pub const DAY_HOURS: Parameter = Parameter {
 pub const DAY_PACE: Parameter = Parameter {
     key: "day_pace_seconds",
     label: "Day history step",
-    help: "The day history keeps one number per step: the step's p99 (the answer time 99 in 100 answers beat), or a miss when any test in it got no good answer.",
+    help: "The day history keeps one number per step: the p99 of the step's answers (the answer time 99 in 100 answers beat), or a miss when no test in it got a good answer. Tests lost in a step are judged on their own (\"Lossy when tests lost\").",
     unit: "seconds",
     default: 60,
     min: 60,
@@ -126,6 +133,21 @@ pub const SLOWER_BY_MS: Parameter = Parameter {
     min: 5,
     max: 5_000,
 };
+
+/// A lossy link: this share of the tests or more got no answer.
+pub const LOSSY_PERCENT: Parameter = Parameter {
+    key: "lossy_percent",
+    label: "Lossy when tests lost",
+    help: "A check that is up counts as slow too when, over the last \"A drop lasts at least\" minutes, this share of its tests or more got no good answer. 10 % is 3 tests in 30 (a test every 10 s for 5 minutes): a healthy link almost never loses that many by chance, a bad one does.",
+    unit: "% of tests",
+    default: 10,
+    min: 1,
+    max: 90,
+};
+
+/// One lost test is chance, not a pattern: a lossy link has lost at least
+/// this many tests in the window, whatever their share.
+pub const LOSSY_FEWEST_LOST: usize = 2;
 
 /// A signal drop: this many decibels below the usual signal.
 pub const SIGNAL_DROP_DB: Parameter = Parameter {
@@ -205,7 +227,7 @@ pub const HISTORY_MEMORY_MOST: Parameter = Parameter {
 };
 
 /// Every parameter of the monitor, in the order the form shows them.
-pub const MONITOR_PARAMETERS: [Parameter; 14] = [
+pub const MONITOR_PARAMETERS: [Parameter; 15] = [
     DETAIL_MINUTES,
     DAY_HOURS,
     DAY_PACE,
@@ -213,6 +235,7 @@ pub const MONITOR_PARAMETERS: [Parameter; 14] = [
     LEARN_MINUTES,
     SLOWER_PERCENT,
     SLOWER_BY_MS,
+    LOSSY_PERCENT,
     SIGNAL_DROP_DB,
     RATE_DROP_PERCENT,
     SAMPLE_EVERY,
@@ -302,7 +325,8 @@ fn to_count(n: u64) -> usize {
 pub enum Kind {
     /// A check was down.
     Outage,
-    /// A check answered much more slowly than usual.
+    /// A check answered much more slowly than usual, or lost many tests
+    /// while it was up (its words say which).
     Slowdown,
     /// The uplink's Wi-Fi signal was much weaker than usual.
     SignalDrop,
@@ -501,6 +525,11 @@ impl Events {
         self.list.iter().position(|e| e.kind == kind && e.what == what && e.ended.is_none())
     }
 
+    /// When the newest drop of `kind` for `what` that is over ended.
+    pub fn last_ended(&self, kind: Kind, what: &str) -> Option<u64> {
+        self.list.iter().rev().filter(|e| e.kind == kind && e.what == what).find_map(|e| e.ended)
+    }
+
     /// Is a drop of `kind` for `what` going on?
     pub fn is_open(&self, kind: Kind, what: &str) -> bool {
         self.open(kind, what).is_some()
@@ -545,6 +574,66 @@ pub fn is_slow(recent: u64, usual: u64, rules: &Rules) -> bool {
     share && recent >= usual.saturating_add(rules.get(&SLOWER_BY_MS))
 }
 
+/// How many tests a stretch of a check's history had, and how many of
+/// them got no good answer: the round-trip loss of RFC 2681 and RFC 7680,
+/// counted on the tests the check sends anyway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Loss {
+    pub tests: usize,
+    pub lost: usize,
+}
+
+impl Loss {
+    /// The tests in `history` taken after `from` (seconds since 1970).
+    pub fn after(history: &History, from: u64) -> Loss {
+        let mut loss = Loss::default();
+        for sample in history.samples().filter(|s| s.at > from) {
+            loss.tests += 1;
+            loss.lost += usize::from(sample.value.is_none());
+        }
+        loss
+    }
+
+    /// The share lost, per mille; `None` when there were no tests.
+    pub fn per_mille(self) -> Option<u16> {
+        let share = self.lost.saturating_mul(1000).checked_div(self.tests)?;
+        Some(u16::try_from(share).unwrap_or(1000))
+    }
+
+    /// Is this loss over the limit? Both the share and [`LOSSY_FEWEST_LOST`]
+    /// must be reached.
+    pub fn is_lossy(self, rules: &Rules) -> bool {
+        let limit = usize::try_from(rules.get(&LOSSY_PERCENT)).unwrap_or(usize::MAX);
+        self.lost >= LOSSY_FEWEST_LOST && self.lost.saturating_mul(100) >= self.tests.saturating_mul(limit)
+    }
+
+    /// In plain words: "25 % of the tests got no answer (8 of 30, limit 10 %)".
+    pub fn words(self, rules: &Rules) -> String {
+        let percent = self.per_mille().unwrap_or(0) / 10;
+        format!("{percent} % of the tests got no answer ({} of {}, limit {} %)", self.lost, self.tests, rules.get(&LOSSY_PERCENT))
+    }
+}
+
+/// How much one answer time differs from the one before, on average, in
+/// ms: the mean of |answer - answer before| over neighbouring tests that
+/// both got an answer (IP packet delay variation, RFC 3393; RFC 5481 says
+/// why the difference between neighbours suits a round trip). A call or a
+/// game feels this more than a slow but steady answer. `None` with fewer
+/// than two neighbouring answers. It is read from the answer times already
+/// kept, so it costs no test and no memory.
+pub fn jitter(history: &History) -> Option<u64> {
+    let (mut sum, mut pairs) = (0_u64, 0_u64);
+    let mut before: Option<u64> = None;
+    for sample in history.samples() {
+        if let (Some(a), Some(b)) = (before, sample.value) {
+            sum = sum.saturating_add(a.abs_diff(b));
+            pairs += 1;
+        }
+        before = sample.value;
+    }
+    sum.checked_div(pairs)
+}
+
 /// Has the signal dropped? Values are kept as [`signal_value`].
 pub fn signal_dropped(recent: u64, usual: u64, rules: &Rules) -> bool {
     recent.saturating_add(rules.get(&SIGNAL_DROP_DB)) <= usual
@@ -580,23 +669,22 @@ pub fn temperature_milli_celsius(value: u64) -> i32 {
     i32::try_from(milli).unwrap_or(i32::MAX)
 }
 
-/// The answer times of one day-history step that is not over yet.
+/// The answer times of one day-history step that is not over yet. A test
+/// with no good answer adds no time: lost tests are counted in the full
+/// detail and judged as loss ([`Loss`]), so they cannot hide how long the
+/// answers that came took (NET-3).
 #[derive(Debug, Default)]
 pub struct Step {
     /// When the step started (seconds since 1970), if it has a reading.
     pub started: Option<u64>,
     /// The good answers' times.
     pub times: Vec<u64>,
-    /// A test in it got no good answer.
-    pub missed: bool,
 }
 
 impl Step {
-    /// The step's one number: its p99, or a miss.
+    /// The step's one number: the p99 of its answers, or a miss when no
+    /// test in it got one.
     pub fn value(&self) -> Option<u64> {
-        if self.missed {
-            return None;
-        }
         let mut sorted = self.times.clone();
         sorted.sort_unstable();
         percentile(&sorted, 99)
@@ -683,6 +771,14 @@ mod tests {
     }
 
     #[test]
+    fn jitter_is_the_mean_change_between_neighbouring_answers() {
+        assert_eq!(jitter(&history(&[Some(10), Some(30), Some(10), Some(30)])), Some(20));
+        assert_eq!(jitter(&history(&[Some(10), None, Some(90), Some(90)])), Some(0), "a lost test breaks the pair");
+        assert_eq!(jitter(&history(&[Some(40), Some(40), Some(40)])), Some(0), "slow but steady");
+        assert_eq!(jitter(&history(&[Some(10)])), None);
+    }
+
+    #[test]
     fn a_signal_drop_is_counted_in_decibels_and_a_rate_drop_in_a_share() {
         let rules = Rules::default();
         assert!(signal_dropped(signal_value(-75), signal_value(-63), &rules), "12 dB weaker");
@@ -711,11 +807,25 @@ mod tests {
     }
 
     #[test]
-    fn a_step_is_its_p99_or_a_miss() {
-        let step = Step { started: Some(0), times: vec![12, 9, 300, 11, 10, 13], missed: false };
+    fn a_step_is_the_p99_of_its_answers_or_a_miss() {
+        let step = Step { started: Some(0), times: vec![12, 9, 300, 11, 10, 13] };
         assert_eq!(step.value(), Some(300), "six answers: the p99 is the slowest");
-        assert_eq!(Step { missed: true, ..step }.value(), None);
+        assert_eq!(Step { times: Vec::new(), ..step }.value(), None, "no answer in the step");
         assert_eq!(step_start(125, 60), 120);
+    }
+
+    #[test]
+    fn loss_is_a_share_of_the_tests_with_a_floor_of_two_lost() {
+        let rules = Rules::default();
+        let lossy = history(&[Some(20), None, Some(20), Some(20), None, Some(20), Some(20), Some(20), None, Some(20)]);
+        let loss = Loss::after(&lossy, 0);
+        assert_eq!((loss.tests, loss.lost, loss.per_mille()), (9, 3, Some(333)), "the reading at 0 s is not after 0");
+        assert!(loss.is_lossy(&rules));
+        assert_eq!(loss.words(&rules), "33 % of the tests got no answer (3 of 9, limit 10 %)");
+        assert!(!Loss { tests: 3, lost: 1 }.is_lossy(&rules), "one lost test is chance");
+        assert!(!Loss { tests: 30, lost: 2 }.is_lossy(&rules), "2 in 30 is under 10 %");
+        assert!(Loss { tests: 30, lost: 3 }.is_lossy(&rules), "3 in 30 is 10 %");
+        assert_eq!(Loss::default().per_mille(), None);
     }
 
     #[test]
