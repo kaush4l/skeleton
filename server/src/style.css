@@ -1196,8 +1196,11 @@ th, td {
   border-bottom: 1px solid var(--hairline);
 }
 td > p, th > p { overflow-wrap: break-word }
-td pre { padding: 0; background: none; box-shadow: none; white-space: pre-wrap; word-break: normal; overflow-wrap: normal; font-size: .92em }
-td pre code { overflow-wrap: normal }
+/* Code in a cell is a value, not a well: no fill, no edge, no padding
+   (in a row's name cell too), so it never looks like a text field. */
+:is(td, th) pre { padding: 0; background: none; box-shadow: none; border-radius: 0; white-space: pre-wrap; word-break: normal; overflow-wrap: normal; font-size: .92em }
+:is(td, th) pre code { overflow-wrap: normal }
+tbody th pre { font-weight: 600 }
 /* An identifier in a cell ("phy0", a hardware address) is never split. */
 :is(td, th) :is(pre, code) { white-space: nowrap }
 /* A row's name has room to be read. */

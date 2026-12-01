@@ -2182,6 +2182,17 @@ mod tests {
         assert!(block.contains("::details-content") && block.contains("::picker(select)"), "{block}");
     }
 
+    /// UX-18: a value in a table never looks like a text field, in a row's
+    /// name cell (th) as in any other.
+    #[test]
+    fn a_name_in_a_table_is_not_drawn_as_a_field() {
+        let cell = rules_for(":is(td, th) pre");
+        for wanted in ["padding: 0", "background: none", "box-shadow: none"] {
+            assert!(cell.contains(wanted), "a cell's code has {wanted}: {cell}");
+        }
+        assert!(rules_for("tbody th pre").contains("font-weight: 600"), "a row's name reads as a name");
+    }
+
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
     /// a wall of blue pills.
     #[test]
