@@ -1,15 +1,16 @@
 # Lesson 1: What a network is
 
-You will learn: what a network is made of, what a router does, why a home has two
-sides (the home network and the uplink), and how to find your way around the lab.
+You will learn what a network is made of and what a router does. You will learn why
+a home has two sides (the home network and the uplink). And you will find your way
+around the lab.
 
 ## The story
 
 Think of a town. Every house has people who want to send letters to people in
 other houses. A letter needs three things: a road to travel on, an address on the
-envelope, and rules everybody agrees on (the address goes on the front, the stamp
-goes top right). With those three things, a letter can go from any house to any
-other house.
+envelope, and rules everybody agrees on. (The rules say, for example, that the
+address goes on the front and the stamp goes top right.) With those three things, a
+letter can go from any house to any other house.
 
 A **network** is the same idea for computers. Phones, laptops, televisions and
 printers are the houses. Cables and radio waves are the roads. Every device has an
@@ -46,7 +47,9 @@ all joined together. A network of networks: that is what **internet** means.
 ## A picture: the lab's network
 
 This is the network the lab pretends to be. Every name in it comes from the real
-board's recordings.
+board's recordings. Names like `wlx020000000a90`, `br-wick` and `wlp3s0` are
+**interface** names: the name the router gives each of its links, a cable port, a
+radio or a bridge. [Lesson 3](03-cables-and-radio-waves.md) says more about them.
 
 ```text
    the internet  (millions of networks)
@@ -69,7 +72,7 @@ it is somebody else's: the hotel's network, then the internet.
 ## What a router really does
 
 A router does many jobs at once. wick-router splits them into **jobs**: one job is
-one thing a router does for people, with one page each. There are 28, in six groups:
+one thing a router does for people, with one page each. There are 29, in six groups:
 
 - **The links**: the uplink, the home network, the wireless network, the guest
   network, the newer IPv6 addresses (next-generation addresses), the tunnel.
@@ -79,10 +82,11 @@ one thing a router does for people, with one page each. There are 28, in six gro
 - **The firewall family**: the gatekeeper, door forwarding, address sharing, access
   rules.
 - **Watching**: devices, usage, diagnostics, health checks.
-- **Housekeeping**: system, software and updates, backup, schedules, admin access.
+- **Housekeeping**: system, this board (the router's own hardware: its ports,
+  radios and antennas), software and updates, backup, schedules, admin access.
 
 Every lesson in this course explains some of these jobs. By the end you will know
-all 28.
+all 29.
 
 ## Try it in the lab
 
@@ -96,14 +100,16 @@ Start the lab as the [course map](README.md) shows, then open
    **Uplink** card, "The road to the internet now". It says the router goes
    **Through** `wlx020000000a90 (Wi-Fi)`, joined to the **Wi-Fi network**
    `Hotel-Guest`, with the **Address** `192.168.10.212/22` and the **Next router**
-   `192.168.8.1`. That is the top half of the picture above.
+   `192.168.8.1`. That is the top half of the picture above. (The `/22` after the
+   address says how big the hotel's network is; [lesson 5](05-addresses.md) explains
+   it.)
 3. Find the **Wireless network** card: the router's own Wi-Fi is called `Wick`. That
    is the bottom half.
 4. At the top of the page, **Layout** has three choices: Tabs (DD-WRT order), Side
    menu (OpenWrt LuCI order) and Simple. Pick **Simple** and press **Use**. The menu
-   changes; the router does not. A **layout** only arranges the pages into a menu, so
-   people who know other router software (DD-WRT, OpenWrt) find things where they
-   expect them.
+   changes; the router does not. A **layout** only arranges the pages into a menu.
+   DD-WRT and OpenWrt are two other router programs many people already know; the
+   Tabs and Side menu layouts put things where their users expect them.
 5. Pick **Tabs** again and open **Setup**, then **Basic Setup**. DD-WRT kept several
    jobs on that one page, so wick shows it as one **place**: each **part** is one job,
    in DD-WRT's order, under DD-WRT's words. Beside a setting you see its **old name**,
@@ -145,11 +151,11 @@ Further down the same file, a **test** checks the list. Tests run every time the
 project is checked, and fail loudly if something is wrong:
 
 ```rust
-        assert_eq!(count, 28);
+        assert_eq!(count, 29);
 ```
 
 `assert_eq!` means "these two must be equal, or stop and complain". So the program
-itself makes sure there are exactly 28 jobs.
+itself makes sure there are exactly 29 jobs.
 
 Every job also describes itself. The home network's description is at the top of
 [`packages/router/src/jobs/home_network/mod.rs`](../../packages/router/src/jobs/home_network/mod.rs):
@@ -163,7 +169,9 @@ pub const ABOUT: wick_core::About = wick_core::About {
 ```
 
 The plain title first, then the expert words, then one line about the problem it
-solves: the same order as this course. The `id` is the job's name in web addresses:
+solves: the same order as this course. The expert words are for grown-ups: later
+lessons explain each one (private addresses, RFC 1918, in lesson 5; bridges, spanning
+tree and VLANs, 802.1Q, in lesson 3). The `id` is the job's name in web addresses:
 that is why the page is `/c/home-network`.
 
 ## How the lab pretends
@@ -199,7 +207,7 @@ or dark, at the top of every page).
   protocol suite). What a router must do: RFC 1812, "Requirements for IP Version 4
   Routers", section 2 (Internet architecture).
 - LAN and WAN as IEEE 802 uses them: IEEE Std 802-2014, "Overview and Architecture".
-- The 28 jobs and their order: `packages/router/src/registry.rs`; each job's chapter:
+- The jobs and their order: `packages/router/src/registry.rs`; each job's chapter:
   `docs/manual/<job id>.md`; how to read a chapter: `docs/manual/00-how-to-read.md`.
 - Layouts are data (`packages/router/layouts/tabs.json`, `sidebar.json`,
   `simple.json`), described in `packages/router/src/layout.rs`. A layout may leave a

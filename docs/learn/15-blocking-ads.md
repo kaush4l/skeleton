@@ -70,10 +70,12 @@ Then you write that name on your own **allow** list, and the allow list always w
   `/etc/wick/dnsmasq/hosts.d/blocklist`, and answers each name in it with `0.0.0.0`
   and `::`. `0.0.0.0` rather than `127.0.0.1` fails at once and reaches no web server
   on the device itself.
-- Three lists are offered, and **none is on until you choose one**: StevenBlack
-  unified hosts (ads and malware; hosts format; MIT for the repository, but it merges
-  lists with their own terms, some for non-commercial use only), OISD small and
-  Hagezi Light (both wildcard lists, GPL-3.0).
+- Eight lists are offered, and **none is on until you choose one**. Three are for ads:
+  StevenBlack unified hosts (ads and malware; hosts format; MIT for the repository,
+  but it merges lists with their own terms, some for non-commercial use only), OISD
+  small and Hagezi Light (both wildcard lists, GPL-3.0). The other five block
+  phishing, scams and fake shops, adult sites, gambling, and encrypted name servers
+  (a way around the blocklist).
 - **Reading strictly.** Every name must be a whole DNS name with at least two labels.
   Anything else (`localhost`, `*.example.com`, a web address, adblock rules) is
   refused and counted, never guessed at. The address in a hosts line is ignored: a
@@ -89,14 +91,14 @@ Then you write that name on your own **allow** list, and the allow list always w
 - **Fresh lists.** A list is fetched only when you (or a schedule you approved) ask.
   The download uses HTTPS only, at most 4096 KiB and 15 seconds by default; a failed
   download leaves the last good copy in use.
-- About **85,000 names** fit by default ("Most blocked names"); one of the lists
-  fits, two together usually do not.
+- About **85,000 names** fit by default ("Most blocked names"); each ad list fits
+  on its own, two together usually do not.
 
 ## Try it in the lab
 
 1. Open **Blocklist** (<http://127.0.0.1:8199/c/blocklist>). **Blocking now** says
-   "off: no list is in use". The **Lists** table shows the three lists, each "not
-   chosen" and "not fetched", with its licence.
+   "off: no list is in use". The **Lists** table shows the eight lists, each "not
+   chosen" and "not fetched", with its usual size and its licence.
 2. Turn on **Use StevenBlack unified hosts** and press **Check and show the plan**.
    Step 1: "Download StevenBlack unified hosts (ads and malware) (it is used with the
    next Apply)", low impact. You will notice: "The router downloads the list from
@@ -145,23 +147,24 @@ Ubuntu's shops for updates, the internet check and the tunnel.
 How each line of a downloaded list is read, in `read_list` in the same file:
 
 ```rust
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let candidates: &[&str] = match words.as_slice() {
-            [first, rest @ ..] if first.parse::<std::net::IpAddr>().is_ok() && !rest.is_empty() => rest,
-            [one] => std::slice::from_ref(one),
-            _ => {
-                refused += 1;
-                continue;
-            }
-        };
+        let mut words = line.split_whitespace();
+        let (Some(first), second) = (words.next(), words.next()) else { continue };
+        let address = second.is_some() && first.parse::<std::net::IpAddr>().is_ok();
+        if second.is_some() && !address {
+            refused += 1;
+            continue;
+        }
 ```
 
-- The line is cut into words.
-- If the first word is an address (`0.0.0.0 ads.example.com`), the address is
-  thrown away and only the names after it (`rest`) are kept: a hosts line.
+- The line is cut into words, and the first two are taken (`first`, `second`).
+  `Some(first)` means "there is a first word"; an empty line has none and is
+  skipped (`else { continue }`).
+- If there are two words and the first is an address (`0.0.0.0 ads.example.com`),
+  it is a hosts line: the address is thrown away and only the names after it are
+  kept.
 - If there is only one word, it is a plain name.
-- Any other shape is counted as refused (`refused += 1`) and skipped
-  (`continue`): never guessed at.
+- Two words whose first is not an address is any other shape: it is counted as
+  refused (`refused += 1`) and skipped (`continue`), never guessed at.
 
 And how the file dnsmasq reads is written, in
 [`packages/router/src/jobs/blocklist/dnsmasq_hosts.rs`](../../packages/router/src/jobs/blocklist/dnsmasq_hosts.rs):

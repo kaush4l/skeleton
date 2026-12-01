@@ -665,3 +665,46 @@ fn the_pi_pages_safe_order_matches_the_first_guard() {
         assert!(order.contains(word), "the safe order says what a Pi 4 does without HTTPS ({word})");
     }
 }
+
+/// Every fenced Rust block in the course quotes its file exactly (DOC-12):
+/// each of its lines is in the file the lesson last linked to before it.
+#[test]
+fn every_rust_block_in_the_course_is_in_its_file() {
+    let folder = Path::new(ROOT).join("docs/learn");
+    let mut lessons: Vec<_> = std::fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    lessons.retain(|p| p.extension().is_some_and(|e| e == "md"));
+    lessons.sort();
+    let mut wrong = Vec::new();
+    let mut checked = 0;
+    for lesson in lessons {
+        let text = std::fs::read_to_string(&lesson).unwrap_or_default();
+        let name = lesson.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let parts: Vec<&str> = text.split("```").collect();
+        for (index, block) in parts.iter().enumerate().skip(1).step_by(2) {
+            let Some(code) = block.strip_prefix("rust\n") else { continue };
+            // The file: the last `packages/…`, `core/…` or `server/…` path ending in .rs before the block.
+            let before = parts.get(..index).map(|p| p.concat()).unwrap_or_default();
+            let file = before
+                .split(['`', '(', ')', '[', ']', ' ', '\n'])
+                .rfind(|w| w.ends_with(".rs") && (w.contains("packages/") || w.contains("core/") || w.contains("server/")))
+                .map(|w| w.trim_start_matches("../").trim_start_matches("../").to_string());
+            let Some(file) = file else {
+                wrong.push(format!("{name}: a Rust block names no file before it"));
+                continue;
+            };
+            let source = read(&file);
+            if source.is_empty() {
+                wrong.push(format!("{name}: the Rust block's file {file} does not exist"));
+                continue;
+            }
+            for line in code.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "...") {
+                checked += 1;
+                if !source.contains(line) {
+                    wrong.push(format!("{name}: `{line}` is not in {file}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(checked >= 50, "the course quotes the code; found only {checked} lines");
+}
