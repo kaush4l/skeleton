@@ -828,6 +828,12 @@ impl Guard {
         tried
     }
 
+    /// The CSRF token of a login (the handler tests fill forms with it).
+    #[cfg(test)]
+    pub fn csrf_of(&self, session: &str) -> Option<String> {
+        lock(&self.sessions).get(session).map(|s| s.csrf.clone())
+    }
+
     /// Every open login, newest first, for the Admin access page.
     pub fn logins(&self, current: &str) -> Vec<OpenLogin> {
         let now = Instant::now();

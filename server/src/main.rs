@@ -39,6 +39,8 @@ mod boot;
 mod cli;
 mod config;
 mod guard;
+#[cfg(test)]
+mod handler_tests;
 mod health;
 mod helper;
 mod html;
@@ -61,7 +63,7 @@ use std::time::{Duration, Instant};
 use wick_router::jobs::health_checks::Monitor;
 
 use actix_web::body::MessageBody;
-use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::dev::{ServiceFactory, ServiceRequest, ServiceResponse};
 use actix_web::middleware::Next;
 use actix_web::{middleware, web, App, Error, HttpMessage, HttpServer};
 use wick_core::{Parameter, KEEP_WINDOW, LOOK_ROUNDS};
@@ -451,26 +453,13 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         actix_web::rt::spawn(tick_forever(wick.clone()));
         actix_web::rt::spawn(health::health_forever(wick.clone()));
         let shared = wick.clone();
-        let mut server = HttpServer::new(move || {
-            App::new()
-                .app_data(shared.clone())
-                .app_data(web::FormConfig::default().limit(request_limit))
-                .app_data(web::PayloadConfig::new(request_limit))
-                .wrap(middleware::from_fn(look_before_job_pages))
-                .wrap(middleware::from_fn(guard::gate))
-                .configure(pages::routes)
-                .configure(account::routes)
-                .configure(api::routes)
-                .route("/mcp", web::post().to(mcp::endpoint))
-                .route("/mcp", web::get().to(mcp::not_allowed))
-                .route("/mcp", web::delete().to(mcp::not_allowed))
-        })
-        .on_connect(move |io, extensions| slots.on_connect(io, extensions))
-        .workers(workers)
-        .max_connections(most_connections)
-        .client_request_timeout(request_timeout)
-        .client_disconnect_timeout(disconnect_timeout)
-        .keep_alive(keep_alive);
+        let mut server = HttpServer::new(move || app(shared.clone(), request_limit))
+            .on_connect(move |io, extensions| slots.on_connect(io, extensions))
+            .workers(workers)
+            .max_connections(most_connections)
+            .client_request_timeout(request_timeout)
+            .client_disconnect_timeout(disconnect_timeout)
+            .keep_alive(keep_alive);
         for address in &listen {
             let bound = match &served {
                 Some(served) => server.bind_rustls_0_23(address, served.config.clone()),
@@ -488,6 +477,27 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         announce(&serve, &settings, &state, &listen, mode, &config, served.as_ref());
         server.run().await.map_err(|e| format!("The web server stopped: {e}."))
     })
+}
+
+/// Every route, behind the guard (and, for a job's page, a look outside the
+/// lifecycle first): the web server serves this app, and the handler tests
+/// (`handler_tests.rs`) call the very same one.
+fn app(
+    wick: web::Data<Wick>,
+    request_limit: usize,
+) -> App<impl ServiceFactory<ServiceRequest, Config = (), Response = ServiceResponse<impl MessageBody>, Error = Error, InitError = ()>> {
+    App::new()
+        .app_data(wick)
+        .app_data(web::FormConfig::default().limit(request_limit))
+        .app_data(web::PayloadConfig::new(request_limit))
+        .wrap(middleware::from_fn(look_before_job_pages))
+        .wrap(middleware::from_fn(guard::gate))
+        .configure(pages::routes)
+        .configure(account::routes)
+        .configure(api::routes)
+        .route("/mcp", web::post().to(mcp::endpoint))
+        .route("/mcp", web::get().to(mcp::not_allowed))
+        .route("/mcp", web::delete().to(mcp::not_allowed))
 }
 
 /// Tell the lifecycle the time once a second, so a change nobody kept is
