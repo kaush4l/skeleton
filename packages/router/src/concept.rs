@@ -13,14 +13,23 @@
 //! - a change to an advanced setting (a parameter, the job's or the active
 //!   way's own, or a safety switch) makes the proposal high impact, so an
 //!   agent cannot loosen its own limits;
-//! - **one way does the job, and switching is not offered.** The way is the
-//!   one found running at first start (or the first that can run). Moving to
-//!   another way needs a handover plan (stop one program, start the other),
-//!   which is not written, so the form has no way choice, a typed `way` is
-//!   refused, and a settings file naming another way is refused when it is
-//!   loaded while wickd runs (a keep, a restore). At start, the first look
-//!   checks the file's way against the machine: if another way is the one
-//!   running, the page says so and nothing is planned (architecture O6);
+//! - **one way does the job at a time, and moving to another is a handover
+//!   plan.** The way is the one found running at first start (or the first
+//!   that can run). Two ways that both take part in handovers
+//!   ([`Way::HANDOVER`]) can pass the job between them: the form then has a
+//!   "Way" choice (under Advanced details), and choosing the other way makes
+//!   one plan: the old way's stop steps (run with the old way's
+//!   declaration), then the new way's start steps (with its own), carrying
+//!   over the job's settings and the new way's own settings as it adopts
+//!   them from the machine. It is always high impact, and without Keep undo
+//!   puts the old way back (architecture O6). Each look of such a job also
+//!   looks through the other way, so its start can be planned. Between ways
+//!   that do not both hand over, nothing changes: a typed `way` naming
+//!   another is refused, and a settings file naming another is refused when
+//!   it is loaded while wickd runs (a keep, a restore). At start, the first
+//!   look checks the file's way against the machine: if another way is the
+//!   one running, the page says so and nothing is planned but a handover to
+//!   the way that runs, when the two hand over;
 //! - two ways must never both say they are running; if they do, the page
 //!   says so and the first listed is used;
 //! - settings are stored as JSON:
@@ -37,8 +46,8 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wick_core::{
-    About, Action, Answer, Answers, Changes, Field, Job, Level, Look, Need, Node, Parameter, Plan, Problem, Proposal, Status, Thing, Way,
-    WayAbout, WayStatus, LOOK_ROUNDS,
+    About, Action, Answer, Answers, Changes, Choice, Field, FieldKind, Job, Level, Look, Need, Node, Parameter, Plan, Problem, Proposal,
+    Status, Step, Thing, Way, WayAbout, WayStatus, LOOK_ROUNDS,
 };
 
 /// This file, for the lifecycle view.
@@ -64,7 +73,7 @@ impl<J: Job> Building<J> {
     /// Add a way. When nothing says otherwise, the first way that is
     /// available and running is used.
     pub fn way<W: Way<J>>(mut self, way: W) -> Building<J> {
-        let kept = Kept { way, own: W::Own::default(), facts: W::Facts::default(), job: PhantomData };
+        let kept = Kept { way, own: W::Own::default(), facts: W::Facts::default(), beside: None, job: PhantomData };
         self.holding.ways.push(Box::new(kept));
         self.holding.missing.push(Vec::new());
         self
@@ -141,9 +150,9 @@ impl Concept {
         self.held.page()
     }
 
-    /// The form: the job's fields, then the active way's own fields and its
-    /// own parameters, if it has any. There is no way choice: switching is
-    /// not offered (see the file header).
+    /// The form: the job's fields, then the way choice when the active way
+    /// can hand the job to another (see the file header), then the active
+    /// way's own fields and its own parameters, if it has any.
     pub fn fields(&self) -> Vec<Field> {
         self.held.fields()
     }
@@ -177,8 +186,9 @@ impl Concept {
     }
 
     /// Take settings from the text of their file. A file naming another
-    /// way than the one doing the job is refused once that way is known
-    /// (switching is not offered; see the file header).
+    /// way than the one doing the job is refused once that way is known,
+    /// unless the two hand over (a kept handover plan's settings); the next
+    /// look then checks the machine (see the file header).
     pub fn load(&mut self, text: &str) -> Result<(), String> {
         self.held.load(text)
     }
@@ -224,6 +234,21 @@ trait HeldWay<J: Job>: Send + Sync {
     /// This way's own settings as JSON; `None` when they are the defaults.
     fn own(&self) -> Option<Value>;
     fn load_own(&mut self, value: Option<Value>) -> Result<(), String>;
+    /// Does this way take part in handovers ([`Way::HANDOVER`])?
+    fn hands_over(&self) -> bool;
+    /// Look as a way the job may be handed to: keep what it saw (the job's
+    /// facts as this way reads them) beside its own facts.
+    fn look_beside(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers;
+    /// What this way saw in its last look beside the active one.
+    fn seen_beside(&self) -> Option<&J::Seen>;
+    /// This way's own fields as it would start (adopted from its look beside).
+    fn fields_beside(&self) -> Vec<Field>;
+    /// The steps that take this way's work off the machine ([`Way::stop`]).
+    fn stop(&self, settings: &J::Settings, seen: &J::Seen) -> Vec<Step>;
+    /// Take the job over: this way's own settings adopted from its look
+    /// beside, then the owner's changes, its checks, and its start steps
+    /// ([`Way::start`]). The new own settings come back as JSON.
+    fn take_over(&self, old: &J::Settings, new: &J::Settings, changes: &Changes) -> Result<(Option<Value>, Plan), Vec<Problem>>;
 }
 
 /// One way, with what only it knows.
@@ -231,6 +256,9 @@ struct Kept<J: Job, W: Way<J>> {
     way: W,
     own: W::Own,
     facts: W::Facts,
+    /// What it saw when it last looked beside the active way, as a way the
+    /// job may be handed to; `None` while it is the active way.
+    beside: Option<J::Seen>,
     job: PhantomData<fn() -> J>,
 }
 
@@ -242,6 +270,10 @@ fn own_value<O: Serialize + Default + PartialEq>(own: &O) -> Option<Value> {
         serde_json::to_value(own).ok()
     }
 }
+
+/// Said when the way chosen to take the job over has not looked at the
+/// machine yet (the page was not opened since wickd started).
+const NOT_LOOKED_BESIDE: &str = "The way chosen to take this job over has not looked at the machine yet, so its start cannot be planned. Open the page again, then choose it.";
 
 /// Said when a way declares parameters but keeps no values for them: a
 /// mistake in the way's file, never the owner's.
@@ -255,6 +287,48 @@ impl<J: Job, W: Way<J>> Kept<J, W> {
         } else {
             W::tuning(own)
         }
+    }
+
+    /// This way's own fields for `own`, then one advanced field per parameter.
+    fn fields_for(&self, own: &W::Own) -> Vec<Field> {
+        let mut fields = self.way.fields(own);
+        if !W::PARAMETERS.is_empty() {
+            let mut own = own.clone();
+            let values = Self::tuning_of(&mut own).map(|t| t.clone()).unwrap_or_default();
+            fields.extend(W::PARAMETERS.iter().map(|p| p.field(values.get(p), Level::Advanced)));
+        }
+        fields
+    }
+
+    /// Take the owner's changes into a copy of `own` and check it: the
+    /// way's own fields, its parameters, then its checks.
+    fn taken(
+        &self,
+        mut own: W::Own,
+        old: &J::Settings,
+        new: &J::Settings,
+        seen: &J::Seen,
+        changes: &Changes,
+    ) -> Result<W::Own, Vec<Problem>> {
+        let mut problems = self.way.take(&mut own, changes);
+        if !W::PARAMETERS.is_empty() {
+            match Self::tuning_of(&mut own) {
+                Some(tuning) => tuning.apply(changes, W::PARAMETERS),
+                None => problems.push(Problem::general(NOWHERE_TO_KEEP)),
+            }
+        }
+        problems.extend(self.way.check(old, new, &own, seen, &self.facts));
+        if problems.is_empty() {
+            Ok(own)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The own settings this way would start with: adopted from what it saw
+    /// beside the active way.
+    fn adopted_beside(&self) -> Option<W::Own> {
+        self.beside.as_ref().map(|seen| self.way.adopt(seen, &self.facts).1)
     }
 }
 
@@ -300,13 +374,7 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     }
 
     fn fields(&self) -> Vec<Field> {
-        let mut fields = self.way.fields(&self.own);
-        if !W::PARAMETERS.is_empty() {
-            let mut own = self.own.clone();
-            let values = Self::tuning_of(&mut own).map(|t| t.clone()).unwrap_or_default();
-            fields.extend(W::PARAMETERS.iter().map(|p| p.field(values.get(p), Level::Advanced)));
-        }
-        fields
+        self.fields_for(&self.own)
     }
 
     fn propose(
@@ -316,18 +384,7 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
         seen: &J::Seen,
         changes: &Changes,
     ) -> Result<(Option<Value>, Plan), Vec<Problem>> {
-        let mut own = self.own.clone();
-        let mut problems = self.way.take(&mut own, changes);
-        if !W::PARAMETERS.is_empty() {
-            match Self::tuning_of(&mut own) {
-                Some(tuning) => tuning.apply(changes, W::PARAMETERS),
-                None => problems.push(Problem::general(NOWHERE_TO_KEEP)),
-            }
-        }
-        problems.extend(self.way.check(old, new, &own, seen, &self.facts));
-        if !problems.is_empty() {
-            return Err(problems);
-        }
+        let own = self.taken(self.own.clone(), old, new, seen, changes)?;
         Ok((own_value(&own), self.way.plan(old, new, &own, seen, &self.facts)))
     }
 
@@ -344,7 +401,38 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
             return Err(format!("way_settings: {}", problem.says));
         }
         self.own = own;
+        self.beside = None;
         Ok(())
+    }
+
+    fn hands_over(&self) -> bool {
+        W::HANDOVER
+    }
+
+    fn look_beside(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers {
+        let (answers, seen) = self.look(settings, answer);
+        self.beside = Some(seen);
+        answers
+    }
+
+    fn seen_beside(&self) -> Option<&J::Seen> {
+        self.beside.as_ref()
+    }
+
+    fn fields_beside(&self) -> Vec<Field> {
+        self.adopted_beside().map(|own| self.fields_for(&own)).unwrap_or_default()
+    }
+
+    fn stop(&self, settings: &J::Settings, seen: &J::Seen) -> Vec<Step> {
+        self.way.stop(settings, &self.own, seen, &self.facts)
+    }
+
+    fn take_over(&self, old: &J::Settings, new: &J::Settings, changes: &Changes) -> Result<(Option<Value>, Plan), Vec<Problem>> {
+        let (Some(seen), Some(own)) = (self.beside.as_ref(), self.adopted_beside()) else {
+            return Err(vec![Problem::general(NOT_LOOKED_BESIDE)]);
+        };
+        let own = self.taken(own, old, new, seen, changes)?;
+        Ok((own_value(&own), self.way.start(old, new, &own, seen, &self.facts)))
     }
 }
 
@@ -392,9 +480,12 @@ struct SettingsFile<S> {
 /// The key a form or an agent might use to ask for another way.
 const WAY_KEY: &str = "way";
 
-/// Why there is no way choice: the one sentence the form, the loader and
+/// Why a way cannot be chosen: the one sentence the form, the loader and
 /// the guide all say.
-const NO_SWITCH: &str = "Switching to another way is not written yet: it needs a handover plan (stop one program, start the other). The way is the one wickd found running when it first started.";
+const NO_SWITCH: &str = "Moving this job to another way needs a handover plan (the old way's work taken off, the new way's put on, in one plan), and only ways that both write one are offered. The way is the one wickd found running when it first started.";
+
+/// The label of the way choice on the form (and its guide heading, `### Way`).
+const WAY_LABEL: &str = "Way";
 
 impl<J: Job> Holding<J> {
     fn available(&self, index: usize) -> bool {
@@ -425,20 +516,105 @@ impl<J: Job> Holding<J> {
         fields.iter().filter(altered).map(|f| f.label.clone()).collect()
     }
 
-    /// Typed pairs without a `way` that names the active way (old forms and
-    /// agents send it; it changes nothing), or the refusal when one names
-    /// another way.
-    fn without_way_choice(&self, typed: &[(String, String)]) -> Result<Vec<(String, String)>, Problem> {
-        let active = self.id_of(self.active);
-        let mut kept = Vec::new();
-        for (key, value) in typed {
-            match key.as_str() {
-                WAY_KEY if value == active => {}
-                WAY_KEY => return Err(Problem::general(NO_SWITCH)),
-                _ => kept.push((key.clone(), value.clone())),
+    /// The ways the job may be handed to from the active way: other
+    /// available ways, when the active way and each of them take part in
+    /// handovers ([`Way::HANDOVER`]).
+    fn handover_targets(&self) -> Vec<usize> {
+        let active_hands_over = self.active_way().is_some_and(|w| w.hands_over());
+        let others = (0..self.ways.len()).filter(|&i| i != self.active && self.available(i));
+        others.filter(|&i| active_hands_over && self.ways.get(i).is_some_and(|w| w.hands_over())).collect()
+    }
+
+    /// The way choice: the active way and every way it may hand the job to.
+    /// `None` when there is no other way to choose.
+    fn way_choice(&self) -> Option<Field> {
+        let targets = self.handover_targets();
+        if targets.is_empty() {
+            return None;
+        }
+        let options = std::iter::once(self.active).chain(targets).filter_map(|i| self.ways.get(i)).map(|w| {
+            let about = w.about();
+            Choice::new(about.id, about.title)
+        });
+        let field = Field::new(
+            WAY_KEY,
+            WAY_LABEL,
+            "the program that does this job; another one takes over through a handover plan",
+            "Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back.",
+            FieldKind::Choice { options: options.collect() },
+            self.id_of(self.active),
+        );
+        Some(field.advanced())
+    }
+
+    /// The way the typed pairs choose to hand the job to: `None` when they
+    /// name no way, or the active one (old forms and agents send it; it
+    /// changes nothing); the refusal when they name a way the job cannot be
+    /// handed to.
+    fn chosen_way(&self, typed: &[(String, String)]) -> Result<Option<usize>, Problem> {
+        let Some((_, named)) = typed.iter().rev().find(|(key, _)| key == WAY_KEY) else { return Ok(None) };
+        if named == self.id_of(self.active) {
+            return Ok(None);
+        }
+        let index = self.ways.iter().position(|w| w.about().id == named);
+        match index.filter(|i| self.handover_targets().contains(i)) {
+            Some(index) => Ok(Some(index)),
+            None => Err(Problem::general(NO_SWITCH)),
+        }
+    }
+
+    /// Look through every way the job may be handed to, beside the active
+    /// one, so a handover can be planned. A question the active way already
+    /// asked is answered from its answer, not asked again.
+    fn look_beside(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer, answers: &mut Answers) {
+        for index in self.handover_targets() {
+            let Some(way) = self.ways.get_mut(index) else { continue };
+            let known = answers.clone();
+            let more = way.look_beside(&self.settings, &mut |about, look| known.get(look).cloned().unwrap_or_else(|| answer(about, look)));
+            for (look, reply) in more.iter() {
+                answers.insert(look.clone(), reply.clone());
             }
         }
-        Ok(kept)
+    }
+
+    /// Hand the job from the active way to the way at `index`: the job's
+    /// changes and checks as for any plan (with what the new way saw), the
+    /// new way's own settings adopted from the machine and changed by the
+    /// owner, then one plan: the old way's stop steps, the new way's start.
+    /// Always high impact: the way choice is an advanced setting.
+    fn propose_handover(&self, index: usize, typed: &[(String, String)]) -> Proposal {
+        let (Some(old), Some(new)) = (self.active_way(), self.ways.get(index)) else {
+            return Proposal::refused(Problem::general(NO_SWITCH));
+        };
+        let Some(seen) = new.seen_beside() else { return Proposal::refused(Problem::general(NOT_LOOKED_BESIDE)) };
+        let mut fields = self.job.fields(&self.settings);
+        fields.extend(self.way_choice());
+        let new_fields = new.fields_beside();
+        // The old way's own fields come with the whole form; they mean
+        // nothing to the new way, so they are left out.
+        let old_only: Vec<String> =
+            old.fields().into_iter().map(|f| f.key).filter(|key| !new_fields.iter().any(|f| &f.key == key)).collect();
+        fields.extend(new_fields);
+        let typed: Vec<(String, String)> = typed.iter().filter(|(key, _)| !old_only.contains(key)).cloned().collect();
+        let changes = match Changes::check(&typed, &fields) {
+            Ok(changes) => changes,
+            Err(problems) => return Proposal::new(String::new(), problems, Plan::empty()),
+        };
+        let mut wanted = self.settings.clone();
+        let mut problems = self.job.take(&mut wanted, &changes);
+        problems.extend(self.job.check(&wanted, seen));
+        let (own, start) = match new.take_over(&self.settings, &wanted, &changes) {
+            Ok(done) if problems.is_empty() => done,
+            Ok(_) => return Proposal::new(String::new(), problems, Plan::empty()),
+            Err(more) => {
+                problems.extend(more);
+                return Proposal::new(String::new(), problems, Plan::empty());
+            }
+        };
+        let stop = old.stop(&self.settings, &self.seen);
+        let (from, to) = (old.about(), new.about());
+        let advanced = self.advanced_changes(&fields, &changes);
+        Proposal::handover(from, to, self.file_text(to.id, &wanted, own), stop, start).changing_advanced(advanced)
     }
 
     /// The first look after loading: if the active way is not the one
@@ -488,8 +664,14 @@ impl<J: Job> Held for Holding<J> {
         let named = self.id_of(self.active);
         if let Standing::RunsElsewhere(running) = &self.standing {
             let id = self.job.about().id;
+            let index = self.ways.iter().position(|w| w.about().id == *running);
+            if index.is_some_and(|i| self.handover_targets().contains(&i)) {
+                return Some(format!(
+                    "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. Nothing else is planned until they agree: choose \"{running}\" under Way (Advanced details) to hand the job to it in one plan, or put \"way\": \"{running}\" back in {id}.json and start wickd again."
+                ));
+            }
             return Some(format!(
-                "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. Switching ways is not written yet (no plan stops one program and starts the other), so nothing is planned here: put \"way\": \"{running}\" back in {id}.json and start wickd again."
+                "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. These two ways do not hand over (no plan takes one off and puts the other on), so nothing is planned here: put \"way\": \"{running}\" back in {id}.json and start wickd again."
             ));
         }
         if let Standing::Crowded(running) = &self.standing {
@@ -529,6 +711,7 @@ impl<J: Job> Held for Holding<J> {
         if self.standing == Standing::Unchecked {
             self.check_standing(running, answer, &mut answers);
         }
+        self.look_beside(answer, &mut answers);
         answers
     }
 
@@ -544,6 +727,7 @@ impl<J: Job> Held for Holding<J> {
 
     fn fields(&self) -> Vec<Field> {
         let mut fields = self.job.fields(&self.settings);
+        fields.extend(self.way_choice());
         if let Some(way) = self.active_way() {
             fields.extend(way.fields());
         }
@@ -556,13 +740,21 @@ impl<J: Job> Held for Holding<J> {
                 self.way_note().unwrap_or_else(|| "No way of doing this job can run here; this page lists what each way needs.".into());
             return Proposal::refused(Problem::general(says));
         };
-        if let (Standing::RunsElsewhere(_), Some(note)) = (&self.standing, self.way_note()) {
-            return Proposal::refused(Problem::general(note));
-        }
-        let typed = match self.without_way_choice(typed) {
-            Ok(typed) => typed,
+        let chosen = match self.chosen_way(typed) {
+            Ok(chosen) => chosen,
             Err(problem) => return Proposal::refused(problem),
         };
+        if let (Standing::RunsElsewhere(running), Some(note)) = (&self.standing, self.way_note()) {
+            // Only a handover to the way that runs puts this right here.
+            return match chosen.filter(|&i| self.id_of(i) == *running) {
+                Some(index) => self.propose_handover(index, typed),
+                None => Proposal::refused(Problem::general(note)),
+            };
+        }
+        if let Some(index) = chosen {
+            return self.propose_handover(index, typed);
+        }
+        let typed: Vec<(String, String)> = typed.iter().filter(|(key, _)| key != WAY_KEY).cloned().collect();
         let about = way.about();
         let fields = self.fields();
         let changes = match Changes::check(&typed, &fields) {
@@ -631,6 +823,8 @@ impl<J: Job> Held for Holding<J> {
             Standing::Unknown | Standing::Unchecked => Standing::Unchecked,
             Standing::RunsElsewhere(running) if *running == file.way => Standing::Settled,
             _ if index == self.active => self.standing.clone(),
+            // A kept handover's settings: the next look checks the machine.
+            _ if self.handover_targets().contains(&index) => Standing::Unchecked,
             _ => {
                 let active = self.id_of(self.active);
                 return Err(format!("{id}.json names the way \"{}\", but \"{active}\" does this job here. {NO_SWITCH}", file.way));
@@ -932,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_ways_is_refused_until_handover_plans_exist() {
+    fn switching_between_ways_that_do_not_hand_over_is_refused() {
         let proposal = concept().propose(&pairs(&[("way", "second")]));
         assert!(proposal.problems()[0].says.contains("handover"));
     }
@@ -967,7 +1161,7 @@ mod tests {
         let note = fresh.way_note().unwrap_or_default();
         assert!(note.contains("names the way \"first\", but \"second\" is the one doing this job"), "{note}");
         let proposal = fresh.propose(&pairs(&[("name", "Ada")]));
-        assert!(!proposal.is_ready() && proposal.problems()[0].says.contains("Switching ways is not written yet"));
+        assert!(!proposal.is_ready() && proposal.problems()[0].says.contains("These two ways do not hand over"));
         assert!(fresh.page().labels().join(" ").contains("is the one doing this job"), "the page says it first");
         assert!(fresh.load(&c.settings()).is_ok(), "a file naming the way that runs puts it right");
         assert!(fresh.way_note().is_none() && fresh.propose(&pairs(&[("name", "Ada")])).is_ready());
@@ -982,7 +1176,7 @@ mod tests {
         let mut fresh = Concept::new(Greeting).way(Polite { id: "first", ..Polite::default() }).way(Tuned).build();
         fresh.probe(&|_| true);
         let refused = fresh.load(&edited).err().unwrap_or_default();
-        assert!(refused.contains("written into the file by hand") && refused.contains("not written yet"), "{refused}");
+        assert!(refused.contains("written into the file by hand") && refused.contains("needs a handover plan"), "{refused}");
     }
 
     #[test]
@@ -1081,6 +1275,186 @@ mod tests {
         let too_loud = louder.settings().replace("\"volume\": 7", "\"volume\": 70");
         assert!(c.load(&too_loud).is_err_and(|e| e.contains("Volume must be from 1 to 9 steps")));
         assert!(!c.propose(&pairs(&[("volume", "70")])).is_ready(), "the form refuses it too");
+    }
+
+    /// A way that hands over (`Way::HANDOVER`): its work is the file
+    /// `/greeting/<id>` saying "running", and it stops by removing it.
+    struct Passing {
+        id: &'static str,
+    }
+
+    const PASSING_CHANGES: &[Change] = &[
+        Change::high(Allow::File { path: "/greeting/*" }, "writes the greeting's file"),
+        Change::high(Allow::Program { program: "systemctl", args: &["restart", "*"] }, "restarts the greeter"),
+    ];
+
+    impl Way<Greeting> for Passing {
+        type Own = Voice;
+        type Facts = String;
+        const HANDOVER: bool = true;
+
+        fn about(&self) -> WayAbout {
+            WayAbout {
+                job: "greeting",
+                id: self.id,
+                title: self.id,
+                trade_off: "test",
+                reads: &[Allow::File { path: "/greeting/*" }],
+                changes: PASSING_CHANGES,
+                needs: &[GREETER],
+                source: file!(),
+            }
+        }
+        fn looks(&self, _: &Words, _: &Voice, _: &Heard, _: &String) -> Vec<Look> {
+            vec![Look::file(&format!("/greeting/{}", self.id)), Look::file("/greeting/shared")]
+        }
+        fn see(&self, _: &Words, _: &Voice, answers: &Answers) -> (Heard, String) {
+            let said = answers.text(&Look::file(&format!("/greeting/{}", self.id))).unwrap_or_default().to_string();
+            (Heard { running: said == "running" }, said)
+        }
+        fn in_use(&self, _: &Heard, facts: &String) -> bool {
+            facts == "running"
+        }
+        fn adopt(&self, _: &Heard, _: &String) -> (Words, Voice) {
+            (Words { name: format!("from {}", self.id) }, Voice { voice: format!("{} voice", self.id) })
+        }
+        fn fields(&self, own: &Voice) -> Vec<Field> {
+            vec![Field::new("voice", "Voice", "v", "", FieldKind::Text { max_len: 16 }, &own.voice)]
+        }
+        fn take(&self, own: &mut Voice, changes: &Changes) -> Vec<Problem> {
+            if let Some(voice) = changes.get("voice") {
+                own.voice = voice.to_string();
+            }
+            Vec::new()
+        }
+        fn check(&self, _: &Words, _: &Words, own: &Voice, _: &Heard, _: &String) -> Vec<Problem> {
+            if own.voice == "shout" {
+                vec![Problem::about("voice", "This way cannot shout.")]
+            } else {
+                Vec::new()
+            }
+        }
+        fn plan(&self, _: &Words, _: &Words, _: &Voice, _: &Heard, facts: &String) -> Plan {
+            if facts == "running" {
+                return Plan::empty();
+            }
+            let file = format!("/greeting/{}", self.id);
+            let step = Step::new("greet")
+                .run(Command::write_file(&file, "running"))
+                .run(Command::program("systemctl", &["restart", "greeter"]))
+                .undo(Command::program("systemctl", &["restart", "greeter"]));
+            Plan::new(vec![step])
+        }
+        fn stop(&self, _: &Words, _: &Voice, _: &Heard, facts: &String) -> Vec<Step> {
+            if facts != "running" {
+                return Vec::new();
+            }
+            let file = format!("/greeting/{}", self.id);
+            vec![Step::new("stop greeting")
+                .run(Command::remove_file(&file))
+                .run(Command::program("systemctl", &["restart", "greeter"]))
+                .undo(Command::program("systemctl", &["restart", "greeter"]))]
+        }
+    }
+
+    fn passing() -> Concept {
+        let mut c = Concept::new(Greeting).way(Passing { id: "a" }).way(Passing { id: "b" }).build();
+        c.probe(&|_| true);
+        c
+    }
+
+    /// The board with way `a` running, adopted and looked at.
+    fn handing() -> Concept {
+        let mut c = passing();
+        c.adopt(&mut board("/a"));
+        c.look(&mut board("/a"));
+        c
+    }
+
+    #[test]
+    fn ways_that_both_hand_over_offer_a_way_choice_under_advanced_details() {
+        let field = handing().fields().into_iter().find(|f| f.key == "way");
+        let field = field.unwrap_or_else(|| panic!("no way choice"));
+        assert_eq!((field.label.as_str(), field.value.as_str(), field.level), ("Way", "a", Level::Advanced));
+        assert!(matches!(&field.kind, FieldKind::Choice { options } if options.iter().map(|o| o.value.as_str()).eq(["a", "b"])));
+        assert!(concept().fields().iter().all(|f| f.key != "way"), "ways that do not hand over offer no choice");
+    }
+
+    #[test]
+    fn choosing_the_other_way_is_one_high_impact_plan_the_old_ways_stop_then_the_new_ways_start() {
+        let proposal = handing().propose(&pairs(&[("way", "b"), ("name", "Ada")]));
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps: Vec<(String, Option<&str>)> = proposal.plan().steps.iter().map(|s| (s.says.clone(), s.way().map(|w| w.id))).collect();
+        assert_eq!(steps, [("Old way (a): stop greeting".to_string(), Some("a")), ("New way (b): greet".to_string(), None)]);
+        let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
+        assert_eq!(shown, ["remove /greeting/a", "systemctl restart greeter", "write /greeting/b (1 lines)", "systemctl restart greeter"]);
+        assert_eq!((proposal.way().map(|w| w.id), proposal.impact()), (Some("b"), wick_core::Impact::High));
+        assert_eq!(proposal.advanced_changes(), ["Way"], "choosing a way is an advanced change, so an agent's waits for the owner");
+        let file: Value = serde_json::from_str(proposal.settings()).unwrap_or_default();
+        assert_eq!((file["way"].as_str(), file["settings"]["name"].as_str()), (Some("b"), Some("Ada")), "the job's settings carry over");
+        assert_eq!(file["way_settings"]["voice"], "b voice", "the new way's own settings are adopted from what it saw");
+    }
+
+    #[test]
+    fn the_new_ways_own_fields_and_checks_apply_to_a_handover() {
+        let c = handing();
+        let changed = c.propose(&pairs(&[("way", "b"), ("voice", "low")]));
+        assert!(changed.settings().contains("\"voice\": \"low\""), "the owner may set the new way's own settings in the same plan");
+        let refused = c.propose(&pairs(&[("way", "b"), ("voice", "shout")]));
+        assert!(!refused.is_ready() && refused.problems()[0].says.contains("cannot shout"));
+    }
+
+    #[test]
+    fn looking_also_looks_through_the_way_the_job_may_be_handed_to_asking_each_question_once() {
+        let mut c = handing();
+        let mut asked = Vec::new();
+        let answers = c.look(&mut |_, look| {
+            asked.push(look.shown());
+            board("/a")(&Passing { id: "a" }.about(), look)
+        });
+        asked.sort();
+        assert_eq!(asked, ["read /greeting/a", "read /greeting/b", "read /greeting/shared"], "the shared question is asked once");
+        assert!(answers.has(&Look::file("/greeting/b")), "the other way's answers are returned too, for a look made outside the lock");
+    }
+
+    #[test]
+    fn a_kept_handover_loads_and_the_next_look_checks_the_machine() {
+        let mut c = handing();
+        let proposal = c.propose(&pairs(&[("way", "b")]));
+        assert!(c.load(proposal.settings()).is_ok(), "a kept handover's settings name the new way");
+        assert_eq!(c.way().map(|w| w.id), Some("b"));
+        c.look(&mut board("/b"));
+        assert_eq!(c.way_note(), None, "the machine agrees");
+        assert!(c.propose(&pairs(&[("name", "Ada")])).is_ready());
+    }
+
+    #[test]
+    fn when_the_named_way_does_not_run_only_a_handover_to_the_way_that_runs_is_planned() {
+        let mut c = handing();
+        let named_b = c.settings().replace("\"way\": \"a\"", "\"way\": \"b\"");
+        let mut fresh = passing();
+        assert!(fresh.load(&named_b).is_ok());
+        fresh.look(&mut board("/a"));
+        let note = fresh.way_note().unwrap_or_default();
+        assert!(note.contains("choose \"a\" under Way"), "{note}");
+        assert!(!fresh.propose(&pairs(&[("name", "Ada")])).is_ready());
+        let back = fresh.propose(&pairs(&[("way", "a")]));
+        assert!(back.is_ready(), "{:?}", back.problems());
+        assert_eq!(back.way().map(|w| w.id), Some("a"));
+        c.look(&mut board("/a"));
+    }
+
+    #[test]
+    fn a_way_the_job_cannot_be_handed_to_is_refused_with_the_reason() {
+        let mut c = Concept::new(Greeting).way(Passing { id: "a" }).way(Polite { id: "first", ..Polite::default() }).build();
+        c.probe(&|_| true);
+        c.adopt(&mut board("/a"));
+        assert!(c.fields().iter().all(|f| f.key != "way"), "Polite takes no part in handovers");
+        let says = c.propose(&pairs(&[("way", "first")])).problems()[0].says.clone();
+        assert!(says.contains("only ways that both write one are offered"), "{says}");
+        let mut missing = passing();
+        missing.probe(&|thing| thing != &Thing::Program("greeter"));
+        assert!(missing.fields().iter().all(|f| f.key != "way"), "a way that cannot run here is not offered");
     }
 
     #[test]

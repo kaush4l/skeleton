@@ -12,7 +12,10 @@
 //!   job's own types, shared by all its ways.
 //! - [`Way`]: what a way writer implements, for one job. A way may also have
 //!   settings and facts of its own ([`Way::Own`], [`Way::Facts`]) that the
-//!   job never sees.
+//!   job never sees, and may take part in **handovers**: moving the job to
+//!   another way of the same job in one plan, the old way's stop steps then
+//!   the new way's start ([`Way::HANDOVER`], [`Way::stop`], [`Way::start`],
+//!   [`Proposal::handover`]).
 //!
 //! The server never holds a job directly. It holds a **concept**
 //! (`wick_router::Concept`): one job together with its ways, its current
@@ -37,7 +40,7 @@ use crate::action::Action;
 use crate::field::Field;
 use crate::node::Node;
 use crate::parameter::{Parameter, Tuning};
-use crate::plan::{shown, Impact, Plan, Problem, ECHO_MOST};
+use crate::plan::{shown, Impact, Plan, Problem, Step, ECHO_MOST};
 use crate::reach::{Allow, Change, Need};
 
 /// This file, for the lifecycle view.
@@ -202,6 +205,41 @@ pub trait Way<J: Job>: Send + Sync + 'static {
     /// The steps that would take the machine from `old` to `new`. Empty when
     /// nothing on the machine needs to change (or the way changes nothing).
     fn plan(&self, old: &J::Settings, new: &J::Settings, own: &Self::Own, seen: &J::Seen, facts: &Self::Facts) -> Plan;
+
+    /// Does this way take part in **handovers** (architecture O6)? A job
+    /// offers to move from one way to another only when both say yes; the
+    /// concept then writes one plan: the old way's [`Way::stop`] steps, run
+    /// with the old way's declaration, then the new way's [`Way::start`]
+    /// steps, with the new way's. It is one high-impact plan with the keep
+    /// window: without Keep, undo puts the old way back, newest step first.
+    /// Declared as data, like the rest of the declaration; most ways say no.
+    const HANDOVER: bool = false;
+
+    /// The first half of a handover away from this way: the steps that take
+    /// this way's own work off the machine (its own files removed, the
+    /// programs that read them restarted), so another way can do the job.
+    /// Work both ways share (a file both write) is left for the new way's
+    /// start to rewrite. Built from what this way saw on the machine, like
+    /// a plan (docs/writing-a-job.md section 10, rule 5), so its undo puts
+    /// back exactly what was there. Empty when nothing of its own is there.
+    /// Asked only when [`Way::HANDOVER`] is true.
+    fn stop(&self, _settings: &J::Settings, _own: &Self::Own, _seen: &J::Seen, _facts: &Self::Facts) -> Vec<Step> {
+        Vec::new()
+    }
+
+    /// The second half of a handover to this way: the steps that start it
+    /// doing the job from what the old way left. `old` are the job's
+    /// settings as kept, `new` the job's settings it starts with, `own`
+    /// this way's own settings (adopted from what it saw on the machine,
+    /// then the owner's changes), `seen` and `facts` its own look, made
+    /// before the old way's stop steps run. By default its usual
+    /// [`Way::plan`]: a plan compares the wanted settings with what is on
+    /// the machine, not with `old`, so it starts the way from whatever is
+    /// there. Write this only when the way must plan as if the old way had
+    /// already stopped.
+    fn start(&self, old: &J::Settings, new: &J::Settings, own: &Self::Own, seen: &J::Seen, facts: &Self::Facts) -> Plan {
+        self.plan(old, new, own, seen, facts)
+    }
 }
 
 /// A job's declaration. Plain words first; the expert term beside them.
@@ -637,15 +675,39 @@ impl Proposal {
     /// [`crate::reach::refused_commands`]) turn it into a refusal. Each
     /// step's impact is set here, from the declaration: the highest impact
     /// of every command it runs and every undo command.
-    pub fn from_way(way: WayAbout, settings: String, mut plan: Plan) -> Proposal {
-        let refused = crate::reach::refused_commands(&way, &plan);
-        for step in &mut plan.steps {
-            let everything = step.commands.iter().chain(&step.undo);
-            step.impact = everything.map(|c| crate::reach::impact_of(&way, c)).max().unwrap_or(Impact::Low);
-        }
-        let mut proposal = Proposal::new(settings, refused, plan);
+    pub fn from_way(way: WayAbout, settings: String, plan: Plan) -> Proposal {
+        let (steps, refused) = rated(&way, plan.steps);
+        let mut proposal = Proposal::new(settings, refused, Plan::new(steps));
         if proposal.is_ready() {
             proposal.way = Some(way);
+        }
+        proposal
+    }
+
+    /// A ready proposal that hands the job from one way to another
+    /// ([`Way::HANDOVER`]): the old way's `stop` steps first, each marked
+    /// with the old way ([`Step::way`]) so the applier runs and undoes it
+    /// with that declaration, then the new way's `start` steps. Each half
+    /// is checked and rated against its own way's declaration, so neither
+    /// way may run a command only the other declared. The proposal names
+    /// the new way: its settings file names the new way, and the plan runs
+    /// as the new way except for the marked steps. Undo runs newest first,
+    /// so it takes the new way's work off before it puts the old way's back.
+    pub fn handover(old: WayAbout, new: WayAbout, settings: String, stop: Vec<Step>, start: Plan) -> Proposal {
+        let (mut stopping, mut refused) = rated(&old, stop);
+        for step in &mut stopping {
+            step.way = Some(old);
+            step.says = format!("Old way ({}): {}", old.title, step.says);
+        }
+        let (mut starting, more) = rated(&new, start.steps);
+        for step in &mut starting {
+            step.says = format!("New way ({}): {}", new.title, step.says);
+        }
+        refused.extend(more);
+        stopping.extend(starting);
+        let mut proposal = Proposal::new(settings, refused, Plan::new(stopping));
+        if proposal.is_ready() {
+            proposal.way = Some(new);
         }
         proposal
     }
@@ -703,6 +765,20 @@ impl Proposal {
     pub fn is_ready(&self) -> bool {
         self.problems.is_empty()
     }
+}
+
+/// Check every command of these steps (and their undo) against one way's
+/// declaration, and rate each step from it: the highest impact of every
+/// command it runs and every undo command. Problems for commands the way
+/// did not declare, or a secret on a command line.
+fn rated(way: &WayAbout, steps: Vec<Step>) -> (Vec<Step>, Vec<Problem>) {
+    let mut plan = Plan::new(steps);
+    let refused = crate::reach::refused_commands(way, &plan);
+    for step in &mut plan.steps {
+        let everything = step.commands.iter().chain(&step.undo);
+        step.impact = everything.map(|c| crate::reach::impact_of(way, c)).max().unwrap_or(Impact::Low);
+    }
+    (plan.steps, refused)
 }
 
 /// The settings text may hold a password, so `{:?}` leaves it out.
@@ -821,6 +897,28 @@ mod tests {
         step.impact = Impact::Low;
         let proposal = Proposal::from_way(WAY, "{}".into(), Plan::new(vec![step]));
         assert_eq!(proposal.plan().steps[0].impact(), Impact::High);
+    }
+
+    const OTHER: WayAbout = WayAbout {
+        id: "other",
+        changes: &[Change::low(Allow::Program { program: "systemctl", args: &["reload", "*"] }, "re-reads a list")],
+        ..WAY
+    };
+
+    #[test]
+    fn a_handover_runs_the_old_ways_steps_as_the_old_way_and_checks_each_half_against_its_own_declaration() {
+        let stop = vec![Step::new("stop the old").run(Command::program("systemctl", &["reload", "old"]))];
+        let start = Plan::new(vec![Step::new("start the new").run(Command::program("systemctl", &["restart", "new"]))]);
+        let proposal = Proposal::handover(OTHER, WAY, "{}".into(), stop, start);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.way().map(|w| w.id), Some("test"), "the plan names the new way");
+        let ways: Vec<Option<&str>> = proposal.plan().steps.iter().map(|s| s.way().map(|w| w.id)).collect();
+        assert_eq!(ways, [Some("other"), None], "the old way's steps run as the old way, the new way's as the plan's way");
+        let impacts: Vec<Impact> = proposal.plan().steps.iter().map(Step::impact).collect();
+        assert_eq!(impacts, [Impact::Low, Impact::High], "each half is rated by its own declaration");
+        let borrowed = vec![Step::new("stop the old with the new's command").run(Command::program("systemctl", &["restart", "old"]))];
+        let refused = Proposal::handover(OTHER, WAY, "{}".into(), borrowed, Plan::empty());
+        assert!(!refused.is_ready(), "the old way may not run what only the new way declared");
     }
 
     #[test]

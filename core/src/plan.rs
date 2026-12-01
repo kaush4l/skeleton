@@ -12,7 +12,9 @@
 //!   step asked for by an agent waits for a person to approve it. The way
 //!   does not choose a step's impact: core works it out from the way's
 //!   declaration (`reach::impact_of`), so a restart is high impact in every
-//!   job that runs it.
+//!   job that runs it. In a handover plan (one way hands its job to
+//!   another) a step may belong to the old way; it then runs, and is undone,
+//!   with that way's declaration ([`Step::way`]).
 //! - A [`Command`] is a program plus its list of arguments (argv), or "write
 //!   this file", or "remove this file". It is never a shell line, so nothing
 //!   typed on a page can become a second command.
@@ -25,6 +27,8 @@
 use std::fmt;
 
 use serde::Serialize;
+
+use crate::job::WayAbout;
 
 /// What a person sees in place of a secret.
 pub const HIDDEN: &str = "(hidden)";
@@ -132,16 +136,28 @@ pub struct Step {
     /// when the plan becomes a proposal (`Proposal::from_way`); high until
     /// then. A way cannot set it.
     pub(crate) impact: Impact,
+    /// The way whose declaration this step runs and is undone under, when
+    /// it is not the plan's own way: in a handover plan, the old way's stop
+    /// steps run as the old way (`Proposal::handover`). `None`: the plan's
+    /// way. Set only by core; a way cannot set it.
+    pub(crate) way: Option<WayAbout>,
 }
 
 impl Step {
     pub fn new(says: impl Into<String>) -> Step {
-        Step { says: says.into(), commands: Vec::new(), undo: Vec::new(), notice: None, impact: Impact::High }
+        Step { says: says.into(), commands: Vec::new(), undo: Vec::new(), notice: None, impact: Impact::High, way: None }
     }
 
     /// How much harm this step could do (see [`Impact`]).
     pub fn impact(&self) -> Impact {
         self.impact
+    }
+
+    /// The way this step runs as, when it is not the plan's own way (the
+    /// old way's steps in a handover). The applier runs and undoes the
+    /// step with this way's declaration.
+    pub fn way(&self) -> Option<&WayAbout> {
+        self.way.as_ref()
     }
 
     /// Add a command this step runs.

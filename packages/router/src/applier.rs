@@ -36,6 +36,13 @@
 //! `pending-apply.unrecovered.json`, and the server refuses to apply until
 //! the owner has looked at it ([`Recovery::Unrecoverable`]).
 //!
+//! Whose declaration: every command runs (and is undone) as the plan's way,
+//! except a step that names another way ([`Step::way`]): in a handover plan
+//! the old way's stop steps run, and are undone, as the old way, so the
+//! machine and the root helper check each command against the way that
+//! wrote it. The pending record keeps that way's id beside the step, and
+//! [`recover`] finds it again.
+//!
 //! Keep, the waiting and the decision to undo are not here: they are the
 //! keeper's rules in `wick_core::keep`. The applier only does what it is
 //! told, and writes down everything it does.
@@ -57,6 +64,9 @@ pub struct Applied {
     plan: String,
     /// The way whose plan it is: undo runs with its declaration.
     about: WayAbout,
+    /// Other ways whose steps ran in this plan (a handover's old way): each
+    /// such step is undone with its own way's declaration.
+    others: Vec<WayAbout>,
     done: Vec<DoneStep>,
 }
 
@@ -67,6 +77,12 @@ impl Applied {
 
     pub fn way(&self) -> &WayAbout {
         &self.about
+    }
+
+    /// The way a step ran as: the one it names, else the plan's.
+    fn way_of(&self, done: &DoneStep) -> &WayAbout {
+        let named = done.way.as_deref().and_then(|id| self.others.iter().find(|w| w.id == id));
+        named.unwrap_or(&self.about)
     }
 }
 
@@ -80,6 +96,10 @@ struct DoneStep {
     /// command started has nothing to undo, so its undo commands do not run.
     #[serde(default)]
     started: bool,
+    /// The id of the way this step ran as, when it is not the plan's way
+    /// (a handover's old way, [`Step::way`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    way: Option<String>,
 }
 
 /// A file as it was before a step wrote over it.
@@ -245,14 +265,18 @@ pub fn apply(
         let says = format!("Nothing was changed, because the journal could not be written: {why}");
         return Err(Failure { says, undo: UndoReport::default() });
     }
-    let mut applied = Applied { plan: plan_id.to_string(), about: *about, done: Vec::new() };
+    let mut applied = Applied { plan: plan_id.to_string(), about: *about, others: Vec::new(), done: Vec::new() };
     for (index, step) in plan.steps.iter().enumerate() {
         let _ = journal.note(plan_id, &format!("step {} of {count}: {}", index + 1, step.says));
+        if let Some(other) = step.way().filter(|w| !applied.others.contains(w)) {
+            applied.others.push(*other);
+        }
         applied.done.push(DoneStep {
             says: step.says.clone(),
             undo: step.undo.iter().map(Saved::from).collect(),
             saved: Vec::new(),
             started: false,
+            way: step.way().map(|w| w.id.to_string()),
         });
         if let Err(why) = run_step(machine, journal, pending, &mut applied, step) {
             let says = format!("Step {} ({}) failed: {why}", index + 1, step.says);
@@ -271,12 +295,13 @@ pub fn undo(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied
     let mut report = UndoReport::default();
     let _ = journal.note(&applied.plan, &format!("undo, because {why}"));
     for done in applied.done.iter().rev() {
+        let way = applied.way_of(done);
         for saved in done.saved.iter().rev() {
-            carry_out(machine, journal, &applied, &put_back(saved), &mut report);
+            carry_out(machine, journal, &applied.plan, way, &put_back(saved), &mut report);
         }
         if done.started {
             for command in &done.undo {
-                carry_out(machine, journal, &applied, &command.command(), &mut report);
+                carry_out(machine, journal, &applied.plan, way, &command.command(), &mut report);
             }
         }
     }
@@ -307,13 +332,17 @@ pub fn recover(
         Ok(Some(text)) => serde_json::from_str::<Record>(&text).map_err(|e| format!("The pending record cannot be read: {e}.")),
         Err(why) => Err(why),
     };
-    let found = record.and_then(|record| match find_way(&record.job, &record.way) {
-        Some(about) => Ok((record, about)),
-        None => Err(format!("The pending record names {} ({} way), which this wickd does not have.", record.job, record.way)),
+    let found = record.and_then(|record| {
+        let mut ids: Vec<&str> = record.done.iter().filter_map(|d| d.way.as_deref()).collect();
+        ids.dedup();
+        let missing = |way: &str| format!("The pending record names {} ({way} way), which this wickd does not have.", record.job);
+        let about = find_way(&record.job, &record.way).ok_or_else(|| missing(&record.way))?;
+        let others = ids.iter().map(|id| find_way(&record.job, id).ok_or_else(|| missing(id))).collect::<Result<Vec<_>, _>>()?;
+        Ok((record, about, others))
     });
     match found {
-        Ok((record, about)) => {
-            let applied = Applied { plan: record.plan.clone(), about, done: record.done };
+        Ok((record, about, others)) => {
+            let applied = Applied { plan: record.plan.clone(), about, others, done: record.done };
             let report = undo(machine, journal, pending, applied, why);
             Recovery::Undone { plan: record.plan, report }
         }
@@ -331,14 +360,15 @@ pub fn recover(
 }
 
 fn run_step(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied: &mut Applied, step: &Step) -> Result<(), String> {
+    let about = step.way().copied().unwrap_or(applied.about);
     for command in &step.commands {
         if let Command::WriteFile { path, .. } | Command::RemoveFile { path } = command {
-            let old = match machine.look(&applied.about, &Look::file(path)) {
+            let old = match machine.look(&about, &Look::file(path)) {
                 Answer::Text(text) => Some(text),
                 Answer::NoSuchFile => None,
                 Answer::Failed(why) => return Err(format!("could not keep a copy of {path}, so it was not changed: {why}")),
             };
-            let secret = keep_private(machine, &applied.about, command, path);
+            let secret = keep_private(machine, &about, command, path);
             if let Some(done) = applied.done.last_mut() {
                 done.saved.push(SavedFile { path: path.clone(), old, secret });
             }
@@ -354,7 +384,7 @@ fn run_step(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied
         if let Some(done) = applied.done.last_mut() {
             done.started = true;
         }
-        machine.run(&applied.about, command)?;
+        machine.run(&about, command)?;
     }
     Ok(())
 }
@@ -378,10 +408,10 @@ fn put_back(saved: &SavedFile) -> Command {
     }
 }
 
-fn carry_out(machine: &dyn Machine, journal: &Journal, applied: &Applied, command: &Command, report: &mut UndoReport) {
-    let _ = journal.note(&applied.plan, &format!("undo ran: {}", command.short()));
-    if let Err(why) = machine.run(&applied.about, command) {
-        let _ = journal.note(&applied.plan, &format!("undo failed: {why}"));
+fn carry_out(machine: &dyn Machine, journal: &Journal, plan: &str, way: &WayAbout, command: &Command, report: &mut UndoReport) {
+    let _ = journal.note(plan, &format!("undo ran: {}", command.short()));
+    if let Err(why) = machine.run(way, command) {
+        let _ = journal.note(plan, &format!("undo failed: {why}"));
         report.failures.push(why);
     }
 }
@@ -530,6 +560,68 @@ mod tests {
         assert_eq!(board.file(CONF), before, "the old file is back");
         assert!(!record.exists(), "the record is gone once undone");
         assert!(journal.recent(100).join("\n").contains("wickd stopped before anyone pressed Keep"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A handover's old way: it may change only its own file and restart
+    /// its own program, which the plan's way (`TEST`) may not.
+    const OLD: WayAbout = WayAbout {
+        id: "old",
+        changes: &[
+            Change::high(Allow::File { path: "/etc/systemd/resolved.conf.d/*.conf" }, "sets the old way's servers"),
+            Change::high(Allow::Program { program: "systemctl", args: &["restart", "systemd-resolved.service"] }, "restarts the old way"),
+        ],
+        ..TEST
+    };
+
+    const OLD_FILE: &str = "/etc/systemd/resolved.conf.d/wick.conf";
+
+    /// The old way's file comes off (as the old way), then the plan's own
+    /// Wi-Fi step runs (as `TEST`).
+    fn handover_plan(board: &Simulated) -> Plan {
+        assert!(board.run(&OLD, &Command::write_file(OLD_FILE, "[Resolve]\nDNS=9.9.9.9\n")).is_ok());
+        let resolved = || Command::program("systemctl", &["restart", "systemd-resolved.service"]);
+        let stop = vec![Step::new("Take the old way's file off").run(Command::remove_file(OLD_FILE)).run(resolved()).undo(resolved())];
+        wick_core::Proposal::handover(OLD, TEST, "{}".into(), stop, wifi_plan()).plan().clone()
+    }
+
+    #[test]
+    fn a_handover_runs_and_undoes_each_step_with_its_own_ways_declaration() {
+        let board = Simulated::new();
+        let plan = handover_plan(&board);
+        let journal = Journal::in_memory();
+        let done = apply(&board, &journal, &Pending::nowhere(), "p-h", &TEST, &plan).unwrap_or_else(|f| panic!("{}", f.says));
+        assert_eq!(board.file(OLD_FILE), None, "the old way's file came off, run as the old way");
+        let report = undo(&board, &journal, &Pending::nowhere(), done, "nobody pressed Keep");
+        assert!(report.complete(), "{:?}", report.failures);
+        assert_eq!(board.file(OLD_FILE).as_deref(), Some("[Resolve]\nDNS=9.9.9.9\n"), "undo put it back as the old way");
+        assert_eq!(shorts(&board).last().map(String::as_str), Some("systemctl restart systemd-resolved.service"));
+    }
+
+    #[test]
+    fn after_a_crash_a_handover_is_undone_with_both_ways_found_again() {
+        let folder = std::env::temp_dir().join(format!("wick-pending-handover-{}", std::process::id()));
+        let record = folder.join("pending-apply.json");
+        let board = Simulated::new();
+        let plan = handover_plan(&board);
+        let journal = Journal::in_memory();
+        let pending = Pending::in_file(record.clone(), LIMIT);
+        drop(apply(&board, &journal, &pending, "p-h", &TEST, &plan).unwrap_or_else(|f| panic!("{}", f.says)));
+        let text = std::fs::read_to_string(&record).unwrap_or_default();
+        assert!(text.contains("\"way\":\"old\""), "the record says which way the step ran as");
+        let only_test = |job: &str, way: &str| (job == "test" && way == "test").then_some(TEST);
+        let refused = recover(&board, &journal, &pending, &only_test, "restart");
+        assert!(matches!(refused, Recovery::Unrecoverable { ref why, .. } if why.contains("(old way)")), "{refused:?}");
+        let kept_at = folder.join("pending-apply.unrecovered.json");
+        assert!(std::fs::rename(&kept_at, &record).is_ok());
+        let both = |job: &str, way: &str| match (job, way) {
+            ("test", "test") => Some(TEST),
+            ("test", "old") => Some(OLD),
+            _ => None,
+        };
+        let recovered = recover(&board, &journal, &pending, &both, "restart");
+        assert!(matches!(recovered, Recovery::Undone { ref report, .. } if report.complete()), "{recovered:?}");
+        assert_eq!(board.file(OLD_FILE).as_deref(), Some("[Resolve]\nDNS=9.9.9.9\n"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

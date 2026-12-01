@@ -501,7 +501,7 @@ fn ways_card(ways: &[WayStatus]) -> Node<Action> {
     let mut card = vec![Node::heading("How this job is done")];
     if ways.len() > 1 {
         card.push(Node::muted(
-            "Switching ways is not written yet: the way in use is the one found running at first start (or the first that can run here).",
+            "One way does this job at a time: the one found running at first start (or the first that can run here). Where two ways can hand the job over, Way (under Advanced details) moves it in one plan; other ways are not offered.",
         ));
     }
     for way in ways {
