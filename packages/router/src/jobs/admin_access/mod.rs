@@ -589,6 +589,51 @@ pub struct SessionRow {
     pub fresh: bool,
 }
 
+/// The fields that make an agent's token: its name, its scope, whether it
+/// may see who is at home (A99, D-10), and the owner's password again.
+fn make_token_fields() -> Vec<Field> {
+    let scopes = vec![
+        Choice::new("read", "read: look only"),
+        Choice::new("plan", "plan: look and propose"),
+        Choice::new("apply", "apply: also apply low-impact plans, keep and undo its own"),
+    ];
+    vec![
+        Field::new(
+            "name",
+            "Token name",
+            "token label",
+            "A name to know it by, like the agent's: small letters, digits and -.",
+            FieldKind::Text { max_len: TOKEN_NAME_MOST },
+            "",
+        ),
+        Field::new(
+            "scope",
+            "What it may do",
+            "scope",
+            "Least power first: read looks only. High-impact plans always wait for you, whatever the scope.",
+            FieldKind::Choice { options: scopes },
+            "read",
+        ),
+        Field::new(
+            "people",
+            "May see who is at home",
+            "people_tokens (A99, D-10)",
+            "The device list and each device's usage: names, addresses and how much each used. Off: the agent never sees Devices or Usage.",
+            FieldKind::Toggle,
+            "off",
+        ),
+        Field::new(
+            "password",
+            "Your password",
+            "re-authentication: the password again before a high-impact change",
+            "Making a token is a high-impact change, so the password is asked again.",
+            FieldKind::Secret { max_len: 256 },
+            "",
+        )
+        .current_password(),
+    ]
+}
+
 /// The owner's cards: password, tokens, logins. Drawn here, from facts the
 /// server hands in, so the whole page reads like every other job's.
 pub fn account_page(account: &Account) -> Node<Action> {
@@ -678,40 +723,9 @@ pub fn account_page(account: &Account) -> Node<Action> {
             submit: "Revoke".into(),
         });
     }
-    let scopes = vec![
-        Choice::new("read", "read: look only"),
-        Choice::new("plan", "plan: look and propose"),
-        Choice::new("apply", "apply: also apply low-impact plans, keep and undo its own"),
-    ];
     tokens.push(Node::Form {
         on_submit: Action::Admin { act: "token".into() },
-        fields: vec![
-            Field::new(
-                "name",
-                "Token name",
-                "token label",
-                "A name to know it by, like the agent's: small letters, digits and -.",
-                FieldKind::Text { max_len: TOKEN_NAME_MOST },
-                "",
-            ),
-            Field::new(
-                "scope",
-                "What it may do",
-                "scope",
-                "Least power first: read looks only. High-impact plans always wait for you, whatever the scope.",
-                FieldKind::Choice { options: scopes },
-                "read",
-            ),
-            Field::new(
-                "password",
-                "Your password",
-                "re-authentication: the password again before a high-impact change",
-                "Making a token is a high-impact change, so the password is asked again.",
-                FieldKind::Secret { max_len: 256 },
-                "",
-            )
-            .current_password(),
-        ],
+        fields: make_token_fields(),
         submit: "Make a token (shown once)".into(),
     });
 

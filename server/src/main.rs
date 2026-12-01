@@ -300,7 +300,9 @@ fn main() {
         }
         Ok(Command::Password { settings }) => set_password(&settings_folder(settings, MachineKind::Linux)),
         // `false` until `cli.rs` reads `wickd token --people` (K-1).
-        Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name, false),
+        Ok(Command::Token { settings, scope, name, people }) => {
+            make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name, people)
+        }
         Ok(Command::Serve(serve)) => serve_forever(serve),
         Ok(Command::ApplyKept(serve, stage)) => apply_kept_once(serve, stage),
         Ok(Command::Check(serve)) => std::process::exit(check_once(&serve)),

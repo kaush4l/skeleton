@@ -757,9 +757,37 @@ fn a_tokens_row_says_whether_it_may_see_who_is_at_home() {
         }
         let page = call_service(&app, get("/c/admin-access").insert_header(("cookie", cookie.as_str())).to_request()).await;
         let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
-        let row = |name: &str| page.split("<tr").find(|r| r.contains(name)).unwrap_or_default().to_string();
+        let row = |name: &str| page.split("<tr").find(|r| r.contains(name)).and_then(|r| r.split("</tr>").next()).unwrap_or_default().to_string();
         assert!(row("family-helper").contains("who is at home"), "{}", row("family-helper"));
         assert!(!row("plain-helper").is_empty() && !row("plain-helper").contains("who is at home"), "{}", row("plain-helper"));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// K-1: the make-token form asks whether the token may see who is at home;
+/// a token made with the box ticked reads Devices, one made without is
+/// refused.
+#[test]
+fn a_token_made_with_the_people_box_reads_devices_and_one_without_is_refused() {
+    let (wick, folder) = wick("people-form");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let page = call_service(&app, get("/c/admin-access").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
+        assert!(page.contains("name=\"people\"") && page.contains("May see who is at home"), "the form asks");
+        for (name, people, status) in [("family-helper", "&people=on", StatusCode::OK), ("plain-helper", "", StatusCode::FORBIDDEN)] {
+            let made = post("/admin/token")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("name={name}&scope=read&password=copper+kettle+river+lamp{people}&csrf={csrf}"))
+                .to_request();
+            let made = String::from_utf8_lossy(&read_body(call_service(&app, made).await).await).into_owned();
+            let secret = made.split("<pre><code>").nth(1).and_then(|r| r.split("</code>").next()).unwrap_or_default().to_string();
+            assert!(!secret.is_empty(), "{name}: the token is shown once");
+            let read = get("/api/jobs/devices").insert_header(("authorization", format!("Bearer {secret}"))).to_request();
+            assert_eq!(call_service(&app, read).await.status(), status, "{name}");
+        }
     });
     let _ = std::fs::remove_dir_all(folder);
 }
