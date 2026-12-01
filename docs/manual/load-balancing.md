@@ -1,0 +1,172 @@
+# Load balancing
+
+Some routers have more than one road to the internet: the hotel's Wi-Fi and
+a phone plugged in by cable, say. Then the router has two choices.
+
+It can keep one road as a spare. Everything goes the first way; if that road
+disappears, everything moves to the spare, by itself. That is failover.
+
+Or it can share. Some new conversations (a video, a download, a web page) go
+one way, some the other. Each conversation stays on the road it started on,
+because a web page that suddenly arrives from a different address breaks.
+Never packet by packet: that would scramble every conversation.
+
+## How it really works
+
+- **Route costs.** Each uplink brings its own default route. The kernel uses
+  the one with the lowest metric (cost), and removes a route when its link
+  goes down; the next cheapest then carries everything at once. So failover is
+  just "give the preferred uplink the lowest cost". NetworkManager keeps each
+  uplink's cost in its profile (`ipv4.route-metric`; -1 means its default,
+  100 for a Wi-Fi uplink on the board).
+- **Sharing (per flow).** One more default route, cheaper than all, with
+  several next hops and a weight each (weighted ECMP:
+  `ip route replace default ... nexthop via A dev X weight 2 nexthop via B dev
+  Y weight 1`). The kernel picks a next hop per flow by hashing the packet's
+  addresses; with `net.ipv4.fib_multipath_hash_policy=1` it hashes the ports
+  too (layer 4), so flows between the same two machines spread as well. Each
+  flow stays on its hop (docs/standard.md O-03).
+- **What the kernel does not do.** It never tests an upstream: an uplink
+  whose link is up but whose internet is dead keeps its route. A real
+  failover then needs a health check that takes the route out (OpenWrt's
+  mwan3 tracks this way). That is the health checks job, which is not built
+  yet: health-checks will take over. Until then, this page runs the internet
+  check through each uplink and shows what it finds, but does not act on it.
+- **Address sharing and replies.** Each uplink shares the home network's
+  addresses with its own address (NAT), so a flow must keep its uplink; and
+  replies on the other uplink need the reverse-path check loose (the road
+  rules page says when it is strict).
+
+## The ways
+
+One way does this job today.
+
+### Route costs through NetworkManager
+
+Trade-off: simple and built from what is there: failover happens in the
+kernel the moment a link goes down, with nothing to install; an uplink whose
+link stays up while its internet is dead is not taken out until the health
+checks job exists, and a shared road must be planned again when an uplink's
+next router changes.
+
+- Needs: `nmcli` (`apt install network-manager`) and `ip`
+  (`apt install iproute2`).
+- Reads: NetworkManager's device list (cable ports and Wi-Fi radios it
+  manages, and their profiles), each profile's cost
+  (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric connection show <profile>`),
+  `ip -j -4 route show table all` (each uplink's road, and the shared road),
+  `/proc/sys/net/ipv4/fib_multipath_hash_policy`, and, only when you turn it
+  on, the internet check through each uplink.
+- A cable port that never had a cable has no profile yet, so its cost cannot
+  be set until it has one.
+
+The board has one uplink up (the hotel Wi-Fi, `wlx020000000a90`, cost 100)
+and two cable ports waiting without a cable (`end0`, `enx020000000e70`).
+
+## What this page shows
+
+- **The uplinks**: every cable port and Wi-Fi client, with its place in your
+  list and the cost it gets, what it is and its state, its road to the
+  internet now (next router and cost), and the internet check's answer. Then
+  which road carries the traffic now.
+- **How traffic is spread**: failover, or sharing with each uplink's weight;
+  whether ports count when spreading; and what the kernel does not do.
+- The settings form, what this way may read and change, what was read, and
+  this guide.
+
+## Settings
+
+### Uplinks, preferred first
+
+One uplink per line, the one you prefer first: `wlx020000000a90`, then
+`end0`. The first gets the lowest cost, each next one more. With sharing on,
+`end0 weight 2` gives that uplink two shares of the new conversations for
+every one share of a weight-1 uplink (weights 1 to 256). Empty: every cost
+stays as NetworkManager chose it. Expert note: WAN members, metric order,
+nexthop weights.
+
+### Share new conversations
+
+Off: the first uplink carries everything, the others wait as spares. On: new
+conversations are spread over every uplink in the list by weight, each one
+staying on its road. Needs at least two uplinks with a road to the internet
+now. An advanced switch: changing it is high impact. Expert note: weighted
+multipath default route, layer-4 hash.
+
+### Check each uplink's internet
+
+When on, each time this page is looked at the router asks the check address
+once through each uplink with a road to the internet, and shows which ones
+really reach it. That address learns the router's public addresses. Expert
+note: connectivity probe per WAN interface.
+
+### Uplink check address
+
+The web address each check asks; it must answer `204`, with no content
+(`http://connectivitycheck.gstatic.com/generate_204` unless you change it).
+Expert note: probe URL.
+
+### Cost of the first uplink
+
+The route cost the uplink you prefer gets (1 to 30000, 100 unless you change
+it). Expert note: parameter `first_uplink_cost`, `ipv4.route-metric`.
+
+### Cost added for each next uplink
+
+The second uplink costs this much more than the first, the third twice as
+much more (1 to 10000, 100 unless you change it). Expert note: parameter
+`uplink_cost_step`.
+
+### Cost of the shared road
+
+The cost of the one road over every uplink when sharing is on (50 unless you
+change it). It must be lower than the first uplink's cost, so it is used
+while it exists. Expert note: parameter `shared_road_cost`.
+
+### Longest each uplink check waits
+
+How long each internet check waits for an answer (1 to 15 seconds, 5 unless
+you change it). Expert note: parameter `uplink_check_seconds`.
+
+## Exactly what Apply does on the board
+
+Every step is **high impact**: it changes which uplink carries the traffic.
+
+For each listed uplink whose cost changes, one step:
+`nmcli connection modify <profile> ipv4.route-metric <cost>`, then, when it
+is connected, `nmcli device reapply <interface>` (the new cost without
+bringing it down). Undo sets the cost back as it was read (`''` puts back
+NetworkManager's default; whether nmcli 1.46 takes `''` for that is
+unverified on the board) and reapplies.
+
+Sharing on, one step: `sysctl -w net.ipv4.fib_multipath_hash_policy=1` (when
+it is not 1 already), then
+`ip route replace default proto static metric 50 nexthop via <gw> dev <if> weight <w> ...`.
+Undo: `ip route del default proto static metric 50` (or the shared road put
+back as it was), and the hash setting as it was.
+
+Sharing off, one step: `ip route del default proto static metric 50`; undo
+puts the road back exactly as it was read.
+
+What you notice: an uplink's connections may pause for a moment while its
+routes are made again; conversations moved to another uplink start again
+once.
+
+## Safety notes
+
+- Never per packet: each conversation stays on its uplink, so address
+  sharing and the far end see one address per conversation.
+- The shared road's next routers come from the uplinks' own roads as read;
+  if an uplink gets a new next router (a new DHCP answer), plan again.
+- Until health checks exist, an uplink with a dead upstream but a working
+  link keeps carrying its share: watch the internet check on this page.
+- Changing costs while away from home can move your own connection to the
+  router: the keep window puts everything back if you cannot press Keep.
+
+## Sources
+
+- ip-route(8) (multipath `nexthop ... weight`): https://man7.org/linux/man-pages/man8/ip-route.8.html
+- Kernel IP sysctls (`fib_multipath_hash_policy`, `rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
+- RFC 2991 and RFC 2992, multipath next-hop selection: https://www.rfc-editor.org/rfc/rfc2991.html and https://www.rfc-editor.org/rfc/rfc2992.html
+- OpenWrt mwan3 (the model for per-flow sharing with tracking): https://openwrt.org/docs/guide-user/network/wan/multiwan/mwan3
+- The research notes behind this chapter: `docs/research/networking-sources.md`, sections 8 and 13.

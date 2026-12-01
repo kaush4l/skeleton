@@ -77,19 +77,19 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | # | Job | Plain title | Expert term | Tier | Status | Impact | Batch |
 |---|---|---|---|---|---|---|---|
 | 1 | [wireless-network](#wireless-network) | Wireless network | Wi-Fi access point (hostapd) | T1 | in progress | high | 0 |
-| 2 | [home-network](#home-network) | Home network | LAN, Linux bridge | T2 | planned | high | 2 |
-| 3 | [uplink](#uplink) | Uplink | WAN | T1 | planned | high | 2 |
+| 2 | [home-network](#home-network) | Home network | LAN, Linux bridge | T2 | built | high | 2 |
+| 3 | [uplink](#uplink) | Uplink | WAN | T1 | built | high | 2 |
 | 4 | [address-pool](#address-pool) | Address pool | DHCP server, static leases | T2 | in progress | high | 0 |
 | 5 | [name-lookup](#name-lookup) | Name lookup | DNS forwarder/cache | T2 | built | high | 3 |
 | 6 | [blocklist](#blocklist) | Blocklist | DNS sinkhole | T2 | built | low | 3 |
 | 7 | [road-map](#road-map) | Road map | routing table, static routes | T3 | in progress | high | 0 |
-| 8 | [road-rules](#road-rules) | Road rules | policy routing | T3 | planned | high | 2 |
+| 8 | [road-rules](#road-rules) | Road rules | policy routing | T3 | built | high | 2 |
 | 9 | [gatekeeper](#gatekeeper) | Gatekeeper | zone firewall (nftables) | T3 (T2 "is it on") | built | high | 1 |
 | 10 | [address-sharing](#address-sharing) | Address sharing | NAT, masquerade | T3 | built | high | 1 |
 | 11 | [door-forwarding](#door-forwarding) | Door forwarding | port forwarding, DMZ, UPnP/PCP | T1 | built | high | 1 |
-| 12 | [tunnel](#tunnel) | Tunnel | VPN (WireGuard, Tailscale) | T2 | planned | high | 2 |
+| 12 | [tunnel](#tunnel) | Tunnel | VPN (WireGuard, Tailscale) | T2 | built | high | 2 |
 | 13 | [traffic-shaping](#traffic-shaping) | Traffic shaping | SQM (CAKE, fq_codel) | T2 | built | high | 3 |
-| 14 | [load-balancing](#load-balancing) | Load balancing | multi-WAN (mwan3 model) | T3 | planned | high | 2 |
+| 14 | [load-balancing](#load-balancing) | Load balancing | multi-WAN (mwan3 model) | T3 | built | high | 2 |
 | 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | planned | high | 4 |
 | 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | built | high | 3 |
 | 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | in progress | low | 0 |
@@ -99,7 +99,7 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 21 | [diagnostics](#diagnostics) | Diagnostics | ping, traceroute, lookup, doctor | T2 | built | low | 3 |
 | 22 | [system](#system) | System | hostname, time, status, logs, reboot | T1 | planned | high | 4 |
 | 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | partly built | high | 1 |
-| 24 | [ipv6](#ipv6) | Next-generation addresses | IPv6: RA, SLAAC, DHCPv6, PD, ULA | T2 | planned | high | 2 |
+| 24 | [ipv6](#ipv6) | Next-generation addresses | IPv6: RA, SLAAC, DHCPv6, PD, ULA | T2 | built | high | 2 |
 | 25 | [software](#software) | Software and updates | package and self-update | T1 | planned | high | 4 |
 | 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | planned | high | 4 |
 | 27 | [admin-access](#admin-access) | Admin access | login, listen, HTTPS, SSH, MCP tokens | T1 | planned | high | 4 |
@@ -132,7 +132,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### home-network
 
-**Home network** · LAN, Linux bridge · T2 · planned · impact high
+**Home network** · LAN, Linux bridge · T2 · built · impact high
 
 - **Issue.** Every home device, wired or Wi-Fi, has to live in one neighbourhood with the router so they can find each other and the router.
 - **DD-WRT today.** Setup > Basic Setup > Router IP [dd-index]; Setup > Networking (bridging, VLAN tagging, port setup, bonding) [dd-networking] [dd-portsetup] [dd-bonding]; Setup > Switch Config [dd-vlan].
@@ -150,11 +150,11 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** STP off (kernel default, unverified); `forward_delay` 15 s (about 30 s link-up delay when STP is on, networking §3); MTU 1500 (the bridge follows its smallest member).
 - **Impact.** High: a new router address or moving the admin's port cuts the admin off; devices keep old addresses until their leases end.
 - **Security.** N-01, N-02, N-04 (must not overlap the uplink 192.168.8.0/22, Docker 172.17–19.0.0/16, Tailscale 100.64.0.0/10, other networks), B-10, E-07. Never bridge the uplink into the home network (networking §3).
-- **Status.** Planned, batch 2. Readers exist: `programs/nmcli.rs`, `programs/ip.rs`.
+- **Status.** Built (batch 2): one way, NetworkManager bridge in shared mode (`packages/router/src/jobs/home_network/`), sections address (router address and size, with lock-out notice, E-07), members (shown), stp. The shared overlap check (N-04) is `packages/router/src/address_plan.rs`; a new address that strands the address pool's fixed addresses is refused. Not yet: adding or removing ports, vlans, the manual-addressing way.
 
 ### uplink
 
-**Uplink** · WAN: DHCP client, static, PPPoE, Wi-Fi client · T1 · planned · impact high
+**Uplink** · WAN: DHCP client, static, PPPoE, Wi-Fi client · T1 · built · impact high
 
 - **Issue.** The router itself needs a road onto the internet: a cable from the provider's box, a line that needs a login, or someone else's Wi-Fi (a hotel, a phone). If a sign-in page stands in the way, someone has to open it.
 - **DD-WRT today.** Setup > Basic Setup > WAN Connection Type (Static, DHCP, PPPoE, PPTP, L2TP, PPPoA, DSL modem bridge, tethering, mobile broadband …) [dd-index] [dd-ddwrt-c]; Setup > MAC Address Clone [dd-wanmac]; Wireless > Basic Settings radio modes Station/Repeater [dd-wlbasic]; Status > WAN [dd-st-inet].
@@ -176,7 +176,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** DHCP timeout 45 s (NM default, unverified); MTU 1500, PPPoE 1492 (RFC 2516); probe every 300 s (proposed); route metric per way (NM defaults, unverified).
 - **Impact.** High: switching uplinks drops the internet and any remote admin over a tunnel.
 - **Security.** A-05, A-08, B-07, F-04, F-06, F-07 (Wi-Fi and PPPoE passwords go into a 0600 keyfile, never onto an `nmcli` command line), I-03 (`accept_ra=2` on the uplink only), K-03 (probe URL and DHCP identifiers disclosed), E-07, L-09. Ignore DHCP option 121 routes unless needed (TunnelVision, networking §4). The board's uplink address is private and behind the hotel's NAT, so door-forwarding must say inbound cannot work.
-- **Status.** Planned, batch 2.
+- **Status.** Built (batch 2): two ways in `packages/router/src/jobs/uplink/`: cable (NM Ethernet profile, `nmcli connection modify`) and someone else's Wi-Fi (whole NM keyfile, mode 0600, password never on a command line, F-07; `guest-a9000` adopted). Sections kind, wifi (join), captive-portal (internet check through the uplink, off until the owner turns it on, K-03), status (signal, double NAT, DHCP option 121 warning, make-before-break notice). Not yet: PPPoE, mac-clone, MTU, scanning for networks.
 
 ### address-pool
 
@@ -269,7 +269,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### road-rules
 
-**Road rules** · policy routing (`ip rule`, tables, fwmark) · T3 · planned · impact high
+**Road rules** · policy routing (`ip rule`, tables, fwmark) · T3 · built · impact high
 
 - **Issue.** Sometimes one device should take a different road, such as only the TV going through a tunnel, while everything else goes the normal way.
 - **DD-WRT today.** Setup > Advanced Routing > Routing Policies; "Source Routing (PBR)" in Setup > Tunnels and the OpenVPN client [dd-routing] [dd-eop] [dd-mod-ovpncl].
@@ -286,7 +286,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** wick rule priorities 10000–19999 (proposed: clear of Tailscale's 5210–5270 and the defaults 32766/32767 in `ip-rule.json`); `rp_filter` 2 (loose) while rules exist (networking §8).
 - **Impact.** High.
 - **Security.** I-05, J-05, O-03, E-07. Foreign rules (Tailscale) are shown and never changed. Policy routing with marks is the TunnelVision defence (networking §11).
-- **Status.** Planned, batch 2.
+- **Status.** Built (batch 2): one way, `ip rule` (`packages/router/src/jobs/road_rules/`), wick's range 10000 to 19999 (parameters), sections rules, by-device (`from`, `in`), kill-switch ("else block": `unreachable` at the next number). Foreign rules (kernel, Tailscale) shown, never changed; marks sharing bits with another program's are refused (I-05). Not yet: rules in NM profiles (kept across restarts), marks set by nftables (gatekeeper), dns-policy.
 
 ### gatekeeper
 
@@ -356,7 +356,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### tunnel
 
-**Tunnel** · VPN: WireGuard, Tailscale, OpenVPN · T2 · planned · impact high
+**Tunnel** · VPN: WireGuard, Tailscale, OpenVPN · T2 · built · impact high
 
 - **Issue.** A private, locked road through the public internet: to reach home from outside, or to send traffic out somewhere else, without anyone on the way reading it.
 - **DD-WRT today.** Setup > Tunnels (WireGuard, EoIP, VXLAN; keys, peers, kill switch, PBR, split DNS, watchdog) [dd-eop]; Services > VPN (PPTP, OpenVPN server and client, SoftEther) [dd-pptp] [dd-mod-ovpn] [dd-mod-ovpncl] [dd-mod-softether]; Status > OpenVPN [dd-st-ovpn].
@@ -376,7 +376,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** MTU 1420 (wg-quick: route MTU − 80); listen port 51820 (convention; no protocol default); keepalive 25 s behind NAT (proposed).
 - **Impact.** High: a full tunnel on the router can cut remote admin and DNS.
 - **Security.** J-01, J-02, J-03, J-04, J-05, F-04, F-06, F-07, N-04 (allowed addresses and remote subnets must not overlap each other, the home network or 100.64.0.0/10), B-10, A-05, K-03.
-- **Status.** Planned, batch 2. Two ways now.
+- **Status.** Built (batch 2): two ways in `packages/router/src/jobs/tunnel/`: WireGuard through NetworkManager (one keyfile, mode 0600; private key from the kernel's random bytes via `od`, never shown; public key by X25519 in `keys.rs`, tested against RFC 7748) and Tailscale (`tailscale set`: exit node with LAN access, accept routes, routes offered). Full tunnel behind its own switch; peers' ranges checked for overlap (J-02, N-04). Not yet: pre-shared keys, a peer's config or QR shown once, handshake times (needs `wg`), openvpn.
 
 ### traffic-shaping
 
@@ -402,7 +402,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### load-balancing
 
-**Load balancing** · multi-WAN failover and per-flow sharing (mwan3 model) · T3 · planned · impact high
+**Load balancing** · multi-WAN failover and per-flow sharing (mwan3 model) · T3 · built · impact high
 
 - **Issue.** With two roads to the internet, the router can keep one as a spare or share the work, and stop using a road that has failed.
 - **DD-WRT today.** No multi-WAN page; only PPPoE Dual/MLPPP, bonding, and a VPN "Failover Member" [dd-ddwrt-c] [dd-eop] (parity-sources §5).
@@ -420,7 +420,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** sticky timeout 600 s and last resort `unreachable` (mwan3 defaults, networking §13); IPv6 failover only (proposed, networking §13); metered links never shared by default.
 - **Impact.** High.
 - **Security.** O-02, O-03, I-05 (`rp_filter` loose), K-03. The board has four possible uplinks (hotel Wi-Fi up; `end0` and `enx…` without cable; a Tailscale exit node), one up today.
-- **Status.** Planned, batch 2; uses the probe code from health-checks (batch 4).
+- **Status.** Built (batch 2): one way, route costs through NetworkManager (`packages/router/src/jobs/load_balancing/`): failover by metric, per-flow sharing (weighted multipath, layer-4 hash) as an advanced switch, never per packet; its own internet check per uplink (off until turned on). Needs health-checks (batch 4) to take an uplink with a dead upstream out (A23); until then it is shown, not acted on. Not yet: rules (which traffic uses which policy), sticky timeouts, IPv6.
 
 ### health-checks
 
@@ -625,7 +625,7 @@ Batch 0 = the writer already on these files (part 4).
 
 ### ipv6
 
-**Next-generation addresses** · IPv6: router advertisements, SLAAC, DHCPv6, prefix delegation, ULA · T2 · planned · impact high
+**Next-generation addresses** · IPv6: router advertisements, SLAAC, DHCPv6, prefix delegation, ULA · T2 · built · impact high
 
 - **Issue.** The newer, much longer addresses. The provider hands the router a block; the router announces a piece of it to each home network so devices make their own addresses, and keeps the door shut to strangers exactly as for old addresses.
 - **DD-WRT today.** Setup > IPv6 (type, prefix, DHCPv6 client and server, radvd, tunnel endpoint); Services > Dnsmasq IPv6 [dd-ipv6] [dd-mod-dhcpd].
@@ -644,7 +644,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** announced preferred lifetime ≤ 2700 s, valid ≤ 5400 s (RFC 9096); ask for a /56 (proposed; RFC 7084 WPD-2 "one /64 per network"); `accept_ra=2` on the uplink only (I-03).
 - **Impact.** High: every home device can get a global address; inbound IPv6 must already be denied (B-08).
 - **Security.** A-05, B-07, B-08, I-01, I-02, I-03, H-09. With no global IPv6 on the board's uplink, announcements must not offer a default router (RFC 7084 G-4, L-4).
-- **Status.** Planned, batch 2.
+- **Status.** Built (batch 2): one way, NM address plus NM's dnsmasq announcements (`packages/router/src/jobs/ipv6/`): a ULA /48 made once from random bits and kept, router lifetime 0 (G-4, L-4), lifetimes capped at 2700 s (RFC 9096), the drop-in checked with `dnsmasq --test` first; the page marks each RFC 7084 item met or not. The board's uplink offers no IPv6 prefix. Not yet: prefix delegation (WPD-1), deprecating an old prefix (L-13), pinholes.
 
 ### software
 

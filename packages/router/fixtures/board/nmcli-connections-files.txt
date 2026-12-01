@@ -1,0 +1,13 @@
+# synthetic: the real nmcli-connections.txt as `nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME connection show` would print it; the FILENAME column (where each profile is kept) was not recorded and is written by hand: profiles NetworkManager made for devices it does not manage live only in memory and have none
+wick-lan:5efa33c4-9941-492d-bf2e-bc0134d01416:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection
+guest-a9000:95fd8661-45de-4cb1-82af-a2202272fc7d:802-11-wireless:wlx020000000a90:yes:/etc/NetworkManager/system-connections/guest-a9000.nmconnection
+tailscale0:23ae4edf-bb46-480f-932b-41ac055eee0d:tun:tailscale0:yes:
+docker0:516ec509-55f4-495b-9aa9-276584b6b285:bridge:docker0:yes:
+lo:c707e735-08ee-4573-a678-82a30865898d:loopback:lo:yes:
+br-a64306831755:01840118-c1c0-4930-91d1-990b72a9c28a:bridge:br-a64306831755:yes:
+br-aee2f3cc9290:27eb8a69-97ed-4ed9-966a-1368eebd3d53:bridge:br-aee2f3cc9290:yes:
+Wired connection 1:e881caf2-0948-3f26-ae3e-afe7d5699538:802-3-ethernet::no:
+Wired connection 2:d159f32b-33c1-30be-8865-841b62b332ed:802-3-ethernet::no:
+guest-builtin:15ef79bf-cbcc-42cf-b782-63c8c59cf227:802-11-wireless::no:/etc/NetworkManager/system-connections/guest-builtin.nmconnection
+wick-hotspot-a9000:5ff1ad09-3d40-4e0d-8056-7e44ead5e6cb:802-11-wireless::no:/etc/NetworkManager/system-connections/wick-hotspot-a9000.nmconnection
+wick-hotspot-builtin:d4ec042b-54e5-404f-b78e-e488fd397af5:802-11-wireless::no:/etc/NetworkManager/system-connections/wick-hotspot-builtin.nmconnection

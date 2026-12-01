@@ -83,11 +83,11 @@ learners can look it up.
 | **door** | TCP/UDP port | A numbered way into a machine. Door forwarding puts up a sign that sends knocks on one door to a home device. |
 | **DMZ device** | DMZ host (catch-all DNAT) | The one home device that gets every knock no door takes; it faces the internet unguarded. |
 | **hairpin** | NAT loopback (RFC 4787 REQ-9) | Reaching a forwarded door from home by the router's outside address. |
-| **double NAT** | NAT behind NAT, carrier-grade NAT | Another router's NAT stands in front (the uplink's address is private, or in 100.64.0.0/10): knocks from the internet never arrive. |
+| **double NAT** | NAT behind NAT, carrier-grade NAT (a private RFC 1918 or shared RFC 6598 `100.64.0.0/10` uplink address) | Another router in front shares one internet address: the internet works, but knocks on doors from outside never arrive. |
 | **time window** | nftables `meta day` / `meta hour` | The days and the time span an access rule holds: `sun-thu 21:00-07:00`. |
 | **guest wall** | guest zone isolation table | The guest network's own table: guests reach DHCP, DNS and the internet, nothing else. |
 | **door forwarding** | port forwarding, DNAT, DMZ | A knock on one of the router's doors from outside is passed to one home device. |
-| **tunnel** | VPN (WireGuard) | A private, encrypted road between two places over the internet. |
+| **tunnel** | VPN (WireGuard, Tailscale) | A private, encrypted road between two places over the internet. |
 | **traffic shaping** | QoS, SQM, CAKE/fq_codel | Keeps the line from clogging so calls and games stay smooth while big downloads run. |
 | **load balancing** | multi-WAN, failover (mwan3) | Spread traffic over several uplinks, and stop using one that fails. |
 | **health checks** | ping/TCP/HTTP/DNS probes with up/down rules | Repeated small tests that say whether a link or a service is up. |
@@ -108,4 +108,16 @@ learners can look it up.
 | **ingress device** | IFB (`wick-ifb`), with an `ingress` qdisc and a `mirred` redirect | Linux can only queue what leaves, so traffic shaping sends what arrives through this device to slow it down there. |
 | **network doctor** | connectivity checks (access point, default route, resolver, connectivity check, double NAT) | The diagnostics page's own checks, each explained in plain words. |
 | **public name** | dynamic DNS (DDNS) host name | A name on the internet (`myhome.duckdns.org`) that a provider keeps pointing at the home's changing internet address. |
-| **double NAT** | NAT behind NAT (private RFC 1918 or shared RFC 6598 uplink address) | Another router in front shares one internet address; the internet works, but doors from outside cannot reach home. |
+| **address plan** | overlap detection between connected prefixes (standard N-04) | Which address blocks the router already uses; every job asks it before it claims another (`packages/router/src/address_plan.rs`). |
+| **internet check** | connectivity and captive-portal probe (HTTP 204) | One request through one uplink that tells "works", "a sign-in page is in the way" or "no answer". Off until the owner turns it on. |
+| **sign-in page** | captive portal (RFC 8952, 8910, 8908) | A page a hotel or café puts in front of the internet until someone accepts it. |
+| **make before break** | failover ordering | A second uplink carries the internet while the first is changed, so nothing drops. |
+| **cost** | route metric | Between two roads to the same place, the cheaper one is used. |
+| **shared road** | weighted multipath (ECMP) default route, per-flow hash | One road over several uplinks; each new conversation goes one way, by weight, and stays there. |
+| **rule number** | `ip rule` priority | Road rules are read in number order; wick's use only their own range (10000 to 19999). |
+| **else block** | kill switch (`unreachable` rule after a lookup) | A road rule's "stop it" when its road map has no road, so traffic never slips out another way. |
+| **local prefix** | ULA, unique local IPv6 prefix (RFC 4193) | The home's private IPv6 street name: `fd` and 40 random bits, made once and kept. |
+| **router announcement** | router advertisement (RFC 4861) | The router telling a network its IPv6 prefix, so devices make their own addresses (SLAAC). |
+| **other end** | peer (WireGuard) | One device at the far end of a tunnel, with its public key and the addresses it may use. |
+| **full tunnel** | AllowedIPs `0.0.0.0/0` / `::/0`, or an exit node | A tunnel that carries all the router's internet traffic; it needs its own switch. |
+| **exit node** | Tailscale exit node | Another Tailscale device the router's whole internet goes out through. |

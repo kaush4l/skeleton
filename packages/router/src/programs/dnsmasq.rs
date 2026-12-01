@@ -63,7 +63,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Step};
 
 use crate::net::{is_interface_name, mac_text, parse_mac, Cidr, DomainName, HostName, Mac};
-use crate::programs::{hostapd, ip, iw, nmcli};
+use crate::programs::{ip, iw, nmcli};
 
 pub const READ_LEASES: Allow = Allow::File { path: "/var/lib/NetworkManager/dnsmasq-*.leases" };
 pub const READ_OWN_LEASES: Allow = Allow::File { path: "/var/lib/wick-dnsmasq/*.leases" };
@@ -178,9 +178,7 @@ impl SharedHome {
     /// Bring the profile up again, then restart hostapd for each access
     /// point in the bridge (it puts the radio back into the bridge).
     pub fn restart_commands(&self) -> Vec<Command> {
-        let mut commands = vec![nmcli::bring_up(&self.profile)];
-        commands.extend(self.access_points.iter().map(|ap| hostapd::restart(ap)));
-        commands
+        nmcli::bring_up_bridge(&self.profile, &self.access_points)
     }
 
     /// Why a plan that needs the shared dnsmasq cannot be made, if it cannot.

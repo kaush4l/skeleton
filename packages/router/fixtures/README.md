@@ -26,8 +26,9 @@ file. Files for those, when present, are marked **synthetic** in their first lin
 
 ## Synthetic files
 
-Five files were written by hand, because reading the real ones needs root on the
-board (and two of them hold private values). Each says **synthetic** in its first line.
+These files were written by hand, because reading the real ones needs root on the
+board, the board does not run that way, or they were not recorded. Each says **synthetic** in its
+first line, except JSON and one-number files, which cannot hold a comment: this table is their mark.
 
 | File | Stands in for |
 |---|---|
@@ -36,6 +37,18 @@ board (and two of them hold private values). Each says **synthetic** in its firs
 | `nmcli-wick-lan.txt` | the `wick-lan` profile's address and pool settings, as `nmcli -t -f ... connection show wick-lan` prints them |
 | `nft-ruleset.json` | `nft -j list ruleset` (needs root): NetworkManager 1.46's shared-mode table for `br-wick` (`table ip nm-shared-br-wick`, as `src/core/nm-firewall-utils.c` writes it: masquerade for 10.77.0.0/24, and a forward chain that rejects traffic into or out of the bridge that is not its own), and iptables-nft tables from Docker (its bridges `docker0`, `br-a64306831755`, `br-aee2f3cc9290`) and Tailscale (`ts-input`, `ts-forward`, `ts-postrouting`), in the nftables JSON schema (`libnftables-json(5)`). JSON has no comments, so the first line's `metainfo` `release_name` says **SYNTHETIC** (nftables 1.0.9 calls itself "Old Doc Yak #3"); nft prints the whole answer on one line, the line breaks are ours |
 | `ss-tuanp.txt` | `ss -H -t -u -a -n -p` as root (process names need root): the listeners of the recorded `ss-tulpn.txt`, plus wickd on 10.77.0.1:8088 and 100.64.0.10:8088, the owner's phone (10.77.0.203) on the admin page, an SSH session over Tailscale from 100.71.1.33, and one connection of the router's own |
+| `nmcli-connections-files.txt` | the real `nmcli-connections.txt` as `nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME connection show` prints it; the FILENAME column is written by hand |
+| `nmcli-device-wlx020000000a90.txt` | `nmcli -t -f GENERAL.STATE,...,DHCP4 device show wlx020000000a90`, written from the real address, route and DNS fixtures |
+| `nmcli-guest-a9000.txt` | the uplink profile's plain fields (`nmcli -t -f connection.id,...,ipv4.dns connection show guest-a9000`); no secret |
+| `nmcli-guest-a9000-metric.txt` | the uplink profile's route cost (`ipv4.route-metric:-1`, NetworkManager's default) |
+| `nmcli-wick-lan-more.txt` | the home profile with spanning tree and IPv6 fields (`bridge.stp:yes`, `ipv6.method:disabled`) |
+| `od-random.txt` | 32 fixed "random" bytes from `od -A n -t x1 -N 32 /dev/urandom`, so tests can check what is made from them; never for a real machine |
+| `curl-generate-204.txt` | the internet check's answer when the internet works (`204 `) |
+| `ip-6-rule.json` | `ip -j -6 rule`: the kernel's IPv6 rules and Tailscale's (5210 to 5270), as on the IPv4 side |
+| `tailscale-status.json` | `tailscale status --json`, cut to the fields wick reads; its `_synthetic` field says so; the peer 100.71.1.33 is the one in table 52 |
+| `tailscale-prefs.json` | `tailscale debug prefs`, cut to the fields wick reads; its `_synthetic` field says so |
+| `proc-rp-filter-all.txt` | `/proc/sys/net/ipv4/conf/all/rp_filter`: `2` (loose, systemd's default) |
+| `proc-fib-multipath-hash-policy.txt` | `/proc/sys/net/ipv4/fib_multipath_hash_policy`: `0` (the kernel's default) |
 
 `ip-link-stats.json` (`ip -j -s link`) and `timedatectl.txt` (`timedatectl show`) are recorded, not synthetic.
 

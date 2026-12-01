@@ -23,10 +23,13 @@
 //!   interface names; writing files atomically).
 //! - [`firewall`]: the checked words every firewall job writes into its
 //!   nftables file (connection names, doors, protocols).
+//! - [`address_plan`]: which address blocks the router already uses, and
+//!   the one overlap check every job calls before it claims another.
 //!
 //! The package works without the server: `examples/look.rs` looks at the
 //! simulated board and proposes a change, in a few lines.
 
+pub mod address_plan;
 pub mod applier;
 pub mod concept;
 pub mod files;

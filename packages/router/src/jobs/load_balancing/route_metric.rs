@@ -1,0 +1,441 @@
+//! The route-cost way of balancing uplinks: each uplink's NetworkManager
+//! profile gets a route cost (metric), and sharing adds one weighted
+//! multipath road.
+//!
+//! In plain words: every uplink brings its own road to the internet. The
+//! kernel takes the cheapest road that exists, so giving the preferred
+//! uplink the lowest cost makes it the one used, and the others spares.
+//! When an uplink's link goes down, its road disappears and the next
+//! cheapest takes over by itself. Sharing adds one more road, cheaper than
+//! all, that leads over every uplink at once, each new conversation going
+//! one way by weight.
+//!
+//! What it reads: NetworkManager's device list (which interfaces could be
+//! uplinks, and their profiles), each profile's route cost
+//! (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric
+//! connection show <profile>`), the IPv4 routes (each uplink's road to the
+//! internet, and the shared road), the multipath hash setting
+//! (`/proc/sys/net/ipv4/fib_multipath_hash_policy`) and, when the owner
+//! turns it on, the internet check through each uplink.
+//!
+//! What Apply does: one step per uplink whose cost changes, `nmcli connection
+//! modify <profile> ipv4.route-metric <cost>` and, when it is connected,
+//! `nmcli device reapply <interface>` (the new cost without bringing it
+//! down); undo sets the cost back as it was read (`""` for NetworkManager's
+//! default) and reapplies. Sharing is one step: `sysctl -w
+//! net.ipv4.fib_multipath_hash_policy=1` (conversations told apart by ports
+//! too) and `ip route replace default proto static metric <cost> nexthop via
+//! <gw> dev <if> weight <w> ...`; undo deletes that road (or puts back the
+//! one that was there) and the hash setting as it was. Never per packet.
+
+use std::collections::BTreeMap;
+
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+
+use super::{cost, Hop, LoadBalancing, Seen, Settings, SharedRoad, UplinkNow, CHECK_SECONDS, SHARED_COST};
+use crate::programs::curl;
+use crate::programs::{ip, nmcli};
+
+/// The kernel's choice of what tells conversations apart for multipath:
+/// 0 addresses only, 1 addresses and ports.
+const HASH_POLICY: &str = "/proc/sys/net/ipv4/fib_multipath_hash_policy";
+
+pub const WAY: WayAbout = WayAbout {
+    job: "load-balancing",
+    id: "route-metric",
+    title: "Route costs through NetworkManager",
+    trade_off: "Simple and built from what is there: failover happens in the kernel the moment a link goes down, with nothing to install; an uplink whose link stays up while its internet is dead is not taken out until the health checks job exists, and a shared road must be planned again when an uplink's next router changes.",
+    reads: &[nmcli::READ_DEVICE_LIST, nmcli::READ_METRIC, ip::READ_ROUTES_V4, Allow::File { path: HASH_POLICY }, curl::READ_PROBE],
+    changes: &[
+        Change::high(
+            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.route-metric", "?"] },
+            "changes an uplink's cost: which uplink carries the traffic",
+        ),
+        Change::high(
+            Allow::Program { program: "nmcli", args: &["device", "reapply", "*"] },
+            "applies the new cost to a connected uplink without bringing it down; its routes are made again",
+        ),
+        Change::high(
+            Allow::Program { program: "ip", args: &["route", "replace", "default", "proto", "static", "metric", "*", "nexthop", "…"] },
+            "puts in the shared road over several uplinks: new conversations are spread over them",
+        ),
+        Change::high(
+            Allow::Program { program: "ip", args: &["route", "del", "default", "proto", "static", "metric", "*"] },
+            "removes the shared road: the cheapest uplink carries everything again",
+        ),
+        Change::high(
+            Allow::Program { program: "sysctl", args: &["-w", "net.ipv4.fib_multipath_hash_policy=*"] },
+            "chooses whether ports count when spreading conversations; open ones may move once",
+        ),
+    ],
+    needs: &[
+        Need { thing: Thing::Program("nmcli"), why: "sets each uplink's cost in its profile", install: "apt install network-manager" },
+        Need { thing: Thing::Program("ip"), why: "reads the roads and puts in the shared one", install: "apt install iproute2" },
+    ],
+    source: file!(),
+};
+
+pub struct RouteMetric;
+
+/// What only this way needs from the machine.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// Each candidate uplink's profile, by interface.
+    pub profiles: BTreeMap<String, String>,
+    /// Each profile's cost as read (`-1`: NetworkManager's default).
+    pub costs: BTreeMap<String, i64>,
+    /// Interfaces NetworkManager has connected now.
+    pub connected: Vec<String>,
+    /// The shared road this page made, if it is there.
+    pub shared: Option<SharedRoad>,
+}
+
+/// Interfaces that could be uplinks: cable ports and Wi-Fi radios
+/// NetworkManager manages (an access point it does not manage is not one).
+fn candidates(devices: &[nmcli::Device]) -> Vec<&nmcli::Device> {
+    devices.iter().filter(|d| (d.kind == "ethernet" || d.kind == "wifi") && d.state != "unmanaged").collect()
+}
+
+impl Way<LoadBalancing> for RouteMetric {
+    type Own = ();
+    type Facts = Facts;
+
+    fn about(&self) -> WayAbout {
+        WAY
+    }
+
+    fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Look> {
+        let mut looks = vec![nmcli::device_list(), ip::routes_v4(), Look::file(HASH_POLICY)];
+        looks.extend(facts.profiles.values().map(|profile| nmcli::show(nmcli::METRIC_FIELDS, profile)));
+        if settings.check_uplinks {
+            let checked = seen.uplinks.iter().filter(|u| u.gateway.is_some());
+            looks.extend(checked.map(|u| curl::probe(&u.interface, &settings.check_address, settings.tuning.get(&CHECK_SECONDS))));
+        }
+        looks
+    }
+
+    fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
+        let mut seen = Seen { source: "NetworkManager (nmcli), ip and the multipath hash setting".into(), ..Seen::default() };
+        let mut facts = Facts::default();
+        let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
+        let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
+        let defaults: Vec<&ip::Route> =
+            routes.iter().filter(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").collect();
+        for device in candidates(&devices) {
+            let road = defaults.iter().find(|r| r.dev.as_deref() == Some(device.interface.as_str()) && r.nexthops.is_empty());
+            if let Some(profile) = device.profile.clone().filter(|p| crate::jobs::uplink::cable::wifi_safe_name(p)) {
+                facts.profiles.insert(device.interface.clone(), profile);
+            }
+            if device.state == "connected" {
+                facts.connected.push(device.interface.clone());
+            }
+            let probe = curl::probe(&device.interface, &settings.check_address, settings.tuning.get(&CHECK_SECONDS));
+            seen.uplinks.push(UplinkNow {
+                interface: device.interface.clone(),
+                kind: if device.kind == "wifi" { "Wi-Fi".into() } else { "cable".into() },
+                state: device.state.clone(),
+                profile: device.profile.clone(),
+                gateway: road.and_then(|r| r.gateway.clone()),
+                metric: road.and_then(|r| r.metric),
+                configured: None,
+                internet: if settings.check_uplinks && answers.has(&probe) {
+                    curl::verdict(answers.get(&probe))
+                } else {
+                    Default::default()
+                },
+            });
+        }
+        for (interface, profile) in &facts.profiles {
+            match answers.get(&nmcli::show(nmcli::METRIC_FIELDS, profile)) {
+                Some(Answer::Text(text)) => {
+                    let cost = nmcli::parse_fields(text).get("ipv4.route-metric").and_then(|m| m.trim().parse::<i64>().ok());
+                    if let Some(cost) = cost {
+                        facts.costs.insert(profile.clone(), cost);
+                        if let Some(uplink) = seen.uplinks.iter_mut().find(|u| &u.interface == interface) {
+                            uplink.configured = Some(cost);
+                        }
+                    }
+                }
+                Some(Answer::Failed(why)) => seen.notes.push(format!("The cost of {profile} could not be read: {why}")),
+                _ => {}
+            }
+        }
+        let shared = defaults.iter().find(|r| r.protocol.as_deref() == Some("static") && !r.nexthops.is_empty());
+        facts.shared = shared.and_then(|r| {
+            let hop = |h: &ip::Nexthop| Some(Hop { interface: h.dev.clone()?, gateway: h.gateway.clone()?, weight: h.weight.unwrap_or(1) });
+            Some(SharedRoad { cost: r.metric.unwrap_or(0), hops: r.nexthops.iter().map(hop).collect::<Option<Vec<_>>>()? })
+        });
+        seen.shared = facts.shared.clone();
+        seen.hash_policy = answers.text(&Look::file(HASH_POLICY)).and_then(|t| t.trim().parse().ok());
+        if !seen.uplinks.iter().any(|u| u.gateway.is_some()) {
+            seen.notes.push("No uplink has a road to the internet now.".into());
+        }
+        (seen, facts)
+    }
+
+    fn in_use(&self, seen: &Seen, _facts: &Facts) -> bool {
+        !seen.uplinks.is_empty()
+    }
+
+    fn adopt(&self, _seen: &Seen, facts: &Facts) -> (Settings, ()) {
+        // An empty list leaves every cost as NetworkManager chose it, so the
+        // first start changes nothing. A shared road already there (only
+        // this way makes one) is kept, with its uplinks and weights.
+        let Some(road) = &facts.shared else { return (Settings::default(), ()) };
+        let member = |hop: &Hop| {
+            Some(super::Member { interface: crate::net::IfName::parse(&hop.interface).ok()?, weight: u16::try_from(hop.weight).ok()? })
+        };
+        (Settings { uplinks: road.hops.iter().filter_map(member).collect(), share: true, ..Settings::default() }, ())
+    }
+
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for member in &new.uplinks {
+            match facts.profiles.get(member.interface.as_str()) {
+                None => problems.push(Problem::about(
+                    "uplinks",
+                    format!("{} has no NetworkManager profile yet (a cable port gets one when a cable is first plugged in), so its cost cannot be set.", member.interface),
+                )),
+                Some(profile) if !facts.costs.contains_key(profile) => {
+                    problems.push(Problem::about("uplinks", format!("The cost of {profile} could not be read, so a change could not be undone exactly.")));
+                }
+                Some(_) => {}
+            }
+        }
+        problems
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
+        let mut steps = Vec::new();
+        for (place, member) in new.uplinks.iter().enumerate() {
+            let interface = member.interface.as_str();
+            let (Some(profile), wanted) = (facts.profiles.get(interface), cost(new, place)) else { continue };
+            let Some(&now) = facts.costs.get(profile) else { continue };
+            if now == wanted {
+                continue;
+            }
+            let modify = |value: String| {
+                Command::program_with("nmcli", ["connection", "modify", profile, "ipv4.route-metric", &value].map(String::from).to_vec())
+            };
+            let reapply = Command::program_with("nmcli", vec!["device".into(), "reapply".into(), interface.to_string()]);
+            let mut step =
+                Step::new(format!("Make {interface} uplink number {} (cost {wanted})", place + 1)).run(modify(wanted.to_string()));
+            let connected = facts.connected.iter().any(|c| c == interface);
+            if connected {
+                step = step.run(reapply.clone());
+            }
+            step = step.undo(modify(if now < 0 { String::new() } else { now.to_string() }));
+            if connected {
+                step = step.undo(reapply);
+            }
+            steps.push(
+                step.notice(format!(
+                    "{interface}'s routes are made again with the new cost; connections through it may pause for a moment."
+                )),
+            );
+        }
+        steps.extend(sharing(new, seen, facts));
+        Plan::new(steps)
+    }
+}
+
+/// The step that puts in, changes or removes the shared road.
+fn sharing(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
+    let hops: Vec<Hop> = if new.share {
+        let road = |m: &super::Member| seen.uplinks.iter().find(|u| u.interface == m.interface.as_str()).and_then(|u| u.gateway.clone());
+        new.uplinks
+            .iter()
+            .filter_map(|m| Some(Hop { interface: m.interface.to_string(), gateway: road(m)?, weight: u32::from(m.weight) }))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let wanted = (!hops.is_empty()).then(|| SharedRoad { cost: u32::try_from(new.tuning.get(&SHARED_COST)).unwrap_or(0), hops });
+    if wanted == facts.shared {
+        return None;
+    }
+    let replace = |road: &SharedRoad| {
+        let mut args: Vec<String> = ["route", "replace", "default", "proto", "static", "metric"].map(String::from).to_vec();
+        args.push(road.cost.to_string());
+        for hop in &road.hops {
+            args.extend([
+                "nexthop".into(),
+                "via".into(),
+                hop.gateway.clone(),
+                "dev".into(),
+                hop.interface.clone(),
+                "weight".into(),
+                hop.weight.to_string(),
+            ]);
+        }
+        Command::program_with("ip", args)
+    };
+    let delete = |cost: u32| {
+        Command::program_with("ip", ["route", "del", "default", "proto", "static", "metric", &cost.to_string()].map(String::from).to_vec())
+    };
+    let hash = |value: u8| Command::program_with("sysctl", vec!["-w".into(), format!("net.ipv4.fib_multipath_hash_policy={value}")]);
+    match (&wanted, &facts.shared) {
+        (Some(road), before) => {
+            let names: Vec<&str> = road.hops.iter().map(|h| h.interface.as_str()).collect();
+            let mut step = Step::new(format!("Share new conversations over {}", names.join(" and ")));
+            let hash_was = seen.hash_policy;
+            if hash_was != Some(1) {
+                step = step.run(hash(1));
+            }
+            step = step.run(replace(road));
+            step = match before {
+                Some(old) if old.cost == road.cost => step.undo(replace(old)),
+                Some(old) => step.undo(delete(road.cost)).undo(replace(old)),
+                None => step.undo(delete(road.cost)),
+            };
+            if let (Some(old), true) = (hash_was, hash_was != Some(1)) {
+                step = step.undo(hash(old));
+            }
+            Some(step.notice("New conversations are spread over the uplinks by weight, each one staying on its road; conversations already open keep theirs, or start again once."))
+        }
+        (None, Some(old)) => Some(
+            Step::new("Stop sharing: the cheapest uplink carries everything again")
+                .run(delete(old.cost))
+                .undo(replace(old))
+                .notice("Conversations that were on another uplink start again through the first one."),
+        ),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concept::Concept;
+    use crate::machine::Machine;
+    use crate::simulated::Simulated;
+    use wick_core::{Impact, Proposal};
+
+    fn adopted() -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
+        concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
+    }
+
+    fn shown(commands: &[Command]) -> Vec<String> {
+        commands.iter().map(Command::shown).collect()
+    }
+
+    #[test]
+    fn the_board_has_one_uplink_up_and_two_cable_ports_waiting() {
+        let concept = adopted();
+        assert!(concept.settings().contains("\"uplinks\": []"), "the first start changes nothing");
+        let page = concept.page().labels().join("\n");
+        for expected in [
+            "wlx020000000a90",
+            "via 192.168.8.1, cost 100",
+            "end0",
+            "cable, unavailable",
+            "Carrying the traffic now: wlx020000000a90",
+            "Failover",
+        ] {
+            assert!(page.contains(expected), "{expected} in {page}");
+        }
+        assert!(propose(&concept, &[]).plan().is_empty());
+    }
+
+    #[test]
+    fn listing_the_uplink_sets_its_cost_and_undo_puts_networkmanagers_default_back() {
+        let proposal = propose(&adopted(), &[("uplinks", "wlx020000000a90")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        assert_eq!(
+            shown(&step.commands),
+            ["nmcli connection modify guest-a9000 ipv4.route-metric 100", "nmcli device reapply wlx020000000a90"]
+        );
+        assert_eq!(shown(&step.undo), ["nmcli connection modify guest-a9000 ipv4.route-metric ''", "nmcli device reapply wlx020000000a90"]);
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn a_cable_port_that_never_had_a_cable_has_no_cost_to_set() {
+        let said: String = propose(&adopted(), &[("uplinks", "wlx020000000a90\nend0")]).problems().iter().map(|p| p.says.clone()).collect();
+        assert!(said.contains("end0 has no NetworkManager profile yet"), "{said}");
+    }
+
+    #[test]
+    fn the_internet_check_through_each_uplink_runs_only_when_on() {
+        let mut concept = adopted();
+        let text = concept.settings().replace("\"check_uplinks\": false", "\"check_uplinks\": true");
+        assert!(concept.load(&text).is_ok());
+        concept.look(&mut |way, look| Simulated::new().look(way, look));
+        assert!(concept.page().labels().contains(&"works"));
+    }
+
+    /// A board with a cable uplink too (hand-written answers).
+    fn two_uplinks(shared: bool) -> Concept {
+        let devices = "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:connected:wired-uplink\nwlp3s0:wifi:unmanaged:\n";
+        let mut routes = String::from(
+            r#"[{"dst":"default","gateway":"192.168.8.1","dev":"wlx020000000a90","protocol":"dhcp","metric":100,"flags":[]},{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":101,"flags":[]}"#,
+        );
+        if shared {
+            routes.push_str(r#",{"dst":"default","protocol":"static","metric":50,"flags":[],"nexthops":[{"gateway":"192.168.8.1","dev":"wlx020000000a90","weight":1,"flags":[]},{"gateway":"198.51.100.1","dev":"end0","weight":2,"flags":[]}]}"#);
+        }
+        routes.push(']');
+        let answer = move |way: &WayAbout, look: &Look| match look {
+            _ if look == &nmcli::device_list() => Answer::Text(devices.into()),
+            _ if look == &ip::routes_v4() => Answer::Text(routes.clone()),
+            _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => Answer::Text("ipv4.route-metric:-1\n".into()),
+            _ => Simulated::new().look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { answer.clone() });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    #[test]
+    fn sharing_spreads_conversations_by_weight_and_turns_on_the_port_hash() {
+        let typed = [("uplinks", "wlx020000000a90\nend0 weight 2"), ("share", "on")];
+        let proposal = propose(&two_uplinks(false), &typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = &proposal.plan().steps;
+        assert_eq!(steps.len(), 3, "two costs and the shared road");
+        assert_eq!(shown(&steps[1].commands)[0], "nmcli connection modify wired-uplink ipv4.route-metric 200");
+        assert_eq!(
+            shown(&steps[2].commands),
+            [
+                "sysctl -w net.ipv4.fib_multipath_hash_policy=1",
+                "ip route replace default proto static metric 50 nexthop via 192.168.8.1 dev wlx020000000a90 weight 1 nexthop via 198.51.100.1 dev end0 weight 2",
+            ]
+        );
+        assert_eq!(
+            shown(&steps[2].undo),
+            ["ip route del default proto static metric 50", "sysctl -w net.ipv4.fib_multipath_hash_policy=0"]
+        );
+        assert_eq!(proposal.impact(), Impact::High, "sharing is an advanced switch and moves traffic");
+    }
+
+    #[test]
+    fn turning_sharing_off_removes_the_road_and_undo_puts_it_back_as_it_was() {
+        let concept = two_uplinks(true);
+        assert!(concept.page().labels().join("\n").contains("end0 via 198.51.100.1 (weight 2)"));
+        let proposal = propose(&concept, &[("share", "off")]);
+        let step = proposal.plan().steps.last().cloned().unwrap_or_else(|| Step::new("none"));
+        assert_eq!(shown(&step.commands), ["ip route del default proto static metric 50"]);
+        assert_eq!(
+            shown(&step.undo),
+            ["ip route replace default proto static metric 50 nexthop via 192.168.8.1 dev wlx020000000a90 weight 1 nexthop via 198.51.100.1 dev end0 weight 2"]
+        );
+    }
+
+    #[test]
+    fn sharing_needs_two_working_uplinks() {
+        let said: String =
+            propose(&adopted(), &[("uplinks", "wlx020000000a90"), ("share", "on")]).problems().iter().map(|p| p.says.clone()).collect();
+        assert!(said.contains("at least two uplinks"), "{said}");
+    }
+}

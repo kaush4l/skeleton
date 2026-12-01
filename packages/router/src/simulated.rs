@@ -23,6 +23,7 @@ use std::sync::{Mutex, MutexGuard};
 use wick_core::{Answer, Command, Look, Thing, WayAbout};
 
 use crate::machine::{admit_command, admit_look, bytes_from_kib, Machine, ANSWER_LIMIT};
+use crate::programs::{curl, nmcli};
 
 /// The recorded outputs, by the exact command that printed them.
 const RECORDED: &[(&[&str], &str)] = &[
@@ -47,6 +48,52 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["timedatectl", "show"], include_str!("../fixtures/board/timedatectl.txt")),
     (&["resolvectl", "status"], include_str!("../fixtures/board/resolvectl.txt")),
     (&["tc", "-j", "qdisc", "show"], include_str!("../fixtures/board/tc-qdisc.json")),
+    // The synthetic ones say so in their first line, or in
+    // fixtures/README.md when the format has no comments (JSON).
+    (&["nmcli", "-t", "-f", nmcli::LIST_FIELDS, "connection", "show"], include_str!("../fixtures/board/nmcli-connections-files.txt")),
+    (&["nmcli", "-t", "-f", nmcli::DEVICE_LIST_FIELDS, "device"], include_str!("../fixtures/board/nmcli-devices.txt")),
+    (
+        &["nmcli", "-t", "-f", nmcli::DEVICE_FIELDS, "device", "show", "wlx020000000a90"],
+        include_str!("../fixtures/board/nmcli-device-wlx020000000a90.txt"),
+    ),
+    (
+        &["nmcli", "-t", "-f", crate::jobs::uplink::PROFILE_FIELDS, "connection", "show", "guest-a9000"],
+        include_str!("../fixtures/board/nmcli-guest-a9000.txt"),
+    ),
+    (&["iw", "dev", "wlx020000000a90", "link"], include_str!("../fixtures/board/iw-a9000-link.txt")),
+    (
+        &["nmcli", "-t", "-f", nmcli::HOME_FIELDS, "connection", "show", "wick-lan"],
+        include_str!("../fixtures/board/nmcli-wick-lan-more.txt"),
+    ),
+    (
+        &["nmcli", "-t", "-f", nmcli::METRIC_FIELDS, "connection", "show", "guest-a9000"],
+        include_str!("../fixtures/board/nmcli-guest-a9000-metric.txt"),
+    ),
+    (&["od", "-A", "n", "-t", "x1", "-N", "32", "/dev/urandom"], include_str!("../fixtures/board/od-random.txt")),
+    (&["tailscale", "status", "--json"], include_str!("../fixtures/board/tailscale-status.json")),
+    (&["tailscale", "debug", "prefs"], include_str!("../fixtures/board/tailscale-prefs.json")),
+    (&["ip", "-j", "-6", "rule"], include_str!("../fixtures/board/ip-6-rule.json")),
+    (
+        &[
+            "curl",
+            "--silent",
+            "--show-error",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            curl::WRITE_OUT,
+            "--max-redirs",
+            "0",
+            "--proto",
+            "=http,https",
+            "--max-time",
+            "5",
+            "--interface",
+            "wlx020000000a90",
+            curl::DEFAULT_URL,
+        ],
+        include_str!("../fixtures/board/curl-generate-204.txt"),
+    ),
 ];
 
 /// Files the pretend board starts with.
@@ -54,6 +101,8 @@ const STARTING_FILES: &[(&str, &str)] = &[
     ("/etc/hostapd/wlp3s0.conf", include_str!("../fixtures/board/hostapd-wlp3s0.conf")),
     ("/var/lib/NetworkManager/dnsmasq-br-wick.leases", include_str!("../fixtures/board/dnsmasq-br-wick.leases")),
     ("/etc/hostname", include_str!("../fixtures/board/hostname.txt")),
+    ("/proc/sys/net/ipv4/conf/all/rp_filter", include_str!("../fixtures/board/proc-rp-filter-all.txt")),
+    ("/proc/sys/net/ipv4/fib_multipath_hash_policy", include_str!("../fixtures/board/proc-fib-multipath-hash-policy.txt")),
 ];
 
 /// The pretend board.

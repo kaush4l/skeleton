@@ -38,6 +38,42 @@ pub fn stations(interface: &str) -> Look {
     Look::command("iw", &["dev", interface, "station", "dump"])
 }
 
+pub const READ_LINK: Allow = Allow::Program { program: "iw", args: &["dev", "*", "link"] };
+
+/// `iw dev <interface> link`: the network a Wi-Fi client is joined to, and
+/// how well it hears it.
+pub fn link(interface: &str) -> Look {
+    Look::command("iw", &["dev", interface, "link"])
+}
+
+/// What a Wi-Fi client is joined to, from `iw dev <if> link`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Link {
+    /// The access point's hardware address (BSSID).
+    pub access_point: String,
+    pub ssid: Option<String>,
+    pub frequency_mhz: Option<u32>,
+    pub signal_dbm: Option<i32>,
+}
+
+/// Read `Connected to <bssid> (on <if>)` and its `SSID:`, `freq:` and
+/// `signal:` lines. `Not connected.` (or anything else) is `None`.
+pub fn parse_link(text: &str) -> Option<Link> {
+    let first = text.lines().find(|l| l.starts_with("Connected to "))?;
+    let access_point = first.trim_start_matches("Connected to ").split_whitespace().next()?.to_lowercase();
+    let mut link = Link { access_point, ..Link::default() };
+    for line in text.lines().map(str::trim) {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        match key {
+            "SSID" => link.ssid = Some(value.trim().to_string()),
+            "freq" => link.frequency_mhz = value.trim().split('.').next().and_then(|f| f.parse().ok()),
+            "signal" => link.signal_dbm = first_signed(value),
+            _ => {}
+        }
+    }
+    Some(link)
+}
+
 /// One Wi-Fi interface from `iw dev`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Radio {
@@ -56,6 +92,13 @@ impl Radio {
     pub fn is_access_point(&self) -> bool {
         self.kind == "AP"
     }
+}
+
+/// The access points that are ports of `bridge`: radios in AP mode whose
+/// interface `ip -j addr` lists with that bridge as master.
+pub fn access_points_in(bridge: &str, interfaces: &[crate::programs::ip::Interface], radios: &[Radio]) -> Vec<String> {
+    let in_bridge = |name: &str| interfaces.iter().any(|i| i.ifname == name && i.master.as_deref() == Some(bridge));
+    radios.iter().filter(|r| r.is_access_point() && in_bridge(&r.interface)).map(|r| r.interface.clone()).collect()
 }
 
 /// One device joined to an access point.
@@ -164,6 +207,19 @@ mod tests {
             tx_bytes: Some(106_843_693),
         };
         assert_eq!(stations, [expected]);
+    }
+
+    #[test]
+    fn the_uplink_radio_hears_the_hotel_at_minus_63_dbm() {
+        let link = parse_link(&fixture("iw-a9000-link.txt"));
+        let expected = Link {
+            access_point: "02:00:00:00:00:0f".into(),
+            ssid: Some("Hotel-Guest".into()),
+            frequency_mhz: Some(5200),
+            signal_dbm: Some(-63),
+        };
+        assert_eq!(link, Some(expected));
+        assert_eq!(parse_link("Not connected.\n"), None);
     }
 
     #[test]

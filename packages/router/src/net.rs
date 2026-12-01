@@ -139,6 +139,60 @@ pub fn is_interface_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
 }
 
+/// An interface name that has passed [`is_interface_name`]: the only kind a
+/// setting may hold, because it ends up in commands and `/proc/sys` paths
+/// (docs/standard.md N-07). A hand-edited settings file with a bad one does
+/// not load.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct IfName(String);
+
+impl IfName {
+    pub fn parse(text: &str) -> Result<IfName, String> {
+        if is_interface_name(text) {
+            Ok(IfName(text.to_string()))
+        } else {
+            Err(format!(
+                "\"{}\" is not an interface name (1 to {IFNAMSIZ_MOST} letters, digits, ., _, - or @, not starting with -).",
+                text.chars().filter(|c| !c.is_control()).take(40).collect::<String>()
+            ))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Empty only when nothing was chosen yet (a default).
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Display for IfName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for IfName {
+    type Error = String;
+    /// The empty name is the default ("not chosen yet"), so it loads.
+    fn try_from(text: String) -> Result<IfName, String> {
+        if text.is_empty() {
+            Ok(IfName::default())
+        } else {
+            IfName::parse(&text)
+        }
+    }
+}
+
+impl From<IfName> for String {
+    fn from(name: IfName) -> String {
+        name.0
+    }
+}
+
 /// A device's host name, as DHCP hands it out: letters, digits and `-`,
 /// 1 to 63 bytes (`LABEL_MOST`, RFC 1035), not starting or ending with `-`
 /// (RFC 1123).
