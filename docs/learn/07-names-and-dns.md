@@ -89,9 +89,9 @@ a name at an address inside a home, it throws the answer away.
    192.168.8.1", **Questions leave the router** "readable on the way", **Names
    remembered** `150`, **Local domain** `home.arpa`, **Checks signatures** off.
 2. Read the card **Names that point inside the home (rebinding protection)**: "On (on
-   by default)". The table above says "off (wick has written no settings yet)": wick
-   has not written its own settings on this router yet, and the first plan you apply
-   carries the protection with it.
+   by default)". The table above says "not yet: on with the first plan (wick has written
+   no settings yet)": wick has not written its own settings on this router yet, and the
+   first plan you apply carries the protection with it.
 3. Turn on **Check signatures (DNSSEC)** and press **Check and show the plan**.
    Nothing is planned: with this way, signatures are checked only on answers from
    servers you choose. Go back, type `9.9.9.9` under **Name servers to ask**, and

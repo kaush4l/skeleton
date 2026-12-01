@@ -355,7 +355,10 @@ moves, devices keep their old addresses until they ask again
 (reconnect them), and this page stops answering at the old address. wickd
 listens only on the addresses `wickd.json` lists: add the new address there
 first, or come back through Tailscale, or the change is undone when the keep
-window ends.
+window ends. When only the size changes (`10.77.0.1/24` to `10.77.0.1/23`),
+the router stays where it is and this page keeps answering: the plan says the
+network grows, or, when it shrinks, that a device outside the smaller network
+must reconnect.
 
 ## Safety notes
 

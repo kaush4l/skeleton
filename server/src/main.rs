@@ -449,7 +449,7 @@ fn prepare(serve: &Serve, purpose: For) -> Result<Prepared, String> {
             let powers = serve.helper.clone().or_else(|| config.helper.clone()).map_or(Powers::Own, Powers::Helper);
             Box::new(Linux::new(powers, seconds(&TIME_LIMIT), bytes_from_kib(config.get(&ANSWER_LIMIT))))
         }
-        MachineKind::Simulated => simulated_machine()?,
+        MachineKind::Simulated => simulated_machine(&settings)?,
     };
     Ok(Prepared { settings, state, mode, config, machine })
 }
@@ -501,7 +501,7 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
 
 /// What a write that was cut short (a power cut between writing a file and
 /// renaming it into place, `no_links::write_without_links`) leaves behind.
-const HALF_WRITTEN: &str = ".wick-new";
+use wick_router::no_links::HALF_WRITTEN;
 
 /// Remove the half-written files in `folders` (not their subfolders): the
 /// finished file beside each is what wickd uses, and nothing else would
@@ -569,15 +569,17 @@ fn put_aside_unkeyed(path: &Path) {
 /// WB2-16). The board binary then holds no recorded fixtures and cannot
 /// start without a login (`--dev` needs the simulated machine).
 #[cfg(any(feature = "simulated", not(target_env = "musl")))]
-fn simulated_machine() -> Result<Box<dyn Machine>, String> {
+fn simulated_machine(settings: &Path) -> Result<Box<dyn Machine>, String> {
     // The showcase: the recorded board plus a little synthetic state (a
     // fixed address, answers to the diagnostics tools), each piece saying
     // so, so every page's path to a command shows from outside (BB2-04).
-    Ok(Box::new(wick_router::simulated::Simulated::showcase()))
+    // It reads `/etc/wick` from wickd's own settings folder, so a job that
+    // reads wickd's files (Backup) finds the ones this wickd keeps (UI-4).
+    Ok(Box::new(wick_router::simulated::Simulated::showcase().with_settings(settings)))
 }
 
 #[cfg(not(any(feature = "simulated", not(target_env = "musl"))))]
-fn simulated_machine() -> Result<Box<dyn Machine>, String> {
+fn simulated_machine(_settings: &Path) -> Result<Box<dyn Machine>, String> {
     Err("This wickd was built for the router: it has no simulated machine (and so no --dev). Build with --features simulated for one."
         .into())
 }

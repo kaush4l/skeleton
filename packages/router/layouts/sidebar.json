@@ -27,6 +27,7 @@
     "name-lookup.local_domain": "Local domain",
     "name-lookup.names_remembered": "Size of DNS query cache",
     "name-lookup.domain_servers": "Forwards",
+    "name-lookup.records": "DNS records",
     "name-lookup.dnssec": "DNSSEC",
     "system.hostname": "Hostname",
     "system.time_zone": "Timezone",
