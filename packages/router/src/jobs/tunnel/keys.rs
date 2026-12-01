@@ -11,10 +11,9 @@
 //! set); the public key is the X25519 function of the private key and the
 //! base point 9. Keys are written in base64 (RFC 4648), 44 characters. The
 //! router has no `wg` tool (and `wg show ... dump` would print private keys
-//! anyway), so the public key is worked out here: a Montgomery ladder over
-//! the field of integers modulo 2^255 - 19, as RFC 7748 section 5 writes it,
-//! with five 51-bit limbs per number and a constant-time swap. It is tested
-//! against RFC 7748's own test vectors.
+//! anyway), so the public key is worked out in wickd, by the audited
+//! `x25519-dalek` crate (architecture A27: no cryptography written by
+//! hand). The tests check it against RFC 7748's own test vectors.
 //!
 //! The random bytes come from the kernel (`programs/od.rs`). The private key
 //! type never prints itself (`{:?}` shows "(hidden)") and has no way to be
@@ -146,14 +145,12 @@ impl fmt::Debug for PrivateKey {
     }
 }
 
-/// The u-coordinate of Curve25519's base point: 9.
-const BASE_POINT: [u8; 32] = {
-    let mut point = [0u8; 32];
-    point[0] = 9;
-    point
-};
+/// The u-coordinate of Curve25519's base point: 9 (RFC 7748, section 4.1).
+const BASE_POINT: [u8; 32] = x25519_dalek::X25519_BASEPOINT_BYTES;
 
-/// Clear bits 0, 1, 2 and 255, set bit 254 (RFC 7748, decodeScalar25519).
+/// Clear bits 0, 1, 2 and 255, set bit 254 (RFC 7748, decodeScalar25519),
+/// as `wg genkey` does before it stores a private key. This is the key's
+/// format, not arithmetic: the X25519 function below clamps again by itself.
 fn clamp(mut k: [u8; 32]) -> [u8; 32] {
     k[0] &= 248;
     k[31] &= 127;
@@ -161,157 +158,15 @@ fn clamp(mut k: [u8; 32]) -> [u8; 32] {
     k
 }
 
-/// A number modulo p = 2^255 - 19, as five 51-bit limbs, lowest first.
-type Field = [u64; 5];
-
-const LIMB: u64 = (1 << 51) - 1;
-
 /// The X25519 function of RFC 7748, section 5.
+///
+/// Why a crate: cryptography is never written by hand in this project
+/// (architecture A27). A home-made curve can be right on every test vector
+/// and still leak the key through its timing; `x25519-dalek` is the dalek
+/// project's audited, constant-time, pure-Rust implementation, the one most
+/// Rust WireGuard code uses.
 pub fn x25519(scalar: [u8; 32], u: [u8; 32]) -> [u8; 32] {
-    let k = clamp(scalar);
-    let x1 = decode(&u);
-    let (mut x2, mut z2, mut x3, mut z3) = ([1, 0, 0, 0, 0], [0; 5], x1, [1, 0, 0, 0, 0]);
-    let mut swap = 0u64;
-    for t in (0..255).rev() {
-        let bit = u64::from((k[t / 8] >> (t % 8)) & 1);
-        swap ^= bit;
-        conditional_swap(&mut x2, &mut x3, swap);
-        conditional_swap(&mut z2, &mut z3, swap);
-        swap = bit;
-        let a = add(x2, z2);
-        let aa = square(a);
-        let b = sub(x2, z2);
-        let bb = square(b);
-        let e = sub(aa, bb);
-        let c = add(x3, z3);
-        let d = sub(x3, z3);
-        let da = mul(d, a);
-        let cb = mul(c, b);
-        x3 = square(add(da, cb));
-        z3 = mul(x1, square(sub(da, cb)));
-        x2 = mul(aa, bb);
-        z2 = mul(e, add(aa, mul_small(e, 121_665)));
-    }
-    conditional_swap(&mut x2, &mut x3, swap);
-    conditional_swap(&mut z2, &mut z3, swap);
-    encode(mul(x2, invert(z2)))
-}
-
-/// Little-endian bytes to limbs; the top bit is ignored (RFC 7748).
-fn decode(bytes: &[u8; 32]) -> Field {
-    let load = |at: usize| -> u64 {
-        let mut word = [0u8; 8];
-        word.copy_from_slice(&bytes[at..at + 8]);
-        u64::from_le_bytes(word)
-    };
-    [load(0) & LIMB, (load(6) >> 3) & LIMB, (load(12) >> 6) & LIMB, (load(19) >> 1) & LIMB, (load(24) >> 12) & LIMB]
-}
-
-/// Limbs to little-endian bytes, fully reduced modulo p.
-fn encode(h: Field) -> [u8; 32] {
-    let mut h = carry(h);
-    let mut q = (h[0] + 19) >> 51;
-    for limb in &h[1..] {
-        q = (limb + q) >> 51;
-    }
-    h[0] += 19 * q;
-    for i in 0..4 {
-        h[i + 1] += h[i] >> 51;
-        h[i] &= LIMB;
-    }
-    h[4] &= LIMB;
-    let words = [h[0] | (h[1] << 51), (h[1] >> 13) | (h[2] << 38), (h[2] >> 26) | (h[3] << 25), (h[3] >> 39) | (h[4] << 12)];
-    let mut out = [0u8; 32];
-    for (i, word) in words.iter().enumerate() {
-        out[i * 8..i * 8 + 8].copy_from_slice(&word.to_le_bytes());
-    }
-    out
-}
-
-/// Bring every limb back under 2^51 (plus a little in limb 0).
-fn carry(mut h: Field) -> Field {
-    for i in 0..4 {
-        h[i + 1] += h[i] >> 51;
-        h[i] &= LIMB;
-    }
-    h[0] += 19 * (h[4] >> 51);
-    h[4] &= LIMB;
-    h[1] += h[0] >> 51;
-    h[0] &= LIMB;
-    h
-}
-
-fn add(a: Field, b: Field) -> Field {
-    carry([a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3], a[4] + b[4]])
-}
-
-/// a - b, adding 4p first so no limb goes below zero.
-fn sub(a: Field, b: Field) -> Field {
-    const FOUR_P: Field = [0x1f_ffff_ffff_ffb4, 0x1f_ffff_ffff_fffc, 0x1f_ffff_ffff_fffc, 0x1f_ffff_ffff_fffc, 0x1f_ffff_ffff_fffc];
-    carry([a[0] + FOUR_P[0] - b[0], a[1] + FOUR_P[1] - b[1], a[2] + FOUR_P[2] - b[2], a[3] + FOUR_P[3] - b[3], a[4] + FOUR_P[4] - b[4]])
-}
-
-/// Schoolbook multiplication; 2^255 = 19 (mod p) folds the top half down.
-fn mul(a: Field, b: Field) -> Field {
-    let m = |x: u64, y: u64| u128::from(x) * u128::from(y);
-    let b19 = [0, b[1] * 19, b[2] * 19, b[3] * 19, b[4] * 19];
-    let r = [
-        m(a[0], b[0]) + m(a[1], b19[4]) + m(a[2], b19[3]) + m(a[3], b19[2]) + m(a[4], b19[1]),
-        m(a[0], b[1]) + m(a[1], b[0]) + m(a[2], b19[4]) + m(a[3], b19[3]) + m(a[4], b19[2]),
-        m(a[0], b[2]) + m(a[1], b[1]) + m(a[2], b[0]) + m(a[3], b19[4]) + m(a[4], b19[3]),
-        m(a[0], b[3]) + m(a[1], b[2]) + m(a[2], b[1]) + m(a[3], b[0]) + m(a[4], b19[4]),
-        m(a[0], b[4]) + m(a[1], b[3]) + m(a[2], b[2]) + m(a[3], b[1]) + m(a[4], b[0]),
-    ];
-    fold(r)
-}
-
-fn square(a: Field) -> Field {
-    mul(a, a)
-}
-
-fn mul_small(a: Field, n: u64) -> Field {
-    fold(a.map(|limb| u128::from(limb) * u128::from(n)))
-}
-
-/// Carry five wide limbs down to a field number.
-fn fold(r: [u128; 5]) -> Field {
-    let mut out = [0u64; 5];
-    let mut over: u128 = 0;
-    for (limb, wide) in out.iter_mut().zip(r) {
-        let t = wide + over;
-        *limb = (t as u64) & LIMB;
-        over = t >> 51;
-    }
-    let low = u128::from(out[0]) + over * 19;
-    out[0] = (low as u64) & LIMB;
-    out[1] += (low >> 51) as u64;
-    carry(out)
-}
-
-/// a^(p-2), which is 1/a modulo p (Fermat). p - 2 = 2^255 - 21 is public,
-/// so walking its bits leaks nothing.
-fn invert(a: Field) -> Field {
-    let mut exponent = [0xffu8; 32];
-    exponent[0] = 0xeb;
-    exponent[31] = 0x7f;
-    let mut result: Field = [1, 0, 0, 0, 0];
-    for bit in (0..255).rev() {
-        result = square(result);
-        if (exponent[bit / 8] >> (bit % 8)) & 1 == 1 {
-            result = mul(result, a);
-        }
-    }
-    result
-}
-
-/// Swap a and b when `swap` is 1, without a branch on it.
-fn conditional_swap(a: &mut Field, b: &mut Field, swap: u64) {
-    let mask = 0u64.wrapping_sub(swap);
-    for (x, y) in a.iter_mut().zip(b.iter_mut()) {
-        let t = mask & (*x ^ *y);
-        *x ^= t;
-        *y ^= t;
-    }
+    x25519_dalek::x25519(scalar, u)
 }
 
 #[cfg(test)]
@@ -331,6 +186,15 @@ mod tests {
         let scalar = hex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
         let u = hex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
         assert_eq!(x25519(scalar, u), hex("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"));
+    }
+
+    #[test]
+    fn x25519_matches_rfc_7748_section_5_2_second_vector_and_one_iteration() {
+        let scalar = hex("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
+        let u = hex("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
+        assert_eq!(x25519(scalar, u), hex("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957"));
+        // "After one iteration": k and u both start as the base point.
+        assert_eq!(x25519(BASE_POINT, BASE_POINT), hex("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"));
     }
 
     #[test]

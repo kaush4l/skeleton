@@ -9,9 +9,11 @@ license = "MIT OR Apache-2.0"
 
 # Exact pins (checked on crates.io 2026-11-30). Cargo.lock pins the rest.
 #
-# The dependency rule (docs/architecture.md, A12 and A13): core and the
-# router package depend on serde only (the router adds serde_json to read
-# `ip -j` output). The server adds actix-web and argon2, and nothing else.
+# The dependency rule (docs/architecture.md, A12, A13 and A27): core
+# depends on serde only; the router package adds serde_json (to read
+# `ip -j` output) and x25519-dalek (WireGuard public keys); the server adds
+# actix-web, argon2, blake2 and subtle, and nothing else. Every one is pure
+# Rust.
 [workspace.dependencies]
 wick-core = { path = "core" }
 wick-router = { path = "packages/router" }
@@ -31,6 +33,18 @@ argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "p
 # depends on this exact crate, so naming it adds no code to the build; a
 # SHA-256 crate would add one.
 blake2 = { version = "=0.11.0", default-features = false }
+# X25519 (RFC 7748): the WireGuard public key that belongs to the router's
+# private key. Cryptography is never written by hand here (A27): this is
+# the dalek project's audited, constant-time implementation, pure Rust.
+# Default features off: no precomputed tables (one key is worked out now
+# and then; the tables only cost size), no zeroize (the private key is
+# kept in wick's own type, which never prints or stores itself).
+x25519-dalek = { version = "=3.0.0", default-features = false }
+# Constant-time comparison of secrets (CSRF tokens). Already in the build
+# (x25519-dalek uses it), and written to stop the compiler from turning a
+# careful loop back into an early exit, which a home-made loop cannot
+# promise (A27).
+subtle = { version = "=2.6.1", default-features = false }
 
 # The board binary: small and fast. `panic` stays "unwind" on purpose: a
 # panic in one request then ends that request, not the daemon (and with it

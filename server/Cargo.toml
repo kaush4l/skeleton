@@ -18,3 +18,5 @@ serde_json = { workspace = true }
 argon2 = { workspace = true }
 # Chaining the journal's lines (BLAKE2b-256; already inside argon2).
 blake2 = { workspace = true }
+# Comparing secrets in constant time (already in the build, A27).
+subtle = { workspace = true }

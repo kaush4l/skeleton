@@ -106,7 +106,7 @@ fn dns_answer(server: &SocketAddr, name: &str, limit: Duration) -> Result<String
     let local: SocketAddr = if server.is_ipv4() { SocketAddr::from(([0, 0, 0, 0], 0)) } else { SocketAddr::from(([0u16; 8], 0)) };
     let socket = UdpSocket::bind(local).map_err(|e| e.to_string())?;
     socket.set_read_timeout(Some(limit)).map_err(|e| e.to_string())?;
-    let id = query_id();
+    let id = query_id()?;
     let query = dns_query(id, name).ok_or_else(|| format!("{name} cannot be written as a DNS question"))?;
     socket.send_to(&query, server).map_err(|e| e.to_string())?;
     let mut reply = [0u8; MOST_READ];
@@ -121,15 +121,17 @@ fn dns_answer(server: &SocketAddr, name: &str, limit: Duration) -> Result<String
     }
 }
 
-/// A query id nobody can guess in advance (a fresh one each time), so a
-/// stray or forged packet is not taken for the answer.
-fn query_id() -> u16 {
+/// A query id nobody can guess in advance (a fresh one each time, from the
+/// kernel's random source), so a stray or forged packet is not taken for
+/// the answer. Randomness only ever comes from the operating system: when
+/// `/dev/urandom` cannot be read, the probe fails instead of using the clock
+/// (a time-based id can be guessed, which is what spoofed answers need).
+fn query_id() -> Result<u16, String> {
     let mut bytes = [0u8; 2];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_err() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        bytes = (nanos as u16).to_be_bytes();
-    }
-    u16::from_be_bytes(bytes)
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("no random query id could be made (/dev/urandom: {e})"))?;
+    Ok(u16::from_be_bytes(bytes))
 }
 
 /// A DNS query (RFC 1035, 4.1): header with recursion desired, one

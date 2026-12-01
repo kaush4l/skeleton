@@ -376,7 +376,9 @@ fn hosts_text(names: &[&str]) -> String {
 }
 
 /// The size and a 64-bit FNV-1a hash of a text: enough to tell whether the
-/// blocklist file would change, without keeping megabytes in memory.
+/// blocklist file would change, without keeping megabytes in memory. Not a
+/// security check: a collision only means one rewrite is skipped, and the
+/// live file is root's; nothing trusts this number to prove anything.
 fn fingerprint(text: &str) -> (usize, u64) {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;

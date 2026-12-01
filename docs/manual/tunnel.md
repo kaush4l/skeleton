@@ -25,8 +25,9 @@ other end, so the other end can tell it is really talking to you.
 - **Keys.** A private key is 32 random bytes, clamped as X25519 (RFC 7748)
   needs; the public key is X25519 of the private key and the base point 9.
   Both are written in base64, 44 characters. This router has no `wg` tool,
-  and `wg show <if> dump` prints private keys anyway, so wick works out the
-  public key itself (tested against RFC 7748's test vectors).
+  and `wg show <if> dump` prints private keys anyway, so wickd works out the
+  public key with the audited `x25519-dalek` crate (wick never writes its
+  own cryptography), checked against RFC 7748's test vectors.
 - **Full and split tunnel.** A split tunnel carries only the listed ranges. A
   full tunnel (`0.0.0.0/0`, `::/0`, or a Tailscale exit node) carries all
   of the router's internet traffic; if the far end stops answering, the

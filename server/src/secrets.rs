@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
 use blake2::{Blake2b256, Digest};
+use subtle::ConstantTimeEq;
 
 /// `count` random bytes from the operating system.
 pub fn random_bytes(count: usize) -> Result<Vec<u8>, String> {
@@ -62,11 +63,11 @@ pub fn chain(previous: &str, text: &str) -> String {
 
 /// Do two secrets match? Every byte is compared, whatever the first
 /// difference; only the length (which is not secret) can end it early.
+/// The comparison is the `subtle` crate's, not a loop of our own: a
+/// compiler may turn a hand-written loop back into an early exit, and
+/// `subtle` is written so it cannot (architecture A27).
 pub fn same(expected: &[u8], given: &[u8]) -> bool {
-    if expected.len() != given.len() {
-        return false;
-    }
-    expected.iter().zip(given).fold(0u8, |difference, (a, b)| difference | (a ^ b)) == 0
+    bool::from(expected.ct_eq(given))
 }
 
 /// Hash a password (or token) with Argon2id and a fresh random salt.

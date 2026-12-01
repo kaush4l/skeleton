@@ -11,3 +11,6 @@ wick-core = { workspace = true }
 serde = { workspace = true }
 # Reads `ip -j` output (iproute2's JSON) and writes settings files.
 serde_json = { workspace = true }
+# The WireGuard public key from the router's private key (X25519, RFC
+# 7748), from an audited crate instead of our own arithmetic (A27).
+x25519-dalek = { workspace = true }
