@@ -33,9 +33,14 @@
 //!   finishes completely (settings saved and the undo record removed) or the
 //!   change is undone and the old settings stay: never a machine and a
 //!   settings file that disagree.
-//! - **After a crash or a panic** the undo record undoes the change. If
-//!   that cannot be done fully, applying stays off until the owner has
-//!   looked (the reason is on every page and in the journal).
+//! - **After a crash or a panic** (in an apply, a keep or an undo) the undo
+//!   record undoes the change, so the keeper never waits for a change
+//!   nobody holds. If that cannot be done fully, applying stays off until
+//!   the owner has looked (the reason is on every page and in the journal).
+//! - **Only a plan changes the machine.** Apply, keep and undo here are
+//!   the one road; the few other places in wickd that write on the machine
+//!   are named, with why, in the test
+//!   `only_a_plan_changes_the_machine_except_the_places_named_here`.
 //! - **The clock** (a schedule the owner approved, `schedule.rs`) applies
 //!   and keeps through the same path, as its own actor: only a plan the
 //!   owner approved when the line was made, and only in apply mode.
@@ -73,7 +78,7 @@ use wick_core::{
     Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
     UndoReason,
 };
-use wick_router::applier::{self, Applied, Pending, Recovery};
+use wick_router::applier::{self, Applied, Pending, Recovery, UndoReport};
 use wick_router::files::{read_own, write_private};
 use wick_router::journal::Journal;
 use wick_router::layout::{elsewhere, Layout};
@@ -86,6 +91,13 @@ use crate::secrets;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
+
+// A panic in an apply, a keep or an undo is caught here and the change is
+// undone from its record (`catch_unwind`), which needs panics to unwind.
+// Built with `panic = "abort"`, a bug would leave a change on the machine
+// with nobody waiting for Keep until the next start (research RQ-M3).
+#[cfg(panic = "abort")]
+compile_error!("wickd needs panic = \"unwind\": the lifecycle undoes a change after a panic (server/src/lifecycle.rs).");
 
 /// The most a job's settings file may be.
 const LONGEST_SETTINGS: u64 = 256 * 1024;
@@ -975,7 +987,18 @@ impl Lifecycle {
         }));
         match ran {
             Ok(Ok(applied)) => {
-                self.keeper.handle(Event::Applied { now })?;
+                if let Err(why) = self.keeper.handle(Event::Applied { now }) {
+                    // The keeper would not wait for Keep: undo at once, so no
+                    // change stays on the machine with nobody holding it
+                    // (research RQ-M3).
+                    let report = self.undo_guarded(applied, &format!("the keeper did not take it ({why})"));
+                    let _ = self.keeper.handle(Event::ApplyFailed);
+                    self.plans.clear();
+                    return Err(format!(
+                        "The change ran, but its keep window could not start ({why}), so it was undone. {}",
+                        said(&report)
+                    ));
+                }
                 let settings = planned.proposal.settings().to_string();
                 self.in_flight = Some(InFlight { applied, job: planned.job, settings, by, impact, approvals: planned.approvals });
                 self.plans.clear();
@@ -993,16 +1016,7 @@ impl Lifecycle {
             Err(_) => {
                 // A bug inside the apply: undo whatever ran, from the record
                 // on disk, the same way a restart would.
-                let _ = self.journal.note(plan_id, "the apply stopped on an internal error (a panic); undoing from the record");
-                let recovery = applier::recover(
-                    self.machine.as_ref(),
-                    &self.journal,
-                    &self.pending,
-                    &registry::find_way,
-                    "the apply stopped on an internal error",
-                );
-                let undone = matches!(&recovery, Recovery::Undone { report, .. } if report.complete());
-                self.after_recovery(recovery);
+                let undone = self.undo_from_the_record(plan_id, "the apply stopped on an internal error").is_some_and(|r| r.complete());
                 let _ = self.keeper.handle(Event::ApplyFailed);
                 self.plans.clear();
                 Err(if undone {
@@ -1035,7 +1049,12 @@ impl Lifecycle {
                 if flight.by.is_agent() {
                     self.agent_last_change = Some(now);
                 }
-                self.finish_keep(flight, by)
+                let (plan, job) = (flight.applied.plan().to_string(), flight.job.clone());
+                let before = self.concept(&job).map(|c| c.settings());
+                match catch_unwind(AssertUnwindSafe(|| self.finish_keep(flight, by))) {
+                    Ok(kept) => kept,
+                    Err(_) => self.keep_panicked(&plan, &job, before),
+                }
             }
             Order::UndoSteps(why) => {
                 self.undo_now(why, now);
@@ -1079,10 +1098,24 @@ impl Lifecycle {
         }
     }
 
+    /// Keep stopped on a panic. If its record is still there, the change is
+    /// undone from it and the old settings go back, so the machine and the
+    /// settings file agree; if the record was already removed, the keep had
+    /// finished saving and the change is kept.
+    fn keep_panicked(&mut self, plan: &str, job: &str, before: Option<String>) -> Result<String, String> {
+        self.forget_looks();
+        let Some(report) = self.undo_from_the_record(plan, "the keep stopped on an internal error") else {
+            return Ok("Kept, but wickd hit an internal error after saving; the journal has the details.".to_string());
+        };
+        if let Some(before) = before {
+            let _ = self.save(job, &before);
+        }
+        Err(format!("Not kept: wickd hit an internal error while keeping, so the change was undone from its record. {}", said(&report)))
+    }
+
     fn keep_failed(&mut self, flight: InFlight, why: &str) -> String {
         let _ = self.journal.note(flight.applied.plan(), &format!("could not be kept: {why}"));
-        let report =
-            applier::undo(self.machine.as_ref(), &self.journal, &self.pending, flight.applied, &format!("it could not be kept: {why}"));
+        let report = self.undo_guarded(flight.applied, &format!("it could not be kept: {why}"));
         self.forget_looks();
         let back = if report.complete() {
             "The change was undone instead, so the machine and its settings agree.".to_string()
@@ -1146,7 +1179,7 @@ impl Lifecycle {
         if flight.by.is_agent() {
             self.agent_last_change = Some(now);
         }
-        let report = applier::undo(self.machine.as_ref(), &self.journal, &self.pending, flight.applied, &why.says());
+        let report = self.undo_guarded(flight.applied, &why.says());
         let _ = self.keeper.handle(Event::Undone);
         self.forget_looks();
         if report.complete() {
@@ -1154,6 +1187,45 @@ impl Lifecycle {
         } else {
             format!("Undone, but some undo commands failed: {}", report.failures.join(" "))
         }
+    }
+
+    /// Undo an applied change; a panic on the way is caught and the change
+    /// is undone from its record instead (research RQ-M3), so the keeper
+    /// never waits for a change nobody holds.
+    fn undo_guarded(&mut self, applied: Applied, why: &str) -> UndoReport {
+        let plan = applied.plan().to_string();
+        let (machine, journal, pending) = (self.machine.as_ref(), &self.journal, &self.pending);
+        match catch_unwind(AssertUnwindSafe(|| applier::undo(machine, journal, pending, applied, why))) {
+            Ok(report) => report,
+            Err(_) => self
+                .undo_from_the_record(&plan, "the undo stopped on an internal error")
+                .unwrap_or_else(|| UndoReport { failures: vec!["There was no undo record to finish it from.".to_string()] }),
+        }
+    }
+
+    /// After a panic in the middle of a change: undo whatever ran from the
+    /// record on disk, the way a restart would. `None` when there was no
+    /// record. When undo cannot finish (or panics again), applying stays
+    /// off until the owner has looked, with the reason on every page.
+    fn undo_from_the_record(&mut self, plan_id: &str, why: &str) -> Option<UndoReport> {
+        let _ = self.journal.note(plan_id, &format!("{why} (a panic); undoing from the record"));
+        let (machine, journal, pending) = (self.machine.as_ref(), &self.journal, &self.pending);
+        let recovered = catch_unwind(AssertUnwindSafe(|| applier::recover(machine, journal, pending, &registry::find_way, why)));
+        let Ok(recovery) = recovered else {
+            let says = format!(
+                "Apply is off: undoing plan {plan_id} stopped on an internal error twice, so the machine may not be as it was. Check it (the journal lists every command), then start wickd again: the next start undoes it from its record."
+            );
+            let _ = self.journal.note(plan_id, &says);
+            self.blocked = Some(says.clone());
+            return Some(UndoReport { failures: vec![says] });
+        };
+        let report = match &recovery {
+            Recovery::Nothing => None,
+            Recovery::Undone { report, .. } => Some(UndoReport { failures: report.failures.clone() }),
+            Recovery::Unrecoverable { why, .. } => Some(UndoReport { failures: vec![why.clone()] }),
+        };
+        self.after_recovery(recovery);
+        report
     }
 
     /// Save a job's settings file (owner-only) and give the job the new
@@ -1198,6 +1270,15 @@ impl Lifecycle {
 
     pub fn recent(&self, count: usize) -> Vec<String> {
         self.journal.recent(count)
+    }
+}
+
+/// How an undo went, in a sentence.
+fn said(report: &UndoReport) -> String {
+    if report.complete() {
+        "Every undo command ran.".to_string()
+    } else {
+        format!("Some undo commands failed: {}", report.failures.join(" "))
     }
 }
 
@@ -2013,5 +2094,98 @@ mod tests {
         let before_the_change = order.run();
         t.life.take_look(before_the_change, secs(3));
         assert!(!t.life.looked.contains_key("wireless-network"), "the next page reads the machine again");
+    }
+
+    /// The simulated board, except that the machine hits a bug on any
+    /// command once `broken` is set (after the apply ran).
+    struct BreaksLater {
+        board: Simulated,
+        broken: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Machine for BreaksLater {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, asking: &WayAbout, look: &Look) -> Answer {
+            self.board.look(asking, look)
+        }
+        fn run(&self, asking: &WayAbout, command: &Command) -> Result<String, String> {
+            if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+                panic!("a bug in the machine");
+            }
+            self.board.run(asking, command)
+        }
+        fn has(&self, thing: &Thing) -> bool {
+            self.board.has(thing)
+        }
+    }
+
+    /// Research RQ-M3: an undo that stops on a panic does not leave the
+    /// keeper waiting for a change nobody holds: the change is undone from
+    /// the record, and the next change can be applied.
+    #[test]
+    fn a_panic_during_undo_leaves_the_keeper_and_the_change_in_flight_agreeing() {
+        let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let machine = BreaksLater { board: Simulated::new(), broken: Arc::clone(&broken) };
+        let mut t = start_with("panic-undo", rules(Mode::Apply), Box::new(machine));
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+        broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        let undone = catch_unwind(AssertUnwindSafe(|| t.life.undo(Actor::Owner, secs(3))));
+        assert!(undone.is_ok(), "the panic does not leave the lifecycle");
+        assert_eq!(t.life.keeper.plan().is_some(), t.life.in_flight.is_some(), "the keeper and the change in flight agree");
+        broken.store(false, std::sync::atomic::Ordering::SeqCst);
+        let again = propose_channel(&mut t, Actor::Owner);
+        let applied = t.life.apply(&again, Actor::Owner, secs(4));
+        assert!(
+            applied.is_ok() || t.life.blocked().is_some(),
+            "either the next change runs, or applying is off with the reason: {applied:?}"
+        );
+    }
+
+    /// Research RQ-M3, the rule: only a plan changes the machine, through
+    /// this file (apply, undo, recover), and the root helper carries out
+    /// what a plan asks. Every other place in wickd that runs a command or
+    /// writes a file on the machine is named here with why; a new one fails
+    /// this test until it is named, or (better) made a plan. The places
+    /// marked "to move" are owned by other files; their change is in
+    /// docs/judging/b1-lifecycle.md, "Needs from others".
+    #[test]
+    fn only_a_plan_changes_the_machine_except_the_places_named_here() {
+        const NAMED: &[(&str, &str)] = &[
+            ("boot.rs", "to move: puts back a kept firewall table at boot, one command at a time, outside a plan"),
+            ("health.rs", "to move: writes the health checks' results file on every due round, outside a plan"),
+            ("listen.rs", "writes the admin page's own names file at start (wickd's file, not a job's)"),
+            ("new_end.rs", "removes a new tunnel end's one-time file once the owner has seen it"),
+            ("schedule.rs", "removes the timer file of a timetable line that is gone"),
+            ("helper.rs", "the root helper: runs what a plan asked, after checking it against the way's declaration"),
+            ("helper_files.rs", "the root helper's machine, which answers the helper"),
+        ];
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "lifecycle.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            // Tests may change a simulated machine however they like.
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
+            let changes = |line: &&str| {
+                let line = line.trim_start();
+                !line.starts_with("//")
+                    && (line.contains("machine.run(")
+                        || line.contains("machine().run(")
+                        || ["applier::apply(", "applier::undo(", "applier::recover("].iter().any(|call| line.contains(call)))
+            };
+            if code.lines().any(|line| changes(&line)) {
+                found.push(name);
+            }
+        }
+        found.sort();
+        let mut named: Vec<String> = NAMED.iter().map(|(file, _)| file.to_string()).collect();
+        named.sort();
+        assert_eq!(found, named, "a file changes the machine outside a plan: make it a plan, or name it here with why");
     }
 }
