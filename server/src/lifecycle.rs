@@ -222,6 +222,74 @@ struct InFlight {
     approvals: Vec<Approval>,
 }
 
+/// The last change that was undone, and why (research RQ-M5): kept as a
+/// value, so a page asks the lifecycle rather than reading the journal's
+/// sentences back. Kept in memory: the first one after a start is the
+/// undo of a change the stop left un-kept, if there was one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastUndo {
+    pub plan: String,
+    pub job: String,
+    /// When, as the journal writes its time (UTC, `journal::utc_timestamp`).
+    pub when: String,
+    pub cause: UndoCause,
+    /// Every undo command ran.
+    pub complete: bool,
+}
+
+/// Why a change was undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoCause {
+    /// Someone pressed Undo, or an agent or wickd itself called it.
+    Asked(Actor),
+    /// Nobody pressed Keep within the keep window, this many seconds.
+    NoKeepInTime { window_seconds: u64 },
+    /// A step failed while applying, so what had run went back at once.
+    StepFailed,
+    /// Keep could not finish (the settings not saved, the record not
+    /// removed), so the change went back instead.
+    KeepFailed,
+    /// An apply, keep or undo stopped on an internal error (a panic); the
+    /// change was undone from its record.
+    Panicked,
+    /// wickd stopped before anyone pressed Keep; the next start undid it.
+    StoppedBeforeKeep,
+}
+
+impl UndoCause {
+    /// Undone without the owner asking: the pages tell the owner about it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the door lane's pages.rs and main.rs read it, off the journal's words (RQ-M5); this goes when they do"
+        )
+    )]
+    pub fn by_itself(self) -> bool {
+        !matches!(self, UndoCause::Asked(Actor::Owner))
+    }
+
+    /// Why, in the journal's words ("undo, because ...").
+    pub fn says(self) -> String {
+        match self {
+            UndoCause::Asked(who) => format!("{} asked to undo it", who.says()),
+            UndoCause::NoKeepInTime { window_seconds } => format!("nobody pressed Keep within {window_seconds} seconds"),
+            UndoCause::StepFailed => "a step failed".to_string(),
+            UndoCause::KeepFailed => "it could not be kept".to_string(),
+            UndoCause::Panicked => "wickd stopped on an internal error in the middle of the change".to_string(),
+            UndoCause::StoppedBeforeKeep => "wickd stopped before anyone pressed Keep".to_string(),
+        }
+    }
+
+    fn of(why: UndoReason, by: Option<Actor>) -> UndoCause {
+        match (why, by) {
+            (UndoReason::NoKeepInTime { window_seconds }, _) => UndoCause::NoKeepInTime { window_seconds },
+            (UndoReason::Asked { .. }, Some(by)) => UndoCause::Asked(by),
+            (UndoReason::Asked { .. }, None) => UndoCause::Asked(Actor::Owner),
+        }
+    }
+}
+
 /// What applying did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -315,6 +383,8 @@ pub struct Lifecycle {
     /// in the background once wickd listens ([`Lifecycle::adopt_one`]), so
     /// the first start asks the machine nothing before it serves (BD-06).
     unadopted: Vec<String>,
+    /// The last change undone, and why ([`Lifecycle::last_undo`]).
+    last_undo: Option<LastUndo>,
 }
 
 /// How long the pages reuse "wick's guard runs" (or not) before reading
@@ -403,6 +473,7 @@ impl Lifecycle {
             left_out: Vec::new(),
             guard_seen: None,
             unadopted: Vec::new(),
+            last_undo: None,
         };
         let recovery = applier::recover(
             life.machine.as_ref(),
@@ -491,10 +562,12 @@ impl Lifecycle {
     fn after_recovery(&mut self, recovery: Recovery) {
         match recovery {
             Recovery::Nothing => {}
-            Recovery::Undone { plan, report } if report.complete() => {
+            Recovery::Undone { plan, job, report } if report.complete() => {
                 eprintln!("wickd: plan {plan} was applied but never kept; it was undone.");
+                self.remember_undo(&plan, &job, UndoCause::StoppedBeforeKeep, true);
             }
-            Recovery::Undone { plan, report } => {
+            Recovery::Undone { plan, job, report } => {
+                self.remember_undo(&plan, &job, UndoCause::StoppedBeforeKeep, false);
                 let says = format!(
                     "Apply is off: plan {plan} was undone after a stop, but some undo commands failed ({}). The machine may not be as it was; check it (the journal lists every command), then start wickd again.",
                     report.failures.join(" ")
@@ -601,6 +674,25 @@ impl Lifecycle {
     /// The keep window, in whole seconds, for sentences that name it.
     pub fn keep_seconds(&self) -> u64 {
         self.keeper.window().as_secs()
+    }
+
+    /// The last change that was undone, and why (research RQ-M5): what the
+    /// pages' "undone by itself" notice and `wickd apply-kept` read, instead
+    /// of matching the journal's sentences.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the door lane's pages.rs and main.rs read it, off the journal's words (RQ-M5); this goes when they do"
+        )
+    )]
+    pub fn last_undo(&self) -> Option<&LastUndo> {
+        self.last_undo.as_ref()
+    }
+
+    fn remember_undo(&mut self, plan: &str, job: &str, cause: UndoCause, complete: bool) {
+        let when = wick_router::journal::utc_timestamp(std::time::SystemTime::now());
+        self.last_undo = Some(LastUndo { plan: plan.to_string(), job: job.to_string(), when, cause, complete });
     }
 
     /// Why applying is off until the owner has looked, if it is.
@@ -992,6 +1084,7 @@ impl Lifecycle {
                     // change stays on the machine with nobody holding it
                     // (research RQ-M3).
                     let report = self.undo_guarded(applied, &format!("the keeper did not take it ({why})"));
+                    self.remember_undo(plan_id, &planned.job, UndoCause::KeepFailed, report.complete());
                     let _ = self.keeper.handle(Event::ApplyFailed);
                     self.plans.clear();
                     return Err(format!(
@@ -1006,6 +1099,7 @@ impl Lifecycle {
             }
             Ok(Err(failure)) => {
                 let _ = self.keeper.handle(Event::ApplyFailed);
+                self.remember_undo(plan_id, &planned.job, UndoCause::StepFailed, failure.undo.complete());
                 let back = if failure.undo.complete() {
                     "Everything that had run was undone.".to_string()
                 } else {
@@ -1057,7 +1151,7 @@ impl Lifecycle {
                 }
             }
             Order::UndoSteps(why) => {
-                self.undo_now(why, now);
+                self.undo_now(why, None, now);
                 Err("Too late: the time to keep ran out, so the change was undone.".into())
             }
             _ => Ok(String::new()),
@@ -1115,7 +1209,9 @@ impl Lifecycle {
 
     fn keep_failed(&mut self, flight: InFlight, why: &str) -> String {
         let _ = self.journal.note(flight.applied.plan(), &format!("could not be kept: {why}"));
+        let plan = flight.applied.plan().to_string();
         let report = self.undo_guarded(flight.applied, &format!("it could not be kept: {why}"));
+        self.remember_undo(&plan, &flight.job, UndoCause::KeepFailed, report.complete());
         self.forget_looks();
         let back = if report.complete() {
             "The change was undone instead, so the machine and its settings agree.".to_string()
@@ -1134,7 +1230,7 @@ impl Lifecycle {
             }
         }
         match self.keeper.handle(Event::Undo { who: by.says() })? {
-            Order::UndoSteps(why) => Ok(self.undo_now(why, now)),
+            Order::UndoSteps(why) => Ok(self.undo_now(why, Some(by), now)),
             _ => Ok(String::new()),
         }
     }
@@ -1143,7 +1239,7 @@ impl Lifecycle {
     /// go of what can no longer be used.
     pub fn tick(&mut self, now: Duration) {
         if let Ok(Order::UndoSteps(why)) = self.keeper.handle(Event::Tick { now }) {
-            self.undo_now(why, now);
+            self.undo_now(why, None, now);
         }
         self.let_go(now);
     }
@@ -1171,7 +1267,8 @@ impl Lifecycle {
         self.plans.retain(|p| !too_old(p));
     }
 
-    fn undo_now(&mut self, why: UndoReason, now: Duration) -> String {
+    /// Undo the change in flight; `by`: who asked, when someone did.
+    fn undo_now(&mut self, why: UndoReason, by: Option<Actor>, now: Duration) -> String {
         let Some(flight) = self.in_flight.take() else {
             let _ = self.keeper.handle(Event::Undone);
             return "There was nothing to undo.".into();
@@ -1179,7 +1276,9 @@ impl Lifecycle {
         if flight.by.is_agent() {
             self.agent_last_change = Some(now);
         }
-        let report = self.undo_guarded(flight.applied, &why.says());
+        let (plan, job, cause) = (flight.applied.plan().to_string(), flight.job, UndoCause::of(why, by));
+        let report = self.undo_guarded(flight.applied, &cause.says());
+        self.remember_undo(&plan, &job, cause, report.complete());
         let _ = self.keeper.handle(Event::Undone);
         self.forget_looks();
         if report.complete() {
@@ -1219,12 +1318,15 @@ impl Lifecycle {
             self.blocked = Some(says.clone());
             return Some(UndoReport { failures: vec![says] });
         };
-        let report = match &recovery {
-            Recovery::Nothing => None,
-            Recovery::Undone { report, .. } => Some(UndoReport { failures: report.failures.clone() }),
-            Recovery::Unrecoverable { why, .. } => Some(UndoReport { failures: vec![why.clone()] }),
+        let (report, job) = match &recovery {
+            Recovery::Nothing => (None, None),
+            Recovery::Undone { report, job, .. } => (Some(UndoReport { failures: report.failures.clone() }), Some(job.clone())),
+            Recovery::Unrecoverable { why, .. } => (Some(UndoReport { failures: vec![why.clone()] }), None),
         };
         self.after_recovery(recovery);
+        if let (Some(report), Some(job)) = (&report, job) {
+            self.remember_undo(plan_id, &job, UndoCause::Panicked, report.complete());
+        }
         report
     }
 
@@ -2187,5 +2289,41 @@ mod tests {
         let mut named: Vec<String> = NAMED.iter().map(|(file, _)| file.to_string()).collect();
         named.sort();
         assert_eq!(found, named, "a file changes the machine outside a plan: make it a plan, or name it here with why");
+    }
+
+    /// Research RQ-M5: the last undo is a typed value with its cause, so a
+    /// page reads it rather than matching the journal's English.
+    #[test]
+    fn the_last_undo_is_kept_as_a_value_with_its_cause() {
+        let mut t = start("last-undo", Mode::Apply, Simulated::new());
+        assert!(t.life.last_undo().is_none());
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
+        t.life.tick(secs(92));
+        let Some(last) = t.life.last_undo().cloned() else { panic!("the undo is kept") };
+        assert_eq!((last.plan.as_str(), last.job.as_str()), (plan.as_str(), "wireless-network"));
+        assert_eq!(last.cause, UndoCause::NoKeepInTime { window_seconds: 90 });
+        assert!(last.complete && last.cause.by_itself() && !last.when.is_empty());
+        let again = propose_channel(&mut t, Actor::Owner);
+        assert!(t.life.apply(&again, Actor::Owner, secs(93)).is_ok());
+        assert!(t.life.undo(Actor::Owner, secs(94)).is_ok());
+        assert_eq!(t.life.last_undo().map(|u| u.cause), Some(UndoCause::Asked(Actor::Owner)));
+        assert!(t.life.last_undo().is_some_and(|u| !u.cause.by_itself()), "the owner's own undo is not news to the owner");
+        // A change left un-kept by a stop is undone at the next start, and said so.
+        let third = propose_channel(&mut t, Actor::Owner);
+        assert!(t.life.apply(&third, Actor::Owner, secs(95)).is_ok());
+        let pending = Pending::in_file(t.folder.join("state/pending-apply.json"), LIMIT);
+        let layouts = wick_router::layout::built_in(&registry::all_ids()).unwrap_or_default();
+        let Ok(restarted) = Lifecycle::start(
+            Box::new(Simulated::new()),
+            t.folder.join("settings"),
+            Journal::in_memory(),
+            pending,
+            layouts,
+            rules(Mode::Apply),
+        ) else {
+            panic!("the restart")
+        };
+        assert_eq!(restarted.last_undo().map(|u| (u.plan.clone(), u.cause)), Some((third, UndoCause::StoppedBeforeKeep)));
     }
 }

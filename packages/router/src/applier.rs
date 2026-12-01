@@ -183,8 +183,8 @@ pub const RECORD_ANSWERS: u64 = 4;
 pub enum Recovery {
     /// No change was waiting for Keep.
     Nothing,
-    /// A change nobody kept was undone; how that went.
-    Undone { plan: String, report: UndoReport },
+    /// A change nobody kept was undone; which job's, and how that went.
+    Undone { plan: String, job: String, report: UndoReport },
     /// A record was there but could not be used. It was moved to `kept_at`
     /// (never overwritten), and nothing was undone.
     Unrecoverable { why: String, kept_at: PathBuf },
@@ -350,7 +350,7 @@ pub fn recover(
         Ok((record, about, others)) => {
             let applied = Applied { plan: record.plan.clone(), about, others, done: record.done };
             let report = undo(machine, journal, pending, applied, why);
-            Recovery::Undone { plan: record.plan, report }
+            Recovery::Undone { plan: record.plan, job: record.job, report }
         }
         Err(problem) => {
             let kept_at = pending.unrecovered_path().unwrap_or_else(|| path.clone());
@@ -573,7 +573,7 @@ mod tests {
         let find = |job: &str, way: &str| (job == "test" && way == "test").then_some(TEST);
         let recovered =
             recover(&board, &journal, &Pending::in_file(record.clone(), LIMIT), &find, "wickd stopped before anyone pressed Keep");
-        assert!(matches!(recovered, Recovery::Undone { ref plan, ref report } if plan == "p-1" && report.complete()));
+        assert!(matches!(recovered, Recovery::Undone { ref plan, ref report, .. } if plan == "p-1" && report.complete()));
         assert_eq!(board.file(CONF), before, "the old file is back");
         assert!(!record.exists(), "the record is gone once undone");
         assert!(journal.recent(100).join("\n").contains("wickd stopped before anyone pressed Keep"));
