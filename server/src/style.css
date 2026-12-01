@@ -89,7 +89,10 @@
   /* Things you type in. */
   --field-fill: var(--well-tint);
   --field-edge: var(--control);
-  --field-radius: var(--radius-control);
+  /* What sits in a card shares its centre: the card's corner less its
+     padding, never under the control radius (10 at a desk, 14 on a
+     phone). */
+  --field-radius: max(var(--radius-control), calc(var(--card-radius) - var(--card-pad)));
   --field-height: 40px;
   --field-width: 34rem;
 
@@ -168,7 +171,7 @@ h1 {
   line-height: var(--title-leading);
   letter-spacing: var(--title-tracking);
   font-weight: var(--title-weight);
-  margin: 6px 2px 2px;
+  margin: 6px 0 2px;
 }
 /* A card's name: the 22 / 20 step; a heading inside a card: 17. */
 h2 {
@@ -299,7 +302,7 @@ header.top::before { background: var(--bar-rim) }
   width: 28px;
   height: 28px;
   flex: none;
-  border-radius: 9px;
+  border-radius: 10px;
   corner-shape: var(--corner);
   background:
     radial-gradient(circle at 30% 70%, var(--on-accent) 0 3px, transparent 3.6px),
@@ -403,7 +406,7 @@ header.top::before { background: var(--bar-rim) }
       form.prefs:popover-open { opacity: 0; scale: 1; translate: 0 24px }
     }
     /* A handle at its top says it is a sheet. */
-    form.prefs[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
+    form.prefs[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
   }
 }
 form.prefs::backdrop, nav.menu.simple::backdrop { background: rgb(0 0 0 / var(--scrim, .32)) }
@@ -535,7 +538,7 @@ nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent
     flex-direction: column;
     gap: 2px;
     padding: 5px 4px 4px;
-    border-radius: 29px;
+    border-radius: 999px;
     white-space: nowrap;
     font-size: var(--caption);
     font-weight: 500;
@@ -605,7 +608,7 @@ nav.menu.tabs { display: grid; gap: 10px; justify-items: start }
   flex-wrap: wrap;
   gap: 2px;
   padding: 4px;
-  border-radius: 22px;
+  border-radius: 999px;
   background: var(--bar-fill);
   -webkit-backdrop-filter: var(--bar-filter);
   backdrop-filter: var(--bar-filter);
@@ -614,7 +617,7 @@ nav.menu.tabs { display: grid; gap: 10px; justify-items: start }
 .subtabs a { min-height: 34px; padding: 0 12px; color: var(--accent); font-size: var(--small); letter-spacing: var(--small-tracking) }
 .subtabs li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--accent); font-weight: 600; view-transition-name: wick-subtab }
 nav.menu ul.parts { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 0 4px; font-size: var(--small); letter-spacing: var(--small-tracking) }
-nav.menu.tabs ul.parts { border-radius: 18px; padding: 3px }
+nav.menu.tabs ul.parts { border-radius: 999px; padding: 3px }
 nav.menu ul.parts a { display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border-radius: 999px; color: var(--accent) }
 
 /* The side menu (the LuCI order): a glass panel of folding sections. */
@@ -638,7 +641,7 @@ nav.sidebar summary, nav.simple summary {
   gap: 8px;
   min-height: 38px;
   padding: 0 10px;
-  border-radius: 12px;
+  border-radius: 10px;
   font-weight: 600;
   cursor: pointer;
   user-select: none;
@@ -649,7 +652,7 @@ nav.sidebar li > a {
   align-items: center;
   min-height: 38px;
   padding: 6px 10px 6px 14px;
-  border-radius: 12px;
+  border-radius: 10px;
   color: var(--text);
   transition: background-color var(--hover-ms) var(--ease-out);
 }
@@ -657,7 +660,7 @@ nav.sidebar li.current > a { background: var(--lens); box-shadow: var(--lens-sha
 nav.sidebar ul.parts { display: grid; gap: 0; padding: 2px 0 4px 14px }
 nav.sidebar ul.parts a { min-height: 32px; padding: 0 10px }
 nav.sidebar ul.after, nav.simple ul.after { margin-top: 6px; padding: 6px 0 0; border-top: 1px solid var(--hairline) }
-nav.sidebar ul.after a, nav.simple ul.after a { display: flex; align-items: center; min-height: 38px; padding: 0 10px; border-radius: 12px }
+nav.sidebar ul.after a, nav.simple ul.after a { display: flex; align-items: center; min-height: 38px; padding: 0 10px; border-radius: 10px }
 
 /* Simple's menu: every section folding its pages, as plain rows inside one
    piece of glass (glass never sits on glass). It is a popover: from 1024 px
@@ -726,7 +729,7 @@ nav.simple ul.after:empty { display: none }
       nav.menu.simple:popover-open { opacity: 0; translate: 0 24px }
     }
     /* A handle at its top says it is a sheet. */
-    nav.menu.simple[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
+    nav.menu.simple[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
   }
 }
 
@@ -754,6 +757,11 @@ details::details-content {
   transition: block-size var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete;
 }
 details[open]::details-content { block-size: auto }
+
+/* One left edge for words: a page's title, the lines between its cards
+   and its folds' names start where the words in a card start. */
+main .column:not(.card *) > :is(h1, p) { margin-inline: calc(var(--card-pad) + 1px) }
+main .column:not(.card *) > .row { padding-inline: calc(var(--card-pad) + 1px) }
 
 /* Layout primitives */
 
@@ -847,7 +855,7 @@ details.fold[open] > summary { margin-bottom: 4px }
 .column > details.fold { margin-top: 0 }
 .column > details.fold + details.fold { margin-top: calc(-1 * var(--gap-md)) }
 .column > details.fold:last-child { border-bottom: 1px solid var(--hairline) }
-.column > details.fold > summary { min-height: 48px; padding-inline: 2px; color: var(--text); font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600 }
+.column > details.fold > summary { min-height: 48px; padding-inline: calc(var(--card-pad) + 1px); color: var(--text); font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600 }
 .column > details.fold > summary::before { color: var(--muted) }
 .column > details.fold[open] > .card { margin-bottom: var(--gap-md) }
 
@@ -866,7 +874,7 @@ dl.metrics .metric {
   gap: 6px;
   min-width: 0;
   padding: 11px 13px 12px;
-  border-radius: 16px;
+  border-radius: var(--field-radius);
   corner-shape: var(--corner);
   background: var(--tile-fill);
   box-shadow: inset 0 0 0 1px var(--hairline);
@@ -1223,7 +1231,7 @@ details.help[open] > summary { background: var(--accent); color: var(--on-accent
   gap: 6px;
   margin-top: 8px;
   padding: 12px 14px;
-  border-radius: 14px;
+  border-radius: var(--field-radius);
   background: rgb(var(--accent-rgb) / .07);
   box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / .18);
 }
@@ -1467,7 +1475,7 @@ svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--received) }
 }
 
 /* A QR code stays black on white, so a phone can read it. */
-.qr { justify-self: start; padding: 14px; border-radius: 18px; background: #fff; box-shadow: var(--card-shadow) }
+.qr { justify-self: start; padding: 14px; border-radius: var(--field-radius); background: #fff; box-shadow: var(--card-shadow) }
 .qr svg { display: block; width: min(260px, 70vw); height: auto }
 
 /* Tiles for numbers a job measures (metrics): add `tiles` to a row of
@@ -1630,7 +1638,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 /* Corners: continuous where the browser can draw them (a squircle's
    corner looks smaller, so it gets a larger radius). */
 @supports (corner-shape: squircle) {
-  :root { --radius-card: 30px; --radius-bar: 34px; --radius-sheet: 38px; --radius-control: 15px }
+  :root { --radius-card: 30px; --radius-bar: 34px; --radius-sheet: 34px }
   .card, nav.menu.simple, nav.menu.sidebar, form.prefs, pre { corner-shape: var(--corner) }
 }
 
@@ -1654,7 +1662,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     margin-top: 6px;
     padding: 6px;
     border: 1px solid var(--bar-edge);
-    border-radius: 18px;
+    border-radius: 14px;
     background: var(--bar-fill);
     -webkit-backdrop-filter: var(--bar-filter);
     backdrop-filter: var(--bar-filter);
@@ -1672,7 +1680,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   select option {
     min-height: 38px;
     padding: 6px 12px;
-    border-radius: 11px;
+    border-radius: 10px;
     gap: 8px;
     color: var(--text);
   }

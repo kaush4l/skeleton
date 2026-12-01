@@ -2293,6 +2293,27 @@ mod tests {
         }
     }
 
+    /// UX-22: one set of corners (6 for code, 10 for rows, the inner one
+    /// for what sits in a card, the card's, the bar's, a capsule), the
+    /// inner one concentric with its card; and one left edge for every
+    /// line of words on a page, the card text's.
+    #[test]
+    fn one_set_of_corners_and_one_left_edge() {
+        let css = minify(STYLE);
+        for value in css.split("border-radius:").skip(1).filter_map(|v| v.split([';', '}']).next()).map(str::trim) {
+            assert!(
+                ["0", "6px", "10px", "14px", "999px", "50%", "inherit"].contains(&value) || value.starts_with("var(--"),
+                "a corner of {value}"
+            );
+        }
+        assert!(rules_for(":root")
+            .replace(' ', "")
+            .contains("--field-radius:max(var(--radius-control),calc(var(--card-radius)-var(--card-pad)))"));
+        let words = rules_for("main .column:not(.card *) > :is(h1, p)").replace(' ', "");
+        assert!(words.contains("margin-inline:calc(var(--card-pad)+1px)"), "{words}");
+        assert!(rules_for("main .column:not(.card *) > .row").replace(' ', "").contains("padding-inline:calc(var(--card-pad)+1px)"));
+    }
+
     /// UX-5: the bar floats with the same gap all round, its ends on the
     /// cards' edges, and never cuts a tool: where room is short a mode badge
     /// is one word, its sentence kept for screen readers and in its title.

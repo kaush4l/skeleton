@@ -226,7 +226,10 @@ pub struct Sizes {
 /// The corners, from small to large.
 #[derive(Debug, PartialEq)]
 pub struct Radii {
-    /// A box you type in, a select, a code block.
+    /// The least corner of what sits in a card (a box you type in, a
+    /// select, a code block, a tile, a row of a menu): the stylesheet makes
+    /// it concentric with its card, the card's corner less its padding,
+    /// never under this.
     pub control: f32,
     /// A card.
     pub card: f32,
@@ -301,7 +304,7 @@ pub struct TypeScale {
 }
 
 pub const SIZES: Sizes = Sizes {
-    radius: Radii { control: 12.0, card: 22.0, bar: 26.0, sheet: 30.0 },
+    radius: Radii { control: 10.0, card: 22.0, bar: 26.0, sheet: 30.0 },
     gap_xs: 4.0,
     gap_sm: 8.0,
     gap_md: 16.0,
