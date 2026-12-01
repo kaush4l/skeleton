@@ -284,8 +284,9 @@ pub struct Lifecycle {
     said: Arc<Said>,
     journal: Journal,
     pending: Pending,
-    keeper: Keeper,
-    in_flight: Option<InFlight>,
+    /// core's keep rules, holding the one change in flight while it waits
+    /// for Keep: the only record of it (research RQ-M3, P-1).
+    keeper: Keeper<InFlight>,
     plans: Vec<Planned>,
     /// How plans ended that ran or were decided (kept, saved, undone,
     /// failed, turned down), newest last; at most [`ENDINGS_KEPT`].
@@ -392,7 +393,6 @@ impl Lifecycle {
             journal,
             pending,
             keeper,
-            in_flight: None,
             plans: Vec::new(),
             ended: Vec::new(),
             dropped: Vec::new(),
@@ -1109,11 +1109,14 @@ impl Lifecycle {
         }));
         match ran {
             Ok(Ok(applied)) => {
-                if let Err(why) = self.keeper.handle(Event::Applied { now }) {
+                let settings = planned.proposal.settings().to_string();
+                let flight =
+                    InFlight { applied, job: planned.job.clone(), settings, by, impact, approvals: planned.approvals, attention_before };
+                if let Err((why, flight)) = self.keeper.applied(now, flight) {
                     // The keeper would not wait for Keep: undo at once, so no
                     // change stays on the machine with nobody holding it
                     // (research RQ-M3).
-                    let report = self.undo_guarded(applied, &format!("the keeper did not take it ({why})"));
+                    let report = self.undo_guarded(flight.applied, &format!("the keeper did not take it ({why})"));
                     self.remember_undo(plan_id, &planned.job, UndoCause::KeepFailed, report.complete());
                     let _ = self.keeper.handle(Event::ApplyFailed);
                     self.drop_plans(Dropped::Overtaken, |_| true);
@@ -1122,9 +1125,6 @@ impl Lifecycle {
                         said(&report)
                     ));
                 }
-                let settings = planned.proposal.settings().to_string();
-                self.in_flight =
-                    Some(InFlight { applied, job: planned.job, settings, by, impact, approvals: planned.approvals, attention_before });
                 self.drop_plans(Dropped::Overtaken, |_| true);
                 Ok(Outcome::Applied { seconds: self.keeper.seconds_left(now).unwrap_or(0) })
             }
@@ -1157,7 +1157,7 @@ impl Lifecycle {
     /// Keep the change in flight. An agent may keep only a low-impact change
     /// it applied itself.
     pub fn keep(&mut self, by: Actor, now: Duration) -> Result<String, String> {
-        let flight = self.in_flight.as_ref().ok_or("There is no change waiting to be kept.")?;
+        let flight = self.keeper.change().ok_or("There is no change waiting to be kept.")?;
         if by.is_agent() && !(by.same_token_as(flight.by) && flight.impact == Impact::Low) {
             return Err(
                 "Only the owner can keep this change, on the page: it is high impact, or this agent's token did not apply it.".into()
@@ -1170,8 +1170,7 @@ impl Lifecycle {
             return Err("wickd at boot may keep only the change it applied itself.".into());
         }
         match self.keeper.handle(Event::Keep { now })? {
-            Order::SaveSettings => {
-                let Some(flight) = self.in_flight.take() else { return Err("The change disappeared.".into()) };
+            Order::SaveSettings(flight) => {
                 if flight.by.is_agent() {
                     self.agent_last_change = Some(now);
                 }
@@ -1182,8 +1181,8 @@ impl Lifecycle {
                     Err(_) => self.keep_panicked(&plan, &job, before),
                 }
             }
-            Order::UndoSteps(why) => {
-                self.undo_now(why, None, now);
+            Order::UndoSteps(why, flight) => {
+                self.undo_now(why, flight, None, now);
                 Err("Too late: the time to keep ran out, so the change was undone.".into())
             }
             _ => Ok(String::new()),
@@ -1267,13 +1266,13 @@ impl Lifecycle {
     /// Undo the change in flight now. The owner may undo any change; an
     /// agent only one it applied itself.
     pub fn undo(&mut self, by: Actor, now: Duration) -> Result<String, String> {
-        if let (Actor::Agent(..), Some(flight)) = (by, &self.in_flight) {
+        if let (Actor::Agent(..), Some(flight)) = (by, self.keeper.change()) {
             if !by.same_token_as(flight.by) {
                 return Err("An agent may undo only a change its own token applied; this one is not.".into());
             }
         }
         match self.keeper.handle(Event::Undo { who: by.says() })? {
-            Order::UndoSteps(why) => Ok(self.undo_now(why, Some(by), now)),
+            Order::UndoSteps(why, flight) => Ok(self.undo_now(why, flight, Some(by), now)),
             _ => Ok(String::new()),
         }
     }
@@ -1281,8 +1280,8 @@ impl Lifecycle {
     /// Time passed: undo the change in flight if its time ran out, and let
     /// go of what can no longer be used.
     pub fn tick(&mut self, now: Duration) {
-        if let Ok(Order::UndoSteps(why)) = self.keeper.handle(Event::Tick { now }) {
-            self.undo_now(why, None, now);
+        if let Ok(Order::UndoSteps(why, flight)) = self.keeper.handle(Event::Tick { now }) {
+            self.undo_now(why, flight, None, now);
         }
         self.let_go(now);
     }
@@ -1311,12 +1310,9 @@ impl Lifecycle {
         self.drop_plans(Dropped::TooOld, too_old);
     }
 
-    /// Undo the change in flight; `by`: who asked, when someone did.
-    fn undo_now(&mut self, why: UndoReason, by: Option<Actor>, now: Duration) -> String {
-        let Some(flight) = self.in_flight.take() else {
-            let _ = self.keeper.handle(Event::Undone);
-            return "There was nothing to undo.".into();
-        };
+    /// Undo the change the keeper handed back; `by`: who asked, when
+    /// someone did.
+    fn undo_now(&mut self, why: UndoReason, flight: InFlight, by: Option<Actor>, now: Duration) -> String {
         if flight.by.is_agent() {
             self.agent_last_change = Some(now);
         }
@@ -1391,7 +1387,7 @@ impl Lifecycle {
 
     /// The change in flight: plan id, job, seconds left.
     pub fn in_flight(&self, now: Duration) -> Option<(String, String, u64)> {
-        let flight = self.in_flight.as_ref()?;
+        let flight = self.keeper.change()?;
         Some((flight.applied.plan().to_string(), flight.job.clone(), self.keeper.seconds_left(now)?))
     }
 
@@ -2320,7 +2316,7 @@ mod tests {
         broken.store(true, std::sync::atomic::Ordering::SeqCst);
         let undone = catch_unwind(AssertUnwindSafe(|| t.life.undo(Actor::Owner, secs(3))));
         assert!(undone.is_ok(), "the panic does not leave the lifecycle");
-        assert_eq!(t.life.keeper.plan().is_some(), t.life.in_flight.is_some(), "the keeper and the change in flight agree");
+        assert_eq!(t.life.keeper.plan(), None, "the keeper is not left undoing a change nobody holds");
         broken.store(false, std::sync::atomic::Ordering::SeqCst);
         let again = propose_channel(&mut t, Actor::Owner);
         let applied = t.life.apply(&again, Actor::Owner, secs(4));
