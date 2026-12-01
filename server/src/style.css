@@ -705,6 +705,14 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
 details.fold { border-top: 1px solid var(--hairline); margin-top: 2px }
 details.fold > summary { min-height: 44px }
 details.fold[open] > summary { margin-bottom: 4px }
+/* A page's reference parts: a list of rows on the air, each opening its
+   card. Not cards themselves: only what a visit needs is a box. */
+.column > details.fold { margin-top: 0 }
+.column > details.fold + details.fold { margin-top: calc(-1 * var(--gap-md)) }
+.column > details.fold:last-child { border-bottom: 1px solid var(--hairline) }
+.column > details.fold > summary { min-height: 48px; padding-inline: 2px; color: var(--text); font-size: var(--heading); font-weight: 600 }
+.column > details.fold > summary::before { color: var(--muted) }
+.column > details.fold[open] > .card { margin-bottom: var(--gap-md) }
 
 /* A job's numbers: tiles with the plain name, the expert term in small
    print, and the value large; good or bad news colours the value. */

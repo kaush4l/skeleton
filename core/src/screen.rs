@@ -39,7 +39,7 @@ use crate::field::{Field, FieldKind, Level};
 use crate::job::{About, Answer, Answers, Proposal, WayAbout, WayStatus};
 use crate::keep::Stage;
 use crate::metric::Metric;
-use crate::node::{ColumnName, Node, Status};
+use crate::node::{ColumnName, Node, Status, TextRole};
 use crate::parameter::Parameter;
 use crate::plan::{hide_secret_settings, setting_name, setting_of, Command, Impact, Plan, Step, HIDDEN};
 use crate::reach::{Allow, Change};
@@ -47,48 +47,126 @@ use crate::reach::{Allow, Change};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// A job's page: who it is, a row of links to each part of the page, its
-/// ways, what it sees (and measures), its form, every option explained,
-/// its reach, what was read, and its guide.
+/// A job's page, in the order a visit needs it (UX-1): who it is and a row
+/// of links to each part; then what it is doing now (the job's first card
+/// of facts, and any warning before it); then the settings form; then the
+/// numbers it measures. Everything else is reference, each part a shut fold
+/// named by its heading: the job's other cards, how the job is done, every
+/// option explained, its reach, what was read, and its guide. So the page
+/// is a few screens long and the form is near its top; a part opens with a
+/// click, or by itself when a link names an anchor inside it.
 /// Each shared card starts with an anchor (`page-ways`, `page-settings`,
 /// `page-reach`, `page-read`, `learn`), so the guide's contents can link to
 /// a chapter (`/c/<job>#section-learn`) and the row can link to each part.
 pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields: Vec<Field>, answers: &Answers) -> Node<Action> {
     let active = ways.iter().find(|w| w.active && w.missing.is_empty());
-    let mut cards = vec![ways_card(ways)];
+    let mut cards = Vec::new();
+    let mut reference = Vec::new();
     match active {
-        Some(_) => cards.push(page),
-        None => cards.push(Node::card(vec![
-            Node::badge("needs something", Status::Warning),
-            Node::body("No way of doing this job can run on this machine yet: each needs something that is not installed (listed above). The rest of the router keeps working."),
-        ])),
+        Some(_) => {
+            let (lead, numbers, rest) = split_page(page);
+            cards.extend(lead);
+            if !fields.is_empty() {
+                cards.push(Node::card(vec![
+                    Node::anchor(SETTINGS_ANCHOR),
+                    Node::heading("Change settings"),
+                    Node::muted("Nothing runs yet. You will see the plan, with every command, before anything changes."),
+                    Node::Form { on_submit: Action::Propose { job: about.id.to_string() }, fields: fields.clone(), submit: "Check and show the plan".into() },
+                ]));
+            }
+            cards.extend(numbers);
+            reference.extend(rest);
+            reference.push(ways_card(ways));
+        }
+        None => {
+            // What is missing is the page now: say it, and how to install it.
+            cards.push(Node::card(vec![
+                Node::badge("needs something", Status::Warning),
+                Node::body("No way of doing this job can run on this machine yet: each needs something that is not installed (listed above). The rest of the router keeps working."),
+            ]));
+            cards.push(ways_card(ways));
+        }
     }
-    let options = (!fields.is_empty()).then(|| options_card(&fields, &[]));
-    if active.is_some() && !fields.is_empty() {
-        cards.push(Node::card(vec![
-            Node::anchor(SETTINGS_ANCHOR),
-            Node::heading("Change settings"),
-            Node::muted("Nothing runs yet. You will see the plan, with every command, before anything changes."),
-            Node::Form { on_submit: Action::Propose { job: about.id.to_string() }, fields, submit: "Check and show the plan".into() },
-        ]));
+    if !fields.is_empty() {
+        reference.push(options_card(&fields, &[]));
     }
-    cards.extend(options);
     if let Some(way) = active {
-        cards.push(declaration(&way.about));
+        reference.push(declaration(&way.about));
     }
-    cards.push(what_was_read(answers));
+    reference.push(what_was_read(answers));
     if !about.guide.is_empty() {
-        cards.push(Node::card(vec![
+        reference.push(Node::card(vec![
             Node::anchor(GUIDE_ANCHOR),
             Node::heading("Learn: the guide for this page"),
             Node::Markdown { text: about.guide.to_string() },
         ]));
     }
+    cards.extend(reference.into_iter().map(folded));
     let cards = Node::column(cards);
     let mut children = vec![header(about)];
     children.extend(on_this_page(&cards));
     children.push(cards);
     Node::column(children)
+}
+
+/// A job's facts in three parts: what leads the page (everything up to and
+/// including the first card with a heading: a warning before it stays with
+/// it), its numbers ([`metrics_card`], found by its anchor), and the rest.
+fn split_page(page: Node<Action>) -> (Vec<Node<Action>>, Vec<Node<Action>>, Vec<Node<Action>>) {
+    let mut flat = Vec::new();
+    flatten(page, &mut flat);
+    let (numbers, flat): (Vec<_>, Vec<_>) = flat.into_iter().partition(|n| n.anchors().first() == Some(&METRICS_ANCHOR));
+    let lead_end = flat.iter().position(|n| heading_of(n).is_some()).map_or(flat.len(), |at| at + 1);
+    let mut lead = flat;
+    let rest = lead.split_off(lead_end);
+    (lead, numbers, rest)
+}
+
+/// A column of cards, however deep, as the cards in it.
+fn flatten(node: Node<Action>, into: &mut Vec<Node<Action>>) {
+    match node {
+        Node::Column { children, .. } => children.into_iter().for_each(|child| flatten(child, into)),
+        other => into.push(other),
+    }
+}
+
+/// A card's heading: its first heading, alone or in its first row.
+fn heading_of(node: &Node<Action>) -> Option<&str> {
+    let Node::Card { children } = node else { return None };
+    children.iter().find_map(|child| match child {
+        Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
+        Node::Row { children, .. } => children.iter().find_map(|c| match c {
+            Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// A card as a shut fold named by its heading: the heading becomes the
+/// fold's line, and the card, without it, is what opens. A fold inside the
+/// card (every option's table) opens with the card. A card with no heading
+/// stays a card.
+fn folded(node: Node<Action>) -> Node<Action> {
+    let Some(summary) = heading_of(&node).map(str::to_string) else { return node };
+    let Node::Card { children } = node else { return node };
+    let mut taken = false;
+    let mut rest = Vec::new();
+    for child in children {
+        match child {
+            Node::Text { role: TextRole::Heading, .. } if !taken => taken = true,
+            Node::Row { gap, children } if !taken && children.iter().any(|c| matches!(c, Node::Text { role: TextRole::Heading, .. })) => {
+                taken = true;
+                let left: Vec<_> = children.into_iter().filter(|c| !matches!(c, Node::Text { role: TextRole::Heading, .. })).collect();
+                if !left.is_empty() {
+                    rest.push(Node::Row { gap, children: left });
+                }
+            }
+            Node::Fold { children, .. } => rest.extend(children),
+            other => rest.push(other),
+        }
+    }
+    Node::Fold { summary, children: vec![Node::card(rest)] }
 }
 
 /// The anchor of the settings form on a job's page.
@@ -1179,7 +1257,7 @@ mod tests {
             assert!(anchors.contains(&id), "{id} missing: {anchors:?}");
         }
         let shown = text(&screen);
-        assert!(shown.contains("On this page:\nHow this job is done\nNow\nChange settings"), "{shown}");
+        assert!(shown.contains("On this page:\nNow\nChange settings\nHow this job is done"), "the state, the form, then reference: {shown}");
     }
 
     #[test]
@@ -1239,6 +1317,68 @@ mod tests {
         }
         assert!(!shown.contains("hunter2"), "a secret never shows");
         assert_eq!(card.anchors(), [OPTIONS_ANCHOR]);
+    }
+
+    /// The visible parts of a job page in order, each by its first label:
+    /// a card by its heading, a fold by its summary ("fold: ...").
+    fn parts(screen: &Node<Action>) -> Vec<String> {
+        let Node::Column { children, .. } = screen else { return Vec::new() };
+        let Some(Node::Column { children: parts, .. }) = children.last() else { return Vec::new() };
+        parts
+            .iter()
+            .map(|part| match part {
+                Node::Fold { summary, .. } => format!("fold: {summary}"),
+                other => other.labels().into_iter().find(|l| !l.is_empty()).unwrap_or_default().to_string(),
+            })
+            .collect()
+    }
+
+    fn inside_a_fold(node: &Node<Action>, wanted: &dyn Fn(&Node<Action>) -> bool, folded: bool) -> bool {
+        match node {
+            Node::Fold { children, .. } => children.iter().any(|c| inside_a_fold(c, wanted, true)),
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+                children.iter().any(|c| inside_a_fold(c, wanted, folded))
+            }
+            other => folded && wanted(other),
+        }
+    }
+
+    /// UX-1: a job page says its one thing first: its first facts, then the
+    /// form, then its numbers. Every other part (the job's other cards, how
+    /// the job is done, every option, its reach, what was read, the guide)
+    /// is a shut fold named by its heading, and still listed under "On this
+    /// page".
+    #[test]
+    fn a_job_page_leads_with_its_state_and_form_and_folds_the_reference() {
+        let about = About { guide: "# Test\n\nA story.", ..ABOUT };
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
+        let facts = Node::column(vec![
+            Node::card(vec![Node::anchor("status"), Node::heading("Now"), Node::body("up")]),
+            Node::card(vec![Node::anchor("air"), Node::row(vec![Node::heading("The air around"), Node::badge("busy", Status::Warning)])]),
+            metrics_card(vec![Metric::new("devices", "Devices", "hosts", crate::metric::Reading::Count(2))]),
+        ]);
+        let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
+        let screen = job_screen(&about, &ways, facts, fields, &Answers::new());
+        assert_eq!(
+            parts(&screen),
+            [
+                "Now",
+                "Change settings",
+                "Numbers now",
+                "fold: The air around",
+                "fold: How this job is done",
+                "fold: Every option",
+                "fold: What this page may read and change on the machine",
+                "fold: What was read just now to draw this page",
+                "fold: Learn: the guide for this page",
+            ]
+        );
+        assert!(inside_a_fold(&screen, &|n| matches!(n, Node::Markdown { .. }), false), "the guide is inside a fold");
+        let sections: Vec<&str> = screen.sections().into_iter().map(|(_, heading)| heading).collect();
+        for part in ["Now", "Change settings", "The air around", "How this job is done", "Learn: the guide for this page"] {
+            assert!(sections.contains(&part), "On this page lists {part}: {sections:?}");
+        }
+        assert!(text(&screen).contains("busy"), "a folded card keeps what it said beside its heading");
     }
 
     #[test]
