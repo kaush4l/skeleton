@@ -220,8 +220,17 @@ pub trait Way<J: Job>: Send + Sync + 'static {
     /// with the old way's declaration, then the new way's [`Way::start`]
     /// steps, with the new way's. It is one high-impact plan with the keep
     /// window: without Keep, undo puts the old way back, newest step first.
-    /// Declared as data, like the rest of the declaration; most ways say no.
+    /// Declared as data, like the rest of the declaration. Every job with
+    /// two ways or more should let the owner move between them; a way that
+    /// says no says why in [`Way::WHY_NO_HANDOVER`].
     const HANDOVER: bool = false;
+
+    /// Why this way takes no part in handovers, in one plain sentence the
+    /// job's page shows beside it ("moving the radio between the two
+    /// programs needs a restart the board cannot undo"). Empty for a way
+    /// that hands over, or one nobody has written a handover for yet (the
+    /// page then says that).
+    const WHY_NO_HANDOVER: &'static str = "";
 
     /// The first half of a handover away from this way: the steps that take
     /// this way's own work off the machine (its own files removed, the
@@ -230,6 +239,9 @@ pub trait Way<J: Job>: Send + Sync + 'static {
     /// start to rewrite. Built from what this way saw on the machine, like
     /// a plan (docs/writing-a-job.md section 10, rule 5), so its undo puts
     /// back exactly what was there. Empty when nothing of its own is there.
+    /// A way that leaves its program running on purpose (Tailscale may be
+    /// the owner's own way in) returns one step that runs nothing and says
+    /// so, so the plan tells the owner what happens to the old way.
     /// Asked only when [`Way::HANDOVER`] is true.
     fn stop(&self, _settings: &J::Settings, _own: &Self::Own, _seen: &J::Seen, _facts: &Self::Facts) -> Vec<Step> {
         Vec::new()
@@ -246,7 +258,10 @@ pub trait Way<J: Job>: Send + Sync + 'static {
     /// there. Write this only when the way must plan as if the old way had
     /// already stopped. It may refuse, with the reasons, when what it saw
     /// cannot carry the job across (the address pool: leases it could not
-    /// read); its [`Way::check`] has already passed.
+    /// read); its [`Way::check`] has already passed. A handover whose stop
+    /// and start run no command at all is refused by the concept unless
+    /// this way already does the job on the machine: it would only rename
+    /// the way in the settings file.
     fn start(
         &self,
         old: &J::Settings,
