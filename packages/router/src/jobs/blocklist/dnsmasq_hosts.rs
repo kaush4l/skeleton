@@ -30,9 +30,12 @@
 //! **Exempt devices** skip the blocklist through a firewall table of this
 //! job's own, `table inet wick_blocklist` ([`EXEMPT_TABLE`], architecture
 //! A22): a name question an exempt device (by hardware address) sends to
-//! the router itself over IPv4 (UDP or TCP 53, `fib daddr type local`) is
-//! sent on to the server the owner named (`dnat ip to <server>`), so it is
-//! answered from outside, unblocked. It never meets name lookup's forced
+//! the router itself (UDP or TCP 53, `fib daddr type local`) is sent on to
+//! the server the owner named (`dnat ip to <server>`; over IPv6 `dnat ip6
+//! to <server>` when the owner named an IPv6 server too, round-4 NET-2),
+//! so it is answered from outside, unblocked. A server on a home network is
+//! refused (round-4 NET-1): it would answer the device from its own
+//! address, which the device did not ask. It never meets name lookup's forced
 //! DNS (`table inet wick_names` turns around questions to *other* servers,
 //! `fib daddr type != local`), and the gatekeeper's preset "Devices ask
 //! only the router for names" lets it pass (its first destination was the
@@ -81,7 +84,7 @@ use super::{
     needed_names, read_list, within, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, KEPT_SHOWN, LARGEST_DOWNLOAD,
     MOST_NAMES, QUERY_LINES, TOP_NAMES,
 };
-use crate::net::DomainName;
+use crate::net::{Cidr, DomainName};
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
 use crate::programs::nft::{self, Loaded, NewChain, OwnTable, TableState};
 use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, stat};
@@ -279,6 +282,10 @@ pub struct Facts {
     pub others_unread: Option<String>,
     /// This job's exemption table on the machine.
     pub exempt_table: TableState,
+    /// The networks of every home bridge (the home network's and each other
+    /// network's, IPv4 and IPv6 but not link-local): an exempt device's
+    /// server may not be on one (round-4 NET-1).
+    pub inside_networks: Vec<Cidr>,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -403,6 +410,7 @@ impl Way<Blocklist> for DnsmasqHosts {
         seen.kept = kept;
         seen.kept_count = kept_count;
         seen.turned_away = settings.count_turned_away.then(|| turned_away(settings, answers, wildcard_text));
+        facts.inside_networks = inside_networks(&facts, answers);
         facts.exempt_table = nft::see_table(&EXEMPT_TABLE, answers);
         seen.exemptions_running = facts.exempt_table.running();
         if let Some(ruleset) = &facts.exempt_table.ruleset {
@@ -605,6 +613,25 @@ fn inside_bridges(facts: &Facts) -> Vec<String> {
     inside
 }
 
+/// The networks on the inside bridges: the home profile's address, and
+/// every address `ip -j addr` shows on an inside bridge (IPv6 link-local
+/// left out: no server is named there).
+fn inside_networks(facts: &Facts, answers: &Answers) -> Vec<Cidr> {
+    let mut networks: Vec<Cidr> = facts.home.home.iter().cloned().collect();
+    let bridges = inside_bridges(facts);
+    let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+    for interface in interfaces.iter().filter(|i| bridges.contains(&i.ifname)) {
+        for address in &interface.addr_info {
+            match address.local.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V6(v6)) if (v6.segments()[0] & 0xffc0) == 0xfe80 => {}
+                Ok(ip) => networks.push(Cidr { address: ip, prefix: address.prefixlen }),
+                Err(_) => {}
+            }
+        }
+    }
+    networks
+}
+
 /// The exemption table's file: exempt devices' questions to the router
 /// itself, sent on to the owner's server. Every value came through a
 /// checked type ([`crate::net::Mac`], [`std::net::Ipv4Addr`], interface
@@ -615,13 +642,16 @@ pub fn exempt_text(s: &Settings, inside: &[String]) -> String {
         let inside = crate::firewall::nft_strings(inside);
         let devices = crate::firewall::nft_list(s.exempt.iter().map(|m| m.to_string()).collect());
         let mut chain = NewChain::new("prerouting", "type nat hook prerouting priority dstnat; policy accept");
-        for protocol in ["udp", "tcp"] {
-            chain.rule(
-                &format!(
-                    "iifname {inside} ether saddr {devices} meta nfproto ipv4 {protocol} dport 53 fib daddr type local dnat ip to {server}"
-                ),
-                &format!("exempt devices skip the blocklist: their name questions ({protocol}) to the router go to {server}"),
-            );
+        let servers = [("ipv4", "ip", Some(server.to_string())), ("ipv6", "ip6", s.exempt_server_ipv6.map(|a| a.to_string()))];
+        for (family, nat, server) in servers.iter().filter_map(|(f, n, a)| a.as_ref().map(|a| (f, n, a))) {
+            for protocol in ["udp", "tcp"] {
+                chain.rule(
+                    &format!(
+                        "iifname {inside} ether saddr {devices} meta nfproto {family} {protocol} dport 53 fib daddr type local dnat {nat} to {server}"
+                    ),
+                    &format!("exempt devices skip the blocklist: their name questions ({protocol}, {family}) to the router go to {server}"),
+                );
+            }
         }
         body.push_str(&chain.text());
     }
@@ -647,6 +677,26 @@ fn exempt_problems(s: &Settings, facts: &Facts) -> Vec<Problem> {
         if facts.home.bridge.is_none() {
             problems.push(Problem::about("exempt", "The home network's bridge is not known, so the exemption rules cannot name it."));
         }
+        // A server at home would get the question with the device's own
+        // address on it and answer the device straight back, from its own
+        // address; the device asked the router, so it drops that answer.
+        // Rewriting the sender too (hairpin NAT) would hide every exempt
+        // device behind the router at that server, so it is refused instead.
+        let servers = [
+            ("exempt_server", s.exempt_server.map(std::net::IpAddr::V4)),
+            ("exempt_server_ipv6", s.exempt_server_ipv6.map(std::net::IpAddr::V6)),
+        ];
+        for (key, server) in servers.into_iter().filter_map(|(key, server)| server.map(|a| (key, a))) {
+            if let Some(network) = facts.inside_networks.iter().find(|n| n.contains(server)) {
+                problems.push(Problem::about(
+                    key,
+                    format!(
+                        "{server} is on a home network ({}/{}): it would answer the device straight back from its own address, and the device drops an answer it did not ask that address for. Name a server outside the home, like 9.9.9.9.",
+                        network.address, network.prefix
+                    ),
+                ));
+            }
+        }
     }
     problems
 }
@@ -656,12 +706,18 @@ fn exempt_steps(s: &Settings, facts: &Facts) -> Vec<Step> {
     let inside = inside_bridges(facts);
     match (s.exempt.is_empty(), inside.is_empty()) {
         (false, false) => {
-            let notice = format!(
+            let mut notice = format!(
                 "Nobody drops. From now on, {} listed device(s) on {} get their names from {} instead of the router, unblocked.",
                 s.exempt.len(),
                 inside.join(", "),
                 s.exempt_server.map_or("the server you named".to_string(), |a| a.to_string())
             );
+            // The router may name itself as the IPv6 name server (RDNSS,
+            // DHCPv6): say what happens to those questions (round-4 NET-2).
+            match s.exempt_server_ipv6 {
+                Some(six) => notice.push_str(&format!(" Their questions over IPv6 go to {six}.")),
+                None => notice.push_str(" Their questions over IPv6 still get the lists: no IPv6 server is named."),
+            }
             nft::plan_load(
                 &EXEMPT_TABLE,
                 &facts.exempt_table,
@@ -1220,6 +1276,37 @@ mod tests {
         assert!(file.contains("iifname \"br-wick\"") || file.contains("\"br-wick\","), "the home bridge is named: {file}");
         assert_eq!(proposal.impact(), Impact::High, "a firewall table");
         assert!(!file.contains("type != local"), "only questions to the router itself: forced DNS keeps the rest");
+    }
+
+    /// Round-4 NET-2: the router can be the IPv6 name server too, so an
+    /// exemption covers IPv6 when an IPv6 server is named, and says so when
+    /// it is not.
+    #[test]
+    fn an_exemption_covers_ipv6_with_an_ipv6_server_and_says_so_without_one() {
+        let both =
+            propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")]);
+        assert!(both.is_ready(), "{:?}", both.problems());
+        let shown: Vec<String> = both.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        let file = shown.iter().find(|c| c.starts_with("write /etc/wick/nftables/wick_blocklist.nft")).cloned().unwrap_or_default();
+        assert!(file.contains("meta nfproto ipv6 udp dport 53 fib daddr type local dnat ip6 to 2620:fe::fe"), "{file}");
+        assert!(file.contains("meta nfproto ipv6 tcp dport 53 fib daddr type local dnat ip6 to 2620:fe::fe"), "{file}");
+        let four = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9")]);
+        let notices: Vec<&str> = four.plan().steps.iter().filter_map(|s| s.notice.as_deref()).collect();
+        assert!(notices.iter().any(|n| n.contains("over IPv6 still get the lists")), "{notices:?}");
+        let bad = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "fe80::1")]);
+        assert!(bad.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server_ipv6")), "{:?}", bad.problems());
+    }
+
+    /// Round-4 NET-1: a server on the home network would answer the device
+    /// from its own address, and the device drops that answer.
+    #[test]
+    fn an_exempt_name_server_at_home_is_refused() {
+        let proposal = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "10.77.0.5")]);
+        let at_field =
+            proposal.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server") && p.says.contains("on a home network"));
+        assert!(at_field && !proposal.is_ready(), "{:?}", proposal.problems());
+        let outside = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "10.78.0.5")]);
+        assert!(outside.is_ready(), "{:?}", outside.problems());
     }
 
     #[test]

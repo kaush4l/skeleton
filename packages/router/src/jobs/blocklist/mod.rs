@@ -74,7 +74,7 @@
 pub mod catalogue;
 pub mod dnsmasq_hosts;
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
@@ -208,6 +208,10 @@ pub struct Settings {
     /// The name server an exempt device's questions to the router go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exempt_server: Option<Ipv4Addr>,
+    /// The name server an exempt device's IPv6 questions to the router go
+    /// to; without one, its IPv6 questions still get the lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exempt_server_ipv6: Option<Ipv6Addr>,
     /// Count the questions turned away: dnsmasq then writes every question
     /// into the system journal (privacy: the owner's choice, off at first).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -400,8 +404,8 @@ impl Job for Blocklist {
             Field::new(
                 "exempt",
                 "Devices that skip the blocklist",
-                "per-device exemption: their DNS to the router (UDP and TCP 53, IPv4) is sent on to the server below (dnat, table inet wick_blocklist)",
-                "One device per line, by its hardware address (02:00:00:00:00:0d). Its name questions to the router go to the server below instead, so nothing is blocked for it. Only over IPv4; its local names (printer.home.arpa) then do not answer.",
+                "per-device exemption: their DNS to the router (UDP and TCP 53) is sent on to the servers below (dnat, table inet wick_blocklist)",
+                "One device per line, by its hardware address (02:00:00:00:00:0d). Its name questions to the router go to the servers below instead, so nothing is blocked for it. Its IPv6 questions skip the lists only when an IPv6 server is named too; its local names (printer.home.arpa) then do not answer.",
                 FieldKind::Lines { example: "02:00:00:00:00:0d".into(), max_lines: most },
                 s.exempt.iter().map(Mac::to_string).collect::<Vec<_>>().join("\n"),
             ),
@@ -412,6 +416,14 @@ impl Job for Blocklist {
                 "Where a device that skips the blocklist gets its answers (9.9.9.9 is Quad9). Needed when a device is listed above.",
                 FieldKind::Text { max_len: 15 },
                 s.exempt_server.map(|a| a.to_string()).unwrap_or_default(),
+            ),
+            Field::new(
+                "exempt_server_ipv6",
+                "IPv6 name server for those devices",
+                "IPv6 address their DNS questions over IPv6 are sent to (dnat ip6)",
+                "When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists.",
+                FieldKind::Text { max_len: 39 },
+                s.exempt_server_ipv6.map(|a| a.to_string()).unwrap_or_default(),
             ),
             Field::new(
                 "count_turned_away",
@@ -482,6 +494,17 @@ impl Job for Blocklist {
             },
             None => {}
         }
+        match changes.get("exempt_server_ipv6").map(str::trim) {
+            Some("") => s.exempt_server_ipv6 = None,
+            Some(text) => match text.parse::<Ipv6Addr>() {
+                Ok(address) => s.exempt_server_ipv6 = Some(address),
+                Err(_) => problems.push(Problem::about(
+                    "exempt_server_ipv6",
+                    format!("\"{}\" is not an IPv6 address like 2620:fe::fe.", wick_core::plan::shown(text, wick_core::plan::ECHO_MOST)),
+                )),
+            },
+            None => {}
+        }
         for (key, slot) in [("count_turned_away", &mut s.count_turned_away), ("top_names", &mut s.top_names)] {
             if let Some(value) = changes.get(key) {
                 *slot = value == "on";
@@ -544,6 +567,12 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
         )),
         _ => {}
     }
+    if let Some(server) = s.exempt_server_ipv6.filter(|a| !usable_server_ipv6(*a)) {
+        problems.push(Problem::about(
+            "exempt_server_ipv6",
+            format!("{server} cannot answer name questions (it is no one, the router itself, a group or a link's own address)."),
+        ));
+    }
     if s.top_names && !s.count_turned_away {
         problems.push(Problem::about("top_names", "Turn on \"Count what is turned away\" first: the top names come from the same diary."));
     }
@@ -578,6 +607,13 @@ fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
 /// address, loopback, a group (multicast, broadcast) or a link-local one.
 fn usable_server(server: Ipv4Addr) -> bool {
     !(server.is_unspecified() || server.is_loopback() || server.is_multicast() || server.is_broadcast() || server.is_link_local())
+}
+
+/// The same for IPv6: not `::`, `::1`, a group address or a link-local
+/// one (`fe80::/10`).
+fn usable_server_ipv6(server: Ipv6Addr) -> bool {
+    let link_local = (server.segments()[0] & 0xffc0) == 0xfe80;
+    !(server.is_unspecified() || server.is_loopback() || server.is_multicast() || link_local)
 }
 
 /// Is this name one the router itself needs? `also` holds names read from
@@ -927,7 +963,12 @@ fn exempt_card(s: &Settings, seen: &Seen) -> Node<Action> {
             "The rules that send them on are not loaded: Apply loads them. After a restart they wait for the next Apply, so until then these devices get the lists like everyone else."
         }));
     }
-    card.push(Node::muted("Only questions over IPv4 are sent on; their local names (printer.home.arpa) do not answer while they skip it. With the gatekeeper's preset \"Devices ask only the router for names\" on, these questions still pass: they were asked of the router."));
+    card.push(Node::muted(match s.exempt_server_ipv6 {
+        Some(server) => format!("Their IPv6 questions to the router go to {server}."),
+        None => "Only their IPv4 questions are sent on: with no IPv6 server named, a question they ask over IPv6 still gets the lists."
+            .to_string(),
+    }));
+    card.push(Node::muted("Their local names (printer.home.arpa) do not answer while they skip it. With the gatekeeper's preset \"Devices ask only the router for names\" on, these questions still pass: they were asked of the router."));
     Node::card(card)
 }
 

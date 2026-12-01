@@ -70,15 +70,20 @@ page offers. `0.0.0.0` rather than
   network's dnsmasq the same folder, so the guest network and every other
   network wick made read the same lists.
 - **Exempt devices** skip it. A device listed by its hardware address has
-  its name questions to the router (IPv4, UDP and TCP port 53) sent on to a
+  its name questions to the router (UDP and TCP port 53) sent on to a
   server you name, by a firewall table of this job's own,
   `table inet wick_blocklist` (`dnat ip to <server>`, only for questions to
   the router itself: `fib daddr type local`). Name lookup's forced DNS turns
   around questions to *other* servers only, so the two never meet; the
   gatekeeper's preset "Devices ask only the router for names" lets these
-  through, because they were asked of the router. Over IPv6 an exempt device
-  still gets the lists, and its local names (`printer.home.arpa`) do not
-  answer while it skips them.
+  through, because they were asked of the router. With IPv6 on, the router
+  names itself as the IPv6 name server too (RDNSS, DHCPv6): name an IPv6
+  server as well (`dnat ip6 to <server>`) and those questions skip the
+  lists too; without one they still get the lists, and the plan says so.
+  The server must be outside the home: one on a home network would answer
+  the device from its own address, which the device did not ask, so it is
+  refused. Its local names (`printer.home.arpa`) do not answer while it
+  skips them.
 
 What it cannot stop: devices that use their own encrypted DNS, apps that
 connect to fixed addresses, and ads served from the same name as the page
@@ -179,7 +184,8 @@ never part of the program: they are fetched when you choose them.
   (names, lines refused, size, how long ago) or "not fetched yet", its usual
   size, its licence and keeper.
 - **Devices that skip the blocklist**: the devices listed, where their
-  questions go, and whether the rules that send them on are loaded.
+  questions go (over IPv4, and over IPv6 when an IPv6 server is named), and
+  whether the rules that send them on are loaded.
 - How to fetch the lists again on a timer: two Schedules lines (below).
 - The names the lists held that were kept reachable because the router
   needs them, and how many names are on your own two lists.
@@ -283,18 +289,36 @@ refused, and so is a name the router needs. Expert note: own blocklist.
 ### Devices that skip the blocklist
 
 One device per line, by its hardware address (`02:00:00:00:00:0d`). Its name
-questions to the router are sent on to the server below, so nothing is
-blocked for it. Only over IPv4; its local names (`printer.home.arpa`) do not
-answer while it skips. Applying loads the job's own firewall table (high
-impact). Expert note: `dnat ip to <server>` for `ether saddr <device>`,
-UDP and TCP 53, `fib daddr type local`, in `table inet wick_blocklist`
+questions to the router are sent on to the servers below, so nothing is
+blocked for it. Its questions over IPv6 skip the lists only when an IPv6
+server is named too; its local names (`printer.home.arpa`) do not answer
+while it skips. Applying loads the job's own firewall table (high impact),
+and wickd loads it again at every restart. Expert note: `dnat ip to
+<server>` (and `dnat ip6 to <server>`) for `ether saddr <device>`, UDP and
+TCP 53, `fib daddr type local`, in `table inet wick_blocklist`
 (prerouting, priority dstnat).
 
 ### Name server for those devices
 
 The IPv4 address the exempt devices' questions go to (`9.9.9.9` is Quad9).
 Needed when a device is listed; the unspecified address, loopback, a group
-address and a link-local one are refused.
+address and a link-local one are refused, and so is an address on a home
+network (it would answer the device from its own address, and the device
+drops an answer from an address it did not ask).
+
+Default: empty.
+
+### IPv6 name server for those devices
+
+The IPv6 address the exempt devices' questions over IPv6 go to
+(`2620:fe::fe` is Quad9). When the router hands out IPv6 it names itself as
+the IPv6 name server, so devices ask it over IPv6 too. Empty: those
+questions still get the lists, and the plan's notice says so. The same
+addresses are refused as above (`::`, `::1`, a group address, `fe80::/10`,
+an address on a home network). Expert note: `dnat ip6 to <server>`, `meta
+nfproto ipv6`.
+
+Default: empty.
 
 ### Count what is turned away
 
@@ -487,12 +511,14 @@ write /etc/wick/nftables/wick_blocklist.nft
 nft -f /etc/wick/nftables/wick_blocklist.nft
 ```
 
-(with every other network's bridge beside `br-wick`). The kernel forgets
-the table at a restart, and boot does not load it again yet: until the next
-Apply, the exempt devices get the lists like everyone else (the safe side),
-and the page says the rules are not loaded. With no device listed, the table
-and its file are removed. Undo puts the old table back, or removes the new
-one.
+(with every other network's bridge beside `br-wick`, and two more rules
+with `meta nfproto ipv6 ... dnat ip6 to <server>` when an IPv6 server is
+named). The kernel forgets the table at a restart; wickd's first boot stage
+(`wickd apply-kept --stage before-network`) loads it again from its file
+before the network comes up. If it cannot, the exempt devices get the lists
+like everyone else (the safe side), and the page says the rules are not
+loaded. With no device listed, the table and its file are removed. Undo
+puts the old table back, or removes the new one.
 
 If nothing differs from what the machine has, nothing runs.
 
