@@ -105,7 +105,9 @@ pub const FIRST_GUARD_FILE: &str = "/usr/lib/wick/first-guard.nft";
 /// observe mode included, and without reading anything of wick's (no
 /// settings, no helper), so a typo in `wickd.json`, a missing kept file or
 /// a helper that does not start can never leave the router open.
-/// NetworkManager waits for it, and does not start if it will not load.
+/// The unit loads the smaller [`FALLBACK_GUARD`] just before it, so a first
+/// guard that will not load leaves the fallback; NetworkManager waits for
+/// the unit but never needs it, so Tailscale always comes up.
 ///
 /// It is this table under the same name, so the gatekeeper's own rules,
 /// once the owner keeps them, replace it in one step (at boot,
@@ -151,6 +153,58 @@ table inet wick_gatekeeper {
 }
 ";
 
+/// Where the install puts the fallback guard, beside the first guard
+/// (README, "Run it on the board"). Its text is [`FALLBACK_GUARD`];
+/// `server/systemd/first-guard-fallback.nft` is the same text, and a test
+/// keeps the two equal.
+pub const FALLBACK_GUARD_FILE: &str = "/usr/lib/wick/first-guard-fallback.nft";
+
+/// The fallback guard: an even smaller table, so the board is guarded and
+/// reachable over Tailscale even when the first guard will not load (a
+/// kernel without the `limit` module, a typo in an edited copy).
+///
+/// `wick-first-guard.service` loads it first and then the first guard over
+/// it (each `nft -f` is one step: all of a file or none of it), so the
+/// fallback stays only when the first guard fails. NetworkManager only
+/// waits for that unit and never needs it (`After=` and `Wants=`), so even
+/// if both fail the network still comes up and Tailscale still answers:
+/// a board the owner can reach and fix is better than one only the console
+/// can open (integration of round 3, the lock-out safety of the first
+/// guard).
+///
+/// It uses the plainest rules nftables has: numeric priorities, no rate
+/// limits, no hop-limit match. Nothing new comes in from outside the home;
+/// in come only loopback, replies, the home bridge `br-wick`, Tailscale
+/// (`tailscale0` and its UDP door), the router's own DHCP and DHCPv6
+/// replies, and the ICMP and ICMPv6 messages the internet needs (errors,
+/// "too big", pings, neighbour discovery, multicast listeners).
+pub const FALLBACK_GUARD: &str = "\
+# wick-router's fallback guard (gatekeeper): the smaller table loaded first at every boot.
+# wick-first-guard.service loads the first guard over it; it stays only when the first guard will not load.
+# It lets in only loopback, the home bridge br-wick and Tailscale. Change the gatekeeper on its page, then apply.
+table inet wick_gatekeeper
+delete table inet wick_gatekeeper
+table inet wick_gatekeeper {
+\tchain input {
+\t\ttype filter hook input priority 0; policy drop;
+\t\tiifname \"lo\" accept comment \"fallback guard: the router talking to itself\"
+\t\tct state { established, related } accept comment \"fallback guard: replies to conversations already allowed\"
+\t\tiifname \"br-wick\" accept comment \"fallback guard: the home bridge reaches the router\"
+\t\tiifname \"tailscale0\" accept comment \"fallback guard: Tailscale reaches the router\"
+\t\tudp dport 41641 accept comment \"fallback guard: Tailscale's own door\"
+\t\tudp sport 67 udp dport 68 accept comment \"fallback guard: DHCP replies that give the router its own address\"
+\t\tudp sport 547 udp dport 546 accept comment \"fallback guard: DHCPv6 replies for the router itself\"
+\t\ticmp type { destination-unreachable, time-exceeded, parameter-problem, echo-request } accept comment \"fallback guard: the ICMP messages IPv4 needs\"
+\t\ticmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query } accept comment \"fallback guard: the ICMPv6 messages IPv6 needs\"
+\t}
+\tchain forward {
+\t\ttype filter hook forward priority 0; policy drop;
+\t\tct state { established, related } accept comment \"fallback guard: replies to conversations already allowed\"
+\t\tiifname \"br-wick\" accept comment \"fallback guard: home devices keep the internet, nothing new comes in\"
+\t}
+}
+";
+
 /// `nft -f /usr/lib/wick/first-guard.nft`: put the first guard back (at
 /// boot when the kept rules cannot be used, and as the undo of the step
 /// that replaces or removes it).
@@ -158,15 +212,27 @@ pub fn load_first_guard() -> Command {
     Command::program("nft", &["-f", FIRST_GUARD_FILE])
 }
 
-/// Is the running gatekeeper table the first guard, not the gatekeeper's
-/// own rules? Its rules say so, comment for comment (every rule of both
-/// has one).
+/// Is the running gatekeeper table one the install loads at boot (the
+/// first guard or its fallback), not the gatekeeper's own rules? Its rules
+/// say so, comment for comment (every rule of each has one).
 pub fn is_first_guard(ruleset: &nft::Ruleset) -> bool {
+    runs_exactly(ruleset, FIRST_GUARD) || is_fallback_guard(ruleset)
+}
+
+/// Is the running gatekeeper table the fallback guard, so the first guard
+/// did not load at this boot?
+pub fn is_fallback_guard(ruleset: &nft::Ruleset) -> bool {
+    runs_exactly(ruleset, FALLBACK_GUARD)
+}
+
+/// The gatekeeper's running table has exactly the rules of this text,
+/// comment for comment.
+fn runs_exactly(ruleset: &nft::Ruleset, text: &str) -> bool {
     let mut running: Vec<String> = ruleset.rules_of("inet", TABLE.name).filter_map(|r| r.comment.clone()).collect();
-    let mut first = nft::comments_in(FIRST_GUARD);
+    let mut expected = nft::comments_in(text);
     running.sort();
-    first.sort();
-    ruleset.has_table("inet", TABLE.name) && running == first
+    expected.sort();
+    ruleset.has_table("inet", TABLE.name) && running == expected
 }
 
 pub const WAY: WayAbout = WayAbout {
@@ -296,6 +362,7 @@ impl Way<Gatekeeper> for Nftables {
             ruleset: facts.ruleset.clone(),
             running: facts.running() || facts.ruleset.as_ref().is_some_and(is_first_guard),
             first_guard: facts.ruleset.as_ref().is_some_and(is_first_guard),
+            fallback_guard: facts.ruleset.as_ref().is_some_and(is_fallback_guard),
             drift: facts.drift.clone(),
             at_boot: facts.at_boot,
             notes: facts.notes.clone(),
@@ -1626,6 +1693,74 @@ mod tests {
         assert!(comments.iter().all(|c| c.starts_with("first guard: ") && c.len() <= nft::LONGEST_COMMENT), "{comments:#?}");
         assert!(!FIRST_GUARD.contains("oifname"), "nothing new is forwarded to anyone but from home");
         assert!(!FIRST_GUARD.contains("tcp dport"), "no door is open to the uplink, SSH's included");
+    }
+
+    /// The fallback guard (integration of round 3): what must hold for the
+    /// board to stay guarded and reachable over Tailscale when the first
+    /// guard will not load.
+    #[test]
+    fn the_fallback_guard_is_smaller_and_still_keeps_home_and_tailscale_in_and_everyone_else_out() {
+        let g = FALLBACK_GUARD;
+        assert!(
+            g.contains("table inet wick_gatekeeper\ndelete table inet wick_gatekeeper\ntable inet wick_gatekeeper {"),
+            "one step, same table"
+        );
+        assert_eq!(g.matches("policy drop;").count(), 2, "input and forward drop every new knock from outside the home");
+        for needed in [
+            "iifname \"lo\" accept",
+            "ct state { established, related } accept",
+            "iifname \"br-wick\" accept",
+            "iifname \"tailscale0\" accept",
+            "udp dport 41641 accept",
+            "udp sport 67 udp dport 68 accept",
+            "udp sport 547 udp dport 546 accept",
+            "packet-too-big",
+            "nd-neighbor-solicit",
+            "nd-router-advert",
+        ] {
+            assert!(g.contains(needed), "the fallback guard needs {needed}");
+        }
+        for plainest in ["limit rate", "hoplimit", "priority filter", "oifname", "tcp dport", "ip6 saddr"] {
+            assert!(!g.contains(plainest), "the fallback guard keeps to the plainest rules: no {plainest}");
+        }
+        let rules = |text: &str| text.lines().filter(|l| l.starts_with("\t\t") && !l.contains("type filter")).count();
+        assert!(rules(g) < rules(FIRST_GUARD), "even smaller than the first guard");
+        let comments = nft::comments_in(g);
+        assert_eq!(comments.len(), rules(g), "every rule says why");
+        assert!(comments.iter().all(|c| c.starts_with("fallback guard: ") && c.len() <= nft::LONGEST_COMMENT), "{comments:#?}");
+    }
+
+    #[test]
+    fn the_fallback_guard_is_seen_as_wicks_guard_and_its_page_says_the_first_guard_did_not_load() {
+        let mut with_fallback = |way: &WayAbout, look: &Look| {
+            let answer = Simulated::new().look(way, look);
+            let Answer::Text(text) = &answer else { return answer };
+            if look != &nft::ruleset() {
+                return answer;
+            }
+            let mut root: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+            if let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) {
+                items.extend(running_items(FALLBACK_GUARD));
+            }
+            Answer::Text(root.to_string())
+        };
+        let mut ruleset = String::new();
+        if let Answer::Text(text) = with_fallback(&WAY, &nft::ruleset()) {
+            ruleset = text;
+        }
+        let parsed = nft::parse_ruleset(&ruleset).unwrap_or_default();
+        assert!(is_fallback_guard(&parsed) && is_first_guard(&parsed), "the gatekeeper adopts it like the first guard");
+        assert!(crate::firewall::guards_inbound(&parsed), "the server's guard check counts it");
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut with_fallback);
+        concept.look(&mut with_fallback);
+        assert!(concept.settings().contains("\"on\": true"), "{}", concept.settings());
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("wick's fallback guard runs") && page.contains("journalctl -u wick-first-guard"), "{page}");
+        let proposal = propose(&concept, &[]);
+        assert!(proposal.is_ready(), "the gatekeeper's own rules can still be loaded in its place: {:?}", proposal.problems());
     }
 
     /// The board with Ubuntu's old advice in its boot file (synthetic).

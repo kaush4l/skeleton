@@ -8,11 +8,14 @@
 //! `server/systemd/`):
 //!
 //! 0. **The first guard, before anything else** (`wick-first-guard.service`,
-//!    root, `nft -f /usr/lib/wick/first-guard.nft`): the firewall every
+//!    root, `nft -f /usr/lib/wick/first-guard-fallback.nft` then
+//!    `nft -f /usr/lib/wick/first-guard.nft` over it): the firewall every
 //!    boot starts with, in every mode (round-3 judging WB3-01, WB3-02). It
 //!    reads nothing of wick's (no `wickd.json`, no helper, no settings), so
 //!    no typo, missing file or helper that will not start can leave the
-//!    router open, and NetworkManager does not start without it. This file
+//!    router open. When the first guard will not load, the smaller
+//!    fallback guard stays; NetworkManager waits for the unit but never
+//!    needs it, so the owner keeps Tailscale whatever happens. This file
 //!    does not run it; it only ever replaces it with what the owner kept,
 //!    or, when `wickd.json` says `"without_wicks_firewall": true` and there
 //!    is no kept table, takes it down.
@@ -278,7 +281,7 @@ fn put_back_guard(life: &mut Lifecycle, guard: &Guard, unreadable: Option<&str>)
             "{id}: wick's first guard stays, because {why}; only loopback, the home bridge and Tailscale reach the router until the owner applies and keeps the gatekeeper"
         ),
         Err(failed) => {
-            format!("{id}: {why}, and the first guard could not be loaded again ({failed}); if wick-first-guard.service loaded it, it still runs")
+            format!("{id}: {why}, and the first guard could not be loaded again ({failed}); whatever wick-first-guard.service loaded (the first guard or its smaller fallback) still runs, since a load that fails changes nothing")
         }
     }
 }
@@ -859,18 +862,28 @@ mod tests {
         }
     }
 
-    /// The first guard (WB3-01, WB3-02): root loads one fixed file before
+    /// The first guard (WB3-01, WB3-02): root loads two fixed files before
     /// the network with nothing of wick's (no helper, no wickd.json, no
-    /// settings), NetworkManager will not start without it, and the kept
-    /// rules load over it, never the other way round.
+    /// settings): the smaller fallback guard, then the first guard over it,
+    /// so a first guard that will not load leaves the fallback. The kept
+    /// rules load over either, never the other way round.
     #[test]
-    fn the_first_guard_loads_before_the_network_without_anything_of_wicks_and_networkmanager_needs_it() {
+    fn the_first_guard_loads_before_the_network_over_its_fallback_without_anything_of_wicks() {
         let first = include_str!("../systemd/wick-first-guard.service");
-        let networkmanager = include_str!("../systemd/NetworkManager.service.d/wick-first-guard.conf");
         let firewall = include_str!("../systemd/wick-apply-kept.service");
         let helper = include_str!("../systemd/wick-helper.service");
         assert_eq!(unit_words(first, "DefaultDependencies"), ["no"]);
-        assert_eq!(unit_words(first, "ExecStart"), ["/usr/sbin/nft", "-f", "/usr/lib/wick/first-guard.nft"]);
+        let starts: Vec<&str> = first.lines().filter_map(|l| l.strip_prefix("ExecStart=")).collect();
+        assert_eq!(
+            starts,
+            ["-/usr/sbin/nft -f /usr/lib/wick/first-guard-fallback.nft", "-/usr/sbin/nft -f /usr/lib/wick/first-guard.nft"],
+            "the fallback first, then the first guard over it; a failure of either still runs the next line"
+        );
+        assert_eq!(
+            unit_words(first, "ExecStartPost"),
+            ["/usr/sbin/nft", "list", "table", "inet", "wick_gatekeeper"],
+            "no table at all shows as failed"
+        );
         assert_eq!(unit_words(first, "RemainAfterExit"), ["yes"], "a later NetworkManager start must not load it over the kept rules");
         for later in ["network-pre.target", "wick-apply-kept.service"] {
             assert!(unit_words(first, "Before").contains(&later), "the first guard goes up before {later}");
@@ -880,8 +893,6 @@ mod tests {
             assert!(!unit_words(first, nothing_of_wicks).iter().any(|w| w.contains("wick")), "{nothing_of_wicks}");
         }
         assert_eq!(unit_words(first, "CapabilityBoundingSet"), ["CAP_NET_ADMIN"]);
-        assert_eq!(unit_words(networkmanager, "Requires"), ["wick-first-guard.service"], "no first guard, no network");
-        assert_eq!(unit_words(networkmanager, "After"), ["wick-first-guard.service"]);
         assert!(unit_words(firewall, "After").contains(&"wick-first-guard.service"), "the kept rules replace the first guard");
         assert!(!unit_words(helper, "ExecStart").contains(&"--settings"), "the helper reads no file of wick's to start");
         assert_eq!(
@@ -889,6 +900,36 @@ mod tests {
             wick_router::jobs::gatekeeper::nftables::FIRST_GUARD,
             "server/systemd/first-guard.nft is the gatekeeper's FIRST_GUARD"
         );
+        assert_eq!(
+            include_str!("../systemd/first-guard-fallback.nft"),
+            wick_router::jobs::gatekeeper::nftables::FALLBACK_GUARD,
+            "server/systemd/first-guard-fallback.nft is the gatekeeper's FALLBACK_GUARD"
+        );
+    }
+
+    /// Lock-out safety (integration of round 3): if the first guard ever
+    /// fails on the board, the owner must still reach it over Tailscale.
+    /// So NetworkManager, and every unit of wick's, only waits for the
+    /// first guard: `After=` and `Wants=`, never a hard need that would
+    /// keep the network down.
+    #[test]
+    fn networkmanager_waits_for_the_first_guard_but_never_needs_it() {
+        let networkmanager = include_str!("../systemd/NetworkManager.service.d/wick-first-guard.conf");
+        assert_eq!(unit_words(networkmanager, "After"), ["wick-first-guard.service"], "no connection before the guard has had its go");
+        assert_eq!(unit_words(networkmanager, "Wants"), ["wick-first-guard.service"]);
+        let units = [
+            ("NetworkManager drop-in", networkmanager),
+            ("wick-first-guard.service", include_str!("../systemd/wick-first-guard.service")),
+            ("wick-helper.service", include_str!("../systemd/wick-helper.service")),
+            ("wick-apply-kept.service", include_str!("../systemd/wick-apply-kept.service")),
+            ("wick-apply-kept-network.service", include_str!("../systemd/wick-apply-kept-network.service")),
+            ("wickd.service", include_str!("../systemd/wickd.service")),
+        ];
+        for (name, unit) in units {
+            for hard in ["Requires", "BindsTo", "Requisite", "PartOf", "Upholds"] {
+                assert!(!unit_words(unit, hard).contains(&"wick-first-guard.service"), "{name} must never {hard}= the first guard");
+            }
+        }
     }
 
     #[test]

@@ -226,11 +226,15 @@ before anything can reach the router. Five units start in this order
 (README, "Run it on the board"; `server/systemd/`):
 
 1. `wick-first-guard.service`: **wick's first guard**, the firewall every
-   boot starts with. As root, one `nft -f /usr/lib/wick/first-guard.nft`,
-   before the network, in every mode (observe mode too), reading nothing of
-   wick's: no `wickd.json`, no settings, no helper. NetworkManager requires
-   it (`NetworkManager.service.d/wick-first-guard.conf`): no first guard, no
-   network.
+   boot starts with. As root, `nft -f /usr/lib/wick/first-guard-fallback.nft`
+   (the smaller **fallback guard**) then `nft -f /usr/lib/wick/first-guard.nft`
+   over it, before the network, in every mode (observe mode too), reading
+   nothing of wick's: no `wickd.json`, no settings, no helper. Each load is
+   all of a file or none of it, so a first guard that will not load leaves
+   the fallback. NetworkManager waits for this unit but never needs it
+   (`NetworkManager.service.d/wick-first-guard.conf`, `After=` and `Wants=`):
+   if even the fallback will not load, the network still comes up, so you
+   can still reach the board over Tailscale and fix it.
 2. `wick-helper.service`: the root helper (`wickd helper`), the only part of
    wick-router with root's powers. It starts before the network
    (`Before=network-pre.target`, no default dependencies) and tells systemd
@@ -259,6 +263,15 @@ must pass, and pings (rate-limited, as this page's default); home devices
 keep the internet; nothing new comes in from the uplink, so **sshd stops
 answering there**. It knows none of your zones: guests, other home
 networks and open doors get nothing until you apply this page.
+
+**The fallback guard** is the same idea in the plainest rules nftables
+has (no rate limits, no hop-limit match, numeric priorities): loopback,
+replies, `br-wick`, `tailscale0` and Tailscale's door 41641, the router's
+DHCP and DHCPv6 replies, and the ICMP and ICMPv6 messages the internet
+needs. It stays only when the first guard would not load; this page then
+says "wick's fallback guard runs" and points to `journalctl -u
+wick-first-guard`. Before enabling the unit, check both files on the board
+with `nft -c -f` (README, "Run it on the board").
 
 It stays (and is loaded again, to be sure) when this table has no kept file,
 its kept file will not load, or the gatekeeper's own settings file

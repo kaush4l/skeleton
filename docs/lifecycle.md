@@ -61,8 +61,9 @@ links root made (`helper_files.rs`). So a bug in the part that faces the network
 program of its choosing as root. The helper reads no file of wick's to start: its limits are on
 its own command line. On a laptop, or with no `helper` set, wickd runs the commands itself.
 
-At boot the order is: wick's first guard (`wick-first-guard.service`, root, one `nft -f` of
-`/usr/lib/wick/first-guard.nft`, nothing of wick's read; NetworkManager requires it); the
+At boot the order is: wick's first guard (`wick-first-guard.service`, root, `nft -f` of the
+smaller fallback guard then of `/usr/lib/wick/first-guard.nft` over it, nothing of wick's read;
+NetworkManager waits for it but never needs it, so Tailscale always comes up); the
 helper; then `wickd apply-kept --stage before-network` (the gatekeeper's kept table over the
 first guard in every mode, then, in apply mode, the other kept firewall tables, before any
 connection is up); then `wickd apply-kept --stage after-network` (the rest the kernel forgot,

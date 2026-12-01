@@ -103,12 +103,14 @@ scp target/aarch64-unknown-linux-musl/release/wickd board:/usr/local/bin/wickd
 Two services, one binary (docs/judging WB2-04, architecture O15), and one firewall
 file loaded before either:
 
-- **`wick-first-guard.service`** loads **wick's first guard** as root, with one
-  `nft -f /usr/lib/wick/first-guard.nft`, before the network, at every boot, in observe
-  mode too (round-3 judging WB3-01, WB3-02). It reads nothing of wick's (no
-  `wickd.json`, no settings, no helper), so a typo, a missing file or a helper that does
-  not start can never leave the router open, and NetworkManager does not start without
-  it. The first guard turns away every new knock from the uplink; only loopback, the
+- **`wick-first-guard.service`** loads **wick's first guard** as root, before the
+  network, at every boot, in observe mode too (round-3 judging WB3-01, WB3-02): first
+  the smaller **fallback guard** (`nft -f /usr/lib/wick/first-guard-fallback.nft`), then
+  the first guard over it (`nft -f /usr/lib/wick/first-guard.nft`); a first guard that
+  will not load leaves the fallback. It reads nothing of wick's (no `wickd.json`, no
+  settings, no helper), so a typo, a missing file or a helper that does not start can
+  never leave the router open. NetworkManager waits for it but never needs it, so even
+  if both fail the network comes up and Tailscale still reaches the board. The first guard turns away every new knock from the uplink; only loopback, the
   home bridge `br-wick` and Tailscale reach the router (plus replies, the router's own
   DHCP and DHCPv6 replies, the ICMP and ICMPv6 messages RFC 4890 lists, and Tailscale's
   door). The gatekeeper's own rules, once you apply and keep them, replace it at boot.
@@ -145,7 +147,8 @@ the board depends on a key in `wickd.json`:
 
 ```sh
 sudo install -d -m 0755 /usr/lib/wick
-sudo install -m 0644 server/systemd/first-guard.nft /usr/lib/wick/first-guard.nft
+sudo install -m 0644 server/systemd/first-guard.nft server/systemd/first-guard-fallback.nft /usr/lib/wick/
+sudo nft -c -f /usr/lib/wick/first-guard-fallback.nft && sudo nft -c -f /usr/lib/wick/first-guard.nft   # both must pass before enabling
 sudo install -D -m 0644 server/systemd/NetworkManager.service.d/wick-first-guard.conf \
     /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf
 sudo cp server/systemd/*.service /etc/systemd/system/
@@ -160,9 +163,10 @@ side**, and so does anything else listening there. Reach the board from the home
 network (`br-wick`), over Tailscale, or from its console. The first guard does not
 know a home network under another name: if the board's home side is not `br-wick` yet,
 set the home network up first, or keep a console at hand. If the first guard cannot
-load (no `nft`, a kernel without nftables), NetworkManager does not start at all: the
-router stays closed, and the console is the way back in (`systemctl status
-wick-first-guard`). Another firewall guards the router instead? Say so with
+load, the smaller fallback guard loaded just before it stays (the gatekeeper's page says
+"wick's fallback guard runs"); if neither loads (no `nft`, a kernel without nftables),
+the unit shows as failed but NetworkManager still starts, so Tailscale still reaches the
+board (`systemctl status wick-first-guard`). Another firewall guards the router instead? Say so with
 `"without_wicks_firewall": true` in `wickd.json`: then, at boot, the first guard is
 taken down whenever the gatekeeper has no kept rules (it still goes up first, so a
 `wickd.json` wick cannot read keeps it up).
@@ -184,10 +188,12 @@ At boot the order is: wick's first guard; the root helper; then `wickd apply-kep
 the user `wick` through the helper (so the settings it saves are ones wickd can read),
 in two stages; then wickd.
 
-- `wick-first-guard.service`: root, one `nft -f /usr/lib/wick/first-guard.nft`, before
-  the network (`Before=network-pre.target`, no default dependencies), nothing of wick's
-  read. NetworkManager requires it (the drop-in above), so no connection comes up
-  before the router has a firewall (docs/standard.md B-02).
+- `wick-first-guard.service`: root, `nft -f` of the fallback guard then of the first
+  guard over it, before the network (`Before=network-pre.target`, no default
+  dependencies), nothing of wick's read. NetworkManager waits for it (the drop-in above:
+  `After=` and `Wants=`, never `Requires=`), so no connection comes up before the router
+  has a firewall (docs/standard.md B-02), and a guard that will not load never keeps the
+  network, and Tailscale, down.
 - `wick-helper.service`: before the network, like a firewall's own unit (no default
   dependencies); it tells systemd it is ready once its socket listens (`Type=notify`),
   and first makes any missing folder the ways declare (`mkdir -p`, existing folders

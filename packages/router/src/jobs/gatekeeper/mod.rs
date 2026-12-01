@@ -463,6 +463,10 @@ pub struct Seen {
     /// starts with, not the gatekeeper's kept rules
     /// ([`nftables::FIRST_GUARD`]).
     pub first_guard: bool,
+    /// The table that runs is the fallback guard
+    /// ([`nftables::FALLBACK_GUARD`]): the first guard would not load at
+    /// this boot.
+    pub fallback_guard: bool,
     /// How the running table differs from its file, if it does.
     pub drift: Option<String>,
     /// The boot file loads wick's tables.
@@ -1110,6 +1114,7 @@ fn log_card(s: &Settings, seen: &Seen) -> Node<Action> {
 fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("policy"), Node::heading("Is the gatekeeper on?")];
     let (word, status) = match (s.on, seen.running) {
+        _ if seen.fallback_guard => ("wick's fallback guard runs: the first guard would not load at this boot", Status::Problem),
         _ if seen.first_guard => ("wick's first guard runs: the firewall the router booted with", Status::Warning),
         (true, true) => ("on, and its rules are loaded", Status::Ok),
         (true, false) => ("on in the settings, but its rules are not loaded", Status::Warning),
@@ -1120,7 +1125,11 @@ fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
         (false, false) => ("off: wick guards nothing of its own", Status::Problem),
     };
     card.push(Node::row(vec![Node::badge(word, status), Node::muted("table inet wick_gatekeeper")]));
-    if seen.first_guard {
+    if seen.fallback_guard {
+        card.push(Node::body(
+            "The first guard would not load at this boot, so the smaller fallback guard loaded before it stayed: only loopback, the home bridge br-wick and Tailscale reach the router, and nothing new comes in from the uplink. Read why with journalctl -u wick-first-guard on the board. Applying the settings below loads the gatekeeper's own rules in its place.",
+        ));
+    } else if seen.first_guard {
         card.push(Node::body(
             "Every boot starts with wick's first guard: nothing new comes in from the uplink, and only loopback, the home bridge br-wick and Tailscale reach the router. It knows none of your zones, so guests, other networks and open doors get nothing yet. Apply the settings below to load the gatekeeper's own rules in its place; keep them, and they come back at every boot instead.",
         ));
