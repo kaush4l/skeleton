@@ -1108,9 +1108,11 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
         out.push_str("<button type=\"button\" class=\"menu-tab\" popovertarget=\"menu\">Menu</button>");
     }
     out.push_str("</nav>");
+    // Layout and theme: a sheet in the top layer (a popover), so Escape and
+    // a tap outside close it and focus goes back to its button.
     if frame.logged_in {
         out.push_str(&format!(
-            "<div class=\"account\"><details class=\"display\"><summary><span>Layout and theme</span></summary><form method=\"post\" action=\"/prefs\" class=\"prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
+            "<div class=\"account\"><button type=\"button\" class=\"secondary display-tab\" popovertarget=\"layout-theme\"><span>Layout and theme</span></button><form method=\"post\" action=\"/prefs\" class=\"prefs\" id=\"layout-theme\" popover aria-label=\"Layout and theme\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
             csrf_field(frame.csrf),
             escape(frame.path)
         ));
@@ -1123,7 +1125,7 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
             let checked = if theme == frame.theme { " checked" } else { "" };
             out.push_str(&format!("<label><input type=\"radio\" name=\"theme\" value=\"{theme}\"{checked}><span>{theme}</span></label>"));
         }
-        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form></details>");
+        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form>");
         out.push_str(&format!(
             "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
             csrf_field(frame.csrf)
@@ -1458,6 +1460,7 @@ fn colour_tokens(t: &Theme) -> String {
         css.push_str(&format!("--{name}:{};", colour.hex()));
     }
     for (name, colour) in [
+        ("surface", t.surface),
         ("text", t.text),
         ("muted", t.muted),
         ("accent", t.accent),
@@ -1484,9 +1487,10 @@ fn colour_tokens(t: &Theme) -> String {
         ));
     }
     css.push_str(&format!(
-        "--glow:{};--banner-tint:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
+        "--glow:{};--banner-tint:{};--scrim:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
         t.glow,
         t.banner_tint,
+        t.scrim,
         (theme::BADGE_TINT * 100.0).round(),
         t.rim_alpha,
         t.hairline_alpha
@@ -1497,13 +1501,14 @@ fn colour_tokens(t: &Theme) -> String {
 /// Sizes, type, shadows and motion: the same in both palettes.
 fn shared_tokens(s: &Sizes) -> String {
     let mut css = format!(
-        "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;\
+        "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;--radius-sheet:{}px;\
 --gap-xs:{}px;--gap-sm:{}px;--gap-md:{}px;--gap-lg:{}px;--padding:{};--card:{}px;--content:{}px;--measure:{}ch;--touch:{}px;--sidebar:{}px;\
 --font:{};--font-rounded:{};--font-mono:{};",
         s.radius.card,
         s.radius.control,
         s.radius.card,
         s.radius.bar,
+        s.radius.sheet,
         s.gap_xs,
         s.gap_sm,
         s.gap_md,
@@ -1518,6 +1523,7 @@ fn shared_tokens(s: &Sizes) -> String {
         theme::FONT_ROUNDED,
         theme::FONT_MONO,
     );
+    css.push_str(&format!("--sheet-alpha:{};", theme::SHEET_ALPHA));
     let text = &s.text;
     for (name, step) in [
         ("title", text.large_title),
@@ -2153,6 +2159,43 @@ mod tests {
             assert!(rail.contains(wanted), "the menu rail has {wanted}: {rail}");
         }
         assert!(rules_for(".frame.simple").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
+    }
+
+    /// UX-14, UI-15: layout and theme is a sheet in the top layer (a
+    /// popover: Escape and a tap outside close it, focus goes back to its
+    /// button, no script), dimming the page; on a phone it rises over the
+    /// tab bar with a handle.
+    #[test]
+    fn the_layout_and_theme_sheet_is_a_popover_that_dims_the_page() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(
+            out.contains("<button type=\"button\" class=\"secondary display-tab\" popovertarget=\"layout-theme\"><span>Layout and theme</span></button>"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "<form method=\"post\" action=\"/prefs\" class=\"prefs\" id=\"layout-theme\" popover aria-label=\"Layout and theme\">"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("<details class=\"display\">"));
+        assert!(rules_for("form.prefs::backdrop").contains("var(--scrim"));
+        let sheet = rules_for("form.prefs:popover-open").replace(' ', "");
+        for part in [
+            "position:fixed",
+            "inset:auto8pxcalc(8px+env(safe-area-inset-bottom))",
+            "border-radius:var(--radius-sheet)",
+            "backdrop-filter:var(--bar-filter)",
+            "var(--sheet-fill)",
+        ] {
+            assert!(sheet.contains(part), "{part} in {sheet}");
+        }
+        let handle = rules_for("form.prefs:popover-open::after").replace(' ', "");
+        assert!(handle.contains("width:36px") && handle.contains("height:5px"), "{handle}");
+        assert!(colour_tokens(&theme::LIGHT).contains("--scrim:0.32;") && colour_tokens(&theme::DARK).contains("--scrim:0.5;"));
+        assert!(rules_for(":root").replace(' ', "").contains("--sheet-fill:rgb(var(--surface-rgb)/var(--sheet-alpha))"));
+        assert!(rules_for("nav.menu.simple:popover-open").contains("var(--sheet-fill)"), "the menu's sheet is the same sheet");
     }
 
     /// UX-5: the bar floats with the same gap all round, its ends on the

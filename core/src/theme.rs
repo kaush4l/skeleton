@@ -170,6 +170,9 @@ pub struct Theme {
     /// the warning's text colour: a dark brown tint turns grey.
     pub warning_tint: Rgb,
     pub banner_tint: f64,
+    /// How dark the page goes behind a sheet: black at this alpha, more by
+    /// night, where the page is dark already.
+    pub scrim: f64,
     /// Status colours: text and tint of a badge.
     pub ok: Rgb,
     pub warning: Rgb,
@@ -188,6 +191,11 @@ pub const SHADOW_SPILL: f64 = 0.07;
 
 /// How strongly a badge's own colour tints its pill.
 pub const BADGE_TINT: f64 = 0.14;
+
+/// How solid a sheet over the dimmed page is (the surface at this alpha):
+/// thick enough that its words read whatever is under it, black or white,
+/// while a little of the page shows through, blurred.
+pub const SHEET_ALPHA: f64 = 0.86;
 
 /// Size tokens in logical pixels (CSS `px`).
 #[derive(Debug, PartialEq)]
@@ -222,8 +230,11 @@ pub struct Radii {
     pub control: f32,
     /// A card.
     pub card: f32,
-    /// A floating bar or sheet.
+    /// A floating bar or a sheet opened under it.
     pub bar: f32,
+    /// A sheet over a phone's bottom edge, rounder, like the screen's own
+    /// corner 8 px out.
+    pub sheet: f32,
 }
 
 /// A size that grows with the screen: `phone` at a phone's width
@@ -289,7 +300,7 @@ pub struct TypeScale {
 }
 
 pub const SIZES: Sizes = Sizes {
-    radius: Radii { control: 12.0, card: 22.0, bar: 26.0 },
+    radius: Radii { control: 12.0, card: 22.0, bar: 26.0, sheet: 30.0 },
     gap_xs: 4.0,
     gap_sm: 8.0,
     gap_md: 16.0,
@@ -458,6 +469,7 @@ pub static LIGHT: Theme = Theme {
     on: Rgb(0x15, 0x80, 0x3d),
     warning_tint: Rgb(245, 158, 11),
     banner_tint: 0.14,
+    scrim: 0.32,
     ok: Rgb(0x0d, 0x6a, 0x33),
     warning: Rgb(0x8a, 0x43, 0x00),
     problem: Rgb(0xa8, 0x20, 0x1a),
@@ -491,6 +503,7 @@ pub static DARK: Theme = Theme {
     on: Rgb(0x30, 0xc1, 0x5c),
     warning_tint: Rgb(251, 191, 36),
     banner_tint: 0.16,
+    scrim: 0.5,
     ok: Rgb(0x4a, 0xde, 0x80),
     warning: Rgb(0xfb, 0xbf, 0x24),
     problem: Rgb(0xff, 0x8a, 0x80),
@@ -641,6 +654,22 @@ mod tests {
                 let pills: Vec<Rgb> = cards.iter().map(|c| colour.over(BADGE_TINT, *c)).collect();
                 let (ratio, pill) = worst(colour, &pills);
                 assert!(ratio >= TEXT_CONTRAST, "{} {name} badge on {}: {ratio:.2}", theme.name.label(), pill.hex());
+            }
+        }
+    }
+
+    /// UX-14: a sheet dims the page more by night, is rounder than a bar,
+    /// and is thick enough that every word on it reads whatever is under
+    /// it, black or white.
+    #[test]
+    fn a_sheet_dims_the_page_and_its_words_read_over_anything() {
+        assert!(LIGHT.scrim > 0.2 && DARK.scrim > LIGHT.scrim && DARK.scrim < 0.7);
+        assert!(LIGHT.size.radius.sheet > LIGHT.size.radius.bar);
+        for theme in [&LIGHT, &DARK] {
+            let fills: Vec<Rgb> = [Rgb(0, 0, 0), Rgb(255, 255, 255)].iter().map(|under| theme.surface.over(SHEET_ALPHA, *under)).collect();
+            for (name, colour) in [("text", theme.text), ("muted", theme.muted), ("accent", theme.accent)] {
+                let (ratio, fill) = worst(colour, &fills);
+                assert!(ratio >= TEXT_CONTRAST, "{} {name} on a sheet over {}: {ratio:.2}", theme.name.label(), fill.hex());
             }
         }
     }

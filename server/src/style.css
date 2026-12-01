@@ -66,9 +66,9 @@
   --bar-shadow: var(--shadow-bar);
   --bar-radius: var(--radius-bar);
   --float-shadow: var(--shadow-float);
-  /* A sheet that opens inside a bar cannot blur the page (the bar is its
-     backdrop), so it is nearly solid. */
-  --sheet-fill: var(--surface);
+  /* A sheet over the dimmed page: thick enough that its words read
+     whatever is under it (theme.rs, SHEET_ALPHA). */
+  --sheet-fill: rgb(var(--surface-rgb) / var(--sheet-alpha));
 
   /* The raised pill: the current tab, a chosen segment, a plain button. */
   --lens: var(--lens-tint);
@@ -241,11 +241,11 @@ pre code { padding: 0; background: none; font-size: inherit; border-radius: 0 }
 
 /* Glass, shared by every layer: tint, blur, a bright rim and a sheen. */
 
-.card, header.top, nav.menu.sidebar, .tabbar, details.display > form, aside.banners > .card, nav.tools {
+.card, header.top, nav.menu.sidebar, .tabbar, form.prefs, aside.banners > .card, nav.tools {
   position: relative;
   isolation: isolate;
 }
-.card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, details.display > form::before, nav.tools::before {
+.card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, form.prefs::before, nav.tools::before {
   content: "";
   position: absolute;
   inset: -1px;
@@ -319,27 +319,13 @@ header.top::before { background: var(--bar-rim) }
 .account { grid-area: account; display: flex; align-items: center; gap: 6px; justify-self: end }
 .account form.inline { display: contents }
 
-/* Layout and theme: a button that opens a small sheet under it. */
-details.display { position: relative }
-details.display > summary {
-  list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--btn-height);
-  padding: 0 14px;
-  border-radius: var(--btn-radius);
-  background: var(--btn-fill);
-  box-shadow: inset 0 0 0 1px var(--btn-edge);
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  user-select: none;
-  transition: transform var(--press-ms) var(--ease-out), background-color var(--hover-ms) var(--ease-out);
-}
-details.display > summary::-webkit-details-marker { display: none }
+/* Layout and theme: a button that opens a sheet. The sheet is a popover in
+   the top layer: it can blur the page, it dims it, and Escape or a tap
+   outside closes it, focus going back to the button. Under the button from
+   720 px; over the bottom of a phone, tab bar and all, with a handle. */
+.display-tab { anchor-name: --layout-theme; gap: 8px; padding: 0 14px }
 /* Two sliders: the picker's sign. */
-details.display > summary::before {
+.display-tab::before {
   content: "";
   width: 14px;
   height: 10px;
@@ -349,52 +335,61 @@ details.display > summary::before {
     radial-gradient(circle, currentColor 0 2.2px, transparent 2.6px) 3px -1px / 6px 6px no-repeat,
     radial-gradient(circle, currentColor 0 2.2px, transparent 2.6px) 8px 5.5px / 6px 6px no-repeat;
 }
-details.display[open] > summary { background: rgb(var(--accent-rgb) / .14); color: var(--accent) }
+.display-tab:has(+ form.prefs:popover-open) { background: rgb(var(--accent-rgb) / .14); color: var(--accent) }
 /* Below a laptop's width the button is its sign alone (the tools need the
    room); its words stay for screen readers. */
 @media (max-width: 1023px) {
-  details.display > summary { width: var(--btn-height); padding: 0; justify-content: center }
-  details.display > summary > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+  .display-tab { width: var(--btn-height); padding: 0 }
+  .display-tab > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
-details.display > form {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 10px);
-  z-index: 40;
+form.prefs:popover-open {
+  position: fixed;
+  inset: 64px 16px auto auto;
+  margin: 0;
   width: min(320px, calc(100vw - 32px));
+  height: auto;
+  overflow: visible;
   display: grid;
   gap: 14px;
   padding: 16px;
+  color: var(--text);
+  border: 1px solid var(--bar-edge);
   border-radius: var(--radius-card);
   corner-shape: var(--corner);
   background: var(--bar-sheen), var(--sheet-fill);
-  border: 1px solid var(--bar-edge);
+  -webkit-backdrop-filter: var(--bar-filter);
+  backdrop-filter: var(--bar-filter);
   box-shadow: var(--float-shadow);
   transform-origin: top right;
   transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-ms) var(--spring), translate var(--spring-ms) var(--spring);
 }
-@starting-style {
-  details.display[open] > form { opacity: 0; scale: .96; translate: 0 -6px }
+@supports (anchor-name: --a) {
+  form.prefs:popover-open { position-anchor: --layout-theme; inset: auto; top: anchor(bottom); right: anchor(right); margin-top: 10px }
 }
-/* On a phone it is a sheet over the bottom of the screen, above the tabs. */
-@media (max-width: 559px) {
-  details.display > form {
-    position: fixed;
-    left: 12px;
-    right: 12px;
+@starting-style {
+  form.prefs:popover-open { opacity: 0; scale: .96; translate: 0 -6px }
+}
+form.prefs::backdrop, nav.menu.simple::backdrop { background: rgb(0 0 0 / var(--scrim, .32)) }
+@media (max-width: 719px) {
+  form.prefs:popover-open {
+    inset: auto 8px calc(8px + env(safe-area-inset-bottom));
+    margin: 0 auto;
     width: auto;
-    top: auto;
-    bottom: calc(76px + env(safe-area-inset-bottom));
+    max-width: 560px;
+    padding: 26px 16px 16px;
+    border-radius: var(--radius-sheet);
     transform-origin: bottom center;
   }
+  /* A handle at its top says it is a sheet. */
+  form.prefs:popover-open::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
 }
-details.display > form::before { background: var(--bar-rim) }
-details.display label, details.display legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
-details.display select { font-weight: 400; color: var(--text) }
-details.display fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 6px }
-details.display legend { padding: 0; margin-bottom: 6px }
-details.display .segmented { width: 100% }
-details.display button.primary { width: 100% }
+form.prefs::before { background: var(--bar-rim) }
+form.prefs label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
+form.prefs select { font-weight: 400; color: var(--text) }
+form.prefs fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 6px }
+form.prefs legend { padding: 0; margin-bottom: 6px }
+form.prefs .segmented { width: 100% }
+form.prefs button.primary { width: 100% }
 
 /* The tools: Status, Guide, How a change happens. On a phone they float
    at the bottom as a tab bar, within reach of a thumb. */
@@ -677,15 +672,13 @@ nav.menu.simple:popover-open {
   border: 1px solid var(--bar-edge);
   border-radius: var(--radius-bar);
   corner-shape: var(--corner);
-  background: var(--bar-sheen), var(--bar-fill);
+  background: var(--bar-sheen), var(--sheet-fill);
   -webkit-backdrop-filter: var(--bar-filter);
   backdrop-filter: var(--bar-filter);
   box-shadow: var(--float-shadow);
 }
 /* A handle at its top says it is a sheet. */
 nav.menu.simple:popover-open::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
-nav.menu.simple::backdrop { background: rgb(0 0 0 / .32) }
-:root[data-theme=dark] nav.menu.simple::backdrop { background: rgb(0 0 0 / .5) }
 
 /* A disclosure's chevron, turning as it opens. */
 nav.sidebar summary::after, nav.simple summary::after, details.advanced > summary::before, details.lines > summary::before, details.fold > summary::before {
@@ -711,7 +704,6 @@ details::details-content {
   transition: block-size var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete;
 }
 details[open]::details-content { block-size: auto }
-details.display::details-content { block-size: auto; overflow: visible; transition: none }
 
 /* Layout primitives */
 
@@ -912,7 +904,7 @@ button, .button {
   background: rgb(var(--problem-rgb) / .12);
   box-shadow: inset 0 0 0 1px rgb(var(--problem-rgb) / .3);
 }
-:is(button, .button, nav.tools a, .tabbar a, .subtabs a, .pace a, nav.simple li > a, details.display > summary):active { transform: scale(.97) }
+:is(button, .button, nav.tools a, .tabbar a, .subtabs a, .pace a, nav.simple li > a):active { transform: scale(.97) }
 form.inline { display: inline }
 /* Something that cannot be used right now. */
 :is(button, .button, input, select, textarea):disabled { opacity: .45; cursor: not-allowed; transform: none }
@@ -1548,7 +1540,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
    corner looks smaller, so it gets a larger radius). */
 @supports (corner-shape: squircle) {
   :root { --radius-card: 30px; --radius-bar: 34px; --radius-control: 15px }
-  .card, nav.menu.simple, nav.menu.sidebar, details.display > form, pre { corner-shape: var(--corner) }
+  .card, nav.menu.simple, nav.menu.sidebar, form.prefs, pre { corner-shape: var(--corner) }
 }
 
 /* A select whose list can be drawn: a glass sheet that folds open. */
@@ -1611,7 +1603,7 @@ main h1 { view-transition-name: wick-title }
 /* Hover only where there is a pointer that hovers. */
 @media (hover: hover) and (pointer: fine) {
   .primary:hover { filter: brightness(1.07) saturate(1.05) }
-  .secondary:hover, details.display > summary:hover { background: color-mix(in srgb, var(--btn-fill), var(--text) 5%) }
+  .secondary:hover { background: color-mix(in srgb, var(--btn-fill), var(--text) 5%) }
   .destructive:hover { background: rgb(var(--problem-rgb) / .18) }
   td :is(button, .button):hover { background: rgb(var(--accent-rgb) / .08) }
   nav.tools a:not([aria-current]):hover, .tabbar li:not(.current) > a:hover, .pace a:not([aria-current]):hover { background: rgb(var(--text-rgb) / .06) }
@@ -1685,9 +1677,9 @@ main h1 { view-transition-name: wick-title }
 
 /* The system's own colours (Windows high contrast): borders back, no glass. */
 @media (forced-colors: active) {
-  .card, header.top, nav.menu.sidebar, nav.menu.simple, .tabbar, nav.tools, details.display > form, .badge, .segmented, .number, dl.metrics .metric { border: 1px solid CanvasText }
-  .card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.tools::before, details.display > form::before { display: none }
-  button, .button, details.display > summary, details.help > summary, .row:has(> a ~ a ~ a) > a:not(.button) { border: 1px solid ButtonText }
+  .card, header.top, nav.menu.sidebar, nav.menu.simple, .tabbar, nav.tools, form.prefs, .badge, .segmented, .number, dl.metrics .metric { border: 1px solid CanvasText }
+  .card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.tools::before, form.prefs::before { display: none }
+  button, .button, details.help > summary, .row:has(> a ~ a ~ a) > a:not(.button) { border: 1px solid ButtonText }
   input.switch { appearance: auto; -webkit-appearance: auto; width: 20px; height: 20px }
   input.switch::before { display: none }
   .segmented label:has(input:checked), nav.tools a[aria-current], .tabbar li.current > a, nav.menu li.current > a {
