@@ -115,6 +115,24 @@ const _: () = assert!(
         && config::SURVEY_KEPT.default * 60 == crate::lifecycle::SURVEY_KEPT.as_secs() as i64
 );
 
+/// The cards each part of wickd draws on a page that is not its own,
+/// listed once (ARCH-9): the pages ask `Wick::cards`, never the part.
+pub(crate) fn cards() -> wick::Cards {
+    wick::Cards {
+        status: |wick| {
+            let mut cards = monitor::status_cards(wick);
+            cards.push(steady::card(&wick.steady));
+            cards
+        },
+        own: |wick, life, card, job, session, recent| match card {
+            wick_core::WickdCard::Logins => Some(account::cards(wick, session, recent)),
+            wick_core::WickdCard::BackupFiles => Some(backups::card(life, job, wick.now())),
+            wick_core::WickdCard::NewTunnelEnd => Some(new_end::card(life, job, wick.now())),
+            _ => None,
+        },
+    }
+}
+
 /// Where wickd listens when nothing else is said.
 const DEFAULT_LISTEN: &str = "127.0.0.1:8088";
 
@@ -587,6 +605,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         graphs: Mutex::new(wick::speeds::Readings::default()),
         machine,
         steady,
+        cards: cards(),
     });
     if serve.dev {
         pretend_for_dev(&wick);
@@ -768,6 +787,7 @@ fn app(
         .configure(monitor::routes)
         .configure(api::routes)
         .configure(steady::routes)
+        .configure(places::routes)
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))
         .route("/mcp", web::delete().to(mcp::not_allowed))

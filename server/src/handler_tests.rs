@@ -116,6 +116,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         graphs: Mutex::new(Default::default()),
         machine,
         steady: std::sync::Arc::new(crate::steady::Steady::new(&wick_core::Tuning::default())),
+        cards: crate::cards(),
     };
     (web::Data::new(wick), folder)
 }

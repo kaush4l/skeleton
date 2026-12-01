@@ -70,8 +70,8 @@ use std::time::{Duration, SystemTime};
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
-    approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, lifecycle_screen, message_screen, overview_screen,
-    under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
+    approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, message_screen, overview_screen, under_title,
+    undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
 };
 use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
@@ -82,7 +82,7 @@ use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGI
 use crate::html::{self, escape, theme_of, Frame};
 use crate::lifecycle::{Actor, Ended, How, Lifecycle, UNKNOWN_PLAN};
 use crate::wick::Wick;
-use crate::{account, schedule, secrets};
+use crate::{schedule, secrets};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -137,7 +137,6 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/old/{layout}/{number}", web::get().to(old_item))
         .route("/guide", web::get().to(guide))
         .route("/guide/{page}", web::get().to(guide_page))
-        .route("/lifecycle", web::get().to(lifecycle))
         .route("/login", web::get().to(login_page))
         .route("/login", web::post().to(login))
         .route("/logout", web::post().to(logout))
@@ -461,8 +460,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let layout = layout_named(&shared, chosen)?;
         // The monitor's cards first, from its own lock, before the lifecycle's;
         // then how fast wickd itself answers (`steady.rs`, A147).
-        let mut monitor = crate::monitor::status_cards(&shared);
-        monitor.push(crate::steady::card(&shared.steady));
+        let monitor = (shared.cards.status)(&shared);
         // The home jobs' looks are made outside the lifecycle; under it only
         // what the page needs is copied, and it is let go before the
         // journal's tail is read and the page is drawn, so views of this
@@ -486,7 +484,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
         let mut recent: Vec<String> = shared.journal.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
-        let screen = crate::monitor::after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor);
+        let screen = after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor);
         Some(match mistakes {
             Some(card) => under_title(screen, card),
             None => screen,
@@ -497,6 +495,23 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     match body {
         Some(body) => render(&wick, &req, "Status", Here::Nowhere, body).await,
         None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
+    }
+}
+
+/// Put the parts' cards (`Cards::status`) under the Status page's
+/// "Waiting for you".
+fn after_waiting(screen: Node<Action>, cards: Vec<Node<Action>>) -> Node<Action> {
+    match screen {
+        Node::Column { gap, mut children } => {
+            let at = children.len().min(2);
+            children.splice(at..at, cards);
+            Node::Column { gap, children }
+        }
+        other => {
+            let mut children = vec![other];
+            children.extend(cards);
+            Node::column(children)
+        }
     }
 }
 
@@ -705,7 +720,10 @@ fn wickds_own_card(
     chain: Option<&ChainFacts>,
 ) -> Option<Node<Action>> {
     match life.concept(job)?.about().wickd.card? {
-        WickdCard::Logins => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
+        mine @ (WickdCard::Logins | WickdCard::BackupFiles | WickdCard::NewTunnelEnd) => {
+            let recent = life.recent(JOURNAL_LINES_SEARCHED);
+            (wick.cards.own)(wick, life, mine, job, session, &recent)
+        }
         WickdCard::JournalChain => Some(system::chain_card(chain)),
         WickdCard::TimetableApprovals => {
             let recent: Vec<String> = life
@@ -720,8 +738,6 @@ fn wickds_own_card(
             }
             Some(card)
         }
-        WickdCard::BackupFiles => Some(crate::backups::card(life, job, wick.now())),
-        WickdCard::NewTunnelEnd => Some(crate::new_end::card(life, job, wick.now())),
     }
 }
 
@@ -1563,20 +1579,6 @@ async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<Str
     render(&wick, &req, title, Here::Nowhere, body).await
 }
 
-async fn lifecycle(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let shared = wick.clone();
-    let body = blocking(move || {
-        let life = shared.life();
-        let parameters: Vec<_> = crate::config::PARAMETERS.iter().map(|p| (*p, shared.parameter(p))).collect();
-        lifecycle_screen(&crate::places::all(&life), life.stage(), &parameters)
-    })
-    .await;
-    match body {
-        Some(body) => render(&wick, &req, "How a change happens", Here::Nowhere, body).await,
-        None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
-    }
-}
-
 /// The query word that carries the page asked for to the login page (the
 /// guard adds it), and back from the form.
 const NEXT: &str = "next";
@@ -2215,5 +2217,13 @@ mod tests {
     fn the_guide_pages_are_built_in() {
         assert!(GUIDE_PAGES.iter().any(|(name, text)| *name == "how-to-read" && text.contains("# How to read this manual")));
         assert!(GUIDE_PAGES.iter().any(|(name, text)| *name == "glossary" && text.contains("| **job** |")));
+    }
+
+    #[test]
+    fn the_cards_go_under_waiting_for_you() {
+        let screen = Node::column(vec![Node::title("Status"), Node::card(vec![Node::heading("Waiting for you")]), Node::card(vec![])]);
+        let Node::Column { children, .. } = after_waiting(screen, vec![Node::card(vec![Node::anchor("monitor")])]) else { panic!() };
+        assert_eq!(children.len(), 4);
+        assert!(children[2].card_with_anchor("monitor").is_some());
     }
 }

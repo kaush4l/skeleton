@@ -32,7 +32,7 @@ use actix_web::dev::{ServiceRequest, ServiceResponse};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage};
 use wick_core::metric::Reading;
-use wick_core::{Parameter, LOOK_ROUNDS};
+use wick_core::{Action, Node, Parameter, WickdCard, LOOK_ROUNDS};
 use wick_router::journal::{Journal, Kind, NO_PLAN};
 use wick_router::layout::Layout;
 use wick_router::machine::{Machine, TIME_LIMIT};
@@ -97,7 +97,27 @@ pub struct Wick {
     /// The web server's limits on one request and its own answer times
     /// (`steady.rs`, A147).
     pub steady: Arc<steady::Steady>,
+    /// The cards the parts of wickd draw on pages that are not their own.
+    pub cards: Cards,
 }
+
+/// The cards a part of wickd draws on a page that is not its own, listed
+/// once at start (`main.rs`'s `cards`), so the pages name no part and a new
+/// part adds its card here, not in `pages.rs` (ARCH-9).
+pub struct Cards {
+    /// The Status page's cards under "Waiting for you": the monitor's, and
+    /// how fast wickd answers.
+    pub status: fn(&Wick) -> Vec<Node<Action>>,
+    /// The card of facts only wickd knows that a part draws for a job whose
+    /// declaration asks for it (`About::wickd.card`): the owner's logins
+    /// and tokens, the backup files, a new tunnel end. `None` for the
+    /// cards the pages draw themselves. (wick, lifecycle, the card, the
+    /// job, the owner's session, the journal's newest lines)
+    pub own: OwnCard,
+}
+
+/// See [`Cards::own`].
+pub type OwnCard = fn(&Wick, &mut Lifecycle, WickdCard, &str, &str, &[String]) -> Option<Node<Action>>;
 
 /// One job's turn to look; dropping it ends the turn and wakes the waiters.
 struct LookTurn<'a> {

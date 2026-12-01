@@ -73,22 +73,6 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Put the monitor's cards under the Status page's "Waiting for you".
-pub fn after_waiting(screen: Node<Action>, cards: Vec<Node<Action>>) -> Node<Action> {
-    match screen {
-        Node::Column { gap, mut children } => {
-            let at = children.len().min(2);
-            children.splice(at..at, cards);
-            Node::Column { gap, children }
-        }
-        other => {
-            let mut children = vec![other];
-            children.extend(cards);
-            Node::column(children)
-        }
-    }
-}
-
 /// The Status page's two cards: how the network has been, and the auto
 /// check. Made without the lifecycle.
 pub fn status_cards(wick: &Wick) -> Vec<Node<Action>> {
@@ -222,14 +206,6 @@ fn auto_check_card(wick: &Wick) -> Node<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_cards_go_under_waiting_for_you() {
-        let screen = Node::column(vec![Node::title("Status"), Node::card(vec![Node::heading("Waiting for you")]), Node::card(vec![])]);
-        let Node::Column { children, .. } = after_waiting(screen, vec![Node::card(vec![Node::anchor("monitor")])]) else { panic!() };
-        assert_eq!(children.len(), 4);
-        assert!(children[2].card_with_anchor("monitor").is_some());
-    }
 
     /// UX-20: a drop's row starts with its lane's colour, and its badge says
     /// the lane's word, so the list and the timeline name the same thing.
