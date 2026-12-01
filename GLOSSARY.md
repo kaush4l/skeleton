@@ -495,3 +495,10 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **cap** (of a table) | limit, bound, quota | The named number that bounds a table: a parameter, a named constant, or the machine's own (`wick_core::state::Cap`). |
 | **open, personal, secret** | data classification | How a column's values may be shown, said by each column with no default: to anyone who may read the state; to the owner only, because it says something about a person or a device; to nobody, on any door, where the owner reads "kept secret" (`wick_core::state::Shown`). |
 | **counted** (a table) | cardinality and size report | What the part that owns a table says about it, under its own lock: rows now, bytes now, bytes at its cap; the state view's list is drawn from these numbers alone (`wick_core::state::Counted`). |
+
+## Words added by the documents builder (third round, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **lab mark** | doc test annotation | The hidden line `<!-- lab: job \| setting=value -->` at the end of a lab step: a test builds that job on the pretend router, types the values, and looks for each quoted phrase of the step in the job's page and plan. A step that tries two things has two marks (K-39). |
+| **what the machine said** | shared read cache, one entry per question | The answers wickd keeps once per question, with when each was read and which jobs asked it, so twenty jobs that ask for the addresses read them once (`Said`, `server/src/lifecycle/said.rs`). Held under `answers_kept_most_kib`, let go by the tick, forgotten after any change. |

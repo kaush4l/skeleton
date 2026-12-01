@@ -109,29 +109,38 @@ A packet for `100.71.1.33` (the owner's computer `studio`) stops earlier: at rul
    the first row: **everywhere else (default)**, "road to the internet", via
    `192.168.8.1`, out through `wlx020000000a90`, cost `100`, made by `dhcp`. The
    hotel's DHCP server gave the router that road.
+   <!-- lab: road-map -->
 2. In the same table: `10.77.0.0/24` out through `br-wick` (the home network, no next
    router: it is connected), and `192.168.8.0/22` out through `wlx020000000a90` (the
    hotel's network). Docker's networks `172.17.0.0/16`, `172.18.0.0/16` and
    `172.19.0.0/16` say **link down**.
+   <!-- lab: road-map -->
 3. Scroll to **Table 52**: Tailscale's map, with roads to `100.71.1.33` and
    `100.100.100.100` through `tailscale0`. Then **Table local**: the router's own
    addresses (`10.77.0.1`) and the home network's broadcast address `10.77.0.255`.
+   <!-- lab: road-map -->
 4. Open **Road rules** (<http://127.0.0.1:8199/c/road-rules>). "Road rules now, in the
    order they are read" lists numbers 0, 5210, 5230, 5250, 5270, 32766 and (IPv4
    only) 32767, each with its owner: the kernel or Tailscale. Under the list: "wick's rules use
    numbers 10000 to 19999".
+   <!-- lab: road-rules -->
 5. Back on **Road map**, in **Roads you added**, type `10.99.0.0/24 via 10.77.0.20`
    and press **Check and show the plan**. The plan's one step is
    `ip route replace 10.99.0.0/24 via 10.77.0.20 metric 0 table main proto static`,
    high impact, with its undo `ip route del ...`. Nothing runs: "apply is off".
+   <!-- lab: road-map | roads=10.99.0.0/24 via 10.77.0.20 -->
 6. Change it to `10.99.0.0/24 via 172.31.0.9` and check again. Refused: "the next
    router 172.31.0.9 is not on any network this router is connected to".
+   <!-- lab: road-map | roads=10.99.0.0/24 via 172.31.0.9 -->
 7. On **Road rules**, in **Your road rules**, type
    `10010 from 10.77.0.150/32 use 100 else block` and check. The plan has two steps:
    `ip rule add priority 10010 from 10.77.0.150/32 lookup 100`, then
    `ip rule add priority 10011 from 10.77.0.150/32 unreachable`. That second rule is
    the else block: it takes the next number. Try the number `5210` instead: refused,
-   "its number must be from 10000 to 19999 (wick's range)".
+   "its number must be from 10000 to 19999 (wick's range; else block also takes the
+   next number)".
+   <!-- lab: road-rules | rules=10010 from 10.77.0.150/32 use 100 else block -->
+   <!-- lab: road-rules | rules=5210 from 10.77.0.150/32 use 100 else block -->
 
 ## Look at the code
 

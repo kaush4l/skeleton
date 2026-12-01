@@ -126,12 +126,15 @@ to the street.
    on?** says **off: wick guards nothing of its own**, and lists what the uplink can
    knock on right now: `udp 59138` and `udp 5353` (avahi-daemon), `udp 67`
    (dnsmasq), `udp 41641` (tailscaled), `tcp 22` (sshd).
+   <!-- lab: gatekeeper -->
 2. Read the **Zones** table: home `br-wick`, uplink `wlx020000000a90`, tunnel
    `tailscale0`, guest `(none)`, containers `docker0 ...`. Below it: "In no zone, so
    turned away at the door and never let through: end0, enx020000000e70."
+   <!-- lab: gatekeeper -->
 3. In **Doors**, the admin doors are `tcp 22, 8088`, and "Talking to an admin door
    right now": `10.77.0.203` on 8088 through `br-wick` (home), and `100.71.1.33` on
    22 through `tailscale0` (tunnel).
+   <!-- lab: gatekeeper -->
 4. Turn **Gatekeeper on** and press **Check and show the plan**. Step 1 checks the
    rules with `nft -c` (low impact); step 2 loads them (high impact): "If this shuts
    you out, do nothing: without Keep, the old rules come back by themselves". In the
@@ -139,25 +142,32 @@ to the street.
    related } accept`, the admin door rule `tcp dport { 22, 8088 } iifname != { "lo",
    "br-wick", "tailscale0" } drop`, and the last word for strangers: `reject with tcp
    reset comment "strangers: closed"`.
+   <!-- lab: gatekeeper | on=on -->
 5. Now empty **Tunnels that may reach the admin doors** and check again. The lock-out
    check refuses: "You (or someone) are talking to the router right now from
    100.71.1.33 on door 22, through tailscale0 ... you could be shut out."
+   <!-- lab: gatekeeper | on=on | admin_tunnels= -->
 6. Scroll to **Turned away lately** (three recorded drops, such as a knock on TCP 23
    from `198.51.100.7`) and **Other firewalls on this router**: `table ip
    nm-shared-br-wick`, "6 rules, 2 of them turn traffic away". wick never changes it.
+   <!-- lab: gatekeeper -->
 7. Open **Guest network**. It lists every part a guest network needs (the wall, a
    second network `br-guest`, an address pool there, a guest Wi-Fi name), and which
    are missing. Turn **Guest wall on** and check: find `udp dport { 67, 547 } accept`,
    `th dport 53 accept`, `"nobody may start a conversation with a guest"` and `"guests
    may use the internet"`.
+   <!-- lab: guest-network | on=on -->
+   <!-- lab: guest-network -->
 8. Open **Access rules**. In **Devices off the internet**, type
    `tablet 02:00:00:00:00:0d sun-thu 21:00-07:00` and check. The window is cut in two:
    `meta day { "Monday", "Tuesday", "Wednesday", "Thursday", "Sunday" } meta hour
    "21:00:00"-"23:59:59"` and `meta day { "Monday", ... "Friday" } meta hour
    "00:00:00"-"06:59:59"`, each ending `reject`.
+   <!-- lab: access-rules | rules=tablet 02:00:00:00:00:0d sun-thu 21:00-07:00 -->
 9. Open **Road rules**, type `10030 mark road 2 use 202 else block` and check. A card
    says **does nothing yet**: the gatekeeper is not running, so rules that match mark
    road 1 to 7 "do nothing until it runs".
+   <!-- lab: road-rules | rules=10030 mark road 2 use 202 else block -->
 
 ## Look at the code
 

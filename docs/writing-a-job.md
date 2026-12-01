@@ -999,8 +999,12 @@ scripts/check.sh
 2. **Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (the workspace also forbids
    `unsafe` code and denies `unwrap` and `expect`).
 3. **Tests**: `cargo test --workspace --locked`.
-4. **The board binary**: `cargo build --release --locked -p wickd --target
-   aarch64-unknown-linux-musl` (still pure Rust, still builds), then its size against the budget
+4. **The board binary**: the script builds it for `aarch64-unknown-linux-musl` (still pure
+   Rust, still builds), with three `--remap-path-prefix` entries added to that target's
+   rustflags (`--config`): the home folder, cargo's and rustup's. A published binary must not
+   name whoever built it, and the gate counts the strings that do: one that names a home
+   folder fails (SEC-17). Read the command in `scripts/check.sh` rather than copy it from
+   here. Then its size against the budget
    (`BOARD_BINARY_MOST`, 12,000,000 bytes since A153, with a note above `BOARD_BINARY_AIM`, 10,000,000; the release profile is `opt-level = "z"`) and a check that no simulated-machine fixture is inside
    it. A job that pushes the binary over the budget is a decision: say why, with the size, and
    raise the budget in the same commit, or make the job smaller.

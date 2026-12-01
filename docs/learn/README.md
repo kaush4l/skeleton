@@ -69,6 +69,16 @@ In the lab it:
 
 You will meet each of these in the lessons.
 
+### How the lessons stay true
+
+A lab step ends with a hidden mark, `<!-- lab: job | setting=value -->`. A test
+builds that job on the pretend router, types what the mark says, and looks for each
+"quoted" phrase of the step in the job's page and plan. A step that tries two things
+has two marks. A step about the server's own pages (the status page, the layouts,
+the live graph, "How a change happens", MCP) has no mark: a job's page cannot show
+them. When the pretend router changes, the test names each step it no longer bears
+out.
+
 ## The lessons
 
 | # | Lesson | What it teaches |
