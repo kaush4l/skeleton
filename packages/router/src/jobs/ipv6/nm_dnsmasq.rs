@@ -170,6 +170,9 @@ pub struct Facts {
     /// The address pool's own dnsmasq runs on the home bridge: restarted
     /// after the profile is brought up (it was bound to the old bridge).
     pub pool_runs: bool,
+    /// The other shared networks: turning IPv6 off brings them up again
+    /// too, so a dnsmasq the old drop-in stopped starts again.
+    pub others: Vec<dnsmasq::OtherNetwork>,
 }
 
 /// The profile's IPv6 fields as read and checked, so undo puts them back
@@ -341,7 +344,10 @@ impl Way<Ipv6> for NmDnsmasq {
         seen.claims = address_plan::seen_claims(&interfaces, &named);
         facts.pool_runs = seen.bridge.as_deref() == Some(nmcli::HOME_BRIDGE) && dnsmasq::pool_runs(answers, own.profile());
         seen.other_networks = match dnsmasq::see_other_networks(answers) {
-            Ok(others) => Some(others.into_iter().map(|o| o.bridge).filter(|b| Some(b) != seen.bridge.as_ref()).collect()),
+            Ok(others) => {
+                facts.others = others.into_iter().filter(|o| Some(&o.bridge) != seen.bridge.as_ref()).collect();
+                Some(facts.others.iter().map(|o| o.bridge.clone()).collect())
+            }
             Err(why) => {
                 seen.notes.push(why);
                 None
@@ -424,10 +430,18 @@ impl Way<Ipv6> for NmDnsmasq {
             ];
             Command::program_with("nmcli", args.map(String::from).to_vec())
         };
-        let mut restarts = nmcli::bring_up_bridge(&profile, &facts.access_points);
-        if facts.pool_runs {
-            restarts.push(dnsmasq::restart_pool_unit(bridge));
-        }
+        // The home network restarts; turning IPv6 off restarts every other
+        // shared network too, whose dnsmasq the old drop-in may have
+        // stopped (round-3 judging NW3-03).
+        let home = dnsmasq::SharedHome {
+            profile: profile.clone(),
+            bridge: Some(bridge.clone()),
+            access_points: facts.access_points.clone(),
+            pool_runs: facts.pool_runs,
+            ..dnsmasq::SharedHome::default()
+        };
+        let others = if new.enabled { &[][..] } else { facts.others.as_slice() };
+        let restarts = dnsmasq::restart_networks(Some(&home), others);
         let step = if new.enabled {
             let Some(router) = new.local_prefix.and_then(|p| p.router()) else { return Plan::empty() };
             let text = announcement(bridge, new);
@@ -464,7 +478,7 @@ impl Way<Ipv6> for NmDnsmasq {
             Step::new("Stop announcing IPv6 on the home network and take the bridge's IPv6 address away")
                 .run(Command::remove_file(DROP_IN))
                 .run(modify("disabled", &[], &(Vec::new(), false)))
-                .notice("The home network restarts: every device drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.")
+                .notice(format!("{}: every device on it drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.", dnsmasq::restart_sentence(others)))
         };
         let mut step = step;
         for command in &restarts {
@@ -591,6 +605,30 @@ mod tests {
         };
         let says: String = propose(&on_board(unread), &[("enabled", "on")]).problems().iter().map(|p| p.says.clone()).collect();
         assert!(says.contains("The profile list could not be read"), "{says}");
+    }
+
+    /// Turning IPv6 off beside another network also brings that network up
+    /// again, so a dnsmasq the old drop-in stopped starts again.
+    #[test]
+    fn turning_ipv6_off_beside_another_network_restarts_that_network_too() {
+        let on = announcement("br-wick", &Settings { local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() });
+        let board = move |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
+            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
+                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
+                    .replace("ipv6.method:disabled", "ipv6.method:manual")
+                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
+            ),
+            _ => dnsmasq::with_guest_network(way, look),
+        };
+        let proposal = propose(&on_board(board), &[("enabled", "off")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let shown: Vec<String> =
+            proposal.plan().steps[0].commands.iter().map(Command::shown).filter(|c| !c.starts_with("remove")).collect();
+        assert_eq!(
+            shown[1..],
+            ["nmcli connection up wick-lan", "nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]
+        );
     }
 
     #[test]

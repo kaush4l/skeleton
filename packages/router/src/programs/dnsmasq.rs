@@ -513,6 +513,17 @@ pub fn networks_words(others: &[OtherNetwork]) -> String {
     some_networks_words(true, others)
 }
 
+/// The start of a notice for a step that restarts the home network and
+/// every other active one: `The home network restarts` or `The home
+/// network and br-guest restart`.
+pub fn restart_sentence(others: &[OtherNetwork]) -> String {
+    let words = networks_words(others);
+    let verb = if others.iter().any(|o| o.active) { "restart" } else { "restarts" };
+    let mut letters = words.chars();
+    let capital: String = letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default();
+    format!("{capital} {verb}")
+}
+
 /// The words for the networks [`restart_networks`] restarts: `the home
 /// network`, `br-guest`, or `the home network and br-guest`.
 pub fn some_networks_words(home: bool, others: &[OtherNetwork]) -> String {

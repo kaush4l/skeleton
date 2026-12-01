@@ -436,17 +436,9 @@ pub fn dnsmasq_steps(new: &Settings, upstream: &[String], facts: &DnsmasqFacts) 
             step = step.undo(command);
         }
         steps.push(step.notice(format!(
-            "{} restart{} so every network's name server reads the new settings: every device on {} drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin its bridge. Names are not answered for those seconds.",
-            capitalized(&networks),
-            if facts.others.iter().any(|o| o.active) { "" } else { "s" },
-            if facts.others.iter().any(|o| o.active) { "them" } else { "it" },
+            "{} so every network's name server reads the new settings: every device on it drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin its bridge. Names are not answered for those seconds.",
+            dnsmasq::restart_sentence(&facts.others),
         )));
     }
     steps
-}
-
-/// The words with a capital first letter, to start a sentence.
-fn capitalized(words: &str) -> String {
-    let mut letters = words.chars();
-    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
