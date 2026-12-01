@@ -140,3 +140,98 @@ after** (+22,408, my commits alone); 7,872,920 after merging `dev/firmware` `998
 
 The simulated server on 127.0.0.1:8351 (settings in my scratch folder) drew the Blocklist page
 with "Pause blocking" (its four choices) and "IPv6 name server for those devices"; stopped by PID.
+
+## Second pass
+
+After `8ce75cb` (merged by the lead), on the same branch: S-1, which the first pass left as a
+design, and F-31, which waited for it. `server/src/cli.rs` was mine for this; `server/src/main.rs`
+took one added match arm.
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| S-1 | fixed | `no_list_text_is_in_a_look_or_a_plan`; in `build.rs`: `the_build_writes_both_files_from_the_recipe_and_its_undo_puts_back_what_was_there`, `a_download_changed_after_the_plan_or_a_bad_name_in_the_recipe_is_refused`, `the_summary_stays_small_whatever_the_lists_hold` | `7dab399`, `5865d68` | wickd never reads a list: a look runs `wickd blocklist-summary` (a few hundred bytes), a plan writes a small recipe and runs `wickd blocklist-build exact|wildcard` in a process of its own; `restore-*` is the undo |
+| F-31 | built | `a_list_of_your_own_is_fetched_by_its_address_then_used_and_forgotten`, `only_an_https_address_of_a_name_on_the_internet_is_a_list_of_your_own`, `an_own_lists_id_names_one_download_and_nothing_else` | `526be58`, `d53f79d` | "Lists of your own (by address)" (advanced, up to 4): fetched by HTTPS into `own-<fingerprint>.download`, blocked exactly, its site kept reachable |
+
+**How S-1 works.** `packages/router/src/jobs/blocklist/build.rs` holds both commands. The
+summary prints, per download, `download <id> <bytes> <names> <refused> <fingerprint>`; per
+written file the recipe fingerprint in its first line and its names; and the kept names (20
+and a count). The way plans from that: a file whose first line names the recipe this plan
+would write is left alone, so "nothing to do" needs no text. The recipe
+(`/var/lib/wick-blocklist/recipe.json`) carries each chosen download's fingerprint; the build
+refuses a download that changed since the plan was shown, so what runs is what the owner saw.
+The paths the build reads and writes are fixed in the program, never taken from the recipe; the
+names come through `DomainName`. On the board both run through the root helper as
+`/usr/local/bin/wickd …` (the same path as `wickd wake`), each in its own process that exits. The
+server names no job module for them: `registry::JOB_COMMANDS` lists the two commands, `cli.rs`
+takes any name listed there, `main.rs` runs it. One exception stays: while counting is on, the
+look reads the wildcard drop-in (its names tell the blocklist's answers in the diary apart);
+counting is off unless the owner turns it on.
+
+**Memory before and after**, measured the same way as the first record
+(`memory_with_lists_of_their_usual_size`, release build, synthetic lists of the usual sizes:
+the look's answers kept, a page copy, the page drawn and a plan made; RSS growth):
+
+| Lists | List text | Before S-1 (`b91150b`) | After S-1 |
+|---|---|---|---|
+| none | 0 | +2.1 MB | +1.6 MB |
+| one: OISD small | 1.6 MB | +7.5 MB | +1.6 MB |
+| one: StevenBlack | 2.9 MB | +14.9 MB | +1.6 MB |
+| two: StevenBlack and Hagezi Light | 4.9 MB | +21.5 MB | +1.5 MB |
+
+What wickd holds no longer depends on the lists. The build's own process holds them for the
+seconds it runs (a few MB for 150,000 names) and gives it all back when it exits.
+
+**F-31's limits.** An address must be `https://`, a name on the internet in small letters (no bare
+address, port or user, no name inside the home: `home.arpa`, `.local`, `.lan`, `.internal`,
+`ts.net`), at most 300 characters, a plain path. The download's file name is `own-` and the
+address's fingerprint, so the address never becomes a path; the summary and the build take only
+ids of that exact shape. The field is advanced: an agent's change waits for the owner, because
+the router would fetch from a site of its choosing. A name that resolves to a home address
+(DNS rebinding) is not caught by this check; curl's `--proto =https` and no redirects keep it to
+one HTTPS request (Seen, below).
+
+**Lesson 15.** Its code quote now names `build.rs` (where the files are written), and step 3 says
+the build writes the lines.
+
+### Decisions to propose (second pass)
+
+- **P-5. A job may give wickd small commands** (`registry::JOB_COMMANDS`): run as a look or a plan
+  step in a process of their own, for work whose input must not sit in wickd (lists today).
+  The server stays free of job names.
+- **P-6. Built files carry their recipe's fingerprint** in their first line, so a look can tell
+  "in place" without reading them.
+
+### Glossary rows added (second pass)
+
+"list of your own" and "blocklist build".
+
+### Needs from others (second pass)
+
+- **board checks**: the root helper runs `/usr/local/bin/wickd blocklist-summary` and
+  `blocklist-build` (both declared); the helper unit's `ReadWritePaths` must cover
+  `/var/lib/wick-blocklist/previous` (inside a folder it already writes).
+- The rest of SEC-1 (a field counted as advanced in place) and UI-10 (`finish_keep`) stay filed for
+  the lanes that hold core and the lifecycle, as the lead said.
+
+### Seen (second pass)
+
+- An own list's site could resolve to a home address. A check after resolution would need curl's
+  `--resolve` with an address the router looked up, or a resolver rule; not done.
+- `server/src/boot.rs`'s check that no server file reaches into a job module skips everything
+  after a file's first `#[cfg(test)]`, and `main.rs` has one near its top, so `main.rs` is
+  never checked. I kept to the rule anyway (the registry table); the test could split on
+  `mod tests` instead.
+
+### The gate (second pass)
+
+`scripts/check.sh` exited 0 on `e35ac73` (after merging `dev/firmware` `c6490d8`): fmt, clippy `-D
+warnings`, tests: core 116, router 1,415 (one ignored measurement), the explained-concepts tests 11,
+server 334: **1,876**. Supply chain "NOT CHECKED" (cargo-deny and cargo-audit not installed).
+The concept index was made again for the new field and parameter.
+
+Board binary: **8,029,792 bytes** on `dev/firmware` `c6490d8`, **8,066,568** with this pass
+(+36,776), budget 12,000,000.
+
+The simulated server on 127.0.0.1:8351 (settings in my scratch folder) planned StevenBlack and
+a list of your own: the fetch into `own-<fingerprint>.download` from its address, high impact
+because the field is advanced; stopped by PID.
