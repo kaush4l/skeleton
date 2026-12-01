@@ -11,6 +11,12 @@
 //! two parameters: where "strong" and "weak" signal start. Changing them
 //! saves the settings and runs nothing.
 //!
+//! Each device has two buttons that lead to other pages, with the device
+//! already written in: "Pause" opens Access rules with a line that keeps
+//! it off the internet, "Fixed address" opens the Address pool with a line
+//! that keeps its address. Nothing changes until the owner checks the plan
+//! there and applies it: this job never changes another job's settings.
+//!
 //! Expert terms: the neighbour table (ARP for IPv4, NDP for IPv6; RFC 826,
 //! RFC 4861), the access point's station list, and the DHCP lease file.
 //! Every name here came from the device itself (a DHCP host name), so it is
@@ -66,6 +72,16 @@ pub const MOST_DEVICES_SHOWN: Parameter = Parameter {
 
 /// The longest device name shown; anything longer is cut.
 pub const LONGEST_NAME: usize = 63;
+
+/// The longest name a suggested line gives a device (a rule's or a fixed
+/// address's name), so the other page accepts it.
+pub const LONGEST_SUGGESTED_NAME: usize = 32;
+
+/// Where "Pause" leads: Access rules, its list of devices off the internet.
+const PAUSE_JOB: (&str, &str) = ("access-rules", "rules");
+
+/// Where "Fixed address" leads: the Address pool, its fixed addresses.
+const FIXED_JOB: (&str, &str) = ("address-pool", "fixed");
 
 pub struct Devices;
 
@@ -164,8 +180,12 @@ pub fn safe_name(name: &str) -> String {
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let limit = usize::try_from(s.tuning.get(&MOST_DEVICES_SHOWN)).unwrap_or(0);
-    let mut card =
-        vec![Node::anchor("list"), Node::anchor("details"), Node::heading(format!("Connected devices ({})", seen.devices.len()))];
+    let here_now = seen.devices.iter().filter(|d| d.wifi.is_some() || d.interface.is_some()).count();
+    let heading = match seen.devices.len() - here_now {
+        0 => format!("Devices ({here_now} connected now)"),
+        lent => format!("Devices ({here_now} connected now, {lent} more with an address still lent)"),
+    };
+    let mut card = vec![Node::anchor("list"), Node::anchor("details"), Node::heading(heading)];
     if seen.devices.is_empty() {
         card.push(Node::muted("No devices seen on the home network."));
     } else {
@@ -176,6 +196,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             ColumnName::new("signal", "RSSI"),
             ColumnName::new("hardware address", "MAC address"),
             ColumnName::new("address lent until", "lease expiry (UTC)"),
+            ColumnName::new("on other pages", "actions"),
         ];
         let rows = seen.devices.iter().take(limit).map(|d| row(d, s)).collect();
         card.push(Node::Table { columns, rows });
@@ -227,7 +248,44 @@ fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {
         .lease_ends
         .and_then(|at| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(at)))
         .map_or("-".to_string(), utc_timestamp);
-    vec![Node::body(name), Node::body(d.addresses.join(", ")), Node::body(how), signal, Node::row(mac), Node::muted(lease)]
+    vec![Node::body(name), Node::body(d.addresses.join(", ")), Node::body(how), signal, Node::row(mac), Node::muted(lease), actions(d)]
+}
+
+/// "Pause" and "Fixed address": buttons that open the other job's page
+/// with this device's line suggested in its form.
+fn actions(d: &Device) -> Node<Action> {
+    let name = suggested_name(d);
+    let (pause_job, pause_key) = PAUSE_JOB;
+    let mut buttons = vec![Node::button("Pause", Action::suggest(pause_job, pause_key, &format!("{name} {} always", d.mac)), false)];
+    if let Some(v4) = d.addresses.iter().find(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) {
+        let (fixed_job, fixed_key) = FIXED_JOB;
+        buttons.push(Node::button("Fixed address", Action::suggest(fixed_job, fixed_key, &format!("{} {v4} {name}", d.mac)), false));
+    }
+    Node::row(buttons)
+}
+
+/// A one-word name for a suggested line: the device's own name in lower
+/// case, letters, digits and `-` only, or "device-" and the end of its
+/// hardware address.
+pub fn suggested_name(d: &Device) -> String {
+    let own: String = d
+        .name
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let own: String = own.chars().take(LONGEST_SUGGESTED_NAME).collect::<String>().trim_end_matches('-').to_string();
+    if own.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        own
+    } else {
+        format!("device-{}", d.mac.replace(':', "").chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<String>())
+    }
 }
 
 /// The concept: this job with its ways.
@@ -252,6 +310,38 @@ mod tests {
         let mut s = Settings::default();
         s.tuning.set(&WEAK_SIGNAL, -50);
         assert_eq!(Devices.check(&s, &Seen::default()).len(), 1);
+    }
+
+    #[test]
+    fn each_device_offers_pause_and_a_fixed_address_with_its_line_written_in() {
+        let d = Device {
+            mac: "02:00:00:00:00:0d".into(),
+            name: Some("Living Room TV!".into()),
+            addresses: vec!["fe80::1".into(), "10.77.0.50".into()],
+            ..Device::default()
+        };
+        let Node::Row { children, .. } = actions(&d) else { panic!("not a row") };
+        assert!(matches!(&children[0], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
+            if job == "access-rules" && key == "rules" && line == "living-room-tv 02:00:00:00:00:0d always"));
+        assert!(matches!(&children[1], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
+            if job == "address-pool" && key == "fixed" && line == "02:00:00:00:00:0d 10.77.0.50 living-room-tv"));
+    }
+
+    #[test]
+    fn a_device_with_no_usable_name_is_named_after_its_hardware_address() {
+        let d = Device { mac: "02:00:00:00:ab:cd".into(), name: Some("\u{202e}???".into()), ..Device::default() };
+        assert_eq!(suggested_name(&d), "device-00abcd");
+        let rules = crate::jobs::access_rules::parse_rule(&format!("{} {} always", suggested_name(&d), d.mac));
+        assert!(rules.is_ok(), "Access rules accepts the suggested line: {rules:?}");
+    }
+
+    #[test]
+    fn the_heading_counts_only_devices_connected_now() {
+        let here = Device { mac: "02:00:00:00:00:01".into(), wifi: Some("wlp3s0".into()), ..Device::default() };
+        let lent = Device { mac: "02:00:00:00:00:02".into(), ..Device::default() };
+        let seen = Seen { devices: vec![here, lent], ..Seen::default() };
+        let labels = page(&Settings::default(), &seen).labels().join("|");
+        assert!(labels.contains("Devices (1 connected now, 1 more with an address still lent)"), "{labels}");
     }
 
     #[test]

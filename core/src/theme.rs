@@ -14,7 +14,34 @@ impl Rgb {
     pub fn hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
     }
+
+    /// How bright the colour looks, from 0 (black) to 1 (white): WCAG 2.2's
+    /// relative luminance.
+    pub fn luminance(self) -> f64 {
+        let channel = |value: u8| {
+            let c = f64::from(value) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(self.0) + 0.7152 * channel(self.1) + 0.0722 * channel(self.2)
+    }
+
+    /// The contrast ratio of two colours, from 1 (the same) to 21 (black on
+    /// white): WCAG 2.2's formula.
+    pub fn contrast(self, other: Rgb) -> f64 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 }
+
+/// WCAG 2.2 AA: body text against its background (1.4.3).
+pub const TEXT_CONTRAST: f64 = 4.5;
+
+/// WCAG 2.2 AA: the outline of a control against what is around it (1.4.11).
+pub const CONTROL_CONTRAST: f64 = 3.0;
 
 /// Every colour token, for one palette, plus the shared sizes.
 #[derive(Debug, PartialEq)]
@@ -30,7 +57,12 @@ pub struct Theme {
     pub accent: Rgb,
     /// Text on `accent`.
     pub on_accent: Rgb,
+    /// Lines around cards and tables (decoration only).
     pub border: Rgb,
+    /// The outline of things people use: inputs, buttons, the "?" circle.
+    /// At least 3:1 against the page and the card (WCAG 2.2, 1.4.11), so a
+    /// text box can be found without guessing.
+    pub control: Rgb,
     /// Status colours: text and border of a badge.
     pub ok: Rgb,
     pub warning: Rgb,
@@ -79,6 +111,7 @@ pub static LIGHT: Theme = Theme {
     accent: Rgb(0x25, 0x63, 0xeb),
     on_accent: Rgb(0xff, 0xff, 0xff),
     border: Rgb(0xd4, 0xd4, 0xd8),
+    control: Rgb(0x76, 0x76, 0x7f),
     ok: Rgb(0x15, 0x80, 0x3d),
     warning: Rgb(0xa1, 0x4a, 0x07),
     problem: Rgb(0xb9, 0x1c, 0x1c),
@@ -94,6 +127,7 @@ pub static DARK: Theme = Theme {
     accent: Rgb(0x60, 0xa5, 0xfa),
     on_accent: Rgb(0x09, 0x09, 0x0b),
     border: Rgb(0x3f, 0x3f, 0x46),
+    control: Rgb(0x75, 0x75, 0x7e),
     ok: Rgb(0x4a, 0xde, 0x80),
     warning: Rgb(0xfb, 0xbf, 0x24),
     problem: Rgb(0xf8, 0x71, 0x71),
@@ -150,6 +184,36 @@ mod tests {
         for theme in [&LIGHT, &DARK] {
             assert_ne!(theme.ok, theme.warning);
             assert_ne!(theme.warning, theme.problem);
+        }
+    }
+
+    #[test]
+    fn every_text_colour_reads_on_the_page_and_on_a_card() {
+        for theme in [&LIGHT, &DARK] {
+            for behind in [theme.background, theme.surface] {
+                for (name, colour) in [
+                    ("text", theme.text),
+                    ("muted", theme.muted),
+                    ("accent", theme.accent),
+                    ("ok", theme.ok),
+                    ("warning", theme.warning),
+                    ("problem", theme.problem),
+                ] {
+                    let ratio = colour.contrast(behind);
+                    assert!(ratio >= TEXT_CONTRAST, "{} {name} on {}: {ratio:.2}", theme.name.label(), behind.hex());
+                }
+            }
+            assert!(theme.on_accent.contrast(theme.accent) >= TEXT_CONTRAST);
+        }
+    }
+
+    #[test]
+    fn every_control_outline_stands_out_from_the_page_and_the_card() {
+        for theme in [&LIGHT, &DARK] {
+            for behind in [theme.background, theme.surface] {
+                let ratio = theme.control.contrast(behind);
+                assert!(ratio >= CONTROL_CONTRAST, "{} control on {}: {ratio:.2}", theme.name.label(), behind.hex());
+            }
         }
     }
 

@@ -7,15 +7,15 @@
       "label": "Wi-Fi and devices",
       "pages": [
         {
-          "label": "Wi-Fi",
+          "label": "Wireless network (Wi-Fi)",
           "job": "wireless-network"
         },
         {
-          "label": "Guests",
+          "label": "Guest network",
           "job": "guest-network"
         },
         {
-          "label": "Who is connected",
+          "label": "Devices (who is connected)",
           "job": "devices"
         }
       ]
@@ -24,15 +24,15 @@
       "label": "Internet",
       "pages": [
         {
-          "label": "Internet connection",
+          "label": "Uplink (the internet connection)",
           "job": "uplink"
         },
         {
-          "label": "Is it working?",
+          "label": "Health checks (is it working?)",
           "job": "health-checks"
         },
         {
-          "label": "Two connections",
+          "label": "Load balancing (two connections)",
           "job": "load-balancing"
         }
       ]
@@ -45,19 +45,19 @@
           "job": "home-network"
         },
         {
-          "label": "Addresses",
+          "label": "Address pool",
           "job": "address-pool"
         },
         {
-          "label": "New addresses (IPv6)",
+          "label": "Next-generation addresses (IPv6)",
           "job": "ipv6"
         },
         {
-          "label": "Names",
+          "label": "Name lookup",
           "job": "name-lookup"
         },
         {
-          "label": "Block ads",
+          "label": "Blocklist (block ads)",
           "job": "blocklist"
         }
       ]
@@ -66,23 +66,23 @@
       "label": "Safety",
       "pages": [
         {
-          "label": "Firewall",
+          "label": "Gatekeeper (firewall)",
           "job": "gatekeeper"
         },
         {
-          "label": "Who may go online",
+          "label": "Access rules (who may go online)",
           "job": "access-rules"
         },
         {
-          "label": "Bedtime",
+          "label": "Schedules (bedtime)",
           "job": "schedules"
         },
         {
-          "label": "Open a door",
+          "label": "Door forwarding (open a door)",
           "job": "door-forwarding"
         },
         {
-          "label": "Sharing one address",
+          "label": "Address sharing",
           "job": "address-sharing"
         }
       ]
@@ -91,7 +91,7 @@
       "label": "More",
       "pages": [
         {
-          "label": "Roads",
+          "label": "Road map",
           "job": "road-map"
         },
         {
@@ -99,15 +99,15 @@
           "job": "road-rules"
         },
         {
-          "label": "Private tunnel",
+          "label": "Tunnel",
           "job": "tunnel"
         },
         {
-          "label": "Smooth calls",
+          "label": "Traffic shaping (smooth calls)",
           "job": "traffic-shaping"
         },
         {
-          "label": "Host a service",
+          "label": "Hosting",
           "job": "hosting"
         },
         {
@@ -115,7 +115,7 @@
           "job": "usage"
         },
         {
-          "label": "Find a problem",
+          "label": "Diagnostics (find a problem)",
           "job": "diagnostics"
         }
       ]
@@ -124,15 +124,15 @@
       "label": "The router itself",
       "pages": [
         {
-          "label": "The router",
+          "label": "System (the router)",
           "job": "system"
         },
         {
-          "label": "Who may change it",
+          "label": "Admin access (who may change it)",
           "job": "admin-access"
         },
         {
-          "label": "Updates",
+          "label": "Software and updates",
           "job": "software"
         },
         {

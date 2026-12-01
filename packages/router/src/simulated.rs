@@ -13,6 +13,13 @@
 //! lists the files it keeps in that folder, as the real `ls` would. The
 //! pages say "simulated" so nobody mistakes it for the board.
 //!
+//! Two pretend boards: [`Simulated::new`] is the recorded board exactly,
+//! for tests; [`Simulated::showcase`] adds a little synthetic state so every
+//! page can show a plan from outside (the server's `--machine simulated`
+//! should use it): one fixed address (the printer), and answers to the
+//! diagnostics tools (ping, tracepath, a name lookup) for any place, each
+//! saying it is synthetic in its first line.
+//!
 //! It checks every request against the asking way's declaration, like
 //! the real machine (see `machine.rs`), so a plan that would be refused on
 //! the board is refused here too. Every program counts as installed, unless a
@@ -138,12 +145,30 @@ const STARTING_FILES: &[(&str, &str)] = &[
     ("/proc/meminfo", include_str!("../fixtures/board/proc-meminfo.txt")),
 ];
 
+/// The showcase's extra files: a fixed address for the printer (from the
+/// lease fixture, a documentation MAC address, RFC 7042), in the file the
+/// address pool's NetworkManager way kept them in, which door forwarding
+/// reads. Synthetic.
+const SHOWCASE_FILES: &[(&str, &str)] = &[(
+    "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf",
+    "# synthetic: one fixed address for the showcase board (the printer in the lease file)\ndhcp-host=00:00:5e:00:53:01,10.77.0.150,printer\n",
+)];
+
+/// The round trip the showcase's ping reports, in milliseconds (made up).
+const SHOWCASE_PING_MS: &str = "12.4";
+
+/// The address the showcase's name lookup answers with: TEST-NET-1, a
+/// documentation address (RFC 5737), so nobody mistakes it for a real one.
+const SHOWCASE_ANSWER: &str = "192.0.2.10";
+
 /// The pretend board.
 pub struct Simulated {
     files: Mutex<BTreeMap<String, String>>,
     ran: Mutex<Vec<Command>>,
     fail_when: Mutex<Vec<String>>,
     missing: Vec<Thing>,
+    /// Answer the diagnostics tools for any place (the showcase).
+    tools_answer: bool,
 }
 
 impl Default for Simulated {
@@ -155,7 +180,23 @@ impl Default for Simulated {
 impl Simulated {
     pub fn new() -> Simulated {
         let files = STARTING_FILES.iter().map(|(path, text)| (path.to_string(), text.to_string())).collect();
-        Simulated { files: Mutex::new(files), ran: Mutex::new(Vec::new()), fail_when: Mutex::new(Vec::new()), missing: Vec::new() }
+        Simulated {
+            files: Mutex::new(files),
+            ran: Mutex::new(Vec::new()),
+            fail_when: Mutex::new(Vec::new()),
+            missing: Vec::new(),
+            tools_answer: false,
+        }
+    }
+
+    /// The recorded board plus the showcase's synthetic state: a fixed
+    /// address, and answers to ping, tracepath and a name lookup for any
+    /// place. For the server's pages, so every field's path to a command can
+    /// be seen from outside.
+    pub fn showcase() -> Simulated {
+        let board = Simulated { tools_answer: true, ..Simulated::new() };
+        lock(&board.files).extend(SHOWCASE_FILES.iter().map(|(path, text)| (path.to_string(), text.to_string())));
+        board
     }
 
     /// A pretend board where this thing is not installed.
@@ -196,6 +237,35 @@ impl Simulated {
         })
     }
 
+    /// The showcase's answer to a diagnostics tool, for any place:
+    /// `ping -n -c <n> -w <s> [-I <if>] -- <place>`, `tracepath -n -m <hops>
+    /// -- <place>`, `resolvectl query --legend=no -- <name>`.
+    fn tool_answer(&self, program: &str, args: &[String]) -> Option<String> {
+        if !self.tools_answer {
+            return None;
+        }
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        match (program, words.as_slice()) {
+            ("ping", ["-n", "-c", count, "-w", _, .., "--", place]) => {
+                let count: u32 = count.parse().ok()?;
+                let mut text = format!("synthetic: the showcase board answers every ping\nPING {place} ({place}) 56(84) bytes of data.\n");
+                for n in 1..=count {
+                    text.push_str(&format!("64 bytes from {place}: icmp_seq={n} ttl=57 time={SHOWCASE_PING_MS} ms\n"));
+                }
+                text.push_str(&format!("\n--- {place} ping statistics ---\n{count} packets transmitted, {count} received, 0% packet loss, time {}ms\n", count.saturating_sub(1) * 1000));
+                text.push_str(&format!("rtt min/avg/max/mdev = {SHOWCASE_PING_MS}/{SHOWCASE_PING_MS}/{SHOWCASE_PING_MS}/0.000 ms\n"));
+                Some(text)
+            }
+            ("tracepath", ["-n", "-m", _, "--", place]) => Some(format!(
+                "synthetic: the showcase board's road out\n 1?: [LOCALHOST]                      pmtu 1500\n 1:  192.168.8.1                                           2.345ms\n 2:  no reply\n 3:  {place}                                          {SHOWCASE_PING_MS}ms reached\n     Resume: pmtu 1500 hops 3 back 3\n"
+            )),
+            ("resolvectl", ["query", "--legend=no", "--", name]) => {
+                Some(format!("{name}: {SHOWCASE_ANSWER}                      -- link: wlx020000000a90\n"))
+            }
+            _ => None,
+        }
+    }
+
     fn recorded(program: &str, args: &[String]) -> Option<&'static str> {
         RECORDED.iter().find(|(argv, _)| argv[0] == program && argv[1..] == *args).map(|(_, text)| *text)
     }
@@ -214,7 +284,10 @@ impl Machine for Simulated {
             Look::Command { program, args } => match (self.listing(program, args), Simulated::recorded(program, args)) {
                 (Some(listed), _) => listed,
                 (None, Some(text)) => Answer::Text(text.to_string()),
-                (None, None) => Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown())),
+                (None, None) => match self.tool_answer(program, args) {
+                    Some(text) => Answer::Text(text),
+                    None => Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown())),
+                },
             },
             Look::File { path } => match lock(&self.files).get(path) {
                 Some(text) => Answer::Text(text.clone()),
@@ -348,5 +421,56 @@ mod tests {
         let board = Simulated::new();
         assert!(board.run(&TEST, &Command::write_file("/etc/passwd", "x")).is_err());
         assert!(board.ran().is_empty(), "a refused command never counts as run");
+    }
+
+    #[test]
+    fn the_showcase_answers_a_ping_to_any_place_and_says_it_is_synthetic() {
+        let way = WayAbout { reads: &[crate::programs::iputils::READ_PING, crate::programs::resolvectl::READ_QUERY], ..TEST };
+        let board = Simulated::showcase();
+        let Answer::Text(text) = board.look(&way, &crate::programs::iputils::ping(3, 5, "9.9.9.9")) else { panic!("no answer") };
+        assert!(text.starts_with("synthetic:"));
+        let pinged = crate::programs::iputils::parse_ping(&text);
+        assert!(pinged.is_some_and(|p| p.sent == 3 && p.answered == 3));
+        assert!(
+            matches!(board.look(&way, &crate::programs::resolvectl::query("example.com")), Answer::Text(t) if t.contains("192.0.2.10"))
+        );
+        assert!(
+            matches!(Simulated::new().look(&way, &crate::programs::iputils::ping(3, 5, "9.9.9.9")), Answer::Failed(_)),
+            "the recorded board stays exact"
+        );
+    }
+
+    /// BB2-04: from outside, a door's field must lead to the check that
+    /// decides it. On the recorded board the home network is in
+    /// NetworkManager's shared mode, whose own table turns away every new
+    /// connection into it, so no door can open there (on the real board
+    /// too); the showcase's fixed address gets the door past "not a fixed
+    /// address" to that honest reason. The rule itself is drawn in
+    /// door_forwarding's own tests, on a board out of shared mode.
+    #[test]
+    fn on_the_showcase_a_door_to_the_printer_reaches_the_shared_mode_check() {
+        let board = Simulated::showcase();
+        let mut doors = crate::jobs::door_forwarding::concept();
+        doors.probe(&|thing| board.has(thing));
+        doors.adopt(&mut |way, look| board.look(way, look));
+        doors.look(&mut |way, look| board.look(way, look));
+        let proposal = doors.propose(&[("doors".to_string(), "printer tcp 9100 10.77.0.150".to_string())]);
+        let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().all(|s| !s.contains("not a fixed address")), "{says:?}");
+        assert!(says.iter().any(|s| s.contains("shared mode")), "{says:?}");
+    }
+
+    #[test]
+    fn on_the_showcase_diagnostics_shows_the_tools_answer() {
+        let board = Simulated::showcase();
+        let mut tools = crate::jobs::diagnostics::concept();
+        tools.probe(&|thing| board.has(thing));
+        tools.adopt(&mut |way, look| board.look(way, look));
+        let proposal = tools.propose(&[("tool".to_string(), "ping".to_string()), ("target".to_string(), "9.9.9.9".to_string())]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert!(tools.load(proposal.settings()).is_ok());
+        let answers = tools.look(&mut |way, look| board.look(way, look));
+        assert!(answers.iter().any(|(look, answer)| look.shown().starts_with("ping -n -c") && matches!(answer, Answer::Text(_))));
+        assert!(tools.page().labels().iter().any(|l| l.contains("9.9.9.9")));
     }
 }

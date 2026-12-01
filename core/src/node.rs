@@ -228,6 +228,32 @@ impl<M> Node<M> {
         }
     }
 
+    /// Change every settings form in the tree, depth first: `change` gets
+    /// what the form does when sent and its fields. The server uses it to
+    /// put back what the owner typed, with each problem under its field,
+    /// and to show the old product's names beside the labels.
+    pub fn each_form(&mut self, change: &mut dyn FnMut(&M, &mut Vec<Field>)) {
+        match self {
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+                children.iter_mut().for_each(|c| c.each_form(change));
+            }
+            Node::Table { rows, .. } => rows.iter_mut().flatten().for_each(|c| c.each_form(change)),
+            Node::Form { on_submit, fields, .. } => change(on_submit, fields),
+            _ => {}
+        }
+    }
+
+    /// The first card in the tree, depth first. A job's page starts with
+    /// its "now" card (what the job is doing right now), so this is the
+    /// job's state in one card, for the first page.
+    pub fn first_card(&self) -> Option<&Node<M>> {
+        match self {
+            Node::Card { .. } => Some(self),
+            Node::Column { children, .. } | Node::Row { children, .. } => children.iter().find_map(Node::first_card),
+            _ => None,
+        }
+    }
+
     /// Every anchor id the tree draws, depth first: the places a menu
     /// item can link to (`#section-<id>`).
     pub fn anchors(&self) -> Vec<&str> {
@@ -257,6 +283,30 @@ mod tests {
         assert!(matches!(children[0], Node::Link { to: 10, .. }));
         let Node::Table { rows, .. } = &children[1] else { panic!("not a table") };
         assert!(matches!(rows[0][0], Node::Button { on_press: 20, .. }));
+    }
+
+    #[test]
+    fn each_form_reaches_a_form_inside_a_card() {
+        let field = Field::new("name", "Name", "SSID", "", crate::field::FieldKind::Text { max_len: 8 }, "Wick");
+        let mut page: Node<u8> =
+            Node::column(vec![Node::card(vec![Node::Form { on_submit: 7, fields: vec![field], submit: "Check".into() }])]);
+        let mut seen = Vec::new();
+        page.each_form(&mut |sent_to, fields| {
+            seen.push(*sent_to);
+            fields[0].value = "Home".into();
+        });
+        assert_eq!(seen, [7]);
+        assert_eq!(page.labels(), ["Name", "Check"]);
+        let Node::Column { children, .. } = &page else { panic!("not a column") };
+        let Node::Card { children } = &children[0] else { panic!("not a card") };
+        assert!(matches!(&children[0], Node::Form { fields, .. } if fields[0].value == "Home"));
+    }
+
+    #[test]
+    fn the_first_card_is_the_jobs_now_card() {
+        let page: Node<()> =
+            Node::column(vec![Node::title("T"), Node::card(vec![Node::heading("Now")]), Node::card(vec![Node::heading("Later")])]);
+        assert_eq!(page.first_card().map(Node::labels), Some(vec!["Now"]));
     }
 
     #[test]

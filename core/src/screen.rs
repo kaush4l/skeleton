@@ -12,12 +12,20 @@
 //! - [`proposal_screen`]: the problems, or the plan: each step's sentence,
 //!   its impact and, under it, the exact commands and how they are undone;
 //!   then what may be done with it ([`Offer`]: apply, approve, or why not).
+//! - [`changes_card`]: what a plan changes, old to new: each setting
+//!   ([`changed_fields`]) and each file it writes ([`file_changes`]), with
+//!   every secret hidden.
 //! - [`keep_banner`] and [`approval_banner`]: shown on every page while a
-//!   change waits for Keep, or an agent's change waits for the owner.
+//!   change waits for Keep, or an agent's change waits for the owner;
+//!   [`undone_banner`]: shown once after the keep window ran out and the
+//!   change was undone, so nobody comes back to old settings without a word.
 //! - [`lifecycle_screen`]: the whole flow, look to keep, for each stage
 //!   which function in which file does it (the list itself is the server's,
 //!   `server/src/places.rs`), and the server parameters in use.
-//! - [`not_built_screen`], [`overview_screen`] and [`message_screen`].
+//! - [`overview_screen`]: the first page, a status page: each chosen job's
+//!   "now" card, what waits for the owner, every page by section, and the
+//!   journal's newest lines.
+//! - [`not_built_screen`] and [`message_screen`].
 //!
 //! These are plain functions from values to a [`Node`] tree, so they are
 //! tested here and every renderer shows the same thing.
@@ -25,12 +33,12 @@
 use serde::Serialize;
 
 use crate::action::Action;
-use crate::field::Field;
+use crate::field::{Field, FieldKind};
 use crate::job::{About, Answer, Answers, Proposal, WayAbout, WayStatus};
 use crate::keep::Stage;
 use crate::node::{ColumnName, Node, Status};
 use crate::parameter::Parameter;
-use crate::plan::{Command, Impact, Step};
+use crate::plan::{Command, Impact, Plan, Step, HIDDEN};
 use crate::reach::{Allow, Change};
 
 /// This file, for the lifecycle view.
@@ -112,12 +120,29 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer:
     Node::column(children)
 }
 
-/// The banner on every page while an applied change waits for Keep.
-pub fn keep_banner(seconds_left: u64) -> Node<Action> {
+/// The banner on every page while an applied change waits for Keep: which
+/// change, how long is left, and Keep or Undo now. It has no heading, so it
+/// never comes before the page's own title in the heading order.
+pub fn keep_banner(seconds_left: u64, title: &str, job: &str) -> Node<Action> {
     Node::card(vec![
-        Node::row(vec![Node::badge("changes applied", Status::Warning), Node::heading(format!("Keep them? {seconds_left} s left"))]),
+        Node::row(vec![
+            Node::badge("changes applied", Status::Warning),
+            Node::body(format!("Keep the change to {title}? {seconds_left} s left")),
+            Node::link(format!("Open {title}"), Action::open(job)),
+        ]),
         Node::body("If nobody presses Keep before the time runs out, every step is undone and the machine goes back to how it was."),
         Node::row(vec![Node::button("Keep", Action::Keep, true), Node::button("Undo now", Action::Undo, false)]),
+    ])
+}
+
+/// The banner shown once after a change was undone without anyone asking
+/// (the keep window ran out, or wickd started again after a crash): which
+/// change, when, why, and where to try again.
+pub fn undone_banner(title: &str, job: &str, when: &str, why: &str) -> Node<Action> {
+    Node::card(vec![
+        Node::row(vec![Node::badge("change undone", Status::Warning), Node::body(format!("Your change to {title} was undone at {when}."))]),
+        Node::body(format!("Why: {why}. The machine is back to how it was before, and the old settings stay.")),
+        Node::row(vec![Node::link(format!("Try again on {title}"), Action::open(job))]),
     ])
 }
 
@@ -148,23 +173,241 @@ pub fn not_built_screen(about: &About, elsewhere: &[(String, String)]) -> Node<A
     Node::column(vec![header(about), Node::card(card)])
 }
 
-/// The first page: every section of the layout, each job with its summary
-/// and whether it is built. `recent` is the newest journal lines.
-pub fn overview_screen(sections: &[(String, Vec<(About, bool)>)], recent: &[String]) -> Node<Action> {
-    let mut children = vec![Node::title("Overview")];
-    for (section, concepts) in sections {
-        let mut card = vec![Node::heading(section.clone())];
-        for (about, built) in concepts {
-            let badge = if *built { Node::badge("built", Status::Ok) } else { Node::badge("not built yet", Status::Neutral) };
-            card.push(Node::row(vec![Node::link(about.title, Action::open(about.id)), badge]));
-            card.push(Node::muted(about.summary));
+/// The first page, a status page. `states` are the chosen jobs' "now"
+/// cards, each with a link to its page; `waiting` says what waits for the
+/// owner (a change to keep, an agent's plan); `sections` list every page,
+/// by the layout's sections, each job once with its summary (a planned job
+/// says it is not built yet); `recent` is the journal's newest lines,
+/// newest first.
+pub fn overview_screen(
+    states: Vec<(About, Node<Action>)>,
+    waiting: &[String],
+    sections: &[(String, Vec<(About, bool)>)],
+    recent: &[String],
+) -> Node<Action> {
+    let mut children = vec![Node::title("Status")];
+    let mut pending = vec![Node::heading("Waiting for you")];
+    if waiting.is_empty() {
+        pending.push(Node::row(vec![
+            Node::badge("nothing", Status::Ok),
+            Node::body("No change waits for Keep, and no agent's plan waits for you."),
+        ]));
+    }
+    for line in waiting {
+        pending.push(Node::row(vec![Node::badge("waiting", Status::Warning), Node::body(line.clone())]));
+    }
+    children.push(Node::card(pending));
+    for (about, state) in states {
+        let mut card = vec![Node::row(vec![Node::link(about.title, Action::open(about.id)), Node::muted(about.expert)])];
+        match state {
+            Node::Card { children } => card.extend(children),
+            other => card.push(other),
         }
         children.push(Node::card(card));
     }
+    let mut every = vec![Node::heading("Every page")];
+    for (section, concepts) in sections {
+        every.push(Node::text(section.clone(), crate::node::TextRole::Muted));
+        for (about, built) in concepts {
+            let mut line = vec![Node::link(about.title, Action::open(about.id)), Node::body(about.summary)];
+            if !*built {
+                line.push(Node::badge("not built yet", Status::Neutral));
+            }
+            every.push(Node::row(line));
+        }
+    }
+    children.push(Node::card(every));
     if !recent.is_empty() {
-        children.push(Node::card(vec![Node::heading("Recent changes (the journal)"), Node::code(recent.join("\n"))]));
+        children.push(Node::card(vec![Node::heading("Recent changes (the journal, newest first)"), Node::code(recent.join("\n"))]));
     }
     Node::column(children)
+}
+
+/// One setting a plan changes: its label, and its value before and after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub label: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// The settings that differ between the form before and after the change,
+/// by label. A list shows the lines it gains and loses; a choice its
+/// option's words; a secret never shows (its value is never in a field).
+pub fn changed_fields(before: &[Field], after: &[Field]) -> Vec<Changed> {
+    let mut changed = Vec::new();
+    for new in after {
+        let Some(old) = before.iter().find(|f| f.key == new.key) else { continue };
+        if old.value == new.value || new.is_secret() {
+            continue;
+        }
+        let words = |field: &Field| match &field.kind {
+            FieldKind::Choice { options } => {
+                options.iter().find(|o| o.value == field.value).map_or(field.value.clone(), |o| o.label.clone())
+            }
+            _ if field.value.is_empty() => "(empty)".to_string(),
+            _ => field.value.clone(),
+        };
+        if let FieldKind::Lines { .. } = new.kind {
+            let (gone, added) = lines_changed(&old.value, &new.value);
+            let list = |lines: &[String]| if lines.is_empty() { "(none)".to_string() } else { lines.join("; ") };
+            changed.push(Changed {
+                label: new.label.clone(),
+                before: format!("lines taken out: {}", list(&gone)),
+                after: format!("lines added: {}", list(&added)),
+            });
+        } else {
+            changed.push(Changed { label: new.label.clone(), before: words(old), after: words(new) });
+        }
+    }
+    changed
+}
+
+/// What one file a plan writes looks like before and after: the lines it
+/// loses and the lines it gains (every secret hidden), or that the old
+/// file was not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    /// The file as it was, if this page read it: `None` when it was not.
+    pub known: bool,
+    pub gone: Vec<String>,
+    pub added: Vec<String>,
+}
+
+/// The most changed lines one file shows; the rest are counted.
+pub const MOST_CHANGED_LINES: usize = 60;
+
+/// Each file the plan writes, compared with the file as it is now
+/// (`before` gives the text this page read, or `None`). Lines are compared
+/// as a list, not in order: a line that moved is not a change.
+///
+/// Secrets: every secret the command hides is hidden on both sides, and a
+/// line whose setting ("wpa_passphrase=") holds a hidden secret in the new
+/// file is hidden in the old file too, so an old password never shows.
+pub fn file_changes(plan: &Plan, before: &dyn Fn(&str) -> Option<String>) -> Vec<FileChange> {
+    let mut files = Vec::new();
+    for command in plan.steps.iter().flat_map(|s| &s.commands) {
+        let Command::WriteFile { path, content, secrets } = command else { continue };
+        let hide =
+            |text: &str| secrets.iter().filter(|s| !s.is_empty()).fold(text.to_string(), |t, secret| t.replace(secret.as_str(), HIDDEN));
+        let new = hide(content);
+        let hidden_keys: Vec<String> = new.lines().filter(|l| l.contains(HIDDEN)).map(setting_of).filter(|k| !k.is_empty()).collect();
+        let Some(old) = before(path) else {
+            files.push(FileChange { path: path.clone(), known: false, gone: Vec::new(), added: Vec::new() });
+            continue;
+        };
+        let old_shown: Vec<String> = old
+            .lines()
+            .map(|line| {
+                let key = setting_of(line);
+                if !key.is_empty() && hidden_keys.contains(&key) {
+                    format!("{key}{HIDDEN}")
+                } else {
+                    hide(line)
+                }
+            })
+            .collect();
+        let (mut gone, mut added) = lines_changed(&old_shown.join("\n"), &new);
+        // A hidden value looks the same on both sides; say when it changed.
+        for key in &hidden_keys {
+            let raw = |text: &str| text.lines().filter(|l| setting_of(l) == *key).map(str::to_string).collect::<Vec<_>>();
+            let (was, will) = (raw(&old), raw(content));
+            if !was.is_empty() && was != will {
+                gone.push(format!("{key}{HIDDEN}"));
+                added.push(format!("{key}{HIDDEN} (new)"));
+            }
+        }
+        files.push(FileChange { path: path.clone(), known: true, gone, added });
+    }
+    files
+}
+
+/// The setting a line of a settings file is about: everything up to and
+/// including its first `=` or `:` (`wpa_passphrase=`), or nothing.
+fn setting_of(line: &str) -> String {
+    let line = line.trim_start();
+    match line.find(['=', ':']) {
+        Some(at) if at > 0 && !line[..at].contains(char::is_whitespace) => line[..=at].to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The lines `old` has and `new` lacks, and the other way round, each in
+/// its file's order; a line that appears twice counts twice.
+fn lines_changed(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
+    let mut left: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for line in new.lines() {
+        *left.entry(line).or_default() += 1;
+    }
+    let mut gone = Vec::new();
+    for line in old.lines() {
+        match left.get_mut(line) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => gone.push(line.to_string()),
+        }
+    }
+    let mut right: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for line in old.lines() {
+        *right.entry(line).or_default() += 1;
+    }
+    let mut added = Vec::new();
+    for line in new.lines() {
+        match right.get_mut(line) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => added.push(line.to_string()),
+        }
+    }
+    (gone, added)
+}
+
+/// "What changes": each setting old to new, then each file's lines taken
+/// out (-) and added (+). Shown above the steps of a plan.
+pub fn changes_card(settings: &[Changed], files: &[FileChange]) -> Node<Action> {
+    let mut card = vec![Node::heading("What changes")];
+    if settings.is_empty() && files.is_empty() {
+        card.push(Node::muted("No setting on this page changes value, and no file is written."));
+    }
+    if !settings.is_empty() {
+        let rows =
+            settings.iter().map(|c| vec![Node::body(c.label.clone()), Node::code(c.before.clone()), Node::code(c.after.clone())]).collect();
+        let columns =
+            vec![ColumnName::new("setting", "field"), ColumnName::new("now", "old value"), ColumnName::new("after Apply", "new value")];
+        card.push(Node::Table { columns, rows });
+    }
+    for file in files {
+        if !file.known {
+            card.push(Node::muted(format!("{}: this page did not read the file as it is now; the plan below shows it whole.", file.path)));
+            continue;
+        }
+        if file.gone.is_empty() && file.added.is_empty() {
+            card.push(Node::muted(format!("{}: written again, the same as now.", file.path)));
+            continue;
+        }
+        let mut lines: Vec<String> =
+            file.gone.iter().map(|l| format!("- {l}")).chain(file.added.iter().map(|l| format!("+ {l}"))).collect();
+        let more = lines.len().saturating_sub(MOST_CHANGED_LINES);
+        lines.truncate(MOST_CHANGED_LINES);
+        if more > 0 {
+            lines.push(format!("(and {more} more changed lines)"));
+        }
+        card.push(Node::muted(format!("{} (- taken out, + added):", file.path)));
+        card.push(Node::code(lines.join("\n")));
+    }
+    Node::card(card)
+}
+
+/// Put a card under a screen's title (the plan's "What changes" above its
+/// steps). A screen that is not a column gets the card after it.
+pub fn under_title(screen: Node<Action>, card: Node<Action>) -> Node<Action> {
+    match screen {
+        Node::Column { gap, mut children } => {
+            let at = usize::from(!children.is_empty());
+            children.insert(at, card);
+            Node::Column { gap, children }
+        }
+        other => Node::column(vec![other, card]),
+    }
 }
 
 /// A plain message: a refusal, a result, a failure.
@@ -508,5 +751,83 @@ mod tests {
     fn a_planned_job_says_where_others_keep_it() {
         let shown = text(&not_built_screen(&ABOUT, &[("DD-WRT".into(), "Setup › Basic Setup".into())]));
         assert!(shown.contains("not built yet") && shown.contains("DD-WRT: Setup › Basic Setup"));
+    }
+
+    #[test]
+    fn a_changed_setting_shows_its_old_and_new_value_and_a_choice_its_words() {
+        let choice = |value: &str| {
+            let options = vec![crate::field::Choice::new("149", "149 (5 GHz)"), crate::field::Choice::new("36", "36 (5 GHz)")];
+            Field::new("channel", "Channel", "", "", FieldKind::Choice { options }, value)
+        };
+        let lines = |value: &str| Field::new("doors", "Doors", "", "", FieldKind::Lines { example: String::new(), max_lines: 9 }, value);
+        let changed = changed_fields(&[choice("149"), lines("a\nb")], &[choice("36"), lines("b\nc")]);
+        assert_eq!(changed[0], Changed { label: "Channel".into(), before: "149 (5 GHz)".into(), after: "36 (5 GHz)".into() });
+        assert_eq!(changed[1].before, "lines taken out: a");
+        assert_eq!(changed[1].after, "lines added: c");
+        assert!(changed_fields(&[choice("36")], &[choice("36")]).is_empty());
+    }
+
+    #[test]
+    fn a_file_change_lists_lines_taken_out_and_added() {
+        let plan = Plan::new(vec![Step::new("Write").run(Command::write_file("/etc/x.conf", "a=1\nchannel=36\nb=2\n"))]);
+        let files = file_changes(&plan, &|_| Some("a=1\nchannel=149\nb=2\n".to_string()));
+        assert_eq!(files[0].gone, ["channel=149"]);
+        assert_eq!(files[0].added, ["channel=36"]);
+        let unread = file_changes(&plan, &|_| None);
+        assert!(!unread[0].known);
+    }
+
+    #[test]
+    fn an_old_password_never_shows_in_a_file_change() {
+        let new = Command::write_file("/etc/x.conf", "ssid=Wick\nwpa_passphrase=new-secret\n").hiding("new-secret");
+        let plan = Plan::new(vec![Step::new("Write").run(new)]);
+        let files = file_changes(&plan, &|_| Some("ssid=Old\nwpa_passphrase=old-secret\n".to_string()));
+        let shown = format!("{:?}", files);
+        assert!(!shown.contains("old-secret") && !shown.contains("new-secret"), "{shown}");
+        assert!(files[0].gone.contains(&"ssid=Old".to_string()));
+        assert!(files[0].gone.iter().any(|l| l == "wpa_passphrase=(hidden)"), "a changed secret still shows that it changed: {shown}");
+        let same = Command::write_file("/etc/x.conf", "wpa_passphrase=kept-secret\n").hiding("kept-secret");
+        let unchanged = file_changes(&Plan::new(vec![Step::new("Write").run(same)]), &|_| Some("wpa_passphrase=kept-secret\n".to_string()));
+        assert!(unchanged[0].gone.is_empty() && unchanged[0].added.is_empty());
+    }
+
+    #[test]
+    fn the_changes_card_cuts_a_long_list_and_counts_the_rest() {
+        let file = FileChange {
+            path: "/etc/hosts".into(),
+            known: true,
+            gone: Vec::new(),
+            added: (0..100).map(|n| format!("0.0.0.0 ad{n}.example")).collect(),
+        };
+        let shown = text(&changes_card(&[], &[file]));
+        assert!(shown.contains("(and 40 more changed lines)"), "{shown}");
+    }
+
+    #[test]
+    fn the_keep_banner_names_the_change_and_comes_without_a_heading() {
+        let banner = keep_banner(84, "Wireless network", "wireless-network");
+        let shown = text(&banner);
+        assert!(shown.contains("Keep the change to Wireless network? 84 s left") && shown.contains("Open Wireless network"));
+        let Node::Card { children } = &banner else { panic!("not a card") };
+        assert!(!children.iter().any(|c| matches!(c, Node::Text { role: crate::node::TextRole::Heading, .. })));
+    }
+
+    #[test]
+    fn an_undo_nobody_asked_for_is_told_with_which_change_when_and_why() {
+        let shown =
+            text(&undone_banner("Wireless network", "wireless-network", "2026-12-01T05:12:48Z", "nobody pressed Keep within 90 seconds"));
+        assert!(shown.contains("Your change to Wireless network was undone at 2026-12-01T05:12:48Z."));
+        assert!(shown.contains("nobody pressed Keep within 90 seconds") && shown.contains("Try again on Wireless network"));
+    }
+
+    #[test]
+    fn the_first_page_shows_state_what_waits_and_every_page() {
+        let state = Node::card(vec![Node::heading("The road to the internet now"), Node::badge("connected", Status::Ok)]);
+        let sections = vec![("Setup".to_string(), vec![(ABOUT, true)])];
+        let screen = overview_screen(vec![(ABOUT, state)], &["A change to Test waits for Keep: 80 s left.".to_string()], &sections, &[]);
+        let shown = text(&screen);
+        assert!(shown.starts_with("Status"));
+        assert!(shown.contains("The road to the internet now") && shown.contains("80 s left") && shown.contains("Every page"));
+        assert!(!shown.contains("built\n"), "no badge says built when every job is");
     }
 }

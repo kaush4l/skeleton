@@ -13,6 +13,13 @@
 //!
 //! A secret field (a password) is never filled in: its value is always
 //! empty, and an empty answer means "keep the current one".
+//!
+//! Three things on a field are filled in by the server, never by a job:
+//! the words shown beside the label (`beside`: the old product's name for
+//! the setting, from the layout, or its expert term), and, when the owner
+//! sent the form and something was wrong, what they typed (`value`) and the
+//! problem with it (`problem`), so the form comes back as they left it with
+//! each problem under its field.
 
 use serde::Serialize;
 
@@ -42,6 +49,25 @@ pub struct Field {
     pub value: String,
     /// The default, for fields that have one (every parameter does).
     pub default: Option<String>,
+    /// A problem with what the owner typed here, shown under the field.
+    pub problem: Option<String>,
+    /// Words shown beside the label: the old product's name for this
+    /// setting ("DD-WRT: WAN Connection Type") or its expert term. Set by
+    /// the server from the layout in use.
+    pub beside: Option<String>,
+    /// A secret that asks for the password already in use (the browser
+    /// may fill it in), not a new one.
+    pub asks_current: bool,
+    /// The page this form is on has a guide chapter with a heading for
+    /// this field ("More in the guide" links to it).
+    pub in_guide: bool,
+    /// For a list: the name of each word of a line ("name", "hardware
+    /// address", "always or days", "time span"). Set, the list is drawn as
+    /// rows, one input per word and one row per line, with blank rows to
+    /// add and a remove box per row; the plain lines stay one click away.
+    /// The server joins the rows back into lines before the job sees them,
+    /// so the job still reads lines. Empty: one box of lines.
+    pub columns: Vec<String>,
 }
 
 /// Where a field sits on the page.
@@ -95,7 +121,32 @@ impl Field {
             level: Level::Basic,
             value,
             default: None,
+            problem: None,
+            beside: None,
+            asks_current: false,
+            in_guide: true,
+            columns: Vec::new(),
         }
+    }
+
+    /// Draw this list as rows, one input per word, named in order:
+    /// `.rows(&["name", "hardware address", "always or days", "time span"])`.
+    /// The last word takes the rest of a line.
+    pub fn rows(mut self, columns: &[&str]) -> Field {
+        self.columns = columns.iter().map(|c| c.to_string()).collect();
+        self
+    }
+
+    /// A secret that asks for the password already in use, not a new one.
+    pub fn current_password(mut self) -> Field {
+        self.asks_current = true;
+        self
+    }
+
+    /// A field on a page with no guide chapter (no "More in the guide").
+    pub fn without_guide(mut self) -> Field {
+        self.in_guide = false;
+        self
     }
 
     /// Move this field under "Advanced details".
