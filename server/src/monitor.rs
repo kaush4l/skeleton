@@ -108,7 +108,7 @@ fn how_it_has_been(wick: &Wick, now: u64) -> Node<Action> {
         Node::anchor("monitor"),
         Node::heading("How the network has been"),
         Node::muted(format!(
-            "The last {hours} h (or since wickd started): outages (a check was down), slowdowns (answers took much longer than usual) and speed drops (the uplink's signal or link rate fell well below usual). The monitor only watches; it changes nothing."
+            "The last {hours} h (or since wickd started): outages (a check was down), slowdowns (answers took much longer than usual, or many tests got no answer) and speed drops (the uplink's signal or link rate fell well below usual). The monitor only watches; it changes nothing."
         )),
         Node::anchor("picture-timeline"),
     ];

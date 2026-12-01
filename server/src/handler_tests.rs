@@ -1041,3 +1041,13 @@ fn on_the_showcase_board_the_gatekeeper_then_wi_fi_and_a_backup_can_be_planned()
     assert!(planned.as_ref().is_some_and(|(problems, empty)| problems.is_empty() && !empty), "{planned:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// The health lane's words (b2-health, need 2): a slowdown is also a link
+/// that loses many tests, and the Status page's card says so.
+#[test]
+fn how_the_network_has_been_says_a_slowdown_may_be_lost_tests() {
+    let (wick, folder) = wick("lossy-words");
+    let cards = format!("{:?}", crate::monitor::status_cards(&wick));
+    assert!(cards.contains("slowdowns (answers took much longer than usual, or many tests got no answer)"), "{cards}");
+    let _ = std::fs::remove_dir_all(folder);
+}
