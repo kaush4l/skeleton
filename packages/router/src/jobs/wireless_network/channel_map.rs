@@ -8,9 +8,12 @@
 //! each channel was. A table holds the same facts, for anyone who cannot
 //! see the picture or prefers numbers; the page works without JavaScript.
 //!
-//! This file draws; it reads nothing. The job's page shows the table, and
-//! wickd's channel map page ([`PATH`]) shows the picture and the table,
-//! from the same look the page used ([`from_look`]).
+//! This file draws; it reads nothing. The job's page shows the table. The
+//! picture waits for a way to reach a page: a page is a tree of nodes with
+//! no picture among them, and the server may not reach into a job's module
+//! to draw one (round-3 CD3-11). [`from_look`] is what such a page would
+//! call: from the job's settings file and its latest look, the picture, the
+//! table and the summary (docs/judging/swarm-wifi.md, "Needs from others").
 //!
 //! Expert terms: a spectrum occupancy chart (a Wi-Fi analyser's channel
 //! graph: RSSI against frequency, each BSS as a trapezoid over its
@@ -28,9 +31,6 @@ use wick_core::{Action, Answers, ColumnName, Node};
 use super::channel_plan::{self, Advice, Block};
 use super::{see_air, Band, Seen, Settings, CHANNELS_2_4, CHANNELS_5};
 use crate::programs::iw::{self, channel_frequency, CHANNEL_MHZ};
-
-/// Where wickd draws the map (the owner only).
-pub const PATH: &str = "/wireless-network/channel-map";
 
 /// The picture's size, in SVG units.
 const WIDTH: u32 = 720;
@@ -339,7 +339,7 @@ pub fn table(map: &Map) -> Node<Action> {
     Node::Table { columns, rows }
 }
 
-/// What wickd's channel map page draws: the picture, the table and the
+/// What a page of the channel map draws: the picture, the table and the
 /// summary, from the job's settings file and the answers of its latest
 /// look (the same questions every way asks). `None` when the settings
 /// file cannot be read or names no radio.
@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn wickd_draws_it_from_the_settings_file_and_the_latest_look() {
+    fn it_is_drawn_from_the_settings_file_and_the_latest_look() {
         use crate::machine::Machine;
         use crate::simulated::Simulated;
         let board = Simulated::new();

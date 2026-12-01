@@ -1451,7 +1451,6 @@ fn survey_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
             )));
         }
     }
-    card.push(Node::Markdown { text: format!("[See the channel map]({}): every network heard as a bar over the frequencies it uses, as high as it is loud, with this network's channel marked.", channel_map::PATH) });
     card
 }
 

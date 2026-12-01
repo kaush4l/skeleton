@@ -1732,7 +1732,6 @@ mod tests {
         assert!(text.contains("Hotel-Guest") && text.contains("(hidden)"), "{text}");
         assert!(text.contains("36 to 40 (40 MHz)"), "the hotel's pair, from its HT operation: {text}");
         assert!(text.contains("5170 to 5210 MHz"));
-        assert!(text.contains("See the channel map"));
     }
 
     /// NW3-22: the RADIUS client names the router (NAS-IP-Address and

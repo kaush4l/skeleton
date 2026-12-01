@@ -284,13 +284,14 @@ password safely from here.
   forgets what it heard after about 30 seconds, so look soon after a
   survey. Without a survey, what one does and what it costs; on a radio
   that cannot listen while serving, that it is not offered.
-- **The channel map** (`/wireless-network/channel-map`, a link under The
-  air around): the band's frequencies from left to right with the channel
-  numbers, each network heard as a bar over the frequencies it uses, as
-  tall as it is loud, this network's block shaded, the planner's best
-  block dashed when it recommends a move, and a strip showing how busy each
-  channel was. The same networks are in the table under it, and the
-  picture describes itself to screen readers. It needs no JavaScript.
+- **The channel map** (drawn, not shown yet): the band's frequencies from
+  left to right with the channel numbers, each network heard as a bar over
+  the frequencies it uses, as tall as it is loud, this network's block
+  shaded, the planner's best block dashed when it recommends a move, and a
+  strip showing how busy each channel was; it describes itself to screen
+  readers and needs no JavaScript. The router draws it already, but a page
+  cannot show a picture yet; until it can, the table under The air around
+  holds the same networks.
 - **Not here**, with the reason: a list of devices that may join (a MAC
   address is easy to copy); one-button pairing (WPS: its eight-digit PIN is
   checked in two halves, so about 11,000 guesses find it, US-CERT

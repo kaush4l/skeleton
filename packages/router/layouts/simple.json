@@ -11,6 +11,11 @@
           "job": "wireless-network"
         },
         {
+          "label": "Best Wi-Fi channel",
+          "job": "wireless-network",
+          "section": "channels"
+        },
+        {
           "label": "Guest network",
           "job": "guest-network"
         },
