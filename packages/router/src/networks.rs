@@ -201,10 +201,6 @@ mod tests {
     /// the inside networks' names this module owns.
     const OWN_WORDS: &[&str] = &["\"br-wick\"", "\"br-guest\"", "\"wick-lan\"", "HOME_BRIDGE", "HOME_PROFILE", "GUEST_BRIDGE"];
 
-    /// The job folders this sweep has not reached yet, one commit each
-    /// (ARCH-1); empty when it is done.
-    const NOT_SWEPT_YET: &[&str] = &[];
-
     /// A file's lines outside tests and comments, with their 0-based
     /// numbers: a `#[cfg(test)]` before a one-line `mod x;` leaves out that
     /// line only; any other starts the tests, which run to the end.
@@ -239,9 +235,6 @@ mod tests {
         assert!(folders.len() >= 28, "every job folder is read: {}", folders.len());
         for folder in folders {
             let job = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if NOT_SWEPT_YET.contains(&job.as_str()) {
-                continue;
-            }
             let mut files: Vec<_> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
             files.sort();
             for file in files {
