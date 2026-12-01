@@ -79,6 +79,8 @@ const KNOWN: &[(&str, Kind)] = &[
     ("dhcp-boot", Kind::Many),
     // Access rules.
     ("nftset", Kind::Many),
+    // The blocklist, while the owner counts what is turned away.
+    ("log-queries", Kind::Switch),
 ];
 
 /// The least cache dnsmasq takes with DNSSEC on (its `CACHESIZ`).
@@ -365,6 +367,18 @@ mod tests {
         with_ipv6.push(ipv6_file());
         let says = network_problems(&guest(), &as_refs(&with_ipv6)).join(" | ");
         assert!(says.contains("listen-address=fd4a:7f13:c290::1") && says.contains("would stop"), "{says}");
+    }
+
+    /// Round-4 K-2: the blocklist's drop-in with counting on (its
+    /// `log-queries` switch) is one dnsmasq takes.
+    #[test]
+    fn the_blocklists_counting_drop_in_is_one_dnsmasq_takes() {
+        let mut answer = board(false);
+        let blocklist = concept_on(crate::jobs::blocklist::concept(), &mut answer);
+        let counting = propose(&blocklist, &[("list_oisd_small", "on"), ("count_turned_away", "on")]);
+        let files = written(&counting, SHARED);
+        assert!(files.iter().any(|(_, text)| text.lines().any(|l| l == "log-queries")), "{files:?}");
+        assert_eq!(network_problems(&home(), &as_refs(&files)), Vec::<String>::new());
     }
 
     /// Every hosts file the jobs write reads back into the same entries.
