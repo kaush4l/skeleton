@@ -240,7 +240,10 @@ One server per line: its address, and its name if you like:
 Leave the list empty to use the servers of your internet connection. The
 DNS over TLS way needs the name of each (its certificate is checked against
 it). A loopback, group, broadcast or "any" address is refused, and so is the
-same address twice. Choosing a server is a trust decision: it sees every name
+same address twice. So is any address the router itself holds (its home
+address 10.77.0.1, the guest network's, the uplink's, the tunnel's, as
+`ip -j addr` lists them): dnsmasq would skip it or ask itself in a loop, and
+no internet name would resolve at home. Choosing a server is a trust decision: it sees every name
 anyone at home looks up. Expert note: upstream resolvers (dnsmasq `server=`,
 or resolved `DNS=`).
 
@@ -285,7 +288,7 @@ dnsmasq does not check signatures for such a domain (dnsmasq(8), `--server`:
 validation is off for a domain with its own server unless it has its own
 trust anchor). A whole top-level domain (`com`) is refused, except names
 under `internal`; so is the local domain, which the router answers itself,
-and the same domain twice. With rebinding protection on, private addresses
+an address the router holds, and the same domain twice. With rebinding protection on, private addresses
 in its answers are dropped unless the domain is also under "Domains allowed
 to point inside". Expert note: per-domain servers, split DNS (dnsmasq
 `server=/domain/address`).

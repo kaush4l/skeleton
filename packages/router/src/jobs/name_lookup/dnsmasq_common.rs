@@ -36,7 +36,7 @@ use crate::net::{DomainName, HostName};
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
 use crate::programs::dnsmasq_build::{self, Build};
 use crate::programs::nft::{self, TableState};
-use crate::programs::{hostname, resolvectl, timedatectl};
+use crate::programs::{hostname, ip, resolvectl, timedatectl};
 
 /// The root zone's trust anchors (key tag, and the SHA-256 digest of the
 /// key; algorithm 8, RSA/SHA-256, digest type 2), as IANA publishes them in
@@ -321,8 +321,16 @@ pub fn see_dnsmasq(answers: &Answers, profile: &str) -> (Seen, DnsmasqFacts) {
         _ => {}
     }
     seen.router_names = hostname::router_names(answers.text(&hostname::look()));
+    seen.router_addresses = held_addresses(answers.text(&ip::addresses()));
     seen.admin_names = crate::net::admin_names(answers.text(&Look::file(crate::net::ADMIN_NAMES_FILE)));
     (seen, facts)
+}
+
+/// Every address on any of the router's interfaces, from `ip -j addr`
+/// (none when it could not be read).
+fn held_addresses(text: Option<&str>) -> Vec<IpAddr> {
+    let interfaces = text.and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+    interfaces.iter().flat_map(|i| &i.addr_info).filter_map(|a| a.local.parse().ok()).collect()
 }
 
 /// Why a plan that checks certificates or signatures cannot be made yet:

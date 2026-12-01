@@ -329,6 +329,9 @@ pub struct Seen {
     pub routed_domains: Vec<String>,
     /// The router's own names (`/etc/hostname`).
     pub router_names: Vec<String>,
+    /// Every address the router holds on any interface (`ip -j addr`):
+    /// none of them may be a server to ask, or dnsmasq would ask itself.
+    pub router_addresses: Vec<IpAddr>,
     /// The names browsers use for wickd's pages, as wickd published them
     /// ([`crate::net::ADMIN_NAMES_FILE`]); none when it wrote no file.
     pub admin_names: Vec<String>,
@@ -568,6 +571,9 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
                 ),
             ));
         }
+        if seen.router_addresses.contains(&server.address) {
+            problems.push(Problem::about("servers", own_address(server.address)));
+        }
         if s.servers[..index].iter().any(|other| other.address == server.address) {
             problems.push(Problem::about("servers", format!("{} is listed twice.", server.address)));
         }
@@ -618,14 +624,23 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
             format!("{exception} is a whole top-level domain; letting it through would switch the protection off for all of it. Name one domain, like corp.example."),
         ));
     }
-    problems.extend(check_domain_servers(s, &domain));
+    problems.extend(check_domain_servers(s, &domain, seen));
     problems
 }
 
-/// Servers for one domain: within the limit, each one machine's address,
-/// never a whole top-level domain (that would send all of `com` to one
+/// NET-5: a server the router holds is the router itself. dnsmasq skips
+/// it ("ignoring nameserver ... local interface") or asks itself in a loop,
+/// and either way no internet name resolves for anyone at home.
+fn own_address(address: IpAddr) -> String {
+    format!(
+        "{address} is the router's own address: name lookup would ask itself and no name would resolve at home. To use the router's own resolver, leave the list empty."
+    )
+}
+
+/// Servers for one domain: within the limit, each one machine's address
+/// and not the router's own, never a whole top-level domain (that would send all of `com` to one
 /// server), never the local domain (answered here), each domain once.
-fn check_domain_servers(s: &Settings, local: &DomainName) -> Vec<Problem> {
+fn check_domain_servers(s: &Settings, local: &DomainName, seen: &Seen) -> Vec<Problem> {
     let mut problems = Vec::new();
     let problem = |says: String| Problem::about("domain_servers", says);
     if s.domain_servers.len() as i64 > s.tuning.get(&MOST_DOMAIN_SERVERS) {
@@ -645,6 +660,9 @@ fn check_domain_servers(s: &Settings, local: &DomainName) -> Vec<Problem> {
         }
         if !is_one_machine(entry.address) {
             problems.push(problem(format!("{} is not one server's address.", entry.address)));
+        }
+        if seen.router_addresses.contains(&entry.address) {
+            problems.push(problem(own_address(entry.address)));
         }
         if s.domain_servers[..index].iter().any(|other| other.domain == entry.domain) {
             problems.push(problem(format!("{} is listed twice.", entry.domain)));
@@ -877,6 +895,30 @@ mod tests {
         let all = says(&check_settings(&settings("127.0.0.1\n224.0.0.1\n9.9.9.9\n9.9.9.9", ""), &seen()));
         assert!(all.contains("127.0.0.1 is not one server's address") && all.contains("leave the list empty"));
         assert!(all.contains("224.0.0.1 is not one server's address") && all.contains("9.9.9.9 is listed twice"));
+    }
+
+    /// NET-5: dnsmasq ignores a server on one of the router's own
+    /// interfaces (or loops through itself), which with `no-resolv` leaves
+    /// the whole home without names.
+    #[test]
+    fn an_address_the_router_holds_is_refused_as_a_server() {
+        let held = |a: [u8; 4]| std::net::IpAddr::from(a);
+        let seen = Seen { router_addresses: vec![held([10, 77, 0, 1]), held([10, 78, 0, 1])], ..seen() };
+        for own in ["10.77.0.1", "10.78.0.1"] {
+            let all = says(&check_settings(&settings(own, ""), &seen));
+            assert!(all.contains(&format!("{own} is the router's own address")), "{own}: {all}");
+            let mut s = settings("", "");
+            s.domain_servers = read_lines(&format!("corp.example {own}"), "domain_servers", parse_domain_server, &mut Vec::new());
+            assert!(says(&check_settings(&s, &seen)).contains("the router's own address"), "{own} for one domain");
+        }
+        assert!(check_settings(&settings("9.9.9.9", ""), &seen).is_empty());
+    }
+
+    #[test]
+    fn on_the_recorded_board_the_home_address_is_refused_as_a_server() {
+        let lookup = crate::simulated::looked_at(concept());
+        let proposal = lookup.propose(&[("servers".to_string(), "10.77.0.1".to_string())]);
+        assert!(says(proposal.problems()).contains("10.77.0.1 is the router's own address"), "{:?}", proposal.problems());
     }
 
     #[test]
