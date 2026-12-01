@@ -131,7 +131,17 @@ plans nothing.
   router or of the uplink. After a restart of the router, `wickd apply-kept
   --stage after-network` (run once at boot, once the network is up, by
   `wick-apply-kept-network.service`, in apply mode) puts them back from the
-  settings you kept; after the uplink restarts on its own, Apply here does.
+  settings you kept. While wickd runs it also checks once a minute: when
+  the uplink was made again on its own (a PPPoE login makes `ppp0` anew at
+  every reconnect, and its queues go with the old one), it plans from the
+  settings you kept and, when that plan is not empty, applies and keeps it,
+  journaled as "put back while running" (in apply mode, never while a
+  change waits for Keep). So a queue changed by hand outside wick is put
+  back too: wick keeps the queue as you kept it. Expert note: the job
+  declares `AtRestart::PlannedAgain { watched: true }`; `server/src/boot.rs`
+  `put_back_watched`. Per-device limits and priority rules are in
+  `table inet wick_shaping`, which matches addresses, not the device, so a
+  new `ppp0` does not lose them.
 
 ## Settings
 

@@ -62,7 +62,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     guide: include_str!("../../../../../docs/manual/road-rules.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
-        at_restart: wick_core::AtRestart::PlannedAgain { why: "ip rules live in the kernel" },
+        at_restart: wick_core::AtRestart::PlannedAgain { why: "ip rules live in the kernel", watched: false },
         ..wick_core::FromWickd::NOTHING
     },
 };

@@ -69,7 +69,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     guide: include_str!("../../../../../docs/manual/wireless-network.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
-        at_restart: wick_core::AtRestart::PlannedAgain { why: "whether the access point is on: hostapd's unit may not start by itself" },
+        at_restart: wick_core::AtRestart::PlannedAgain {
+            why: "whether the access point is on: hostapd's unit may not start by itself",
+            watched: false,
+        },
         ..wick_core::FromWickd::NOTHING
     },
 };

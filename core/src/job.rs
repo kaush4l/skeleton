@@ -352,6 +352,13 @@ pub enum AtRestart {
     PlannedAgain {
         /// What a restart wipes, in a few words.
         why: &'static str,
+        /// Also put back while wickd runs: its work can vanish without a
+        /// restart (a PPPoE login makes `ppp0` again, and the kernel
+        /// forgets the queues on the old one). wickd then plans from the
+        /// kept settings once a minute and, when the plan is not empty,
+        /// applies and keeps it as it does at boot (`server/src/boot.rs`
+        /// `put_back_watched`). Most jobs: `false`.
+        watched: bool,
     },
 }
 

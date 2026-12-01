@@ -56,6 +56,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::PlannedAgain {
             why: "the shared road, each uplink's road back and the multipath hash setting live in the kernel",
+            watched: false,
         },
         ..wick_core::FromWickd::NOTHING
     },

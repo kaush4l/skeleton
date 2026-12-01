@@ -627,19 +627,32 @@ fn app(
 /// on the blocking pool: an undo or a scheduled change runs commands.
 async fn tick_forever(wick: web::Data<Wick>) {
     let mut clock = actix_web::rt::time::interval(TICK);
+    let mut next_watch = boot::WATCH_EVERY;
     loop {
         clock.tick().await;
         let wick = wick.clone();
-        let _ = web::block(move || {
+        let due = next_watch;
+        let watched = web::block(move || {
             let now = wick.now();
             let mut life = wick.life();
             life.tick(now);
             let mut runner = wick.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             schedule::tick(&mut life, &mut runner, now);
+            drop(runner);
+            // Once a minute: put back what a watched job kept and the
+            // kernel lost (boot::put_back_watched).
+            let watch = now >= due;
+            if watch {
+                boot::put_back_watched(&mut life, now);
+            }
             drop(life);
             wick.wrong_password_minutes_over();
+            watch.then_some(now)
         })
         .await;
+        if let Ok(Some(at)) = watched {
+            next_watch = at + boot::WATCH_EVERY;
+        }
     }
 }
 

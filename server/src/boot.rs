@@ -163,7 +163,7 @@ pub fn apply_kept(life: &mut Lifecycle, kept: &[&str], now: Duration, stage: Sta
                 Some(why) => format!("{}: not put back: {why}", job.id),
                 None => put_back_table(life, job.id, table_file),
             },
-            AtRestart::PlannedAgain { why } if stage.the_rest() => {
+            AtRestart::PlannedAgain { why, .. } if stage.the_rest() => {
                 let says = match (&blocked, unreadable(job.id)) {
                     (Some(blocked), _) => format!("{}: not put back: {blocked}", job.id),
                     (None, Some(unread)) => format!("{}: not put back: its settings file could not be used ({unread})", job.id),
@@ -287,6 +287,35 @@ pub fn guard_on_machine(life: &Lifecycle) -> Result<bool, String> {
 
 /// One job of stage 2: plan from its kept settings with no change typed;
 /// run it and keep it when it is not empty.
+/// While wickd runs: put back the work of each job whose declaration says
+/// it is watched (`AtRestart::PlannedAgain { watched: true }`, traffic
+/// shaping: a PPPoE login makes `ppp0` again and its queues are gone). wickd
+/// calls this once a minute ([`WATCH_EVERY`]). The same rules as at boot,
+/// and two more: nothing while a change waits for Keep, and nothing is
+/// journaled or kept as a plan unless the job's plan from its kept settings
+/// is not empty (a fresh look, then the concept's own plan, checked before
+/// any plan is stored). Returns one sentence per job put back.
+pub fn put_back_watched(life: &mut Lifecycle, now: Duration) -> Vec<String> {
+    if life.mode() == Mode::Observe || life.blocked().is_some() || life.in_flight(now).is_some() {
+        return Vec::new();
+    }
+    let watched = to_put_back().into_iter().filter(|j| matches!(j.at_restart, AtRestart::PlannedAgain { watched: true, .. }));
+    let mut said = Vec::new();
+    for job in watched {
+        life.look(job.id, now);
+        let differs = life.concept(job.id).map(|c| c.propose(&[])).is_some_and(|p| p.is_ready() && !p.plan().is_empty());
+        if differs {
+            let says = put_back(life, job.id, now);
+            life.note(&format!("put back while running: {says}"));
+            said.push(says);
+        }
+    }
+    said
+}
+
+/// How often wickd checks the watched jobs ([`put_back_watched`]).
+pub const WATCH_EVERY: Duration = Duration::from_secs(60);
+
 fn put_back(life: &mut Lifecycle, id: &str, now: Duration) -> String {
     let plan = match life.propose(id, &[], Actor::Boot, now) {
         Ok(plan) => plan,
@@ -479,6 +508,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// The simulated board, with the kernel modules traffic shaping asks
+    /// `modinfo` about (synthetic: the board's recordings have no modinfo).
+    struct WithQueues(Simulated);
+
+    impl Machine for WithQueues {
+        fn name(&self) -> &'static str {
+            self.0.name()
+        }
+        fn look(&self, asking: &WayAbout, look: &Look) -> Answer {
+            match look {
+                Look::Command { program, args } if program == "modinfo" => {
+                    Answer::Text(format!("/lib/modules/6.8.0/kernel/net/sched/{}.ko.zst\n", args.last().cloned().unwrap_or_default()))
+                }
+                _ => self.0.look(asking, look),
+            }
+        }
+        fn run(&self, asking: &WayAbout, command: &Command) -> Result<String, String> {
+            self.0.run(asking, command)
+        }
+        fn has(&self, thing: &wick_core::Thing) -> bool {
+            self.0.has(thing)
+        }
+    }
+
+    #[test]
+    fn while_wickd_runs_a_watched_jobs_lost_work_is_put_back_and_nothing_else_is_touched() {
+        let folder = folder("watched");
+        let rules = Rules {
+            mode: Mode::Apply,
+            keep_window: Duration::from_secs(90),
+            plan_lifetime: Duration::from_secs(900),
+            most_plans: 8,
+            look_cache: Duration::ZERO,
+            agent_autonomy: Autonomy::Low,
+            agent_pause: Duration::from_secs(300),
+            without_wicks_firewall: true,
+        };
+        let pending = Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let machine = Box::new(WithQueues(Simulated::new()));
+        let started = Lifecycle::start(machine, folder.join("settings"), Journal::in_memory(), pending, layouts, rules);
+        let mut life = started.unwrap_or_else(|why| panic!("{why}"));
+        let typed = typed(&[("upload_kbit", "9000"), ("download_kbit", "45000")]);
+        let plan = life.propose("traffic-shaping", &typed, Actor::Owner, Duration::from_secs(1)).unwrap_or_default();
+        let applied = life.apply(&plan, Actor::Owner, Duration::from_secs(2));
+        assert!(
+            matches!(applied, Ok(Outcome::Applied { .. })),
+            "{applied:?} {:?}",
+            life.plan(&plan).map(|p| p.proposal.problems().to_vec())
+        );
+        assert!(put_back_watched(&mut life, Duration::from_secs(3)).is_empty(), "never while a change waits for Keep");
+        assert!(life.keep(Actor::Owner, Duration::from_secs(4)).is_ok());
+        // The simulated board answers with the queue it had before (as a
+        // board whose ppp0 was made again would): the kept queue is gone.
+        let said = put_back_watched(&mut life, Duration::from_secs(70));
+        assert_eq!(said.len(), 1, "{said:#?}");
+        assert!(said[0].starts_with("traffic-shaping: put back as kept"), "{said:#?}");
+        assert!(life.recent(20).join("\n").contains("put back while running: traffic-shaping"));
+        let mut observing = life_on(&folder, Mode::Observe, Simulated::new());
+        assert!(put_back_watched(&mut observing, Duration::from_secs(10)).is_empty(), "observe mode puts back nothing");
+        let watched: Vec<&str> =
+            to_put_back().iter().filter(|j| matches!(j.at_restart, AtRestart::PlannedAgain { watched: true, .. })).map(|j| j.id).collect();
+        assert_eq!(watched, ["traffic-shaping"], "only what a reconnect loses is watched");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// The settings every job keeps after the owner turned the gatekeeper
     /// on and kept it (written by a wickd that served).
     fn kept_with_the_gatekeeper_on(folder: &Path) {
@@ -642,7 +737,7 @@ mod tests {
             assert!(ids.contains(&expected), "{expected} is planned again once the network is up");
         }
         for job in to_put_back() {
-            if let AtRestart::PlannedAgain { why } = job.at_restart {
+            if let AtRestart::PlannedAgain { why, .. } = job.at_restart {
                 assert!(why.len() > 20, "{} says why its work is lost at a restart", job.id);
             }
         }

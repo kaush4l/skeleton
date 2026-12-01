@@ -70,7 +70,12 @@ pub const ABOUT: wick_core::About = wick_core::About {
     guide: include_str!("../../../../../docs/manual/traffic-shaping.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
-        at_restart: wick_core::AtRestart::PlannedAgain { why: "tc queues live in the kernel" },
+        at_restart: wick_core::AtRestart::PlannedAgain {
+            why: "tc queues live in the kernel",
+            // A PPPoE login makes ppp0 again, and its queues go with the
+            // old one: put back within a minute while wickd runs.
+            watched: true,
+        },
         ..wick_core::FromWickd::NOTHING
     },
 };
