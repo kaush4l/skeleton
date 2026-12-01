@@ -88,7 +88,7 @@ temporary folder (`wickd-simulated`); delete it to start afresh.
 
 The board is an arm64 Linux machine with no Rust toolchain. One command makes a
 static, stripped binary for it, linked with `rust-lld` (see `.cargo/config.toml`). It
-was 7,827,704 bytes when last measured (2026-12-01, `dev/b1-docs`; the gate prints
+was 7,841,400 bytes when last measured (2026-12-01, `dev/b1-docs`; the gate prints
 today's size), with every job, TLS and the root helper included, at `opt-level = "z"`; the
 simulated machine and `--dev` are left out of this build. The binary has a **budget**: `scripts/check.sh`
 refuses one larger than 12,000,000 bytes (`BOARD_BINARY_MOST`; it says so above
@@ -474,8 +474,8 @@ counts the jobs, ways and options from the code.
 Last measured on macOS (Apple Silicon), 2026-12-01, on the documents builder's branch
 (`dev/b1-docs`, from `dev/firmware` `044ec8c`):
 
-- `scripts/check.sh`, whole: exit 0. Tests: 1,793, all green (core 116, router
-  package 1,368, the concept and docs tests 10, wickd 299):
+- `scripts/check.sh`, whole: exit 0. Tests: 1,794, all green (core 116, router
+  package 1,368, the concept and docs tests 11, wickd 299):
   parsers against the board's recordings, every job's checks, plans, exact undo and impact,
   handover plans, both firewall tables of the IPv6 door contract, RFC 7748's X25519
   vectors, every layout link against an anchor its page draws, the apply-keep-undo paths
@@ -485,7 +485,7 @@ Last measured on macOS (Apple Silicon), 2026-12-01, on the documents builder's b
   headers, fixtures free of private values, the lifecycle view against the code and
   `docs/lifecycle.md`, and the docs' counts and names against the code.
 - Formatting and `clippy -D warnings`: clean.
-- The board binary: static and stripped, 7,827,704 bytes at `opt-level = "z"`, within
+- The board binary: static and stripped, 7,841,400 bytes at `opt-level = "z"`, within
   its budget (under 12,000,000, with a note above 10,000,000: A153). It holds the manual
   and the glossary, so a docs change moves it by a few bytes.
 - Earlier, at the batch-5 integration (28 jobs then; `docs/judging/batch5-integration.md`):
