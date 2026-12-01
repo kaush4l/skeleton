@@ -44,7 +44,7 @@ use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use wick_core::screen::{Changed, FileChange, MOST_CHANGED_LINES};
-use wick_core::{Answer, Reading};
+use wick_core::{Answer, FieldKind, Reading};
 use wick_router::journal::{Kind, NO_PLAN};
 
 use crate::config::{self, Scope};
@@ -636,6 +636,22 @@ async fn look(wick: &web::Data<Wick>, job: Option<String>) -> Value {
     seen.unwrap_or_else(|_| refused("wickd could not finish the look."))
 }
 
+/// What a field takes, in the words of a refusal that ends "…, not true or
+/// false" (BB-18): a host name must not hear "on" or "off".
+fn what_to_send(kind: Option<&FieldKind>) -> String {
+    match kind {
+        Some(FieldKind::Toggle) => "\"on\" or \"off\" as text".to_string(),
+        Some(FieldKind::Number { min, max, unit }) => wick_core::field::number_words(*min, *max, unit),
+        Some(FieldKind::Choice { options }) => {
+            let values: Vec<String> = options.iter().map(|o| format!("\"{}\"", clean(&o.value))).collect();
+            format!("one of {} as text", values.join(", "))
+        }
+        Some(FieldKind::Lines { .. }) => "text, one entry a line".to_string(),
+        Some(FieldKind::Text { .. } | FieldKind::Secret { .. }) => "text".to_string(),
+        None => "text or a whole number".to_string(),
+    }
+}
+
 /// A metric's reading for an agent: a state's words and an unknown's
 /// reason may come from the machine, so they are cleaned like every other
 /// value (D-09); numbers pass as they are.
@@ -649,6 +665,9 @@ fn cleaned(reading: &Reading) -> Reading {
 
 async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Value {
     let mut typed = Vec::new();
+    // A key sent as true or false, answered once the job's fields are at
+    // hand with what that field takes (BB-18).
+    let mut sent_truth = None;
     for (key, value) in args.changes {
         // Only what the form itself could hold (black-box L2): true no
         // longer becomes "on" in a host name, nor 2^64 a float.
@@ -656,7 +675,10 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
             Value::String(s) => s,
             Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
             Value::Number(_) => return refused(&format!("{}: a number is sent as a whole number like 100, or as text.", clean(&key))),
-            Value::Bool(_) => return refused(&format!("{}: send \"on\" or \"off\" as text, not true or false.", clean(&key))),
+            Value::Bool(_) => {
+                sent_truth.get_or_insert(key);
+                continue;
+            }
             _ => return refused(&format!("{}: send text or a whole number.", clean(&key))),
         };
         typed.push((key, text));
@@ -666,6 +688,11 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
         shared.look_first(&args.job);
         let now = shared.now();
         let mut life = shared.life();
+        if let Some(key) = sent_truth {
+            let fields = life.concept(&args.job).map(|c| c.fields()).unwrap_or_default();
+            let kind = fields.iter().find(|f| f.key == key).map(|f| &f.kind);
+            return refused(&format!("{}: send {}, not true or false.", clean(&key), what_to_send(kind)));
+        }
         let plan_id = match life.propose(&args.job, &typed, agent, now) {
             Ok(id) => id,
             Err(why) => return refused(&why),
@@ -1043,7 +1070,14 @@ mod tests {
             answer.map(|v| v["structuredContent"]["refused"].as_str().unwrap_or_default().to_string())
         };
         let host = |value: Value| says(call_now(&wick, "propose", json!({ "job": "system", "changes": { "hostname": value } })));
-        assert!(host(json!(true)).is_ok_and(|s| s.contains("\"on\" or \"off\" as text")), "L2: true is not \"on\"");
+        // BB-18: true or false is told what that field takes.
+        let truth = |key: &str| says(call_now(&wick, "propose", json!({ "job": "system", "changes": { key: true } }))).unwrap_or_default();
+        let (text, number, toggle, choice) = (truth("hostname"), truth("log_lines_shown"), truth("ntp"), truth("log_protocol"));
+        assert!(text.contains("hostname: send text") && !text.contains("\"on\""), "{text}");
+        assert!(number.contains("log_lines_shown: send a whole number from"), "{number}");
+        assert!(toggle.contains("ntp: send \"on\" or \"off\" as text"), "{toggle}");
+        assert!(choice.contains("log_protocol: send one of \"udp\", \"tcp\""), "{choice}");
+        assert!(toggle.ends_with("not true or false.") && text.ends_with("not true or false."), "{toggle} {text}");
         assert!(host(json!(100.0)).is_ok_and(|s| s.contains("whole number")), "L2: a float is refused");
         assert!(host(json!(18_446_744_073_709_551_616.0)).is_ok_and(|s| s.contains("whole number")), "L2: 2^64 is not echoed as a float");
         let job = call_now(&wick, "propose", json!({ "job": "Wireless Network", "changes": {} }));
