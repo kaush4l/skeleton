@@ -230,7 +230,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** cache 150 names (dnsmasq default); local domain `home.arpa` (RFC 8375); DNSSEC only after NTP sync (networking §6); query-log retention 24 h when on (proposed).
 - **Impact.** High: the standard counts DNS upstreams and rebinding protection as high-impact; a wrong upstream breaks every lookup.
 - **Security.** H-01, H-02, H-03, H-04, H-05, H-09, A-08 (the board already binds 10.77.0.1:53 only), K-02, L-08, L-09, C-09.
-- **Status.** Built: `jobs/name_lookup/` with two ways, `upstream` (NM's dnsmasq, `server=`/`no-resolv` in its own drop-in `wick-name-lookup.conf`, checked with `dnsmasq --test`, high impact) and `resolved-dot` (resolved drop-in `DNSOverTLS=yes`, `Domains=~.`, refused until the clock is synced; while it is in use, time servers are given by address so the clock never waits on DNS, NW-14). Local names are one file in the shared hosts folder (A24), rated high (a redirect for the whole home), and a name wickd's pages answer to is refused (A43, read from `/run/wick/admin-names`). On the page: servers, local names, rebinding protection and its exceptions (all in the upstream section), cache size as a parameter; not yet: DNSSEC, forced DNS, other records, the query log, per-domain servers. One way does the job; switching is not offered (A31), so on the board, where the plain way runs, DNS over TLS cannot be chosen yet. Not run on the board.
+- **Status.** Built: `jobs/name_lookup/` with two ways, `upstream` (NM's dnsmasq, `server=`/`no-resolv` in its own drop-in `wick-name-lookup.conf`, checked with `dnsmasq --test`, high impact) and `resolved-dot` (resolved drop-in `DNSOverTLS=yes`, `Domains=~.`, refused until the clock is synced). The two **hand over** (batch 5, O6): on the board, where the plain way runs, choosing systemd-resolved under Way is one high-impact plan, and handing back stops resolved's files as the DoT way (row 61). **DNSSEC** (row 66): the plain way writes dnsmasq `dnssec` with the root's trust anchors 20326 and 38696 (IANA), only when `dnsmasq --version` lists DNSSEC (2.90 on the board does) and servers are chosen; the DoT way writes resolved `DNSSEC=yes` and `/etc/dnssec-trust-anchors.d/wick.positive`; both wait for a set clock and give the clock time servers by address (NW-14, now shared by both ways). **Per-domain servers** (row 68): `server=/domain/address`. **Forced DNS** (row 67): its own `table inet wick_names`, home IPv4 port 53 redirected to the router, TCP/UDP 853 optionally refused, put back at boot before the network; Firefox's canary domain answered "no such name"; DNS over HTTPS on 443 cannot be caught, said on the page. **DNS over HTTPS** (row 62): designed only, with the reason (neither dnsmasq nor resolved speaks it; a dnscrypt-proxy way is designed in the guide). Local names are one file in the shared hosts folder (A24), rated high, and a name wickd's pages answer to is refused (A43). Not yet: other records, the query log. Not run on the board.
 
 ### blocklist
 
@@ -384,7 +384,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** MTU 1420 (wg-quick: route MTU − 80); listen port 51820 (convention; no protocol default); keepalive 25 s behind NAT (proposed).
 - **Impact.** High: a full tunnel on the router can cut remote admin and DNS.
 - **Security.** J-01, J-02, J-03, J-04, J-05, F-04, F-06, F-07, N-04 (allowed addresses and remote subnets must not overlap each other, the home network or 100.64.0.0/10), B-10, A-05, K-03.
-- **Status.** Built: two ways in `packages/router/src/jobs/tunnel/`: WireGuard through NetworkManager (one keyfile, mode 0600; private key from the kernel's random bytes via `od`, never shown; public key by X25519 in `keys.rs`, tested against RFC 7748) and Tailscale (`tailscale set`: exit node with LAN access, accept routes, routes offered). Full tunnel behind its own switch; peers' ranges checked for overlap (J-02, N-04). A WireGuard tunnel is zoned by name in the gatekeeper and reaches home devices only when "Tunnel devices may reach home devices" is on (off at first, J-03); on the board NetworkManager's shared table still refuses new connections into `br-wick`, and the plan and the page say so (NW-01, WB2-11). Not yet: pre-shared keys, a peer's config or QR shown once, handshake times (needs `wg`). OpenVPN is not planned as a way (its card says why).
+- **Status.** Built: two ways in `packages/router/src/jobs/tunnel/`: WireGuard through NetworkManager (one keyfile, mode 0600; private key from the kernel's random bytes via `od`, never shown; public key by X25519 in `keys.rs`, tested against RFC 7748) and Tailscale (`tailscale set`: exit node with LAN access, accept routes, routes offered). The two **hand over** (batch 5, O6): on the board, where Tailscale runs, choosing WireGuard under Way starts the tunnel while Tailscale keeps running; handing back takes `wg0` down and keeps its keys. **Pre-shared keys** (row 54): `psk` on an end, 32 random bytes kept only in the profile. **A phone's config** (row 58): `phone new 10.8.0.2/32` makes the phone's key pair and pre-shared key on the router; its wg-quick config waits in `/run/wick-tunnel/new-end.conf` (0600, memory only) and wickd shows it once, after the password, as text and an SVG QR code (`qrcode` crate), then removes it (J-01, C-12). Full tunnel behind its own switch; peers' ranges checked for overlap (J-02, N-04). A WireGuard tunnel is zoned by name in the gatekeeper and reaches home devices only when "Tunnel devices may reach home devices" is on (J-03); on the board NetworkManager's shared table still refuses new connections into `br-wick`, and the plan and the page say so (NW-01). Not yet: handshake times (needs `wg`). OpenVPN is not planned as a way (its card says why).
 
 ### traffic-shaping
 
@@ -759,7 +759,7 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 8 | Address pool | address-pool | built |
 | 9 | Fixed addresses | address-pool › fixed | built |
 | 10 | Name lookup | name-lookup › upstream (local names on the same page) | built |
-| 11 | Private name lookup | name-lookup › upstream (the DNS over TLS way); DNSSEC | partly built (the DoT way is built but cannot be chosen while the plain way runs, A31; DNSSEC not built) |
+| 11 | Private name lookup | name-lookup › upstream (the DNS over TLS way); dnssec; forced-dns | built (batch 5): DNS over TLS chosen by a handover plan, DNSSEC through either way, forced DNS; DNS over HTTPS designed only |
 | 12 | Blocklist | blocklist › lists | built (exact and wildcard lists, A35) |
 | 13 | Bad-address blocklist | blocklist › ip-sets | not built ("Not here") |
 | 14 | Road map | road-map › routes | built |
@@ -774,7 +774,7 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 23 | Knock-to-open | door-forwarding › triggering | not planned |
 | 24 | Automatic door opening | door-forwarding › auto | not planned (A-07: any home device could open a door to itself unasked) |
 | 25 | VPN pass-through | address-sharing › helpers | shown: no helper is needed for IPsec or WireGuard; PPTP's is not planned |
-| 26 | Tunnel (WireGuard) | tunnel › wireguard | built |
+| 26 | Tunnel (WireGuard) | tunnel › wireguard; new-end (a phone's config, shown once) | built (batch 5: pre-shared keys, a phone's config and QR code, WireGuard taken over from Tailscale by a handover plan) |
 | 27 | Tunnel (other VPN) | tunnel (its Tailscale way); tunnel › openvpn; ipsec, pptp, softether | Tailscale built; OpenVPN not planned as a way (its card says why); IPsec, PPTP, SoftEther not planned |
 | 28 | Network-in-a-pipe | tunnel › other | not planned |
 | 29 | Traffic shaping | traffic-shaping › line | built |
@@ -864,14 +864,14 @@ settings sit in Basic Settings) and Roaming does.
 
 | # | Tab › Sub-tab | Page | Shown when | Job › section |
 |---|---|---|---|---|
-| 1 | Setup › Basic Setup | `index.asp` | always | A place: uplink › kind (WAN Connection Type), system › name (Router Name), home-network (Router IP, STP), address-pool (DHCP start, last address, lease), name-lookup › upstream (Static DNS, Domain), blocklist › lists (Block ads using DNS), system › clock (Time Zone, NTP Client). Not built: PPPoE, MTU, Forced DNS Redirection, SFE/NSS offload, Recursive DNS via Unbound. Not planned: PPTP, L2TP, PPPoA, PPPoE Dual/MLPPP, DSL Modem Bridge, Heartbeat, Mobile Broadband |
+| 1 | Setup › Basic Setup | `index.asp` | always | A place: uplink › kind (WAN Connection Type), system › name (Router Name), home-network (Router IP, STP), address-pool (DHCP start, last address, lease), name-lookup › upstream (Static DNS, Domain), blocklist › lists (Block ads using DNS), system › clock (Time Zone, NTP Client). Not built: PPPoE, MTU, SFE/NSS offload, Recursive DNS via Unbound. Not planned: PPTP, L2TP, PPPoA, PPPoE Dual/MLPPP, DSL Modem Bridge, Heartbeat, Mobile Broadband |
 | 2 | Setup › IPv6 | `IPV6.asp` | `HAVE_IPV6` | ipv6 › uplink-v6 (the home side's router advertisements are on the same page; a DHCPv6 server is not built); tunnel endpoints → not planned (ipv6 › tunnels) |
 | 3 | Setup › DDNS | `DDNS.asp` | always | hosting › public-name |
 | 4 | Setup › MAC Address Clone | `WanMAC.asp` | always | uplink › mac-clone (a "Not here" card: not built; clone of the wireless MAC: not planned) |
 | 5 | Setup › Advanced Routing | `Routing.asp` | always | A place: address-sharing › masquerade (Operating Mode: Gateway), road-map › routes (Routing Tables), road-rules › by-device (Routing Policies). OSPF, BGP, RIP2, Zebra, Dynamic Routing: not planned (road-map › dynamic) |
 | 6 | Setup › Switch Config | `Vlan.asp` | configurable switch | home-network › vlans (a "Not here" card: VLANs are not built; DD-WRT shows this item only with a configurable switch, which the board has not got) |
-| 7 | Setup › Networking | `Networking.asp` | `HAVE_VLANTAGGING` | A place: home-network › vlans (VLAN Tagging and Bridging: not built; the members are shown), uplink › kind (Port Setup: WAN Port), address-sharing › masquerade (Masquerade / NAT), guest-network (Net Isolation), name-lookup › upstream (Forced DNS Redirection: the servers are there, forcing is not built), address-pool (Multiple DHCP Servers: the one pool). Wired 802.1X, Bonding, IP Virtual Server (extra-servers): not planned |
-| 8 | Setup › Tunnels | `eop-tunnel.asp` | `HAVE_EOP_TUNNEL` | A place: tunnel › wireguard (WireGuard), road-rules › by-device (Source Routing; the kill switch is road rules' "else block"), name-lookup › upstream (Split DNS), health-checks › checks (Watchdog), load-balancing › uplinks (Failover Member). EoIP, VXLAN: not planned (tunnel › other) |
+| 7 | Setup › Networking | `Networking.asp` | `HAVE_VLANTAGGING` | A place: home-network › vlans (VLAN Tagging and Bridging: not built; the members are shown), uplink › kind (Port Setup: WAN Port), address-sharing › masquerade (Masquerade / NAT), guest-network (Net Isolation), name-lookup › forced-dns (Forced DNS Redirection, built in batch 5), address-pool (Multiple DHCP Servers: the one pool). Wired 802.1X, Bonding, IP Virtual Server (extra-servers): not planned |
+| 8 | Setup › Tunnels | `eop-tunnel.asp` | `HAVE_EOP_TUNNEL` | A place: tunnel › wireguard (WireGuard), road-rules › by-device (Source Routing; the kill switch is road rules' "else block"), name-lookup › forwards (Split DNS: per-domain servers, batch 5), health-checks › checks (Watchdog), load-balancing › uplinks (Failover Member). EoIP, VXLAN: not planned (tunnel › other) |
 | 9 | Wireless › Basic Settings | `Wireless_Basic.asp` | wireless present | A place: wireless-network › radio (on or off, name, band, channel, width, hidden, AP isolation), uplink › wifi (Client mode), guest-network (unbridged interface with isolation), schedules › wifi-off (Radio Time Restrictions; placement unverified). Virtual interfaces (a second name on the radio): not built. Repeater Bridge, WDS, Ad-Hoc, Mesh: not planned (wireless-network › wds, mesh) |
 | 10 | Wireless › SuperChannel | `SuperChannel.asp` | `HAVE_SUPERCHANNEL` | not planned: unlocks channels outside the country rules (networking §2) |
 | 11 | Wireless › WiMAX | `WiMAX.asp` | `HAVE_WAVESAT` | not planned: no hardware |
@@ -1300,6 +1300,20 @@ what round 2 changed:
 8. **Routing by port or protocol, and a table per uplink.** Partly: each uplink has its own table and source rule (NW-09); packet marks are designed only (O17).
 9. **History and logs off the box (monthly traffic, connection list, remote syslog).** Unchanged.
 10. **Wi-Fi depth: transmit power, 802.11k/v, site survey.** Unchanged (radar channels improved, NW-07, which is not on this list).
+
+#### Batch 5, names builder (2026-12-01; our record, not a judge's)
+
+`docs/judging/batch5-names.md` has the detail and the tests. Rows of the checklist above:
+
+| # | Feature | Before | After (on the code; nothing run on the board) |
+|---|---|---|---|
+| 54 | WireGuard server for phones | partial (no PSK; WireGuard not choosable while Tailscale runs) | built: pre-shared keys; WireGuard taken over from Tailscale by a handover plan. NW-01 (home devices behind NetworkManager's shared table) is the home network's, unchanged |
+| 58 | Peer config, QR, pre-shared key | missing | built: a new end's keys made on the router, its config shown once after the password, with an SVG QR code, then removed |
+| 61 | DNS over TLS | partial (could not be chosen, O6) | built: chosen on the board by a handover plan |
+| 62 | DNS over HTTPS | missing | designed only, with the reason: neither dnsmasq nor systemd-resolved speaks it; a proxy way (dnscrypt-proxy) is designed in the guide; DNS over TLS gives the same protection on the path |
+| 66 | DNSSEC validation | missing | built: dnsmasq `dnssec` with the root's two trust anchors, or resolved `DNSSEC=yes`; waits for a set clock; the clock's time servers by address |
+| 67 | Forced DNS redirect | missing | built: `table inet wick_names`, IPv4 port 53 to the router, 853 refused on request; DNS over HTTPS cannot be caught (said) |
+| 68 | Per-domain servers | missing | built: `server=/domain/address` in both ways |
 
 ---
 

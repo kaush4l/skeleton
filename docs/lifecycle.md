@@ -122,7 +122,7 @@ The job and the way list problems in plain words. A plan with problems cannot ru
 
 | Who | Function | File |
 |---|---|---|
-| router | `Concept::propose`: the job's and the way's checks, then the way's plan; a way switch is refused | `packages/router/src/concept.rs` |
+| router | `Concept::propose`: the job's and the way's checks, then the way's plan; choosing another way is a handover plan (old way's stop, new way's start) | `packages/router/src/concept.rs` |
 | each job | `Job::check`: rules for every way | the job's `mod.rs` |
 | each way | `Way::check`: what this way cannot do | the way's file |
 | core | `Proposal::new`: a proposal with problems carries no plan and no settings | `core/src/job.rs` |

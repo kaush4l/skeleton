@@ -61,7 +61,8 @@ pub fn concept() -> crate::concept::Concept {
 Ways are listed best first. On first start, every available way looks, and the one that says it
 is running (`Way::in_use`, section 8) is adopted. If several say so, the first listed is used and
 the page says so; if none does, the first available one is adopted with whatever it saw (section
-15.10). After that the job keeps that one way: there is no way choice on the form (section 15.9).
+15.10). After that the job keeps that one way, until the owner hands it to another way that can
+take it over (section 15.9).
 **A new way is a new file and one more `.way(...)` here.** The job's types never name a way: if
 your way needs something the job's `Settings` or `Seen` do not hold, it goes in the way's own
 types (section 6).
@@ -605,8 +606,8 @@ order:
    `#guide-<slug of the label>`, so the heading text must match the label exactly (the registry
    test `every_field_has_a_heading_in_its_guide_so_its_help_can_link_there` checks). Under a
    number's heading, give its **unit, default and range** as the code declares them:
-   "Unit: devices. Default 32, range 1 to 2007." There is no `### Way` heading: the form has no
-   way choice (section 15.9).
+   "Unit: devices. Default 32, range 1 to 2007." A job whose ways hand over has a `### Way`
+   heading too (section 15.9).
 6. `## Exactly what Apply does on the board`: the exact commands, the undo, the impact, what
    people notice.
 7. `## Safety notes`.
@@ -781,14 +782,54 @@ meanwhile.
 8. **A secret for a remote service** (an API token): a secret never rides on a command line.
    Write it into a 0600 file with `Command::write_file(path, text).hiding(secret)` and pass the
    file's path (`curl -K <file>`); declare that path. `Command` has no stdin and no environment.
-9. **Switching ways.** Not offered (architecture A31; open item O6). One way does a job: the one
-   adopted at first start (section 2). There is no "Way" field on the form, and so no `### Way`
-   heading in the guide; the ways card lists every way with its trade-off and says that switching
-   is not written. A typed `way` that names another way (from an old form or an agent) is refused
-   with one sentence (`concept.rs` `NO_SWITCH`); a settings file that names another way is
-   refused when it is loaded while wickd runs; at start, if another way is the one running, the
-   page says so and nothing is planned until the file names the running way again. Switching
-   needs handover plans (stop one program, start the other), which are not written.
+9. **Switching ways: handover plans** (architecture O6). One way does a job at a time: the one
+   adopted at first start (section 2). Moving the job to another way is a **handover**: one
+   plan in which the old way's work comes off and the new way's goes on. A job offers it only
+   between two ways that both take part. The interface is three items on `Way`
+   (`core/src/job.rs`), and the concept does the rest:
+
+   | You write | When | What it is |
+   |---|---|---|
+   | `const HANDOVER: bool = true;` | the way takes part | declared as data; most ways keep the default `false` |
+   | `fn stop(&self, settings, own, seen, facts) -> Vec<Step>` | the way is the old one | the steps that take this way's own work off the machine (its own files removed, the programs that read them restarted), built from what it saw, so undo puts back exactly what was there; work both ways share (a file both write) is left to the new way; empty when nothing of its own is there |
+   | `fn start(&self, old, new, own, seen, facts) -> Plan` | the way is the new one | optional: by default its usual `plan`, which compares the wanted settings with what is on the machine and so starts it from whatever the old way left; override only when it must plan as if the old way had already stopped |
+
+   What the concept does (`packages/router/src/concept.rs`), so you never do it:
+
+   - **Looks beside.** Each look of the job also looks through every way the active one may
+     hand the job to (questions the active way already asked are answered from its answers),
+     so a handover can be planned at once.
+   - **The form.** It adds a `Way` choice (key `way`, under Advanced details) with the active way
+     and every way it may hand the job to. Give the job's guide a `### Way` heading (section
+     12). Ways that do not both hand over get no choice, and a typed `way` naming one is
+     refused with one sentence (`concept.rs` `NO_SWITCH`).
+   - **The plan.** For `way=<other>`: the job's changes and checks as for any plan (with what
+     the new way saw); the new way's own settings adopted from its look (`Way::adopt`), then the
+     owner's changes to its own fields in the same request, then its `Way::check`; then one
+     proposal, `Proposal::handover` (`core/src/job.rs`): the old way's `stop` steps, each marked
+     with the old way (`Step::way`) and named "Old way (title): ...", then the new way's start,
+     named "New way (title): ...". Each half is checked and rated against its own way's
+     declaration, so a way never runs a command only the other declared. The plan names the new
+     way, its settings file names the new way, and it is always high impact (the way choice is
+     an advanced field), so an agent's waits for the owner.
+   - **Apply, undo, recovery.** The applier runs each marked step, and undoes it, with that
+     step's own way's declaration, and the pending record keeps the way's id beside the step
+     (`packages/router/src/applier.rs`), so the root helper checks every command against the
+     way that wrote it, after a crash too. Undo runs newest first: the new way's work comes off,
+     then the old way's goes back.
+   - **Keep.** A kept handover's settings load (the concept accepts a file naming a way the
+     active one hands over to) and the next look checks the machine. At start, if the file
+     names a way that does not run and another that hands over does, the page says so and
+     offers only the handover to the way that runs.
+
+   Write a test through the concept (section 13): propose `way=<other>` on the board fixtures,
+   check the steps (`Step::way` on the old way's), the impact and the settings file, then apply
+   and undo the plan on the simulated machine with `applier::apply` and `applier::undo`
+   (`jobs/name_lookup/resolved_dot.rs`, `jobs/tunnel/wireguard_nm.rs`). Built for name lookup
+   (plain DNS and DNS over TLS) and the tunnel (WireGuard and Tailscale; Tailscale's stop is
+   empty, because it may carry the owner's own way in). A way that makes something new for
+   the owner's entries from what it read (a new tunnel end's key from fresh random bytes) fills
+   it into its own settings in `Way::make`, after `Way::take` and before the checks.
 10. **Nothing running at first start.** `adopt` is then called on the first available way with
     whatever it saw: return the defaults (or what little you saw), and let `Job::check` and
     `Way::check` ask for what is missing (the dnsmasq way asks for a range).

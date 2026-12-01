@@ -158,7 +158,7 @@ pub const PLACES: &[Spot] = &[
         Stage::Check,
         Part::Router,
         &["Concept::propose"],
-        "the job's and the way's checks, then the way's plan; a way switch is refused",
+        "the job's and the way's checks, then the way's plan; choosing another way is a handover plan (old way's stop, new way's start)",
         ROUTER_CONCEPT,
     ),
     spot(Stage::Check, Part::Job, &["Job::check"], "rules for every way", ""),
