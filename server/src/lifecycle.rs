@@ -1235,15 +1235,17 @@ impl Lifecycle {
         if after == AfterKeep::StoreTimetableApprovals {
             self.store_approvals(flight.approvals);
         }
-        // A fresh look with the kept settings: what the job's page warns
-        // about now and did not before is the step still waiting (UI-10).
+        // A fresh look with the kept settings: the step still waiting is
+        // the job's own answer (K-71); what its page warns about now and
+        // did not before is said as news, never as a step (UI-10, UI-28).
         self.looked.remove(&flight.job);
-        let next: Vec<String> = self.attention(&flight.job, now).into_iter().filter(|w| !flight.attention_before.contains(w)).collect();
-        let next = (!next.is_empty()).then(|| next.join(" "));
+        let new: Vec<String> = self.attention(&flight.job, now).into_iter().filter(|w| !flight.attention_before.contains(w)).collect();
+        let next = self.concept(&flight.job).and_then(Concept::next_step);
         let title = self.concept(&flight.job).map_or("The job", |c| c.about().title);
-        let says = match &next {
-            Some(next) => format!("Kept. The new settings are saved. {title} says now: {next}"),
-            None => "Kept. The new settings are saved.".to_string(),
+        let says = match (&next, new.is_empty()) {
+            (Some(next), _) => format!("Kept. The new settings are saved. {title} has one more step: {next}"),
+            (None, false) => format!("Kept. The new settings are saved. Its page now says: {}", new.join(" ")),
+            (None, true) => "Kept. The new settings are saved.".to_string(),
         };
         self.end(&plan, &flight.job, How::Kept { next });
         Ok(says)
@@ -2520,13 +2522,51 @@ mod tests {
             (plan, t.life.keep(Actor::Owner, secs(at + 2)).unwrap_or_else(|why| why))
         };
         let (plan, says) = walk(&mut t, "blocklist", &typed(&[("list_hagezi_fake", "on")]), 1);
-        assert!(says.starts_with("Kept. The new settings are saved. Blocklist says now: ") && says.contains("not in use yet"), "{says}");
+        assert!(
+            says.starts_with("Kept. The new settings are saved. Blocklist has one more step: ") && says.contains("not in use yet"),
+            "{says}"
+        );
         assert!(!says.contains("forced DNS off"), "a warning the page gave before the change is not news: {says}");
         let next = t.life.ended(&plan).map(|e| e.how.clone());
         assert!(matches!(&next, Some(How::Kept { next: Some(n) }) if n.contains("not in use yet")), "{next:?}");
         let (plan, says) = walk(&mut t, "wireless-network", &typed(&[("channel", "36")]), 10);
         assert_eq!(says, "Kept. The new settings are saved.");
         assert_eq!(t.life.ended(&plan).map(|e| e.how.clone()), Some(How::Kept { next: None }));
+    }
+
+    /// The plain board, but the kernel's safety switches cannot be read
+    /// (a laptop, a container): every sysctl read fails.
+    struct NoSysctl(Simulated);
+
+    impl Machine for NoSysctl {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, asking: &WayAbout, look: &Look) -> Answer {
+            if look.shown().contains("/proc/sys/") || look.shown().contains("sysctl") {
+                return Answer::Failed("not readable here".into());
+            }
+            self.0.look(asking, look)
+        }
+        fn run(&self, asking: &WayAbout, command: &Command) -> Result<String, String> {
+            self.0.run(asking, command)
+        }
+        fn has(&self, thing: &Thing) -> bool {
+            self.0.has(thing)
+        }
+    }
+
+    /// UI-28 (and K-71): a warning that is new after Keep but names nothing
+    /// to do (a read that failed) is said as what the page says now, not as
+    /// a step left; the step is the job's own answer (`Job::next_step`).
+    #[test]
+    fn a_new_warning_that_is_no_step_is_not_called_one() {
+        let mut t = start_with("no-step", rules(Mode::Apply), Box::new(NoSysctl(Simulated::new())));
+        let plan = t.life.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+        let says = t.life.keep(Actor::Owner, secs(3)).unwrap_or_else(|why| why);
+        assert!(says.starts_with("Kept. The new settings are saved. Its page now says: could not read"), "{says}");
+        assert_eq!(t.life.ended(&plan).map(|e| e.how.clone()), Some(How::Kept { next: None }), "no step is left");
     }
 
     /// RQ-M5 and black-box L7: how each plan ended is a value the pages

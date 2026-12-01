@@ -185,6 +185,12 @@ impl Concept {
         self.held.look(answer)
     }
 
+    /// What the owner still has to do, in the job's words, after its last
+    /// look ([`wick_core::Job::next_step`], K-71).
+    pub fn next_step(&self) -> Option<String> {
+        self.held.next_step()
+    }
+
     /// The facts part of the page, after the way's note, if there is one,
     /// and the numbers the job measures ([`Concept::metrics`]), if it
     /// measures any.
@@ -254,6 +260,7 @@ trait Held: Send + Sync {
     fn way_note(&self) -> Option<String>;
     fn probe(&mut self, has: &dyn Fn(&Thing) -> bool);
     fn look(&mut self, answer: &mut Ask) -> Answers;
+    fn next_step(&self) -> Option<String>;
     fn page(&self) -> Node<Action>;
     fn fields(&self) -> Vec<Field>;
     fn propose(&self, typed: &[(String, String)]) -> Proposal;
@@ -926,6 +933,10 @@ impl<J: Job> Held for Holding<J> {
         }
         self.look_beside(answer, &mut answers);
         answers
+    }
+
+    fn next_step(&self) -> Option<String> {
+        self.job.next_step(&self.settings, &self.seen)
     }
 
     fn page(&self) -> Node<Action> {
