@@ -14,7 +14,7 @@
 //! | zone | may reach the router | may go on to |
 //! |---|---|---|
 //! | home | everything | uplink, tunnel, other home networks |
-//! | tunnel | everything | home, uplink (each a switch) |
+//! | tunnel | everything but the admin doors (those only from the tunnels you chose) | home, uplink (each a switch, off at first) |
 //! | uplink | only what the router needs (below) and doors the owner opened | nothing new |
 //! | guest | asking for an address and looking up names | uplink |
 //! | containers | nothing | uplink, other containers |
@@ -25,14 +25,29 @@
 //! (Tailscale, 41641), and the UDP door of every WireGuard tunnel
 //! NetworkManager runs (read from its profiles, `wireguard.listen-port`).
 //!
-//! **WireGuard tunnels** (`wg*`) are always in the tunnel zone: the tunnel
-//! job makes `wg0` through NetworkManager, and the gatekeeper meets it on
-//! the machine (architecture A23), by the interface's name and its
-//! profile, never by the tunnel job's settings. Putting a `wg*` name in
-//! another zone is a problem. The **admin doors** (SSH on 22, and whatever
-//! doors sshd and wickd listen on) never open to the uplink: that closes the
-//! board's real exposure, where sshd answers on every address, the hotel's
-//! side included (`docs/standard.md` A-01, architecture O12).
+//! **WireGuard tunnels** are zoned by name like every other connection: the
+//! tunnel job makes `wg0` through NetworkManager, and the first start puts
+//! the ones it finds in the tunnel zone; one made later is in no zone, so it
+//! is turned away until the owner lists it (`docs/standard.md` B-10, J-03).
+//! Putting a `wg*` name in another zone is a problem. The **admin doors**
+//! (SSH on 22, and whatever doors sshd and wickd listen on) answer only
+//! loopback, the home connections and the tunnels the owner chose (Tailscale
+//! at first), whatever address a knock is for: Linux answers a packet for
+//! any of its addresses on any connection (the weak host model), so the
+//! table, not the listen address, is the boundary (round-2 judging WB2-02,
+//! WB2-11; `docs/standard.md` A-01, J-03).
+//!
+//! **Machine facts, not frozen lists.** The uplink zone in the table is the
+//! owner's list plus every connection a road to the internet leaves through
+//! now, in any routing table (a spare uplink waiting with a higher cost
+//! included), so failover is not dropped (NW-02). The home networks' own
+//! addresses, read from the machine, are the only sources the home may send
+//! to the internet from (BCP 38, RFC 6092 REC-5); unique local IPv6 never
+//! crosses the uplink (REC-7); addresses that cannot come from the internet
+//! are turned away there (RFC 6890, REC-3, REC-6); and a `prerouting` chain
+//! checks that a home device's source address belongs to the connection it
+//! came in on (`fib saddr . iif`). The kernel's own safety switches
+//! (redirects, source routing, SYN cookies) are kept too ([`hardening`]).
 //!
 //! **Lock-out check.** Before any plan, this job looks at who is talking to
 //! an admin door right now (`ss`) and through which connection. A plan
@@ -52,6 +67,7 @@
 //! uplink for IPv4 and IPv6 alike (`inet`), RFC 6092 (simple security for
 //! IPv6 home routers), RFC 4890 (ICMPv6 filtering), SYN-flood limiting.
 
+pub mod hardening;
 pub mod nftables;
 
 use std::net::IpAddr;
@@ -146,6 +162,10 @@ pub struct Settings {
     pub home: Vec<IfName>,
     pub uplink: Vec<IfName>,
     pub tunnel: Vec<IfName>,
+    /// Tunnel connections whose devices may reach the admin doors (SSH,
+    /// wickd); every other tunnel reaches the router's other services only.
+    #[serde(default)]
+    pub admin_tunnels: Vec<IfName>,
     pub guest: Vec<IfName>,
     pub containers: Vec<IfName>,
     /// Doors on the router itself opened to the internet.
@@ -232,32 +252,59 @@ impl Zone {
     }
 }
 
-/// The zone a connection is in, under these settings.
+/// The zone a connection is in, under these settings: the one whose list
+/// names it, or none (turned away).
 pub fn zone_of(s: &Settings, interface: &str) -> Option<Zone> {
-    let listed = Zone::ALL.into_iter().find(|zone| zone.members(s).iter().any(|n| n.as_str() == interface));
-    listed.or_else(|| is_wireguard(interface).then_some(Zone::Tunnel))
+    Zone::ALL.into_iter().find(|zone| zone.members(s).iter().any(|n| n.as_str() == interface))
 }
 
-/// Would the router take a new TCP knock on `port` arriving through a
-/// connection in `zone`? This is the rule the way writes; the lock-out
-/// check asks it. Loopback is always taken (the way's first rule).
-pub fn router_takes(s: &Settings, zone: Option<Zone>, port: u16, admin_doors: &[u16]) -> bool {
+/// May a knock on an admin door come in through this connection? Only
+/// from home, or from a tunnel the owner chose for it. Loopback is always
+/// taken (the way's first rule).
+pub fn admin_allowed(s: &Settings, interface: &str) -> bool {
+    match zone_of(s, interface) {
+        Some(Zone::Home) => true,
+        Some(Zone::Tunnel) => s.admin_tunnels.iter().any(|t| t.as_str() == interface),
+        _ => false,
+    }
+}
+
+/// Would the router take a new TCP knock on `port` arriving through
+/// `interface`? This is the rule the way writes; the lock-out check asks
+/// it. Loopback is always taken (the way's first rule).
+pub fn router_takes(s: &Settings, interface: Option<&str>, port: u16, admin_doors: &[u16]) -> bool {
     if !s.on {
         return true;
     }
-    match zone {
+    if admin_doors.contains(&port) {
+        return interface.is_some_and(|i| admin_allowed(s, i));
+    }
+    match interface.and_then(|i| zone_of(s, i)) {
         Some(Zone::Home | Zone::Tunnel) => true,
-        Some(Zone::Uplink) => {
-            !admin_doors.contains(&port) && s.open_doors.iter().any(|d| d.protocol.meets(Protocol::Tcp) && d.ports.holds(port))
-        }
+        Some(Zone::Uplink) => s.open_doors.iter().any(|d| d.protocol.meets(Protocol::Tcp) && d.ports.holds(port)),
         Some(Zone::Guest) => port == DNS_PORT,
         Some(Zone::Containers) | None => false,
     }
 }
 
-/// WireGuard interfaces: in the tunnel zone whatever the lists say, as an
-/// nftables interface wildcard (`iifname "wg*"`).
-pub const WIREGUARD_NAMES: &str = "wg*";
+/// The uplink connections the table names: the owner's list, and every
+/// connection a road to the internet leaves through now (in any routing
+/// table, a spare uplink included) that no other zone lists. A machine
+/// fact, read at each plan, so failover to a second uplink is never
+/// dropped (round-2 judging, NW-02).
+pub fn uplink_connections(s: &Settings, seen: &Seen) -> Vec<IfName> {
+    let mut out = s.uplink.clone();
+    for road in &seen.uplinks_now {
+        if zone_of(s, road).is_none() {
+            if let Ok(name) = IfName::parse(road) {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
 
 /// Is this a WireGuard interface by its name (`wg0`, `wg-office`)?
 pub fn is_wireguard(interface: &str) -> bool {
@@ -284,7 +331,8 @@ pub const DNS_PORT: u16 = 53;
 pub struct Seen {
     /// Every interface and its addresses (`ip -j addr`).
     pub interfaces: Vec<Interface>,
-    /// The connections the roads to the internet leave by now.
+    /// The connections the roads to the internet leave by now, in any
+    /// routing table ([`crate::firewall::roads_out`]).
     pub uplinks_now: Vec<String>,
     /// Every socket, if `ss` could be read.
     pub sockets: Option<Vec<Socket>>,
@@ -300,6 +348,14 @@ pub struct Seen {
     pub at_boot: bool,
     /// The WireGuard profiles NetworkManager has (`nmcli`), with their doors.
     pub wireguard: Vec<WireGuardDoor>,
+    /// The kernel's safety switches now, in [`hardening::SETTINGS`] order,
+    /// if they could be read.
+    pub hardening: Option<Vec<String>>,
+    /// The hardening drop-in as it is now, if there is one.
+    pub hardening_file: Option<String>,
+    /// `/etc/nftables.conf`, if there is one: does it load wick's files, and
+    /// does it flush every table first (NW-15)?
+    pub boot_file: Option<String>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -372,8 +428,16 @@ impl Job for Gatekeeper {
             names(
                 Zone::Tunnel,
                 "Tunnel connections",
-                "zone tunnel (VPN): input accept",
-                "Private roads from far away (tailscale0). Devices on them may reach the router, like home devices.",
+                "zone tunnel (VPN): input accept, except the admin doors",
+                "Private roads from far away (tailscale0, wg0). Devices on them may reach the router's services, but not SSH or this page unless the next list names them.",
+            ),
+            Field::new(
+                "admin_tunnels",
+                "Tunnels that may reach the admin doors",
+                "admin doors (SSH, wickd) accepted from these tunnel interfaces",
+                "Tunnel connections whose devices may reach SSH and this page (tailscale0). A WireGuard phone that is lost should not get your admin page, so list a tunnel here only if you mean it.",
+                FieldKind::Text { max_len: NAMES_TEXT_MOST },
+                names_text(&s.admin_tunnels),
             ),
             names(
                 Zone::Guest,
@@ -456,6 +520,12 @@ impl Job for Gatekeeper {
                 }
             }
         }
+        if let Some(text) = changes.get("admin_tunnels") {
+            match parse_names(text) {
+                Ok(names) => s.admin_tunnels = names,
+                Err(why) => problems.push(Problem::about("admin_tunnels", why)),
+            }
+        }
         if let Some(lines) = changes.get("open_doors") {
             s.open_doors.clear();
             for (number, line) in lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
@@ -527,6 +597,14 @@ fn check_zones(s: &Settings, seen: &Seen) -> Vec<Problem> {
             }
         }
     }
+    for name in &s.admin_tunnels {
+        if !s.tunnel.contains(name) {
+            problems.push(Problem::about(
+                "admin_tunnels",
+                format!("{name} is not in the tunnel connections; only a tunnel there can be let in to the admin doors."),
+            ));
+        }
+    }
     problems
 }
 
@@ -576,7 +654,7 @@ fn check_lock_out(s: &Settings, seen: &Seen) -> Vec<Problem> {
             continue;
         }
         let zone = visitor.through.as_deref().and_then(|i| zone_of(s, i));
-        if router_takes(s, zone, visitor.door, &seen.admin_doors) {
+        if router_takes(s, visitor.through.as_deref(), visitor.door, &seen.admin_doors) {
             continue;
         }
         let where_ = match zone {
@@ -584,7 +662,7 @@ fn check_lock_out(s: &Settings, seen: &Seen) -> Vec<Problem> {
             None => format!("{through}, which these settings put in no zone"),
         };
         problems.push(Problem::general(format!(
-            "You (or someone) are talking to the router right now from {} on door {}, through {where_}. These settings would turn away the next knock from there, so you could be shut out. Put {through} in the home or tunnel connections, or connect from home or over the tunnel first, then plan again.",
+            "You (or someone) are talking to the router right now from {} on door {}, through {where_}. These settings would turn away the next knock from there, so you could be shut out. Put {through} in the home connections, or in the tunnel connections and the tunnels that may reach the admin doors, or connect from home first, then plan again.",
             visitor.from, visitor.door
         )));
     }
@@ -593,9 +671,13 @@ fn check_lock_out(s: &Settings, seen: &Seen) -> Vec<Problem> {
 
 /// First-start settings from what the machine shows: the uplink is where
 /// the roads to the internet leave; the tunnel is Tailscale's or
-/// WireGuard's connection; home is `br-wick` and the bridges NetworkManager
-/// shares; containers are the connections Docker's own tables name. The
-/// gatekeeper starts off: turning it on is the owner's choice.
+/// WireGuard's connection, and only Tailscale's may reach the admin doors
+/// (its devices are the owner's, authenticated by Tailscale, A25); home is
+/// `br-wick` and the bridges NetworkManager shares; containers are the
+/// connections Docker's own tables name. Tunnel devices reach the router,
+/// not the home, until the owner says so (J-03). The gatekeeper starts off
+/// when nothing of wick's runs: turning it on is the owner's choice, and
+/// the page says plainly that wick has no firewall of its own until then.
 pub fn first_settings(seen: &Seen, running: bool) -> Settings {
     let exists = |name: &str| seen.interfaces.iter().any(|i| i.ifname == name && i.master.is_none() && name != "lo");
     let take = |names: Vec<String>| -> Vec<IfName> {
@@ -631,16 +713,18 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
         .filter(|n| !zoned.iter().any(|z| z.as_str() == n))
         .collect();
     let containers = take(named);
+    let admin_tunnels = tunnel.iter().filter(|t| t.as_str().starts_with("tailscale")).cloned().collect();
     Settings {
         on: running,
         home,
         uplink,
         tunnel,
+        admin_tunnels,
         guest,
         containers,
         open_doors: Vec::new(),
         answer_pings: true,
-        tunnel_to_home: true,
+        tunnel_to_home: false,
         tunnel_to_uplink: false,
         knocks: Knock::Reject,
         tuning: Tuning::default(),
@@ -658,7 +742,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ),
         (
             "shields",
-            "Dropping packets whose source address cannot be from the network they came in on (BCP 38, RFC 2827): the kernel's reverse-path filter (rp_filter) does this; the road rules page reads it and says when it matters. It is not changed here.",
+            "Logging dropped packets: not yet. What the shields do is on this page: addresses that cannot come from the internet are turned away on the uplink, home devices may send only from their own network's addresses (BCP 38, RFC 2827; IPv4 and IPv6, in the table, since the kernel's rp_filter covers IPv4 only), and the kernel's safety switches are kept.",
         ),
     ]));
     Node::column(cards)
@@ -673,6 +757,11 @@ fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
         (false, false) => ("off: wick guards nothing of its own", Status::Problem),
     };
     card.push(Node::row(vec![Node::badge(word, status), Node::muted("table inet wick_gatekeeper")]));
+    if !s.on && !seen.running {
+        card.push(Node::body(
+            "wick has no firewall of its own yet. Turn the gatekeeper on before anything else: its settings below are safe to start from (nothing new comes in from the uplink, the admin doors answer only home, Tailscale and the router itself, and the lock-out check keeps you in).",
+        ));
+    }
     if !s.on {
         let open = open_to_the_uplink(seen);
         if !open.is_empty() {
@@ -682,12 +771,10 @@ fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
             )));
         }
     }
-    let boot = if seen.at_boot {
-        Node::badge("loaded at boot", Status::Ok)
-    } else {
-        Node::badge("not loaded at boot: see the guide, \"At boot\"", Status::Warning)
-    };
-    card.push(boot);
+    card.push(boot_row(seen));
+    if let Some(hardening) = hardening_row(s, seen) {
+        card.push(hardening);
+    }
     if let Some(drift) = &seen.drift {
         card.push(Node::row(vec![Node::badge("changed by hand", Status::Warning), Node::body(drift.clone())]));
     }
@@ -696,6 +783,55 @@ fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
         card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
     Node::card(card)
+}
+
+/// How the table comes back after a restart: wick's own unit loads its
+/// kept file before the network (`wick-apply-kept.service`). An
+/// `/etc/nftables.conf` that also includes wick's files and starts with
+/// `flush ruleset` wipes NetworkManager's, Docker's and Tailscale's tables
+/// whenever nftables.service is reloaded later (NW-15), so the page says so.
+fn boot_row(seen: &Seen) -> Node<Action> {
+    let text = seen.boot_file.as_deref().unwrap_or_default();
+    let flushes = text.lines().map(str::trim).any(|l| l == "flush ruleset");
+    if seen.at_boot && flushes {
+        return Node::row(vec![
+            Node::badge("nftables.conf flushes every table", Status::Warning),
+            Node::body(format!(
+                "{} includes wick's files and starts with flush ruleset: a reload of nftables.service later wipes NetworkManager's sharing table (the home loses the internet), Docker's and Tailscale's. wick loads its own tables at boot (wick-apply-kept.service), so remove the include line, or the flush ruleset line.",
+                crate::programs::nft::BOOT_FILE
+            )),
+        ]);
+    }
+    Node::row(vec![
+        Node::badge("put back at boot", Status::Neutral),
+        Node::body("wick-apply-kept.service loads this table from its kept file before the network comes up (README, \"Run it on the board\"); if the file will not load, a fail-closed table is loaded instead."),
+    ])
+}
+
+/// The kernel's safety switches: as they should be, or which differ.
+fn hardening_row(s: &Settings, seen: &Seen) -> Option<Node<Action>> {
+    let Some(now) = &seen.hardening else {
+        return s.on.then(|| {
+            Node::row(vec![
+                Node::badge("could not read", Status::Warning),
+                Node::body("The kernel's network safety switches (sysctl) could not be read, so the gatekeeper does not change them."),
+            ])
+        });
+    };
+    let differ: Vec<String> = hardening::SETTINGS
+        .iter()
+        .zip(now)
+        .filter(|(setting, value)| setting.value != value.as_str())
+        .map(|(setting, value)| format!("{} is {value}, not {}", setting.key, setting.value))
+        .collect();
+    Some(if differ.is_empty() {
+        Node::row(vec![Node::badge("kernel switches safe", Status::Ok), Node::muted("redirects, source routing, SYN cookies, martians")])
+    } else {
+        Node::row(vec![
+            Node::badge("kernel switches", Status::Warning),
+            Node::body(format!("{}. The gatekeeper's plan sets them.", differ.join("; "))),
+        ])
+    })
 }
 
 /// Listening doors reachable from the uplink when nothing guards them:
@@ -721,7 +857,7 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
             Zone::Home => ("everything", "uplink, tunnel, other home networks".to_string()),
             Zone::Uplink => ("only replies, errors, its own DHCP and tunnel doors, and doors you opened", "nothing new".into()),
             Zone::Tunnel => (
-                "everything",
+                "everything but the admin doors (those only from the tunnels you chose)",
                 match (s.tunnel_to_home, s.tunnel_to_uplink) {
                     (true, true) => "home, uplink".into(),
                     (true, false) => "home".into(),
@@ -737,11 +873,8 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
         .iter()
         .map(|zone| {
             let (router, onward) = says(*zone);
-            let members = zone.members(s);
-            let mut shown = if members.is_empty() { "(none)".to_string() } else { names_text(members) };
-            if *zone == Zone::Tunnel {
-                shown = if members.is_empty() { WIREGUARD_NAMES.to_string() } else { format!("{shown} {WIREGUARD_NAMES}") };
-            }
+            let members = if *zone == Zone::Uplink { uplink_connections(s, seen) } else { zone.members(s).to_vec() };
+            let shown = if members.is_empty() { "(none)".to_string() } else { names_text(&members) };
             vec![Node::body(zone.word()), Node::code(shown), Node::body(router), Node::body(onward)]
         })
         .collect();
@@ -764,17 +897,53 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
             unzoned.join(", ")
         )));
     }
-    let off_road: Vec<&String> = seen.uplinks_now.iter().filter(|u| zone_of(s, u) != Some(Zone::Uplink)).collect();
-    if !off_road.is_empty() {
+    let followed: Vec<&String> = seen.uplinks_now.iter().filter(|u| zone_of(s, u).is_none()).collect();
+    if !followed.is_empty() {
         card.push(Node::row(vec![
-            Node::badge("check", Status::Warning),
+            Node::badge("followed", Status::Neutral),
             Node::body(format!(
-                "The road to the internet leaves through {}, which is not in the uplink zone.",
-                off_road.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(", ")
+                "A road to the internet leaves through {} now, which is in no list, so the table treats it as an uplink too (failover keeps working). Plan again when the uplinks change.",
+                followed.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(", ")
             )),
         ]));
     }
+    let elsewhere: Vec<&String> = seen.uplinks_now.iter().filter(|u| zone_of(s, u).is_some_and(|z| z != Zone::Uplink)).collect();
+    if !elsewhere.is_empty() {
+        card.push(Node::row(vec![
+            Node::badge("check", Status::Warning),
+            Node::body(format!(
+                "The road to the internet leaves through {}, which is in another zone, not the uplink zone.",
+                elsewhere.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(", ")
+            )),
+        ]));
+    }
+    if s.tunnel_to_home {
+        if let Some(blocked) = foreign_refusal_into_home(s, seen) {
+            card.push(Node::row(vec![Node::badge("tunnel to home blocked", Status::Warning), Node::body(blocked)]));
+        }
+    }
     Node::card(card)
+}
+
+/// When another program's table turns away every new connection into a
+/// home connection (NetworkManager's shared mode does, for its bridge), the
+/// tunnel cannot reach home devices whatever this table says: an accept here
+/// does not stop a refusal there (round-2 judging, NW-01).
+pub fn foreign_refusal_into_home(s: &Settings, seen: &Seen) -> Option<String> {
+    let ruleset = seen.ruleset.as_ref()?;
+    let refused: Vec<String> = s
+        .home
+        .iter()
+        .filter_map(|home| {
+            ruleset.refuses_new_into(home.as_str()).map(|table| format!("{table} turns away every new connection into {home}"))
+        })
+        .collect();
+    (!refused.is_empty()).then(|| {
+        format!(
+            "{}, so tunnel devices reach the router but no home device, whatever this switch says. That table belongs to NetworkManager's shared mode; a home network wick shares itself (Address sharing, wick's own table) has no such table.",
+            refused.join("; ")
+        )
+    })
 }
 
 fn doors_card(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -788,8 +957,13 @@ fn doors_card(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     for door in &seen.wireguard {
         let interface = door.interface.clone().unwrap_or_else(|| "no interface named".into());
+        let zoned = door.interface.as_deref().is_some_and(|i| zone_of(s, i) == Some(Zone::Tunnel));
         card.push(Node::body(match door.port {
-            Some(port) => format!("A WireGuard tunnel's door: udp {port} ({}, {interface}), so other ends can reach it.", door.profile),
+            Some(port) if zoned => format!("A WireGuard tunnel's door: udp {port} ({}, {interface}), so other ends can reach it.", door.profile),
+            Some(port) => format!(
+                "The WireGuard tunnel {} ({interface}) listens on udp {port}, but {interface} is not in the tunnel zone, so its door stays shut: list it under Tunnel connections.",
+                door.profile
+            ),
             None => format!(
                 "The WireGuard tunnel {} ({interface}) has no fixed port, so no door is opened for it: set its port on the Tunnel page.",
                 door.profile
@@ -797,9 +971,13 @@ fn doors_card(s: &Settings, seen: &Seen) -> Node<Action> {
         }));
     }
     let admin: Vec<String> = seen.admin_doors.iter().map(u16::to_string).collect();
+    let mut from: Vec<String> = vec!["the router itself".into()];
+    from.extend(s.home.iter().map(|h| h.to_string()));
+    from.extend(s.admin_tunnels.iter().map(|t| t.to_string()));
     card.push(Node::body(format!(
-        "Admin doors (SSH, and the doors sshd and wickd listen on): tcp {}. They never open to the uplink.",
-        admin.join(", ")
+        "Admin doors (SSH, and the doors sshd and wickd listen on): tcp {}. They answer only {}, whatever address is knocked on.",
+        admin.join(", "),
+        from.join(", ")
     )));
     let visitors = seen.visitors();
     if !visitors.is_empty() {
@@ -916,6 +1094,8 @@ mod tests {
         assert_eq!(names_text(&s.home), "br-wick");
         assert_eq!(names_text(&s.uplink), "wlx020000000a90");
         assert_eq!(names_text(&s.tunnel), "tailscale0");
+        assert_eq!(names_text(&s.admin_tunnels), "tailscale0", "the owner's Tailscale devices may reach the admin doors");
+        assert!(!s.tunnel_to_home, "tunnel devices reach the router, not the home, until the owner says so (J-03)");
         assert_eq!(names_text(&s.containers), "docker0 br-a64306831755 br-aee2f3cc9290");
         assert!(s.guest.is_empty(), "there is no br-guest yet");
     }
@@ -999,24 +1179,76 @@ mod tests {
     }
 
     #[test]
-    fn the_router_takes_admin_knocks_only_from_home_and_the_tunnel() {
-        let s = on();
+    fn the_router_takes_admin_knocks_only_from_home_and_the_tunnels_chosen_for_them() {
+        let s = Settings { tunnel: names("tailscale0 wg0"), guest: names("br-guest"), ..on() };
         let doors = [22, 8088];
-        assert!(router_takes(&s, Some(Zone::Home), 22, &doors));
-        assert!(router_takes(&s, Some(Zone::Tunnel), 8088, &doors));
-        for zone in [Some(Zone::Uplink), Some(Zone::Guest), Some(Zone::Containers), None] {
-            assert!(!router_takes(&s, zone, 22, &doors), "{zone:?}");
+        assert!(router_takes(&s, Some("br-wick"), 22, &doors));
+        assert!(router_takes(&s, Some("tailscale0"), 8088, &doors));
+        for interface in [Some("wg0"), Some("wlx020000000a90"), Some("br-guest"), Some("docker0"), Some("end0"), None] {
+            assert!(!router_takes(&s, interface, 22, &doors), "{interface:?}");
         }
-        assert!(router_takes(&s, Some(Zone::Guest), 53, &doors), "guests may look up names");
+        assert!(router_takes(&s, Some("wg0"), 53, &doors), "a WireGuard device still reaches the router's other services");
+        assert!(router_takes(&s, Some("br-guest"), 53, &doors), "guests may look up names");
+    }
+
+    #[test]
+    fn with_the_gatekeeper_on_unreadable_kernel_switches_are_said_plainly() {
+        let text = page(&on(), &seen()).labels().join("\n");
+        assert!(text.contains("The kernel's network safety switches (sysctl) could not be read, so the gatekeeper does not change them."));
+    }
+
+    #[test]
+    fn a_tunnel_let_in_to_the_admin_doors_must_be_in_the_tunnel_zone() {
+        let s = Settings { admin_tunnels: names("wg9"), ..on() };
+        assert!(says(&check_zones(&s, &seen())).contains("wg9 is not in the tunnel connections"));
+    }
+
+    #[test]
+    fn a_wireguard_ssh_session_would_be_shut_out_unless_its_tunnel_may_reach_the_admin_doors() {
+        let mut seen = seen();
+        // Synthetic: an SSH session from a WireGuard phone through wg0.
+        seen.interfaces.push(ip::Interface {
+            ifname: "wg0".into(),
+            addr_info: vec![ip::Address { family: "inet".into(), local: "10.8.0.1".into(), prefixlen: 24 }],
+            ..ip::Interface::default()
+        });
+        seen.sockets = Some(ss::parse_sockets("tcp ESTAB 0 0 10.8.0.1:22 10.8.0.2:50000 users:((\"sshd\",pid=1,fd=4))\n"));
+        let s = Settings { tunnel: names("tailscale0 wg0"), ..on() };
+        assert!(says(&check_lock_out(&s, &seen)).contains("from 10.8.0.2 on door 22, through wg0 (the tunnel zone)"));
+        let allowed = Settings { admin_tunnels: names("tailscale0 wg0"), ..s };
+        assert!(check_lock_out(&allowed, &seen).is_empty());
     }
 
     #[test]
     fn the_page_warns_that_ssh_answers_the_uplink_while_the_gatekeeper_is_off() {
         let text = page(&first_settings(&seen(), false), &seen()).labels().join("\n");
         assert!(text.contains("off: wick guards nothing of its own"));
+        assert!(text.contains("wick has no firewall of its own yet. Turn the gatekeeper on before anything else"));
         assert!(text.contains("so the uplink can knock on them right now: udp 59138 (avahi-daemon)"));
         assert!(text.contains("tcp 22 (sshd)"));
         assert!(text.contains("table ip nm-shared-br-wick") && text.contains("by NetworkManager's shared mode"));
         assert!(text.contains("In no zone, so turned away at the door and never let through: end0, enx020000000e70"));
+    }
+
+    #[test]
+    fn with_tunnel_to_home_on_networkmanagers_shared_table_is_said_to_block_it() {
+        let s = Settings { tunnel_to_home: true, ..on() };
+        let text = page(&s, &seen()).labels().join("\n");
+        assert!(
+            text.contains("table ip nm-shared-br-wick turns away every new connection into br-wick, so tunnel devices reach the router but no home device"),
+            "{text}"
+        );
+        assert!(!page(&on(), &seen()).labels().join("\n").contains("tunnel to home blocked"), "said only when the switch is on");
+    }
+
+    #[test]
+    fn a_road_out_through_a_connection_in_no_list_is_followed_as_an_uplink() {
+        let mut spare = seen();
+        spare.uplinks_now.push("end0".into());
+        let s = on();
+        assert_eq!(names_text(&uplink_connections(&s, &spare)), "wlx020000000a90 end0");
+        assert!(page(&s, &spare).labels().join("\n").contains("A road to the internet leaves through end0 now, which is in no list"));
+        let tunnel_road = Seen { uplinks_now: vec!["tailscale0".into()], ..seen() };
+        assert_eq!(names_text(&uplink_connections(&s, &tunnel_road)), "wlx020000000a90", "an exit node's road stays in the tunnel zone");
     }
 }
