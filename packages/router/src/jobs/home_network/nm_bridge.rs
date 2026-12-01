@@ -95,6 +95,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_OLD_FIXED_ADDRESSES,
         dnsmasq::READ_OWN_FIXED_ADDRESSES,
         dnsmasq::READ_POOL_UNIT,
+        dnsmasq::READ_IPV6_DROP_IN,
         nft::READ_RULESET,
     ],
     changes: &[
@@ -152,6 +153,9 @@ pub struct Facts {
     pub networks: BTreeMap<String, BTreeMap<String, String>>,
     /// Bridges the address pool's own dnsmasq runs on now.
     pub pool_units: Vec<String>,
+    /// The IPv6 job's file in the shared folder holds `listen-address=`
+    /// (`None`: it could not be read).
+    pub ipv6_listens: Option<bool>,
 }
 
 /// A bridge profile's fields as read and checked, so undo puts them back
@@ -239,6 +243,7 @@ impl Way<HomeNetwork> for NmBridge {
         looks.extend(nmcli::vlan_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::VLAN_FIELDS, &p.name)));
         looks.extend(uplink_profiles(&facts.list).iter().map(|p| nmcli::parent(&p.name)));
         looks.push(nft::ruleset());
+        looks.push(Look::file(dnsmasq::IPV6_DROP_IN));
         looks
     }
 
@@ -286,6 +291,7 @@ impl Way<HomeNetwork> for NmBridge {
         }
         facts.pool_units =
             bridges.into_iter().filter(|b| systemctl::running(answers.get(&dnsmasq::pool_unit_state(b))) == Some(true)).collect();
+        facts.ipv6_listens = dnsmasq::ipv6_listens(answers.get(&Look::file(dnsmasq::IPV6_DROP_IN)));
         seen.own_pool_runs = seen.bridge.as_ref().map(|b| facts.pool_runs_on(b));
         seen.shared_elsewhere = match (answers.get(&nft::ruleset()), seen.address) {
             (Some(Answer::Text(text)), Some(address)) => {
@@ -397,6 +403,18 @@ pub(super) fn bridge_problems(new: &Settings, own: &Own, seen: &Seen, facts: &Fa
         problems.push(Problem::general(
             "The profile's address or spanning-tree field could not be read, so a change could not be undone exactly.",
         ));
+    }
+    let adds_a_network = new.networks.iter().any(|n| !seen.networks.iter().any(|s| s.name == n.name.as_str()));
+    match (adds_a_network, facts.ipv6_listens) {
+        (true, Some(true)) => problems.push(Problem::about(
+            "networks",
+            "IPv6 answers names at the home network's own IPv6 address (listen-address in wick-ipv6.conf), and every network NetworkManager shares reads that file: a new network's dnsmasq would stop. Turn IPv6 off on the IPv6 page first, then add the network.",
+        )),
+        (true, None) => problems.push(Problem::about(
+            "networks",
+            format!("{} could not be read, so whether a new network's dnsmasq could start is not known.", dnsmasq::IPV6_DROP_IN),
+        )),
+        _ => {}
     }
     for network in &seen.networks {
         let wanted = new.networks.iter().find(|n| n.name.as_str() == network.name);
@@ -906,6 +924,33 @@ mod tests {
             let proposal = propose(&adopted(), &[("address", bad)]);
             assert!(!proposal.is_ready() && proposal.plan().is_empty(), "{bad}");
         }
+    }
+
+    /// NW3-03 both ways: while the IPv6 job's file makes dnsmasq listen
+    /// at the home network's own IPv6 address, a new network is refused
+    /// (its dnsmasq would read that line and stop); changing the networks
+    /// that exist is not.
+    #[test]
+    fn a_new_network_is_refused_while_ipv6_listens_at_the_home_address() {
+        let with_ipv6 = |listening: bool| {
+            move |way: &WayAbout, look: &Look| {
+                if look == &Look::file(dnsmasq::IPV6_DROP_IN) {
+                    let listen = if listening { "listen-address=fd4a:7f13:c290::1\n" } else { "" };
+                    return Answer::Text(format!("# synthetic\nenable-ra\n{listen}"));
+                }
+                Simulated::new().look(way, look)
+            }
+        };
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut with_ipv6(true));
+        concept.look(&mut with_ipv6(true));
+        let refused = propose(&concept, &[("networks", "guest 10.78.0.1/24")]);
+        let says: Vec<&str> = refused.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().any(|s| s.contains("listen-address") && s.contains("Turn IPv6 off")), "{says:?}");
+        concept.look(&mut with_ipv6(false));
+        assert!(propose(&concept, &[("networks", "guest 10.78.0.1/24")]).is_ready(), "IPv6 without listen-address lets it be added");
     }
 
     #[test]

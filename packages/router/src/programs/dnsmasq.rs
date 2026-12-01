@@ -113,6 +113,24 @@ pub const HOME_ARPA: &str = "home.arpa";
 
 /// The one wick file in NetworkManager's shared dnsmasq folder.
 pub const DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick.conf";
+
+/// The IPv6 job's announcement settings in the shared folder. While it
+/// holds a `listen-address=` line (names answered at the home network's
+/// own IPv6 address), every other shared network's dnsmasq would read it
+/// and stop, so the home network job adds no network meanwhile (round-3
+/// NW3-03, both ways: the IPv6 job refuses the other order).
+pub const IPV6_DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf";
+pub const READ_IPV6_DROP_IN: Allow = Allow::File { path: IPV6_DROP_IN };
+
+/// Does the IPv6 job's file make dnsmasq listen at one network's own
+/// address? `None` when it could not be read.
+pub fn ipv6_listens(answer: Option<&wick_core::Answer>) -> Option<bool> {
+    match answer {
+        Some(wick_core::Answer::Text(text)) => Some(text.lines().any(|l| l.trim_start().starts_with("listen-address="))),
+        Some(wick_core::Answer::NoSuchFile) => Some(false),
+        _ => None,
+    }
+}
 /// Hosts files, one per job (`hostsdir=`).
 pub const HOSTS_DIR: &str = "/etc/wick/dnsmasq/hosts.d";
 /// Fixed-address files, one per job (`dhcp-hostsdir=`).

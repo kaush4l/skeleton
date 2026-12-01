@@ -81,8 +81,10 @@ use crate::programs::{dnsmasq, hostapd, ip, iw, nft, nmcli, od};
 /// The profile the board's home network uses, when the settings name none.
 const DEFAULT_PROFILE: &str = "wick-lan";
 
-/// The announcement settings NetworkManager's dnsmasq reads at start.
-const DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf";
+/// The announcement settings NetworkManager's dnsmasq reads at start
+/// (named in `programs/dnsmasq.rs`, where the home network job reads it
+/// too).
+const DROP_IN: &str = dnsmasq::IPV6_DROP_IN;
 
 /// A copy dnsmasq checks before the real file is written. Outside
 /// `dnsmasq-shared.d`, because dnsmasq reads every file in that folder.

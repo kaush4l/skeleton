@@ -78,6 +78,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_OLD_FIXED_ADDRESSES,
         dnsmasq::READ_OWN_FIXED_ADDRESSES,
         dnsmasq::READ_POOL_UNIT,
+        dnsmasq::READ_IPV6_DROP_IN,
         nft::READ_RULESET,
         Allow::File { path: FORWARDING_NOW },
     ],
