@@ -1816,14 +1816,14 @@ fn survey_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
         let can = seen.radio.as_ref().map(|r| r.scans_as_access_point);
         card.push(Node::body(match can {
             Some(false) => "This radio cannot listen to other networks while it is the access point (iw phy), so no survey is offered: it would need the Wi-Fi off. Best channel still compares how busy each channel is.",
-            _ => "No survey to show. \"Survey the air now\" lists the Wi-Fi networks around, and Best channel then counts them. The radio leaves its channel for a moment to listen: devices may pause, and a few drivers drop them. The kernel keeps what was heard for about 30 seconds, so look soon after a survey.",
+            _ => "No survey to show. \"Survey the air now\" lists the Wi-Fi networks around, and Best channel then counts them. The radio leaves its channel for a moment to listen: devices may pause, and a few drivers drop them. The kernel forgets what was heard after about 30 seconds; this page keeps showing the last survey for the server's survey_kept_minutes (5 unless changed).",
         }));
     } else {
         card.push(channel_map::table(&channel_map::Map::of(s, seen)));
         let ages: Vec<u64> = heard.iter().filter_map(|n| n.heard_ms_ago).collect();
         if let Some(oldest) = ages.iter().max() {
             card.push(Node::muted(format!(
-                "Heard in the last survey, the oldest {} s ago; the kernel forgets them after about 30 s.",
+                "Heard in the last survey, the oldest {} s before the survey was read. Once the kernel forgets them (about 30 s), this page keeps showing them for the server's survey_kept_minutes.",
                 oldest / 1000
             )));
         }
