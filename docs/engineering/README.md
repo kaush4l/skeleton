@@ -9,8 +9,7 @@ names: a test reads these pages and fails when one is not
 `every_function_the_engineering_manual_names_is_in_the_code`).
 
 If you only want to use the router, read the manual chapters in [`docs/manual/`](../manual/)
-instead. If you want to learn networking, read the course in `docs/learn/` (written in
-this round by another member; not in this branch yet).
+instead. If you want to learn networking, read the course in [`docs/learn/`](../learn/README.md).
 
 ## Who it is for
 
@@ -49,7 +48,7 @@ job and way follows.
 | Document | What it is | Read it for |
 |---|---|---|
 | [`docs/manual/`](../manual/) | one chapter per job, built into the program (each job's **Learn** link) | what a job does, every option with its unit, default and range, what Apply runs on the board, the sources |
-| `docs/learn/` | the networking course for children (another member writes it this round) | the ideas behind the jobs, from zero |
+| [`docs/learn/`](../learn/README.md) | the networking course for children (18 lessons) | the ideas behind the jobs, from zero |
 | [`docs/lifecycle.md`](../lifecycle.md) | the six stages with the function and file of each, made from `server/src/places.rs` | a quick map of the stages; this folder tells the same path as a story, with the order of calls |
 | [`docs/architecture.md`](../architecture.md) | the decisions (A1 to A143) and the open questions (O1 to O28), with why | why the code is shaped this way; this folder says how it works now |
 | [`docs/writing-a-job.md`](../writing-a-job.md) | the standard for a job and its ways | writing or changing a job |

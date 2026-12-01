@@ -443,9 +443,12 @@ scripts/              check.sh: every gate in one script (also run by .github/wo
                       sanitize-fixtures.py: cleans new board recordings of private values
 docs/
   architecture.md       how the program runs; what is decided and what is open
+  plan.md               what runs now, what waits, and where every feature stands
   lifecycle.md          every stage of a change, and the code that does it
   writing-a-job.md      the standard every job and way follows
   manual/               the guide: one chapter per job (also shown in the app)
+  engineering/          the engineer's manual: the whole working, who owns what, every concept
+  learn/                the networking course for children, one lesson at a time
   parity.md             every DD-WRT and OpenWrt menu item, mapped to our jobs
   comparison/dd-wrt.md  wick against a DD-WRT full build: efficiency, parity, stability,
                         C libraries (A144), and the plan to measure both head to head

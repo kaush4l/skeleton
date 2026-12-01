@@ -12,6 +12,36 @@ once releases begin. Each line names the decision (`A<n>`, in
 Version 0.1.0, not yet released or tagged. It has run on the real board in observe mode
 only (read-only), and apply mode is not yet tried there.
 
+### Swarm (2026-12-01): documentation, concepts, the channel planner, research
+
+Members worked side by side on their own branches and were joined one at a time with every
+gate after each; [docs/plan.md](docs/plan.md) says what runs now and what waits.
+
+#### Added
+
+- **A networking course for children** in [docs/learn/](docs/learn/): 18 lessons, every
+  idea the router uses, from zero ([swarm-learn](docs/judging/swarm-learn.md)).
+- **The engineer's manual** in [docs/engineering/](docs/engineering/): the whole working,
+  who owns each value and lock, measured memory, and an index of every job, way, option
+  and parameter that a test keeps equal to the code; every manual chapter now gives each
+  option's default and each number's unit and range ([swarm-engineer](docs/judging/swarm-engineer.md)).
+- **Concepts, options and numbers on every page**: `/concepts` lists every job by area;
+  each job page shows what it measures now and an "Every option" card
+  ([swarm-ui](docs/judging/swarm-ui.md)).
+- **Best channel** on the Wireless network page: reads how busy each channel is, ranks
+  every channel and width the radio and the rules allow, and suggests a move only when it
+  clearly wins; nothing moves on its own ([swarm-wifi](docs/judging/swarm-wifi.md)).
+- **wick against a DD-WRT full build**: efficiency, parity and stability, and when C
+  libraries are worth linking (A144) ([dd-wrt.md](docs/comparison/dd-wrt.md)).
+
+#### Fixed
+
+- **A change stopped by a crash is now undone completely** (research-blackbox C1): a step
+  that only ran a program (a host name, a route, a rule) was left in place after a stop in
+  the keep window, while the journal said "undone".
+- **The journal check walks every file whole and fails closed** (research-quality RQ-H1):
+  a file too big or unreadable is a break, never a skip.
+
 ### Round 3 (2026-12-01): five judges, four fixers, one integration
 
 Five judges reported first (networking and parity, security white-box, black-box, UI and
