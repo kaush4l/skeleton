@@ -52,6 +52,8 @@ use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 use crate::config::Mode;
 use crate::look::Skin;
 
+mod rows;
+
 /// Escape text for HTML text and quoted attributes.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -556,7 +558,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             ));
         }
         FieldKind::Lines { max_lines, .. } if as_rows => {
-            rows_editor(f, &id, &described, *max_lines, out);
+            rows::draw(f, &id, &described, *max_lines, out);
             out.push_str(&format!(
                 "<details class=\"lines\"><summary>Type the lines instead</summary><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></details>",
                 escape(&f.value)
@@ -605,72 +607,6 @@ fn segmented(f: &Field) -> bool {
         }
         _ => false,
     }
-}
-
-/// How many blank rows a list drawn as rows offers for new lines.
-pub const BLANK_ROWS: usize = 3;
-
-/// A list drawn as rows: one row per line, one text input per word
-/// (`<key>.<row>.<word>`), a remove box per row (`<key>.<row>.remove`), and
-/// blank rows to add new lines; no JavaScript. The server joins the rows
-/// back into lines (`pages::rows_to_lines`). Every input is described by
-/// the field's notes and problem (`described`); the rows a problem names
-/// are marked wrong.
-fn rows_editor(f: &Field, id: &str, described: &[String], max_lines: usize, out: &mut String) {
-    let key = escape(&f.key);
-    let lines: Vec<&str> = f.value.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let blank = BLANK_ROWS.min(max_lines.saturating_sub(lines.len()));
-    let wrong = f.problem.as_deref().map(lines_named).unwrap_or_default();
-    let tied = if described.is_empty() { String::new() } else { format!(" aria-describedby=\"{}\"", described.join(" ")) };
-    // The table holds the field's id, so a link to the field ("at <setting>"
-    // beside a problem) lands on the rows, not on the folded-away box.
-    out.push_str(&format!("<div class=\"table-wrap\"><table class=\"rows\" id=\"{id}\" aria-labelledby=\"{id}-name\"><thead><tr>"));
-    for column in &f.columns {
-        out.push_str(&format!("<th scope=\"col\">{}</th>", escape(column)));
-    }
-    out.push_str("<th scope=\"col\">remove</th></tr></thead><tbody>");
-    for (row, line) in lines.iter().copied().chain(std::iter::repeat_n("", blank)).enumerate() {
-        let words = split_words(line, f.columns.len());
-        let invalid = if wrong.contains(&(row + 1)) { " aria-invalid=\"true\"" } else { "" };
-        out.push_str("<tr>");
-        for (word, column) in f.columns.iter().enumerate() {
-            out.push_str(&format!(
-                "<td><input type=\"text\" name=\"{key}.{row}.{word}\" value=\"{}\" aria-label=\"{}, row {}\"{tied}{invalid}></td>",
-                escape(words.get(word).map(String::as_str).unwrap_or("")),
-                escape(column),
-                row + 1
-            ));
-        }
-        let remove = if line.is_empty() {
-            String::new()
-        } else {
-            format!("<input type=\"checkbox\" name=\"{key}.{row}.remove\" value=\"on\" aria-label=\"Remove row {}\">", row + 1)
-        };
-        out.push_str(&format!("<td>{remove}</td></tr>"));
-    }
-    out.push_str("</tbody></table></div>");
-}
-
-/// The line numbers a problem names: "Line 2: ..." or "line 12 is ...",
-/// counted from 1, as the jobs write them.
-fn lines_named(problem: &str) -> Vec<usize> {
-    let words: Vec<&str> = problem.split_whitespace().collect();
-    words
-        .windows(2)
-        .filter(|pair| pair[0].eq_ignore_ascii_case("line"))
-        .filter_map(|pair| pair[1].trim_end_matches([':', ',', '.', ';']).parse().ok())
-        .collect()
-}
-
-/// A line's words for `columns` inputs: one each, the last taking the rest.
-fn split_words(line: &str, columns: usize) -> Vec<String> {
-    let words: Vec<&str> = line.split_whitespace().collect();
-    if columns == 0 || words.len() <= columns {
-        return words.into_iter().map(str::to_string).collect();
-    }
-    let mut cut: Vec<String> = words[..columns - 1].iter().map(|w| w.to_string()).collect();
-    cut.push(words[columns - 1..].join(" "));
-    cut
 }
 
 /// A small Markdown subset, safely: `#`-`###` headings (with anchors),
@@ -1576,7 +1512,7 @@ mod tests {
         assert!(out.contains("name=\"doors.0.0\" value=\"game\""));
         assert!(out.contains("name=\"doors.0.3\" value=\"10.77.0.20:3075 extra\""), "the last word takes the rest");
         assert!(out.contains("name=\"doors.0.remove\""));
-        assert!(out.contains(&format!("name=\"doors.{BLANK_ROWS}.0\" value=\"\"")), "blank rows to add");
+        assert!(out.contains(&format!("name=\"doors.{}.0\" value=\"\"", rows::BLANK_ROWS)), "blank rows to add");
         assert!(out.contains("Type the lines instead") && out.contains("<textarea id=\"f-doors-lines\" name=\"doors\""));
         assert!(out.contains("<table class=\"rows\" id=\"f-doors\" aria-labelledby=\"f-doors-name\">"));
     }
@@ -1742,7 +1678,9 @@ mod tests {
             "the name labels the rows, not a hidden box"
         );
         assert!(!out.contains("<label for=\"f-fixed\""));
-        assert_eq!(lines_named("Line 2: x Line 12: y; line 3 is bad"), [2, 12, 3]);
+        assert_eq!(rows::lines_named("Line 2: x Line 12: y; line 3 is bad"), [2, 12, 3]);
+        // K-37: one problem on several lines names them all.
+        assert_eq!(rows::lines_named("Lines 1, 3 and 4: bad. Line 7: worse"), [1, 3, 4, 7]);
     }
 
     #[test]

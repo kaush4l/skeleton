@@ -364,18 +364,37 @@ impl Changes {
     pub fn lines<T>(&self, key: &str, read: impl Fn(&str) -> Result<T, String>) -> Option<Result<Vec<T>, Vec<Problem>>> {
         let text = self.get(key)?;
         let mut entries = Vec::new();
-        let mut problems = Vec::new();
+        // Each reason once, with every line it is about (K-37).
+        let mut reasons: Vec<(String, Vec<usize>)> = Vec::new();
         for (number, line) in text.lines().enumerate() {
             match read(line) {
                 Ok(entry) => entries.push(entry),
-                Err(why) => problems.push(Problem::about(key, format!("Line {}: {why}", number + 1))),
+                Err(why) => match reasons.iter_mut().find(|(said, _)| *said == why) {
+                    Some((_, numbers)) => numbers.push(number + 1),
+                    None => reasons.push((why, vec![number + 1])),
+                },
             }
         }
-        Some(if problems.is_empty() { Ok(entries) } else { Err(problems) })
+        if reasons.is_empty() {
+            return Some(Ok(entries));
+        }
+        Some(Err(reasons.into_iter().map(|(why, numbers)| Problem::about(key, format!("{}: {why}", line_words(&numbers)))).collect()))
     }
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+}
+
+/// "Line 2", or "Lines 1, 3 and 4": the lines a problem is about.
+fn line_words(numbers: &[usize]) -> String {
+    match numbers {
+        [one] => format!("Line {one}"),
+        [first @ .., last] => {
+            let first: Vec<String> = first.iter().map(usize::to_string).collect();
+            format!("Lines {} and {last}", first.join(", "))
+        }
+        [] => String::new(),
     }
 }
 
@@ -472,6 +491,18 @@ mod tests {
         assert!(f.accept(&"x".repeat(LONGEST_LIST_LINE)).is_ok(), "a line of exactly the limit is taken");
         let blanks = "\n".repeat(4 * (LONGEST_LIST_LINE + 1) + 1);
         assert!(f.accept(&blanks).is_err_and(|p| p.says.contains("at most 4 lines")), "the whole value is bounded too");
+    }
+
+    /// K-37: the same problem on several lines is said once, naming them.
+    #[test]
+    fn one_problem_on_many_lines_is_said_once() {
+        let fields = [field(FieldKind::Lines { example: String::new(), max_lines: 9 })];
+        let typed = [("k".to_string(), "bad\nok\nbad\nbad\nworse".to_string())];
+        let Ok(changes) = Changes::check(&typed, &fields) else { panic!("the lines are taken") };
+        let read = |line: &str| if line == "ok" { Ok(()) } else { Err(format!("{line} is not a door.")) };
+        let Some(Err(problems)) = changes.lines("k", read) else { panic!("two lines do not read") };
+        let says: Vec<_> = problems.iter().map(|p| p.says.as_str()).collect();
+        assert_eq!(says, ["Lines 1, 3 and 4: bad is not a door.", "Line 5: worse is not a door."]);
     }
 
     #[test]
