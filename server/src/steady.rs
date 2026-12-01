@@ -75,7 +75,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use actix_web::body::{BodySize, EitherBody, MessageBody};
 use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
 use actix_web::http::header::{self, HeaderValue};
-use actix_web::http::StatusCode;
+use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpResponse, ResponseError};
 use wick_core::{Action, ColumnName, History, Metric, Node, Parameter, Reading, Status, Summary, Tuning};
@@ -510,7 +510,7 @@ fn path_shown(path: &str) -> String {
 /// The middleware, outermost around every route (`main.rs`'s `app`): the
 /// head's limits, the answer's time limit, a panic caught, the time kept.
 pub async fn steady(
-    req: ServiceRequest,
+    mut req: ServiceRequest,
     next: Next<impl MessageBody + 'static>,
 ) -> Result<ServiceResponse<Sent<EitherBody<impl MessageBody>>>, Error> {
     let arrived = Instant::now();
@@ -519,12 +519,18 @@ pub async fn steady(
         return answer.map(|response| response.map_body(|_, body| Sent::new(body, None, Duration::ZERO)));
     };
     let kind = Kind::of(req.path());
+    let method = req.method().clone();
+    // HEAD is GET without the body (RFC 9110 9.3.2): routed as GET, and the
+    // server, which read the request as HEAD, sends GET's head only.
+    if method == Method::HEAD {
+        req.head_mut().method = Method::GET;
+    }
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
     let answer = match wick.steady.head_problem(&req) {
         // Refused before anything else ran: an ordinary answer.
         Some(refused) => Ok(req.into_response(refused.error_response()).map_into_right_body()),
         None => {
-            let asked = format!("{} {}", req.method(), path_shown(req.path()));
+            let asked = format!("{method} {}", path_shown(req.path()));
             // The request is the rest of the chain's now: what this layer
             // answers after it is an error, which the server sends as the
             // error's own response (`Refused::error_response`).

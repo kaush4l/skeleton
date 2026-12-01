@@ -438,6 +438,41 @@ fn static_files_are_cached_by_their_version_gzipped_and_pages_never_cached() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// BB-4: RFC 9110 9.1, a server supports GET and HEAD. Every page, file
+/// and API path answers HEAD with GET's status and headers, and no body.
+#[test]
+fn every_get_path_answers_head_with_its_status_and_headers_and_no_body() {
+    let (wick, folder) = test_wick("web-head");
+    let running = start(&wick, limits(), 64);
+    let (cookie, _) = owner(&wick);
+    let ask = |method: &str, path: &str| {
+        exchange(running.address, &format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"))
+    };
+    let skin = crate::look::SKINS[0].href();
+    for path in ["/", "/login", "/style.css", "/keep.js", skin.as_str(), "/api/jobs", "/api/wickd", "/c/system", "/graphs", "/nowhere"] {
+        let (got, got_head, got_length) = ask("GET", path);
+        let (head_status, head_head, _) = ask("HEAD", path);
+        assert_eq!(head_status, got, "{path}: HEAD answers as GET does");
+        assert_ne!(head_status, 405, "{path}");
+        let header = |head: &str, name: &str| head.lines().find(|l| l.starts_with(name)).map(str::to_string);
+        for name in ["content-type:", "cache-control:", "content-security-policy:"] {
+            assert_eq!(header(&head_head, name), header(&got_head, name), "{path}: {name}");
+        }
+        // Pages are drawn afresh each time; a file's length is the same.
+        if got == 200 && (path.ends_with(".css") || path.ends_with(".js")) {
+            assert_eq!(header(&head_head, "content-length:"), Some(format!("content-length: {got_length}")), "{path}: GET's length");
+        }
+    }
+    // The body is not sent: the next bytes on the connection are nothing.
+    let mut stream = connect(running.address);
+    assert!(stream.write_all(format!("HEAD /style.css HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()).is_ok());
+    let mut all = Vec::new();
+    let _ = stream.read_to_end(&mut all);
+    assert!(all.ends_with(b"\r\n\r\n"), "a head and nothing after it: {} bytes", all.len());
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A real browser's form post to wickd's own page passes, and one whose
 /// Origin is `null` stays refused, through the whole server (the guard's
 /// own tests check the rule; the headless browser cannot post).
