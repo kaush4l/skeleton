@@ -763,3 +763,30 @@ fn a_tokens_row_says_whether_it_may_see_who_is_at_home() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// BB-L4: errors come in two shapes, and the status code says the kind. A
+/// person's address that names nothing gets a page; the API's and the
+/// agents' door's get JSON (as `api.rs` and `mcp.rs` answer); never an
+/// empty body or the web framework's own words.
+#[test]
+fn an_address_that_names_nothing_is_a_page_for_a_person_and_json_for_an_agent() {
+    let (wick, folder) = wick("two-shapes");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for path in ["/nothing-here", "/old/tabs/abc", "/old/tabs/99999", "/c/no-such-job"] {
+            let answer = call_service(&app, get(path).insert_header(("cookie", cookie.as_str())).to_request()).await;
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+            let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            let body = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            assert!(kind.starts_with("text/html") && body.contains("Not found"), "{path}: {kind} {body}");
+        }
+        for path in ["/api/nothing-here", "/api/jobs/no-such-job"] {
+            let answer = call_service(&app, get(path).insert_header(("authorization", format!("Bearer {TOKEN}"))).to_request()).await;
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+            let body: Value = serde_json::from_slice(&read_body(answer).await).unwrap_or_default();
+            assert!(body["error"].as_str().is_some_and(|e| !e.is_empty()), "{path}: {body}");
+        }
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

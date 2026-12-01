@@ -39,6 +39,7 @@
 //! | `GET/POST /login`, `POST /logout`, `POST /prefs` | login, and the layout and theme picker |
 //! | `GET /skins/{name}.css` | a layout's skin, after `/style.css` (`look.rs`) |
 //! | `POST /admin/...` | the owner's password, tokens and logins (`account.rs`) |
+//! | any other address | 404: a "Not found" page, or JSON under `/api/` and at `/mcp` ([`nothing_here`]) |
 //!
 //! Three job pages get a card of facts only wickd knows, drawn by the job
 //! itself: Admin access (the owner's login, tokens, logins), System (whether
@@ -499,6 +500,23 @@ async fn message_with(wick: &web::Data<Wick>, req: &HttpRequest, code: StatusCod
     let mut response = message(wick, req, title, says, Status::Problem).await;
     *response.status_mut() = code;
     response
+}
+
+/// An address that names nothing (`main.rs`'s default service), in the
+/// two shapes every error has (BB-L4): JSON for the API and the agents'
+/// door, as `api.rs` and `mcp.rs` answer; a page for a person. 404 either
+/// way.
+pub(crate) async fn nothing_here(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
+    const SAYS: &str = "There is nothing at this address.";
+    let path = req.path();
+    if path == "/mcp" {
+        return HttpResponse::NotFound()
+            .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": SAYS}}));
+    }
+    if path == "/api" || path.starts_with("/api/") {
+        return HttpResponse::NotFound().json(serde_json::json!({ "error": SAYS }));
+    }
+    message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", SAYS).await
 }
 
 /// A form without its CSRF token: refused with 403, and a page that says so.
@@ -1385,8 +1403,11 @@ async fn old_list(req: HttpRequest, wick: web::Data<Wick>, layout: web::Path<Str
 /// An old menu item: a page that held several jobs is drawn as one page
 /// with each part in order; one job's item goes to that job's page; one we
 /// do not plan says why.
-async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(String, usize)>) -> HttpResponse {
+async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(String, String)>) -> HttpResponse {
     let (layout_id, number) = path.into_inner();
+    // A number that is not one is no menu item: the same page as any other
+    // (BB-L4), not the web framework's own words.
+    let number = number.parse::<usize>().unwrap_or(usize::MAX);
     let found = wick.layouts.iter().find(|l| l.id == layout_id).and_then(|layout| {
         let (section, page) = layout.item(number)?;
         Some((layout.clone(), section.label.clone(), page.clone()))

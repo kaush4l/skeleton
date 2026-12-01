@@ -914,6 +914,7 @@ fn app(
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))
         .route("/mcp", web::delete().to(mcp::not_allowed))
+        .default_service(web::to(pages::nothing_here))
 }
 
 /// On a first start, adopt every job that has no settings file yet, one
