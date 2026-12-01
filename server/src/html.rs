@@ -317,7 +317,16 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
             _ => "",
         })
         .collect();
-    let class = if looks.contains(&"was") && looks.contains(&"will") { " class=\"diff\"" } else { "" };
+    // Names and their values (what, expert term, now) are drawn as a list:
+    // the name with its expert term under it, the value beside it.
+    let pairs = columns.len() == 3 && columns[1].expert == "term";
+    let class = if looks.contains(&"was") && looks.contains(&"will") {
+        " class=\"diff\""
+    } else if pairs {
+        " class=\"pairs\""
+    } else {
+        ""
+    };
     out.push_str(&format!("<div class=\"table-wrap\"><table{class}><thead><tr>"));
     for (column, look) in columns.iter().zip(&looks) {
         let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
@@ -2264,6 +2273,34 @@ mod tests {
             assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
         }
         assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
+    }
+
+    /// UX-16: names and their values (what, expert term, now) read as a
+    /// list at every width, at most 44rem wide, so a value sits beside its
+    /// name; a plan's changes are as narrow; a table of numbers stays a
+    /// table.
+    #[test]
+    fn a_name_and_its_value_sit_together() {
+        let pairs = Node::Table {
+            columns: vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")],
+            rows: vec![vec![Node::body("Network name"), Node::muted("SSID"), Node::body("home")]],
+        };
+        assert!(draw_page(&pairs).contains("<table class=\"pairs\">"), "{}", draw_page(&pairs));
+        let numbers = Node::Table {
+            columns: vec![
+                ColumnName::new("connection", "interface"),
+                ColumnName::new("received", "rx bytes"),
+                ColumnName::new("sent", "tx bytes"),
+            ],
+            rows: Vec::new(),
+        };
+        assert!(!draw_page(&numbers).contains("pairs"), "a table of numbers stays a table");
+        for table in ["table.pairs", "table.diff"] {
+            assert!(rules_for(table).replace(' ', "").contains("max-width:44rem"), "{table}");
+        }
+        let row = rules_for("table.pairs > tbody > tr").replace(' ', "");
+        assert!(row.contains("grid-template-columns:min(40%,16rem)minmax(0,1fr)"), "{row}");
+        assert!(rules_for("table.pairs > tbody > tr > :nth-child(2)").replace(' ', "").contains("font-size:var(--caption)"));
     }
 
     /// UX-5: the bar floats with the same gap all round, its ends on the

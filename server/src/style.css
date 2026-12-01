@@ -1273,13 +1273,24 @@ thead th {
 }
 tbody tr:last-child > * { border-bottom: 0 }
 tbody th { font-weight: 600 }
-/* Three-column tables (what, expert term, now) share one column grid, so
-   tables stacked in a card line up. */
-@media (min-width: 720px) {
-  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) { table-layout: fixed }
-  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) th:first-child { width: 34% }
-  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) th:nth-child(2) { width: 30% }
+/* Names and their values (what, expert term, now) read as a list at every
+   width: the name with its expert term under it in small print, the value
+   beside it, at most 44rem wide so the two sit together. The column names
+   stay for screen readers. A plan's changes are no wider. */
+table.pairs, table.diff { max-width: 44rem }
+table.pairs > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+table.pairs, table.pairs > tbody { display: block }
+table.pairs > tbody > tr {
+  display: grid;
+  grid-template-columns: min(40%, 16rem) minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hairline);
 }
+table.pairs > tbody > tr:last-child { border-bottom: 0 }
+table.pairs > tbody > tr > * { display: block; min-width: 0; padding: 0; border: 0 }
+table.pairs > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption); color: var(--muted) }
+table.pairs > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2 }
 th p, td p { margin: 0 }
 .num { text-align: right }
 /* (`text-wrap: pretty` on a paragraph would wrap it again: say it there too.) */
@@ -1434,9 +1445,9 @@ svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--sent) }
 .tile .label { font-size: var(--small); color: var(--muted) }
 meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: var(--accent) }
 
-/* On a phone, a three-column table (what, expert term, now) reads as a
-   list: the name and its expert term on the left, the value on the right.
-   The column names stay for screen readers. */
+/* On a phone every three-column table (names and values, a check and what
+   it found) reads as a list: the name with the middle column under it, the
+   value on the right. The column names stay for screen readers. */
 @media (max-width: 559px) {
   /* A wider table scrolls sideways, every column still readable. */
   .table-wrap > table:not(.rows) :is(th, td) { min-width: 6.5em }
@@ -1454,7 +1465,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr:last-child { border-bottom: 0 }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > * { display: block; padding: 0; border: 0 }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--small) }
+  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption) }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2; text-align: right }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) .row { justify-content: flex-end }
 }
