@@ -444,6 +444,8 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **answer time** | server-side latency | From a request reaching wickd to its answer ready; the network's time is not in it. Shown as **p50, p95, p99**. |
 | **a bug caught** | panic caught (unwound) | A page's bug answered with 500 while wickd goes on (`catch_unwind`). |
 | **slow client** | Slowloris | A sender of a request one byte at a time, cut off at `request_timeout_seconds`. |
+| **answer not taken** | write timeout, slow reader | An answer the asker stops reading. wickd closes that connection `answer_send_seconds` after the answer was ready, so a slow reader cannot hold a worker (`steady.rs`, `Sent`). |
+| **waiting before wickd turns to a request** | event-loop lag | How late a worker turns to its work, sampled every second (`steady::watch_worker`). A request that arrives then waits that long before its answer time starts, so the Status page shows it beside the answer times. |
 | **soak** | soak test | Hours of steady load, watching memory for growth. |
 | **kept for a year** | `Cache-Control: immutable` | A static file at a versioned address, never asked for again (`server/src/steady.rs`). |
 | **default** (of a setting) | default value | The value in a fresh settings file, the same on every machine. The concept index's Default column (`docs/manual/00-how-to-read.md`). |
