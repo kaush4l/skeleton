@@ -6,8 +6,9 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` at the joins merge (`2fe3ce8`): 2,026 tests pass, the
-board binary is 8,305,496 of 12,000,000 bytes (A153). Tickets live on the board
+Last update: 2026-12-01, `dev/firmware` after the steady lane's first part (`5a93cf5`). The gate at
+the ARCH-1 merge before it (`7c66ae7`): 2,072 tests pass, the board binary is 8,340,440 of
+12,000,000 bytes (A153). Tickets live on the board
 ([board/README.md](board/README.md)); this page keeps the waves and the feature tracker.
 
 ## How work is split
@@ -62,9 +63,19 @@ lifecycle, shield (two passes), wifi, flow, door, steady, health, structure (the
 gate test), machine, rest (what the server lanes left), install (`wickd install`), pages (first
 half), links (public names, security fixes by themselves), ux (the look's third round) and joins
 (what the merged lanes asked of each other). **In work now**: the planner's third pass over the
-board. **Round 5** runs on `16ff8a0`, all seven departments on one build: each checks its
-Testing tickets by the ticket's own steps, sweeps what round 4 did not reach, and scores again.
-The second rounds of the lanes (lifecycle, steady, pages) and ARCH-1 start beside it.
+board. **Round 5** (on `16ff8a0`, all seven departments on one build): 170 tickets checked again by
+their own steps: 130 fixed, 30 fixed in part, 6 not fixed, 3 that only the board can show, and
+one not in that build. 79 new tickets: 7 High, 30 Medium, 42 Low. Scores: stability 8.3 (it was
+6.0), networking 7.8 (6.5), security 7.6 (8.4: one new High in root's code, SEC-9), documents 7.5
+(6.5), black box 7.4 (7.0), use 7.2 (6.5), the look 7.0 (5.5). Four of the seven new Highs are
+mended and merged (SEC-9, BB-13, DOC-22, DOC-23); the look's three are open (UX-26 to UX-28),
+and so is the guided path (UI-3), which is wave 2's.
+
+**Wave 2 of the fixes**, one lane at a time with the gate after each: documents, shield,
+security, lifecycle (its first part: one answer per question, ARCH-17), ST-1 (the state view's
+declaration), ARCH-1 (one module finds the inside networks), steady (its first part). **In work
+now**: lifecycle and steady (their second parts: ARCH-3, ARCH-13), roads, install (a held first
+guard must stay held across a reboot; `wickd uninstall`), pages, and the planner's fourth pass.
 
 **The hosting study** (the owner, 2026-12-01: "a router with a space and hosting, we can write
 the base infrastructure to host personal stuff, because they can connect to this using their
@@ -158,7 +169,7 @@ most files:
 
 | Item | State |
 |---|---|
-| One static binary for arm64, under budget | done (8,305,496 of 12,000,000 bytes at `2fe3ce8`) |
+| One static binary for arm64, under budget | done (8,340,440 of 12,000,000 bytes at `7c66ae7`); it names no home folder of its builder (SEC-17) |
 | Service units (wickd, root helper, apply-kept, first guard) | done (`server/systemd/`) |
 | First start is safe: observe mode, nothing changed | done |
 | A plan stopped by a crash is undone at the next start | done (C1 fixed) |

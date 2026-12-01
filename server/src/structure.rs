@@ -256,9 +256,6 @@ pub const KNOWN: &[Known] = &[
     known(WayOrder, "packages/router/src/jobs/address_sharing/wick_table.rs", "impl Way", 1, "ARCH-18"),
     known(WayOrder, "packages/router/src/jobs/admin_access/wickd.rs", "impl Way", 1, "ARCH-18"),
     known(WayOrder, "packages/router/src/jobs/tunnel/tailscale.rs", "impl Way", 1, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/uplink/cable.rs", "impl Way", 1, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/uplink/pppoe.rs", "impl Way", 2, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/uplink/wifi_client.rs", "impl Way", 1, "ARCH-18"),
     known(WayOrder, "packages/router/src/jobs/usage/nft_counters.rs", "impl Way", 1, "ARCH-18"),
     known(WayOrder, "packages/router/src/jobs/wireless_network/hostapd.rs", "impl Way", 1, "ARCH-18"),
     // 8. Lines that name a layer above their own.

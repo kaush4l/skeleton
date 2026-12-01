@@ -28,6 +28,15 @@ Never packet by packet: that would scramble every conversation.
   addresses; with `net.ipv4.fib_multipath_hash_policy=1` it hashes the ports
   too (layer 4), so flows between the same two machines spread as well. Each
   flow stays on its hop (docs/standard.md O-03).
+- **A link that goes down while sharing.** The shared road is a route wick
+  adds; NetworkManager does not take it away when an uplink's cable is pulled
+  or its Wi-Fi is gone. The kernel only flags that next hop `linkdown`, and by
+  default (`net.ipv4.conf.all.ignore_routes_with_linkdown=0`) it still sends
+  new flows there. Sharing turns that setting on, so new flows skip a next hop
+  whose link is down and come back to it when the link does. The kernel
+  weighs the next hops when the road is made and when a link goes down or up
+  (not when the setting is written), so the setting is written first. `all` is
+  enough: the kernel takes `all` or the interface's own, whichever is on.
 - **What the kernel does not do.** It never tests an upstream: an uplink
   whose link is up but whose internet is dead keeps its route. A real
   failover then needs a health check that takes the route out (OpenWrt's
@@ -79,7 +88,9 @@ One way does this job today.
 ### Route costs through NetworkManager
 
 Trade-off: simple and built from what is there: failover happens in the
-kernel the moment a link goes down, with nothing to install; an uplink whose
+kernel the moment a link goes down, and a shared road skips that uplink at
+once (sharing turns on the kernel's ignore_routes_with_linkdown), with nothing
+to install; an uplink whose
 link stays up while its internet is dead is taken out by the next plan its
 health checks lead to, not by the kernel, and a shared road must be planned
 again when an uplink's next router changes.
@@ -90,7 +101,8 @@ again when an uplink's next router changes.
   manages, and their profiles), each profile's cost
   (`nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric,ipv6.route-metric connection show <profile>`),
   `ip -j -4 route show table all` (each uplink's road, and the shared road),
-  `/proc/sys/net/ipv4/fib_multipath_hash_policy`, the health checks' results
+  `/proc/sys/net/ipv4/fib_multipath_hash_policy`,
+  `/proc/sys/net/ipv4/conf/all/ignore_routes_with_linkdown`, the health checks' results
   file `/var/lib/wick/health/state.json`, and, only when you turn it
   on, the internet check through each uplink.
 - A cable port that never had a cable has no profile yet, so its cost cannot
@@ -225,10 +237,15 @@ NetworkManager's default; whether nmcli 1.46 takes `''` for that is
 unverified on the board) and reapplies.
 
 Sharing on, one step: `sysctl -w net.ipv4.fib_multipath_hash_policy=1` (when
-it is not 1 already), then
+it is not 1 already), `sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=1`
+(when it is not 1 already), then
 `ip route replace default proto static metric 50 nexthop via <gw> dev <if> weight <w> ...`.
 Undo: `ip route del default proto static metric 50` (or the shared road put
-back as it was), and the hash setting as it was.
+back as it was), then the linkdown setting and the hash setting as they were.
+Sharing is refused while either setting cannot be read, since undo could not
+put it back. The page shows each shared uplink whose link is down (from
+NetworkManager: "unavailable", or a Wi-Fi uplink "disconnected"), and whether
+new flows skip it.
 
 Sharing off, one step: `ip route del default proto static metric 50`; undo
 puts the road back exactly as it was read.
@@ -275,7 +292,11 @@ once.
 ## Sources
 
 - ip-route(8) (multipath `nexthop ... weight`): https://man7.org/linux/man-pages/man8/ip-route.8.html
-- Kernel IP sysctls (`fib_multipath_hash_policy`, `rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
+- Kernel IP sysctls (`fib_multipath_hash_policy`, `ignore_routes_with_linkdown`, `rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
+  (`Documentation/networking/ip-sysctl.rst`); how the next hops are weighed:
+  `fib_rebalance` and `fib_select_multipath` in the kernel's
+  `net/ipv4/fib_semantics.c`, and `IN_DEV_IGNORE_ROUTES_WITH_LINKDOWN` in
+  `include/linux/inetdevice.h`
 - RFC 2991 and RFC 2992, multipath next-hop selection: RFC 2991 section 2
   (splitting one flow packet by packet reorders it) and section 3 (each flow
   keeps one path), RFC 2992 section 1 (hash-threshold: a hash of the flow's

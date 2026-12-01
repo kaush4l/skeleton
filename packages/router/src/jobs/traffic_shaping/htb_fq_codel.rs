@@ -22,56 +22,49 @@
 //! job's own table, not queues). Its priority rules do not: one fq_codel
 //! queue has no classes to sort into, so this way refuses them.
 
-use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answers, Change, Command, Look, Plan, Problem, Way, WayAbout};
 
 use super::{table, Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
 use crate::programs::nft::{self, TableState};
-use crate::programs::{ip, tc};
+use crate::programs::{self, tc};
 
 /// The modules this way asks about: its two queues, CAKE's (to know which
 /// way to adopt), then the download path.
 const MODULES: [&str; 6] = ["sch_htb", "sch_fq_codel", "sch_cake", "ifb", "act_mirred", "cls_matchall"];
+
+/// The rate limiter at the interface's root, with the line's size table.
+const ROOT_LIMITER: Change = Change::high(
+    Allow::Program {
+        program: "tc",
+        args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "stab", "overhead", "?", "linklayer", "?", "htb", "default", "1"],
+    },
+    "puts a rate limiter in front of an interface",
+);
+/// The one class that holds the rate.
+const RATE_CLASS: Change = Change::high(
+    Allow::Program {
+        program: "tc",
+        args: &["class", "replace", "dev", "*", "parent", "77:", "classid", "77:1", "htb", "rate", "?", "ceil", "?"],
+    },
+    "sets how fast traffic may pass; a speed too low slows every device",
+);
+/// The fq_codel queue under the class.
+const FLOW_QUEUE: Change = Change::high(
+    Allow::Program { program: "tc", args: &["qdisc", "replace", "dev", "*", "parent", "77:1", "handle", "78:", "fq_codel"] },
+    "gives each connection its own short queue under the limiter",
+);
+
+/// This way's own queues, then what both ways change.
+const CHANGES: [Change; 3 + super::CHANGES.len()] = programs::join(&[&[ROOT_LIMITER, RATE_CLASS, FLOW_QUEUE], &super::CHANGES]);
 
 pub const WAY: WayAbout = WayAbout {
     job: "traffic-shaping",
     id: "htb-fq-codel",
     title: "HTB with fq_codel",
     trade_off: "Works on any kernel with the long-standing HTB and fq_codel modules; fair between connections rather than between home devices, and it cannot count VDSL's PTM overhead exactly.",
-    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE, nft::READ_RULESET, nft::READ_BOOT_FILE],
-    changes: &[
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "stab", "overhead", "?", "linklayer", "?", "htb", "default", "1"],
-            },
-            "puts a rate limiter in front of an interface",
-        ),
-        Change::high(
-            Allow::Program { program: "tc", args: &["class", "replace", "dev", "*", "parent", "77:", "classid", "77:1", "htb", "rate", "?", "ceil", "?"] },
-            "sets how fast traffic may pass; a speed too low slows every device",
-        ),
-        Change::high(
-            Allow::Program { program: "tc", args: &["qdisc", "replace", "dev", "*", "parent", "77:1", "handle", "78:", "fq_codel"] },
-            "gives each connection its own short queue under the limiter",
-        ),
-        table::CHANGES[0],
-        table::CHANGES[1],
-        table::CHANGES[2],
-        table::CHANGES[3],
-        table::CHANGES[4],
-        super::DEL_ROOT,
-        super::ADD_INGRESS,
-        super::ADD_REDIRECT,
-        super::DEL_INGRESS,
-        super::ADD_DEVICE,
-        super::DEVICE_UP,
-        super::DEL_DEVICE,
-        super::WRITE_NOTE,
-    ],
-    needs: &[
-        Need { thing: Thing::Program("tc"), why: "sets the queues", install: "apt install iproute2" },
-        Need { thing: Thing::Program("modinfo"), why: "says whether the kernel has the queue modules", install: "apt install kmod" },
-    ],
+    reads: super::READS,
+    changes: &CHANGES,
+    needs: super::NEEDS,
     source: file!(),
 };
 

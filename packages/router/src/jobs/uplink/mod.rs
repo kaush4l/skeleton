@@ -77,7 +77,7 @@ use wick_core::{
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::Cidr;
 use crate::programs::curl::{self, Internet, ProbeUrl};
-use crate::programs::{ip, iw, nmcli};
+use crate::programs::{internet_check, ip, iw, nmcli};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "uplink",
@@ -363,12 +363,7 @@ impl Job for Uplink {
         if let Some(on) = changes.get("check_internet") {
             s.check_internet = on == "on";
         }
-        if let Some(text) = changes.get("check_address") {
-            match ProbeUrl::parse(text.trim()) {
-                Ok(url) => s.check_address = url,
-                Err(why) => problems.push(Problem::about("check_address", why)),
-            }
-        }
+        internet_check::take(changes, &mut s.check_address, &mut problems);
         s.tuning.apply(changes, ABOUT.parameters);
         problems
     }

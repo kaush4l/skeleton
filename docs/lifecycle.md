@@ -262,7 +262,7 @@ ways (`WICK_WRITE_DOCS=1 cargo test -p wickd` writes it afresh).
 | time-server | `chrony` | in place, in place | in place | `page` | nothing |
 | traffic-shaping | `cake`, `htb_fq_codel` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
 | tunnel | `tailscale`, `wireguard_nm` | in place, in place | in place | `page` | `tailscale.rs`: `stop` out of the trait's order |
-| uplink | `cable`, `pppoe`, `wifi_client` | in place, in place | `check` | `page` | `cable.rs`: `tuning` out of the trait's order; `pppoe.rs`: `tuning`, `plan` out of the trait's order; `wifi_client.rs`: `plan` out of the trait's order |
+| uplink | `cable`, `pppoe`, `wifi_client` | in place, in place | `check` | `page` | nothing |
 | usage | `link_counters`, `nft_counters` | in place, in place | in place | `page` | `nft_counters.rs`: `plan` out of the trait's order |
 | wireless-network | `hostapd`, `nm_hotspot` | `fields`, `take_changes` | in place | `page` | `hostapd.rs`: `tuning` out of the trait's order |
 <!-- end of the jobs -->
