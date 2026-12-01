@@ -103,6 +103,8 @@
   --code-fill: var(--well-tint);
 
   --chip-height: 36px;
+  /* The phone bar's row of mode badges, which scrolls away above it. */
+  --modes-row: 32px;
   /* Where sticky things stop under the top bar. */
   --bar-h: 0px;
   --sticky-top: 12px;
@@ -235,11 +237,11 @@ pre code { padding: 0; background: none; font-size: inherit; border-radius: 0 }
 
 /* Glass, shared by every layer: tint, blur, a bright rim and a sheen. */
 
-.card, header.top, nav.menu.sidebar, .tabbar, nav.simple details, details.display > form, aside.banners > .card, nav.tools {
+.card, header.top, nav.menu.sidebar, .tabbar, details.display > form, aside.banners > .card, nav.tools {
   position: relative;
   isolation: isolate;
 }
-.card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.simple details::before, details.display > form::before, nav.tools::before {
+.card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, details.display > form::before, nav.tools::before {
   content: "";
   position: absolute;
   inset: -1px;
@@ -402,7 +404,7 @@ nav.tools {
   box-shadow: var(--float-shadow);
 }
 nav.tools::before { background: var(--bar-rim) }
-nav.tools a, .tabbar a, .subtabs a, .pace a {
+nav.tools :is(a, .menu-tab), .tabbar a, .subtabs a, .pace a {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -421,10 +423,68 @@ nav.tools a[aria-current], .tabbar li.current > a, .pace a[aria-current] {
   box-shadow: var(--lens-shadow);
   font-weight: 600;
 }
+nav.tools .menu-tab { background: none; font: inherit; font-weight: 500; letter-spacing: inherit; cursor: pointer }
+/* On a page no tool owns (a job's page), the Menu tab is the one lit. */
+nav.tools:not(:has(a[aria-current])) .menu-tab { background: var(--lens); box-shadow: var(--lens-shadow); font-weight: 600; color: var(--accent) }
+
+/* The page's title in the bar: it takes the name's place once the page's
+   own large title has scrolled away (a fade driven by the scroll, no
+   script; a browser without that keeps the name). */
+header.top .page-title {
+  grid-area: brand;
+  align-self: center;
+  justify-self: start;
+  margin-left: 38px;
+  max-width: calc(100% - 38px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+  text-decoration: none;
+  font-size: var(--heading);
+  font-weight: 600;
+  letter-spacing: var(--heading-tracking);
+  opacity: 0;
+  visibility: hidden;
+}
+@supports (animation-timeline: scroll()) {
+  header.top .page-title { animation: bar-title-in linear both; animation-timeline: scroll(root); animation-range: 80px 140px }
+  header.top .brand .name { animation: bar-name-out linear both; animation-timeline: scroll(root); animation-range: 60px 110px }
+}
+@keyframes bar-title-in { from { opacity: 0; visibility: hidden } to { opacity: 1; visibility: visible } }
+@keyframes bar-name-out { to { opacity: 0 } }
+
+/* On a phone the bar is a glass band across the top that stays: the mode
+   badges scroll away above it, the name (then the page's title) and the
+   account buttons stay. Its glass is a layer of its own, so the tab bar
+   inside it can still be fixed to the screen. */
+@media (max-width: 719px) {
+  header.top {
+    position: sticky;
+    top: calc(-1 * var(--modes-row));
+    margin: 0;
+    border-radius: 0;
+    border-width: 0 0 1px;
+    grid-template-areas: "modes modes" "brand account";
+    padding: calc(8px + env(safe-area-inset-top)) 12px 4px 14px;
+    background: none;
+    box-shadow: none;
+  }
+  header.top::before { display: none }
+  header.top::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--bar-sheen), var(--bar-fill);
+    -webkit-backdrop-filter: var(--bar-filter);
+    backdrop-filter: var(--bar-filter);
+  }
+}
 nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent) }
 @media (max-width: 719px) {
   nav.tools { width: calc(100vw - 20px) }
-  nav.tools a {
+  nav.tools :is(a, .menu-tab) {
     flex: 1 1 0;
     min-width: 0;
     min-height: 46px;
@@ -551,24 +611,14 @@ nav.sidebar ul.parts a { min-height: 32px; padding: 0 10px }
 nav.sidebar ul.after, nav.simple ul.after { margin-top: 6px; padding: 6px 0 0; border-top: 1px solid var(--hairline) }
 nav.sidebar ul.after a, nav.simple ul.after a { display: flex; align-items: center; min-height: 38px; padding: 0 10px; border-radius: 12px }
 
-/* Simple: every section is a small card of chips. */
-nav.menu.simple { columns: 230px 4; column-gap: 10px }
-/* The menu follows the page: more pages. */
-.frame.simple > main + nav.menu.simple { margin-top: 12px; padding-top: 22px; border-top: 1px solid var(--hairline) }
-/* Opening one card must not reflow the columns on every frame. */
-nav.simple details::details-content { transition: none }
-nav.simple details { break-inside: avoid; margin-bottom: 10px }
-nav.simple details {
-  padding: 6px 8px 10px;
-  border-radius: var(--radius-card);
-  corner-shape: var(--corner);
-  background: var(--card-sheen), var(--card-fill);
-  -webkit-backdrop-filter: var(--card-filter);
-  backdrop-filter: var(--card-filter);
-  border: 1px solid var(--card-edge);
-  box-shadow: var(--card-shadow);
-}
-nav.simple details > ul { display: grid; gap: 0; padding: 0 2px }
+/* Simple's menu: every section folding its pages, as plain rows inside one
+   piece of glass (glass never sits on glass). It is a popover: from 1024 px
+   a sticky rail beside the page (below), under that a sheet over the page,
+   opened by the Menu tab, closed by Escape or a tap outside. A browser with
+   no popovers shows it at the end of the page. */
+nav.menu.simple { padding: 8px; color: var(--text) }
+nav.simple details + details { margin-top: 2px }
+nav.simple details > ul { display: grid; gap: 0; padding: 0 2px 6px }
 nav.simple details li > a {
   position: relative;
   display: flex;
@@ -577,7 +627,7 @@ nav.simple details li > a {
   gap: 8px;
   min-height: 36px;
   padding: 6px 10px;
-  border-radius: 11px;
+  border-radius: 10px;
   color: var(--text);
   line-height: 1.3;
   transition: background-color var(--hover-ms) var(--ease-out), transform var(--press-ms) var(--ease-out);
@@ -594,8 +644,33 @@ nav.simple details li > a::after {
 /* Straight separators, inset like a grouped list's. */
 nav.simple details li + li > a::before { content: ""; position: absolute; left: 10px; right: 0; top: 0; height: 1px; background: var(--hairline) }
 nav.simple li.current > a::before, nav.simple li.current + li > a::before { display: none }
-nav.simple li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--current); font-weight: 650; view-transition-name: wick-side }
-nav.simple ul.after { column-span: all; border-top: 0; margin: 0; padding: 0 }
+nav.simple li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--current); font-weight: 600; view-transition-name: wick-side }
+nav.simple ul.after { border-top: 0; margin: 0; padding: 0 }
+nav.simple ul.after:empty { display: none }
+/* The sheet: over the page from the bottom edge, dimming what it covers. */
+nav.menu.simple:popover-open {
+  position: fixed;
+  inset: auto 8px calc(8px + env(safe-area-inset-bottom));
+  margin: 0 auto;
+  width: auto;
+  max-width: 560px;
+  height: auto;
+  max-height: min(78vh, 680px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px 10px 10px;
+  border: 1px solid var(--bar-edge);
+  border-radius: var(--radius-bar);
+  corner-shape: var(--corner);
+  background: var(--bar-sheen), var(--bar-fill);
+  -webkit-backdrop-filter: var(--bar-filter);
+  backdrop-filter: var(--bar-filter);
+  box-shadow: var(--float-shadow);
+}
+/* A handle at its top says it is a sheet. */
+nav.menu.simple:popover-open::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
+nav.menu.simple::backdrop { background: rgb(0 0 0 / .32) }
+:root[data-theme=dark] nav.menu.simple::backdrop { background: rgb(0 0 0 / .5) }
 
 /* A disclosure's chevron, turning as it opens. */
 nav.sidebar summary::after, nav.simple summary::after, details.advanced > summary::before, details.lines > summary::before, details.fold > summary::before {
@@ -1185,7 +1260,7 @@ aside.banners .badge { background: var(--lens) }
 .row:has(> a ~ a ~ a) > a:not(.button):active { transform: scale(.97) }
 /* A row's own buttons (Wake, Pause) stay on one line in a table. */
 td .row:has(> .button) { flex-wrap: nowrap }
-.row:has(> a ~ a ~ a) > .muted:first-child { margin-right: 2px }
+.row:has(> a ~ a ~ a) > .muted:first-child { margin-right: 2px; align-self: center; scroll-snap-align: start }
 
 /* The guide: a reading view. */
 
@@ -1344,7 +1419,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     box-shadow: none;
   }
   nav.tools::before { display: none }
-  nav.tools a { min-height: 36px }
+  nav.tools :is(a, .menu-tab) { min-height: 36px }
   .frame { padding-top: 18px }
   form .actions > button { flex: 0 0 auto; min-height: var(--btn-height) }
   .table-wrap { margin-inline: 0; padding-inline: 0; max-width: 100% }
@@ -1372,6 +1447,36 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   aside.banners:has(form) { position: sticky; top: var(--sticky-top); z-index: 15 }
 }
 
+/* From 1024 px Simple's menu is a sticky glass rail at the left of the page. */
+@media (min-width: 1024px) {
+  .frame.simple { grid-template-columns: var(--sidebar) minmax(0, 1fr); align-items: start; column-gap: 24px }
+  .frame.simple > main { grid-column: 2; grid-row: 1 }
+  .frame.simple > nav.menu.simple {
+    display: block;
+    grid-column: 1;
+    grid-row: 1;
+    position: sticky;
+    inset: auto;
+    top: var(--sticky-top);
+    z-index: 5;
+    width: auto;
+    height: auto;
+    margin: 0;
+    max-height: calc(100vh - var(--sticky-top) - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    border: 1px solid var(--bar-edge);
+    border-radius: var(--radius-card);
+    corner-shape: var(--corner);
+    background: var(--bar-sheen), var(--bar-fill);
+    -webkit-backdrop-filter: var(--bar-filter);
+    backdrop-filter: var(--bar-filter);
+    box-shadow: var(--bar-shadow);
+  }
+  nav.tools .menu-tab { display: none }
+}
+
 @media (min-width: 1440px) {
   :root { --content: 1240px }
   header.top { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "brand modes tools account" }
@@ -1382,7 +1487,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
    corner looks smaller, so it gets a larger radius). */
 @supports (corner-shape: squircle) {
   :root { --radius-card: 30px; --radius-bar: 34px; --radius-control: 15px }
-  .card, nav.simple details, nav.menu.sidebar, details.display > form, pre { corner-shape: var(--corner) }
+  .card, nav.menu.simple, nav.menu.sidebar, details.display > form, pre { corner-shape: var(--corner) }
 }
 
 /* A select whose list can be drawn: a glass sheet that folds open. */
@@ -1516,8 +1621,8 @@ main h1 { view-transition-name: wick-title }
 
 /* The system's own colours (Windows high contrast): borders back, no glass. */
 @media (forced-colors: active) {
-  .card, header.top, nav.menu.sidebar, .tabbar, nav.tools, nav.simple details, details.display > form, .badge, .segmented, .number, dl.metrics .metric { border: 1px solid CanvasText }
-  .card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.tools::before, nav.simple details::before, details.display > form::before { display: none }
+  .card, header.top, nav.menu.sidebar, nav.menu.simple, .tabbar, nav.tools, details.display > form, .badge, .segmented, .number, dl.metrics .metric { border: 1px solid CanvasText }
+  .card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.tools::before, details.display > form::before { display: none }
   button, .button, details.display > summary, details.help > summary, .row:has(> a ~ a ~ a) > a:not(.button) { border: 1px solid ButtonText }
   input.switch { appearance: auto; -webkit-appearance: auto; width: 20px; height: 20px }
   input.switch::before { display: none }

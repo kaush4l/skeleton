@@ -978,7 +978,7 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         out.push_str(&format!("<script src=\"{}\" defer></script>", crate::steady::asset_url("/keep.js")));
     }
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
-    header(frame, &mut out);
+    header(title, frame, &mut out);
     let shape = frame.layout.frame;
     // Simple's menu is the index of every page; the page comes first and
     // the menu follows it, in the order it is read and tabbed. On the
@@ -1058,7 +1058,7 @@ const TOOLS: [(&str, &str); 4] = [("/", "Status"), ("/guide", "Guide"), ("/conce
 /// The top bar: the name, the mode the machine is in, the tools, and (when
 /// logged in) the layout and theme picker, folded under one button, and
 /// Log out.
-fn header(frame: &Frame, out: &mut String) {
+fn header(title: &str, frame: &Frame, out: &mut String) {
     let mode = match frame.mode {
         Mode::Observe => "<span class=\"badge neutral\">observe mode: nothing on the machine is changed</span>",
         Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
@@ -1068,7 +1068,13 @@ fn header(frame: &Frame, out: &mut String) {
         skin_header(frame, mode, machine, out);
         return;
     }
-    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span>wick-router</a>");
+    // The page's own title, shown in the bar once the large title has
+    // scrolled away (style.css), so every screen says where it is. A tap on
+    // it goes back to the top. Screen readers have the h1; keyboards skip it.
+    out.push_str(&format!(
+        "<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">{}</a>",
+        escape(title)
+    ));
     if let Some(glance) = &frame.glance {
         crate::look::draw_glance(glance, out);
     }
@@ -1076,6 +1082,11 @@ fn header(frame: &Frame, out: &mut String) {
     for (path, label) in TOOLS {
         let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
         out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+    }
+    // Simple's menu opens from a tab where it is not a rail beside the page
+    // (a popover: Escape and a tap outside close it, with no script).
+    if frame.logged_in && frame.layout.frame == Shape::Simple {
+        out.push_str("<button type=\"button\" class=\"menu-tab\" popovertarget=\"menu\">Menu</button>");
     }
     out.push_str("</nav>");
     if frame.logged_in {
@@ -1212,7 +1223,10 @@ fn menu(frame: &Frame, out: &mut String) {
         }
         Shape::Sidebar | Shape::Simple => {
             let class = if layout.frame == Shape::Sidebar { "sidebar" } else { "simple" };
-            out.push_str(&format!("<nav class=\"menu {class}\" aria-label=\"Menu\">"));
+            // Simple's menu is a rail beside the page on a wide screen and a
+            // sheet over it on a narrow one (style.css): the same popover.
+            let sheet = if layout.frame == Shape::Simple { " id=\"menu\" popover" } else { "" };
+            out.push_str(&format!("<nav class=\"menu {class}\" aria-label=\"Menu\"{sheet}>"));
             for (index, section) in layout.sections.iter().enumerate() {
                 let pages = shown(section);
                 if pages.is_empty() {
@@ -2026,6 +2040,42 @@ mod tests {
         let mut out = String::new();
         walk(&minify(STYLE), &minify(selector), &mut out);
         out
+    }
+
+    fn simple_frame<'a>(layouts: &'a [Layout], path: &'a str) -> Frame<'a> {
+        let layout = layouts.iter().find(|l| l.frame == Shape::Simple).unwrap_or(&layouts[0]);
+        Frame {
+            layout,
+            layouts,
+            current: Some(1),
+            machine: "simulated",
+            mode: Mode::Observe,
+            csrf: "t",
+            logged_in: true,
+            theme: "auto",
+            banners: Vec::new(),
+            countdown: false,
+            path,
+            glance: None,
+        }
+    }
+
+    /// UX-2: wherever you are, the bar says which page this is and a tab
+    /// opens the menu (a popover: Escape and a tap outside close it, with no
+    /// script); from 1024 px the menu is a sticky rail at the left.
+    #[test]
+    fn every_screen_says_where_you_are_and_opens_the_menu() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let frame = simple_frame(&layouts, "/c/wireless-network");
+        let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
+        assert!(out.contains("<a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">Wireless network</a>"), "{out}");
+        assert!(out.contains("popovertarget=\"menu\""), "a tab opens the menu: {out}");
+        assert!(out.contains("<nav class=\"menu simple\" aria-label=\"Menu\" id=\"menu\" popover>"), "{out}");
+        let rail = rules_for(".frame.simple > nav.menu.simple");
+        for wanted in ["position: sticky", "top: var(--sticky-top)", "display: block"] {
+            assert!(rail.contains(wanted), "the menu rail has {wanted}: {rail}");
+        }
+        assert!(rules_for(".frame.simple").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
     }
 
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
