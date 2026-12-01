@@ -90,7 +90,7 @@ learners can look it up.
 | **day clock** | the kernel's weekday clock (`sys_tz`) | The clock the kernel judges a time rule's day on: UTC, unless the battery clock keeps local time (A34). |
 | **radar channel** | DFS channel (802.11h) | A 5 GHz channel shared with radar (52 to 144): the access point must listen first and leave when it hears radar, which only some radios can do. |
 | **stand-in** | sanitized fixture value | A harmless value put in a recording in place of a private one (`02:00:00:00:00:NN`, `example.ts.net`, `wick-board`) (A36). |
-| **fail-closed table** | fail-closed default ruleset (B-02) | The gatekeeper's stand-in, loaded at boot when its kept file will not load or its settings cannot be used: only loopback, `br-wick` and Tailscale reach the router; nothing new comes in (A37). |
+| **fail-closed table** | fail-closed default ruleset (B-02) | Replaced in round 3 by the **first guard** and its **fallback guard** (A102): the install's tables root loads at boot before the network; the kept rules replace them (A37). |
 | **before the network** | `Before=network-pre.target` | The first boot stage of `wickd apply-kept`: wick's firewall tables are loaded from their kept files before any connection is up. |
 | **road out** | default route (any routing table) | A connection a road to the internet leaves by now; the gatekeeper and address sharing follow these, so a spare uplink is guarded and shared (A41). |
 | **road back** | source-based policy routing (per-WAN table and `ip rule from`) | An uplink's own table and rule, so replies from its address leave through it. |
@@ -115,7 +115,7 @@ learners can look it up.
 | **old name** | legacy label | The old product's name for a setting, shown beside the plain label in the DD-WRT and OpenWrt layouts. |
 | **showcase board** | simulated machine with synthetic extras | The recorded board plus a fixed address and answers to the diagnostics tools, for showing every page's paths from outside; what `--machine simulated` serves. |
 | **gatekeeper banner** | — | The line every page shows in apply mode while wick's gatekeeper is not running: other high-impact changes wait for it (A38). |
-| **left out at boot** | — | A job whose settings file `wickd apply-kept` cannot read or load: it alone is skipped, journaled, and the rest go on; if it is the guard, the fail-closed table goes up (A64). |
+| **left out at boot** | — | A job whose settings file `wickd apply-kept` cannot read or load: it alone is skipped, journaled, and the rest go on; if it is the guard, the first guard stays (A64, A102). |
 | **backup file** | configuration export and import | A kept copy downloaded from `/backups/<name>`, or brought back from a file on `/backups`, which only proposes the backup job's plan (A66). |
 
 ## Words added in batch 5 (parity, 2026-12-01)
@@ -170,6 +170,39 @@ learners can look it up.
 | **log server** | remote syslog target | Another computer that keeps a copy of every log line. |
 | **factory reset** | restore of defaults | Every job's defaults offered as proposals, one plan each; nothing wiped blindly. |
 | **live graph** | realtime bandwidth graph | wickd's page that draws each connection's speed and reloads itself. |
+
+## Words added in round 3 (2026-12-01)
+
+| Plain word | Expert term | Meaning |
+|---|---|---|
+| **first guard** | default-deny boot ruleset | The firewall table the install ships and root loads before the network at every boot; the gatekeeper's kept rules replace it (A102). |
+| **fallback guard** | minimal default-deny ruleset | An even smaller table loaded just before the first guard; it stays only when the first guard will not load, so the board is guarded and still reachable over Tailscale (A102). |
+| **waits for, never needs** | systemd `After=` + `Wants=` (not `Requires=`) | NetworkManager starts after the first guard has had its go, but starts even if it failed, so nobody is locked out (A102). |
+| **secret setting** | credential field | A setting whose name says it holds a password, passphrase, secret, pre-shared or private key or token; its value is never shown, old or new (A107). |
+| **the helper's limits** | privileged helper configuration | The root helper's time, size, journal and concurrency limits, set on its own command line, never in `wickd.json` (A104). |
+| **reset** | factory reset (erase) | `wickd reset`: removes wick's own stores so the next start is a first start (A112). |
+| **a link someone else made** | untrusted symlink (CWE-59) | A link wick will not follow: any link but one root made in a folder only root can change (A105). |
+| **owner-only folder** | mode-0600 configuration directory | A folder whose program reads only files its owner alone may read; every file wick writes there is 0600 (A138). |
+| **way beside** | handover target | A way the active one may hand the job to; the form shows its own fields, marked "Only for ..." (A115). |
+| **not offered here** | handover not available | An installed way the active one cannot hand the job to; the page says why (A114). |
+| **routed home network** | LAN bridge with `ipv4.method manual` | The home bridge with its address and nothing of NetworkManager's on top: wick's pool lends, wick's table shares (A118). |
+| **parked tunnel** | WireGuard profile kept with `autoconnect=false` | A WireGuard profile kept only for its keys after a handover to Tailscale; its first line says so (A122). |
+| **arrival mark** | per-WAN connection mark (`ct mark`, mwan3-style) | The number of the uplink a conversation arrived by, kept with the conversation so its replies leave the same way (A119). |
+| **wick's mark bits** | packet-mark mask `0xff000000` | The bits of a packet's mark wick may use, holding its road, door and arrival marks, clear of Tailscale's (A120). |
+| **tunnel's own road map** | WireGuard `route-table` with `never-default` | A road map only the tunnel's routes are in, used only by traffic a road rule sends there (A121). |
+| **can run here** | way availability (`Way::runs_here`) | A way that is installed but cannot do the job on this machine (no kernel module) is not adopted on a first start while another can (A117). |
+| **shared folder** | NetworkManager's `dnsmasq-shared.d` (`--conf-dir`) | The one folder every network NetworkManager shares hands to its dnsmasq: the home's, the guest's and each other network's read every file there (A125). |
+| **other network** | additional shared bridge (`wick-net-<name>` on `br-<name>`) | A network the home network job made beside the home one (the guest's, a VLAN network's). |
+| **rebinding protection** | DNS rebinding protection (`stop-dns-rebind`) | Drops answers from the internet that point a name at an address inside a home; on by default (A128). |
+| **second RADIUS server** | RADIUS failover | Asked when the first does not answer; same port and secret. |
+| **accounting** | RADIUS accounting (RFC 2866) | The servers are told who joined, when they left and how much they sent. |
+| **hidden (in a layout)** | menu exclusion | A job a layout leaves out of its menu on purpose; its page still opens, and the status page lists it (A132). |
+| **On this page** | in-page table of contents | The row of links under a job's title, one per part of the page. |
+| **does nothing yet** | inactive rule (dependency not running) | A saved setting that has no effect until something it needs runs: the gatekeeper's rules, and road rules by mark, while its table is not loaded (A135). |
+| **layout mistake** | dangling reference | A section, field or word in a layout file that names nothing the job has; listed on the status page and in the log (A132). |
+| **pace** | refresh interval | How often the live graphs page reads again (`graphs_reload_seconds`), or paused (A136). |
+| **turn it down** | decline (approval workflow) | The owner's no to an agent's waiting plan: dropped, journaled, nothing runs (A137). |
+| **drift** | configuration drift | A wick table as it runs differs from its file: a rule added, removed, moved, or changed by hand under its own comment (A140). |
 
 ## Networking concepts
 
