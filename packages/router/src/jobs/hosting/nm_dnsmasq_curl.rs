@@ -79,6 +79,7 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: NAME_LOOKUP_DROP_IN },
         Allow::File { path: DOORS_FILE },
         Allow::File { path: ANSWER },
+        Allow::File { path: crate::net::ADMIN_NAMES_FILE },
         hostname::READ,
     ],
     changes: &[
@@ -169,7 +170,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
         looks.extend(
-            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, ANSWER, hostname::FILE, DOORS_FILE]
+            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, ANSWER, hostname::FILE, DOORS_FILE, crate::net::ADMIN_NAMES_FILE]
                 .into_iter()
                 .map(Look::file)
                 .chain([ip::routes_v4()]),
@@ -207,6 +208,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
             .filter_map(|(_, names)| names.last().map(DomainName::to_string))
             .collect();
         seen.router_names = hostname::router_names(answers.text(&hostname::look()));
+        seen.admin_names = crate::net::admin_names(answers.text(&Look::file(crate::net::ADMIN_NAMES_FILE)));
         seen.provider_said = answer.map(|t| wick_core::plan::shown(t.lines().next().unwrap_or_default(), ANSWER_SHOWN));
         uplink(answers, &mut seen);
         (seen, Facts { home, hosts, config, domain })
@@ -395,6 +397,37 @@ mod tests {
         let back = read_services(&hosts_text(&[parse_service("photos 10.77.0.20 8080").unwrap_or_else(|e| panic!("{e}"))], None));
         assert_eq!(back.len(), 1, "the port comes back from the comment line");
     }
+
+    /// K-4, through the concept: wickd published `router` for its pages.
+    #[test]
+    fn a_name_wickds_pages_answer_to_is_refused() {
+        let board = Simulated::new();
+        let published = Command::write_file(crate::net::ADMIN_NAMES_FILE, "router.home.arpa\n");
+        assert!(board.run(&WAY_THAT_PUBLISHES, &published).is_ok());
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        let proposal = propose(&concept, &[("services", "router 10.77.0.9 80")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("router's own pages")), "{:?}", proposal.problems());
+    }
+
+    /// wickd's own declaration for the file (server/src/listen.rs), so the
+    /// simulated board takes the write.
+    const WAY_THAT_PUBLISHES: WayAbout = WayAbout {
+        job: "wickd",
+        id: "admin-names",
+        title: "test",
+        trade_off: "",
+        reads: &[],
+        changes: &[wick_core::Change::low(Allow::File { path: crate::net::ADMIN_NAMES_FILE }, "publishes the names")],
+        needs: &[],
+        source: "",
+    };
 
     #[test]
     fn a_name_name_lookup_gives_is_refused() {

@@ -198,6 +198,9 @@ pub struct Seen {
     pub taken: Vec<String>,
     /// The router's own names.
     pub router_names: Vec<String>,
+    /// The names wickd's own pages answer to, as wickd published them at
+    /// start ([`crate::net::ADMIN_NAMES_FILE`]); none when it wrote no file.
+    pub admin_names: Vec<String>,
     /// The uplink's own address, and whether it is private (another router
     /// in front: double NAT).
     pub uplink_address: Option<IpAddr>,
@@ -378,6 +381,14 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         if seen.router_names.iter().any(|own| own.eq_ignore_ascii_case(name)) {
             problems.push(Problem::about("services", format!("{name} is the router's own name.")));
         }
+        if is_an_admin_name(&seen.admin_names, name, &seen.domain) {
+            problems.push(Problem::about(
+                "services",
+                format!(
+                    "{name} is a name you use for the router's own pages (hostnames in wickd.json); pointing it anywhere else could send your password to a look-alike page."
+                ),
+            ));
+        }
         let broadcast = matches!(service.address, IpAddr::V4(a) if a.is_broadcast());
         if service.address.is_unspecified() || service.address.is_multicast() || service.address.is_loopback() || broadcast {
             problems.push(Problem::about("services", format!("{} is not one device's address.", service.address)));
@@ -403,6 +414,17 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         problems.push(Problem::about("update_now", "Choose a public name provider first."));
     }
     problems
+}
+
+/// Is `name` (alone, or under the local `domain`) one of the names wickd's
+/// own pages answer to? The same rule name lookup keeps for its local
+/// names (architecture A43). It belongs beside [`crate::net::admin_names`],
+/// so both jobs call one function: until it moves there (the move is asked
+/// of the name lookup lane in docs/judging/b3-links.md), it is here, two
+/// lines long.
+fn is_an_admin_name(admin_names: &[String], name: &str, domain: &str) -> bool {
+    let with_domain = format!("{name}.{domain}").to_ascii_lowercase();
+    admin_names.iter().any(|admin| admin.eq_ignore_ascii_case(name) || *admin == with_domain)
 }
 
 /// `myhome` from `myhome.duckdns.org`; `None` for any other shape.
@@ -579,6 +601,19 @@ mod tests {
         let s = Settings { services: services.iter().filter_map(|l| parse_service(l).ok()).collect(), ..Settings::default() };
         let all = says(&check_settings(&s, &seen()));
         assert!(all.contains("already a local name") && all.contains("router's own name") && all.contains("photos is listed twice"));
+    }
+
+    /// K-4: the rule name lookup keeps (architecture A43), here too.
+    #[test]
+    fn a_service_may_not_take_a_name_the_owner_uses_for_the_routers_pages() {
+        let seen = Seen { admin_names: vec!["router.home.arpa".into(), "wick".into()], ..seen() };
+        for line in ["router 10.77.0.66 80", "Wick 10.77.0.66 80"] {
+            let s = Settings { services: parse_service(line).into_iter().collect(), ..Settings::default() };
+            let all = says(&check_settings(&s, &seen));
+            assert!(all.contains("a name you use for the router's own pages"), "{line}: {all}");
+        }
+        let s = Settings { services: parse_service("photos 10.77.0.20 80").into_iter().collect(), ..Settings::default() };
+        assert!(check_settings(&s, &seen).is_empty());
     }
 
     /// NW3-11: the page says guests can look the names up.

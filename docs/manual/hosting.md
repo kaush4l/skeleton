@@ -49,7 +49,8 @@ provider learns your address.
   `iw dev`, wick's shared drop-in, its own hosts file and curl file, name
   lookup's hosts file and drop-in (to use its domain and never take a name it
   gives; jobs meet on the machine, never in each other's settings), the
-  provider's last answer, `/etc/hostname`, and door forwarding's table file
+  provider's last answer, `/etc/hostname`, the names the router's own pages
+  answer to (`/run/wick/admin-names`), and door forwarding's table file
   `/etc/wick/nftables/wick_doors.nft` (which doors are open).
 - Its own setting: the home profile's name (`wick-lan`), in `hosting.json`
   under `way_settings`.
@@ -113,8 +114,12 @@ photos 10.77.0.20 8080
 
 A name uses letters, digits and `-` (RFC 952, and RFC 1123 §2.1, which
 lets a name start with a digit); reserved names
-(`wpad`, `localhost`), the router's own name, a name listed twice and a name
-name lookup already gives are refused. The port is 1 to 65535. Expert note:
+(`wpad`, `localhost`), the router's own name, a name listed twice, a name
+name lookup already gives, and a name the router's own pages answer to
+(`hostnames` in `wickd.json`, which wickd publishes in `/run/wick/admin-names`
+at start; alone or under the local domain) are refused: pointing such a name
+at another device could send your password to a look-alike page. Name lookup
+refuses it the same way (architecture A43). The port is 1 to 65535. Expert note:
 local A and AAAA records (a hosts file), with the service's port.
 
 ### Public name provider
