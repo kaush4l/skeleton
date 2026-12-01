@@ -37,6 +37,17 @@ pub const ACCOUNT: &str = "wick";
 pub const HOME_BRIDGE: &str = "br-wick";
 /// The nft the first guard's unit runs.
 pub const NFT: &str = "/usr/sbin/nft";
+/// The programs install runs as root, by their full paths on Ubuntu and
+/// Raspberry Pi OS (both keep /bin inside /usr), never found through the
+/// caller's `PATH` (round-5 SEC-12).
+const GROUPADD: &str = "/usr/sbin/groupadd";
+const USERADD: &str = "/usr/sbin/useradd";
+const INSTALL: &str = "/usr/bin/install";
+const CHOWN: &str = "/usr/bin/chown";
+const CHMOD: &str = "/usr/bin/chmod";
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+/// The `PATH` a program install starts is given: the system's own folders.
+const SYSTEM_FOLDERS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
 /// The settings folder and the state folder, wick's own.
 const OWN_FOLDERS: [&str; 2] = ["/etc/wick", "/var/lib/wick"];
 /// root's folder for the public name's curl files, which hold the token and
@@ -299,12 +310,12 @@ fn guard_held(facts: &Facts, wish: Wish) -> Option<String> {
 fn account_steps(facts: &Facts) -> [Step; 2] {
     let group = Step {
         says: format!("the group {ACCOUNT}"),
-        todo: if facts.group { Todo::Already } else { Todo::Do(vec![command("groupadd", &["--system", ACCOUNT])]) },
+        todo: if facts.group { Todo::Already } else { Todo::Do(vec![command(GROUPADD, &["--system", ACCOUNT])]) },
     };
     let user_args = ["--system", "--gid", ACCOUNT, "--home-dir", OWN_FOLDERS[1], "--shell", "/usr/sbin/nologin", ACCOUNT];
     let user = Step {
         says: format!("the user {ACCOUNT}, with no login"),
-        todo: if facts.account.is_some() { Todo::Already } else { Todo::Do(vec![command("useradd", &user_args)]) },
+        todo: if facts.account.is_some() { Todo::Already } else { Todo::Do(vec![command(USERADD, &user_args)]) },
     };
     [group, user]
 }
@@ -322,8 +333,8 @@ fn folder_step(facts: &Facts, folder: &str, mode: u32, owner: Option<Owner>) -> 
     }
     let mode_word = format!("{mode:04o}");
     let actions = match found {
-        None => vec![command("install", &["-d", "-o", name, "-g", name, "-m", &mode_word, folder])],
-        Some(_) => vec![command("chown", &[&format!("{name}:{name}"), folder]), command("chmod", &[&mode_word, folder])],
+        None => vec![command(INSTALL, &["-d", "-o", name, "-g", name, "-m", &mode_word, folder])],
+        Some(_) => vec![command(CHOWN, &[&format!("{name}:{name}"), folder]), command(CHMOD, &[&mode_word, folder])],
     };
     Step { says, todo: Todo::Do(actions) }
 }
@@ -406,7 +417,7 @@ fn systemctl_steps(facts: &Facts, guard: Option<&str>, before: &[Step]) -> Vec<S
     let reload = units_written || !to_enable.is_empty() || !to_start.is_empty() || !to_restart.is_empty();
     let says = "systemd reads the units again".to_string();
     vec![
-        Step { says, todo: if reload { Todo::Do(vec![command("systemctl", &["daemon-reload"])]) } else { Todo::Already } },
+        Step { says, todo: if reload { Todo::Do(vec![command(SYSTEMCTL, &["daemon-reload"])]) } else { Todo::Already } },
         systemctl("the units start at every boot", "enable", to_enable),
         systemctl("the services run", "start", to_start),
         systemctl("the services that changed start again", "restart", to_restart),
@@ -421,7 +432,7 @@ fn systemctl(says: &str, verb: &'static str, units: Vec<&str>) -> Step {
     let says = format!("{says}: {}", units.join(", "));
     let mut args = vec![verb.to_string()];
     args.extend(units.iter().map(|u| u.to_string()));
-    Step { says, todo: Todo::Do(vec![Action::Run { program: "systemctl", args }]) }
+    Step { says, todo: Todo::Do(vec![Action::Run { program: SYSTEMCTL, args }]) }
 }
 
 /// What the owner should read before saying yes.
@@ -656,7 +667,18 @@ fn found_at(path: &Path) -> Option<Found> {
 
 /// `systemctl VERB UNIT` printed this word (read-only questions).
 fn systemctl_says(verb: &str, unit: &str, word: &str) -> bool {
-    std::process::Command::new("systemctl").args([verb, unit]).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == word)
+    clean_command(SYSTEMCTL).args([verb, unit]).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == word)
+}
+
+/// A program install starts, by its full path, with nothing of the
+/// caller's environment: only `PATH` (the system's own folders, for what
+/// that program starts in turn) and `LC_ALL=C`, as wick's own programs run
+/// (`wick_router::linux`). A root installer must not trust the `PATH` or
+/// the variables of the shell it was started from (round-5 SEC-12).
+fn clean_command(program: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear().env("PATH", SYSTEM_FOLDERS.join(":")).env("LC_ALL", "C");
+    command
 }
 
 /// The real hands: this machine, as root.
@@ -664,7 +686,7 @@ pub struct RealHands;
 
 impl Hands for RealHands {
     fn run(&mut self, program: &str, args: &[String]) -> Result<(), String> {
-        let out = std::process::Command::new(program).args(args).output().map_err(|e| format!("could not start {program}: {e}"))?;
+        let out = clean_command(program).args(args).output().map_err(|e| format!("could not start {program}: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -674,19 +696,36 @@ impl Hands for RealHands {
 
     /// Written beside its place, flushed, given its mode and owner, then
     /// moved over the old one in one step: a running wickd keeps its file.
+    /// The beside file is made new (`create_new`, `O_NOFOLLOW`) after any
+    /// old one is removed (a link is removed itself, never followed), and
+    /// its mode and owner are set through the open file, never by its name:
+    /// a link planted beside the target can neither be written through nor
+    /// moved into place (round-5 SEC-13).
     fn write(&mut self, path: &Path, contents: &Contents, mode: u32, owner: Owner) -> Result<(), String> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let bytes = match contents {
             Contents::Text(text) => text.as_bytes().to_vec(),
             Contents::CopyOf(from) => std::fs::read(from).map_err(|e| format!("could not read {}: {e}", from.display()))?,
         };
         let beside = PathBuf::from(format!("{}.{BESIDE}", path.display()));
         let failed = |e: std::io::Error| format!("could not write {}: {e}", beside.display());
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&beside).map_err(failed)?;
-        file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(failed)?;
-        std::fs::set_permissions(&beside, std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(failed)?;
-        std::os::unix::fs::chown(&beside, Some(owner.user), Some(owner.group)).map_err(failed)?;
+        match std::fs::remove_file(&beside) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&beside)
+            .map_err(failed)?;
+        file.write_all(&bytes)
+            .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(mode)))
+            .and_then(|()| std::os::unix::fs::fchown(&file, Some(owner.user), Some(owner.group)))
+            .and_then(|()| file.sync_all())
+            .map_err(failed)?;
         std::fs::rename(&beside, path).map_err(|e| format!("could not move {} to {}: {e}", beside.display(), path.display()))
     }
 
@@ -763,27 +802,27 @@ mod tests {
         let plan = plan(&fresh(), Wish::default());
         let got = commands(&plan);
         let expected = [
-            "groupadd --system wick",
-            "useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick",
-            "install -d -o wick -g wick -m 0700 /etc/wick",
-            "install -d -o wick -g wick -m 0700 /var/lib/wick",
-            "install -d -o root -g root -m 0700 /etc/wick-hosting",
+            "/usr/sbin/groupadd --system wick",
+            "/usr/sbin/useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick",
+            "/usr/bin/install -d -o wick -g wick -m 0700 /etc/wick",
+            "/usr/bin/install -d -o wick -g wick -m 0700 /var/lib/wick",
+            "/usr/bin/install -d -o root -g root -m 0700 /etc/wick-hosting",
             "copy /home/owner/wickd to /usr/local/bin/wickd (mode 0755)",
-            "install -d -o root -g root -m 0755 /usr/lib/wick",
+            "/usr/bin/install -d -o root -g root -m 0755 /usr/lib/wick",
             "write /usr/lib/wick/first-guard-fallback.nft (mode 0644, root's)",
             "write /usr/lib/wick/first-guard.nft (mode 0644, root's)",
             "/usr/sbin/nft -c -f /usr/lib/wick/first-guard-fallback.nft",
             "/usr/sbin/nft -c -f /usr/lib/wick/first-guard.nft",
-            "install -d -o root -g root -m 0755 /etc/systemd/system/NetworkManager.service.d",
+            "/usr/bin/install -d -o root -g root -m 0755 /etc/systemd/system/NetworkManager.service.d",
             "write /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf (mode 0644, root's)",
             "write /etc/systemd/system/wick-first-guard.service (mode 0644, root's)",
             "write /etc/systemd/system/wick-helper.service (mode 0644, root's)",
             "write /etc/systemd/system/wick-apply-kept.service (mode 0644, root's)",
             "write /etc/systemd/system/wick-apply-kept-network.service (mode 0644, root's)",
             "write /etc/systemd/system/wickd.service (mode 0644, root's)",
-            "systemctl daemon-reload",
-            "systemctl enable wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service",
-            "systemctl start wick-first-guard.service wick-helper.service wickd.service",
+            "/usr/bin/systemctl daemon-reload",
+            "/usr/bin/systemctl enable wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service",
+            "/usr/bin/systemctl start wick-first-guard.service wick-helper.service wickd.service",
         ];
         assert_eq!(got, expected);
         assert!(plan.notes.iter().any(|n| n.contains("SSH answers only from br-wick")), "the warning before the guard starts");
@@ -804,8 +843,8 @@ mod tests {
             commands(&plan),
             [
                 "copy /home/owner/wickd to /usr/local/bin/wickd (mode 0755)",
-                "systemctl daemon-reload",
-                "systemctl restart wick-helper.service wickd.service"
+                "/usr/bin/systemctl daemon-reload",
+                "/usr/bin/systemctl restart wick-helper.service wickd.service"
             ]
         );
     }
@@ -818,7 +857,11 @@ mod tests {
         let plan = plan(&facts, Wish::default());
         assert_eq!(
             commands(&plan),
-            ["write /etc/systemd/system/wickd.service (mode 0644, root's)", "systemctl daemon-reload", "systemctl restart wickd.service"]
+            [
+                "write /etc/systemd/system/wickd.service (mode 0644, root's)",
+                "/usr/bin/systemctl daemon-reload",
+                "/usr/bin/systemctl restart wickd.service"
+            ]
         );
     }
 
@@ -833,11 +876,76 @@ mod tests {
         let plan = plan(&facts, Wish::default());
         assert_eq!(
             commands(&plan),
-            ["chown root:root /etc/wick-hosting", "chmod 0700 /etc/wick-hosting", "remove /etc/wick/hosting/ddns.curl"]
+            ["/usr/bin/chown root:root /etc/wick-hosting", "/usr/bin/chmod 0700 /etc/wick-hosting", "remove /etc/wick/hosting/ddns.curl"]
         );
         let mut hands = Recorder::default();
         assert!(run(&plan, &mut hands).failed.is_none());
         assert_eq!(hands.did.last().map(String::as_str), Some("remove /etc/wick/hosting/ddns.curl"));
+    }
+
+    /// SEC-12: root's programs by their full paths only, never found
+    /// through the caller's PATH.
+    #[test]
+    fn every_program_install_runs_is_named_by_its_full_path() {
+        let mut machines = vec![fresh(), Facts { home_bridge: false, ..fresh() }];
+        let mut upgraded = installed();
+        upgraded.binary_installed = false;
+        upgraded.found.insert(OWN_FOLDERS[0].into(), Found { mode: 0o755, owner: ROOT, text: String::new() });
+        machines.push(upgraded);
+        for facts in machines {
+            let plan = plan(&facts, Wish { apply: true, first_guard_anyway: true });
+            for step in &plan.steps {
+                if let Todo::Do(actions) = &step.todo {
+                    for action in actions {
+                        if let Action::Run { program, .. } = action {
+                            assert!(program.starts_with('/'), "{program} in: {}", step.says);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// SEC-12: a program install starts sees PATH and LC_ALL only, never
+    /// the environment install was started with.
+    #[test]
+    fn a_program_install_starts_gets_a_clean_environment() {
+        let out = clean_command("/usr/bin/env").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut names: Vec<&str> = out.lines().filter_map(|l| l.split_once('=').map(|(name, _)| name)).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["LC_ALL", "PATH"], "{out}");
+        assert!(out.contains(&format!("PATH={}", SYSTEM_FOLDERS.join(":"))), "{out}");
+    }
+
+    /// A folder of its own for one test, under the system's temporary folder.
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("wick-install-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::create_dir_all(&folder);
+        folder
+    }
+
+    /// SEC-13: a link planted at the name install writes beside the target
+    /// is never followed: its target keeps its bytes and mode, and the
+    /// target is a plain file afterwards, not the link.
+    #[test]
+    fn a_link_planted_beside_the_target_is_never_written_through() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let folder = scratch("link");
+        let private = folder.join("private.txt");
+        let _ = std::fs::write(&private, "the owner's own");
+        let _ = std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600));
+        let target = folder.join("wickd");
+        let _ = std::os::unix::fs::symlink(&private, folder.join(format!("wickd.{BESIDE}")));
+        let me = std::fs::metadata(&folder).map(|m| Owner { user: m.uid(), group: m.gid() }).unwrap_or(ROOT);
+        let wrote = RealHands.write(&target, &Contents::Text("NEW PROGRAM BYTES"), PROGRAM_MODE, me);
+        assert_eq!(wrote, Ok(()));
+        assert_eq!(std::fs::read_to_string(&private).unwrap_or_default(), "the owner's own");
+        assert_eq!(std::fs::metadata(&private).map(|m| m.mode() & PERMISSION_BITS).unwrap_or(0), 0o600);
+        let written = std::fs::symlink_metadata(&target);
+        assert!(written.as_ref().is_ok_and(|m| m.is_file() && m.mode() & PERMISSION_BITS == PROGRAM_MODE), "{written:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap_or_default(), "NEW PROGRAM BYTES");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -857,7 +965,9 @@ mod tests {
         assert!(all.contains("write /usr/lib/wick/first-guard.nft"), "its files are in place");
         assert!(!all.contains("wick-first-guard.service wick-helper"), "not enabled, not started: {all}");
         assert!(!all.contains("wick-first-guard.conf"), "the drop-in's Wants= would start it at boot");
-        assert!(all.contains("systemctl enable wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service"));
+        assert!(all.contains(
+            "/usr/bin/systemctl enable wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service"
+        ));
         let words = show(&plan);
         assert!(words.contains("no home bridge br-wick") && words.contains("SSH"), "{words}");
         assert!(words.contains("sudo wickd install --apply"), "the one command that enables it later: {words}");
@@ -866,7 +976,7 @@ mod tests {
     #[test]
     fn the_anyway_word_enables_the_guard_after_the_warning() {
         let plan = plan(&Facts { home_bridge: false, ..fresh() }, Wish { apply: true, first_guard_anyway: true });
-        assert!(commands(&plan).iter().any(|c| c.starts_with("systemctl start wick-first-guard.service")));
+        assert!(commands(&plan).iter().any(|c| c.starts_with("/usr/bin/systemctl start wick-first-guard.service")));
         assert!(plan.notes.iter().any(|n| n.contains("Read this before the first guard starts")));
     }
 
@@ -900,7 +1010,7 @@ mod tests {
         let (step, words) = report.failed.clone().unwrap_or_default();
         assert!(step.contains("first-guard-fallback.nft") && words.contains("the machine said no"), "{step}: {words}");
         assert_eq!(report.not_tried.len(), 10, "{:?}", report.not_tried);
-        assert!(!hands.did.iter().any(|d| d.starts_with("systemctl")), "nothing after the failure ran");
+        assert!(!hands.did.iter().any(|d| d.starts_with("/usr/bin/systemctl")), "nothing after the failure ran");
         let told = told(&report);
         assert!(told.contains("  done ") && told.contains("  failed ") && told.contains("  not tried "));
     }
