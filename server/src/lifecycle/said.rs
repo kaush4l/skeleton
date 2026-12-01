@@ -22,6 +22,12 @@
 //!   bytes read for a new key; a page shows what a job made of it.
 //! - **Asked only as a way that declared it.** A kept answer is handed to
 //!   a way only when that way may ask the question itself.
+//! - **The last survey outlives the kernel's memory** (W-3). The kernel
+//!   forgets what a radio heard about 30 s after a survey, so a page would
+//!   lose the neighbours at once; when `iw dev <radio> scan dump` comes
+//!   back empty, a page gets the last answer that named networks, up to
+//!   [`SURVEY_KEPT`] old, with the time it was read. A plan never does: it
+//!   reads the machine as it is.
 //!
 //! Beside the answers, a look run without holding the lifecycle
 //! ([`LookOrder`], [`Looked`]) lives here; the lifecycle's `order_look`
@@ -33,12 +39,18 @@ use std::time::Duration;
 
 use wick_core::{Answer, Answers, Look, WayAbout};
 use wick_router::machine::Machine;
+use wick_router::programs::iw;
 use wick_router::Concept;
 
 /// The most bytes of answers kept at once. On the recorded board every
 /// job's look together is about 135 KB of different answers; the cap
 /// leaves room for a busy firewall's rules and a full scan of the air.
 pub const ANSWERS_KEPT_MOST: usize = 2 * 1024 * 1024;
+
+/// How long a page may show the last survey's networks after the kernel
+/// forgot them (W-3): long enough to read the channel ranking and choose,
+/// short enough that the air it describes is still the air around.
+pub const SURVEY_KEPT: Duration = Duration::from_secs(5 * 60);
 
 /// How fresh an answer must be for a look to take it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +95,9 @@ struct Kept {
     generation: u64,
     /// The last round given out ([`Said::round`]).
     rounds: u64,
+    /// The last survey of each radio that named networks (W-3). A change
+    /// does not forget it: it is about the air, which wick does not set.
+    last_survey: BTreeMap<Look, Heard>,
 }
 
 /// One kept question, for the state view: what was asked, how large its
@@ -134,11 +149,25 @@ impl Said {
             return (Arc::new(Answer::Failed(refused)), asking.now);
         }
         if let Some(found) = self.kept_answer(look, asker, asking) {
-            return found;
+            return self.or_last_survey(look, found, asking);
         }
         let answer = Arc::new(machine.look(way, look));
         self.remember(look, &answer, asker, asking);
-        (answer, asking.now)
+        self.or_last_survey(look, (answer, asking.now), asking)
+    }
+
+    /// For a page, an empty survey is answered by the last one that named
+    /// networks, while it is younger than [`SURVEY_KEPT`] (W-3).
+    fn or_last_survey(&self, look: &Look, said: (Arc<Answer>, Duration), asking: Asking) -> (Arc<Answer>, Duration) {
+        let empty = matches!(said.0.as_ref(), Answer::Text(text) if text.trim().is_empty());
+        if !empty || !matches!(asking.fresh, Fresh::Within(_)) || !is_a_survey(look) {
+            return said;
+        }
+        let kept = lock(&self.kept);
+        match kept.last_survey.get(look) {
+            Some(heard) if asking.now.saturating_sub(heard.when) < SURVEY_KEPT => (Arc::clone(&heard.answer), heard.when),
+            _ => said,
+        }
     }
 
     fn kept_answer(&self, look: &Look, asker: &'static str, asking: Asking) -> Option<(Arc<Answer>, Duration)> {
@@ -172,6 +201,13 @@ impl Said {
             askers.extend(old.askers.into_iter().filter(|a| *a != asker));
         }
         kept.bytes += size(answer);
+        if is_a_survey(look) && matches!(answer.as_ref(), Answer::Text(text) if !text.trim().is_empty()) {
+            let heard = Heard { answer: Arc::clone(answer), when: asking.now, round, askers: askers.clone() };
+            if let Some(old) = kept.last_survey.insert(look.clone(), heard) {
+                kept.bytes = kept.bytes.saturating_sub(size(&old.answer));
+            }
+            kept.bytes += size(answer);
+        }
         kept.answers.insert(look.clone(), Heard { answer: Arc::clone(answer), when: asking.now, round, askers });
         while kept.bytes > self.most_bytes {
             let Some(oldest) = kept.answers.iter().min_by_key(|(_, heard)| heard.when).map(|(look, _)| look.clone()) else { break };
@@ -186,13 +222,21 @@ impl Said {
     pub fn forget(&self) {
         let mut kept = lock(&self.kept);
         kept.answers.clear();
-        kept.bytes = 0;
+        kept.bytes = kept.last_survey.values().map(|h| size(&h.answer)).sum();
         kept.generation = kept.generation.wrapping_add(1);
     }
 
-    /// Let go of every answer read `longest` ago or more: no look takes it.
+    /// Let go of every answer read `longest` ago or more (a survey after
+    /// [`SURVEY_KEPT`]): no look takes it.
     pub fn let_go(&self, now: Duration, longest: Duration) {
         let mut kept = lock(&self.kept);
+        let surveys: Vec<Look> =
+            kept.last_survey.iter().filter(|(_, h)| now.saturating_sub(h.when) >= SURVEY_KEPT).map(|(l, _)| l.clone()).collect();
+        for look in surveys {
+            if let Some(gone) = kept.last_survey.remove(&look) {
+                kept.bytes = kept.bytes.saturating_sub(size(&gone.answer));
+            }
+        }
         let old: Vec<Look> = kept.answers.iter().filter(|(_, h)| now.saturating_sub(h.when) >= longest).map(|(l, _)| l.clone()).collect();
         for look in old {
             if let Some(gone) = kept.answers.remove(&look) {
@@ -267,6 +311,14 @@ impl LookOrder {
             answer
         });
         Looked { copy: self.copy, answers, when, generation: asking.generation() }
+    }
+}
+
+/// Is this question a radio's last survey (`iw dev <radio> scan dump`)?
+fn is_a_survey(look: &Look) -> bool {
+    match look {
+        Look::Command { args, .. } => args.get(1).is_some_and(|radio| *look == iw::survey(radio)),
+        _ => false,
     }
 }
 
@@ -385,6 +437,55 @@ mod tests {
         said.forget();
         let _ = said.ask(&machine, &reader(), &file(1), "late", before);
         assert_eq!(said.bytes(), 0, "a look begun before the change keeps nothing");
+    }
+
+    /// A radio that heard two networks in its survey, then (as the kernel
+    /// forgets them about 30 s later) nothing.
+    #[derive(Default)]
+    struct Air {
+        asked: AtomicUsize,
+    }
+
+    const HEARD: &str = "BSS 02:00:00:00:00:01(on wlan0)\n\tSSID: Next door\nBSS 02:00:00:00:00:02(on wlan0)\n\tSSID: Upstairs\n";
+
+    impl Machine for Air {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, _: &WayAbout, _: &Look) -> Answer {
+            let first = self.asked.fetch_add(1, Ordering::SeqCst) == 0;
+            Answer::Text(if first { HEARD } else { "" }.to_string())
+        }
+        fn run(&self, _: &WayAbout, _: &Command) -> Result<String, String> {
+            Err("this machine only answers".into())
+        }
+        fn has(&self, _: &Thing) -> bool {
+            true
+        }
+    }
+
+    /// W-3: the neighbours a survey heard stay on the page for
+    /// SURVEY_KEPT after the kernel forgot them, with when they were heard;
+    /// a plan reads the air as it is, and a change does not lose them.
+    #[test]
+    fn the_last_survey_stays_on_a_page_after_the_kernel_forgets_it() {
+        let (air, said) = (Air::default(), Said::new(1000));
+        let way = WayAbout { reads: &[iw::READ_SURVEY], ..reader() };
+        let page = |at: u64| said.asking(secs(at), Fresh::Within(secs(2)));
+        let survey = iw::survey("wlan0");
+        let heard = |answer: &Answer| matches!(answer, Answer::Text(text) if text.contains("Next door"));
+        let (first, _) = said.ask(&air, &way, &survey, "wireless-network", page(1));
+        assert!(heard(&first));
+        said.forget();
+        let (later, when) = said.ask(&air, &way, &survey, "wireless-network", page(40));
+        assert!(heard(&later), "40 s on, the page still shows the neighbours");
+        assert_eq!(when, secs(1), "with when they were heard");
+        let plan = said.asking(secs(41), Fresh::Round(said.round()));
+        let (now, _) = said.ask(&air, &way, &survey, "wireless-network", plan);
+        assert!(!heard(&now), "a plan reads the air as it is");
+        said.let_go(secs(1) + SURVEY_KEPT, secs(2));
+        let (gone, _) = said.ask(&air, &way, &survey, "wireless-network", page(1 + SURVEY_KEPT.as_secs()));
+        assert!(!heard(&gone), "after SURVEY_KEPT the page says what the kernel says");
     }
 
     #[test]
