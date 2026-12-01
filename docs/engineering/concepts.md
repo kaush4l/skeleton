@@ -184,12 +184,16 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | reset | erases wick's own stores after the owner types the word | `reset::erase` | `server/src/reset.rs` |
 | secrets | random bytes, tokens, Argon2id hashes, the journal's key and chain | `secrets::token`, `secrets::hash`, `secrets::verify`, `secrets::journal_key`, `secrets::keyed_chain` | `server/src/secrets.rs` |
 
-**The MCP tools.**
+**The MCP tools.** A token's scope lets it call its own tools and those of the scopes
+below it (`mcp::scope_needed`). So a `read` token may also run the auto check, which
+sends a ping and a name lookup: `read` means "changes nothing", not "sends nothing".
 
 | Tool | Scope needed | Does | Lifecycle call |
 |---|---|---|---|
 | `look` | read | lists the jobs, or one job's page as text, its form keys, its ways and what was read | `Wick::look_first`, `Lifecycle::look` |
+| `check` | read | runs the auto check once: read-only tests, one ping to the next router and one name lookup; journaled; one run at a time | `auto_check::run_in_server` |
 | `propose` | plan | the same checks and plan as a person; the reply lists each step's impact and commands | `Lifecycle::propose` |
+| `import_dd_wrt` | plan | reads DD-WRT's `nvram show` text and makes one plan per job, as if `propose` were called for each; nothing runs | `dropin::for_agent` |
 | `apply` | apply | runs a low-impact plan the same token proposed; a high-impact one waits for the owner | `Lifecycle::apply` |
 | `keep` | apply | keeps a low-impact change the same token applied | `Lifecycle::keep` |
 | `undo` | apply | undoes a change the same token applied | `Lifecycle::undo` |

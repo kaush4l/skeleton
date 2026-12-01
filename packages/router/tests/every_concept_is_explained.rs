@@ -1066,6 +1066,31 @@ fn the_glossary_lists_every_mcp_tool_and_scope() {
     assert!(stale.is_empty(), "{}", stale.join("\n"));
 }
 
+/// The engineer's manual's MCP table (DOC-25) has one row per tool
+/// `scope_needed` knows, each with that tool's scope, and nothing more.
+#[test]
+fn the_engineers_mcp_table_lists_every_tool_with_its_scope() {
+    let tools = mcp_tools();
+    let page = read(INDEX);
+    let Some(table) = between(&page, "**The MCP tools.**", "**The routes.**") else {
+        panic!("{INDEX} needs its \"**The MCP tools.**\" table before \"**The routes.**\"")
+    };
+    let rows: Vec<&str> = table.lines().filter(|l| l.starts_with("| `")).collect();
+    for (tool, scope) in &tools {
+        let row = rows.iter().find(|r| r.starts_with(&format!("| `{tool}` |"))).copied().unwrap_or_default();
+        assert!(
+            row.starts_with(&format!("| `{tool}` | {scope} |")),
+            "{INDEX}'s MCP table needs a row \"| `{tool}` | {scope} |\"; it has: {row}"
+        );
+    }
+    assert_eq!(rows.len(), tools.len(), "{INDEX}'s MCP table has a row for each of the {} tools and no other", tools.len());
+    let chapter = read("docs/manual/admin-access.md");
+    let scopes = section(&chapter, "What it may do").unwrap_or_default();
+    for (tool, _) in &tools {
+        assert!(scopes.contains(&format!("`{tool}`")), "the admin access chapter's \"What it may do\" says which scope may call `{tool}`");
+    }
+}
+
 /// Every fenced Rust block in the course quotes its file exactly (DOC-12):
 /// each of its lines is in the file the lesson last linked to before it.
 #[test]
