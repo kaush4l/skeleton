@@ -123,8 +123,9 @@ impl Options {
 }
 
 /// The journal's plan word for a line that records a change root made
-/// (or tried to): never dropped when the journal is full, unlike the "-"
-/// of a refusal (round-3 judging WB3-07).
+/// (or tried to): a change line, never dropped when the journal is full,
+/// where a refusal's "-" is a door line, written into half the reserve
+/// (round-3 judging WB3-07; journal `Kind`).
 const CHANGE: &str = "root";
 
 /// Every way the helper will act for: every built job's ways, and wickd's
