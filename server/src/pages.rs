@@ -30,7 +30,7 @@ use std::net::IpAddr;
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{approval_banner, keep_banner, lifecycle_screen, message_screen, overview_screen};
-use wick_core::{Action, Field, FieldKind, Impact, Node, Status};
+use wick_core::{Action, Field, FieldKind, Impact, Node, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
 use wick_router::machine::bytes_from_kib;
 use wick_router::{journal, registry};
@@ -195,11 +195,12 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
     }
 }
 
-/// The card of facts only wickd knows, for the three jobs that have one.
+/// The card of facts only wickd knows, for a job whose declaration asks for
+/// one (`About::wickd.card`): the server names no job itself.
 fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) -> Option<Node<Action>> {
-    match job {
-        "admin-access" => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
-        "system" => {
+    match life.concept(job)?.about().wickd.card? {
+        WickdCard::Logins => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
+        WickdCard::JournalChain => {
             let limit = u64::try_from(bytes_from_kib(wick.parameter(&journal::JOURNAL_MOST))).unwrap_or(u64::MAX);
             let facts = life.journal_chain(limit).map(|(found, files)| ChainFacts {
                 checked: found.checked,
@@ -210,7 +211,7 @@ fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) 
             });
             Some(system::chain_card(facts.as_ref()))
         }
-        "schedules" => {
+        WickdCard::TimetableApprovals => {
             let recent: Vec<String> = life
                 .recent(JOURNAL_LINES_SEARCHED)
                 .into_iter()
@@ -221,7 +222,6 @@ fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) 
             life.clear_schedule_note();
             Some(card)
         }
-        _ => None,
     }
 }
 

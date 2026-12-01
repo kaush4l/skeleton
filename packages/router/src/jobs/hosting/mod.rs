@@ -45,6 +45,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_SERVICES, UPDATE_SECONDS],
     guide: include_str!("../../../../../docs/manual/hosting.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const MOST_SERVICES: Parameter = Parameter {

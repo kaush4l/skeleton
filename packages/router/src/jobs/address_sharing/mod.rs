@@ -46,6 +46,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[],
     guide: include_str!("../../../../../docs/manual/address-sharing.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::FirewallTable { table_file: wick_table::TABLE.file },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 /// How long a router must remember a quiet TCP conversation at least:

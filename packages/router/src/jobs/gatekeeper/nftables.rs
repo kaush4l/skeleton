@@ -41,10 +41,53 @@ use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{ip, nmcli, ss};
 
 pub const TABLE: OwnTable = OwnTable {
-    name: "wick_gatekeeper",
+    name: crate::firewall::GUARD_TABLE,
     file: "/etc/wick/nftables/wick_gatekeeper.nft",
     check_file: "/etc/wick/nftables/wick_gatekeeper.check",
 };
+
+/// Where the fail-closed table is written at boot before it is loaded. Not
+/// `*.nft`, so nothing loads it by accident.
+pub const FAIL_CLOSED_FILE: &str = "/etc/wick/nftables/wick_gatekeeper.fail-closed";
+
+/// The fail-closed table: what `wickd apply-kept` loads at boot when the
+/// gatekeeper's kept file is there but will not load (docs/standard.md
+/// B-02: the router ends blocking, not open). It does not know the owner's
+/// zones, so it lets in only what keeps the owner in and the router
+/// working: loopback, the home bridge `br-wick` (wick's own name for it)
+/// and Tailscale (`tailscale0`, and its door on any connection), replies,
+/// the router's own DHCP and DHCPv6 replies, and the ICMP and ICMPv6
+/// messages RFC 4890 says must pass. Home devices keep the internet; nothing
+/// new comes in. It has the same table's name, so the owner's next apply
+/// replaces it in one step.
+pub const FAIL_CLOSED: &str = "\
+# Written by wickd at boot (gatekeeper): the fail-closed table, because the kept gatekeeper file would not load.
+# It lets in only loopback, the home bridge br-wick and Tailscale. Fix the gatekeeper on its page, then apply.
+table inet wick_gatekeeper
+delete table inet wick_gatekeeper
+table inet wick_gatekeeper {
+\tchain input {
+\t\ttype filter hook input priority filter; policy drop;
+\t\tiifname \"lo\" accept comment \"the router talking to itself\"
+\t\tct state invalid drop comment \"broken packets that belong to no conversation\"
+\t\tct state { established, related } accept comment \"replies to conversations already allowed\"
+\t\tiifname { \"br-wick\", \"tailscale0\" } accept comment \"fail-closed: only the home bridge and Tailscale may reach the router\"
+\t\tudp sport 67 udp dport 68 accept comment \"DHCP replies that give the router its own address\"
+\t\tip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment \"DHCPv6 replies for the router itself\"
+\t\ticmp type { destination-unreachable, time-exceeded, parameter-problem } limit rate 1000/second accept comment \"error messages IPv4 needs\"
+\t\ticmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } limit rate 1000/second accept comment \"error messages IPv6 needs (RFC 4890)\"
+\t\ticmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept comment \"neighbour discovery, from the link itself only (RFC 4861)\"
+\t\tip6 saddr fe80::/10 icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept comment \"multicast listener discovery on the link\"
+\t\tudp dport 41641 accept comment \"Tailscale's own door\"
+\t}
+\tchain forward {
+\t\ttype filter hook forward priority filter; policy drop;
+\t\tct state invalid drop comment \"broken packets that belong to no conversation\"
+\t\tct state { established, related } accept comment \"replies to conversations already allowed\"
+\t\tiifname \"br-wick\" accept comment \"fail-closed: home devices keep the internet, nothing new comes in\"
+\t}
+}
+";
 
 pub const WAY: WayAbout = WayAbout {
     job: "gatekeeper",
@@ -72,6 +115,11 @@ pub const WAY: WayAbout = WayAbout {
         Change::high(
             Allow::Program { program: "nft", args: &["destroy", "table", "inet", TABLE.name] },
             "removes the gatekeeper: the router's own doors are open to the uplink again",
+        ),
+        Change::high(Allow::File { path: FAIL_CLOSED_FILE }, "writes the fail-closed table, used at boot only when the kept rules will not load"),
+        Change::high(
+            Allow::Program { program: "nft", args: &["-f", FAIL_CLOSED_FILE] },
+            "loads the fail-closed table at boot: only home and Tailscale reach the router until the owner fixes the gatekeeper",
         ),
     ],
     needs: &[Need { thing: Thing::Program("nft"), why: "loads and reads the firewall's tables", install: "apt install nftables" }],

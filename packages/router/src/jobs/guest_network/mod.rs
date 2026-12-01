@@ -55,6 +55,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[],
     guide: include_str!("../../../../../docs/manual/guest-network.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::FirewallTable { table_file: nftables::TABLE.file },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 /// The guest bridge's name when the settings name none.

@@ -1,21 +1,32 @@
-# Put back, once at boot, what the owner kept (wickd apply-kept,
-# server/src/boot.rs): firewall tables, queues, road rules, a shared road,
-# the access point. It runs after the firewall's own boot file and the
-# network, and before wickd serves any page. Install:
-#   cp wick-apply-kept.service /etc/systemd/system/
-#   systemctl enable wick-apply-kept.service
-# It does nothing unless wickd.json says "mode": "apply".
+# Put back, at boot and before the network comes up, the firewall the owner
+# kept (wickd apply-kept, stage "before-network", server/src/boot.rs): the
+# gatekeeper's table first, then every other wick table, each loaded from
+# its kept file in /etc/wick/nftables/. If the gatekeeper's kept file will
+# not load, a fail-closed table is loaded instead. NetworkManager (and so
+# forwarding and every connection) starts only after this has finished, so
+# the router is never up without its firewall (docs/standard.md B-02).
+# Install (with wick-apply-kept-network.service):
+#   cp wick-apply-kept.service wick-apply-kept-network.service /etc/systemd/system/
+#   systemctl enable wick-apply-kept.service wick-apply-kept-network.service
+# It does nothing unless wickd.json says "mode": "apply". wick's tables do
+# not need nftables.service or an include line in /etc/nftables.conf.
 [Unit]
-Description=wick-router: put back the settings the owner kept
-After=nftables.service NetworkManager.service network-online.target
-Wants=network-online.target
-Before=wickd.service
+Description=wick-router: load the firewall the owner kept, before the network
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+# Nothing is kept before the first wickd start writes the settings files;
+# skipping it then also keeps wickd from adopting settings before the network.
+ConditionPathExists=/etc/wick/gatekeeper.json
 
 [Service]
 Type=oneshot
+Environment=WICK_BOOT_STAGE=before-network
 ExecStart=/usr/local/bin/wickd apply-kept --settings /etc/wick
-# One plan at a time, each with wickd's command time limit; give it room.
-TimeoutStartSec=300
+# Loading a few files is quick; a stuck boot must not wait long for it.
+TimeoutStartSec=60
 
 [Install]
 WantedBy=multi-user.target

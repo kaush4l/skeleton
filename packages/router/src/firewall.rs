@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::net::{parse_port, Cidr, IfName};
 use crate::programs::ip::Interface;
+use crate::programs::nft::Ruleset;
 
 /// The port sshd listens on unless told otherwise (IANA "ssh", RFC 4251).
 pub const SSH_PORT: u16 = 22;
@@ -243,6 +244,27 @@ impl Protocol {
             Protocol::Both => format!("meta l4proto {{ tcp, udp }} th dport {ports}"),
         }
     }
+}
+
+/// The router's guard table: `table inet wick_gatekeeper`, the
+/// gatekeeper's own. Jobs that must know whether the router is guarded
+/// (the IPv6 job before it hands out addresses, wickd at boot) read the
+/// running rules for it: a machine fact (architecture A23), never the
+/// gatekeeper's settings.
+pub const GUARD_TABLE: &str = "wick_gatekeeper";
+
+/// Does wick's guard run now, turning away what no rule lets in, for IPv4
+/// and IPv6 alike? Yes when `table inet wick_gatekeeper` is loaded with an
+/// `input` and a `forward` base chain whose policy is drop (one `inet`
+/// table holds both families, so IPv6 is guarded exactly when IPv4 is).
+pub fn guards_inbound(ruleset: &Ruleset) -> bool {
+    let drops = |hook: &str| {
+        ruleset
+            .chains
+            .iter()
+            .any(|c| c.family == "inet" && c.table == GUARD_TABLE && c.hook.as_deref() == Some(hook) && c.policy.as_deref() == Some("drop"))
+    };
+    ruleset.has_table("inet", GUARD_TABLE) && drops("input") && drops("forward")
 }
 
 /// The interface that holds this address, if any (`ip -j addr`).

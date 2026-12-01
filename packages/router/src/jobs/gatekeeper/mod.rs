@@ -73,6 +73,14 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[TUNNEL_PORT, ICMP_RATE, SYN_RATE, SYN_BURST],
     guide: include_str!("../../../../../docs/manual/gatekeeper.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::Guard {
+            table_file: nftables::TABLE.file,
+            fail_closed_file: nftables::FAIL_CLOSED_FILE,
+            fail_closed: nftables::FAIL_CLOSED,
+        },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const TUNNEL_PORT: Parameter = Parameter {

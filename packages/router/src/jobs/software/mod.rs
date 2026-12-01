@@ -56,6 +56,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_PER_UPGRADE, MOST_SHOWN],
     guide: include_str!("../../../../../docs/manual/software.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const MOST_PER_UPGRADE: Parameter = Parameter {

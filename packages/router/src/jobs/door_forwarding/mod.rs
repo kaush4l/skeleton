@@ -56,6 +56,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_DOORS],
     guide: include_str!("../../../../../docs/manual/door-forwarding.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::FirewallTable { table_file: nftables::TABLE.file },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const MOST_DOORS: Parameter = Parameter {

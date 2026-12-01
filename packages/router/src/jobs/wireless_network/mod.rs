@@ -44,6 +44,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_DEVICES, BEACON_INTERVAL, DTIM_PERIOD],
     guide: include_str!("../../../../../docs/manual/wireless-network.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::PlannedAgain { why: "whether the access point is on: hostapd's unit may not start by itself" },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 /// hostapd `max_num_sta`.

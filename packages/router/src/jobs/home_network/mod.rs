@@ -45,6 +45,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[WIDEST_HOME],
     guide: include_str!("../../../../../docs/manual/home-network.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const WIDEST_HOME: Parameter = Parameter {

@@ -57,6 +57,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[LARGEST_DOWNLOAD, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES],
     guide: include_str!("../../../../../docs/manual/blocklist.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const LARGEST_DOWNLOAD: Parameter = Parameter {

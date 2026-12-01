@@ -71,6 +71,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_BACKUPS, LARGEST_BACKUP, SHORTEST_PASSPHRASE],
     guide: include_str!("../../../../../docs/manual/backup.md"),
     source: file!(),
+    wickd: wick_core::FromWickd { after_keep: wick_core::AfterKeep::LoadRestoredSettings, ..wick_core::FromWickd::NOTHING },
 };
 
 pub const MOST_BACKUPS: Parameter = Parameter {

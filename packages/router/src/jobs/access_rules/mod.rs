@@ -47,6 +47,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_RULES],
     guide: include_str!("../../../../../docs/manual/access-rules.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::FirewallTable { table_file: nftables::TABLE.file },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const MOST_RULES: Parameter = Parameter {

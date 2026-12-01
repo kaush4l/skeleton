@@ -50,6 +50,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_PEERS],
     guide: include_str!("../../../../../docs/manual/tunnel.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const MOST_PEERS: Parameter = Parameter {

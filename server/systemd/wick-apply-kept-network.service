@@ -1,0 +1,22 @@
+# Put back, once the network is up, the rest of what the owner kept (wickd
+# apply-kept, stage "after-network", server/src/boot.rs): roads, road
+# rules, the shared road, queues, the access point. Each is planned from
+# its kept settings and what differs is applied and kept, journaled as
+# "wickd at boot". The firewall went up before the network
+# (wick-apply-kept.service). Install it with that unit (see there).
+# It does nothing unless wickd.json says "mode": "apply".
+[Unit]
+Description=wick-router: put back the roads and queues the owner kept
+After=wick-apply-kept.service NetworkManager.service network-online.target
+Wants=network-online.target
+Before=wickd.service
+
+[Service]
+Type=oneshot
+Environment=WICK_BOOT_STAGE=after-network
+ExecStart=/usr/local/bin/wickd apply-kept --settings /etc/wick
+# One plan at a time, each with wickd's command time limit; give it room.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

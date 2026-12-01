@@ -65,6 +65,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[NAMES_REMEMBERED, MOST_SERVERS, MOST_LOCAL_NAMES, MOST_EXCEPTIONS],
     guide: include_str!("../../../../../docs/manual/name-lookup.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const NAMES_REMEMBERED: Parameter = Parameter {

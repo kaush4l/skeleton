@@ -49,6 +49,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[ANNOUNCE_EVERY, ADDRESS_LIFETIME],
     guide: include_str!("../../../../../docs/manual/ipv6.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 /// dnsmasq's `ra-param` interval; RFC 4861 allows a MaxRtrAdvInterval of 4

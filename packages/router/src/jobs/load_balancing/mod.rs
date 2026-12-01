@@ -48,6 +48,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[FIRST_COST, COST_STEP, SHARED_COST, CHECK_SECONDS],
     guide: include_str!("../../../../../docs/manual/load-balancing.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::PlannedAgain { why: "the shared road and the multipath hash setting live in the kernel" },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const FIRST_COST: Parameter = Parameter {
