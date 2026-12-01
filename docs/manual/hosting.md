@@ -255,11 +255,19 @@ A public name is one high-impact step per record:
 
 ```
 write /etc/wick-hosting/ddns.curl      (mode 0600: it holds the token)
-curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt
+curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
 ```
 
 and, with an IPv6 record, the same with `/etc/wick-hosting/ddns6.curl`,
-`--ipv6` and `/var/lib/wick-hosting/ddns6-answer.txt`.
+`--ipv6`, `/var/lib/wick-hosting/ddns6-answer.txt` and `ddns6-status.txt`.
+
+`--write-out` keeps the answer's HTTP status in a file of its own (curl 8.3
+or newer; Ubuntu 24.04 has 8.5). A provider that refuses by status alone,
+with no word in its answer (deSEC's 401 for a wrong token), is read as
+stop too: any 4xx but 408 and 429. A 408, a 429 or a 5xx is the
+provider's own trouble, so wick waits. A word in the answer decides over
+the status. An older curl writes no status file (it prints the words it
+does not know), and only the answer's words are read.
 
 curl runs as root, and an option in its file wins over the command line
 (an `output` line would send the answer anywhere root may write). So the

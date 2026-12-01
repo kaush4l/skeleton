@@ -19,7 +19,7 @@
 //! for deSEC, the user and token), and runs
 //!
 //! ```text
-//! curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --fail --silent --show-error --max-time <s> --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt
+//! curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --fail --silent --show-error --max-time <s> --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
 //! ```
 //!
 //! `--disable` first, so no other curl configuration is read; `--proto
@@ -67,6 +67,13 @@ const CONFIG6: &str = "/etc/wick-hosting/ddns6.curl";
 /// Where curl writes the provider's answer to each request.
 const ANSWER: &str = "/var/lib/wick-hosting/ddns-answer.txt";
 const ANSWER6: &str = "/var/lib/wick-hosting/ddns6-answer.txt";
+/// Where curl writes the HTTP status of each answer (`--write-out
+/// %output{<file>}%{http_code}`, curl 8.3 or newer): a provider that
+/// refuses by status alone (deSEC's 401) has no word in its body to read
+/// (round-5 K-69). An older curl writes no such file, and only the body is
+/// read, as before.
+const STATUS: &str = "/var/lib/wick-hosting/ddns-status.txt";
+const STATUS6: &str = "/var/lib/wick-hosting/ddns6-status.txt";
 /// What curl says it is (No-IP asks every client to name itself). Fixed,
 /// so a new wickd never changes the request a schedule approved.
 const USER_AGENT: &str = "wick-router-hosting/1";
@@ -90,6 +97,8 @@ const CURL_V4: &[&str] = &[
     "--create-dirs",
     "--output",
     ANSWER,
+    "--write-out",
+    "%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}",
 ];
 const CURL_V6: &[&str] = &[
     "--disable",
@@ -107,10 +116,14 @@ const CURL_V6: &[&str] = &[
     "--create-dirs",
     "--output",
     ANSWER6,
+    "--write-out",
+    "%output{/var/lib/wick-hosting/ddns6-status.txt}%{http_code}",
 ];
 
 /// Each record's request: its family, curl file, words and answer file.
 const REQUESTS: [(Family, &str, &[&str], &str); 2] = [(Family::V4, CONFIG, CURL_V4, ANSWER), (Family::V6, CONFIG6, CURL_V6, ANSWER6)];
+/// Each request's status file, in [`REQUESTS`]' order.
+const STATUSES: [&str; 2] = [STATUS, STATUS6];
 /// The most of the provider's answer the page shows.
 const ANSWER_SHOWN: usize = 80;
 /// The mesh VPN interface on the board (Tailscale).
@@ -145,6 +158,8 @@ pub const WAY: WayAbout = WayAbout {
         nft::READ_RULESET,
         Allow::File { path: ANSWER },
         Allow::File { path: ANSWER6 },
+        Allow::File { path: STATUS },
+        Allow::File { path: STATUS6 },
         Allow::Program { program: "stat", args: &["--format=%Y", ANSWER] },
         Allow::Program { program: "stat", args: &["--format=%Y", ANSWER6] },
         date::READ_UTC_NOW,
@@ -233,11 +248,23 @@ impl Way<Hosting> for NmDnsmasqCurl {
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
         looks.extend(
-            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, CONFIG6, ANSWER, ANSWER6, hostname::FILE, DOORS_FILE]
-                .into_iter()
-                .chain([crate::net::ADMIN_NAMES_FILE])
-                .map(Look::file)
-                .chain([ip::routes_v4(), nft::ruleset(), stat::modified(ANSWER), stat::modified(ANSWER6), date::utc_now()]),
+            [
+                HOSTS_FILE,
+                NAME_LOOKUP_HOSTS,
+                NAME_LOOKUP_DROP_IN,
+                CONFIG,
+                CONFIG6,
+                ANSWER,
+                ANSWER6,
+                STATUS,
+                STATUS6,
+                hostname::FILE,
+                DOORS_FILE,
+            ]
+            .into_iter()
+            .chain([crate::net::ADMIN_NAMES_FILE])
+            .map(Look::file)
+            .chain([ip::routes_v4(), nft::ruleset(), stat::modified(ANSWER), stat::modified(ANSWER6), date::utc_now()]),
         );
         looks
     }
@@ -400,12 +427,14 @@ fn provider_answers(answers: &Answers) -> Vec<Answered> {
     let now = answers.text(&date::utc_now()).and_then(stat::seconds_since_1970);
     REQUESTS
         .iter()
-        .filter_map(|(family, _, _, path)| {
+        .zip(STATUSES)
+        .filter_map(|((family, _, _, path), status)| {
             let text = answers.text(&Look::file(path))?;
+            let status = answers.text(&Look::file(status)).and_then(|code| code.trim().parse().ok());
             let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
             let changed = answers.text(&stat::modified(path)).and_then(stat::parse_modified);
             let age_seconds = now.zip(changed).map(|(now, at)| now.saturating_sub(at));
-            Some(Answered { family: *family, said: read_answer(first, ANSWER_SHOWN), age_seconds })
+            Some(Answered { family: *family, said: read_answer(first, status, ANSWER_SHOWN), age_seconds })
         })
         .collect()
 }
@@ -633,7 +662,7 @@ mod tests {
         let curl = step.commands[1].shown();
         assert_eq!(
             curl,
-            "curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt"
+            "curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'"
         );
         for shown in step.commands.iter().map(|c| format!("{} {c:?} {}", c.shown(), c.short())) {
             assert!(!shown.contains(TOKEN));
@@ -824,6 +853,31 @@ mod tests {
         let mut fixed = DYNDNS2;
         fixed[4] = ("token", "another-token-1234");
         assert!(propose(&on(&board, &said), &[&fixed[..], &[("update_now", "on")]].concat()).is_ready());
+    }
+
+    /// K-69: a refusal the provider gives by its HTTP status alone (deSEC's
+    /// 401 for a wrong token, no dyndns2 word in the body) stops repeats
+    /// too; a 429 or a 5xx asks to wait.
+    #[test]
+    fn a_refusal_by_status_alone_is_not_sent_again() {
+        let board = Simulated::new();
+        let first = propose(&on(&board, &[]), &DYNDNS2);
+        let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
+        assert!(crate::applier::apply(&board, &journal, &pending, "p-hosting", &WAY, first.plan()).is_ok());
+        let curl = first.plan().steps.iter().flat_map(|s| s.commands.iter()).map(Command::shown).find(|c| c.starts_with("curl "));
+        assert!(curl.is_some_and(|c| c.ends_with("--write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'")));
+        for (words, status) in [(CURL_V4, STATUS), (CURL_V6, STATUS6)] {
+            assert!(words.contains(&format!("%output{{{status}}}%{{http_code}}").as_str()), "the status goes to {status}");
+        }
+        let said = [
+            (Look::file(ANSWER), Answer::Text("{\"detail\": \"Invalid token.\"}\n".into())),
+            (Look::file(STATUS), Answer::Text("401".into())),
+        ];
+        let again = propose(&on(&board, &said), &[&DYNDNS2[..], &[("update_now", "on")]].concat());
+        assert!(again.problems().iter().any(|p| p.says.contains("said stop") && p.says.contains("HTTP 401")), "{:?}", again.problems());
+        let busy = [(Look::file(ANSWER), Answer::Text("slow down\n".into())), (Look::file(STATUS), Answer::Text("429".into()))];
+        let later = propose(&on(&board, &busy), &[&DYNDNS2[..], &[("update_now", "on")]].concat());
+        assert!(later.problems().iter().any(|p| p.says.contains("trouble of its own")), "{:?}", later.problems());
     }
 
     /// F-20: after the provider's own trouble, wick waits.
