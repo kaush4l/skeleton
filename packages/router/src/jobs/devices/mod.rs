@@ -31,7 +31,7 @@
 pub mod neighbours;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::journal::utc_timestamp;
 use crate::net::Mac;
@@ -111,6 +111,9 @@ pub const MOST_WAKES: usize = 16;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     pub devices: Vec<Device>,
+    /// The neighbour table was read: only then is a count of devices a
+    /// fact (BD-05).
+    pub neighbours_read: bool,
     /// Neighbours on networks that are not the home network (the uplink,
     /// containers): counted, not listed.
     pub elsewhere: usize,
@@ -197,6 +200,54 @@ impl Job for Devices {
     fn check_file(&self, s: &Settings) -> Vec<Problem> {
         s.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the devices page measures now: how many devices are at
+/// home, how many by kind (on the Wi-Fi, on a cable, with a made-up
+/// hardware address), how many gave a name, the weakest Wi-Fi signal, and
+/// the neighbours on other networks. Without the neighbour table, no count
+/// is a fact.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let unread = || Reading::Unknown("the neighbour table could not be read".into());
+    let count = |n: usize| if seen.neighbours_read { Reading::Count(u64::try_from(n).unwrap_or(u64::MAX)) } else { unread() };
+    let on_wifi = seen.devices.iter().filter(|d| d.wifi.is_some()).count();
+    let weakest = match seen.devices.iter().filter_map(|d| d.signal_dbm).min() {
+        Some(dbm) => Reading::Dbm(dbm),
+        None => Reading::State { words: "no device on the Wi-Fi".into(), good: None },
+    };
+    vec![
+        Metric::new("devices", "Devices at home", "hosts (neighbours, Wi-Fi stations, leases)", count(seen.devices.len())),
+        Metric::new("devices_on_wifi", "On the Wi-Fi", "associated stations", Reading::Count(u64::try_from(on_wifi).unwrap_or(u64::MAX))),
+        Metric::new(
+            "devices_on_cable",
+            "On a cable or another way",
+            "hosts not associated to an access point",
+            count(seen.devices.len() - on_wifi),
+        ),
+        Metric::new(
+            "devices_private_address",
+            "With a made-up hardware address",
+            "locally administered (randomised) MAC",
+            count(seen.devices.iter().filter(|d| d.private).count()),
+        ),
+        Metric::new(
+            "devices_named",
+            "That gave a name",
+            "DHCP host names",
+            count(seen.devices.iter().filter(|d| d.name.is_some()).count()),
+        ),
+        Metric::new("weakest_signal", "Weakest Wi-Fi signal", "lowest station RSSI", weakest),
+        Metric::new(
+            "neighbours_elsewhere",
+            "Neighbours on other networks",
+            "neighbours not on a home bridge (uplink, containers)",
+            count(seen.elsewhere),
+        ),
+    ]
 }
 
 /// "strong", "ok" or "weak", by the owner's cut-offs.
@@ -334,6 +385,19 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("devices"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("devices"));
+        assert!(matches!(on_board("devices_on_wifi"), Some(Reading::Count(_))));
+    }
+
+    #[test]
+    fn without_the_neighbour_table_no_count_is_a_fact() {
+        let metrics = metrics(&Seen::default());
+        assert!(matches!(&metrics[0].reading, Reading::Unknown(why) if why.contains("neighbour table")));
+    }
 
     #[test]
     fn signal_words_follow_the_owners_cut_offs() {

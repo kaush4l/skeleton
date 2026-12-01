@@ -64,7 +64,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::{Cidr, IfName};
@@ -508,6 +508,45 @@ impl Job for HomeNetwork {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the home networks measure now: the networks and how many
+/// are up, the ports in the main bridge and how many are up, the cables
+/// plugged in, the VLANs, and how many devices the main network has room
+/// for. With no interface read at all, the counts are not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    // The machine always has interfaces (lo at least): none means the
+    // interface list could not be read, so no count here means anything.
+    let read = !seen.interfaces.is_empty();
+    let known = |n: usize| if read { count(n) } else { Reading::Unknown("the router's interfaces could not be read".into()) };
+    let up = |members: &[Member]| members.iter().filter(|m| m.state == "UP").count();
+    let networks = usize::from(seen.bridge.is_some()) + seen.networks.len();
+    let networks_up = usize::from(seen.bridge.is_some()) + seen.networks.iter().filter(|n| n.active).count();
+    let room = match seen.address {
+        Some(address) if address.length() <= 30 => Reading::Count((1u64 << (32 - u32::from(address.length()))).saturating_sub(2)),
+        Some(_) => Reading::Count(0),
+        None if read => Reading::Unknown("the main bridge has no address the router could read".into()),
+        None => Reading::Unknown("the router's interfaces could not be read".into()),
+    };
+    vec![
+        Metric::new("home_networks", "Home networks", "LAN bridges (the main one and wick's others)", known(networks)),
+        Metric::new("home_networks_up", "Home networks up", "active bridge profiles", known(networks_up)),
+        Metric::new("bridge_ports", "Ports in the home network", "bridge ports (main bridge)", known(seen.members.len())),
+        Metric::new("bridge_ports_up", "Ports up", "bridge ports in state UP", known(up(&seen.members))),
+        Metric::new(
+            "cables_plugged_in",
+            "Cables plugged in",
+            "Ethernet ports with carrier (connected)",
+            known(seen.cable_ports.iter().filter(|p| p.state == "connected").count()),
+        ),
+        Metric::new("home_vlans", "Home VLANs", "802.1Q VLAN ports", known(seen.vlans.len())),
+        Metric::new("home_room", "Room for devices", "usable IPv4 host addresses on the main network", room),
+    ]
 }
 
 /// `guest 10.78.0.1/24`: a name and an address with its size.
@@ -973,6 +1012,20 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert_eq!(on_board("home_networks"), Some(Reading::Count(1)));
+        assert_eq!(on_board("home_room"), Some(Reading::Count(254)), "br-wick is a /24");
+        assert!(matches!(on_board("bridge_ports"), Some(Reading::Count(n)) if n >= 1));
+    }
+
+    #[test]
+    fn with_no_interface_read_nothing_is_counted() {
+        let metrics = metrics(&Seen::default());
+        assert!(metrics.iter().all(|m| matches!(m.reading, Reading::Unknown(_))), "{metrics:?}");
+    }
     use crate::programs::{fixture, ip};
 
     fn seen() -> Seen {

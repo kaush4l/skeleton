@@ -29,7 +29,7 @@ pub mod iproute2;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::net::{is_interface_name, Cidr};
 use crate::programs::ip::Route;
@@ -175,6 +175,9 @@ impl Road {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     pub routes: Vec<Route>,
+    /// The IPv4 and IPv6 route lists were read (each may fail alone).
+    pub read_v4: bool,
+    pub read_v6: bool,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -282,6 +285,39 @@ impl Job for RoadMap {
         }
         problems
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the road map measures now: how many roads there are, how
+/// many lead to the internet, and how many road maps hold them. When a
+/// route list could not be read, its numbers are not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let unread = match (seen.read_v4, seen.read_v6) {
+        (true, true) => None,
+        (false, true) => Some("the IPv4 roads could not be read"),
+        (true, false) => Some("the IPv6 roads could not be read"),
+        (false, false) => Some("the roads could not be read"),
+    };
+    let count = |n: usize| match unread {
+        None => Reading::Count(u64::try_from(n).unwrap_or(u64::MAX)),
+        Some(why) => Reading::Unknown(why.to_string()),
+    };
+    let mut tables: Vec<&str> = seen.routes.iter().map(Route::table).collect();
+    tables.sort_unstable();
+    tables.dedup();
+    vec![
+        Metric::new("roads", "Roads", "routes (IPv4 and IPv6, every table)", count(seen.routes.len())),
+        Metric::new(
+            "roads_out",
+            "Roads to the internet",
+            "default routes in the main table",
+            count(seen.routes.iter().filter(|r| r.is_internet_road()).count()),
+        ),
+        Metric::new("road_maps", "Road maps in use", "routing tables with routes", count(tables.len())),
+    ]
 }
 
 /// Read one line the owner typed. Plain words (`out`, `cost`) and expert
@@ -563,12 +599,26 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("roads"), Some(Reading::Count(n)) if n > 5));
+        assert!(matches!(on_board("roads_out"), Some(Reading::Count(n)) if n >= 1));
+        assert!(matches!(on_board("road_maps"), Some(Reading::Count(n)) if n >= 2), "main and local at least");
+    }
+
+    #[test]
+    fn roads_nobody_could_read_are_not_known() {
+        let metrics = metrics(&Seen { read_v4: true, ..Seen::default() });
+        assert!(metrics.iter().all(|m| matches!(&m.reading, Reading::Unknown(why) if why.contains("IPv6"))));
+    }
     use crate::programs::{fixture, ip};
 
     fn seen() -> Seen {
         let mut routes = ip::parse_routes(&fixture("ip4-route-all.json"), false).unwrap_or_default();
         routes.extend(ip::parse_routes(&fixture("ip6-route-all.json"), true).unwrap_or_default());
-        Seen { routes, source: "test".into(), notes: vec![] }
+        Seen { routes, read_v4: true, read_v6: true, source: "test".into(), notes: vec![] }
     }
 
     fn says(roads: &str, allow_internet: bool) -> String {

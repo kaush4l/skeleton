@@ -41,7 +41,7 @@ pub mod nftables;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan::is_behind_another_nat;
 use crate::firewall::{Label, Ports, Protocol, CLIENT_REPLY_PORTS};
@@ -281,6 +281,48 @@ impl Job for DoorForwarding {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers door forwarding measures now: does its table run as the
+/// doors ask, how many doors and IPv6 doors are open, whether one device
+/// gets every other knock, and the doors the router itself answers on.
+/// Without the running rules, whether the table runs is not known.
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let wanted = !s.doors.is_empty() || !s.pinholes.is_empty() || s.dmz.is_some();
+    let table = match seen.ruleset {
+        None => Reading::Unknown("the running firewall rules could not be read (it needs root)".into()),
+        Some(_) => Reading::State {
+            words: match (seen.running, wanted) {
+                (true, _) => "running",
+                (false, true) => "not running, but doors are set",
+                (false, false) => "not needed: no doors",
+            }
+            .into(),
+            good: Some(seen.running || !wanted),
+        },
+    };
+    vec![
+        Metric::new("doors_table", "Doors table", "nftables table inet wick_doors", table),
+        Metric::new("doors_open", "Doors open", "IPv4 port forwards (DNAT)", count(s.doors.len())),
+        Metric::new("ipv6_doors_open", "IPv6 doors open", "IPv6 pinholes", count(s.pinholes.len())),
+        Metric::new(
+            "every_other_knock",
+            "Every other knock goes to",
+            "DMZ host",
+            Reading::State { words: s.dmz.map_or_else(|| "nobody".to_string(), |d| d.to_string()), good: None },
+        ),
+        Metric::new(
+            "router_doors",
+            "Doors the router answers on",
+            "listening sockets reachable from the WAN",
+            count(seen.router_doors.len()),
+        ),
+    ]
 }
 
 /// `console tcp 8080 10.77.0.50:80`, `games udp 3074-3076 10.77.0.50`.
@@ -608,6 +650,19 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert_eq!(on_board("doors_open"), Some(Reading::Count(0)));
+        assert!(matches!(on_board("doors_table"), Some(Reading::State { good: Some(true), .. })), "{:?}", on_board("doors_table"));
+    }
+
+    #[test]
+    fn a_table_nobody_could_read_is_not_known() {
+        let doors = metrics(&Settings::default(), &Seen::default());
+        assert!(matches!(&doors[0].reading, Reading::Unknown(why) if why.contains("root")));
+    }
 
     fn seen() -> Seen {
         let net = |t: &str| Cidr::parse(t).unwrap_or(Cidr { address: IpAddr::V4(Ipv4Addr::UNSPECIFIED), prefix: 32 });

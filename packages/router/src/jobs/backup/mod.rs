@@ -83,8 +83,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wick_core::{
-    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Node, Parameter, Problem,
-    Status, Step, Tuning,
+    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Metric, Node, Parameter,
+    Problem, Reading, Status, Step, Tuning,
 };
 
 use crate::concept::Concept;
@@ -550,6 +550,32 @@ impl Job for Backup {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers backup measures now: the copies kept on the router, the
+/// settings files a copy would hold (and those that cannot be read), and
+/// the restored settings waiting for their job's plan. A folder that could
+/// not be listed is not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let kept = seen.kept.as_ref().map_or_else(|| Reading::Unknown("the backups folder could not be listed".into()), |k| count(k.len()));
+    let unreadable = Reading::State { words: seen.unreadable.len().to_string(), good: Some(seen.unreadable.is_empty()) };
+    vec![
+        Metric::new("copies_kept", "Copies kept on the router", "backup archives in the backups folder", kept),
+        Metric::new("settings_files", "Settings files a copy holds", "job settings files found", count(seen.files.len())),
+        Metric::new("settings_unreadable", "Settings files that cannot be read", "settings files that are not a JSON object", unreadable),
+        Metric::new("restores_waiting", "Restored settings waiting", "restored job settings awaiting a plan", count(seen.waiting.len())),
+        Metric::new(
+            "copies_sealed",
+            "Copies are sealed",
+            "encrypted with a passphrase (gpg)",
+            Reading::State { words: if seen.seals { "yes" } else { "no: secrets are left out" }.into(), good: None },
+        ),
+    ]
 }
 
 fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
@@ -1231,6 +1257,18 @@ pub fn concept() -> crate::concept::Concept {
 mod tests {
     use super::archive::{make_copy, path_text, strip, LONGEST_SETTINGS_FILE};
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("copies_kept"), Some(Reading::Count(_))), "{:?}", on_board("copies_kept"));
+        assert_eq!(on_board("restores_waiting"), Some(Reading::Count(0)));
+    }
+
+    #[test]
+    fn a_folder_nobody_could_list_is_not_known() {
+        assert!(matches!(metrics(&Seen::default())[0].reading, Reading::Unknown(_)));
+    }
     use crate::machine::Machine;
     use crate::simulated::Simulated;
     use wick_core::{Proposal, WayAbout};
