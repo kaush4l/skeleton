@@ -43,6 +43,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{cost, Hop, LoadBalancing, Seen, Settings, SharedRoad, UplinkNow, CHECK_SECONDS, SHARED_COST};
 use crate::jobs::health_checks;
 use crate::programs::curl;
+use crate::programs::nft::{self, TableState};
 use crate::programs::{ip, nmcli};
 
 /// The kernel's choice of what tells conversations apart for multipath:
@@ -63,6 +64,9 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: health_checks::STATE },
         ip::READ_ADDRESSES,
         ip::READ_RULES_V4,
+        nft::READ_RULESET,
+        nft::READ_BOOT_FILE,
+        Allow::File { path: super::roads_back::TABLE.file },
     ],
     changes: &[
         Change::high(
@@ -101,6 +105,27 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "ip", args: &["rule", "del", "priority", "*"] },
             "removes an uplink's road-back rule: its replies take the cheapest road again",
         ),
+        Change::high(
+            Allow::Program { program: "ip", args: &["rule", "add", "priority", "*", "fwmark", "?", "lookup", "*"] },
+            "sends replies to what arrived through an uplink (a forwarded door's) back through that uplink's table",
+        ),
+        Change::low(
+            Allow::File { path: super::roads_back::TABLE.check_file },
+            "writes the arrival marks to a scratch copy that nothing loads",
+        ),
+        Change::low(
+            Allow::Program { program: "nft", args: &["-c", "-f", super::roads_back::TABLE.check_file] },
+            "checks the scratch copy without loading it; changes nothing",
+        ),
+        Change::high(Allow::File { path: super::roads_back::TABLE.file }, "writes the arrival marks, which load again with the roads"),
+        Change::high(
+            Allow::Program { program: "nft", args: &["-f", super::roads_back::TABLE.file] },
+            "marks each conversation with the uplink it arrived by, so its replies leave there",
+        ),
+        Change::high(
+            Allow::Program { program: "nft", args: &["destroy", "table", "inet", super::roads_back::TABLE.name] },
+            "stops marking conversations by uplink: replies take the cheapest road again",
+        ),
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "sets each uplink's cost in its profile", install: "apt install network-manager" },
@@ -129,6 +154,8 @@ pub struct Facts {
     pub addresses: BTreeMap<String, String>,
     /// The roads back on the machine now (`None`: the rules could not be read).
     pub roads_back: Option<Vec<super::roads_back::RoadBack>>,
+    /// The arrival marks' table, its file and whether it runs.
+    pub arrivals: TableState,
 }
 
 /// Interfaces that could be uplinks: cable ports and Wi-Fi radios
@@ -154,6 +181,7 @@ impl Way<LoadBalancing> for RouteMetric {
             ip::addresses(),
             ip::rules_v4(),
         ];
+        looks.extend(nft::table_looks(&super::roads_back::TABLE));
         looks.extend(facts.profiles.values().map(|profile| nmcli::show(nmcli::METRIC_FIELDS, profile)));
         if settings.check_uplinks {
             let checked = seen.uplinks.iter().filter(|u| u.gateway.is_some());
@@ -267,6 +295,7 @@ impl Way<LoadBalancing> for RouteMetric {
             .and_then(|t| ip::parse_rules(t, false).ok())
             .map(|rules| super::roads_back::found(&rules, &routes, numbers));
         seen.roads_back = facts.roads_back.iter().flatten().map(super::roads_back::RoadBack::says).collect();
+        facts.arrivals = nft::see_table(&super::roads_back::TABLE, answers);
         if seen.routes_read && !seen.uplinks.iter().any(|u| u.gateway.is_some()) {
             seen.notes.push("No uplink has a road to the internet now.".into());
         }
@@ -352,6 +381,7 @@ impl Way<LoadBalancing> for RouteMetric {
             )));
         }
         steps.extend(roads_back(new, seen, facts));
+        steps.extend(arrival_marks(new, seen, facts));
         steps.extend(sharing(new, seen, facts));
         Plan::new(steps)
     }
@@ -367,6 +397,11 @@ fn numbers(s: &Settings) -> super::roads_back::Numbers {
 /// rules could be read and something differs.
 fn roads_back(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
     let found = facts.roads_back.as_ref()?;
+    super::roads_back::step(&roads_back_wanted(new, seen, facts), found)
+}
+
+/// The roads back these settings want (none with fewer than two uplinks).
+fn roads_back_wanted(new: &Settings, seen: &Seen, facts: &Facts) -> Vec<super::roads_back::RoadBack> {
     let listed: Vec<super::roads_back::Listed> = new
         .uplinks
         .iter()
@@ -379,7 +414,34 @@ fn roads_back(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
             }
         })
         .collect();
-    super::roads_back::step(&super::roads_back::wanted(&listed, numbers(new)), found)
+    super::roads_back::wanted(&listed, numbers(new))
+}
+
+/// The steps that load the arrival marks while two or more uplinks have
+/// roads back, and take them away when none has (NW3-10). Nothing when
+/// the running rules could not be read: the change could not be undone.
+fn arrival_marks(new: &Settings, seen: &Seen, facts: &Facts) -> Vec<Step> {
+    let table = &super::roads_back::TABLE;
+    let state = &facts.arrivals;
+    if state.ruleset.is_none() {
+        return Vec::new();
+    }
+    let wanted = roads_back_wanted(new, seen, facts);
+    if wanted.is_empty() {
+        if !state.running() {
+            return Vec::new();
+        }
+        return nft::plan_unload(table, state, "Stop marking conversations by the uplink they arrived by", "Nobody notices now.").steps;
+    }
+    let text = nft::table_text(table, "Load balancing", &super::roads_back::table_body(&wanted));
+    nft::plan_load(
+        table,
+        state,
+        &text,
+        "Mark each conversation with the uplink it arrived by (one step)",
+        "Nobody notices now; replies to a door forwarded on a spare uplink leave through that uplink from now on.",
+    )
+    .steps
 }
 
 /// The part of the health checks' results file this way reads: each
@@ -683,20 +745,40 @@ mod tests {
     fn two_listed_uplinks_each_get_their_own_road_back_undone_exactly() {
         let proposal = propose(&two_uplinks(false), &[("uplinks", "wlx020000000a90\nend0")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
-        let step = proposal.plan().steps.last().cloned().unwrap_or_else(|| Step::new("none"));
+        let steps = &proposal.plan().steps;
+        let step =
+            steps.iter().find(|s| s.says.starts_with("Give each uplink its own road back")).cloned().unwrap_or_else(|| Step::new("none"));
         assert_eq!(
             shown(&step.commands),
             [
                 "ip route replace default via 192.168.8.1 dev wlx020000000a90 table 201 proto static",
                 "ip rule add priority 9001 from 192.168.10.212 lookup 201",
+                "ip rule add priority 9009 fwmark 0x10000000/0xf0000000 lookup 201",
                 "ip route replace default via 198.51.100.1 dev end0 table 202 proto static",
                 "ip rule add priority 9002 from 198.51.100.7 lookup 202",
+                "ip rule add priority 9010 fwmark 0x20000000/0xf0000000 lookup 202",
             ]
         );
         assert_eq!(
             shown(&step.undo),
-            ["ip rule del priority 9002", "ip route del default table 202", "ip rule del priority 9001", "ip route del default table 201",]
+            [
+                "ip rule del priority 9002",
+                "ip rule del priority 9010",
+                "ip route del default table 202",
+                "ip rule del priority 9001",
+                "ip rule del priority 9009",
+                "ip route del default table 201",
+            ]
         );
+        let marks = steps.last().map(|s| shown(&s.commands)).unwrap_or_default();
+        let table = marks.first().cloned().unwrap_or_default();
+        for rule in [
+            "type filter hook prerouting priority mangle - 5; policy accept;",
+            "iifname \"end0\" ct state new ct mark set ct mark & 0x0fffffff | 0x20000000",
+            "iifname != { \"wlx020000000a90\", \"end0\" } ct mark & 0xf0000000 != 0 meta mark set ct mark & 0xf0000000",
+        ] {
+            assert!(table.contains(rule), "a forwarded door's replies leave by the uplink they came in by: {rule} in {table}");
+        }
         let one = propose(&two_uplinks(false), &[("uplinks", "wlx020000000a90")]);
         assert!(!one.plan().steps.iter().any(|s| shown(&s.commands).iter().any(|c| c.starts_with("ip rule"))), "one uplink: no road back");
         for command in proposal.plan().steps.iter().flat_map(|s| s.commands.iter().chain(&s.undo)) {
@@ -727,17 +809,17 @@ mod tests {
         let proposal = propose(&two_uplinks(false), &typed);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
-        assert_eq!(steps.len(), 4, "two costs, the roads back and the shared road");
+        assert_eq!(steps.len(), 6, "two costs, the roads back, the arrival marks (checked, then loaded) and the shared road");
         assert_eq!(shown(&steps[1].commands)[0], "nmcli connection modify wired-uplink ipv4.route-metric 200 ipv6.route-metric 200");
         assert_eq!(
-            shown(&steps[3].commands),
+            shown(&steps[5].commands),
             [
                 "sysctl -w net.ipv4.fib_multipath_hash_policy=1",
                 "ip route replace default proto static metric 50 nexthop via 192.168.8.1 dev wlx020000000a90 weight 1 nexthop via 198.51.100.1 dev end0 weight 2",
             ]
         );
         assert_eq!(
-            shown(&steps[3].undo),
+            shown(&steps[5].undo),
             ["ip route del default proto static metric 50", "sysctl -w net.ipv4.fib_multipath_hash_policy=0"]
         );
         assert_eq!(proposal.impact(), Impact::High, "sharing is an advanced switch and moves traffic");

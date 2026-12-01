@@ -23,14 +23,44 @@
 //! a restart wipes rules and tables, and `wickd apply-kept` plans them again
 //! once the network is up (the job's `AtRestart::PlannedAgain`).
 //!
+//! **Forwarded doors** (round-3 judging, NW3-10). A reply from a home
+//! device to a door forwarded on the second uplink carries the device's own
+//! address while it is routed (address sharing puts the uplink's address
+//! back only as it leaves), so the source rule never matches it. So each
+//! uplink also gets a mark: this job's own table, `table inet wick_balance`
+//! ([`TABLE`], architecture A22), marks each new conversation that arrives
+//! through an uplink with that uplink's number in the connection
+//! (`ct mark`, in the bits [`ARRIVAL_MARK_MASK`]), and copies the number
+//! onto every packet of the conversation coming from inside (the replies);
+//! a road rule per uplink (`fwmark <n>/<mask> lookup <table>`) then sends
+//! them out the uplink they came in by, as OpenWrt's mwan3 does with its
+//! connection marks. The chain runs at `mangle - 5`, before the gatekeeper's
+//! road marks, which keep these bits.
+//!
 //! Expert terms: source-based policy routing for multi-homing (one routing
 //! table per WAN with its default route; `ip rule from <WAN address> lookup
-//! <table>`), round-2 judging NW-09.
+//! <table>`), round-2 judging NW-09; connection marking (`ct mark`, restored
+//! to the packet mark on replies) with `fwmark` rules.
 
 use wick_core::{Command, Step};
 
 use super::MOST_UPLINKS;
+use crate::firewall::nft_strings;
 use crate::programs::ip::{Route, Rule};
+use crate::programs::nft::{NewChain, OwnTable};
+
+/// This job's own table: the arrival marks (A22).
+pub const TABLE: OwnTable =
+    OwnTable { name: "wick_balance", file: "/etc/wick/nftables/wick_balance.nft", check_file: "/etc/wick/nftables/wick_balance.check" };
+
+/// The connection-mark bits that say which uplink a conversation arrived
+/// by: the uplink's place in the list plus one, in the top four bits
+/// (`0x10000000` for the first). Clear of wick's road and door marks
+/// (`0x0f000000`) and Tailscale's (`0x00ff0000`).
+pub const ARRIVAL_MARK_MASK: u32 = 0xf000_0000;
+
+/// How far the uplink's number is shifted into [`ARRIVAL_MARK_MASK`].
+const ARRIVAL_MARK_SHIFT: u32 = 28;
 
 /// One uplink's road back, as wanted or as found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +74,9 @@ pub struct RoadBack {
     /// Its table and its rule's number.
     pub table: u32,
     pub priority: u32,
+    /// Its arrival mark and the number of the rule that sends marked
+    /// replies to its table; `None` when no such rule is there (found).
+    pub arrival: Option<(u32, u32)>,
 }
 
 impl RoadBack {
@@ -69,6 +102,16 @@ impl Numbers {
     fn owns_rule(&self, priority: u32) -> bool {
         (self.first_rule..self.first_rule + MOST_UPLINKS as u32).contains(&priority)
     }
+
+    /// The arrival-mark rules come right after the source rules.
+    fn mark_rule(&self, place: u32) -> u32 {
+        self.first_rule + MOST_UPLINKS as u32 + place
+    }
+}
+
+/// The mark of the uplink at this place in the list.
+fn arrival_mark(place: u32) -> u32 {
+    (place + 1) << ARRIVAL_MARK_SHIFT
 }
 
 /// One listed uplink as the machine shows it: its next router and its
@@ -96,6 +139,7 @@ pub fn wanted(listed: &[Listed], numbers: Numbers) -> Vec<RoadBack> {
                 address: uplink.address?.to_string(),
                 table: numbers.first_table + place,
                 priority: numbers.first_rule + place,
+                arrival: Some((arrival_mark(place), numbers.mark_rule(place))),
             })
         })
         .collect()
@@ -118,27 +162,69 @@ pub fn found(rules: &[Rule], routes: &[Route], numbers: Numbers) -> Vec<RoadBack
                 address: rule.src.clone().filter(|s| s != "all" && rule.srclen.is_none())?,
                 table,
                 priority: rule.priority,
+                arrival: arrival_found(rules, rule.priority - numbers.first_rule, table, numbers),
             })
         })
         .collect()
 }
 
-fn put(road: &RoadBack) -> [Command; 2] {
+/// The arrival-mark rule for the uplink at this place, when it is there
+/// with its mark and table.
+fn arrival_found(rules: &[Rule], place: u32, table: u32, numbers: Numbers) -> Option<(u32, u32)> {
+    let priority = numbers.mark_rule(place);
+    let rule = rules.iter().find(|r| !r.ipv6 && r.priority == priority)?;
+    let number = |text: &str| u32::from_str_radix(text.trim_start_matches("0x"), 16).ok();
+    let mark = rule.fwmark.as_deref().and_then(number)?;
+    let fits = rule.fwmask.as_deref().and_then(number) == Some(ARRIVAL_MARK_MASK) && rule.table.as_deref() == Some(&table.to_string());
+    fits.then_some((mark, priority))
+}
+
+/// The arrival marks' table: each new conversation arriving through a
+/// listed uplink is marked with its number, and every packet of a marked
+/// conversation coming from inside gets the number as its own mark.
+pub fn table_body(wanted: &[RoadBack]) -> String {
+    let mut chain = NewChain::new("arrivals", "type filter hook prerouting priority mangle - 5; policy accept");
+    for road in wanted {
+        let Some((mark, _)) = road.arrival else { continue };
+        chain.rule(
+            &format!("iifname \"{}\" ct state new ct mark set ct mark & {:#010x} | {mark:#010x}", road.interface, !ARRIVAL_MARK_MASK),
+            &format!("a conversation that arrives through {} is that uplink's", road.interface),
+        );
+    }
+    let uplinks: Vec<String> = wanted.iter().map(|r| r.interface.clone()).collect();
+    chain.rule(
+        &format!(
+            "iifname != {} ct mark & {ARRIVAL_MARK_MASK:#010x} != 0 meta mark set ct mark & {ARRIVAL_MARK_MASK:#010x}",
+            nft_strings(&uplinks)
+        ),
+        "its replies leave through the uplink it arrived by",
+    );
+    chain.text()
+}
+
+fn put(road: &RoadBack) -> Vec<Command> {
     let table = road.table.to_string();
-    [
+    let mut commands = vec![
         Command::program(
             "ip",
             &["route", "replace", "default", "via", &road.gateway, "dev", &road.interface, "table", &table, "proto", "static"],
         ),
         Command::program("ip", &["rule", "add", "priority", &road.priority.to_string(), "from", &road.address, "lookup", &table]),
-    ]
+    ];
+    if let Some((mark, priority)) = road.arrival {
+        let mark = format!("{mark:#010x}/{ARRIVAL_MARK_MASK:#010x}");
+        commands.push(Command::program("ip", &["rule", "add", "priority", &priority.to_string(), "fwmark", &mark, "lookup", &table]));
+    }
+    commands
 }
 
-fn remove(road: &RoadBack) -> [Command; 2] {
-    [
-        Command::program("ip", &["rule", "del", "priority", &road.priority.to_string()]),
-        Command::program("ip", &["route", "del", "default", "table", &road.table.to_string()]),
-    ]
+fn remove(road: &RoadBack) -> Vec<Command> {
+    let mut commands = vec![Command::program("ip", &["rule", "del", "priority", &road.priority.to_string()])];
+    if let Some((_, priority)) = road.arrival {
+        commands.push(Command::program("ip", &["rule", "del", "priority", &priority.to_string()]));
+    }
+    commands.push(Command::program("ip", &["route", "del", "default", "table", &road.table.to_string()]));
+    commands
 }
 
 /// The step that makes the roads back what is wanted, or `None` when they
@@ -147,20 +233,21 @@ pub fn step(wanted: &[RoadBack], found: &[RoadBack]) -> Option<Step> {
     if wanted == found {
         return None;
     }
-    let mut step = Step::new("Give each uplink its own road back: replies from its address leave through it");
+    let mut step =
+        Step::new("Give each uplink its own road back: replies from its address, and replies to what arrived through it, leave through it");
     for old in found.iter().filter(|f| !wanted.contains(f)) {
-        step = step.run(remove(old)[0].clone()).run(remove(old)[1].clone());
+        step = remove(old).into_iter().fold(step, Step::run);
     }
     for new in wanted.iter().filter(|w| !found.contains(w)) {
-        step = step.run(put(new)[0].clone()).run(put(new)[1].clone());
+        step = put(new).into_iter().fold(step, Step::run);
     }
     for new in wanted.iter().filter(|w| !found.contains(w)).rev() {
-        step = step.undo(remove(new)[0].clone()).undo(remove(new)[1].clone());
+        step = remove(new).into_iter().fold(step, Step::undo);
     }
     for old in found.iter().filter(|f| !wanted.contains(f)).rev() {
-        step = step.undo(put(old)[0].clone()).undo(put(old)[1].clone());
+        step = put(old).into_iter().fold(step, Step::undo);
     }
-    Some(step.notice("Nobody notices now; replies to knocks that came in through a spare uplink leave through it from now on."))
+    Some(step.notice("Nobody notices now; replies to knocks that came in through a spare uplink, a forwarded door's included, leave through it from now on."))
 }
 
 #[cfg(test)]
@@ -196,16 +283,24 @@ mod tests {
         let step = step(&wanted, &[]).unwrap_or_else(|| panic!("a step"));
         let shown: Vec<String> = step.commands.iter().map(Command::shown).collect();
         assert_eq!(
-            shown[..2],
+            shown[..3],
             [
                 "ip route replace default via 192.168.8.1 dev wlx020000000a90 table 201 proto static",
                 "ip rule add priority 9001 from 192.168.10.212 lookup 201",
+                "ip rule add priority 9009 fwmark 0x10000000/0xf0000000 lookup 201",
             ]
         );
         let undo: Vec<String> = step.undo.iter().map(Command::shown).collect();
         assert_eq!(
             undo,
-            ["ip rule del priority 9002", "ip route del default table 202", "ip rule del priority 9001", "ip route del default table 201",]
+            [
+                "ip rule del priority 9002",
+                "ip rule del priority 9010",
+                "ip route del default table 202",
+                "ip rule del priority 9001",
+                "ip rule del priority 9009",
+                "ip route del default table 201",
+            ]
         );
         assert!(super::step(&wanted, &wanted).is_none());
     }
