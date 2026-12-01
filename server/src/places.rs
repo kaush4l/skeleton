@@ -407,6 +407,7 @@ pub fn markdown() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structure;
     use std::path::Path;
 
     const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -444,20 +445,97 @@ mod tests {
 
     #[test]
     fn the_lifecycle_doc_matches_the_code() {
-        let doc = source("docs/lifecycle.md");
-        let made = markdown();
-        // `WICK_WRITE_DOCS=1 cargo test -p wickd` writes the part afresh
-        // (after a stage, a function or a file moved); review the diff.
+        doc_part_matches("docs/lifecycle.md", START, END, &markdown());
+    }
+
+    /// The part of a doc between two markers must be exactly `made`.
+    /// `WICK_WRITE_DOCS=1 cargo test -p wickd` writes the part afresh
+    /// (after a stage, a function, a file or a job's names moved); review
+    /// the diff.
+    fn doc_part_matches(file: &str, start: &str, end: &str, made: &str) {
+        let doc = source(file);
         if std::env::var_os("WICK_WRITE_DOCS").is_some() {
-            if let Some((head, rest)) = doc.split_once(START) {
-                let tail = rest.split_once(END).map_or("", |(_, tail)| tail);
-                let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/lifecycle.md");
-                assert!(std::fs::write(path, format!("{head}{START}{made}{END}{tail}")).is_ok(), "could not write {path}");
+            if let Some((head, rest)) = doc.split_once(start) {
+                let tail = rest.split_once(end).map_or("", |(_, tail)| tail);
+                let path = Path::new(ROOT).join(file);
+                assert!(std::fs::write(&path, format!("{head}{start}{made}{end}{tail}")).is_ok(), "could not write {file}");
                 return;
             }
         }
-        let part = doc.split_once(START).and_then(|(_, rest)| rest.split_once(END)).map(|(part, _)| part.to_string());
-        assert_eq!(part.as_deref(), Some(made.as_str()), "docs/lifecycle.md must hold, between its two markers, exactly:\n\n{made}");
+        let part = doc.split_once(start).and_then(|(_, rest)| rest.split_once(end)).map(|(part, _)| part.to_string());
+        assert_eq!(part.as_deref(), Some(made), "{file} must hold, between its two markers, exactly:\n\n{made}");
+    }
+
+    /// The markers around the part of `docs/lifecycle.md` made from the
+    /// jobs' own files.
+    const JOBS_START: &str = "<!-- jobs: made by job_steps() in server/src/places.rs; a test checks this part -->\n";
+    const JOBS_END: &str = "<!-- end of the jobs -->";
+
+    /// The job-by-step table of `docs/lifecycle.md`: for each job, its ways
+    /// and which function does each step, read from its own files (the
+    /// second architect's record, 3.3; story CR-2), so the table cannot
+    /// drift from the code.
+    #[test]
+    fn the_job_steps_table_matches_the_code() {
+        doc_part_matches("docs/lifecycle.md", JOBS_START, JOBS_END, &job_steps());
+    }
+
+    fn job_steps() -> String {
+        let sources = structure::every_source();
+        let order = sources.iter().find(|s| s.path == "core/src/job.rs").map(structure::way_trait_order).unwrap_or_default();
+        let mut jobs: Vec<&str> = sources.iter().filter_map(|s| s.path.strip_prefix(structure::JOBS)?.strip_suffix("/mod.rs")).collect();
+        jobs.retain(|job| !job.contains('/'));
+        let mut table = String::from(
+            "| Job | Ways | Choose (`Job::fields`, `Job::take`) | Check (`Job::check`) | Show (`Job::page`) | Where it departs |\n|---|---|---|---|---|---|\n",
+        );
+        for job in jobs {
+            let folder = format!("{}{job}/", structure::JOBS);
+            let files: Vec<&structure::Source> = sources.iter().filter(|s| s.path.starts_with(&folder) && !s.whole_test).collect();
+            table.push_str(&job_row(job, &files, &order));
+        }
+        table
+    }
+
+    /// Who does a step of `impl Job`: the function it hands to, or "in place".
+    fn done_by(methods: &[structure::Function], name: &str) -> Option<String> {
+        methods.iter().find(|f| f.name == name).map(|f| structure::hands_to(f).unwrap_or_else(|| "in place".to_string()))
+    }
+
+    fn shown(who: &Option<String>) -> String {
+        match who.as_deref() {
+            None => "the default".to_string(),
+            Some("in place") => "in place".to_string(),
+            Some(name) => format!("`{name}`"),
+        }
+    }
+
+    fn job_row(job: &str, files: &[&structure::Source], order: &[String]) -> String {
+        let job_methods =
+            files.iter().filter(|f| f.path.ends_with("/mod.rs")).flat_map(|f| structure::impl_methods(f, "Job")).next().unwrap_or_default();
+        let (fields, take, check, page) =
+            (done_by(&job_methods, "fields"), done_by(&job_methods, "take"), done_by(&job_methods, "check"), done_by(&job_methods, "page"));
+        let mut departs = Vec::new();
+        if let Some(name) = page.as_deref().filter(|n| *n != "page" && *n != "in place") {
+            departs.push(format!("the page is `{name}`"));
+        }
+        if let Some(name) = check.as_deref().filter(|n| *n != "check" && *n != "in place") {
+            departs.push(format!("the check is `{name}`"));
+        }
+        let mut ways = Vec::new();
+        for file in files {
+            for methods in structure::impl_methods(file, "Way<").iter().filter(|m| !m.is_empty() && !m[0].test) {
+                let way = file.path.rsplit('/').next().unwrap_or_default();
+                ways.push(format!("`{}`", way.trim_end_matches(".rs")));
+                let written: Vec<&str> = methods.iter().map(|f| f.name.as_str()).collect();
+                let moved = structure::out_of_order(&written, order);
+                if !moved.is_empty() {
+                    departs.push(format!("`{way}`: `{}` out of the trait's order", moved.join("`, `")));
+                }
+            }
+        }
+        let departs = if departs.is_empty() { "nothing".to_string() } else { departs.join("; ") };
+        let choose = format!("{}, {}", shown(&fields), shown(&take));
+        format!("| {} | {} | {choose} | {} | {} | {departs} |\n", job.replace('_', "-"), ways.join(", "), shown(&check), shown(&page))
     }
 
     /// Every Rust file of the three parts, with its path from the root.

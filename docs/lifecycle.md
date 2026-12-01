@@ -45,6 +45,31 @@ Words in **bold** are in [`GLOSSARY.md`](../GLOSSARY.md).
 | router package | `packages/router/` (`wick-router`) | `Concept` (a job with its ways), the jobs, the machine and its two adapters, the applier, the journal |
 | server | `server/` (`wickd`) | the guard, TLS, pages, the JSON API, MCP, backups as files, the server's `Lifecycle`, the list of places, the two ticks, the boot runs (`wickd apply-kept`) and the root helper (`wickd helper`) |
 
+## The layers: what may call what
+
+From the bottom. Each layer names only the layers below it, so a module can be read knowing only
+what is below it. Between a job, the programs and the machine there are three sentences: **a job
+asks and reads, a program's file says how, the machine does it.** A job builds a `Look` or a
+`Command` by calling its program's file; the concept hands the looks to the machine and the
+answers back; only the applier hands a plan's commands to the machine.
+
+| Layer | Where | May name | Never |
+|---|---|---|---|
+| 1. The words | `core/` (`declare.rs` is its lowest file: what a way declares and asks) | nothing above it | a file, a clock, the network, a program |
+| 2. Programs | `packages/router/src/programs/`: one file a program: what may be asked of it, how its answer is read, how its commands are built | core, and the checked value types `net` and `clock` | a job; a shared module; input or output (`wickd.rs` only, A91) |
+| 3. Shared facts | `net`, `address_plan`, `firewall`, `board/` | core, programs | a job |
+| 4. A job and its ways | `packages/router/src/jobs/<job>/` | core, programs, shared facts, its own folder | another job (A33); the machine, the applier, the journal; the registry; a clock |
+| 5. The concept and the registry | `concept.rs`, `registry.rs` | layers 1 to 4 | the machine: a look is handed in |
+| 6. The machine, the applier, the journal | `machine.rs`, `linux.rs`, `simulated.rs`, `applier.rs`, `journal.rs` | core, programs | a job |
+| 7. The server | `server/` | everything below | a job's own module, except through the registry and the concept; running a command, except through the lifecycle and the root helper; a circle among its own modules |
+
+The test that holds this is `server/src/structure.rs` (the code rule's nine numbers: sizes,
+circles, one step a function, nothing written twice, a way's order, the layers, and the
+lifecycle driven only from inside `server/src/lifecycle.rs`). What breaks a rule today is a
+row of its list `KNOWN`, each with the ticket that will remove it; the list can only shrink.
+[`docs/writing-a-job.md`](writing-a-job.md), section 3.1, says the rule as a job's writer
+follows it.
+
 ## Who runs what on the board
 
 One program, `wickd`, runs as two services (architecture A44, A63):
@@ -195,6 +220,52 @@ The owner has a short time to press Keep. Without it, every step is undone, newe
 | router | `applier::undo`, `applier::recover`: newest step first, files back before undo commands; after a crash or a panic, from the record | `packages/router/src/applier.rs` |
 
 <!-- end of the stages -->
+
+## Each job, step by step
+
+Every job does every step in a function of its own, in the same order. A way's look is its
+`Way::looks` and `Way::see`, and its plan is its `Way::plan`, in each way's file; the job's
+form, check and page are its `Job::fields`, `Job::take`, `Job::check` and `Job::page`, which
+either do the work in place or hand it to one function, named here. "Where it departs" names
+what does not yet follow the names and the order of
+[`docs/writing-a-job.md`](writing-a-job.md), section 3.1; sizes over the limits are in
+`KNOWN` in `server/src/structure.rs`. The table is made from the jobs' own files by
+`the_job_steps_table_matches_the_code` in `server/src/places.rs`, which fails when the two part
+ways (`WICK_WRITE_DOCS=1 cargo test -p wickd` writes it afresh).
+
+<!-- jobs: made by job_steps() in server/src/places.rs; a test checks this part -->
+| Job | Ways | Choose (`Job::fields`, `Job::take`) | Check (`Job::check`) | Show (`Job::page`) | Where it departs |
+|---|---|---|---|---|---|
+| access-rules | `nftables` | in place, in place | in place | `page` | nothing |
+| address-pool | `dnsmasq`, `nm_shared` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings`; `dnsmasq.rs`: `start`, `stop` out of the trait's order; `nm_shared.rs`: `plan` out of the trait's order |
+| address-sharing | `nm_shared`, `wick_table` | in place, in place | in place | `page` | `nm_shared.rs`: `plan` out of the trait's order; `wick_table.rs`: `plan` out of the trait's order |
+| admin-access | `wickd` | in place, in place | `check_ssh` | `draw_page` | the page is `draw_page`; the check is `check_ssh`; `wickd.rs`: `in_use` out of the trait's order |
+| backup | `gpg`, `plain` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
+| blocklist | `dnsmasq_hosts` | in place, in place | in place | `draw_page` | the page is `draw_page` |
+| board | `kernel` | in place, in place | in place | `page` | nothing |
+| devices | `neighbours` | in place, in place | in place | `page` | nothing |
+| diagnostics | `tools` | in place, in place | in place | `draw_page` | the page is `draw_page` |
+| door-forwarding | `nftables` | in place, in place | `check` | `page` | nothing |
+| gatekeeper | `nftables` | in place, in place | in place | `page` | nothing |
+| guest-network | `nftables` | in place, in place | in place | `page` | nothing |
+| health-checks | `native` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
+| home-network | `nm_bridge`, `routed` | in place, in place | `check` | `page` | nothing |
+| hosting | `nm_dnsmasq_curl` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
+| ipv6 | `nm_dnsmasq` | in place, in place | `check` | `page` | nothing |
+| load-balancing | `route_metric` | in place, in place | `check` | `page` | nothing |
+| name-lookup | `resolved_dot`, `upstream` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
+| road-map | `iproute2` | in place, in place | `check` | `page` | nothing |
+| road-rules | `iproute2_rules` | in place, in place | `check` | `page` | nothing |
+| schedules | `systemd_timers`, `wickd_clock` | in place, in place | in place | `draw_page` | the page is `draw_page` |
+| software | `apt` | in place, in place | `check_requests` | `draw_page` | the page is `draw_page`; the check is `check_requests` |
+| system | `systemd` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
+| time-server | `chrony` | in place, in place | in place | `page` | nothing |
+| traffic-shaping | `cake`, `htb_fq_codel` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
+| tunnel | `tailscale`, `wireguard_nm` | in place, in place | in place | `page` | `tailscale.rs`: `stop` out of the trait's order |
+| uplink | `cable`, `pppoe`, `wifi_client` | in place, in place | `check` | `page` | `cable.rs`: `tuning` out of the trait's order; `pppoe.rs`: `tuning`, `plan` out of the trait's order; `wifi_client.rs`: `plan` out of the trait's order |
+| usage | `link_counters`, `nft_counters` | in place, in place | in place | `page` | `nft_counters.rs`: `plan` out of the trait's order |
+| wireless-network | `hostapd`, `nm_hotspot` | `fields`, `take_changes` | in place | `page` | `hostapd.rs`: `tuning` out of the trait's order |
+<!-- end of the jobs -->
 
 ## A worked example: a new Wi-Fi channel
 

@@ -56,7 +56,7 @@ pub const LINES_WRITTEN_TWICE: usize = 500;
 pub const LONGEST_COPY: usize = 20;
 /// The shortest block that counts as written twice.
 pub const BLOCK_LINES: usize = 8;
-/// 7. How many methods of a way's `impl Way` may stand out of the trait's order.
+/// 7. How many methods of a way's `impl Way` must move to follow the trait's order.
 pub const WAY_METHODS_OUT_OF_ORDER: usize = 0;
 /// 8. How many lines of a file may name a layer above its own.
 pub const LINES_ACROSS_A_LAYER: usize = 0;
@@ -146,7 +146,7 @@ pub const LIMITS: &[Limit] = &[
     Limit {
         rule: Rule::WayOrder,
         most: WAY_METHODS_OUT_OF_ORDER,
-        unit: "methods out of the trait's order",
+        unit: "methods to move",
         says: "a way's file follows core's trait Way, which is the lifecycle's order, so every way reads alike.",
         to_do: "move the methods into the trait's order (read from `trait Way` in core/src/job.rs).",
     },
@@ -197,7 +197,8 @@ const fn known(rule: Rule, file: &'static str, name: &'static str, number: usize
 
 use Rule::*;
 
-const JOBS: &str = "packages/router/src/jobs/";
+/// Where the jobs live.
+pub const JOBS: &str = "packages/router/src/jobs/";
 /// A layer crossing's name: what the line does.
 const JOB_IO: &str = "a job does input or output";
 const JOB_CLOCK: &str = "a job reads a clock";
@@ -255,17 +256,17 @@ pub const KNOWN: &[Known] = &[
     // 5. A function in a job that does two steps.
     known(TwoSteps, "packages/router/src/jobs/admin_access/mod.rs", "account_page", 2, "ARCH-15"),
     // 7. Ways whose methods are out of the trait's order.
-    known(WayOrder, "packages/router/src/jobs/address_pool/dnsmasq.rs", "impl Way", 5, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/address_pool/nm_shared.rs", "impl Way", 3, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/address_sharing/nm_shared.rs", "impl Way", 3, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/address_sharing/wick_table.rs", "impl Way", 2, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/admin_access/wickd.rs", "impl Way", 2, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/tunnel/tailscale.rs", "impl Way", 6, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/uplink/cable.rs", "impl Way", 3, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/uplink/pppoe.rs", "impl Way", 5, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/uplink/wifi_client.rs", "impl Way", 2, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/usage/nft_counters.rs", "impl Way", 3, "ARCH-18"),
-    known(WayOrder, "packages/router/src/jobs/wireless_network/hostapd.rs", "impl Way", 4, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/address_pool/dnsmasq.rs", "impl Way", 2, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/address_pool/nm_shared.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/address_sharing/nm_shared.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/address_sharing/wick_table.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/admin_access/wickd.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/tunnel/tailscale.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/uplink/cable.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/uplink/pppoe.rs", "impl Way", 2, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/uplink/wifi_client.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/usage/nft_counters.rs", "impl Way", 1, "ARCH-18"),
+    known(WayOrder, "packages/router/src/jobs/wireless_network/hostapd.rs", "impl Way", 1, "ARCH-18"),
     // 8. Lines that name a layer above their own.
     known(LayerCrossing, "packages/router/src/jobs/wireless_network/pictures.rs", JOB_IO, 1, "none yet: new since c16fc7f (b5681ee), for the architect"),
     known(LayerCrossing, "packages/router/src/jobs/wireless_network/pictures.rs", JOB_MACHINE, 1, "none yet: new since c16fc7f (b5681ee), for the architect"),
@@ -1155,17 +1156,53 @@ pub fn impl_methods(source: &Source, kind: &str) -> Vec<Vec<Function>> {
     blocks
 }
 
+/// The methods that must move for `written` to follow `order`: all but the
+/// longest run already in the trait's order (a longest increasing
+/// subsequence), so one method written too early counts once.
+pub fn out_of_order(written: &[&str], order: &[String]) -> Vec<String> {
+    let places: Vec<usize> = written.iter().map(|w| order.iter().position(|o| o == w).unwrap_or(usize::MAX)).collect();
+    // longest[i]: the longest in-order run ending at i; before[i]: the one before it.
+    let mut longest = vec![1; places.len()];
+    let mut before: Vec<Option<usize>> = vec![None; places.len()];
+    for i in 0..places.len() {
+        for j in 0..i {
+            if places[j] < places[i] && longest[j] + 1 > longest[i] {
+                longest[i] = longest[j] + 1;
+                before[i] = Some(j);
+            }
+        }
+    }
+    let mut kept = BTreeSet::new();
+    let mut at = (0..places.len()).max_by_key(|&i| (longest[i], usize::MAX - i));
+    while let Some(i) = at {
+        kept.insert(i);
+        at = before[i];
+    }
+    written.iter().enumerate().filter(|(i, _)| !kept.contains(i)).map(|(_, w)| w.to_string()).collect()
+}
+
+/// The function a method only hands its work to (`draw_page` for a body
+/// that is just `draw_page(s, seen)`), or `None` when it does the work itself.
+pub fn hands_to(function: &Function) -> Option<String> {
+    let inside = function.body.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
+    let (callee, _) = inside.split_once('(')?;
+    let name = callee.rsplit("::").next()?.trim();
+    // `Vec::new()` builds a value; only a call of a function hands work on.
+    let a_function = !callee.split("::").any(|part| part.trim().starts_with(char::is_uppercase));
+    let plain = inside.ends_with(')') && !inside.contains([';', '{']) && a_function && !name.is_empty() && name.chars().all(is_ident);
+    plain.then(|| name.to_string())
+}
+
 /// Number 7: ways whose methods stand out of the trait's order.
 pub fn way_order(source: &Source, order: &[String]) -> Vec<Finding> {
     let mut found = Vec::new();
     for methods in impl_methods(source, "Way<").iter().filter(|m| !m.is_empty() && !m[0].test) {
         let written: Vec<&str> = methods.iter().map(|f| f.name.as_str()).collect();
-        let wanted: Vec<&str> = order.iter().map(String::as_str).filter(|n| written.contains(n)).collect();
-        let out_of_place = written.iter().zip(&wanted).filter(|(a, b)| a != b).count();
-        if out_of_place > WAY_METHODS_OUT_OF_ORDER {
-            let detail = format!("written: {}; the trait's order: {}", written.join(", "), wanted.join(", "));
+        let moved = out_of_order(&written, order);
+        if moved.len() > WAY_METHODS_OUT_OF_ORDER {
+            let detail = format!("to move: {}; the order written: {}", moved.join(", "), written.join(", "));
             let line = methods[0].start + 1;
-            found.push(Finding { rule: WayOrder, file: source.path.clone(), line, name: "impl Way".into(), number: out_of_place, detail });
+            found.push(Finding { rule: WayOrder, file: source.path.clone(), line, name: "impl Way".into(), number: moved.len(), detail });
         }
     }
     found
@@ -1500,7 +1537,10 @@ mod tests {
         let order: Vec<String> = ["about", "see", "stop"].iter().map(|s| s.to_string()).collect();
         let found = way_order(&source, &order);
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].line, found[0].number), (2, 2));
+        assert_eq!((found[0].line, found[0].number), (2, 1), "only `stop` must move");
+        let order: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(out_of_order(&["d", "a", "b", "c"], &order), vec!["d".to_string()]);
+        assert_eq!(out_of_order(&["a", "c", "b", "d"], &order).len(), 1);
     }
 
     #[test]
