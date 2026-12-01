@@ -634,7 +634,7 @@ mod tests {
 
     fn seen() -> Seen {
         Seen {
-            hostname: Some("ventunoq".into()),
+            hostname: Some("wick-board".into()),
             clock: timedatectl::parse_show(&crate::programs::fixture("timedatectl.txt")).ok(),
             zones: Some(timedatectl::parse_zones(&crate::programs::fixture("timedatectl-list-timezones.txt"))),
             ..Seen::default()
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn a_hand_edited_file_with_a_bad_time_zone_does_not_load() {
-        let text = r#"{"hostname": "ventunoq", "time_zone": "../../../etc/passwd", "ntp": true}"#;
+        let text = r#"{"hostname": "wick-board", "time_zone": "../../../etc/passwd", "ntp": true}"#;
         assert!(serde_json::from_str::<Settings>(text).is_err());
     }
 

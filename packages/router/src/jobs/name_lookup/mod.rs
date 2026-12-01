@@ -720,7 +720,7 @@ mod tests {
     use super::*;
 
     fn seen() -> Seen {
-        Seen { router_names: vec!["ventunoq".into()], ..Seen::default() }
+        Seen { router_names: vec!["wick-board".into()], ..Seen::default() }
     }
 
     fn says(problems: &[Problem]) -> String {
@@ -756,7 +756,7 @@ mod tests {
     fn a_local_name_may_not_be_reserved_repeated_or_the_routers_own() {
         assert!(parse_local_name("wpad 10.77.0.9").is_err_and(|e| e.contains("reserved")));
         assert!(parse_local_name("printer.home 10.77.0.9").is_err());
-        let all = says(&check_settings(&settings("", "printer 10.77.0.50\nprinter 10.77.0.51\nVentunoQ 10.77.0.52\ntv 0.0.0.0"), &seen()));
+        let all = says(&check_settings(&settings("", "printer 10.77.0.50\nprinter 10.77.0.51\nWick-Board 10.77.0.52\ntv 0.0.0.0"), &seen()));
         assert!(all.contains("printer is listed twice") && all.contains("router's own name") && all.contains("0.0.0.0 is not one device"));
     }
 

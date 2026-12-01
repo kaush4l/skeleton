@@ -1,5 +1,5 @@
-# Cargo output (normally on /Volumes/Backup/dry-build/skeleton/target, see
-# .cargo/config.toml; this covers a local override).
+# Cargo output (target/ by default, see .cargo/config.toml; CARGO_TARGET_DIR
+# may put it elsewhere).
 /target/
 **/target/
 # dx output when run without the config

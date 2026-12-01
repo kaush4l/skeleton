@@ -4,8 +4,8 @@
   "BackendState": "Running",
   "Self": {
     "ID": "nSELF000CNTRL",
-    "HostName": "ventunoq",
-    "DNSName": "ventunoq.example.ts.net.",
+    "HostName": "wick-board",
+    "DNSName": "wick-board.example.ts.net.",
     "OS": "linux",
     "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::10"],
     "Online": true,

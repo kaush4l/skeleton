@@ -288,7 +288,7 @@ mod tests {
         let concept = adopted();
         assert_eq!(concept.way().map(|w| w.id), Some("systemd"));
         let settings = concept.settings();
-        assert!(settings.contains("\"hostname\": \"ventunoq\"") && settings.contains("\"time_zone\": \"Etc/UTC\""));
+        assert!(settings.contains("\"hostname\": \"wick-board\"") && settings.contains("\"time_zone\": \"Etc/UTC\""));
         assert!(settings.contains("\"ntp\": true") && !settings.contains("reboot"));
         assert!(propose(&concept, &[("ntp", "on"), ("reboot", "off")]).plan().is_empty());
     }
@@ -317,7 +317,7 @@ mod tests {
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(shown(&step.commands), ["hostnamectl set-hostname home-router"]);
-        assert_eq!(shown(&step.undo), ["hostnamectl set-hostname ventunoq"]);
+        assert_eq!(shown(&step.undo), ["hostnamectl set-hostname wick-board"]);
         assert_eq!(proposal.impact(), Impact::Low);
     }
 
@@ -396,7 +396,7 @@ mod tests {
     #[test]
     fn a_parameter_out_of_range_in_a_hand_edited_file_is_refused() {
         let mut concept = super::super::concept();
-        let file = r#"{"way": "systemd", "settings": {"hostname": "ventunoq", "time_zone": "Etc/UTC", "ntp": true, "tuning": {"log_lines_shown": 100000}}}"#;
+        let file = r#"{"way": "systemd", "settings": {"hostname": "wick-board", "time_zone": "Etc/UTC", "ntp": true, "tuning": {"log_lines_shown": 100000}}}"#;
         assert!(concept.load(file).is_err_and(|e| e.contains("System log lines shown")));
     }
 

@@ -165,7 +165,7 @@ Each change is a step of its own, in this order, and only the ones whose
 value differs from what the router has now:
 
 ```
-hostnamectl set-hostname home-router          undo: hostnamectl set-hostname ventunoq
+hostnamectl set-hostname home-router          undo: hostnamectl set-hostname wick-board
 timedatectl set-timezone Europe/Berlin        undo: timedatectl set-timezone Etc/UTC
 timedatectl set-ntp false                     undo: timedatectl set-ntp true
 systemctl reboot                              undo: none

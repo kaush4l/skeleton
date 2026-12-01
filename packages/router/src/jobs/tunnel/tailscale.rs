@@ -488,7 +488,7 @@ mod tests {
         let concept = adopted();
         assert_eq!(concept.way().map(|w| w.id), Some("tailscale"));
         let page = concept.page().labels().join("\n");
-        for expected in ["running", "100.64.0.10", "ventunoq.example.ts.net", "studio", "100.71.1.33", "offers an exit node", "online"] {
+        for expected in ["running", "100.64.0.10", "wick-board.example.ts.net", "studio", "100.71.1.33", "offers an exit node", "online"] {
             assert!(page.contains(expected), "{expected} in {page}");
         }
     }

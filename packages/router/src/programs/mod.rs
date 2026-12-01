@@ -208,7 +208,6 @@ mod private_values {
     }
 
     #[test]
-    #[ignore = "turn on after scripts/sanitize-fixtures.py --host-name wick-board --write and the three test lines named in docs/judging/round2-fixes-jobs.md (system, tunnel) that read the board's old name"]
     fn the_boards_host_name_is_a_stand_in() {
         let fixtures = every_fixture();
         let hostname = fixtures.iter().find(|(name, _)| name == "hostname.txt").map(|(_, text)| text.trim().to_string());
