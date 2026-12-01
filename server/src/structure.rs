@@ -252,7 +252,6 @@ pub const KNOWN: &[Known] = &[
     known(Nesting, "core/src/node.rs", "sections", 7, "ARCH-15"),
     // 4. Modules in a circle, per crate.
     known(Circle, "core/src", CIRCLE, 6, "ARCH-14"),
-    known(Circle, "packages/router/src", CIRCLE, 3, "ARCH-14"),
     known(Circle, "server/src", CIRCLE, 26, "ARCH-13"),
     // 5. A function in a job that does two steps.
     known(TwoSteps, "packages/router/src/jobs/admin_access/mod.rs", "account_page", 2, "ARCH-15"),
@@ -278,7 +277,6 @@ pub const KNOWN: &[Known] = &[
     known(LayerCrossing, "packages/router/src/jobs/software/mod.rs", JOB_REGISTRY, 1, "pinned: O26"),
     known(LayerCrossing, "packages/router/src/programs/wickd.rs", PROGRAM_IO, 3, "allowed: A91"),
     known(LayerCrossing, "packages/router/src/programs/wickd.rs", PROGRAM_ABOVE, 1, "allowed: A91"),
-    known(LayerCrossing, "packages/router/src/programs/ss.rs", PROGRAM_ABOVE, 1, "ARCH-14"),
     known(LayerCrossing, "packages/router/src/monitoring.rs", SHARED_JOB, 5, "ARCH-2"),
     known(LayerCrossing, "packages/router/src/simulated.rs", SHARED_JOB, 1, "ARCH-4"),
     known(LayerCrossing, "server/src/account.rs", SERVER_JOB, 2, "ARCH-9"),
