@@ -496,7 +496,22 @@
         {
           "label": "Firewall",
           "job": "gatekeeper",
-          "section": "policy"
+          "section": "policy",
+          "part": "Firewall Protection",
+          "fields": [
+            "on"
+          ],
+          "also": [
+            {
+              "job": "gatekeeper",
+              "label": "Block WAN Requests",
+              "section": "rules",
+              "fields": [
+                "answer_pings",
+                "knocks"
+              ]
+            }
+          ]
         },
         {
           "label": "Firewall: Log Management",

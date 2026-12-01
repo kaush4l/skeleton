@@ -7,9 +7,10 @@
 //! note, and is either **basic** (shown first) or **advanced** (shown under
 //! "Advanced details", where parameters live).
 //! Before a job ever sees a typed value, [`Field::accept`] checks its
-//! shape: not too long, a number in range, one of the offered choices. That
-//! check is the same for every job, so every job gets bounded input
-//! for free and only checks meaning (is this channel allowed?).
+//! shape: no longer than its field states, a number in range, one of the
+//! offered choices. That check is the same for every job, so every job
+//! gets bounded input for free and only checks meaning (is this channel
+//! allowed?).
 //!
 //! A secret field (a password) is never filled in: its value is always
 //! empty, and an empty answer means "keep the current one".
@@ -31,9 +32,14 @@ use crate::plan::{shown, Problem, ECHO_MOST};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// The longest any single value may be, whatever its field says. A bound for
-/// every input, so nothing typed can grow without limit.
-pub const LONGEST_VALUE: usize = 16 * 1024;
+/// The longest one line of a list may be, in bytes. Every value is bounded
+/// by what its own field states, never by a hidden cap (black-box M2): a
+/// text by its `max_len`, a list by its `max_lines` lines of at most this
+/// many bytes each. The longest line any list takes is an SSH key (an RSA
+/// 16384-bit key is about 2,800 characters; the admin access job reads
+/// lines of up to 4,096). Above every field's limit is the web server's
+/// own: a whole form post or MCP request is at most `request_limit_kib`.
+pub const LONGEST_LIST_LINE: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Field {
@@ -96,6 +102,65 @@ pub enum FieldKind {
     Toggle,
     /// A list, one entry per line, like the `example`.
     Lines { example: String, max_lines: usize },
+}
+
+/// A whole number's range with its unit, in the words a person would say
+/// (black-box L6): "from 1 to 60 seconds", "from -100 to 0 dBm", or, when
+/// the unit names what the number is, "a UDP port from 0 to 65535" (never
+/// "from 0 to 65535 UDP port"). For a sentence that ends "must be from ...;
+/// it is 7" and for a parameter's expert note.
+pub fn range_words(min: i64, max: i64, unit: &str) -> String {
+    if unit.is_empty() || said_after_a_number(unit) {
+        format!("from {min} to {max} {unit}").trim_end().to_string()
+    } else {
+        format!("{} {unit} from {min} to {max}", article(unit))
+    }
+}
+
+/// What a whole-number field takes, as a person would say it: "a whole
+/// number from 1 to 60 seconds", or "a priority from 1 to 32765".
+pub fn number_words(min: i64, max: i64, unit: &str) -> String {
+    let range = range_words(min, max, unit);
+    if range.starts_with("from ") {
+        format!("a whole number {range}")
+    } else {
+        range
+    }
+}
+
+/// Words that end the part of a unit that names what is counted: in
+/// "lines per minute" the count is of "lines", in "% of usual" of "%".
+const COUNTED_ENDS_AT: &[&str] = &[" per ", " of ", " in ", " to ", " outside ", " written ", " ("];
+
+/// Is `unit` said after a number? It is when the word that names what is
+/// counted is a word for many ("seconds", "lines", "ms") or a symbol
+/// ("dBm", "KiB", "MB", "%", "°C", "kbit/s"; a word in capitals alone is
+/// taken as a symbol). One thing ("priority", "UDP port", "VLAN id") is the
+/// name of the number itself, said before its range.
+fn said_after_a_number(unit: &str) -> bool {
+    let counted = COUNTED_ENDS_AT.iter().filter_map(|end| unit.find(end)).min().map_or(unit, |at| &unit[..at]);
+    let word = counted.rsplit(' ').next().unwrap_or(counted);
+    let many = word.ends_with('s') && !word.ends_with("ss");
+    let symbol = word.chars().any(|c| !c.is_ascii_lowercase());
+    many || symbol
+}
+
+/// "a" or "an" before a unit's name, by how its first word sounds: "an
+/// address", "a UDP port", "an SNMP port" (capitals are read letter by
+/// letter).
+fn article(unit: &str) -> &'static str {
+    let first = unit.split(' ').next().unwrap_or(unit);
+    let spelled = first.len() > 1 && first.chars().all(|c| c.is_ascii_uppercase());
+    let vowel_sound = match first.chars().next() {
+        Some(letter) if spelled => "AEFHILMNORSX".contains(letter),
+        Some(letter) => "aeioAEIO".contains(letter),
+        None => false,
+    };
+    if vowel_sound {
+        "an"
+    } else {
+        "a"
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -168,9 +233,6 @@ impl Field {
     /// the job's to check; shape is checked here.
     pub fn accept(&self, typed: &str) -> Result<String, Problem> {
         let problem = |says: String| Problem::about(&self.key, says);
-        if typed.len() > LONGEST_VALUE {
-            return Err(problem(format!("{} is far too long.", self.label)));
-        }
         // The form reader puts U+FFFD where the bytes sent were not UTF-8.
         if typed.contains(char::REPLACEMENT_CHARACTER) {
             return Err(problem(format!("{} holds bytes that are not readable text (not UTF-8).", self.label)));
@@ -190,7 +252,7 @@ impl Field {
                 let plain = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
                 match typed.parse::<i64>() {
                     Ok(n) if plain && n >= *min && n <= *max => Ok(n.to_string()),
-                    _ => Err(problem(format!("{} must be a whole number from {min} to {max} {unit}.", self.label))),
+                    _ => Err(problem(format!("{} must be {}.", self.label, number_words(*min, *max, unit)))),
                 }
             }
             FieldKind::Choice { options } => match options.iter().find(|o| o.value == typed) {
@@ -205,9 +267,18 @@ impl Field {
                 _ => Err(problem(format!("{} must be on or off.", self.label))),
             },
             FieldKind::Lines { max_lines, .. } => {
+                let most_lines = format!("{} can have at most {max_lines} lines, each at most {LONGEST_LIST_LINE} bytes long.", self.label);
+                // Blank lines are dropped below, so the whole value is bounded
+                // here too, by the same two numbers.
+                if typed.len() > max_lines.saturating_mul(LONGEST_LIST_LINE + 1) {
+                    return Err(problem(most_lines));
+                }
                 let lines: Vec<&str> = typed.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
                 if lines.len() > *max_lines {
-                    return Err(problem(format!("{} can have at most {max_lines} lines.", self.label)));
+                    return Err(problem(most_lines));
+                }
+                if let Some(number) = lines.iter().position(|l| l.len() > LONGEST_LIST_LINE) {
+                    return Err(problem(format!("Line {} of {} is longer than {LONGEST_LIST_LINE} bytes.", number + 1, self.label)));
                 }
                 if lines.iter().any(|l| l.chars().any(char::is_control)) {
                     return Err(problem(format!("{} cannot contain control characters.", self.label)));
@@ -327,6 +398,17 @@ mod tests {
     }
 
     #[test]
+    fn a_range_reads_as_a_person_says_it() {
+        assert_eq!(number_words(1, 60, "seconds"), "a whole number from 1 to 60 seconds");
+        assert_eq!(number_words(1, 32765, "priority"), "a priority from 1 to 32765");
+        assert_eq!(range_words(0, 65535, "UDP port"), "a UDP port from 0 to 65535");
+        assert_eq!(range_words(1, 9, "address"), "an address from 1 to 9");
+        assert_eq!(range_words(1, 9, "SNMP port"), "an SNMP port from 1 to 9");
+        assert_eq!(range_words(1, 9, "% of usual"), "from 1 to 9 % of usual");
+        assert_eq!(number_words(1, 9, ""), "a whole number from 1 to 9");
+    }
+
+    #[test]
     fn a_choice_must_be_one_offered() {
         let f = field(FieldKind::Choice { options: vec![Choice::new("20", "20 MHz"), Choice::new("40", "40 MHz")] });
         assert!(f.accept("40").is_ok());
@@ -346,6 +428,26 @@ mod tests {
     #[test]
     fn bytes_that_were_not_utf8_are_refused() {
         assert!(field(FieldKind::Text { max_len: 30 }).accept("\u{fffd}\u{fffd}abc").is_err_and(|p| p.says.contains("not UTF-8")));
+    }
+
+    /// Black-box M2: a hidden 16 KiB cap on every value cut a list long
+    /// before the line count its field states (900 local names of 4096).
+    #[test]
+    fn a_list_takes_every_line_its_field_states() {
+        let f = field(FieldKind::Lines { example: String::new(), max_lines: 4096 });
+        let names: Vec<String> = (0..4096).map(|n| format!("printer-{n} 10.77.{}.{}", n / 256, n % 256)).collect();
+        assert!(f.accept(&names.join("\n")).is_ok(), "4096 short lines are what the field states");
+    }
+
+    #[test]
+    fn a_list_line_over_its_limit_is_refused_by_a_sentence_that_names_the_limit() {
+        let f = field(FieldKind::Lines { example: String::new(), max_lines: 4 });
+        let long = format!("a\n{}", "x".repeat(LONGEST_LIST_LINE + 1));
+        let said = f.accept(&long).err().map(|p| p.says).unwrap_or_default();
+        assert!(said.contains("Line 2") && said.contains(&LONGEST_LIST_LINE.to_string()), "{said}");
+        assert!(f.accept(&"x".repeat(LONGEST_LIST_LINE)).is_ok(), "a line of exactly the limit is taken");
+        let blanks = "\n".repeat(4 * (LONGEST_LIST_LINE + 1) + 1);
+        assert!(f.accept(&blanks).is_err_and(|p| p.says.contains("at most 4 lines")), "the whole value is bounded too");
     }
 
     #[test]
