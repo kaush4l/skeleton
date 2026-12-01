@@ -45,8 +45,8 @@
 
 use std::collections::BTreeSet;
 
-use wick_core::theme::{self, Sizes};
-use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, Theme, ThemeName};
+use wick_core::field::{number_words, LONGEST_LIST_LINE};
+use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, ThemeName};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
@@ -183,11 +183,16 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
             out.push_str("</section>");
         }
         Node::Text { text, role } => {
-            let (open, close) = match role {
-                TextRole::Title => ("<h1>", "</h1>"),
-                TextRole::Heading => ("<h2>", "</h2>"),
-                TextRole::Body => ("<p>", "</p>"),
-                TextRole::Muted => ("<p class=\"muted\">", "</p>"),
+            // A short value in a table's cell ("-46 dBm", "Wi-Fi (wlp3s0)")
+            // stays on one line, so a column never sets it letter by letter.
+            let short = pen.in_cell && text.chars().count() <= SHORT_VALUE;
+            let (open, close) = match (role, short) {
+                (TextRole::Title, _) => ("<h1>", "</h1>"),
+                (TextRole::Heading, _) => ("<h2>", "</h2>"),
+                (TextRole::Body, false) => ("<p>", "</p>"),
+                (TextRole::Body, true) => ("<p class=\"nowrap\">", "</p>"),
+                (TextRole::Muted, false) => ("<p class=\"muted\">", "</p>"),
+                (TextRole::Muted, true) => ("<p class=\"muted nowrap\">", "</p>"),
             };
             out.push_str(open);
             if pen.in_cell {
@@ -227,20 +232,28 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
 /// its value with the unit. Good or bad news is a class on the group
 /// (`ok`, `problem`, `warning` for a number nobody could read); the value's
 /// own words say it too ("up", "not known: ..."), so colour is never the
-/// only sign.
+/// only sign. A number nobody could read shows a dash (its words stay for
+/// screen readers), and why is said once under the tiles, with their names.
 fn metrics(items: &[wick_core::Metric], out: &mut String) {
     out.push_str("<dl class=\"metrics\">");
+    let mut unknown: Vec<(&str, Vec<&str>)> = Vec::new();
     for metric in items {
+        if let wick_core::metric::Reading::Unknown(why) = &metric.reading {
+            match unknown.iter_mut().find(|(reason, _)| reason == why) {
+                Some((_, names)) => names.push(&metric.plain),
+                None => unknown.push((why, vec![&metric.plain])),
+            }
+        }
+        let (status, term, plain, value) =
+            (status_class(metric.status()), escape(&metric.term), escape(&metric.plain), escape(&metric.reading.text()));
         out.push_str(&format!(
-            "<div class=\"metric {}\"><dt title=\"{}\">{} <small>{}</small></dt><dd>{}</dd></div>",
-            status_class(metric.status()),
-            escape(&metric.term),
-            escape(&metric.plain),
-            escape(&metric.term),
-            escape(&metric.reading.text())
+            "<div class=\"metric {status}\"><dt title=\"{term}\">{plain} <small>{term}</small></dt><dd>{value}</dd></div>"
         ));
     }
     out.push_str("</dl>");
+    for (why, names) in unknown {
+        out.push_str(&format!("<p class=\"muted\">— {}: not known: {}</p>", escape(&names.join(", ")), escape(why)));
+    }
 }
 
 fn children_in(class: &str, children: &[Node<Action>], pen: &mut Pen, out: &mut String) {
@@ -312,7 +325,16 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
             _ => "",
         })
         .collect();
-    let class = if looks.contains(&"was") && looks.contains(&"will") { " class=\"diff\"" } else { "" };
+    // Names and their values (what, expert term, now) are drawn as a list:
+    // the name with its expert term under it, the value beside it.
+    let pairs = columns.len() == 3 && columns[1].expert == "term";
+    let class = if looks.contains(&"was") && looks.contains(&"will") {
+        " class=\"diff\""
+    } else if pairs {
+        " class=\"pairs\""
+    } else {
+        ""
+    };
     out.push_str(&format!("<div class=\"table-wrap\"><table{class}><thead><tr>"));
     for (column, look) in columns.iter().zip(&looks) {
         let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
@@ -360,6 +382,9 @@ fn timestamp(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() >= 16 && bytes[..4].iter().all(u8::is_ascii_digit) && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b'T'
 }
+
+/// The longest text a table's cell keeps on one line, in characters.
+const SHORT_VALUE: usize = 16;
 
 /// A number and the short word after it ("-111 dBm", "3600 s", "2 more")
 /// joined by a space that never breaks, so a narrow column cannot leave a
@@ -440,31 +465,27 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
 fn field(f: &Field, pen: &mut Pen, out: &mut String) {
     let id = pen.unique(&format!("f-{}", path_part(&f.key)), FIELD_ID_ENDS);
     let name = escape(&f.key);
-    let mut notes: Vec<String> = Vec::new();
-    match &f.kind {
+    let mut notes: Vec<String> = match &f.kind {
         FieldKind::Lines { example, max_lines } => {
-            notes.push(format!("One per line, at most {max_lines}. For example: <code>{}</code>", escape(example)));
+            vec![format!(
+                "One per line, at most {max_lines}, each at most {LONGEST_LIST_LINE} bytes. For example: <code>{}</code>",
+                escape(example)
+            )]
         }
-        FieldKind::Number { min, max, unit } => notes.push(format!("A whole number from {min} to {max} {}.", escape(unit))),
-        _ => {}
-    }
+        FieldKind::Number { min, max, unit } => vec![format!("Takes {}.", escape(&number_words(*min, *max, unit)))],
+        _ => Vec::new(),
+    };
     if let Some(default) = &f.default {
         notes.push(format!("Default: {}", escape(default)));
     }
-    let mut described = Vec::new();
-    if !notes.is_empty() {
-        described.push(format!("{id}-note"));
-    }
-    if f.problem.is_some() {
-        described.push(format!("{id}-problem"));
-    }
-    let mut extra = String::new();
-    if !described.is_empty() {
-        extra.push_str(&format!(" aria-describedby=\"{}\"", described.join(" ")));
-    }
-    if f.problem.is_some() {
-        extra.push_str(" aria-invalid=\"true\"");
-    }
+    // What describes the control: its note and its problem, when it has them.
+    let described: Vec<String> = [(!notes.is_empty(), "note"), (f.problem.is_some(), "problem")]
+        .iter()
+        .filter(|(has, _)| *has)
+        .map(|(_, part)| format!("{id}-{part}"))
+        .collect();
+    let invalid = if f.problem.is_some() { " aria-invalid=\"true\"" } else { "" };
+    let extra = if described.is_empty() { invalid.to_string() } else { format!(" aria-describedby=\"{}\"{invalid}", described.join(" ")) };
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
     let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its
@@ -486,13 +507,6 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         out.push_str(&format!(" <small class=\"beside\">{}</small>", escape(beside)));
     }
     out.push_str(if named { "</span>" } else { "</label>" });
-    let guide_link = if f.in_guide { format!("<a href=\"#{}\">More in the guide</a>", slug(&f.label)) } else { String::new() };
-    out.push_str(&format!(
-        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><div class=\"help-body\"><p>{}</p><p class=\"muted\">{}</p>{guide_link}</div></details>",
-        escape(&f.label),
-        escape(&f.help),
-        escape(&f.expert),
-    ));
     match &f.kind {
         FieldKind::Text { max_len } => {
             out.push_str(&format!(
@@ -554,14 +568,21 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             ));
         }
     }
+    // The "?" after its control, as it is drawn: the Tab key goes name,
+    // control, help.
+    let guide_link = if f.in_guide { format!("<a href=\"#{}\">More in the guide</a>", slug(&f.label)) } else { String::new() };
+    out.push_str(&format!(
+        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><div class=\"help-body\"><p>{}</p><p class=\"muted\">{}</p>{guide_link}</div></details>",
+        escape(&f.label),
+        escape(&f.help),
+        escape(&f.expert),
+    ));
     if !notes.is_empty() {
         out.push_str(&format!("<p class=\"muted\" id=\"{id}-note\">{}</p>", notes.join(" ")));
     }
+    // A dot and red words; the field says it is invalid to a screen reader.
     if let Some(problem) = &f.problem {
-        out.push_str(&format!(
-            "<p class=\"problem\" id=\"{id}-problem\"><span class=\"badge problem\">problem</span> {}</p>",
-            escape(problem)
-        ));
+        out.push_str(&format!("<p class=\"problem\" id=\"{id}-problem\">{}</p>", escape(problem)));
     }
     out.push_str("</div>");
 }
@@ -978,13 +999,13 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         out.push_str(&format!("<script src=\"{}\" defer></script>", crate::steady::asset_url("/keep.js")));
     }
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
-    header(frame, &mut out);
+    header(title, frame, &mut out);
     let shape = frame.layout.frame;
     // Simple's menu is the index of every page; the page comes first and
     // the menu follows it, in the order it is read and tabbed. On the
     // status page (`home`) every section of it is open.
     let menu_after = shape == Shape::Simple;
-    let home = if shape == Shape::Simple && is_home(frame) { " home" } else { "" };
+    let home = if shape == Shape::Simple && frame.path == "/" { " home" } else { "" };
     out.push_str(&format!("<div class=\"frame {}{home}\">", shape_class(shape)));
     if !skin.is_some_and(Skin::menu_on_top) && !menu_after {
         menu(frame, &mut out);
@@ -995,16 +1016,21 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
+    let mut notes = String::new();
     if !frame.banners.is_empty() {
-        let mut aside = String::from("<aside class=\"banners\" aria-label=\"Waiting for you\">");
+        notes.push_str("<aside class=\"banners\" aria-label=\"Waiting for you\">");
         for banner in &frame.banners {
-            draw(banner, &mut pen, &mut aside);
+            draw(banner, &mut pen, &mut notes);
         }
-        aside.push_str("</aside>");
-        // The page's own title first, then what waits for the owner.
-        let at = drawn.find("</h1>").map_or(0, |end| end + "</h1>".len());
-        drawn.insert_str(at, &aside);
+        notes.push_str("</aside>");
     }
+    // The simulated machine says what it remembers and what it answers as recorded.
+    if frame.machine == "simulated" {
+        notes.push_str(&format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS)));
+    }
+    // The page's own title first, then what waits for the owner.
+    let at = drawn.find("</h1>").map_or(0, |end| end + "</h1>".len());
+    drawn.insert_str(at, &notes);
     out.push_str(&drawn);
     if skin.is_some_and(Skin::has_help_column) {
         crate::look::help_column(body, &mut out);
@@ -1039,11 +1065,6 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> St
     )
 }
 
-/// Is this the status page, where Simple's menu is the index?
-fn is_home(frame: &Frame) -> bool {
-    frame.path == "/"
-}
-
 fn shape_class(shape: Shape) -> &'static str {
     match shape {
         Shape::Tabs => "tabs",
@@ -1052,13 +1073,19 @@ fn shape_class(shape: Shape) -> &'static str {
     }
 }
 
-/// The links in the top bar, always there.
-const TOOLS: [(&str, &str); 4] = [("/", "Status"), ("/guide", "Guide"), ("/concepts", "Concepts"), ("/lifecycle", "How a change happens")];
+/// The tools in the bar: where each goes, its words, and the sign a phone's
+/// tab bar draws over them (`sign-<name>` in the stylesheet).
+const TOOLS: [(&str, &str, &str); 4] = [
+    ("/", "Status", "status"),
+    ("/guide", "Guide", "guide"),
+    ("/concepts", "Concepts", "concepts"),
+    ("/lifecycle", "How a change happens", "lifecycle"),
+];
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when
 /// logged in) the layout and theme picker, folded under one button, and
 /// Log out.
-fn header(frame: &Frame, out: &mut String) {
+fn header(title: &str, frame: &Frame, out: &mut String) {
     let mode = match frame.mode {
         Mode::Observe => "<span class=\"badge neutral\">observe mode: nothing on the machine is changed</span>",
         Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
@@ -1068,19 +1095,47 @@ fn header(frame: &Frame, out: &mut String) {
         skin_header(frame, mode, machine, out);
         return;
     }
-    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span>wick-router</a>");
+    // The page's own title, shown in the bar once the large title has
+    // scrolled away (style.css), so every screen says where it is. A tap on
+    // it goes back to the top. Screen readers have the h1; keyboards skip it.
+    out.push_str(&format!(
+        "<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">{}</a>",
+        escape(title)
+    ));
     if let Some(glance) = &frame.glance {
         crate::look::draw_glance(glance, out);
     }
+    // Each mode badge is one word where the bar is short of room (a phone,
+    // the one-row bar of a wide screen; style.css), its sentence kept for
+    // screen readers and in its title.
+    let badge = |status: &str, short: &str, long: &str| {
+        format!("<span class=\"badge {status}\" title=\"{long}\"><span class=\"short\" aria-hidden=\"true\">{short}</span><span class=\"long\">{long}</span></span>")
+    };
+    let mode = match frame.mode {
+        Mode::Observe => badge("neutral", "Observe", "observe mode: nothing on the machine is changed"),
+        Mode::Apply => badge("warning", "Apply", "apply mode"),
+    };
+    let machine = if frame.machine == "simulated" { badge("warning", "Simulated", "simulated machine") } else { String::new() };
     out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
-    for (path, label) in TOOLS {
+    for (path, label, sign) in TOOLS {
         let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
-        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+        out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}\"{current}><span>{label}</span></a>"));
+    }
+    // Simple's menu opens from a tab where it is not a rail beside the page
+    // (a popover: Escape and a tap outside close it, with no script). On a
+    // page no tool owns (a job's page) it is the current tab.
+    if frame.logged_in && frame.layout.frame == Shape::Simple {
+        let current = if TOOLS.iter().any(|(path, ..)| frame.path == *path) { "" } else { " aria-current=\"true\"" };
+        out.push_str(&format!(
+            "<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\"{current}><span>Menu</span></button>"
+        ));
     }
     out.push_str("</nav>");
+    // Layout and theme: a sheet in the top layer (a popover), so Escape and
+    // a tap outside close it and focus goes back to its button.
     if frame.logged_in {
         out.push_str(&format!(
-            "<div class=\"account\"><details class=\"display\"><summary><span>Layout and theme</span></summary><form method=\"post\" action=\"/prefs\" class=\"prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
+            "<div class=\"account\"><button type=\"button\" class=\"secondary display-tab\" popovertarget=\"layout-theme\"><span>Layout and theme</span></button><form method=\"post\" action=\"/prefs\" class=\"prefs\" id=\"layout-theme\" popover aria-label=\"Layout and theme\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
             csrf_field(frame.csrf),
             escape(frame.path)
         ));
@@ -1093,7 +1148,7 @@ fn header(frame: &Frame, out: &mut String) {
             let checked = if theme == frame.theme { " checked" } else { "" };
             out.push_str(&format!("<label><input type=\"radio\" name=\"theme\" value=\"{theme}\"{checked}><span>{theme}</span></label>"));
         }
-        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form></details>");
+        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form>");
         out.push_str(&format!(
             "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
             csrf_field(frame.csrf)
@@ -1115,7 +1170,7 @@ fn skin_header(frame: &Frame, mode: &str, machine: &str, out: &mut String) {
         menu(frame, out);
     }
     out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\">"));
-    for (path, label) in TOOLS {
+    for (path, label, _) in TOOLS {
         let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
         out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
     }
@@ -1212,7 +1267,10 @@ fn menu(frame: &Frame, out: &mut String) {
         }
         Shape::Sidebar | Shape::Simple => {
             let class = if layout.frame == Shape::Sidebar { "sidebar" } else { "simple" };
-            out.push_str(&format!("<nav class=\"menu {class}\" aria-label=\"Menu\">"));
+            // Simple's menu is a rail beside the page on a wide screen and a
+            // sheet over it on a narrow one (style.css): the same popover.
+            let sheet = if layout.frame == Shape::Simple { " id=\"menu\" popover" } else { "" };
+            out.push_str(&format!("<nav class=\"menu {class}\" aria-label=\"Menu\"{sheet}>"));
             for (index, section) in layout.sections.iter().enumerate() {
                 let pages = shown(section);
                 if pages.is_empty() {
@@ -1223,7 +1281,7 @@ fn menu(frame: &Frame, out: &mut String) {
                 let on_top = Skin::of(layout).is_some_and(Skin::menu_on_top);
                 // Simple opens every section on the status page (it is the
                 // index) and, elsewhere, the one holding the page.
-                let simple_home = layout.frame == Shape::Simple && is_home(frame);
+                let simple_home = layout.frame == Shape::Simple && frame.path == "/";
                 let open = if (Some(index) == open_section && !on_top) || simple_home { " open" } else { "" };
                 out.push_str(&format!("<details{open}><summary>{}</summary><ul>", escape(&section.label)));
                 for (number, page) in pages {
@@ -1295,10 +1353,10 @@ pub fn stylesheet() -> String {
         ":root{{{}{}color-scheme:light}}\n\
 @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
 :root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
-        shared_tokens(&light.size),
-        colour_tokens(light),
-        colour_tokens(dark),
-        colour_tokens(dark),
+        light.size.css(),
+        light.css(),
+        dark.css(),
+        dark.css(),
         scoped(&minify(BASE), SKINNED),
         scoped(&minify(STYLE), UNSKINNED)
     )
@@ -1399,129 +1457,6 @@ fn scope_selector(selector: &str, root: &str) -> String {
     }
 }
 
-/// One palette's colours. Each colour once as `#rrggbb` (`--text`), and the
-/// ones drawn at many strengths also as channels (`--text-rgb: 14 17 22`),
-/// for `rgb(var(--text-rgb) / 12%)`.
-fn colour_tokens(t: &Theme) -> String {
-    let mut css = String::new();
-    for (name, colour) in [
-        ("background", t.background),
-        ("surface", t.surface),
-        ("text", t.text),
-        ("muted", t.muted),
-        ("accent", t.accent),
-        ("primary", t.primary),
-        ("primary-top", t.primary_top),
-        ("on-accent", t.on_accent),
-        ("border", t.border),
-        ("control", t.control),
-        ("on", t.on),
-        ("ok", t.ok),
-        ("warning", t.warning),
-        ("problem", t.problem),
-        ("received", t.received),
-        ("sent", t.sent),
-    ] {
-        css.push_str(&format!("--{name}:{};", colour.hex()));
-    }
-    for (name, colour) in [
-        ("text", t.text),
-        ("muted", t.muted),
-        ("accent", t.accent),
-        ("ok", t.ok),
-        ("warning", t.warning),
-        ("problem", t.problem),
-        ("rim", t.rim),
-        ("shadow", t.shadow),
-        ("glow-1", t.glows[0]),
-        ("glow-2", t.glows[1]),
-        ("glow-3", t.glows[2]),
-    ] {
-        let name = if name == "shadow" { "shadow".to_string() } else { format!("{name}-rgb") };
-        css.push_str(&format!("--{name}:{};", colour.channels()));
-    }
-    for (name, m) in [("card", t.card), ("well", t.well), ("bar", t.bar), ("lens", t.lens)] {
-        css.push_str(&format!(
-            "--{name}-tint:rgb({} / {});--{name}-blur:{}px;--{name}-saturate:{}%;",
-            m.tint.channels(),
-            m.alpha,
-            m.blur,
-            (m.saturate * 100.0).round()
-        ));
-    }
-    css.push_str(&format!(
-        "--glow:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
-        t.glow,
-        (theme::BADGE_TINT * 100.0).round(),
-        t.rim_alpha,
-        t.hairline_alpha
-    ));
-    css
-}
-
-/// Sizes, type, shadows and motion: the same in both palettes.
-fn shared_tokens(s: &Sizes) -> String {
-    let mut css = format!(
-        "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;\
---gap-xs:{}px;--gap-sm:{}px;--gap-md:{}px;--gap-lg:{}px;--padding:{};--card:{}px;--content:{}px;--measure:{}ch;--touch:{}px;--sidebar:{}px;\
---font:{};--font-rounded:{};--font-mono:{};",
-        s.radius.card,
-        s.radius.control,
-        s.radius.card,
-        s.radius.bar,
-        s.gap_xs,
-        s.gap_sm,
-        s.gap_md,
-        s.gap_lg,
-        s.padding.clamp(),
-        s.card_width,
-        s.content_width,
-        s.measure,
-        s.touch,
-        s.sidebar,
-        theme::FONT,
-        theme::FONT_ROUNDED,
-        theme::FONT_MONO,
-    );
-    let text = &s.text;
-    for (name, step) in [
-        ("title", text.large_title),
-        ("heading-lg", text.title),
-        ("heading", text.headline),
-        ("body", text.body),
-        ("small", text.footnote),
-        ("caption", text.caption),
-    ] {
-        css.push_str(&format!(
-            "--{name}:{};--{name}-leading:{};--{name}-tracking:{}em;--{name}-weight:{};",
-            step.size.clamp(),
-            step.leading,
-            step.tracking,
-            step.weight
-        ));
-    }
-    let shadows = |list: &[theme::Shadow; 2]| list.iter().map(theme::Shadow::css).collect::<Vec<_>>().join(",");
-    let e = &theme::ELEVATION;
-    css.push_str(&format!("--shadow-card:{};--shadow-bar:{};--shadow-float:{};", shadows(&e.card), shadows(&e.bar), shadows(&e.float)));
-    let d = &theme::DURATIONS;
-    css.push_str(&format!(
-        "--spring:{};--spring-ms:{}ms;--spring-bounce:{};--spring-bounce-ms:{}ms;--ease-out:{};--press-ms:{}ms;--hover-ms:{}ms;--exit-ms:{}ms;",
-        theme::SPRING.css_linear(SPRING_POINTS),
-        theme::SPRING.settle_ms(),
-        theme::SPRING_BOUNCE.css_linear(SPRING_POINTS),
-        theme::SPRING_BOUNCE.settle_ms(),
-        theme::EASE_OUT,
-        d.press,
-        d.hover,
-        d.exit
-    ));
-    css
-}
-
-/// How many points a spring's CSS curve has: enough that the eye cannot
-/// see the corners, few enough to stay small.
-const SPRING_POINTS: usize = 28;
-
 /// Take out comments and runs of white space. Strings in the stylesheet
 /// hold no `/*` and no run of spaces that matters.
 fn minify(css: &str) -> String {
@@ -1562,6 +1497,7 @@ setInterval(function(){n=Math.max(0,n-1);p.textContent=p.textContent.replace(/\\
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wick_core::theme;
 
     fn draw(n: &Node<Action>) -> String {
         let mut out = String::new();
@@ -1832,7 +1768,11 @@ mod tests {
             .iter()
             .map(|s| format!("{scope}{s}"))
             .collect();
-        assert!(stylesheet().contains(&format!("{}{{overflow-wrap:anywhere}}", selectors.join(","))));
+        assert!(
+            stylesheet().contains(&format!("{}{{overflow-wrap:break-word}}", selectors.join(","))),
+            "a long word breaks where it would overflow, never inside a column's words (UX-3)"
+        );
+        assert!(rules_for(".row > p:not(.nowrap)").contains("min-width: 0"), "a paragraph in a row may shrink, so its long word wraps");
         assert!(stylesheet().contains(":where(:root[data-skin]) h1,:where(:root[data-skin]) h2"), "and on a skinned page, from the base");
     }
 
@@ -1864,7 +1804,7 @@ mod tests {
             assert!(css.contains(asked), "{asked}");
         }
         assert!(css.contains("@view-transition{navigation: auto}"), "pages change smoothly");
-        assert!(css.contains(&format!("--spring:{}", theme::SPRING.css_linear(SPRING_POINTS))), "springs come from the tokens");
+        assert!(css.contains(&format!("--spring:{}", theme::SPRING.css_linear(theme::SPRING_POINTS))), "springs come from the tokens");
     }
 
     #[test]
@@ -1894,7 +1834,12 @@ mod tests {
             let skin = Skin::of(layout).map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
             let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
             assert!(out.contains(&opening), "{opening}\n{out}");
-            assert!(out.contains("<a href=\"/guide\" aria-current=\"page\">Guide</a>"), "the tool in use is marked");
+            let marked = if Skin::of(layout).is_some() {
+                "<a href=\"/guide\" aria-current=\"page\">Guide</a>"
+            } else {
+                "<a href=\"/guide\" class=\"sign-guide\" aria-current=\"page\"><span>Guide</span></a>"
+            };
+            assert!(out.contains(marked), "the tool in use is marked");
             if Skin::of(layout).is_some() {
                 assert!(out.contains("<option value=\"dark\" selected>dark</option>"), "a skin keeps the plain list");
                 assert!(!out.contains("class=\"modes\""), "a skin keeps the top bar it was drawn for");
@@ -2001,6 +1946,554 @@ mod tests {
             rows: vec![vec![Node::body("tv 2"), Node::muted("2026-12-01T01:03:20Z")]],
         });
         assert!(out.contains("<td class=\"time\">") && !out.contains("tv\u{a0}2"), "{out}");
+    }
+
+    /// Every declaration wick's look gives a selector written exactly so
+    /// (in any rule whose selector list holds it, at any media), joined.
+    #[test]
+    fn the_tab_key_goes_name_control_help_and_notes_sit_under_the_control() {
+        // The "?" comes after its control, where it is drawn, and an error
+        // is small red words after a dot (UX-11).
+        let mut name = field("ssid", "Network name");
+        name.problem = Some("At most 32 letters.".into());
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![name], submit: "Go".into() });
+        let control = out.find("<input type=\"text\"").unwrap_or(usize::MAX);
+        let help = out.find("<details class=\"help\">").unwrap_or(0);
+        assert!(control < help, "{out}");
+        assert!(out.contains("<p class=\"problem\" id=\"f-ssid-problem\">At most 32 letters.</p>"), "{out}");
+        // From 720 px: name, control and "?" in three columns, the "?" 12 px
+        // from a text field; notes and errors only under the control.
+        let columns = rules_for(".field.is-toggle").replace(' ', "");
+        for part in ["grid-template-columns:minmax(9rem,15rem)minmax(0,34rem)28px", "justify-content:start", "column-gap:12px"] {
+            assert!(columns.contains(part), "{part} in {columns}");
+        }
+        assert!(rules_for(".field > :is(p, .problem, details.lines)").replace(' ', "").contains("grid-column:2/3"));
+        let error = rules_for(".field .problem").replace(' ', "");
+        assert!(error.contains("font-size:var(--small)") && error.contains("color:var(--problem)"), "{error}");
+        assert!(rules_for(".field .problem::before").replace(' ', "").contains("width:6px"));
+        let marked = rules_for(".field.has-problem :is(input, select, textarea)").replace(' ', "");
+        assert!(
+            marked.contains("border:1.5pxsolidvar(--problem)") && marked.contains("box-shadow:0003pxrgb(var(--problem-rgb)/.14)"),
+            "{marked}"
+        );
+    }
+
+    #[test]
+    fn a_button_is_as_wide_as_its_words_and_a_rows_actions_are_quiet() {
+        // A row's actions are the accent's words, 28 px tall, no fill; a
+        // coarse finger still gets 44 px (UX-19).
+        let row = rules_for("td :is(button, .button)").replace(' ', "");
+        for part in
+            ["min-height:28px", "font-size:var(--small)", "font-weight:500", "color:var(--accent)", "background:none", "box-shadow:none"]
+        {
+            assert!(row.contains(part), "{part} in {row}");
+        }
+        assert!(rules_for("td .row:has(> :is(button, .button, form.inline))").replace(' ', "").contains("gap:12px"));
+        assert!(rules_for("td :is(button, .button)::after").replace(' ', "").contains("inset:-8px0"));
+        // From 720 px a button is as wide as its words, never its card's.
+        for parent in ["form > button", ".card > .button"] {
+            assert!(rules_for(parent).replace(' ', "").contains("align-self:flex-start"), "{parent}");
+        }
+        // The primary is one flat colour with a highlight and a small
+        // shadow: no glow under it.
+        assert!(!STYLE.contains("--btn-primary-glow"));
+        assert!(minify(STYLE).replace(' ', "").contains("--btn-primary-fill:var(--primary);"));
+        let primary = rules_for(".primary").replace(' ', "");
+        assert!(primary.contains("box-shadow:inset01px0rgb(255255255/.28),01px2pxrgb(var(--shadow)/.18)"), "{primary}");
+    }
+
+    fn rules_for(selector: &str) -> String {
+        fn walk(css: &str, selector: &str, out: &mut String) {
+            let mut rest = css;
+            while let Some(open) = rest.find('{') {
+                let prelude = rest[..open].trim();
+                let close = closing(rest, open);
+                let body = &rest[open + 1..close];
+                if prelude.starts_with('@') {
+                    if prelude.starts_with("@media") || prelude.starts_with("@supports") {
+                        walk(body, selector, out);
+                    }
+                } else if top_level(prelude, ',').iter().any(|s| s.trim() == selector) {
+                    out.push_str(body);
+                    out.push(';');
+                }
+                rest = &rest[close + 1..];
+            }
+        }
+        let mut out = String::new();
+        walk(&minify(STYLE), &minify(selector), &mut out);
+        out
+    }
+
+    fn simple_frame<'a>(layouts: &'a [Layout], path: &'a str) -> Frame<'a> {
+        let layout = layouts.iter().find(|l| l.frame == Shape::Simple).unwrap_or(&layouts[0]);
+        Frame {
+            layout,
+            layouts,
+            current: Some(1),
+            machine: "simulated",
+            mode: Mode::Observe,
+            csrf: "t",
+            logged_in: true,
+            theme: "auto",
+            banners: Vec::new(),
+            countdown: false,
+            path,
+            glance: None,
+        }
+    }
+
+    /// UX-2: wherever you are, the bar says which page this is and a tab
+    /// opens the menu (a popover: Escape and a tap outside close it, with no
+    /// script); from 1024 px the menu is a sticky rail at the left.
+    #[test]
+    fn every_screen_says_where_you_are_and_opens_the_menu() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let frame = simple_frame(&layouts, "/c/wireless-network");
+        let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
+        assert!(out.contains("<a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">Wireless network</a>"), "{out}");
+        assert!(out.contains("popovertarget=\"menu\""), "a tab opens the menu: {out}");
+        assert!(out.contains("<nav class=\"menu simple\" aria-label=\"Menu\" id=\"menu\" popover>"), "{out}");
+        let rail = rules_for(".frame.simple > nav.menu.simple");
+        for wanted in ["position: sticky", "top: var(--sticky-top)", "display: block"] {
+            assert!(rail.contains(wanted), "the menu rail has {wanted}: {rail}");
+        }
+        // The rail's column only where there is a rail (a page with no
+        // menu, such as the live speeds, keeps the whole width: UX-24).
+        assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
+    }
+
+    /// UX-14, UI-15: layout and theme is a sheet in the top layer (a
+    /// popover: Escape and a tap outside close it, focus goes back to its
+    /// button, no script), dimming the page; on a phone it rises over the
+    /// tab bar with a handle.
+    #[test]
+    fn the_layout_and_theme_sheet_is_a_popover_that_dims_the_page() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(
+            out.contains("<button type=\"button\" class=\"secondary display-tab\" popovertarget=\"layout-theme\"><span>Layout and theme</span></button>"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "<form method=\"post\" action=\"/prefs\" class=\"prefs\" id=\"layout-theme\" popover aria-label=\"Layout and theme\">"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("<details class=\"display\">"));
+        assert!(rules_for("form.prefs::backdrop").contains("var(--scrim"));
+        let sheet = rules_for("form.prefs[popover]").replace(' ', "");
+        for part in [
+            "position:fixed",
+            "inset:auto8pxcalc(8px+env(safe-area-inset-bottom))",
+            "border-radius:var(--radius-sheet)",
+            "backdrop-filter:var(--bar-filter)",
+            "var(--sheet-fill)",
+        ] {
+            assert!(sheet.contains(part), "{part} in {sheet}");
+        }
+        let handle = rules_for("form.prefs[popover]::after").replace(' ', "");
+        assert!(handle.contains("width:36px") && handle.contains("height:5px"), "{handle}");
+        assert!(theme::LIGHT.css().contains("--scrim:0.32;") && theme::DARK.css().contains("--scrim:0.5;"));
+        assert!(rules_for(":root").replace(' ', "").contains("--sheet-fill:rgb(var(--surface-rgb)/var(--sheet-alpha))"));
+        assert!(rules_for("nav.menu.simple[popover]").contains("var(--sheet-fill)"), "the menu's sheet is the same sheet");
+    }
+
+    /// UX-13: a sheet leaves by the way it came (150 ms, kept in the top
+    /// layer until it is gone); on a phone it rises from below with the
+    /// bouncy spring; a select's list drops below its button when it fits
+    /// and grows from its centre.
+    #[test]
+    fn sheets_come_and_go_by_the_same_path() {
+        for sheet in ["form.prefs[popover]", "nav.menu.simple[popover]"] {
+            let rules = rules_for(sheet);
+            for part in ["display var(--exit-ms) allow-discrete", "overlay var(--exit-ms) allow-discrete", "opacity: 0"] {
+                assert!(rules.contains(part), "{sheet} has {part}: {rules}");
+            }
+            assert!(rules.contains("translate: 0 24px"), "{sheet} leaves downwards on a phone: {rules}");
+        }
+        for open in ["form.prefs:popover-open", "nav.menu.simple:popover-open"] {
+            assert!(
+                rules_for(open).contains("translate var(--spring-bounce-ms) var(--spring-bounce)"),
+                "{open} rises with the bouncy spring"
+            );
+        }
+        let list = rules_for("::picker(select)");
+        for part in ["position-try-order: normal", "transform-origin: center", "scale: .98"] {
+            assert!(list.contains(part), "{part}: {list}");
+        }
+    }
+
+    /// UX-15: on a phone every tab is a sign over a word, 56 px, and a
+    /// page no tool owns lights the Menu tab: one tab is always current.
+    #[test]
+    fn every_tab_has_a_sign_and_one_tab_is_current() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let tools = |path: &str| {
+            let out = page("A page", &simple_frame(&layouts, path), &Node::column(vec![Node::title("A page")]));
+            out.split("<nav class=\"tools\"").nth(1).and_then(|t| t.split("</nav>").next()).unwrap_or("").to_string()
+        };
+        let job = tools("/c/wireless-network");
+        assert!(job.contains("<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\"><span>Menu</span></button>"), "{job}");
+        assert_eq!(job.matches("aria-current").count(), 1, "{job}");
+        let status = tools("/");
+        assert!(status.contains("<a href=\"/\" class=\"sign-status\" aria-current=\"page\"><span>Status</span></a>"), "{status}");
+        assert_eq!(status.matches("aria-current").count(), 1, "{status}");
+        let tab = rules_for("nav.tools :is(a, .menu-tab)").replace(' ', "");
+        for part in ["min-height:56px", "flex-direction:column", "font-size:var(--caption)", "font-weight:500", "white-space:nowrap"] {
+            assert!(tab.contains(part), "{part} in {tab}");
+        }
+        let sign = rules_for("nav.tools :is(a, .menu-tab)::before").replace(' ', "");
+        assert!(sign.contains("width:24px") && sign.contains("height:24px") && sign.contains("mask:var(--sign)"), "{sign}");
+        for name in ["status", "guide", "concepts", "lifecycle", "menu"] {
+            assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
+        }
+        assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
+    }
+
+    /// UX-16: names and their values (what, expert term, now) read as a
+    /// list at every width, at most 44rem wide, so a value sits beside its
+    /// name; a plan's changes are as narrow; a table of numbers stays a
+    /// table.
+    #[test]
+    fn a_name_and_its_value_sit_together() {
+        let pairs = Node::Table {
+            columns: vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")],
+            rows: vec![vec![Node::body("Network name"), Node::muted("SSID"), Node::body("home")]],
+        };
+        assert!(draw_page(&pairs).contains("<table class=\"pairs\">"), "{}", draw_page(&pairs));
+        let numbers = Node::Table {
+            columns: vec![
+                ColumnName::new("connection", "interface"),
+                ColumnName::new("received", "rx bytes"),
+                ColumnName::new("sent", "tx bytes"),
+            ],
+            rows: Vec::new(),
+        };
+        assert!(!draw_page(&numbers).contains("pairs"), "a table of numbers stays a table");
+        for table in ["table.pairs", "table.diff"] {
+            assert!(rules_for(table).replace(' ', "").contains("max-width:44rem"), "{table}");
+        }
+        let row = rules_for("table.pairs > tbody > tr").replace(' ', "");
+        assert!(row.contains("grid-template-columns:min(40%,16rem)minmax(0,1fr)"), "{row}");
+        assert!(rules_for("table.pairs > tbody > tr > :nth-child(2)").replace(' ', "").contains("font-size:var(--caption)"));
+    }
+
+    /// UX-8: every size on the page is a step of the scale (no size worked
+    /// out from another), every weight one of four; a card's name is the
+    /// 22 / 20 step and a heading under a card's name 17; small text sets
+    /// its own tracking instead of inheriting the body's.
+    #[test]
+    fn one_type_scale_is_used() {
+        let css = minify(STYLE);
+        for off in [
+            "font-weight: 650",
+            "font-weight: 550",
+            "calc(var(--heading) *",
+            "calc(var(--title) *",
+            "calc(var(--body) *",
+            "1.06em",
+            ".95em",
+            "14px/1",
+            "font-size: 14px",
+        ] {
+            assert!(!css.contains(off), "{off}");
+        }
+        assert!(rules_for("h2").contains("font-size: var(--heading-lg)"));
+        assert!(rules_for(".card > .row:first-child > a:first-child:not(.button)").contains("font-size: var(--heading-lg)"));
+        assert!(rules_for(".card:has(> .row:first-child > a:first-child:not(.button)) > h2").contains("font-size: var(--heading)"));
+        for small in ["thead th", "dl.metrics dt", ".guide table"] {
+            assert!(rules_for(small).contains("letter-spacing: var(--small-tracking)"), "{small}");
+        }
+        assert!(rules_for("samp").contains("font-size: .92em"), "mono at .92 of its line");
+    }
+
+    /// UI-7: every word a skin draws reads at 4.5:1 on what it sits on, by
+    /// day and by night: the side menu's grey notes, its badges' and its
+    /// buttons' white words, the tabs' names. The skins keep their look.
+    #[test]
+    fn a_skins_words_read() {
+        use theme::Rgb;
+        let hex = |s: &str| u32::from_str_radix(s.get(..6).unwrap_or(""), 16).ok().map(|v| Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
+        // A token's values in a skin's stylesheet, in order: by day, then
+        // by night (the dark block is written twice).
+        let values = |css: &str, name: &str| -> Vec<Rgb> {
+            let key = format!("--{name}: #");
+            css.match_indices(&key).filter_map(|(at, _)| hex(&css[at + key.len()..])).collect()
+        };
+        let read = |words: Rgb, on: Rgb, what: &str| assert!(words.contrast(on) >= 4.5, "{what}: {:.2}", words.contrast(on));
+        let side = Skin::DarkBar.css();
+        let white = Rgb(255, 255, 255);
+        for (night, soft) in values(side, "db-soft").into_iter().enumerate() {
+            for ground in ["db-page", "db-zebra", "db-panel", "db-faint"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(soft, *on, &format!("side menu notes on {ground} ({night})"));
+                }
+            }
+        }
+        for token in ["db-green-low", "db-red-low", "db-button-top", "db-button-low"] {
+            let all = values(side, token);
+            assert_eq!(all.len(), 3, "{token} by day and by night");
+            for on in all {
+                read(white, on, token);
+            }
+        }
+        for badge in [".badge.ok { background: var(--db-green-low)", ".badge.problem { background: var(--db-red-low)"] {
+            assert_eq!(side.matches(badge).count(), 2, "{badge}, in the bar and on the page");
+        }
+        let tabs = Skin::BlueTabs.css();
+        for (ink, tab) in values(tabs, "bt-tab-ink").into_iter().zip(values(tabs, "bt-tab")) {
+            read(ink, tab, "a tab's name");
+        }
+    }
+
+    /// UI-8: on a phone every control in a skin's bar is at least 44 px
+    /// tall (the desk look stays as it is).
+    #[test]
+    fn a_skins_bar_controls_fit_a_finger_on_a_phone() {
+        for skin in [Skin::BlueTabs, Skin::DarkBar] {
+            let class = skin.class();
+            let narrow = skin.css().split("@media (max-width: 720px) {").nth(1).unwrap_or("");
+            for rule in [
+                format!(".{class} header.top nav.tools a {{ display: inline-flex; align-items: center; justify-content: center; min-block-size: 44px; min-inline-size: 44px; }}"),
+                format!(
+                    ".{class} header.top select, .{class} header.top button, .{class} header.top nav.menu summary, .{class} header.top nav.menu ul.after a {{ min-block-size: 44px; }}"
+                ),
+            ] {
+                assert!(narrow.contains(&rule), "{rule}");
+            }
+        }
+    }
+
+    /// UX-20: on the timeline the three kinds of drop differ in hue: an
+    /// outage red, a slowdown amber, a signal or rate drop the blue of
+    /// what comes in (not the orange of what goes out, an amber's
+    /// neighbour).
+    #[test]
+    fn each_kind_of_drop_has_a_hue_of_its_own() {
+        assert!(rules_for("svg.timeline .signal-drop").contains("fill: var(--received)"));
+        assert!(rules_for("svg.timeline .slowdown").contains("fill: var(--warning)"));
+        assert!(rules_for("svg.timeline .outage").contains("fill: var(--problem)"));
+    }
+
+    /// UX-21: every state of a control is finished: a disabled row of
+    /// segments looks and acts disabled, a disabled primary is flat, a
+    /// disclosure's focus ring hugs its words with round corners (the
+    /// brand's too), and a select keeps to one line.
+    #[test]
+    fn every_state_of_a_control_is_finished() {
+        assert!(rules_for(".segmented:has(input:disabled)").contains("opacity: .45"));
+        let label = rules_for(".segmented:has(input:disabled) label");
+        assert!(label.contains("cursor: not-allowed") && label.contains("pointer-events: none"), "{label}");
+        let primary = rules_for(".primary:disabled");
+        assert!(primary.contains("box-shadow: none") && primary.contains("filter: none"), "{primary}");
+        let disclosure = rules_for("details.advanced > summary");
+        for part in ["border-radius: 10px", "width: fit-content", "padding-inline: 8px", "margin-inline: -8px"] {
+            assert!(disclosure.contains(part), "{part}: {disclosure}");
+        }
+        assert!(rules_for(".brand").contains("border-radius: 10px"));
+        let select = rules_for("select");
+        for part in ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"] {
+            assert!(select.contains(part), "{part}: {select}");
+        }
+    }
+
+    /// UX-22: one set of corners (6 for code, 10 for rows, the inner one
+    /// for what sits in a card, the card's, the bar's, a capsule), the
+    /// inner one concentric with its card; and one left edge for every
+    /// line of words on a page, the card text's.
+    #[test]
+    fn one_set_of_corners_and_one_left_edge() {
+        let css = minify(STYLE);
+        for value in css.split("border-radius:").skip(1).filter_map(|v| v.split([';', '}']).next()).map(str::trim) {
+            assert!(
+                ["0", "6px", "10px", "14px", "999px", "50%", "inherit"].contains(&value) || value.starts_with("var(--"),
+                "a corner of {value}"
+            );
+        }
+        assert!(rules_for(":root")
+            .replace(' ', "")
+            .contains("--field-radius:max(var(--radius-control),calc(var(--card-radius)-var(--card-pad)))"));
+        let words = rules_for("main .column:not(.card *) > :is(h1, p)").replace(' ', "");
+        assert!(words.contains("margin-inline:calc(var(--card-pad)+1px)"), "{words}");
+        assert!(rules_for("main .column:not(.card *) > .row").replace(' ', "").contains("padding-inline:calc(var(--card-pad)+1px)"));
+    }
+
+    /// UX-23: a tile is one size and holds one figure: a number nobody
+    /// could read is a dash (its words stay for screen readers), and why
+    /// is said once under the tiles, with the tiles it is about.
+    #[test]
+    fn a_tile_holds_one_figure_and_says_why_under_the_tiles() {
+        use wick_core::metric::{Metric, Reading};
+        let root = |name: &str| Metric::new(name, name, "term", Reading::Unknown("it needs root".into()));
+        let tiles = Node::Metrics { items: vec![root("Channel"), root("Width"), Metric::new("up", "Up", "link state", Reading::Count(3))] };
+        let out = draw_page(&tiles);
+        assert!(out.contains("<dd>not known: it needs root</dd>"), "{out}");
+        assert!(out.ends_with("</dl><p class=\"muted\">— Channel, Width: not known: it needs root</p>"), "{out}");
+        let unknown = rules_for("dl.metrics .warning dd");
+        assert!(unknown.contains("font-size: 0"), "{unknown}");
+        assert!(rules_for("dl.metrics .warning dd::before").contains("content: \"—\" / \"\""));
+        assert!(rules_for("dl.metrics").contains("grid-auto-rows: 1fr"));
+        assert!(rules_for("dl.metrics .metric").contains("min-block-size: 104px"));
+        let term = rules_for("dl.metrics dt small");
+        assert!(term.contains("white-space: nowrap") && term.contains("text-overflow: ellipsis"), "{term}");
+    }
+
+    /// UX-24: the live speeds' pace is one track of equal segments that
+    /// scrolls rather than wrapping.
+    #[test]
+    fn the_pace_stays_one_line() {
+        let pace = rules_for(".pace").replace(' ', "");
+        for part in ["grid-auto-flow:column", "grid-auto-columns:1fr", "overflow-x:auto"] {
+            assert!(pace.contains(part), "{part}: {pace}");
+        }
+    }
+
+    /// UX-25: with a finger, everything that stands alone answers within
+    /// 44 px (a card's name, a link on its own line, the brand, a switch, a
+    /// segment, "Type the lines instead"); the links move nothing for it.
+    #[test]
+    fn a_finger_reaches_everything_that_stands_alone() {
+        let alone = rules_for(".card > .row:not(:has(> a ~ a ~ a)) > a:not(.button)").replace(' ', "");
+        assert!(alone.contains("padding-block:10px") && alone.contains("margin-block:-10px"), "{alone}");
+        assert!(rules_for(".brand").replace(' ', "").contains("min-height:44px;margin-block:-4px"));
+        let switch = rules_for("input.switch::after").replace(' ', "");
+        assert!(switch.contains("position:absolute") && switch.contains("inset:-7px0"), "{switch}");
+        assert!(rules_for(".segmented label").contains("min-height: 44px"));
+        assert!(rules_for("details.lines > summary").contains("min-height: 44px"));
+    }
+
+    /// The machine lane's ask: on the simulated machine (as with --dev) a
+    /// page says, in one muted line under its banners, what the lab
+    /// remembers and what it answers as recorded; a real machine's never.
+    #[test]
+    fn the_simulated_machine_says_what_it_remembers() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/c/wireless-network");
+        let body = Node::column(vec![Node::title("Wireless network")]);
+        let line = format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS));
+        assert!(page("Wireless network", &frame, &body).contains(&format!("</h1>{line}")));
+        frame.machine = "local";
+        assert!(!page("Wireless network", &frame, &body).contains("The simulated machine remembers"));
+    }
+
+    /// UX-5: the bar floats with the same gap all round, its ends on the
+    /// cards' edges, and never cuts a tool: where room is short a mode badge
+    /// is one word, its sentence kept for screen readers and in its title.
+    #[test]
+    fn the_bar_floats_and_never_cuts_a_tool() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(
+            out.contains("<span class=\"badge neutral\" title=\"observe mode: nothing on the machine is changed\"><span class=\"short\" aria-hidden=\"true\">Observe</span><span class=\"long\">observe mode: nothing on the machine is changed</span></span>"),
+            "{out}"
+        );
+        assert!(out.contains("<span class=\"short\" aria-hidden=\"true\">Simulated</span>"));
+        let bar = rules_for("header.top");
+        for wanted in ["width: min(calc(100% - 20px),calc(var(--content) + 28px))", "padding-inline: 13px", "margin: 10px auto 0"] {
+            assert!(bar.contains(wanted), "the bar has {wanted}: {bar}");
+        }
+        assert!(rules_for("nav.tools").contains("overflow: visible"), "the tools never scroll");
+    }
+
+    /// UX-6: no card, menu card or banner blurs what is behind it (there is
+    /// nothing behind them to bend); a banner is glass only while it sticks.
+    #[test]
+    fn content_is_not_glass() {
+        assert!(rules_for(":root").contains("--card-filter: none"), "{}", rules_for(":root"));
+        let banner = rules_for("aside.banners > .card");
+        assert!(!banner.contains("--card-filter: var(--bar-filter)"), "a banner in the flow is not glass: {banner}");
+        assert!(!banner.contains("--card-shadow: var(--float-shadow)"), "nor does it cast a floating shadow: {banner}");
+    }
+
+    /// UX-3: a word, a number with its unit, or an identifier never breaks
+    /// inside itself: reading text breaks only between words (break-word,
+    /// which does not let a column shrink to one letter), and a short value
+    /// in a cell (a badge and "-46 dBm") stays on one line.
+    #[test]
+    fn a_table_never_breaks_a_word_a_number_or_a_name() {
+        let out = draw(&Node::Table {
+            columns: vec![ColumnName::new("name", "n"), ColumnName::new("signal", "RSSI")],
+            rows: vec![vec![Node::body("pixel-9"), Node::row(vec![Node::badge("strong", Status::Ok), Node::muted("-46 dBm")])]],
+        });
+        assert!(out.contains("<p class=\"muted nowrap\">-46\u{a0}dBm</p>"), "{out}");
+        let words = rules_for(".field-name");
+        assert!(words.replace(' ', "").contains("overflow-wrap:break-word") && !words.contains("anywhere"), "{words}");
+        assert!(rules_for(":is(td, th) :is(pre, code)").contains("white-space: nowrap"));
+        assert!(rules_for(".nowrap").contains("white-space: nowrap"));
+    }
+
+    /// UX-4: a help note folds in place: its words always take the row
+    /// under the field (shut or open), so neither opening nor closing moves
+    /// the label, the control or the "?"; the space above the words folds
+    /// with them.
+    #[test]
+    fn a_help_note_folds_in_place() {
+        let help = rules_for("details.help");
+        assert!(help.contains("display: contents"), "shut or open, the note is laid out by the field: {help}");
+        let words = rules_for("details.help::details-content");
+        assert!(words.contains("grid-column: 1 / -1") && words.contains("grid-row: 2"), "{words}");
+        assert!(rules_for(".field").contains("row-gap: 0"), "no row gap arrives when the note opens");
+        assert!(rules_for(".help-body").contains("margin-top: 8px"), "the space above the words folds with them");
+        assert!(rules_for("details.help[open]").is_empty(), "nothing about the layout changes when it opens");
+    }
+
+    /// UX-7: the scroll edge above the floating bar shows only once
+    /// content is under it: at rest the glow and rings reach the top.
+    #[test]
+    fn the_scroll_edge_waits_for_scrolling() {
+        let edge = rules_for("header.top ~ .frame::before");
+        for wanted in ["opacity: 0", "animation-timeline: scroll(root)", "animation-range: 0 40px"] {
+            assert!(edge.contains(wanted), "the edge has {wanted}: {edge}");
+        }
+    }
+
+    /// UX-12: under reduced motion a fold and a list change in place: the
+    /// rule names the parts `*` does not reach.
+    #[test]
+    fn reduced_motion_stills_folds_and_lists() {
+        let css = minify(STYLE);
+        let at = css.find("@media (prefers-reduced-motion: reduce)").unwrap_or(0);
+        let block = &css[at..at + closing(&css[at..], css[at..].find('{').unwrap_or(0)).max(1)];
+        assert!(block.contains("::details-content") && block.contains("::picker(select)"), "{block}");
+    }
+
+    /// UX-18: a value in a table never looks like a text field, in a row's
+    /// name cell (th) as in any other.
+    #[test]
+    fn a_name_in_a_table_is_not_drawn_as_a_field() {
+        let cell = rules_for(":is(td, th) pre");
+        for wanted in ["padding: 0", "background: none", "box-shadow: none"] {
+            assert!(cell.contains(wanted), "a cell's code has {wanted}: {cell}");
+        }
+        assert!(rules_for("tbody th pre").contains("font-weight: 600"), "a row's name reads as a name");
+    }
+
+    /// UX-17: a warning banner is tinted with a clear amber over the solid
+    /// surface (not the dark warning text colour, which turns grey), with a
+    /// card's shadow while it sits in the page.
+    #[test]
+    fn a_warning_banner_keeps_its_hue() {
+        assert!(rules_for("aside.banners > .card:has(.badge.warning)").contains("--tint: var(--warning-tint-rgb)"));
+        assert!(rules_for("aside.banners > .card").contains("var(--banner-tint)"));
+        assert!(stylesheet().contains(&format!("--warning-tint-rgb:{};", ThemeName::Light.tokens().warning_tint.channels())));
+    }
+
+    /// UX-10: "On this page" is one quiet line that scrolls sideways, never
+    /// a wall of blue pills.
+    #[test]
+    fn on_this_page_is_one_quiet_line() {
+        let row = rules_for(".row:has(> a ~ a ~ a)");
+        for wanted in ["flex-wrap: nowrap", "overflow-x: auto", "scroll-snap-type: x proximity"] {
+            assert!(row.contains(wanted), "the row has {wanted}: {row}");
+        }
+        let chip = rules_for(".row:has(> a ~ a ~ a) > a:not(.button)");
+        for wanted in
+            ["white-space: nowrap", "color: var(--text)", "font-size: var(--small)", "font-weight: 500", "text-overflow: ellipsis"]
+        {
+            assert!(chip.contains(wanted), "a chip has {wanted}: {chip}");
+        }
     }
 
     #[test]

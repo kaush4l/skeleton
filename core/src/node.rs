@@ -295,25 +295,24 @@ impl<M> Node<M> {
     /// The named sections of the tree, depth first: each anchor that is
     /// followed in its card by a heading, as (anchor id, heading). The
     /// "On this page" links under a job's title are made from these.
+    /// A folded card (a shut part of a job's page) is named by its fold:
+    /// its first anchor with the fold's line; anchors further in keep their
+    /// own headings.
     pub fn sections(&self) -> Vec<(&str, &str)> {
         match self {
-            Node::Card { children } => {
+            Node::Card { children } => card_sections(children),
+            Node::Fold { summary, children } => {
                 let mut found = Vec::new();
-                for (index, child) in children.iter().enumerate() {
-                    if let Node::Anchor { id } = child {
-                        let heading = children[index + 1..].iter().find_map(|next| match next {
-                            Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
-                            Node::Row { children, .. } => children.iter().find_map(|c| match c {
-                                Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
-                                _ => None,
-                            }),
-                            _ => None,
-                        });
-                        if let Some(heading) = heading {
-                            found.push((id.as_str(), heading));
+                for child in children {
+                    match child {
+                        Node::Card { children: inner } => {
+                            let leading = inner.iter().take_while(|c| matches!(c, Node::Anchor { .. })).count();
+                            if let (true, Some(Node::Anchor { id })) = (found.is_empty(), inner.first()) {
+                                found.push((id.as_str(), summary.as_str()));
+                            }
+                            found.extend(card_sections(&inner[leading..]));
                         }
-                    } else {
-                        found.extend(child.sections());
+                        other => found.extend(other.sections()),
                     }
                 }
                 found
@@ -369,6 +368,30 @@ impl<M> Node<M> {
             _ => Vec::new(),
         }
     }
+}
+
+/// The sections in one card's children: each anchor followed, in the
+/// card, by a heading (alone or in a row), and the sections of the rest.
+fn card_sections<M>(children: &[Node<M>]) -> Vec<(&str, &str)> {
+    let mut found = Vec::new();
+    for (index, child) in children.iter().enumerate() {
+        if let Node::Anchor { id } = child {
+            let heading = children[index + 1..].iter().find_map(|next| match next {
+                Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
+                Node::Row { children, .. } => children.iter().find_map(|c| match c {
+                    Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            if let Some(heading) = heading {
+                found.push((id.as_str(), heading));
+            }
+        } else {
+            found.extend(child.sections());
+        }
+    }
+    found
 }
 
 #[cfg(test)]
