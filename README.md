@@ -421,8 +421,10 @@ Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)
   the boot order, the root helper and its sandbox, TLS on the board's processor, the
   shared dnsmasq folders (A24) and every batch-5 feature (PPPoE, prefix delegation,
   DNSSEC, nftset, marks, the pool's handover...) are not yet tried there (O22).
-- Moving a job between its ways works for name lookup, the tunnel and the address pool
-  (handover plans, A67); the other jobs' ways do not switch yet.
+- Moving a job between its ways works for the uplink (cable, PPPoE, someone else's
+  Wi-Fi), the home network (shared or routed), the address pool, address sharing, traffic
+  shaping, name lookup and the tunnel (handover plans, A67); the wireless network, usage,
+  schedules and backup do not switch yet, and their pages say so.
 - One-time requests outside the form for the rest: "run this diagnostics tool now" and a
   restart button (O20); a dead upstream taken out without the owner (O19); NAT66 against
   the ULA boundary (O23, the owner's call).
