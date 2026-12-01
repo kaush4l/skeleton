@@ -80,9 +80,88 @@ TLS library). Ping and service checks start a small program each time.
   `-` with the share that passed. A warning when the settings are not armed
   yet, or differ from what is armed. When the results were written, where
   they were read from, and anything that could not be read.
+- **How it has been**: for every check with answer times, the last hour's
+  usual answer (p50), the time 1 in 20 answers take or more (p95), the time
+  1 in 100 take or more (p99), the slowest, and how many tests got no good
+  answer; and the last day as each minute's p99. In plain words first:
+  "usually 12 ms; 1 in 100 takes 380 ms or more". Under it wickd draws
+  each check's history (every answer, and each minute's p99 for the day,
+  with the p50 and p99 as flat lines) and the uplink's signal and link
+  rate. The rules for a slowdown and a speed drop, with your numbers.
 - **How up and down are decided**: the rule with your numbers; that these
   checks only watch (recovery actions are not built yet, and a reboot is
   never done because the internet is down); a link to load balancing.
+
+The Status page shows the same monitor from above: a timeline of the last
+day's outages, slowdowns and speed drops, each listed in words beside it,
+and the auto check's newest findings with a button to run it now.
+
+## The monitor: how it has been, and drops
+
+A number on its own says little: "the internet answered in 12 ms" is good
+news until you learn that one answer in a hundred takes two seconds. So
+wickd's health tick keeps, in memory, every answer time of every check for
+the last hour ("Full detail kept for"), and for the last day ("Day history
+covers") one number a minute ("Day history step"): that minute's p99. The
+p50, p95 and p99 are read from those with nearest rank (`core::history`,
+the one percentile reader in wick). A test with no good answer is counted
+as missed, never as zero.
+
+From them it notices three kinds of trouble, each with a start and an end:
+
+| Drop | When | Starts | Ends |
+|---|---|---|---|
+| outage | a check turns down (the up/down rule above) | at the first failed test of the run | at the first passed test of the run that brought it up |
+| slowdown | for most of the last "A drop lasts at least" minutes, each minute's p99 is "Slow when answers take" of its usual value or more, and longer by "Slow only if longer by" | at the first slow minute | when most of those minutes are not slow |
+| speed drop | for most of those minutes, the uplink's Wi-Fi signal is "Signal drop" weaker than usual, or its link rate is "Link rate drop" of usual or below | at the first such reading | when most readings are back |
+
+"Usual" is the middle (p50) of what was read before those last minutes,
+over the day; nothing is judged before "Learn what is usual for" minutes
+have been read, and a restart of wickd learns again. The link rate is the
+speed the two radios agreed (`rx bitrate` of `iw dev <uplink> link`), never
+the traffic: a quiet evening is not a drop. The signal and the rate are the
+uplink job's own numbers, read every "Read the watched numbers every" by
+the same look its page uses, even when no check is armed; with a cable
+uplink there is no signal and nothing is judged.
+
+Every drop is written in the journal when it starts and when it ends
+(`health monitor: slowdown of internet started at ...`). Nothing acts on
+it (O19): it is shown, and it starts the auto check.
+
+Memory: each reading is 24 bytes. With the defaults, one check costs
+(361 + 1440) x 24 + 7 x 8 = 43,280 bytes when full (an hour every 10 s, a
+day by the minute, one minute's answers), the two watched numbers 2 x 1440
+x 24 = 69,120 bytes, and the list of the last 100 drops about 31 KB: about
+0.8 MB for 16 checks. Settings that would need more than "History memory
+at most" are refused.
+
+## The auto check
+
+One fixed list of read-only checks of the whole router, in this order: the
+road out (the default route, and whether another router is in front), the
+uplink's router (one ping of the next router), names (does a name turn
+into an address), the internet (NetworkManager's connectivity check), the
+uplink's signal and link rate (against "Weak signal below" and, inside
+wickd, the usual values), addresses handed out (the address pool's own
+numbers; a full pool is a problem), the Wi-Fi (is the access point on), and
+wickd itself (its memory against "wickd's memory is high above", how long
+it has run, and whether the health tick writes its results on time). Most
+answers come from the diagnostics job's network doctor, asked the same
+way.
+
+- **The monitor** runs it when a drop starts, at most once per "Auto check
+  at most once per".
+- **You** run it with the button on the Status page.
+- **`wickd check`** runs it from a script or a timer: one line per check,
+  a word first (`fine`, `look`, `problem`, `unknown`), and the exit status
+  0 (nothing wrong found), 1 (a problem found) or 2 (it could not run).
+- **An agent** runs it with the MCP tool `check` (read scope).
+
+It sends one ping to the next router and one name lookup, and changes
+nothing. Inside wickd, what it found goes to the journal (one line: the
+summary and every finding that is not fine) and to the Status page (the
+newest five are kept in memory). `wickd check` prints only: the running
+wickd stays the journal's one writer.
 
 ### The results file, for other jobs
 
@@ -172,6 +251,91 @@ Older ones are forgotten. Unit: results. Default 60, range 10 to 1000.
 How many checks the list may hold. Every check sends a test every interval,
 so keep it modest. Unit: checks. Default 16, range 1 to 64.
 
+### Full detail kept for
+
+How far back every single answer time is kept (in memory). The page's p50,
+p95 and p99 for the last hour are read from these. Unit: minutes. Default
+60, range 10 to 120.
+
+### Day history covers
+
+How far back the coarser history reaches: one number per step (below) for
+each check, and the uplink's signal and link rate. Unit: hours. Default 24,
+range 1 to 48.
+
+### Day history step
+
+The day history keeps one number per step: the step's p99 (the answer time
+99 in 100 answers beat), or a miss when any test in it got no good answer.
+Unit: seconds. Default 60, range 60 to 900.
+
+### A drop lasts at least
+
+A slowdown or a speed drop is only called one when it holds for most of
+this many minutes, so one slow answer or one weak reading is not. Unit:
+minutes. Default 5, range 2 to 60.
+
+### Learn what is usual for
+
+Nothing is called slow or dropped until the monitor has read this long: it
+first learns what is usual. A restart of wickd starts learning again. Unit:
+minutes. Default 30, range 10 to 1440.
+
+### Slow when answers take
+
+A check is slow when its recent p99 is this share of its usual p99 or more:
+300 % means three times as long as usual. Unit: % of usual. Default 300,
+range 150 to 2000.
+
+### Slow only if longer by
+
+And it must be longer than usual by at least this much, so a 1 ms answer
+that becomes 3 ms on the home network is not called slow. Unit: ms.
+Default 50, range 5 to 5000.
+
+### Signal drop
+
+The uplink's Wi-Fi signal has dropped when it is this many decibels below
+its usual strength. Every 3 dB is half the power; 10 dB is a tenth. Unit:
+dB. Default 10, range 3 to 40.
+
+### Link rate drop
+
+The uplink's link rate (the speed the two radios agreed, not the traffic)
+has dropped when it falls to this share of its usual value or below. Little
+traffic is never a drop. Unit: % of usual. Default 50, range 10 to 90.
+
+### Read the watched numbers every
+
+How often wickd reads the numbers a speed drop is judged on (the uplink's
+Wi-Fi signal and link rate) by looking at the job that measures them, the
+same look its page uses. It runs even when no check is armed. Unit:
+seconds. Default 60, range 10 to 900.
+
+### Weak signal below
+
+The auto check calls the uplink's signal weak below this. -50 dBm is very
+strong, -67 good, -75 weak, -85 barely usable. Unit: dBm. Default -75,
+range -95 to -40.
+
+### Auto check at most once per
+
+When the monitor sees a drop start, it runs the auto check, but not again
+within this many minutes. The button and `wickd check` are not limited by
+it. Unit: minutes. Default 15, range 1 to 1440.
+
+### wickd's memory is high above
+
+The auto check warns when wickd itself uses more memory than this (its
+resident set). wickd is built to stay under 20 MB when idle. Unit: MB.
+Default 20, range 8 to 512.
+
+### History memory at most
+
+The most memory the monitor's histories may take when they are full.
+Settings that would need more are refused: keep fewer checks, less detail
+or a shorter day. Unit: KiB. Default 2048, range 256 to 8192.
+
 ## Exactly what Apply does on the board
 
 One step, when the armed list differs from the settings: "Arm n health
@@ -227,7 +391,7 @@ shared road from these results.
 
 ## Safety notes
 
-- **Watch only.** No check restarts anything. When recovery actions come,
+- **Watch only.** No check, drop or auto check restarts anything. When recovery actions come,
   they will be capped (a few per hour, backing off), and the router will
   never reboot because the internet upstream is down: that is the classic
   watchdog loop.
