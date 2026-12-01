@@ -423,7 +423,10 @@ or a shorter day. Unit: KiB. Default 2048, range 256 to 8192.
 ## Exactly what Apply does on the board
 
 One step, when the armed list differs from the settings: "Arm n health
-check(s) for wickd's health tick".
+check(s) for wickd's health tick". On a router where nothing is armed yet,
+a form sent back with no check and nothing changed plans nothing, and the
+plan page says there is nothing to do: the first check you add writes the
+list.
 
 ```
 write /var/lib/wick/health/checks.json

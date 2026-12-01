@@ -1354,6 +1354,20 @@ mod tests {
         assert!(matches!(on_board("checks_armed"), Some(Reading::Count(_))), "{:?}", on_board("checks_armed"));
     }
 
+    /// K-66: on a router where nothing is armed yet, the form sent back
+    /// unchanged plans nothing (it planned "Arm 0 health check(s)", a
+    /// step for nobody's change).
+    #[test]
+    fn a_form_sent_back_unchanged_before_anything_was_armed_plans_nothing() {
+        let concept = crate::simulated::looked_at(concept());
+        let typed: Vec<(String, String)> = concept.fields().into_iter().map(|f| (f.key, f.value)).collect();
+        let proposal = concept.propose(&typed);
+        assert!(proposal.problems().is_empty(), "{:?}", proposal.problems());
+        assert!(proposal.plan().is_empty(), "{:?}", proposal.plan().steps.iter().map(|s| s.says.clone()).collect::<Vec<_>>());
+        let one = vec![("checks".to_string(), "gateway ping 10.77.0.1".to_string())];
+        assert!(!concept.propose(&one).plan().is_empty(), "a check added is armed");
+    }
+
     #[test]
     fn before_any_result_the_verdicts_are_not_known() {
         let metrics = metrics(&Seen::default());

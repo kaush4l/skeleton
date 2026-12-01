@@ -22,7 +22,8 @@
 //! page view sends none.
 //!
 //! What Apply does: writes the armed list when it differs from the
-//! settings (high impact: it decides what the router tests and where it
+//! settings, and not at all while nothing is armed and the settings arm no
+//! check (high impact: it decides what the router tests and where it
 //! sends tests). Undo: the applier puts the old list back (or removes it).
 //! The health tick writes the results file through the machine with this
 //! declaration too (rated low: nothing acts on it but pages and load
@@ -144,7 +145,10 @@ impl Way<HealthChecks> for Native {
         Vec::new()
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Plan {
+        if nothing_asked(old, new, facts) {
+            return Plan::empty();
+        }
         let text = Armed::from_settings(new).text();
         if facts.armed_text.as_deref() == Some(text.as_str()) {
             return Plan::empty();
@@ -155,6 +159,15 @@ impl Way<HealthChecks> for Native {
             .notice("From the next tick, the router sends these tests every interval. Nothing else changes.");
         Plan::new(vec![step])
     }
+}
+
+/// Nothing is asked (round-5 K-66): the form came back unchanged from a
+/// router where nothing is armed, and it arms no check. Writing the armed
+/// list then would be a step ("Arm 0 health check(s)") for nobody's change;
+/// the first check the owner adds writes it. Settings with checks whose
+/// list is gone from the machine are armed again, unchanged or not.
+fn nothing_asked(old: &Settings, new: &Settings, facts: &Facts) -> bool {
+    old == new && new.checks.is_empty() && facts.armed_text.is_none()
 }
 
 /// The question the health tick asks the machine for one check, with
