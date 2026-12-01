@@ -1370,7 +1370,7 @@ fn scope_rules(css: &str, root: &str, out: &mut String) {
         let prelude = rest[..open].trim();
         let close = closing(rest, open);
         let body = &rest[open + 1..close];
-        if prelude.starts_with("@media") || prelude.starts_with("@supports") || prelude.starts_with("@starting-style") {
+        if ["@media", "@supports", "@starting-style", "@container"].iter().any(|at| prelude.starts_with(at)) {
             out.push_str(prelude);
             out.push('{');
             scope_rules(body, root, out);
@@ -2750,7 +2750,24 @@ mod tests {
         let css = minify(STYLE);
         let coarse = &css[css.find("@media (pointer: coarse){").unwrap_or(0)..];
         assert!(coarse.contains("margin-block: -10px;position: relative;z-index: 1}"), "{coarse}");
-        assert!(coarse.contains(".pace a,input[type=file]{min-height: 44px}"));
+        assert!(coarse.contains(".pace a,input[type=file],td .row>:is(.button,button){min-height: 44px}"));
+    }
+
+    /// UX-27, part 2: a record's actions are a row of their own that wraps,
+    /// never a strip that scrolls; the skins list records in a narrow card
+    /// too; and a container query is kept to its own pages like a media
+    /// query, so wick's records never reach a skin's page.
+    #[test]
+    fn every_action_of_a_record_is_in_sight() {
+        let css = stylesheet();
+        assert!(css.contains("@container (max-width: 1099px){:where(:root.wick) .records,"), "wick's records are wick's");
+        assert!(
+            css.contains("@container (max-width:719px){:where(:root[data-skin]) table.records,"),
+            "the skins list a narrow table of records"
+        );
+        assert!(minify(STYLE).contains(".records td>.row:has(>:is(button,.button)){flex-wrap: wrap;"), "actions wrap");
+        assert!(!minify(STYLE).contains("grid-column: -3 / -1;grid-row: 1"), "no actions squeezed beside the name");
+        assert!(minify(STYLE).contains(".pace a,input[type=file],td .row>:is(.button,button){min-height: 44px}"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the
