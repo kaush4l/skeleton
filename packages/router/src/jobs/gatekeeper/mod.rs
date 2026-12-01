@@ -1993,23 +1993,28 @@ mod tests {
     }
 
     #[test]
-    fn the_chapter_says_each_switch_the_first_start_stores_as_it_stores_it() {
+    fn the_chapter_says_each_switchs_default_and_what_the_first_start_stores() {
         // DOC-1: the chapter had the pings default and the tunnel-to-home
-        // default swapped. The first start is the truth, so each switch's
-        // "Default:" sentence must start with the value the first start stores.
-        let first = first_settings(&seen(), false);
-        let fields = Gatekeeper.fields(&first);
+        // default swapped. "Default:" is a fresh settings file's value and
+        // "First start:" what the first start stores (b1-docs P-1); each
+        // switch's chapter section says each once, as the code has it.
+        let first = Gatekeeper.fields(&first_settings(&seen(), false));
+        let fresh = Gatekeeper.fields(&Settings::default());
         for key in ["answer_pings", "ipsec_to_home", "tunnel_to_home", "tunnel_to_uplink"] {
-            let Some(field) = fields.iter().find(|f| f.key == key) else { panic!("no field {key}") };
-            let section = chapter_section(&field.label);
-            let said: Vec<&str> = section.match_indices("Default: ").map(|(at, _)| &section[at + "Default: ".len()..]).collect();
-            assert_eq!(said.len(), 1, "### {} says its default once: {section}", field.label);
-            assert!(
-                said.iter().all(|rest| rest.starts_with(&format!("{} ", field.value)) || rest.starts_with(&format!("{}.", field.value))),
-                "### {} must say \"Default: {}\": {section}",
-                field.label,
-                field.value
-            );
+            let value = |fields: &[Field]| fields.iter().find(|f| f.key == key).map(|f| (f.label.clone(), f.value.clone()));
+            let (Some((label, first)), Some((_, fresh))) = (value(&first), value(&fresh)) else { panic!("no field {key}") };
+            let section = chapter_section(&label);
+            for (word, value) in [("Default: ", fresh), ("First start: ", first.clone())] {
+                let said: Vec<&str> = section.match_indices(word).map(|(at, _)| &section[at + word.len()..]).collect();
+                if word == "First start: " && said.is_empty() && first == value {
+                    continue;
+                }
+                assert_eq!(said.len(), 1, "### {label} says \"{word}\" once: {section}");
+                assert!(
+                    said.iter().all(|rest| rest.strip_prefix(value.as_str()).is_some_and(|after| after.starts_with([' ', '.', ',']))),
+                    "### {label} must say \"{word}{value}\": {section}"
+                );
+            }
         }
     }
 
