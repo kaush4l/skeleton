@@ -476,36 +476,51 @@ pub fn see_other_networks(answers: &Answers) -> Result<Vec<OtherNetwork>, String
 }
 
 /// Bring the home profile and every other active shared network up again,
-/// so each network's dnsmasq reads the shared folder as it is now; then
-/// restart hostapd once for each radio with an access point in any of
-/// them (it puts each one back into its bridge), and the address pool's
-/// own dnsmasq where it runs. Every profile comes up before any radio, so
-/// a radio serving two networks (the home's and the guest's names) is
-/// restarted once, after both bridges are back.
+/// so each network's dnsmasq reads the shared folder as it is now; see
+/// [`restart_networks`].
 pub fn restart_every_network(home: &SharedHome, others: &[OtherNetwork]) -> Vec<Command> {
+    restart_networks(Some(home), others)
+}
+
+/// Bring these networks' profiles up again (the home one when `home` is
+/// given, then each active other one), so their dnsmasq reads the shared
+/// folder as it is now; then restart hostapd once for each radio with an
+/// access point in any of them (it puts each one back into its bridge),
+/// and the address pool's own dnsmasq where it runs. Every profile comes
+/// up before any radio, so a radio serving two networks (the home's and
+/// the guest's names) is restarted once, after both bridges are back.
+pub fn restart_networks(home: Option<&SharedHome>, others: &[OtherNetwork]) -> Vec<Command> {
     let active: Vec<&OtherNetwork> = others.iter().filter(|o| o.active).collect();
-    let profiles = std::iter::once(home.profile.as_str()).chain(active.iter().map(|o| o.profile.as_str()));
+    let profiles = home.map(|h| h.profile.as_str()).into_iter().chain(active.iter().map(|o| o.profile.as_str()));
     let mut commands: Vec<Command> = profiles.flat_map(|profile| nmcli::bring_up_bridge(profile, &[])).collect();
-    let access_points = home.access_points.iter().chain(active.iter().flat_map(|o| o.access_points.iter()));
+    let home_points = home.map(|h| h.access_points.as_slice()).unwrap_or_default();
+    let access_points = home_points.iter().chain(active.iter().flat_map(|o| o.access_points.iter()));
     for restart in access_points.map(|ap| crate::programs::hostapd::restart(ap)) {
         if !commands.contains(&restart) {
             commands.push(restart);
         }
     }
-    if let (true, Some(bridge)) = (home.pool_runs, &home.bridge) {
+    if let Some(SharedHome { pool_runs: true, bridge: Some(bridge), .. }) = home {
         commands.push(restart_pool_unit(bridge));
     }
     commands
 }
 
-/// The words for a step that restarts these networks, for its notice:
-/// `the home network` or `the home network and br-guest, br-iot`.
+/// The words for a step that restarts the home network and every other
+/// active one, for its sentence and notice: `the home network` or `the
+/// home network and br-guest, br-iot`.
 pub fn networks_words(others: &[OtherNetwork]) -> String {
+    some_networks_words(true, others)
+}
+
+/// The words for the networks [`restart_networks`] restarts: `the home
+/// network`, `br-guest`, or `the home network and br-guest`.
+pub fn some_networks_words(home: bool, others: &[OtherNetwork]) -> String {
     let active: Vec<&str> = others.iter().filter(|o| o.active).map(|o| o.bridge.as_str()).collect();
-    if active.is_empty() {
-        "the home network".to_string()
-    } else {
-        format!("the home network and {}", active.join(", "))
+    match (home, active.is_empty()) {
+        (true, true) => "the home network".to_string(),
+        (true, false) => format!("the home network and {}", active.join(", ")),
+        (false, _) => active.join(", "),
     }
 }
 
