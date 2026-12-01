@@ -188,7 +188,11 @@ never part of the program: they are fetched when you choose them.
   whether the rules that send them on are loaded.
 - How to fetch the lists again on a timer: two Schedules lines (below).
 - The names the lists held that were kept reachable because the router
-  needs them, and how many names are on your own two lists.
+  needs them (the first 20, then how many more), and how many names are on
+  your own two lists.
+- When the chosen lists are downloaded but nothing is blocked yet, the
+  Shield says so and what to press next: "Check and show the plan" once
+  more, then Apply.
 
 ## What this job measures
 
@@ -449,8 +453,10 @@ command is written in this way's declaration, so no other address can be
 fetched. Undo removes the download. Nothing reads the download yet: the list
 in use stays as it was.
 
-The next Apply (when every chosen list is downloaded) reads each download,
-checks every line, and writes one low-impact step:
+Nothing is blocked yet: the Shield says "fetched, not in use yet" and what
+to press next. The next Apply (when every chosen list is downloaded) reads
+each download, checks every line, and writes one low-impact step with the
+two files:
 
 ```
 write /etc/wick/dnsmasq/hosts.d/blocklist

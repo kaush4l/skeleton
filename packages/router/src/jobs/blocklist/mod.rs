@@ -864,10 +864,14 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
 fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("shield"), Node::heading("Shield")];
     let chosen = !s.lists.is_empty() || !s.block.is_empty();
+    // After the fetch was kept, the next step is the owner's: say it here,
+    // where the page opens (round-4 UI-10).
+    let all_fetched = !s.lists.is_empty() && s.chosen().all(|l| seen.fetched(l.id).is_some());
     let (badge, status, says) = match (seen.files_read, seen.blocking.unwrap_or(0), chosen) {
         (false, _, _) => ("not known", Status::Neutral, "Whether names are blocked now is not known: the blocklist's files could not be read."),
         (true, 0, false) => ("off", Status::Neutral, "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."),
-        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet: Apply fetches them, and the next Apply uses what was fetched."),
+        (true, 0, true) if all_fetched => ("fetched, not in use yet", Status::Warning, "The chosen lists are downloaded, but nothing is blocked yet. Next: \"Check and show the plan\" once more, then Apply: that plan reads each download, checks every line and starts blocking."),
+        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet. Apply fetches them first; nothing is blocked until a second \"Check and show the plan\" and Apply use what was fetched."),
         (true, _, _) => ("on", Status::Ok, "Names on the chosen lists get \"no such place\", for every device on every home network wick made, guests included (each network's name server reads the same lists)."),
     };
     card.push(Node::row(vec![Node::badge(badge, status), Node::body(says)]));
@@ -1164,6 +1168,9 @@ mod tests {
             waiting.contains("chosen, not in use yet") && waiting.contains("What is on: scams and fake shops (Hagezi Fake)."),
             "{waiting}"
         );
+        let fetched = Seen { files_read: true, fetched: vec![("hagezi-fake", Some(Fetched::default()))], ..Seen::default() };
+        let next = text(&chosen, &fetched);
+        assert!(next.contains("fetched, not in use yet") && next.contains("once more, then Apply"), "round-4 UI-10: {next}");
         let on = text(&chosen, &Seen { files_read: true, blocking: Some(10_717), ..Seen::default() });
         assert!(on.contains("for every device on every home network wick made, guests included"), "{on}");
     }

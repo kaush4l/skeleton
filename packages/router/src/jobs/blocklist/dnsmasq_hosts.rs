@@ -479,7 +479,7 @@ impl Way<Blocklist> for DnsmasqHosts {
                         .map(String::from),
                 );
                 steps.push(
-                    Step::new(format!("Download {} (it is used with the next Apply)", list.title))
+                    Step::new(format!("Download {} (nothing is blocked yet: blocking starts with the next check and Apply)", list.title))
                         .run(Command::program_with("curl", args))
                         .undo(Command::remove_file(list.download))
                         .notice(format!(
