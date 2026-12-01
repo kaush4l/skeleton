@@ -60,6 +60,7 @@
     "address-sharing.fix_packet_size": "MSS clamping",
     "door-forwarding.doors": "Port Forwards",
     "door-forwarding.hairpin": "Enable NAT Loopback",
+    "door-forwarding.pinholes": "Traffic Rules (IPv6, accept to one device)",
     "traffic-shaping.download_kbit": "Download speed (ingress)",
     "traffic-shaping.upload_kbit": "Upload speed (egress)",
     "traffic-shaping.link": "Link Layer Adaptation",
@@ -73,6 +74,8 @@
     "hosting.public_name": "Lookup Hostname",
     "diagnostics.tool": "Ping / Traceroute / Nslookup",
     "ipv6.local_prefix": "IPv6 ULA-Prefix",
+    "ipv6.delegated": "Delegate IPv6 prefixes (wan6: DHCPv6 client, Request IPv6-prefix)",
+    "ipv6.dhcpv6": "DHCPv6-Service (server / relay / disabled)",
     "usage.count_devices": "Monitor per device"
   },
   "sections": [
@@ -743,9 +746,39 @@
           ]
         },
         {
+          "label": "Interfaces › wan › Advanced Settings (Override MAC address, Override MTU)",
+          "job": "uplink",
+          "section": "mac-clone"
+        },
+        {
+          "label": "Interfaces › Devices (VLAN 802.1q on the wan port)",
+          "job": "uplink",
+          "section": "vlan"
+        },
+        {
+          "label": "Interfaces › wan › Protocol: ModemManager (LTE)",
+          "job": "uplink",
+          "section": "modem"
+        },
+        {
+          "label": "Interfaces › Protocol: IPv6-in-IPv4 (6in4, 6rd)",
+          "job": "ipv6",
+          "section": "tunnels"
+        },
+        {
+          "label": "Firewall › Zones › IPv6 Masquerading (NAT66)",
+          "job": "ipv6",
+          "section": "nptv6"
+        },
+        {
           "label": "Firewall › Port Forwards",
           "job": "door-forwarding",
           "section": "forwards"
+        },
+        {
+          "label": "Firewall › Traffic Rules (IPv6 pinholes)",
+          "job": "door-forwarding",
+          "section": "pinholes"
         },
         {
           "label": "Firewall › Traffic Rules",

@@ -60,6 +60,8 @@
     "hosting.public_name": "Host Name",
     "hosting.token": "Password / Token",
     "ipv6.enabled": "IPv6 Type (enable)",
+    "ipv6.delegated": "IPv6 Type: DHCPv6 with Prefix Delegation",
+    "ipv6.dhcpv6": "Dnsmasq IPv6: DHCPv6 server",
     "health-checks.checks": "Connection Watchdog: IP Addresses"
   },
   "sections": [
@@ -133,6 +135,11 @@
           "section": "uplink-v6"
         },
         {
+          "label": "IPv6 › 6in4 Tunnel (Hurricane Electric)",
+          "job": "ipv6",
+          "section": "tunnels"
+        },
+        {
           "label": "DDNS",
           "job": "hosting",
           "section": "public-name"
@@ -141,6 +148,16 @@
           "label": "MAC Address Clone",
           "job": "uplink",
           "section": "mac-clone"
+        },
+        {
+          "label": "Basic Setup › Optional Settings: MTU",
+          "job": "uplink",
+          "section": "mtu"
+        },
+        {
+          "label": "Networking › VLAN Tagging (WAN port)",
+          "job": "uplink",
+          "section": "vlan"
         },
         {
           "label": "Advanced Routing",

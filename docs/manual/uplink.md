@@ -4,9 +4,12 @@ The home network is a quiet street where all your devices live. The uplink
 is the road from that street to the rest of the world: the internet.
 
 The road can be a cable from the internet company's box, plugged into the
-router. Or it can be someone else's Wi-Fi: in a hotel, the router joins the
-hotel's Wi-Fi just like a phone would, and shares it with every device at
-home.
+router. On many lines the router must also log in on that cable, with a
+name and a password from the internet company (PPPoE). A phone can be the
+road too: plugged into the router's USB port with its sharing turned on, it
+looks just like a cable. Or the road can be someone else's Wi-Fi: in a
+hotel, the router joins the hotel's Wi-Fi just like a phone would, and
+shares it with every device at home.
 
 Whichever road it is, the router needs three things on it. Its own address
 on that road (like a house number). The next router along the road, which
@@ -44,6 +47,34 @@ known in advance: "nothing, on purpose".
   (classless static routes, option 121, RFC 3442). They can pull traffic out
   of a VPN tunnel (TunnelVision, CVE-2024-3661), so the page says when the
   uplink's network sent any.
+- **PPPoE** (RFC 2516). On DSL and many fibre lines the router logs in on
+  the cable: discovery (PADI, PADO, PADR, PADS), then a PPP session that
+  checks the name and password (PAP or CHAP) and hands out the IPv4
+  address (IPCP). Its header takes 8 bytes, so the largest packet is 1492
+  (RFC 2516, section 7: the MRU "MUST NOT be negotiated to a larger size
+  than 1492"); address sharing's "Fix the packet size" (the MSS clamp)
+  keeps TCP under it.
+- **Provider VLAN** (IEEE 802.1Q). Some providers only answer frames that
+  carry their VLAN number (a 12-bit tag: 1 to 4094; 0 marks priority only
+  and 4095 is reserved). The router then talks on a tagged interface,
+  `end0.7`, instead of the port itself.
+- **MAC clone.** A provider that remembers one device's hardware address
+  serves only that device. The router can show the provider another
+  device's address (NetworkManager's `cloned-mac-address`).
+- **MTU.** The largest packet a link carries: 1500 on Ethernet, 1492 with
+  PPPoE. IPv6 needs at least 1280 (RFC 8200, section 5).
+- **USB tethering.** A phone sharing its internet over USB shows up as an
+  Ethernet port (Android: the `rndis_host` driver; iPhone: `ipheth`), and
+  NetworkManager gives it a cable profile with DHCP. The page names such a
+  port by its driver.
+- **IPv6 on the uplink.** NetworkManager's `ipv6.method auto`: it listens
+  to the provider's router advertisements, makes addresses itself (SLAAC),
+  and asks a DHCPv6 server when the advertisement says so (the M or O
+  flag); RFC 7084 W-1 and WAA-3. When the Next-generation addresses page
+  shares IPv6 with the home, NetworkManager also asks the uplink for a
+  prefix to hand out (DHCPv6 prefix delegation, WPD-1). Every way here
+  keeps `auto`; the page shows the IPv6 address and next router the uplink
+  got.
 - **Make before break.** Changing the uplink takes it down and up again.
   When a second uplink has a road to the internet (its own default route),
   the kernel uses that one meanwhile, so the internet keeps working: make
@@ -51,7 +82,7 @@ known in advance: "nothing, on purpose".
 
 ## The ways
 
-Two ways do this job. The board runs the second.
+Three ways do this job. The board runs the third.
 
 One way does the job at a time: the one wickd found running when it
 first started (or, when none was running, the first that can run here).
@@ -62,7 +93,9 @@ refused, and the page says why (architecture A31).
 
 ### Cable (NetworkManager Ethernet profile)
 
-Trade-off: the steadiest road, nothing to join and no password; it needs a
+Trade-off: the steadiest road, a cable from the provider's box (or a phone
+shared over USB) into an Ethernet port, nothing to join and no password,
+with the port's hardware address, packet size and VLAN tag; it needs a
 cable, and each change brings the port up again (a few seconds without
 internet).
 
@@ -77,7 +110,50 @@ this way is not in use there, and its page says so with the port names.
   device's addresses and DHCP answer
   (`nmcli -t -f GENERAL.STATE,...,DHCP4 device show <port>`), `ip -j addr`,
   `ip -j -4 route show table all`, and the internet check when it is on.
-- Its own settings: the profile and its port, adopted the first time.
+- Its own settings: the profile and its port, adopted the first time; the
+  borrowed hardware address (on the form); the largest packet and the
+  provider's VLAN (under "Advanced details").
+- Also reads: the port fields
+  (`nmcli -t -f 802-3-ethernet.mtu,802-3-ethernet.cloned-mac-address connection show <profile>`),
+  each Ethernet port's driver (`nmcli -t -f GENERAL.DRIVER device show <port>`),
+  `ip -j -6 route show table all`, and the tagged profile's own file.
+- A provider VLAN is a second profile, `wick-uplink-vlan`, of type `vlan`
+  on `<port>.<id>` (or `vlan<id>` when that name is longer than Linux's 15
+  bytes), written whole as
+  `/etc/NetworkManager/system-connections/wick-uplink-vlan.nmconnection`.
+  It then holds the address settings, the packet size and the borrowed
+  address; the port's own profile keeps only the link
+  (`ipv4.method disabled` and `ipv6.method disabled`, so NetworkManager
+  brings it up at once instead of waiting for an address that never comes).
+  A port profile with IPv6 addresses typed in is refused: clear them first.
+
+### Login on the cable (PPPoE, NetworkManager)
+
+Trade-off: the usual way onto DSL and many fibre lines: the router logs in
+with the provider's name and password (and its VLAN, if it has one);
+packets are 8 bytes smaller, each change rewrites the whole profile file
+and logs in again, and it needs pppd installed.
+
+The way drives a NetworkManager profile of type `pppoe`: `pppoe.parent`
+names the Ethernet port (or its tagged interface), `pppoe.username` and
+`pppoe.password` the login, `ppp.mtu` and `ppp.mru` the packet size, and
+`connection.interface-name` the PPP interface it makes (`ppp0`).
+NetworkManager runs `pppd` for it.
+
+- Needs: `nmcli` (`apt install network-manager`) and `pppd`
+  (`apt install ppp`; NetworkManager only recommends it).
+- Reads: the same as the cable way, but `pppoe.parent,pppoe.username,ppp.mtu`
+  instead of the port fields; never the password.
+- Its own settings: the profile, the port the line is on (adopted; change
+  it in `uplink.json`), the login name and password (on the form), the
+  largest packet and the provider's VLAN (under "Advanced details").
+- Like the Wi-Fi client way, it writes the whole profile file, owner-only,
+  because the password may never travel on a command line; after adopting
+  a profile someone else made, the first change asks for the password once.
+- It is adopted only where a PPPoE profile already runs: one way does the
+  job at a time (above). The board has no DSL or fibre line.
+- Cannot: a fixed address (the provider hands it out when the line logs
+  in), a PPPoE service name, or a packet larger than 1492 (RFC 4638).
 
 ### Someone else's Wi-Fi (NetworkManager Wi-Fi client)
 
@@ -113,18 +189,38 @@ and in the profile file.
   address, say) are not carried into the new file. The plan shows the whole
   new file, and undo puts the old one back.
 
+### Phones over USB, and modems
+
+A phone sharing its internet over USB needs no way of its own: it is an
+Ethernet port with NetworkManager's cable profile. The page names it by its
+driver (`rndis_host`: Android; `ipheth`: iPhone; `cdc_ncm`: a newer phone,
+or a USB Ethernet adapter). With the cable way it is driven like any cable;
+with another way it shows up as one more road to the internet, which the
+Load balancing page can use.
+
+A mobile-broadband modem (LTE, 5G) is not a way here. It needs ModemManager
+(`apt install modemmanager`), which is not on the board, and no modem was
+ever recorded on it. And a SIM card locks itself after three wrong PINs;
+only the PUK from the provider opens it again. A plan that tries a wrong
+PIN, is undone and tried again could lock the SIM, and no undo here could
+put that back. Until a modem can be tested on the board, it stays out.
+
 ## What this page shows
 
 - **The road to the internet now**: connected or not, the interface and
-  whether it is a cable or Wi-Fi, the profile, the address with its network
-  size, the next router, the name servers, how the address was got (and for
-  how long it is lent), and for Wi-Fi the network joined and its signal in
-  dBm. "Read from" says where it came from; anything that could not be read
+  whether it is a cable, a PPPoE login or Wi-Fi, the profile, the address
+  with its network size, the next router, the name servers, how the address
+  was got (and for how long it is lent), for Wi-Fi the network joined and
+  its signal in dBm, and the IPv6 address and next router the uplink got. "Read from" says where it came from; anything that could not be read
   is listed.
 - **Is the internet reachable?**: works, a sign-in page (with where it
   points, as plain text), no answer, or not checked, and exactly which address
   the check asks. When the network names its sign-in page in DHCP (RFC 8910),
   that too.
+- **The port**: for the cable way the port, the provider VLAN, the largest
+  packet and the hardware address shown; for PPPoE what it logs in on, the
+  VLAN, the packet size and the login name; any phone sharing its internet
+  over USB, by its driver.
 - **Worth knowing**: double NAT, the uplink's address overlapping another
   network on the router, routes the network sent in DHCP, and a second
   uplink that is up.
@@ -187,6 +283,48 @@ change counts as failed and is undone at once. Keep it below wickd's own
 limit for one command, 20 s unless `wickd.json` says otherwise. Expert note:
 parameter `join_seconds`, `nmcli --wait`.
 
+### Borrowed hardware address
+
+Cable way only. Empty: the port's own hardware address. Type another
+device's address (the old router's, like `02:00:00:00:00:1a`) only when the
+provider serves just the device it first saw. NetworkManager's words work
+too: `permanent` (the port's factory address), `preserve` (whatever it has
+now), `random` (a new one each time it connects), `stable` (one made up
+for this profile). A group address or all zeros is refused. Expert note:
+MAC clone, `802-3-ethernet.cloned-mac-address`.
+
+### Largest packet (MTU)
+
+The largest packet the uplink sends, in bytes, under "Advanced details".
+Cable way: 0 leaves it to the port (1500 on almost every Ethernet port);
+otherwise from 1280 (the least IPv6 allows, RFC 8200 section 5) to 9000.
+Unit: bytes. Default 0, range 0 to 9000. PPPoE way: the session's MTU and
+MRU; PPPoE takes 8 bytes of each 1500. Unit: bytes. Default 1492, range
+1280 to 1492 (RFC 2516, section 7). Lower it only when the provider says
+so. Expert note: `802-3-ethernet.mtu`; for PPPoE `ppp.mtu` and `ppp.mru`.
+
+### Provider VLAN (802.1Q)
+
+Cable and PPPoE ways, under "Advanced details". The number some providers
+put on every frame (7, 10, 101...); 0 means none. Unit: VLAN id. Default
+0, range 0 to 4094 (4095 is reserved). With a number, the uplink runs on a
+tagged interface, `<port>.<id>`, from its own profile `wick-uplink-vlan`.
+Expert note: an IEEE 802.1Q VLAN sub-interface, NetworkManager `vlan.parent`
+and `vlan.id`.
+
+### Login name
+
+PPPoE way only: the name the provider gave you for the line, exactly as
+written (often `name@provider.example`), 1 to 128 characters without
+spaces. Expert note: `pppoe.username` (PAP or CHAP).
+
+### Login password
+
+PPPoE way only: the line's password, 1 to 128 plain characters. Leave it
+empty to keep the current one. It is never shown again, never put on a
+command line, and kept only in files readable by their owner. Expert note:
+`pppoe.password`.
+
 ### Wi-Fi network to join
 
 Someone else's Wi-Fi only: the other network's name, exactly as a phone
@@ -227,9 +365,38 @@ Undo: the old file is put back, then `nmcli connection reload` and
 before, undo removes the new file and reloads.
 
 Cable, one step: `nmcli connection modify <profile> ipv4.method ...
-ipv4.addresses ... ipv4.gateway ... ipv4.dns ...`, then
-`nmcli --wait 15 connection up <profile>`. Undo sets the four fields back
-exactly as they were read and brings the profile up again.
+ipv4.addresses ... ipv4.gateway ... ipv4.dns ...` (when the address
+settings change), `nmcli connection modify <profile> 802-3-ethernet.mtu <n>
+802-3-ethernet.cloned-mac-address <address>` (when the port's settings
+change), then `nmcli --wait 15 connection up <profile>`. Undo sets the
+fields back exactly as they were read and brings the profile up again.
+
+Cable with a provider VLAN, one step:
+
+1. write `/etc/NetworkManager/system-connections/wick-uplink-vlan.nmconnection`:
+   `type=vlan`, `interface-name=end0.7`, `[vlan] parent=end0 id=7`, the
+   packet size and borrowed address under `[ethernet]`, the address
+   settings under `[ipv4]`, IPv6 automatic;
+2. `nmcli connection reload`;
+3. `nmcli connection modify <profile> ipv4.method disabled ipv4.addresses ''
+   ipv4.gateway '' ipv4.dns ''`, `nmcli connection modify <profile>
+   ipv6.method disabled` and `nmcli --wait 15 connection up <profile>` (the
+   port keeps only the link);
+4. `nmcli --wait 15 connection up wick-uplink-vlan`.
+
+Undo removes the file, reloads, puts the port profile's fields back
+(IPv6's method as it was read) and brings it up. Taking the tag off is the
+same backwards (the port's IPv6 goes back to `auto`); changing the tag or
+the address rewrites the file and brings `wick-uplink-vlan` up again.
+
+PPPoE, one step: with a VLAN, write the tagged profile first (no address of
+its own: `ipv4.method disabled`, `ipv6.method disabled`); write the whole
+profile file (mode 0600: `type=pppoe`, `[pppoe] parent=end0 username=...
+password=(hidden)`, `[ppp] mtu=1492 mru=1492`, IPv4 and IPv6 automatic);
+`nmcli connection reload`; bring the tagged profile up; then
+`nmcli --wait 15 connection up <profile>`, which fails if the line has not
+logged in and got an address within 15 s. Undo puts the old files back,
+reloads, and brings the old profiles up again.
 
 What you notice: with a second uplink up, nothing much (make before break:
 it carries the internet meanwhile). With one uplink only, the internet is gone
@@ -264,6 +431,21 @@ on the machine.
 - RFC 8910, captive-portal identification in DHCP and RAs: https://www.rfc-editor.org/rfc/rfc8910.html
 - RFC 8908, captive portal API: https://www.rfc-editor.org/rfc/rfc8908.html
 - RFC 1918 (private addresses) and RFC 6598 (shared address space).
+- RFC 2516, PPP over Ethernet, section 7 (MRU at most 1492):
+  https://www.rfc-editor.org/rfc/rfc2516.html; RFC 4638 (larger PPPoE
+  packets, not offered).
+- RFC 8200, IPv6, section 5 (1280-byte least MTU):
+  https://www.rfc-editor.org/rfc/rfc8200.html
+- RFC 7084, IPv6 CE router requirements, section 4.2 (W-1, WAA-3, WPD-1):
+  https://www.rfc-editor.org/rfc/rfc7084.html
+- IEEE 802.1Q (VLAN tags; 12-bit VLAN id, 0 and 4095 not used for a VLAN).
+- NetworkManager 1.46 nm-settings-nmcli(5): "pppoe setting" (parent,
+  username, password), "ppp setting" (mtu, mru), "vlan setting" (parent, id
+  0 to 4094), "802-3-ethernet setting" (mtu, cloned-mac-address and its
+  words), "ipv6 setting" (method auto):
+  https://networkmanager.dev/docs/api/1.46.0/nm-settings-nmcli.html
+- The Linux kernel's USB network drivers, `drivers/net/usb/` (`rndis_host`,
+  `ipheth`, `cdc_ncm`).
 - CVE-2024-3661 (TunnelVision): https://nvd.nist.gov/vuln/detail/CVE-2024-3661
 - NetworkManager keyfile format: `man nm-settings-keyfile`; nmcli: `man nmcli`.
 - The research notes behind this chapter: `docs/research/networking-sources.md`, section 4.

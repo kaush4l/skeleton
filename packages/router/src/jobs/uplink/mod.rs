@@ -10,14 +10,31 @@
 //! for that.
 //!
 //! This file is the **job**: settings (how the address is got, the internet
-//! check), the form, the checks and the page. Two ways do it, each in its own
-//! file:
+//! check), the form, the checks and the page. Three ways do it, each in its
+//! own file:
 //!
-//! - [`cable`]: a NetworkManager Ethernet profile.
+//! - [`cable`]: a NetworkManager Ethernet profile; its own settings are the
+//!   port's: a borrowed hardware address (MAC clone), the largest packet
+//!   (MTU) and the provider's VLAN tag ([`port`], shared with PPPoE).
+//! - [`pppoe`]: a login on the cable (PPPoE, RFC 2516), the usual way onto
+//!   DSL and many fibre lines: a NetworkManager `pppoe` profile with the
+//!   login's name and password, written whole, owner-only.
 //! - [`wifi_client`]: a NetworkManager Wi-Fi client profile on a second
 //!   radio: the board's real case, the hotel Wi-Fi on a USB adapter (profile
 //!   `guest-a9000`). The network's name and password are that way's own
 //!   settings.
+//!
+//! A phone sharing its internet over USB (USB tethering) appears as one
+//! more Ethernet port (`usb0`, `enx...`), with NetworkManager's own cable
+//! profile: the page names it by its driver (`rndis_host`, `ipheth`), and
+//! the cable way drives it like any cable. A mobile-broadband modem
+//! (ModemManager) is not a way: see the page's "Not here" card.
+//!
+//! IPv6 on the uplink is NetworkManager's `ipv6.method auto` (every way
+//! keeps or writes it): router advertisements and SLAAC, a DHCPv6 client
+//! when the advertisement asks for one (RFC 7084 W-1, WAA-3), and a prefix
+//! delegation request (WPD-1) when the home profile shares IPv6 (the
+//! Next-generation addresses job). The page shows what the uplink got.
 //!
 //! Expert terms: the WAN interface; a DHCPv4 client (RFC 2131) or a static
 //! address with gateway and DNS servers; captive-portal detection with the
@@ -26,16 +43,19 @@
 //! double NAT when the uplink address is private (RFC 1918) or shared space
 //! (RFC 6598).
 //!
-//! What is read (both ways): NetworkManager's profile list and device list,
+//! What is read (every way): NetworkManager's profile list and device list,
 //! the profile's plain fields (never its secrets), the device's addresses
-//! and DHCP answer, `ip -j addr` and the IPv4 routes, and, only when the
-//! owner turns it on, one web request through the uplink (`programs/curl.rs`).
+//! and DHCP answer, each Ethernet port's driver, `ip -j addr`, the IPv4 and
+//! IPv6 routes, and, only when the owner turns it on, one web request
+//! through the uplink (`programs/curl.rs`).
 //! What Apply does is each way's: change the profile, bring it up again (it
 //! must come up within a time limit, or the step fails and is undone), and
 //! undo by putting the old profile back and bringing it up. Changing the
 //! uplink is always high impact.
 
 pub mod cable;
+pub mod port;
+pub mod pppoe;
 pub mod wifi_client;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -53,8 +73,8 @@ use crate::programs::{ip, iw, nmcli};
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "uplink",
     title: "Uplink",
-    expert: "WAN: DHCP client or fixed address, over a cable or someone else's Wi-Fi; captive-portal check (RFC 8952, 8910, 8908)",
-    summary: "The router's own road to the internet: a cable, or someone else's Wi-Fi.",
+    expert: "WAN: DHCP client or fixed address, PPPoE (RFC 2516), provider VLAN (802.1Q), MAC clone, MTU, someone else's Wi-Fi, USB tethering; IPv6 SLAAC/DHCPv6 client; captive-portal check (RFC 8952, 8910, 8908)",
+    summary: "The router's own road to the internet: a cable (with a login, or a phone on USB), or someone else's Wi-Fi.",
     parameters: &[CHECK_SECONDS, JOIN_SECONDS],
     guide: include_str!("../../../../../docs/manual/uplink.md"),
     source: file!(),
@@ -85,7 +105,7 @@ pub const JOIN_SECONDS: Parameter = Parameter {
 /// most three (`MAXNS` in glibc's `resolv.h`).
 pub const MOST_NAME_SERVERS: usize = 3;
 
-/// The profile fields both ways read. Never a secret: nmcli shows secrets
+/// The profile fields every way reads. Never a secret: nmcli shows secrets
 /// only when asked with `-s`, which no way declares. Fields of a setting the
 /// profile does not have (the Wi-Fi name of a cable profile) are left out of
 /// the answer.
@@ -94,8 +114,34 @@ pub const PROFILE_FIELDS: &str = "connection.id,connection.uuid,connection.type,
 pub const READ_PROFILE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", PROFILE_FIELDS, "connection", "show", "*"] };
 
 /// Brings a profile up and waits at most the given seconds for it: shared
-/// by both ways' declarations.
+/// by every way's declaration.
 pub const BRING_UP: Allow = Allow::Program { program: "nmcli", args: &["--wait", "*", "connection", "up", "*"] };
+
+/// Makes NetworkManager read its profile files again: shared by the ways
+/// that write a whole profile file.
+pub const RELOAD: Allow = Allow::Program { program: "nmcli", args: &["connection", "reload"] };
+
+/// The kernel driver of one network device, which tells a phone shared
+/// over USB from a plain Ethernet port.
+pub const DRIVER_FIELDS: &str = "GENERAL.DRIVER";
+
+pub const READ_DRIVER: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", DRIVER_FIELDS, "device", "show", "*"] };
+
+/// The driver question for one device.
+pub fn driver(interface: &str) -> wick_core::Look {
+    wick_core::Look::command("nmcli", &["-t", "-f", DRIVER_FIELDS, "device", "show", interface])
+}
+
+/// Drivers of a phone sharing its internet over USB (USB tethering), with
+/// what they mean. From the Linux kernel's USB network drivers
+/// (`drivers/net/usb/`): RNDIS is Android's tethering, `ipheth` the
+/// iPhone's. `cdc_ncm` serves newer phones and some USB Ethernet adapters
+/// alike, so it is named as either.
+pub const PHONE_DRIVERS: &[(&str, &str)] = &[
+    ("rndis_host", "an Android phone sharing its internet over USB (RNDIS)"),
+    ("ipheth", "an iPhone sharing its internet over USB"),
+    ("cdc_ncm", "a phone sharing its internet over USB, or a USB Ethernet adapter (CDC NCM)"),
+];
 
 pub struct Uplink;
 
@@ -124,7 +170,7 @@ pub struct Settings {
     pub tuning: Tuning,
 }
 
-/// What the uplink is doing now, as both ways see it.
+/// What the uplink is doing now, as every way sees it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     /// The uplink's interface (`wlx020000000a90`).
@@ -155,6 +201,18 @@ pub struct Seen {
     pub dhcp_routes: Option<String>,
     /// Other interfaces with a road to the internet now (a second uplink).
     pub other_uplinks: Vec<String>,
+    /// The uplink's own IPv6 addresses that reach the internet (global,
+    /// 2000::/3), from SLAAC or DHCPv6.
+    pub ipv6_addresses: Vec<Cidr>,
+    /// The IPv6 road to the internet through the uplink: its next router.
+    pub ipv6_gateway: Option<String>,
+    /// The port settings the way drives, as (what, expert term, now): the
+    /// port, the VLAN tag, the largest packet, a borrowed hardware address.
+    pub port_rows: Vec<(String, String, String)>,
+    /// Every Ethernet port NetworkManager knows.
+    pub ethernet_ports: Vec<String>,
+    /// Ports that are a phone shared over USB: (port, what its driver says).
+    pub phones: Vec<(String, String)>,
     /// Every address block on the machine (for overlap checks).
     pub claims: Vec<Claim>,
     pub source: String,
@@ -339,7 +397,7 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     problems
 }
 
-/// What both ways read the same way about the uplink's interface: its
+/// What every way reads the same way about the uplink's interface: its
 /// addresses and DHCP answer from NetworkManager, the Wi-Fi link, the
 /// internet check, the other uplinks and every address block.
 pub(crate) fn see_interface(seen: &mut Seen, settings: &Settings, interface: &str, answers: &Answers) {
@@ -375,6 +433,46 @@ pub(crate) fn see_interface(seen: &mut Seen, settings: &Settings, interface: &st
         if let Ok(interfaces) = ip::parse_interfaces(text) {
             let named = [(interface.to_string(), "the uplink".to_string())];
             seen.claims = address_plan::seen_claims(&interfaces, &named);
+            let global = Cidr::parse("2000::/3");
+            let on_uplink = interfaces.iter().filter(|i| i.ifname == interface).flat_map(|i| &i.addr_info);
+            seen.ipv6_addresses = on_uplink
+                .filter(|a| a.family == "inet6")
+                .filter_map(|a| Cidr::parse(&format!("{}/{}", a.local, a.prefixlen)))
+                .filter(|a| global.is_some_and(|g| g.contains(a.address)))
+                .collect();
+        }
+    }
+    let routes_v6 = answers.text(&ip::routes_v6()).and_then(|t| ip::parse_routes(t, true).ok()).unwrap_or_default();
+    seen.ipv6_gateway = routes_v6
+        .iter()
+        .find(|r| r.is_internet_road() && r.dev.as_deref() == Some(interface))
+        .map(|r| r.gateway.clone().unwrap_or_else(|| "on the link".into()));
+}
+
+/// The Ethernet ports from NetworkManager's device list, for the driver
+/// question ([`tether_looks`]).
+pub(crate) fn see_ports(seen: &mut Seen, answers: &Answers) {
+    let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
+    seen.ethernet_ports = devices
+        .iter()
+        .filter(|d| d.kind == "ethernet" && crate::net::is_interface_name(&d.interface))
+        .map(|d| d.interface.clone())
+        .collect();
+}
+
+/// Ask each Ethernet port's driver, once the ports are known.
+pub(crate) fn tether_looks(seen: &Seen) -> Vec<wick_core::Look> {
+    seen.ethernet_ports.iter().map(|port| driver(port)).collect()
+}
+
+/// Which Ethernet ports are a phone shared over USB, by their driver. A
+/// driver that could not be read says nothing: most ports are not phones.
+pub(crate) fn see_tethers(seen: &mut Seen, answers: &Answers) {
+    for port in &seen.ethernet_ports {
+        let fields = answers.text(&driver(port)).map(nmcli::parse_fields).unwrap_or_default();
+        let name = fields.get(DRIVER_FIELDS).map(String::as_str).unwrap_or_default();
+        if let Some((_, what)) = PHONE_DRIVERS.iter().find(|(driver, _)| *driver == name) {
+            seen.phones.push((port.clone(), format!("{what}, driver {name}")));
         }
     }
 }
@@ -405,6 +503,23 @@ pub(crate) fn settings_from_profile(fields: &std::collections::BTreeMap<String, 
         name_servers: if fixed { name_servers } else { Vec::new() },
         ..Settings::default()
     }
+}
+
+/// A profile id as NetworkManager prints it: 36 characters, hex and `-`.
+pub(crate) fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && text.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// The `[ipv4]` group of a profile file, from checked settings: shared by
+/// the ways that write a whole profile (`None` only for a fixed setup
+/// without its address or next router, which the job's checks refuse).
+pub(crate) fn ipv4_group(file: crate::programs::keyfile::Keyfile, s: &Settings) -> Option<crate::programs::keyfile::Keyfile> {
+    let file = file.group("ipv4");
+    if !s.fixed {
+        return Some(file.set("method", "auto"));
+    }
+    let servers: String = s.name_servers.iter().map(|n| format!("{n};")).collect();
+    Some(file.set("method", "manual").set("address1", &s.address?.to_string()).set("gateway", &s.gateway?.to_string()).set("dns", &servers))
 }
 
 /// Does the profile, as read, already hold these settings?
@@ -456,6 +571,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     if let Some(signal) = seen.signal_dbm {
         rows.push(("Signal", "RSSI", format!("{signal} dBm")));
     }
+    let v6: Vec<String> = seen.ipv6_addresses.iter().map(Cidr::to_string).collect();
+    rows.push(("IPv6 address", "global IPv6 (SLAAC or DHCPv6)", if v6.is_empty() { "none".to_string() } else { v6.join(", ") }));
+    rows.push(("IPv6 next router", "IPv6 default route", seen.ipv6_gateway.clone().unwrap_or_else(|| "none".to_string())));
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
     let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
     let mut now = vec![
@@ -510,7 +628,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             seen.other_uplinks.join(", ")
         ));
     }
-    let mut children = vec![Node::card(now), Node::card(check)];
+    let mut children = vec![Node::card(now), Node::card(check), port_card(seen)];
     if !warnings.is_empty() {
         let mut card = vec![Node::heading("Worth knowing")];
         card.extend(warnings.into_iter().map(|w| Node::row(vec![Node::badge("note", Status::Warning), Node::body(w)])));
@@ -521,15 +639,48 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::link("See load balancing (more than one uplink)", Action::open("load-balancing")),
     ]));
     children.push(Node::not_here(&[(
-        "mac-clone",
-        "Giving the uplink another device's hardware address (MAC clone): not built. NetworkManager can (ethernet.cloned-mac-address); a provider that locks service to one device is rare now.",
+        "modem",
+        "A mobile-broadband modem (LTE or 5G, through ModemManager): not a way here. ModemManager is not on the board and no modem was ever recorded on it, and a wrong SIM PIN in a plan that is tried again locks the SIM after three tries, which only the PUK (from the provider) undoes: no undo here could put it back. A phone sharing its internet over USB works today, as a cable.",
     )]));
     Node::column(children)
 }
 
+/// The port card: the port settings the way drives (MAC clone, MTU, VLAN)
+/// and the phones shared over USB.
+fn port_card(seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("mac-clone"), Node::anchor("mtu"), Node::anchor("vlan"), Node::heading("The port")];
+    if seen.port_rows.is_empty() {
+        card.push(Node::muted(format!(
+            "This way has no port settings: a borrowed hardware address (MAC clone), the largest packet (MTU) and the provider's VLAN belong to the cable and PPPoE ways, on {}.",
+            if seen.ethernet_ports.is_empty() { "an Ethernet port".to_string() } else { seen.ethernet_ports.join(", ") }
+        )));
+    } else {
+        let rows = seen
+            .port_rows
+            .iter()
+            .map(|(plain, expert, value)| vec![Node::body(plain.clone()), Node::muted(expert.clone()), Node::body(value.clone())])
+            .collect();
+        let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+        card.push(Node::Table { columns, rows });
+    }
+    card.push(Node::anchor("tether"));
+    for (port, what) in &seen.phones {
+        card.push(Node::row(vec![
+            Node::badge("phone over USB", Status::Neutral),
+            Node::body(format!("{port} is {what}. NetworkManager gives it a cable profile of its own: the cable way drives it like any cable, and another way shows it as one more road to the internet.")),
+        ]));
+    }
+    if seen.phones.is_empty() {
+        card.push(Node::muted(
+            "No phone is sharing its internet over USB. Plug one in and turn on its USB tethering: it appears here as one more port.",
+        ));
+    }
+    Node::card(card)
+}
+
 /// The concept: this job with its ways, best first.
 pub fn concept() -> crate::concept::Concept {
-    crate::concept::Concept::new(Uplink).way(cable::Cable).way(wifi_client::WifiClient).build()
+    crate::concept::Concept::new(Uplink).way(cable::Cable).way(pppoe::Pppoe).way(wifi_client::WifiClient).build()
 }
 
 #[cfg(test)]

@@ -14,18 +14,32 @@
 //! then says in every announcement "I am not a road to the internet", so no
 //! device tries IPv6 to the internet and waits.
 //!
-//! This file is the **job**: settings (on or off, the local prefix, the
-//! announcement timing), the form, the checks and the page (with RFC 7084's
-//! requirements for a home router, each marked met or not). One way does it
-//! today, [`nm_dnsmasq`]: the home profile gets the prefix's first address,
-//! and NetworkManager's dnsmasq sends the announcements.
+//! When the uplink does have IPv6, the router can ask it for a public
+//! piece to hand out (prefix delegation): NetworkManager does that when the
+//! home profile "shares" IPv6 (`ipv6.method shared`), and then announces
+//! the piece itself. And devices that want to be handed an address, or
+//! their name server, can also ask the router over DHCPv6.
+//!
+//! This file is the **job**: settings (on or off, the local prefix, a
+//! public prefix from the uplink, DHCPv6, the announcement timing), the
+//! form, the checks and the page (with RFC 7084's requirements for a home
+//! router, each marked met or not). One way does it today, [`nm_dnsmasq`]:
+//! the home profile gets the prefix's first address, and NetworkManager's
+//! dnsmasq sends the announcements (or, with a delegated prefix,
+//! NetworkManager itself).
 //!
 //! Expert terms: unique local addresses (ULA, RFC 4193: `fd00::/8` with a
 //! random 40-bit global id, a /48 per site, a /64 per network); router
 //! advertisements and SLAAC (RFC 4861, RFC 4862); a router lifetime of 0
 //! means "not a default router" (RFC 7084 G-4, L-4: no default route offered
 //! without IPv6 upstream); prefix lifetimes capped as RFC 9096 asks; prefix
-//! delegation (DHCPv6 IA_PD, RFC 9915) when an uplink offers it.
+//! delegation (DHCPv6 IA_PD, RFC 9915; RFC 7084 WPD-1) through
+//! NetworkManager 1.46's `ipv6.method shared`, which asks the device with
+//! the best IPv6 default route for a prefix, puts a /64 of it and `::1` on
+//! the home bridge and sends router advertisements itself (no DHCPv6 server
+//! there); a DHCPv6 server on the home network (RFC 7084 L-8), stateless
+//! (name servers only, the O flag) or with addresses (the M flag, SLAAC
+//! kept), from dnsmasq's `ra-stateless` and `slaac` modes.
 //!
 //! **Public addresses need the guard first.** A device with a public IPv6
 //! address can be reached from the whole internet unless the router turns
@@ -33,10 +47,9 @@
 //! the home network may hold public IPv6 addresses only while wick's
 //! gatekeeper table runs with its drop policy, which this job reads from the
 //! running rules (`nft -j list ruleset`), a machine fact, never the
-//! gatekeeper's settings (architecture A23). The way here hands out only
-//! the local prefix; [`public_needs_the_guard`] is the rule any way that
-//! hands out a public prefix (prefix delegation, WPD-1) must keep, and it is
-//! checked now against public addresses already on the home network.
+//! gatekeeper's settings (architecture A23). [`public_needs_the_guard`] is
+//! that rule: it refuses a delegated prefix while the guard does not run,
+//! and is checked against public addresses already on the home network.
 //!
 //! What is read and what Apply does is the way's; changing IPv6 restarts the
 //! home network, so it is high impact.
@@ -47,7 +60,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::Cidr;
@@ -55,7 +68,7 @@ use crate::net::Cidr;
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "ipv6",
     title: "Next-generation addresses",
-    expert: "IPv6: unique local prefix (RFC 4193), router advertisements and SLAAC (RFC 4861, 4862), RFC 7084 home-router rules",
+    expert: "IPv6: unique local prefix (RFC 4193), router advertisements and SLAAC (RFC 4861, 4862), DHCPv6 server, prefix delegation (RFC 9915), RFC 7084 home-router rules",
     summary: "The newer, longer addresses, handed out to each home network and guarded like the old ones.",
     parameters: &[ANNOUNCE_EVERY, ADDRESS_LIFETIME],
     guide: include_str!("../../../../../docs/manual/ipv6.md"),
@@ -161,6 +174,33 @@ impl From<LocalPrefix> for String {
     }
 }
 
+/// What the home network's DHCPv6 server hands out, besides the
+/// announcements every device hears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dhcpv6 {
+    /// No DHCPv6: devices make their own addresses (SLAAC) and learn the
+    /// name server from the announcement (RDNSS, RFC 8106).
+    #[default]
+    Off,
+    /// Stateless DHCPv6: the name server and domain for devices that ask
+    /// (the O flag); addresses stay SLAAC.
+    Stateless,
+    /// Addresses too: stateful DHCPv6 from a range (the M flag), and SLAAC
+    /// kept for devices without DHCPv6 (Android has none).
+    Addresses,
+}
+
+impl Dhcpv6 {
+    pub fn value(self) -> &'static str {
+        match self {
+            Dhcpv6::Off => "off",
+            Dhcpv6::Stateless => "stateless",
+            Dhcpv6::Addresses => "addresses",
+        }
+    }
+}
+
 /// What the owner wants. Stored as `ipv6.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -169,6 +209,13 @@ pub struct Settings {
     pub enabled: bool,
     /// The site's local prefix, made once and kept even while IPv6 is off.
     pub local_prefix: Option<LocalPrefix>,
+    /// Ask the uplink for a public prefix and hand it out (prefix
+    /// delegation): public addresses at home, guarded first.
+    #[serde(default)]
+    pub delegated: bool,
+    /// The home network's DHCPv6 server.
+    #[serde(default)]
+    pub dhcpv6: Dhcpv6,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -223,6 +270,16 @@ impl Seen {
     }
 }
 
+/// The public IPv6 the home would hold with these settings: what is there
+/// now, and a delegated prefix when it is asked for.
+pub fn wanted_public(s: &Settings, seen: &Seen) -> Vec<String> {
+    let mut public = seen.home_public();
+    if s.delegated && seen.ipv6_method.as_deref() != Some("shared") {
+        public.push("a public prefix from the uplink (prefix delegation)".into());
+    }
+    public
+}
+
 /// The rule for public IPv6 at home: allowed only while wick's guard runs,
 /// read from the machine. `public` names the addresses, in words; `None`
 /// when they may stay.
@@ -273,6 +330,28 @@ impl Job for Ipv6 {
                 FieldKind::Text { max_len: 43 },
                 s.local_prefix.map(|p| p.to_string()).unwrap_or_default(),
             ),
+            Field::new(
+                "delegated",
+                "Public prefix from the uplink",
+                "DHCPv6 prefix delegation (IA_PD) through NetworkManager's ipv6.method shared",
+                "When on, the router asks the uplink for a public IPv6 prefix and hands it to the home network, so devices reach the internet over IPv6. Only while the gatekeeper runs: public addresses can be reached from the whole internet.",
+                FieldKind::Toggle,
+                if s.delegated { "on" } else { "off" },
+            ),
+            Field::new(
+                "dhcpv6",
+                "Also answer DHCPv6",
+                "DHCPv6 server: off (SLAAC only), stateless (RFC 7084 L-8, O flag), or stateful with SLAAC (M flag)",
+                "Every device makes its own IPv6 address from the announcement. Some also ask for one, or for the name server, over DHCPv6: say what the router answers them.",
+                FieldKind::Choice {
+                    options: vec![
+                        Choice::new("off", "No: announcements only"),
+                        Choice::new("stateless", "Name server only (stateless)"),
+                        Choice::new("addresses", "Addresses too (stateful)"),
+                    ],
+                },
+                s.dhcpv6.value(),
+            ),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -282,6 +361,15 @@ impl Job for Ipv6 {
         let mut problems = Vec::new();
         if let Some(on) = changes.get("enabled") {
             s.enabled = on == "on";
+        }
+        if let Some(on) = changes.get("delegated") {
+            s.delegated = on == "on";
+        }
+        match changes.get("dhcpv6") {
+            Some("stateless") => s.dhcpv6 = Dhcpv6::Stateless,
+            Some("addresses") => s.dhcpv6 = Dhcpv6::Addresses,
+            Some("off") => s.dhcpv6 = Dhcpv6::Off,
+            _ => {}
         }
         match changes.get("local_prefix").map(str::trim) {
             None => {}
@@ -309,7 +397,13 @@ impl Job for Ipv6 {
 /// IPv6 at home without the guard.
 fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let mut problems: Vec<Problem> =
-        if s.enabled { public_needs_the_guard(&seen.home_public(), seen).into_iter().collect() } else { Vec::new() };
+        if s.enabled { public_needs_the_guard(&wanted_public(s, seen), seen).into_iter().collect() } else { Vec::new() };
+    if s.enabled && s.delegated && s.dhcpv6 != Dhcpv6::Off {
+        problems.push(Problem::about(
+            "dhcpv6",
+            "With a public prefix from the uplink, NetworkManager announces the home network itself and runs no DHCPv6 server there; choose \"No: announcements only\", or turn the public prefix off.",
+        ));
+    }
     problems.extend(check_prefix(s, seen));
     problems
 }
@@ -342,14 +436,17 @@ struct Requirement {
 
 fn requirements(s: &Settings, seen: &Seen) -> Vec<Requirement> {
     let upstream = seen.has_upstream();
+    let shared = s.enabled && s.delegated;
     vec![
         Requirement {
             id: "G-4, L-4",
             asks: "Never offer to be the road to the internet without IPv6 from the uplink.",
-            met: Some(true),
-            because:
-                "Every announcement says router lifetime 0 (\"not a road to the internet\"): this way announces only the local prefix."
-                    .into(),
+            met: if shared { None } else { Some(true) },
+            because: if shared {
+                "With a delegated prefix NetworkManager sends the announcements itself, with a router lifetime of 900 s; whether it does so before a prefix arrives is not documented for 1.46, so it is to be confirmed on a board with IPv6.".into()
+            } else {
+                "Every announcement says router lifetime 0 (\"not a road to the internet\"): this way announces only the local prefix.".into()
+            },
         },
         Requirement {
             id: "L-2",
@@ -386,11 +483,22 @@ fn requirements(s: &Settings, seen: &Seen) -> Vec<Requirement> {
         Requirement {
             id: "WPD-1",
             asks: "Ask the uplink for a prefix to hand out (DHCPv6 prefix delegation).",
-            met: None,
-            because: if upstream {
-                "The uplink has IPv6, but asking it for a prefix is not written yet.".into()
-            } else {
-                "The uplink offers no IPv6 prefix, so there is nothing to ask for.".into()
+            met: if shared || upstream { Some(shared) } else { None },
+            because: match (shared, upstream) {
+                (true, _) => "NetworkManager asks the uplink for a prefix (ipv6.method shared on the home profile) and hands a /64 of it to the home network.".into(),
+                (false, true) => "The uplink has IPv6: turn on \"Public prefix from the uplink\" to ask it for a prefix.".into(),
+                (false, false) => "Off, and the uplink offers no IPv6 now, so there would be nothing to ask for.".into(),
+            },
+        },
+        Requirement {
+            id: "L-8",
+            asks: "Offer a DHCPv6 server on the home network (stateless or with addresses).",
+            met: Some(s.dhcpv6 != Dhcpv6::Off && !shared),
+            because: match (shared, s.dhcpv6) {
+                (true, _) => "With a delegated prefix NetworkManager announces the network itself and runs no DHCPv6 server.".into(),
+                (false, Dhcpv6::Off) => "Off: devices make their own addresses and learn the name server from the announcement (RDNSS).".into(),
+                (false, Dhcpv6::Stateless) => "dnsmasq answers DHCPv6 with the name server (stateless, the O flag).".into(),
+                (false, Dhcpv6::Addresses) => "dnsmasq hands out addresses over DHCPv6 (the M flag), and devices may still make their own.".into(),
             },
         },
     ]
@@ -411,6 +519,8 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ("Router's IPv6 addresses", "on the bridge", if homes.is_empty() { "none".to_string() } else { homes.join(", ") }),
         ("Bridge", "LAN interface", seen.bridge.clone().unwrap_or_else(unknown)),
         ("Run as", "ipv6.method", seen.ipv6_method.clone().unwrap_or_else(unknown)),
+        ("Public prefix", "prefix delegation", if s.delegated { "asked from the uplink".to_string() } else { "not asked".to_string() }),
+        ("DHCPv6", "DHCPv6 server", s.dhcpv6.value().to_string()),
     ];
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
     let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
@@ -422,8 +532,13 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let globals: Vec<String> = seen.uplink_global.iter().map(Cidr::to_string).collect();
     let uplink_says = if seen.has_upstream() {
         format!(
-            "The uplink has IPv6 of its own ({}). Handing a piece of it to the home network (prefix delegation) is not written yet.",
-            globals.join(", ")
+            "The uplink has IPv6 of its own ({}). {}",
+            globals.join(", "),
+            if seen.ipv6_method.as_deref() == Some("shared") {
+                "NetworkManager asks it for a prefix and hands a piece to the home network (prefix delegation)."
+            } else {
+                "Turn on \"Public prefix from the uplink\" to hand a piece of it to the home network (prefix delegation)."
+            }
         )
     } else {
         format!(
@@ -456,7 +571,8 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     ];
     checklist.push(Node::Table { columns, rows });
     checklist.push(Node::muted("Inbound IPv6 from the internet must be refused before any device gets a public IPv6 address: the gatekeeper does it, for IPv4 and IPv6 in one table, once it is on, and this job checks the running rules before it allows one. With local addresses only, nothing from the internet can reach them."));
-    if let Some(problem) = public_needs_the_guard(&seen.home_public(), seen) {
+    let public = if s.enabled { wanted_public(s, seen) } else { seen.home_public() };
+    if let Some(problem) = public_needs_the_guard(&public, seen) {
         checklist.push(Node::row(vec![Node::badge("unguarded", Status::Problem), Node::body(problem.says)]));
     }
     Node::column(vec![
@@ -464,6 +580,16 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(upstream),
         Node::card(checklist),
         Node::card(vec![Node::link("The home network (its IPv4 address and bridge)", Action::open("home-network"))]),
+        Node::not_here(&[
+            (
+                "tunnels",
+                "IPv6 through a tunnel over IPv4 (6in4 to a tunnel broker, RFC 4213; 6rd from the provider, RFC 5969): not built. 6in4 needs a public IPv4 address that IP protocol 41 reaches, which the board's uplink behind the hotel's address sharing cannot give, so it could never be tried here. NetworkManager has the tunnel (ip-tunnel mode sit) but nothing to keep a broker's endpoint up to date, and no 6rd at all.",
+            ),
+            (
+                "nptv6",
+                "Prefix translation (NPTv6, RFC 6296, Experimental) and NAT66: not built. With a delegated prefix every device has its own address, as RFC 7084 asks. The one case it would help, an uplink that gives the router an address but no prefix, means sharing the home's local (fd..) addresses out, and the gatekeeper keeps local addresses off the uplink on purpose (RFC 6092 REC-7); that needs a decision first.",
+            ),
+        ]),
     ])
 }
 

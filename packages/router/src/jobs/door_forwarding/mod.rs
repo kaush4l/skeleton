@@ -38,7 +38,7 @@
 
 pub mod nftables;
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
@@ -51,7 +51,7 @@ use crate::programs::nft::Ruleset;
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "door-forwarding",
     title: "Door forwarding",
-    expert: "Port forwarding (DNAT), DMZ host, NAT loopback (RFC 4787 REQ-9)",
+    expert: "Port forwarding (DNAT), DMZ host, NAT loopback (RFC 4787 REQ-9), IPv6 pinholes (RFC 6092)",
     summary: "A knock on one of the router's doors from outside is passed to one home device.",
     parameters: &[MOST_DOORS],
     guide: include_str!("../../../../../docs/manual/door-forwarding.md"),
@@ -90,8 +90,31 @@ pub struct Settings {
     pub dmz: Option<Ipv4Addr>,
     /// Home devices may use a door by the uplink's address too (hairpin).
     pub hairpin: bool,
+    /// IPv6 doors (pinholes): new connections from the internet to one
+    /// device's own IPv6 address on these doors may come in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinholes: Vec<Pinhole>,
     #[serde(default)]
     pub tuning: Tuning,
+}
+
+/// One IPv6 door: new connections from the internet to `to` on `ports`
+/// (TCP, UDP or both) may come in. Nothing is rewritten: the device keeps
+/// its own address and door numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pinhole {
+    pub name: Label,
+    pub protocol: Protocol,
+    pub ports: Ports,
+    pub to: Ipv6Addr,
+}
+
+impl Pinhole {
+    /// As the owner writes it: `nas tcp 443 2001:db8:77::50`.
+    pub fn line(&self) -> String {
+        format!("{} {} {} {}", self.name, self.protocol.word(), self.ports, self.to)
+    }
 }
 
 /// One door: knocks on `outside` (TCP, UDP or both) go to `to`, on
@@ -128,6 +151,13 @@ pub struct Seen {
     pub ipv6_upstream: bool,
     /// Global (internet-reachable) IPv6 addresses on the router's home side.
     pub ipv6_home_global: bool,
+    /// The router's internet IPv6 networks on its home side, with their
+    /// connection: where an IPv6 door may lead.
+    pub inside_v6: Vec<(Cidr, String)>,
+    /// Does the gatekeeper's forward chain let connections carrying the
+    /// pinhole mark through? Read from the running rules; `None` when they
+    /// could not be read.
+    pub pinholes_pass: Option<bool>,
     /// The router's IPv4 networks other than the uplink, with their
     /// connection: where a door may lead.
     pub inside: Vec<(Cidr, String)>,
@@ -203,6 +233,15 @@ impl Job for DoorForwarding {
                 if s.hairpin { "on" } else { "off" },
             )
             .advanced(),
+            Field::new(
+                "pinholes",
+                "IPv6 doors",
+                "IPv6 pinholes: <name> <tcp|udp|both> <port or range> <device's global IPv6 address>",
+                "One door per line: a name, tcp, udp or both, the door number (or a range), and the device's own internet IPv6 address. Nothing is rewritten: the device answers on its own address.",
+                FieldKind::Lines { example: "nas tcp 443 2001:db8:77::50".into(), max_lines: most },
+                s.pinholes.iter().map(Pinhole::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "tcp, udp or both", "door (or range)", "device IPv6 address"]),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -225,6 +264,11 @@ impl Job for DoorForwarding {
         }
         if let Some(value) = changes.get("hairpin") {
             s.hairpin = value == "on";
+        }
+        match changes.lines("pinholes", parse_pinhole) {
+            Some(Ok(list)) => s.pinholes = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         s.tuning.apply(changes, ABOUT.parameters);
         problems
@@ -267,8 +311,18 @@ pub fn parse_door(line: &str) -> Result<Door, String> {
     Ok(Door { name: Label::parse(name)?, protocol: Protocol::parse(protocol)?, outside, to, inside })
 }
 
+/// `nas tcp 443 2001:db8:77::50`, `games udp 3074-3076 2001:db8:77::51`.
+pub fn parse_pinhole(line: &str) -> Result<Pinhole, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let [name, protocol, ports, to] = words.as_slice() else {
+        return Err("write a name, tcp, udp or both, the door, and the device's IPv6 address, like: nas tcp 443 2001:db8:77::50".into());
+    };
+    let to = to.parse::<Ipv6Addr>().map_err(|_| format!("\"{to}\" is not an IPv6 address like 2001:db8:77::50."))?;
+    Ok(Pinhole { name: Label::parse(name)?, protocol: Protocol::parse(protocol)?, ports: Ports::parse(ports)?, to })
+}
+
 fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
-    let mut problems = Vec::new();
+    let mut problems = check_pinholes(s, seen);
     for (index, door) in s.doors.iter().enumerate() {
         let problem = |says: String| Problem::about("doors", format!("{}: {says}", door.line()));
         let before = &s.doors[..index];
@@ -300,6 +354,51 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
         }
     }
     problems
+}
+
+/// The IPv6 doors: each name once, one door per device and knock, and
+/// each pointing at a device's internet address on a home network.
+fn check_pinholes(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    for (index, hole) in s.pinholes.iter().enumerate() {
+        let problem = |says: String| Problem::about("pinholes", format!("{}: {says}", hole.line()));
+        let before = &s.pinholes[..index];
+        if before.iter().any(|other| other.name == hole.name) {
+            problems.push(problem("another IPv6 door has this name; give each its own.".into()));
+        }
+        let same_knock = |o: &&Pinhole| o.to == hole.to && o.protocol.meets(hole.protocol) && o.ports.overlaps(&hole.ports);
+        if let Some(other) = before.iter().find(same_knock) {
+            problems.push(problem(format!("it opens the same door of the same device as \"{}\".", other.name)));
+        }
+        if let Some(why) = pinhole_target(hole.to, seen) {
+            problems.push(problem(why));
+        }
+    }
+    problems
+}
+
+/// Why an IPv6 door may not lead to this address, if it may not: only a
+/// device's internet (global unicast, 2000::/3) address on one of the
+/// router's home networks can be knocked on from the internet.
+fn pinhole_target(to: Ipv6Addr, seen: &Seen) -> Option<String> {
+    let global = Cidr::parse("2000::/3").is_some_and(|g| g.contains(IpAddr::V6(to)));
+    if !global {
+        return Some(format!(
+            "{to} is not an internet IPv6 address (those start with 2 or 3): unique local (fd..), link-local (fe80..) and group addresses cannot be reached from the internet."
+        ));
+    }
+    if seen.own_addresses.contains(&IpAddr::V6(to)) {
+        return Some("that is the router itself; the gatekeeper's open doors are for the router's own services.".into());
+    }
+    if seen.inside_v6.iter().any(|(net, _)| net.contains(IpAddr::V6(to))) {
+        return None;
+    }
+    let nets: Vec<String> = seen.inside_v6.iter().map(|(net, dev)| format!("{net} on {dev}")).collect();
+    Some(if nets.is_empty() {
+        format!("{to} is not on a home network: no home network has an internet IPv6 address now (the Next-generation addresses page says why).")
+    } else {
+        format!("{to} is not on any of the router's internet IPv6 home networks ({}).", nets.join(", "))
+    })
 }
 
 /// Why a door may not lead to this address, if it may not: not on a home
@@ -349,20 +448,70 @@ pub fn warnings(s: &Settings) -> Vec<String> {
             }
         }
     }
+    for hole in &s.pinholes {
+        for (port, what) in WARN_DOORS {
+            if hole.ports.holds(*port) {
+                said.push(format!(
+                    "IPv6 door \"{}\" opens {port}, where {what} usually listen: the whole internet will try passwords there. Keep that device up to date and its passwords strong.",
+                    hole.name
+                ));
+            }
+        }
+    }
     if let Some(dmz) = s.dmz {
         said.push(format!("{dmz} gets every knock no door takes: it faces the whole internet with no gatekeeper in front of it."));
     }
     said
 }
 
-/// What a door for an IPv6 device would need, from what the machine shows
-/// (the Next-generation addresses page leaves it there).
-fn ipv6_doors(seen: &Seen) -> String {
-    match (seen.ipv6_upstream, seen.ipv6_home_global) {
-        (false, _) => "Doors for IPv6 devices: the uplink has no IPv6 road to the internet now (Next-generation addresses shows why), so nothing from outside can knock on an IPv6 device. When it has, each door is a firewall opening for one device's own IPv6 address (no NAT), which is not written yet; until then the gatekeeper turns every IPv6 knock away.".into(),
-        (true, false) => "Doors for IPv6 devices: the uplink has IPv6, but home devices have only local IPv6 addresses (fd00::/8), which the internet cannot reach. Nothing to open.".into(),
-        (true, true) => "Doors for IPv6 devices: home devices have internet IPv6 addresses. A door for one is a firewall opening for its own address (no NAT), which this page does not write yet; the gatekeeper turns every new IPv6 knock away meanwhile.".into(),
+/// The IPv6 doors card: what can reach a home device over IPv6, whether
+/// the gatekeeper honours the mark, and the doors.
+fn ipv6_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("pinholes"), Node::heading("IPv6 doors")];
+    let reach = match (seen.ipv6_upstream, seen.inside_v6.is_empty()) {
+        (false, _) => "The uplink has no IPv6 road to the internet now (the Next-generation addresses page shows why), so nothing from outside can knock on an IPv6 device.".to_string(),
+        (true, true) => "The uplink has IPv6, but no home network has an internet IPv6 address (only local ones, fd00::/8, which the internet cannot reach). Nothing to open.".to_string(),
+        (true, false) => {
+            let nets: Vec<String> = seen.inside_v6.iter().map(|(net, dev)| format!("{net} on {dev}")).collect();
+            format!("Home devices have internet IPv6 addresses ({}): an IPv6 door lets new connections from the internet reach one of them.", nets.join(", "))
+        }
+    };
+    card.push(Node::body(reach));
+    let (word, status, says) = match seen.pinholes_pass {
+        Some(true) => ("passes", Status::Ok, "The gatekeeper lets connections an IPv6 door marked through (read from its running forward chain)."),
+        Some(false) => ("not yet", Status::Warning, "The gatekeeper's running rules do not let marked connections through, so an IPv6 door opens nothing until its forward chain accepts the door mark (or it is not running, and nothing guards IPv6 at all)."),
+        None => ("unknown", Status::Neutral, "The running rules could not be read, so whether the gatekeeper honours the door mark is unknown."),
+    };
+    card.push(Node::row(vec![Node::badge(word, status), Node::body(says)]));
+    if s.pinholes.is_empty() {
+        card.push(Node::muted("No IPv6 doors: the gatekeeper turns every new IPv6 knock from the internet away."));
+    } else {
+        let rows = s
+            .pinholes
+            .iter()
+            .map(|h| {
+                vec![
+                    Node::body(h.name.to_string()),
+                    Node::body(h.protocol.word()),
+                    Node::body(h.ports.to_string()),
+                    Node::body(h.to.to_string()),
+                ]
+            })
+            .collect();
+        let columns = vec![
+            ColumnName::new("name", "rule name"),
+            ColumnName::new("kind", "protocol"),
+            ColumnName::new("door", "destination port"),
+            ColumnName::new("device", "destination IPv6 address"),
+        ];
+        card.push(Node::Table { columns, rows });
     }
+    card.push(Node::muted(format!(
+        "How: a chain in table inet wick_doors at forward priority {} marks the first packet of such a connection (ct mark {:#010x}); the gatekeeper's forward chain, at priority 0, accepts what carries the mark.",
+        nftables::PINHOLE_PRIORITY,
+        crate::firewall::PINHOLE_MARK
+    )));
+    Node::card(card)
 }
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -446,10 +595,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::body(
             "Apps opening doors by themselves (UPnP IGD, NAT-PMP, PCP): not planned. Anything on the home network, malware included, could open a door to itself, with no password and nobody asked.",
         ),
-        Node::body(ipv6_doors(seen)),
         Node::body("Port triggering: not planned; it opens doors for whichever home device sent the trigger."),
     ];
-    Node::column(vec![Node::card(reach), Node::card(doors), Node::card(table), Node::card(not_planned)])
+    Node::column(vec![Node::card(reach), Node::card(doors), ipv6_card(s, seen), Node::card(table), Node::card(not_planned)])
 }
 
 /// The concept: this job with its ways.

@@ -22,10 +22,16 @@
 //! and never put on a command line, in a page, in the journal or in an MCP
 //! answer. `{:?}` shows "(hidden)".
 //!
-//! Updating the public name on its own when the address changes, with back
-//! off, needs the schedules job (not built): until then an update runs when
-//! you apply. Reaching a service from outside needs the door forwarding or
-//! the tunnel job (not built): the page says "needs ..." (A23).
+//! An update runs when the owner applies with "Send an update now"
+//! (`update_now`, a request that is never stored). To repeat it, the
+//! Schedules page runs that same request at set times (a timetable line
+//! like `ddns daily 06:00 hosting update_now=on`); the page says so. There
+//! is no update on an address change and no back off: each scheduled run is
+//! one request. Reaching a service from outside is the Door forwarding page
+//! (a door open to everyone) or the Tunnel page (only your own devices);
+//! this page only reads what they left on the machine, the doors' file
+//! (`programs::nft::DOORS`) and the running tunnels, and compares the two
+//! (A23: jobs meet on the machine, never in each other's settings).
 
 pub mod nm_dnsmasq_curl;
 

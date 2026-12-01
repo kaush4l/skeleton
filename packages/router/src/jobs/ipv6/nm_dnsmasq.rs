@@ -10,6 +10,25 @@
 //! and a router lifetime of 0, so no device takes this router for an IPv6
 //! road to the internet (RFC 7084 G-4, L-4).
 //!
+//! With "Also answer DHCPv6", the same line hands out more: `ra-stateless`
+//! (the O flag: devices ask for the name server, addresses stay SLAAC) or
+//! a range with `slaac` (the M flag: addresses from `::1000` to `::1fff`
+//! of the home /64 over DHCPv6, and the A flag kept, so devices without
+//! DHCPv6 still make their own). dnsmasq's man page, `--dhcp-range` and
+//! `--enable-ra`.
+//!
+//! With "Public prefix from the uplink" the home profile shares IPv6
+//! instead (`ipv6.method shared`, the local prefix's address kept in
+//! `ipv6.addresses`): NetworkManager 1.46 asks the device holding the best
+//! IPv6 default route for a prefix (DHCPv6 prefix delegation), puts a /64
+//! of it on the bridge, and sends the announcements itself (router
+//! lifetime 900 s, no DHCPv6 server). The drop-in then keeps only
+//! `listen-address`, so dnsmasq never announces as well. To confirm on a
+//! board whose uplink has IPv6 (the hotel's has none): that a prefix
+//! arrives, that NetworkManager sends nothing with a non-zero router
+//! lifetime before it does (RFC 7084 L-4), and which name server its
+//! announcements carry (NetworkManager copies the uplink's).
+//!
 //! What only this way has: its own setting, the home profile's name
 //! ([`Own`]), and its facts ([`Facts`]: the profile's fields, the drop-in as
 //! it is, the access points in the bridge, fresh random bits).
@@ -25,21 +44,23 @@
 //! low impact), write the drop-in, `nmcli connection modify wick-lan
 //! ipv6.method manual ipv6.addresses <prefix>::1/64`, bring the profile up
 //! and restart the access points (dnsmasq reads its files only when it
-//! starts). To turn it off: remove the drop-in, set `ipv6.method disabled`,
+//! starts); with a public prefix the method is `shared`. To turn it off:
+//! remove the drop-in, set `ipv6.method disabled`,
 //! bring it up. Undo puts the files back and the two fields as they were
 //! read. Restarting the home network drops every device: high impact.
 //!
-//! What it cannot do: ask the uplink for a prefix (prefix delegation), or
-//! say "this prefix is gone" when it changes (RFC 7084 L-13). Whether
-//! dnsmasq also names itself as a name server in the announcements (RDNSS)
-//! is unverified on the board; names keep working over IPv4.
+//! What it cannot do: say "this prefix is gone" when it changes (RFC 7084
+//! L-13), or answer DHCPv6 next to a delegated prefix (NetworkManager runs
+//! no DHCPv6 server for shared IPv6). Whether dnsmasq also names itself as
+//! a name server in the announcements (RDNSS) is unverified on the board;
+//! names keep working over IPv4.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{Ipv6, LocalPrefix, Seen, Settings, ADDRESS_LIFETIME, ANNOUNCE_EVERY, SITE_PREFIX};
+use super::{Dhcpv6, Ipv6, LocalPrefix, Seen, Settings, ADDRESS_LIFETIME, ANNOUNCE_EVERY, SITE_PREFIX};
 use crate::address_plan::{self, Prefix};
 use crate::net::Cidr;
 use crate::programs::{hostapd, ip, iw, nft, nmcli, od};
@@ -54,6 +75,11 @@ const DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf";
 /// `dnsmasq-shared.d`, because dnsmasq reads every file in that folder.
 const CHECK_COPY: &str = "/var/lib/wick-ipv6/announce.conf";
 
+/// The host part of the DHCPv6 address range in the home /64: 4096
+/// addresses, away from `::1` (the router). A /64 has room for any home,
+/// so this is a fixed choice, not a parameter.
+const DHCPV6_RANGE: &str = "::1000,::1fff";
+
 /// The IPv6 methods NetworkManager has, which undo may put back.
 const METHODS: &[&str] = &["auto", "dhcp", "manual", "ignore", "disabled", "link-local", "shared"];
 
@@ -61,7 +87,7 @@ pub const WAY: WayAbout = WayAbout {
     job: "ipv6",
     id: "nm-dnsmasq",
     title: "NetworkManager address, dnsmasq announcements",
-    trade_off: "Uses the dnsmasq NetworkManager already runs for the home network, with nothing to install, and announces exactly what this page shows; it needs the home network in shared mode, every change restarts the home network, and it cannot yet ask the uplink for a public prefix.",
+    trade_off: "Uses the dnsmasq NetworkManager already runs for the home network, with nothing to install, and announces exactly what this page shows (a public prefix from the uplink through NetworkManager's own announcements); it needs the home network in shared mode, and every change restarts the home network.",
     reads: &[
         nmcli::READ_HOME,
         ip::READ_ADDRESSES,
@@ -137,18 +163,32 @@ fn ipv6_now(fields: &BTreeMap<String, String>) -> Option<(String, Vec<Prefix>)> 
 }
 
 /// The drop-in's text, from checked values only: the bridge is an
-/// interface name, the numbers are parameters.
+/// interface name, the numbers are parameters. With a delegated prefix
+/// NetworkManager announces it itself, so the file keeps only the name
+/// lookup line.
 fn announcement(bridge: &str, s: &Settings) -> String {
     let lifetime = s.tuning.get(&ADDRESS_LIFETIME);
     let every = s.tuning.get(&ANNOUNCE_EVERY);
-    let mut text = format!(
-        "# Written by wick-router (next-generation addresses). NetworkManager's dnsmasq reads it when the home network starts.\n\
-         # Announce the home network's local prefix; devices make their own addresses from it (SLAAC, RFC 4862).\n\
-         enable-ra\n\
-         dhcp-range=::,constructor:{bridge},ra-only,64,{lifetime}\n\
-         # Router lifetime 0: \"I am not a road to the internet\" (RFC 7084 G-4, L-4). One announcement every {every} s.\n\
-         ra-param={bridge},{every},0\n"
+    let mut text = String::from(
+        "# Written by wick-router (next-generation addresses). NetworkManager's dnsmasq reads it when the home network starts.\n",
     );
+    if s.delegated {
+        text.push_str("# NetworkManager announces the prefix it is delegated itself (ipv6.method shared): dnsmasq announces nothing.\n");
+    } else {
+        let range = match s.dhcpv6 {
+            Dhcpv6::Off => format!("::,constructor:{bridge},ra-only"),
+            Dhcpv6::Stateless => format!("::,constructor:{bridge},ra-stateless"),
+            Dhcpv6::Addresses => format!("{DHCPV6_RANGE},constructor:{bridge},slaac"),
+        };
+        text.push_str(&format!(
+            "# Announce the home network's local prefix; devices make their own addresses from it (SLAAC, RFC 4862).\n\
+             # ra-only: no DHCPv6; ra-stateless: DHCPv6 for the name server (O flag); slaac with a range: DHCPv6 addresses too (M flag).\n\
+             enable-ra\n\
+             dhcp-range={range},64,{lifetime}\n\
+             # Router lifetime 0: \"I am not a road to the internet\" (RFC 7084 G-4, L-4). One announcement every {every} s.\n\
+             ra-param={bridge},{every},0\n"
+        ));
+    }
     // Name lookup over IPv6: NetworkManager starts dnsmasq listening on the
     // bridge's IPv4 address only, so it is told to answer on the router's
     // IPv6 address too, and to announce that address as the name server
@@ -156,10 +196,15 @@ fn announcement(bridge: &str, s: &Settings) -> String {
     if let Some(router) = s.local_prefix.and_then(|p| p.router()) {
         let address = router.address();
         text.push_str(&format!(
-            "# Answer name lookups over IPv6 too, at the router's own address, and announce it as the name server (RDNSS, RFC 8106).\n\
-             listen-address={address}\n\
-             dhcp-option=option6:dns-server,[{address}]\n"
+            "# Answer name lookups over IPv6 too, at the router's own local address.\n\
+             listen-address={address}\n"
         ));
+        if !s.delegated {
+            text.push_str(&format!(
+                "# Name that address as the name server, in announcements (RDNSS, RFC 8106) and DHCPv6.\n\
+                 dhcp-option=option6:dns-server,[{address}]\n"
+            ));
+        }
     }
     text
 }
@@ -244,8 +289,23 @@ impl Way<Ipv6> for NmDnsmasq {
         let configured = ipv6_now(&facts.fields).map(|(_, addresses)| addresses).unwrap_or_default();
         let site = |a: &Prefix| address_plan::network(Cidr { address: a.address(), prefix: SITE_PREFIX }).to_string();
         let from_profile = configured.iter().find_map(|a| LocalPrefix::parse(&site(a)).ok());
-        let enabled = seen.announcing && seen.ipv6_method.as_deref() == Some("manual") && from_profile.is_some();
-        let settings = Settings { enabled, local_prefix: from_profile.or(seen.suggested), tuning: Default::default() };
+        let method = seen.ipv6_method.as_deref();
+        let enabled = seen.announcing && matches!(method, Some("manual" | "shared")) && from_profile.is_some();
+        let file = facts.drop_in.as_deref().unwrap_or_default();
+        let dhcpv6 = if file.contains(",ra-stateless,") {
+            Dhcpv6::Stateless
+        } else if file.contains(",slaac,") {
+            Dhcpv6::Addresses
+        } else {
+            Dhcpv6::Off
+        };
+        let settings = Settings {
+            enabled,
+            local_prefix: from_profile.or(seen.suggested),
+            delegated: method == Some("shared"),
+            dhcpv6,
+            tuning: Default::default(),
+        };
         (settings, Own { profile: DEFAULT_PROFILE.to_string() })
     }
 
@@ -283,15 +343,30 @@ impl Way<Ipv6> for NmDnsmasq {
         let step = if new.enabled {
             let Some(router) = new.local_prefix.and_then(|p| p.router()) else { return Plan::empty() };
             let text = announcement(bridge, new);
-            if method == "manual" && addresses == [router] && facts.drop_in.as_deref() == Some(text.as_str()) {
+            let wanted = if new.delegated { "shared" } else { "manual" };
+            if method == wanted && addresses == [router] && facts.drop_in.as_deref() == Some(text.as_str()) {
                 return Plan::empty();
             }
-            Step::new(format!("Give the home network the local IPv6 prefix {} and announce it", router.network()))
+            let (says, notice) = if new.delegated {
+                (
+                    format!("Ask the uplink for a public IPv6 prefix and hand it to the home network (the local prefix {} stays)", router.network()),
+                    format!(
+                        "The home network restarts: every device drops for a few seconds, Wi-Fi devices too. NetworkManager then asks the uplink for a prefix; devices get public IPv6 addresses, reachable from the internet where the gatekeeper allows, once it hands one out.{}",
+                        if seen.has_upstream() { "" } else { " The uplink has no IPv6 now, so none will arrive until it has." }
+                    ),
+                )
+            } else {
+                (
+                    format!("Give the home network the local IPv6 prefix {} and announce it", router.network()),
+                    "The home network restarts: every device drops for a few seconds, Wi-Fi devices too. Devices then make IPv6 addresses from the local prefix; the internet stays on the old addresses.".to_string(),
+                )
+            };
+            Step::new(says)
                 .run(Command::write_file(CHECK_COPY, text.clone()))
                 .run(Command::program("dnsmasq", &["--test", "--conf-file=/var/lib/wick-ipv6/announce.conf"]))
                 .run(Command::write_file(DROP_IN, text))
-                .run(modify("manual", &[router]))
-                .notice("The home network restarts: every device drops for a few seconds, Wi-Fi devices too. Devices then make IPv6 addresses from the local prefix; the internet stays on the old addresses.")
+                .run(modify(wanted, &[router]))
+                .notice(notice)
         } else {
             if facts.drop_in.is_none() {
                 return Plan::empty();
@@ -358,6 +433,13 @@ mod tests {
         }
     }
 
+    /// The board with the gatekeeper's table loaded (synthetic), and no
+    /// public address at home.
+    fn guarded_board() -> impl FnMut(&WayAbout, &Look) -> Answer + Clone {
+        let mut guarded = with_public_home(true);
+        move |way: &WayAbout, look: &Look| if look == &ip::addresses() { Simulated::new().look(way, look) } else { guarded(way, look) }
+    }
+
     fn on_board(answer: impl FnMut(&WayAbout, &Look) -> Answer + Clone) -> Concept {
         let mut concept = super::super::concept();
         concept.probe(&|_| true);
@@ -409,9 +491,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "write /var/lib/wick-ipv6/announce.conf (9 lines)",
+                "write /var/lib/wick-ipv6/announce.conf (11 lines)",
                 "dnsmasq --test --conf-file=/var/lib/wick-ipv6/announce.conf",
-                "write /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf (9 lines)",
+                "write /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf (11 lines)",
                 "nmcli connection modify wick-lan ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64",
                 "nmcli connection up wick-lan",
                 "systemctl restart hostapd@wlp3s0.service",
@@ -429,6 +511,83 @@ mod tests {
             ]
         );
         assert_eq!(step.impact(), Impact::High);
+    }
+
+    #[test]
+    fn dhcpv6_answers_the_name_server_or_hands_out_addresses_from_the_same_line() {
+        let file = |mode: &str| propose(&adopted(), &[("enabled", "on"), ("dhcpv6", mode)]).plan().steps[0].commands[2].shown();
+        assert!(file("stateless").contains("\ndhcp-range=::,constructor:br-wick,ra-stateless,64,2700\n"));
+        let addresses = file("addresses");
+        assert!(addresses.contains("\ndhcp-range=::1000,::1fff,constructor:br-wick,slaac,64,2700\n"), "{addresses}");
+        assert!(addresses.contains("ra-param=br-wick,600,0") && addresses.contains("option6:dns-server"), "{addresses}");
+        let page = adopted().page().labels().join("\n");
+        assert!(page.contains("L-8") && page.contains("Off: devices make their own addresses"), "{page}");
+    }
+
+    #[test]
+    fn a_dhcpv6_mode_is_adopted_from_the_file_wick_wrote() {
+        let on = announcement("br-wick", &Settings { dhcpv6: Dhcpv6::Stateless, ..Settings::default() });
+        let board = move |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
+            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
+                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
+                    .replace("ipv6.method:disabled", "ipv6.method:manual")
+                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
+            ),
+            _ => Simulated::new().look(way, look),
+        };
+        let concept = on_board(board);
+        assert!(concept.settings().contains("\"dhcpv6\": \"stateless\""), "{}", concept.settings());
+    }
+
+    #[test]
+    fn a_public_prefix_from_the_uplink_waits_for_the_gatekeeper() {
+        let unguarded = propose(&adopted(), &[("enabled", "on"), ("delegated", "on")]);
+        let said: String = unguarded.problems().iter().map(|p| p.says.clone()).collect();
+        assert!(
+            said.contains("a public prefix from the uplink (prefix delegation)") && said.contains("Turn the gatekeeper on first"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_public_prefix_from_the_uplink_shares_ipv6_and_networkmanager_announces_it() {
+        let proposal = propose(&on_board(guarded_board()), &[("enabled", "on"), ("delegated", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let file = step.commands[2].shown();
+        assert!(
+            !file.contains("enable-ra") && !file.contains("dhcp-range") && file.contains("\nlisten-address=fd4a:7f13:c290::1\n"),
+            "{file}"
+        );
+        assert_eq!(step.commands[3].shown(), "nmcli connection modify wick-lan ipv6.method shared ipv6.addresses fd4a:7f13:c290::1/64");
+        assert_eq!(step.undo[0].shown(), "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses ''");
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("The uplink has no IPv6 now")), "the hotel offers none");
+        assert_eq!(proposal.impact(), Impact::High);
+        let both = propose(&on_board(guarded_board()), &[("enabled", "on"), ("delegated", "on"), ("dhcpv6", "stateless")]);
+        assert!(both.problems().iter().any(|p| p.says.contains("runs no DHCPv6 server there")));
+    }
+
+    #[test]
+    fn a_shared_home_profile_is_adopted_as_a_delegated_prefix() {
+        let on = announcement(
+            "br-wick",
+            &Settings { delegated: true, local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() },
+        );
+        let board = move |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
+            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
+                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
+                    .replace("ipv6.method:disabled", "ipv6.method:shared")
+                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
+            ),
+            _ => guarded_board()(way, look),
+        };
+        let concept = on_board(board);
+        let settings = concept.settings();
+        assert!(settings.contains("\"enabled\": true") && settings.contains("\"delegated\": true"), "{settings}");
+        assert!(propose(&concept, &[("enabled", "on")]).plan().is_empty(), "the file and the profile already say it");
+        assert!(concept.page().labels().join("\n").contains("NetworkManager asks the uplink for a prefix (ipv6.method shared"));
     }
 
     #[test]
