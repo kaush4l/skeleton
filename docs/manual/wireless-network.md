@@ -154,7 +154,11 @@ are called stations.
     minute of listening at every start, and a forced move when radar is
     heard);
   - **width** (speed only): 15 points off for each doubling.
-  Balanced takes half of the speed and the stability numbers. A move is
+  Balanced takes half of the speed and the stability numbers. 40 MHz on
+  2.4 GHz is never suggested while the last survey heard networks on 2.4
+  GHz (or when there was no survey): it covers two of the three channels
+  that never overlap and slows the neighbours down; such rows go to the
+  bottom of the table and say why. A move is
   suggested only when it wins by at least 10 points, because every device
   must join again. A channel the radio did not listen on counts no busy or
   noise points, and its table row says "unknown".
@@ -355,7 +359,12 @@ reason. Expert note: the 802.11 channel number, US rules.
 ### Channel width
 
 Wider is faster but uses more of the air. 80 MHz exists only on 5 GHz and
-needs a channel inside one block. Expert note: 20, 40 or 80 MHz (HT40,
+needs a channel inside one block. 40 MHz on 2.4 GHz is allowed but warned
+about, on the page and in the plan: it covers two of the three 2.4 GHz
+channels that never overlap (1, 6 and 11), so it talks over the networks
+around and slows them down, and hostapd narrows it to 20 MHz anyway when it
+hears them. The warning names the 20 MHz channel Best channel would use
+instead. Expert note: 20, 40 or 80 MHz (HT40,
 VHT80/HE80).
 
 ### Hide the network name

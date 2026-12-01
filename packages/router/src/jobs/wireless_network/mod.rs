@@ -1276,6 +1276,9 @@ pub fn notice(old: &Settings, new: &Settings) -> String {
                 .to_string(),
         );
     }
+    if (new.band, new.width) == (Band::TwoPointFour, 40) && (old.band, old.width) != (new.band, new.width) {
+        says.push(format!("Check this: {}. Best channel suggests 20 MHz there.", channel_plan::TWO_FOUR_WIDE));
+    }
     if is_radar(new.band, new.channel) {
         says.push(format!(
             "Channel {} is shared with radar: the radio listens for at least {RADAR_LISTEN_SECONDS} s before it sends, so Wi-Fi is off for over a minute.",
@@ -1348,7 +1351,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     Node::column(vec![
         Node::card(card),
-        Node::card(settings_card(s)),
+        Node::card(settings_card(s, seen)),
         Node::card(guest_card(s)),
         Node::card(planner_card(s, seen)),
         Node::card(survey_card(s, seen)),
@@ -1356,7 +1359,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     ])
 }
 
-fn settings_card(s: &Settings) -> Vec<Node<Action>> {
+fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
     let mut card = vec![Node::anchor("network"), Node::anchor("advanced"), Node::anchor("enterprise"), Node::heading("Settings")];
     let mut rows =
         vec![("Network name", "SSID", s.name.as_str().to_string()), ("Security", "key management", security_label(s.security).into())];
@@ -1390,6 +1393,9 @@ fn settings_card(s: &Settings) -> Vec<Node<Action>> {
             Node::badge("radar channel", Status::Warning),
             Node::body("This channel is shared with radar: after a restart the radio waits at least a minute before sending."),
         ]));
+    }
+    if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(s, seen).as_ref(), s) {
+        card.push(Node::row(vec![Node::badge("slows the neighbours", Status::Warning), Node::body(warning)]));
     }
     card.push(Node::anchor("roaming"));
     card.push(Node::heading("Moving between access points"));

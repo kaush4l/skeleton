@@ -1683,6 +1683,23 @@ mod tests {
     }
 
     #[test]
+    fn forty_mhz_on_2_4_ghz_is_warned_about_on_the_page_and_in_the_plan() {
+        let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "6"), ("width", "40")]);
+        assert!(proposal.is_ready(), "a warning, not a refusal: {:?}", proposal.problems());
+        let notice = proposal.plan().steps[0].notice.clone().unwrap_or_default();
+        assert!(notice.contains("Check this: 40 MHz on 2.4 GHz covers two of the three channels that never overlap"), "{notice}");
+        let mut concept = adopted();
+        let wide = concept
+            .settings()
+            .replace("\"band\": \"5\"", "\"band\": \"2.4\"")
+            .replace("\"channel\": 149", "\"channel\": 6")
+            .replace("\"width\": 80", "\"width\": 40");
+        assert!(concept.load(&wide).is_ok());
+        let text = concept.page().labels().join("\n");
+        assert!(text.contains("slows the neighbours") && text.contains("Best channel would use channel"), "{text}");
+    }
+
+    #[test]
     fn the_recommended_move_is_a_normal_plan_with_keep_and_undo() {
         let concept = with_goal("stability");
         let page = concept.page();

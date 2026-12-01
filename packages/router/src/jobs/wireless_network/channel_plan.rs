@@ -225,6 +225,11 @@ pub const WIDEST_SETTABLE_MHZ: u32 = 80;
 /// The widths the planner scores, in MHz.
 pub const WIDTHS_SCORED: [u32; 4] = [20, 40, 80, 160];
 
+/// Why 40 MHz on 2.4 GHz is never suggested while networks are heard there,
+/// and is warned about when chosen: the band has room for only three
+/// channels that do not overlap, and a 40 MHz block covers two of them.
+pub const TWO_FOUR_WIDE: &str = "40 MHz on 2.4 GHz covers two of the three channels that never overlap (1, 6 and 11), so it talks over the networks around and slows them down, and hostapd narrows it to 20 MHz anyway when it hears them (20/40 MHz coexistence)";
+
 /// A busy share below this many tenths of a percent is not worth a word in
 /// "what to expect" (10 %).
 const BUSY_WORTH_SAYING_PER_MILLE: u16 = 100;
@@ -475,6 +480,9 @@ pub struct Candidate {
     pub range_lost_mbm: i64,
     /// Wick can set this width today ([`WIDEST_SETTABLE_MHZ`]).
     pub settable: bool,
+    /// The planner may recommend it. Not 40 MHz on 2.4 GHz unless the last
+    /// survey heard networks and none on 2.4 GHz ([`TWO_FOUR_WIDE`]).
+    pub recommendable: bool,
     pub points: Points,
 }
 
@@ -524,6 +532,7 @@ impl Air<'_> {
             most_power_mbm,
             range_lost_mbm: short + SPREAD_PER_DOUBLING_MBM * i64::from(block.doublings()),
             settable: block.width <= WIDEST_SETTABLE_MHZ,
+            recommendable: true,
             points: Points::default(),
         }
     }
@@ -621,7 +630,8 @@ pub struct Ranking {
     /// Every block wick can set, best first.
     pub best_first: Vec<Candidate>,
     /// Wider blocks the radio and the rules allow but wick does not set
-    /// yet (160 MHz), best first, for comparison.
+    /// yet (160 MHz), best first, for comparison: one row per block, with
+    /// its best main channel.
     pub wider: Vec<Candidate>,
     /// The block the settings ask for, scored the same way.
     pub current: Candidate,
@@ -646,11 +656,30 @@ pub enum Advice {
 pub fn rank(s: &Settings, air: &Air) -> Ranking {
     let w = Weights::of(&s.planner);
     let current_block = Block { band: s.band, channel: s.channel, width: s.width };
-    let mut all: Vec<Candidate> = air.blocks().into_iter().map(|b| score(air.facts(b), &w, s.goal)).collect();
+    // 40 MHz on 2.4 GHz only when the survey heard the air and nobody is
+    // on 2.4 GHz: otherwise it slows the neighbours down (TWO_FOUR_WIDE).
+    let two_four_empty = !air.heard.is_empty() && air.heard.iter().all(|n| n.frequency_mhz.is_none_or(|f| f > 2500));
+    let mut all: Vec<Candidate> = air
+        .blocks()
+        .into_iter()
+        .map(|b| {
+            let mut c = score(air.facts(b), &w, s.goal);
+            c.recommendable = !(b.band == Band::TwoPointFour && b.width > CHANNEL_MHZ) || two_four_empty;
+            c
+        })
+        .collect();
     all.sort_by_key(|c| {
-        (c.points.total(), c.sharing.len() + c.overlapping.len(), c.radar, c.block != current_block, c.block.channel, c.block.width)
+        let neighbours = c.sharing.len() + c.overlapping.len();
+        (!c.recommendable, c.points.total(), neighbours, c.radar, c.block != current_block, c.block.channel, c.block.width)
     });
-    let (best_first, wider) = all.into_iter().partition(|c| c.settable);
+    let (best_first, mut wider): (Vec<Candidate>, Vec<Candidate>) = all.into_iter().partition(|c| c.settable);
+    let mut blocks_seen = Vec::new();
+    wider.retain(|c| {
+        let span = c.block.span_mhz();
+        let first = !blocks_seen.contains(&span);
+        blocks_seen.push(span);
+        first
+    });
     Ranking {
         goal: s.goal,
         best_first,
@@ -671,7 +700,7 @@ impl Ranking {
 
     /// Stay, or move to the best block when it wins by enough.
     pub fn advice(&self) -> Advice {
-        let Some(best) = self.best_first.first() else { return Advice::Stay };
+        let Some(best) = self.best_first.iter().find(|c| c.recommendable) else { return Advice::Stay };
         let gain = self.current.points.total() - best.points.total();
         if best.block == self.current.block || gain < self.better_by {
             return Advice::Stay;
@@ -784,10 +813,31 @@ pub fn expect(c: &Candidate) -> String {
     if c.radar {
         words.push("waits 60 s for radar at each start; must move if radar is heard".into());
     }
+    if !c.recommendable {
+        words.push(format!("never suggested while networks are heard on 2.4 GHz: {TWO_FOUR_WIDE}"));
+    }
     if c.sharing.is_empty() && c.overlapping.is_empty() && c.busy_per_mille.is_some_and(|b| b < BUSY_WORTH_SAYING_PER_MILLE) {
         words.push("clear air".into());
     }
     words.join("; ")
+}
+
+/// The warning for settings that ask for 40 MHz on 2.4 GHz: why, and the
+/// 20 MHz channel on 2.4 GHz the planner would use instead. `None` for any
+/// other width or band.
+pub fn two_four_wide_warning(ranking: Option<&Ranking>, s: &Settings) -> Option<String> {
+    if s.band != Band::TwoPointFour || s.width <= CHANNEL_MHZ {
+        return None;
+    }
+    let instead = ranking
+        .and_then(|r| r.best_first.iter().find(|c| c.block.band == Band::TwoPointFour && c.block.width == CHANNEL_MHZ))
+        .map_or(String::new(), |c| format!(" Best channel would use {} instead.", c.block.said()));
+    Some(format!("{}.{instead}", capitalised(TWO_FOUR_WIDE)))
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// "Hotel-Guest and Cafe".
@@ -943,6 +993,52 @@ mod tests {
         assert!(candidate(&ranking, 6, 20).is_some_and(|c| c.points.band == 2000), "every 2.4 GHz channel pays the band's points");
     }
 
+    /// The board's radio with its 2.4 GHz band only.
+    fn two_four_only() -> RadioRules {
+        let radio = board_radio();
+        RadioRules {
+            channels: radio.channels.iter().filter(|c| c.frequency_mhz < 2500).copied().collect(),
+            bands: radio.bands.iter().filter(|b| b.lowest_mhz < 2500).cloned().collect(),
+            ..radio
+        }
+    }
+
+    #[test]
+    fn forty_mhz_on_2_4_ghz_is_never_suggested_while_networks_are_heard_there() {
+        let radio = two_four_only();
+        let s = Settings { band: Band::TwoPointFour, channel: 6, width: 20, goal: Goal::Speed, ..Settings::default() };
+        let heard = [network("Next door", 2462, None, -50)];
+        let ranking = rank(&s, &Air { radio: &radio, heard: &heard, loads: &[] });
+        let wide = candidate(&ranking, 1, 40).cloned().unwrap_or_else(|| panic!("1 at 40 MHz is scored"));
+        assert!(wide.overlapping.is_empty() && wide.sharing.is_empty(), "1 and 5 do not touch 11");
+        assert!(!wide.recommendable && expect(&wide).contains("covers two of the three channels that never overlap"));
+        let first_wide = ranking.best_first.iter().position(|c| c.block.width == 40).unwrap_or_default();
+        assert!(ranking.best_first[..first_wide].iter().all(|c| c.block.width == 20), "every 40 MHz block after the 20 MHz ones");
+        assert!(!matches!(ranking.advice(), Advice::Move { to, .. } if to.block.width == 40), "{}", ranking.says());
+        let silent = rank(&s, &Air { radio: &radio, heard: &[], loads: &[] });
+        assert!(
+            silent.best_first.iter().filter(|c| c.block.width == 40).all(|c| !c.recommendable),
+            "no survey: nothing says 2.4 GHz is empty"
+        );
+        let elsewhere = [network("5 GHz only", 5180, None, -50)];
+        let empty = rank(&s, &Air { radio: &radio, heard: &elsewhere, loads: &[] });
+        let Advice::Move { to, .. } = empty.advice() else { panic!("{}", empty.says()) };
+        assert_eq!(to.block.width, 40, "heard the air, nobody on 2.4 GHz: speed may take 40 MHz");
+    }
+
+    #[test]
+    fn settings_that_ask_for_40_mhz_on_2_4_ghz_get_a_warning_with_the_channel_to_use_instead() {
+        let radio = two_four_only();
+        let s = Settings { band: Band::TwoPointFour, channel: 1, width: 40, ..Settings::default() };
+        let heard = [network("Next door", 2437, None, -50)];
+        let ranking = rank(&s, &Air { radio: &radio, heard: &heard, loads: &[] });
+        let warning = two_four_wide_warning(Some(&ranking), &s).unwrap_or_default();
+        assert!(warning.starts_with("40 MHz on 2.4 GHz covers two of the three channels that never overlap (1, 6 and 11)"), "{warning}");
+        assert!(warning.ends_with("Best channel would use channel 1 at 20 MHz (2.4 GHz) instead."), "{warning}");
+        assert_eq!(two_four_wide_warning(Some(&ranking), &Settings { width: 20, ..s.clone() }), None);
+        assert_eq!(two_four_wide_warning(None, &settings(149, 80, Goal::Speed)), None, "5 GHz blocks are fixed: no warning");
+    }
+
     #[test]
     fn five_ghz_blocks_overlap_when_they_share_a_20_mhz_part() {
         let radio = board_radio();
@@ -961,10 +1057,8 @@ mod tests {
         assert_eq!(at(149, 80), Some((0, 0)));
         let narrow = [network("Narrow", 5260, None, -50)];
         let ranking = rank(&settings(149, 80, Goal::Speed), &Air { radio: &radio, heard: &narrow, loads: &[] });
-        assert!(
-            candidate(&ranking, 36, 160).is_some_and(|c| names(&c.overlapping) == ["Narrow"]),
-            "a 20 MHz network on 52 is a part of 36 to 64"
-        );
+        let block = candidate(&ranking, 52, 160).map(|c| (names(&c.sharing), c.block.span_mhz()));
+        assert_eq!(block, Some((vec!["Narrow"], Some((5170, 5330)))), "a network on 52 is a part of 36 to 64, best as its main channel");
         assert!(candidate(&ranking, 36, 80).is_some_and(|c| c.overlapping.is_empty()));
     }
 
@@ -1051,6 +1145,8 @@ mod tests {
         let ranking = rank(&settings(149, 80, Goal::Speed), &Air { radio: &radio, heard: &[], loads: &[] });
         assert!(ranking.best_first.iter().all(|c| c.settable && c.block.width <= 80));
         assert!(ranking.wider.iter().all(|c| !c.settable && c.block.width == 160));
+        let blocks: Vec<u32> = ranking.wider.iter().map(|c| c.block.channel).collect();
+        assert_eq!(blocks, [36, 100], "one row per 160 MHz block (a tie in empty air: the lower first)");
         let widest = ranking.wider.first().map(|c| c.points.total()).unwrap_or_default();
         assert!(widest < ranking.current.points.total(), "160 MHz on 100 is better for speed, but wick does not set it");
         assert_eq!(ranking.place(), Some(1), "so the best wick can set is the block in use");
