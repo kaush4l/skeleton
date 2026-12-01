@@ -499,6 +499,11 @@ fn back_link(about: &About) -> Node<Action> {
 /// whether it is active or can run here.
 fn ways_card(ways: &[WayStatus]) -> Node<Action> {
     let mut card = vec![Node::heading("How this job is done")];
+    if ways.len() > 1 {
+        card.push(Node::muted(
+            "Switching ways is not written yet: the way in use is the one found running at first start (or the first that can run here).",
+        ));
+    }
     for way in ways {
         let badge = match (way.active && way.missing.is_empty(), way.missing.is_empty()) {
             (true, _) => Node::badge("in use", Status::Ok),

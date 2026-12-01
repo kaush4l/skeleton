@@ -353,8 +353,9 @@ pub struct CheckState {
     /// The interface the test leaves through, when bound to one (load
     /// balancing maps a check to an uplink by it).
     pub via: Option<String>,
-    /// `up`, `down` or `unknown` (not enough results yet).
-    pub verdict: String,
+    /// `up`, `down` or `unknown` (not enough results yet): the one
+    /// `Verdict` type, which load balancing reads back (CD-07).
+    pub verdict: Verdict,
     /// When the verdict last changed.
     pub since: Option<String>,
     /// The newest result.
@@ -654,7 +655,7 @@ impl Monitor {
                     kind: check.target.kind().into(),
                     target: check.target.written(),
                     via: check.target.via().map(String::from),
-                    verdict: verdict_word(track.map(|t| t.health.verdict()).unwrap_or_default()).into(),
+                    verdict: track.map(|t| t.health.verdict()).unwrap_or_default(),
                     since: track.and_then(|t| t.since.clone()),
                     last: history.last().map(|s| (*s).clone()),
                     passed_percent: (!history.is_empty()).then(|| (passed * 100 / history.len()) as u8),
@@ -741,11 +742,11 @@ fn state_table(armed: Option<&Armed>, state: Option<&StateFile>) -> Node<Action>
         .iter()
         .map(|check| {
             let found = state.and_then(|s| s.checks.iter().find(|c| c.name == check.name.as_str()));
-            let verdict = found.map_or("unknown", |c| c.verdict.as_str());
+            let verdict = found.map_or(Verdict::Unknown, |c| c.verdict);
             let status = match verdict {
-                "up" => Status::Ok,
-                "down" => Status::Problem,
-                _ => Status::Neutral,
+                Verdict::Up => Status::Ok,
+                Verdict::Down => Status::Problem,
+                Verdict::Unknown => Status::Neutral,
             };
             let last = found.and_then(|c| c.last.as_ref()).map_or("-".to_string(), |s| match s.ms {
                 Some(ms) if s.passed => format!("{ms} ms"),
@@ -755,7 +756,7 @@ fn state_table(armed: Option<&Armed>, state: Option<&StateFile>) -> Node<Action>
             vec![
                 Node::body(check.name.to_string()),
                 Node::code(format!("{} {}", check.target.kind(), check.target.written())),
-                Node::badge(verdict, status),
+                Node::badge(verdict_word(verdict), status),
                 Node::muted(found.and_then(|c| c.since.clone()).unwrap_or_else(|| "-".into())),
                 Node::body(last),
                 Node::code(format!("{}{percent}", found.map_or("", |c| c.marks.as_str()))),
@@ -864,7 +865,7 @@ mod tests {
         let turned = monitor.record(&armed, &due[0], sample(false));
         assert_eq!(turned.map(|t| t.verdict), Some(Verdict::Down), "down after 3 failures in a row by default");
         let state = monitor.state(&armed, "2026-12-01T00:36:28Z");
-        assert_eq!((state.checks[0].verdict.as_str(), state.checks[0].marks.as_str()), ("down", "---"));
+        assert_eq!((verdict_word(state.checks[0].verdict), state.checks[0].marks.as_str()), ("down", "---"));
         assert_eq!(state.checks[0].passed_percent, Some(0));
     }
 
@@ -905,7 +906,7 @@ mod tests {
         let armed = armed(&["uplink-router ping 192.168.8.1 via wlx020000000a90"]);
         let state = Monitor::new().state(&armed, "2026-12-01T00:35:58Z");
         assert_eq!(state.checks[0].via.as_deref(), Some("wlx020000000a90"));
-        assert_eq!(state.checks[0].verdict, "unknown");
+        assert_eq!(state.checks[0].verdict, Verdict::Unknown);
         let text = serde_json::to_string(&state).unwrap_or_default();
         assert_eq!(read_state(&text).ok(), Some(state));
     }
