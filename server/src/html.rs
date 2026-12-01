@@ -2147,6 +2147,21 @@ mod tests {
         assert!(rules_for(".nowrap").contains("white-space: nowrap"));
     }
 
+    /// UX-4: a help note folds in place: its words always take the row
+    /// under the field (shut or open), so neither opening nor closing moves
+    /// the label, the control or the "?"; the space above the words folds
+    /// with them.
+    #[test]
+    fn a_help_note_folds_in_place() {
+        let help = rules_for("details.help");
+        assert!(help.contains("display: contents"), "shut or open, the note is laid out by the field: {help}");
+        let words = rules_for("details.help::details-content");
+        assert!(words.contains("grid-column: 1 / -1") && words.contains("grid-row: 2"), "{words}");
+        assert!(rules_for(".field").contains("row-gap: 0"), "no row gap arrives when the note opens");
+        assert!(rules_for(".help-body").contains("margin-top: 8px"), "the space above the words folds with them");
+        assert!(rules_for("details.help[open]").is_empty(), "nothing about the layout changes when it opens");
+    }
+
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
     /// a wall of blue pills.
     #[test]

@@ -932,13 +932,16 @@ form .actions > button { flex: 1 1 100%; min-height: 48px }
 .field {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 12px;
+  column-gap: 12px;
+  /* The space between a field's parts is their own margin, never the
+     grid's row gap, so a help note opening adds no gap of its own. */
+  row-gap: 0;
   align-items: center;
 }
 .field > label, .field > .field-name { font-weight: 600; line-height: 1.35 }
 .field small.beside { display: block; margin-top: 1px; font-weight: 400 }
-.field > :is(input:not(.switch), select, textarea, .number, .segmented, .table-wrap, details.lines, p) { grid-column: 1 / -1 }
-.field > p { margin: 0 }
+.field > :is(input:not(.switch), select, textarea, .number, .segmented, .table-wrap, details.lines, p) { grid-column: 1 / -1; margin-top: 8px }
+.field > p { margin-bottom: 0 }
 .field.is-toggle { grid-template-columns: minmax(0, 1fr) auto auto }
 .field.is-toggle > .switch { grid-row: 1; grid-column: 2 }
 
@@ -1117,7 +1120,12 @@ input[type=checkbox]:not(.switch), input[type=radio] {
 
 /* The "?" beside a field: a small round button; its words fold out
    under the field's name. */
-details.help { grid-column: -2 / -1; grid-row: 1; justify-self: end }
+/* Shut or open, the note is laid out by its field: the "?" at the end of
+   the name's row, the words in the row under the field. So opening and
+   closing fold the words in place and move nothing else. */
+details.help { display: contents }
+details.help > summary { grid-column: -2 / -1; grid-row: 1; justify-self: end }
+details.help::details-content, details.help > .help-body { grid-column: 1 / -1; grid-row: 2 }
 details.help > summary {
   position: relative;
   display: grid;
@@ -1136,9 +1144,6 @@ details.help > summary {
 details.help > summary::after { content: ""; position: absolute; inset: -8px; border-radius: 50% }
 details.help > summary:active { transform: scale(.92) }
 /* Open, the "?" stays where it was; its words take the row under the field. */
-details.help[open] { display: contents }
-details.help[open] > summary { grid-column: -2 / -1; grid-row: 1; justify-self: end }
-details.help[open]::details-content, details.help[open] > .help-body { grid-column: 1 / -1; grid-row: 2 }
 details.help[open] > summary { background: var(--accent); color: var(--on-accent) }
 .help-body {
   display: grid;
@@ -1450,11 +1455,11 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   /* One row per field: its name, its control, its "?", one control edge. */
   .field, .field.is-toggle { grid-template-columns: minmax(9rem, 15rem) minmax(0, 34rem) auto; column-gap: 20px; align-items: start }
   .field > :is(label, .field-name) { grid-column: 1; grid-row: 1; padding-top: 9px }
-  .field > :is(input:not(.switch), select, textarea, .number, .segmented), .field.is-toggle > .switch { grid-column: 2; grid-row: 1; justify-self: start }
+  .field > :is(input:not(.switch), select, textarea, .number, .segmented), .field.is-toggle > .switch { grid-column: 2; grid-row: 1; justify-self: start; margin-top: 0 }
   .field > :is(input:not(.switch), select, textarea) { width: 100% }
   .field.is-toggle > .switch { margin-top: 5px }
-  .field > details.help, details.help[open] > summary { margin-top: 6px }
-  .field > p, .field .problem, details.help[open]::details-content, details.help[open] > .help-body { grid-column: 2 / -1 }
+  details.help > summary { margin-top: 6px }
+  .field > p, .field .problem, details.help::details-content, details.help > .help-body { grid-column: 2 / -1 }
 }
 
 @media (min-width: 960px) {
