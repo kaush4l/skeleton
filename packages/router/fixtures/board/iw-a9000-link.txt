@@ -1,0 +1,11 @@
+Connected to 02:00:00:00:00:0f (on wlx020000000a90)
+	SSID: Hotel-Guest
+	freq: 5200.0
+	RX: 682396202 bytes (515192 packets)
+	TX: 74572288 bytes (157700 packets)
+	signal: -63 dBm
+	rx bitrate: 270.0 MBit/s VHT-MCS 7 40MHz VHT-NSS 2
+	tx bitrate: 108.0 MBit/s VHT-MCS 3 40MHz VHT-NSS 2
+	bss flags: short-slot-time
+	dtim period: 1
+	beacon int: 100
