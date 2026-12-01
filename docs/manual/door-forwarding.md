@@ -44,12 +44,23 @@ far away is the tunnel.
 - **Double NAT.** If the uplink's own address is private (RFC 1918) or
   carrier-grade NAT space (100.64.0.0/10, RFC 6598), another NAT stands in
   front; inbound knocks cannot reach this router.
-- **IPv6** has no NAT. A "door" there is a firewall opening (a pinhole) to a
-  device's own global address. The page reads from the machine what the
-  Next-generation addresses page left there (an IPv6 road to the internet,
-  global IPv6 addresses at home) and says whether such a door could matter;
-  on the board there is no IPv6 road, so none can. Writing pinholes is not
-  built yet; meanwhile the gatekeeper turns every new IPv6 knock away.
+- **IPv6 doors (pinholes).** IPv6 has no address sharing: every home
+  device has its own internet address. So an IPv6 door rewrites nothing;
+  it is an exception to the rule that home devices start every
+  conversation (RFC 6092 section 2, "manually configured exceptions"). The
+  gatekeeper's `forward` chain drops new connections from the uplink, and
+  an `accept` in another table cannot overrule a drop there (nftables runs
+  every table's chains; a drop in any of them wins). So this job does not
+  accept: in its own table, in a `forward` chain at priority `filter - 10`
+  (before the gatekeeper's, at `filter`, 0; lower runs first), it puts one
+  bit on the connection's mark, `ct mark set ct mark or 0x08000000`, for a
+  new connection from the uplink to that device's address and door. The
+  gatekeeper's forward chain accepts connections whose mark holds that bit
+  (`ct mark & 0x08000000 == 0x08000000 accept`). The bit is wick's own
+  (`firewall::PINHOLE_MARK`), clear of Tailscale's marks and of the road
+  marks, and `or` keeps every other bit. Later packets of the connection
+  pass as established. The page reads from the running rules whether the
+  gatekeeper has that rule; until it has, an IPv6 door opens nothing.
 
 ## The ways
 
@@ -58,8 +69,8 @@ One way does this job.
 ### nftables: wick's own table
 
 Trade-off: exact and visible: every door is one rule with its name, in one
-table that loads in one step; IPv4 only, and every door must point at a
-fixed address.
+table that loads in one step; every IPv4 door must point at a fixed
+address, and IPv6 doors open only once the gatekeeper honours their mark.
 
 - Needs: `nft` (`apt install nftables`).
 - Reads: `nft -j list ruleset` (its own table, and any other table that
@@ -74,8 +85,8 @@ fixed address.
   A23).
 - Writes: `/etc/wick/nftables/wick_doors.check` and
   `/etc/wick/nftables/wick_doors.nft`.
-- Cannot: open IPv6 doors (pinholes are not written yet), or let apps open
-  doors themselves (below).
+- Cannot: let apps open doors themselves (below), or follow a device whose
+  IPv6 address changes (a door names one address).
 
 ### Apps opening doors themselves: not planned
 
@@ -96,8 +107,12 @@ either: it opens doors for whichever home device sent the trigger.
   DMZ device if any; whether hairpin is on.
 - **The doors' table.** Loaded or not, changed by hand or not, and its rules
   as they run.
-- **Not here.** UPnP, NAT-PMP and PCP, IPv6 pinholes (with what the machine
-  shows about IPv6 now) and port triggering, with the reasons.
+- **IPv6 doors.** Whether the internet can reach a home device over IPv6
+  now (an IPv6 road out, and the home networks' internet IPv6 prefixes),
+  whether the gatekeeper lets marked connections through ("passes", "not
+  yet" or "unknown", read from its running forward chain), and the doors.
+- **Not here.** UPnP, NAT-PMP and PCP, and port triggering, with the
+  reasons.
 
 ## Settings
 
@@ -132,6 +147,28 @@ friend outside would (hairpin, NAT loopback). Off: use the device's own
 address at home, or give it a name (name lookup). Advanced: changing it is
 high impact.
 
+### IPv6 doors
+
+One door per line: a name, `tcp`, `udp` or `both`, the door number or a
+range, and the device's own internet IPv6 address:
+
+```
+nas tcp 443 2001:db8:77::50
+games udp 3074-3076 2001:db8:77::51
+```
+
+Nothing is rewritten: the device answers on its own address and door. The
+address must be an internet address (global unicast, `2000::/3`) inside one
+of the router's home networks; a unique local (`fd..`), link-local
+(`fe80::..`) or group address, the router itself, and an address on no home
+network are refused. Two devices may each have the same door open; one
+device may not have the same door twice. Point the door at the device's
+stable address, not a temporary (privacy) one, which changes every day
+(RFC 8981); and when the provider hands out another prefix, the door points
+nowhere until you change it. Doors on 22, 80, 443 and 3389 get the same
+warning as IPv4 doors. Expert: IPv6 pinholes (RFC 6092 section 2), a
+`ct mark` bit honoured by the gatekeeper.
+
 ### Most doors
 
 How many doors the list may hold. Every door is one more way in from the
@@ -153,9 +190,19 @@ chain dstnat {
 }
 ```
 
+With IPv6 doors, the same file also holds:
+
+```
+chain pinholes {
+	type filter hook forward priority filter - 10; policy accept;
+	meta nfproto ipv6 iifname "wlx020000000a90" ip6 daddr 2001:db8:77::50 tcp dport 443 ct state new ct mark set ct mark or 0x08000000 comment "IPv6 door nas: the gatekeeper lets marked connections in"
+}
+```
+
 Undo puts the old file back and loads it, or removes the table
-(`nft destroy table inet wick_doors`) if there was none. With no doors and
-no DMZ device, the plan removes the table and its file; undo loads it back.
+(`nft destroy table inet wick_doors`) if there was none. With no doors, no
+DMZ device and no IPv6 doors, the plan removes the table and its file; undo
+loads it back.
 
 What you notice: new knocks follow the new doors at once; conversations
 already going on keep their old way until they end.
@@ -170,7 +217,11 @@ already going on keep their old way until they end.
   that turns away every new connection into `br-wick` that did not start
   there. wick never changes another program's table, so while the home
   network is in shared mode, a door into it is refused with that reason.
-- Double NAT is said plainly on the page and in the plan.
+- Double NAT is said plainly on the page and in the plan (it stops IPv4
+  doors only; IPv6 has no address sharing).
+- An IPv6 door only marks; it accepts nothing. If the gatekeeper is not
+  running, nothing guards IPv6 at all, and the Next-generation addresses
+  page refuses public addresses at home until it runs.
 - The gatekeeper must be on for the uplink to be guarded at all; door
   forwarding only adds doors, it never removes the guard.
 
@@ -180,6 +231,13 @@ already going on keep their old way until they end.
 - RFC 4787 (UDP) and RFC 5382 (TCP), NAT behaviour and hairpinning:
   https://www.rfc-editor.org/rfc/rfc4787.html,
   https://www.rfc-editor.org/rfc/rfc5382.html
+- RFC 6092, simple security in IPv6 customer edge routers, section 2
+  (filter state started from inside; "manually configured exceptions"):
+  https://www.rfc-editor.org/rfc/rfc6092.html
+- RFC 8981, temporary (privacy) IPv6 addresses, section 3:
+  https://www.rfc-editor.org/rfc/rfc8981.html
+- nft(8), "CHAINS" (standard priority names; lower priority runs first)
+  and "CONNTRACK EXPRESSIONS" (`ct mark`).
 - RFC 6598, shared address space (carrier-grade NAT):
   https://www.rfc-editor.org/rfc/rfc6598.html
 - nftables wiki, Performing Network Address Translation:

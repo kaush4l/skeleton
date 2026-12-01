@@ -20,10 +20,18 @@
 //!   door the router itself answers on;
 //! - with hairpin on, a `srcnat` chain (postrouting, priority srcnat) that
 //!   masquerades looped-back knocks, so the answer comes back through the
-//!   router (RFC 4787 REQ-9).
+//!   router (RFC 4787 REQ-9);
+//! - with IPv6 doors, a `pinholes` chain (forward, priority `filter - 10`,
+//!   so before the gatekeeper's forward chain at `filter`): for each door,
+//!   a new connection from the uplink to the device's IPv6 address and door
+//!   gets the pinhole bit on its connection mark
+//!   (`ct mark set ct mark or 0x08000000`, [`PINHOLE_MARK`], keeping every
+//!   other bit). Nothing is accepted or rewritten here.
 //!
-//! The gatekeeper's forward chain accepts `ct status dnat`, so these
-//! knocks pass it. What Apply does: check a scratch copy with `nft -c -f`,
+//! The gatekeeper's forward chain accepts `ct status dnat`, so the IPv4
+//! knocks pass it, and connections whose mark holds the pinhole bit
+//! (`ct mark & 0x08000000 == 0x08000000 accept`), so the IPv6 ones do. This
+//! way reads whether it does from the running rules. What Apply does: check a scratch copy with `nft -c -f`,
 //! then load the file with `nft -f` (one transaction, only this table). No
 //! doors and no DMZ device: the table and its file are removed. Every step
 //! is high impact: a door widens what the internet can reach.
@@ -33,7 +41,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{warnings, DoorForwarding, Seen, Settings};
-use crate::firewall::{interface_holding, ipv4_networks, nft_list, nft_strings, own_addresses, CLIENT_REPLY_PORTS};
+use crate::firewall::{
+    interface_holding, ipv4_networks, networks_on, nft_list, nft_strings, own_addresses, CLIENT_REPLY_PORTS, GUARD_TABLE, PINHOLE_MARK,
+};
 use crate::net::is_interface_name;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{dnsmasq, ip, ss};
@@ -41,11 +51,21 @@ use crate::programs::{dnsmasq, ip, ss};
 /// This job's own table (named in `programs/nft.rs`, which hosting reads).
 pub const TABLE: OwnTable = nft::DOORS;
 
+/// Where the IPv6 doors' chain runs: the forward hook, just before the
+/// gatekeeper's forward chain (`filter`, 0), so the mark is on the
+/// connection when the gatekeeper looks. nftables runs a hook's chains in
+/// priority order, lowest first (nft(8), "CHAINS": "Chains are ordered by
+/// priority").
+pub const PINHOLE_PRIORITY: &str = "filter - 10";
+
+/// [`PINHOLE_PRIORITY`] as a number (`filter` is 0).
+pub const PINHOLE_PRIORITY_NUMBER: i64 = -10;
+
 pub const WAY: WayAbout = WayAbout {
     job: "door-forwarding",
     id: "nftables",
     title: "nftables: wick's own table",
-    trade_off: "Exact and visible: every door is one rule with its name, in one table that loads in one step; IPv4 only, and every door must point at a fixed address.",
+    trade_off: "Exact and visible: every door is one rule with its name, in one table that loads in one step; every IPv4 door must point at a fixed address, and IPv6 doors open only once the gatekeeper honours their mark.",
     reads: &[
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
@@ -131,6 +151,8 @@ impl Way<DoorForwarding> for Nftables {
             .filter_map(|a| a.local.parse::<std::net::Ipv6Addr>().ok())
             .any(|a| (a.segments()[0] & 0xe000) == 0x2000);
         seen.own_addresses = own_addresses(&interfaces);
+        seen.inside_v6 = home_v6_networks(&interfaces, &seen.uplinks_now);
+        seen.pinholes_pass = facts.ruleset.as_ref().map(gatekeeper_takes_pinholes);
         for (net, dev) in ipv4_networks(&interfaces) {
             match net.address {
                 IpAddr::V4(address) if seen.uplinks_now.contains(&dev) => seen.uplink_addresses.push(address),
@@ -169,7 +191,7 @@ impl Way<DoorForwarding> for Nftables {
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
-        if new.doors.is_empty() && new.dmz.is_none() {
+        if new.doors.is_empty() && new.dmz.is_none() && new.pinholes.is_empty() {
             return nft::plan_unload(
                 &TABLE,
                 facts,
@@ -180,8 +202,12 @@ impl Way<DoorForwarding> for Nftables {
         let text = nft::table_text(&TABLE, "Door forwarding", &body(new, seen));
         let mut notice =
             String::from("New knocks follow the new doors at once; conversations already going on keep their old way until they end.");
-        if seen.behind_another_nat() {
-            notice.push_str(" The uplink is behind another router (double NAT), so knocks from the internet will still not arrive.");
+        let ipv4 = !new.doors.is_empty() || new.dmz.is_some();
+        if ipv4 && seen.behind_another_nat() {
+            notice.push_str(" The uplink is behind another router (double NAT), so IPv4 knocks from the internet will still not arrive.");
+        }
+        if !new.pinholes.is_empty() && seen.pinholes_pass != Some(true) {
+            notice.push_str(" The gatekeeper does not let marked connections through yet, so the IPv6 doors open nothing until it does.");
         }
         for warning in warnings(new) {
             notice.push(' ');
@@ -189,6 +215,39 @@ impl Way<DoorForwarding> for Nftables {
         }
         nft::plan_load(&TABLE, facts, &text, "Load the doors (one step)", &notice)
     }
+}
+
+/// The router's internet IPv6 networks on its home side: global
+/// (2000::/3) networks on every interface but the uplinks, loopback and
+/// tunnels, as network addresses with their connection.
+fn home_v6_networks(interfaces: &[ip::Interface], uplinks: &[String]) -> Vec<(crate::net::Cidr, String)> {
+    let global = crate::net::Cidr::parse("2000::/3");
+    let mut found = Vec::new();
+    for interface in interfaces {
+        let name = interface.ifname.as_str();
+        if name == "lo" || uplinks.iter().any(|u| u == name) || crate::firewall::is_tunnel_interface(name) || !is_interface_name(name) {
+            continue;
+        }
+        for net in networks_on(interfaces, &[name], "inet6") {
+            if global.is_some_and(|g| g.contains(net.address)) {
+                found.push((net, interface.ifname.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// Does the gatekeeper's running table accept connections that carry the
+/// pinhole bit? A rule in `table inet wick_gatekeeper` that matches the
+/// connection mark against [`PINHOLE_MARK`] and accepts.
+fn gatekeeper_takes_pinholes(ruleset: &nft::Ruleset) -> bool {
+    let bit = PINHOLE_MARK.to_string();
+    ruleset.rules_of("inet", GUARD_TABLE).any(|rule| {
+        let accepts = rule.expr.iter().any(|s| s.get("accept").is_some());
+        let names_the_mark = rule.matches().iter().any(|(what, _, value)| what.contains("ct mark") && value.contains(&bit))
+            || serde_json::to_string(&rule.expr).is_ok_and(|t| t.contains("\"mark\"") && t.contains(&bit));
+        accepts && names_the_mark
+    })
 }
 
 /// The home networks' interfaces seen so far.
@@ -237,6 +296,17 @@ fn body(s: &Settings, seen: &Seen) -> String {
             }
         }
     }
+    let mut pinholes = NewChain::new("pinholes", &format!("type filter hook forward priority {PINHOLE_PRIORITY}; policy accept"));
+    for hole in &s.pinholes {
+        let knock = hole.protocol.nft_dport(hole.ports);
+        pinholes.rule(
+            &format!(
+                "meta nfproto ipv6 iifname {uplink} ip6 daddr {} {knock} ct state new ct mark set ct mark or {PINHOLE_MARK:#010x}",
+                hole.to
+            ),
+            &format!("IPv6 door {}: the gatekeeper lets marked connections in", hole.name),
+        );
+    }
     if let Some(dmz) = s.dmz {
         for protocol in ["tcp", "udp"] {
             let own: Vec<String> =
@@ -261,6 +331,9 @@ fn body(s: &Settings, seen: &Seen) -> String {
     let mut text = dstnat.text();
     if !srcnat.is_empty() {
         text.push_str(&srcnat.text());
+    }
+    if !pinholes.is_empty() {
+        text.push_str(&pinholes.text());
     }
     text
 }
@@ -316,7 +389,7 @@ mod tests {
     #[test]
     fn the_board_has_no_ipv6_road_so_the_page_says_no_ipv6_door_can_matter() {
         let page = concept(true).page().labels().join("\n");
-        assert!(page.contains("the uplink has no IPv6 road to the internet now"), "{page}");
+        assert!(page.contains("The uplink has no IPv6 road to the internet now"), "{page}");
     }
 
     #[test]
@@ -398,6 +471,126 @@ mod tests {
         doors.look(&mut |way, look| board.look(way, look));
         let proposal = propose(&doors, &[("doors", "console tcp 8080 10.77.0.50:80")]);
         assert!(!proposal.problems().iter().any(|p| p.says.contains("not a fixed address")), "{:?}", proposal.problems());
+    }
+
+    /// The board with internet IPv6 (synthetic: the hotel offers none): a
+    /// global address on the home bridge, an IPv6 default route out of the
+    /// uplink, no NetworkManager shared table, and the gatekeeper's table
+    /// with or without its rule for the pinhole mark.
+    fn ipv6_board(marked: bool) -> impl FnMut(&WayAbout, &Look) -> Answer {
+        move |way, look| {
+            if look == &ip::addresses() {
+                let text = crate::programs::fixture("ip-addr.json");
+                let bridge = text.find(r#""ifname":"br-wick""#).unwrap_or(0);
+                let at = bridge + text[bridge..].find(r#""addr_info":["#).unwrap_or(0) + r#""addr_info":["#.len();
+                let public = r#"{"family":"inet6","local":"2001:db8:77::1","prefixlen":64},"#;
+                return Answer::Text(format!("{}{public}{}", &text[..at], &text[at..]));
+            }
+            if look == &ip::routes_v6() {
+                let text = crate::programs::fixture("ip6-route-all.json");
+                let road = r#"{"dst":"default","gateway":"fe80::1","dev":"wlx020000000a90","protocol":"ra","metric":600,"flags":[]},"#;
+                return Answer::Text(text.replacen('[', &format!("[{road}"), 1));
+            }
+            if look == &nft::ruleset() {
+                let rule = if marked {
+                    r#",{"rule": {"family": "inet", "table": "wick_gatekeeper", "chain": "forward", "handle": 9, "comment": "IPv6 doors", "expr": [{"match": {"op": "==", "left": {"&": [{"ct": {"key": "mark"}}, 134217728]}, "right": 134217728}}, {"accept": null}]}}"#
+                } else {
+                    ""
+                };
+                return Answer::Text(format!(
+                    r#"{{"nftables": [{{"metainfo": {{"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}}},
+                    {{"table": {{"family": "inet", "name": "wick_gatekeeper"}}}},
+                    {{"chain": {{"family": "inet", "table": "wick_gatekeeper", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}}}}{rule}]}}"#
+                ));
+            }
+            Simulated::new().look(way, look)
+        }
+    }
+
+    fn ipv6_concept(marked: bool) -> Concept {
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut ipv6_board(marked));
+        concept.look(&mut ipv6_board(marked));
+        concept
+    }
+
+    #[test]
+    fn an_ipv6_door_marks_new_connections_in_a_chain_before_the_gatekeepers() {
+        let proposal = propose(&ipv6_concept(true), &[("pinholes", "nas tcp 443 2001:db8:77::50")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        assert!(text.contains("\tchain pinholes {\n\t\ttype filter hook forward priority filter - 10; policy accept;\n"), "{text}");
+        assert!(
+            text.contains(
+                "meta nfproto ipv6 iifname \"wlx020000000a90\" ip6 daddr 2001:db8:77::50 tcp dport 443 ct state new ct mark set ct mark or 0x08000000 comment \"IPv6 door nas: the gatekeeper lets marked connections in\""
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("dnat ip6") && !text.contains(" accept comment \"IPv6"), "nothing rewritten, nothing accepted here");
+        assert_eq!(proposal.impact(), Impact::High);
+        let notice = proposal.plan().steps[1].notice.clone().unwrap_or_default();
+        assert!(!notice.contains("double NAT") && !notice.contains("does not let marked"), "{notice}");
+    }
+
+    #[test]
+    fn the_mark_is_wicks_pinhole_bit_and_no_road_bit() {
+        assert_eq!(format!("{PINHOLE_MARK:#010x}"), "0x08000000");
+        assert_eq!(PINHOLE_MARK & crate::firewall::WICK_MARK_MASK, PINHOLE_MARK, "inside wick's own bits");
+        assert_eq!(PINHOLE_MARK & crate::firewall::ROAD_MARK_MASK, 0, "never read as a road");
+        assert_eq!(PINHOLE_MARK.count_ones(), 1, "one bit, so `or` keeps every other mark");
+    }
+
+    #[test]
+    fn the_pinhole_chain_runs_before_the_gatekeepers_forward_chain() {
+        let (word, offset) = PINHOLE_PRIORITY.split_once(" - ").unwrap_or(("", ""));
+        assert_eq!((word, offset.parse::<i64>().map(|o| -o)), ("filter", Ok(PINHOLE_PRIORITY_NUMBER)));
+        // nftables' `filter` priority is 0 (nft(8), "CHAINS", standard
+        // priority names); the gatekeeper's forward chain is written at it.
+        let gatekeeper = include_str!("../gatekeeper/nftables.rs");
+        assert!(gatekeeper.contains("\"type filter hook forward priority filter; policy drop\""));
+        let running = match ipv6_board(true)(&WAY, &nft::ruleset()) {
+            Answer::Text(text) => nft::parse_ruleset(&text).unwrap_or_default(),
+            _ => nft::Ruleset::default(),
+        };
+        let forward = running.chains.iter().find(|c| c.table == GUARD_TABLE && c.hook.as_deref() == Some("forward"));
+        assert!(forward.and_then(|c| c.priority).is_some_and(|p| PINHOLE_PRIORITY_NUMBER < p), "a lower priority runs first");
+        let mut doors = ipv6_concept(true);
+        let marked = |way: &WayAbout, look: &Look| ipv6_board(true)(way, look);
+        doors.look(&mut { marked });
+        assert!(doors.page().labels().join("\n").contains("The gatekeeper lets connections an IPv6 door marked through"));
+    }
+
+    #[test]
+    fn without_the_gatekeepers_rule_the_page_and_the_plan_say_the_doors_open_nothing() {
+        let concept = ipv6_concept(false);
+        assert!(concept.page().labels().join("\n").contains("do not let marked connections through"));
+        let proposal = propose(&concept, &[("pinholes", "nas tcp 443 2001:db8:77::50")]);
+        let notice = proposal.plan().steps.iter().filter_map(|s| s.notice.clone()).collect::<String>();
+        assert!(notice.contains("open nothing until it does"), "{notice}");
+    }
+
+    #[test]
+    fn an_ipv6_door_leads_only_to_a_devices_internet_address_on_a_home_network() {
+        let said = |line: &str| {
+            propose(&ipv6_concept(true), &[("pinholes", line)]).problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" ")
+        };
+        assert!(said("x tcp 22 fd4a:7f13:c290::5").contains("not an internet IPv6 address"));
+        assert!(said("x tcp 22 fe80::5").contains("not an internet IPv6 address"));
+        assert!(said("x tcp 22 2001:db8:77::1").contains("the router itself"));
+        assert!(said("x tcp 22 2001:db8:99::5")
+            .contains("not on any of the router's internet IPv6 home networks (2001:db8:77::/64 on br-wick)"));
+        assert!(said("a tcp 80 2001:db8:77::50\nb both 80 2001:db8:77::50").contains("same door of the same device"));
+        assert_eq!(said("a tcp 80 2001:db8:77::50\nb tcp 80 2001:db8:77::51"), "", "two devices may each have door 80");
+        let board = propose(&concept(true), &[("pinholes", "nas tcp 443 2001:db8:77::50")]);
+        assert!(board.problems().iter().any(|p| p.says.contains("no home network has an internet IPv6 address now")));
+    }
+
+    #[test]
+    fn an_ipv6_door_line_reads_back_as_written() {
+        let line = "games udp 3074-3076 2001:db8:77::51";
+        assert_eq!(super::super::parse_pinhole(line).map(|p| p.line()), Ok(line.to_string()));
+        assert!(super::super::parse_pinhole("nas tcp 443 10.77.0.50").is_err_and(|e| e.contains("not an IPv6 address")));
     }
 
     #[test]

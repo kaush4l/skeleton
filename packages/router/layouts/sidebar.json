@@ -46,6 +46,7 @@
     "address-sharing.fix_packet_size": "MSS clamping",
     "door-forwarding.doors": "Port Forwards",
     "door-forwarding.hairpin": "Enable NAT Loopback",
+    "door-forwarding.pinholes": "Traffic Rules (IPv6, accept to one device)",
     "traffic-shaping.download_kbit": "Download speed (ingress)",
     "traffic-shaping.upload_kbit": "Upload speed (egress)",
     "traffic-shaping.link": "Link Layer Adaptation",
@@ -729,6 +730,11 @@
           "label": "Firewall › Port Forwards",
           "job": "door-forwarding",
           "section": "forwards"
+        },
+        {
+          "label": "Firewall › Traffic Rules (IPv6 pinholes)",
+          "job": "door-forwarding",
+          "section": "pinholes"
         },
         {
           "label": "Firewall › Traffic Rules",
