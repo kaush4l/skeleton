@@ -55,6 +55,10 @@ learners can look it up.
 | **theme** | Colour and size tokens; the renderer reads them and nothing else for style. |
 | **health check** | A repeated test (ping, TCP connect, HTTP status, DNS lookup) of a link or any local service, with an up/down rule ("down after 3 failures in a row, up after 2 successes"). |
 | **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle through five tools (look, propose, apply, keep, undo), with a bearer token whose scope (read by default) and autonomy are set in `wickd.json`. |
+| **own table** | One nftables table a firewall job keeps, `table inet wick_<job>`, as one file under `/etc/wick/nftables/`: checked with `nft -c -f`, then loaded with one `nft -f` transaction that replaces only that table (`programs/nft.rs`, architecture A22). Every rule in it carries a comment saying why it is there. |
+| **foreign table** | A firewall table another program keeps (NetworkManager's `nm-shared-*`, Docker's and Tailscale's iptables tables). Read and shown, never changed; its drops still apply. |
+| **lock-out check** | Before a gatekeeper plan: who is talking to an admin door right now (`ss`), and through which connection. A plan that would turn away their next knock is refused (standard E-07). |
+| **drift** | A wick table that runs differently from its file (a rule added or removed by hand). Shown on the page; applying again puts the file's rules back. |
 | **home interfaces** | The interfaces of the home network (`home_interfaces` in `wickd.json`, `br-wick` by default). wickd listens only on loopback, their private addresses and Tailscale's. |
 
 ## Networking concepts
@@ -75,6 +79,13 @@ learners can look it up.
 | **gatekeeper** | firewall (zones, nftables) | Decides which traffic may come in, go out, or pass through. |
 | **zone** | firewall zone | A group of networks treated alike (home, uplink, tunnel). |
 | **address sharing** | NAT, masquerade | Many home devices share the uplink's one address. |
+| **admin doors** | SSH and wickd's listening ports | The doors where the owner changes the router (TCP 22, and whatever sshd and wickd listen on); never open to the uplink. |
+| **door** | TCP/UDP port | A numbered way into a machine. Door forwarding puts up a sign that sends knocks on one door to a home device. |
+| **DMZ device** | DMZ host (catch-all DNAT) | The one home device that gets every knock no door takes; it faces the internet unguarded. |
+| **hairpin** | NAT loopback (RFC 4787 REQ-9) | Reaching a forwarded door from home by the router's outside address. |
+| **double NAT** | NAT behind NAT, carrier-grade NAT | Another router's NAT stands in front (the uplink's address is private, or in 100.64.0.0/10): knocks from the internet never arrive. |
+| **time window** | nftables `meta day` / `meta hour` | The days and the time span an access rule holds: `sun-thu 21:00-07:00`. |
+| **guest wall** | guest zone isolation table | The guest network's own table: guests reach DHCP, DNS and the internet, nothing else. |
 | **door forwarding** | port forwarding, DNAT, DMZ | A knock on one of the router's doors from outside is passed to one home device. |
 | **tunnel** | VPN (WireGuard) | A private, encrypted road between two places over the internet. |
 | **traffic shaping** | QoS, SQM, CAKE/fq_codel | Keeps the line from clogging so calls and games stay smooth while big downloads run. |

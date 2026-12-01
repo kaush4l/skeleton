@@ -84,21 +84,21 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 6 | [blocklist](#blocklist) | Blocklist | DNS sinkhole | T2 | planned | low | 3 |
 | 7 | [road-map](#road-map) | Road map | routing table, static routes | T3 | in progress | high | 0 |
 | 8 | [road-rules](#road-rules) | Road rules | policy routing | T3 | planned | high | 2 |
-| 9 | [gatekeeper](#gatekeeper) | Gatekeeper | zone firewall (nftables) | T3 (T2 "is it on") | planned | high | 1 |
-| 10 | [address-sharing](#address-sharing) | Address sharing | NAT, masquerade | T3 | planned | high | 1 |
-| 11 | [door-forwarding](#door-forwarding) | Door forwarding | port forwarding, DMZ, UPnP/PCP | T1 | planned | high | 1 |
+| 9 | [gatekeeper](#gatekeeper) | Gatekeeper | zone firewall (nftables) | T3 (T2 "is it on") | built | high | 1 |
+| 10 | [address-sharing](#address-sharing) | Address sharing | NAT, masquerade | T3 | built | high | 1 |
+| 11 | [door-forwarding](#door-forwarding) | Door forwarding | port forwarding, DMZ, UPnP/PCP | T1 | built | high | 1 |
 | 12 | [tunnel](#tunnel) | Tunnel | VPN (WireGuard, Tailscale) | T2 | planned | high | 2 |
 | 13 | [traffic-shaping](#traffic-shaping) | Traffic shaping | SQM (CAKE, fq_codel) | T2 | planned | low | 3 |
 | 14 | [load-balancing](#load-balancing) | Load balancing | multi-WAN (mwan3 model) | T3 | planned | high | 2 |
 | 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | planned | high | 4 |
 | 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | planned | high | 3 |
 | 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | in progress | low | 0 |
-| 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | planned | low | 1 |
+| 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | partly built | low | 1 |
 | 19 | [schedules](#schedules) | Schedules | timed actions | T2/T3 | planned | high | 4 |
-| 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | planned | high | 1 |
+| 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | partly built | high | 1 |
 | 21 | [diagnostics](#diagnostics) | Diagnostics | ping, traceroute, lookup, doctor | T2 | planned | low | 3 |
 | 22 | [system](#system) | System | hostname, time, status, logs, reboot | T1 | planned | high | 4 |
-| 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | planned | high | 1 |
+| 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | partly built | high | 1 |
 | 24 | [ipv6](#ipv6) | Next-generation addresses | IPv6: RA, SLAAC, DHCPv6, PD, ULA | T2 | planned | high | 2 |
 | 25 | [software](#software) | Software and updates | package and self-update | T1 | planned | high | 4 |
 | 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | planned | high | 4 |
@@ -308,7 +308,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** uplink input drop, forward drop; home input accept (firewall4 defaults, networking §9); log at most 10 per minute (proposed); SYN-flood limit on (firewall4 `syn_flood 1`; rate unverified); `nf_conntrack_tcp_timeout_established` 432000 s and `nf_conntrack_max` (kernel; read and watched, not set).
 - **Impact.** High: the main lock-out risk (networking §9).
 - **Security.** A-01, A-03, A-05, A-08, B-01, B-02, B-03, B-07, B-08, B-09, B-10, B-11, E-07. On the board today `sshd` answers on every address, so the hotel side reaches port 22 unless something drops it.
-- **Status.** Planned, batch 1, first.
+- **Status.** Built (batch 1): one way, wick's own table `table inet wick_gatekeeper` (`jobs/gatekeeper/`), with sections zones, policy, rules (doors open to the internet), shields (invalid drop, SYN-flood limit, ICMP/ICMPv6 per RFC 4890), live, and the lock-out check (E-07). Shared machinery: `programs/nft.rs` (reader, check-then-load step, drift), `programs/ss.rs`. Missing: log (rate-limited drops), ip-sets, offload, BCP 38 shields on the home side, a boot-time drop ruleset before `nftables.service` (B-02); the boot include line is the owner's step (the guide says how).
 
 ### address-sharing
 
@@ -329,7 +329,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** hairpin off (proposed; local names preferred, networking §10); MSS clamp on for the uplink (B-07); UDP mappings ≥ 120 s and TCP established ≥ 2 h 4 min (RFC 4787 REQ-5, RFC 5382; checked against kernel values, not set).
 - **Impact.** High: turning sharing off cuts the internet for the whole home.
 - **Security.** B-06, B-07, B-09, O-03 (source NAT matches the uplink traffic leaves by). IPsec ESP/IKE pass by default (RFC 6092 REC-21..24, networking §9); a PPTP helper is not planned (broken crypto).
-- **Status.** Planned, batch 1. Two ways now.
+- **Status.** Built (batch 1): two ways, `nm-shared` (adopts and shows NetworkManager's masquerade; any change is refused with "NetworkManager does this") and `wick-table` (`table inet wick_nat`: masquerade per network, MSS clamping); masquerade section and the RFC 4787/5382 timer check. Missing: snat (NAT rules), one-to-one, helpers (none loaded; PPTP not planned), a handover between the two ways (O6).
 
 ### door-forwarding
 
@@ -352,7 +352,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** auto doors off (A-07); allowed ports 1024–65535 (miniupnpd sample, networking §10); mapping lease at most 3600 s (proposed); 16 mappings per device (proposed; RFC 6887 §17.2 asks for a quota).
 - **Impact.** High: every forward widens exposure.
 - **Security.** A-05, A-07, B-04, B-05, E-07. Refuse forwards to the router's admin page, MCP and SSH; warn on 22, 80, 443; require address-pool › fixed. On the board the uplink is behind the hotel's NAT, so the page must say inbound cannot work and point to tunnel or hosting (networking §1, §10).
-- **Status.** Planned, batch 1.
+- **Status.** Built (batch 1): one way, `table inet wick_doors` with forwards (single and ranges), dmz (minus the router's own doors) and hairpin; double NAT is said plainly and points at the tunnel; targets must be fixed addresses read from the address pool's files (A23); NetworkManager's shared table refusing new connections into `br-wick` is a problem on the board. auto (UPnP IGD, NAT-PMP, PCP) is now **not planned** (A-07: any home device could open a door to itself unasked). Missing: pinholes (IPv6; needs ipv6), allowed sources per door.
 
 ### tunnel
 
@@ -510,7 +510,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** refresh 30 s; write to disk every 24 h; keep 10 periods; monthly periods (nlbwmon defaults, networking §17).
 - **Impact.** Low.
 - **Security.** K-01, K-02, K-04, K-05, D-10 (consent before MCP returns usage), L-05.
-- **Status.** Planned, batch 1. Two ways now.
+- **Status.** Partly built (batch 1): two ways, `nft-counters` (connection counters plus per-device counters in `table inet wick_usage`, joined by MAC through the neighbour table) and `link-counters` (`ip -j -s link` only). Sections now and per-device. Missing: history (per day and month, period start, retention; needs schedules and on-disk data), connections, consent before MCP returns per-device usage (D-10).
 
 ### schedules
 
@@ -554,7 +554,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** time zone from system.
 - **Impact.** High: a rule can cut off the admin's own device (the plan checks the admin's address, E-07).
 - **Security.** O-09, K-04, N-08, A-05, E-07. The page states the bypasses (MAC change, the device's own DNS, another SSID).
-- **Status.** Planned, batch 1.
+- **Status.** Partly built (batch 1): one way, `table inet wick_access`: block-device and hours (`ether saddr` with `meta day`/`meta hour`, windows across midnight split; waits for a set clock; the plan names the owner's own device). Missing: sites (needs name-lookup, A23), services (ports), pause.
 
 ### diagnostics
 
@@ -621,7 +621,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** subnet 10.78.0.0/24 (proposed, overlap-checked); lease 1 h (proposed; guests come and go, networking §5).
 - **Impact.** High: wrong isolation exposes the home.
 - **Security.** A-06, G-07, A-01, A-08, B-10, K-04; H-10 only if a portal is ever built.
-- **Status.** Planned, batch 1; needs wireless-network › networks (batch 0) and a second network from home-network (batch 2).
+- **Status.** Partly built (batch 1): the isolation part, `table inet wick_guest` (input DHCP/DHCPv6/DNS/ICMP only; forward to the uplink only, never to private, shared, link-local or ULA destinations; BCP 38 on the guest range), with the guest range checked against every other network. The page shows "needs home-network" for the `br-guest` bridge and its pool, "needs wireless-network" for the guest SSID with `ap_isolate`, and "needs gatekeeper" when its table does not know `br-guest`. Missing: limits (traffic-shaping), the parts other jobs own (A26).
 
 ### ipv6
 
@@ -757,14 +757,14 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 14 | Road map | road-map › routes | in progress |
 | 15 | Rules for roads | road-rules › rules | planned |
 | 16 | Road-map sharing | road-map › dynamic | not planned |
-| 17 | Gatekeeper | gatekeeper › zones, policy, rules | planned |
-| 18 | Attack shields | gatekeeper › shields | planned |
-| 19 | Address sharing | address-sharing › masquerade | planned |
-| 20 | Door forwarding | door-forwarding › forwards | planned |
-| 21 | Open-to-all host | door-forwarding › dmz | planned |
+| 17 | Gatekeeper | gatekeeper › zones, policy, rules | built |
+| 18 | Attack shields | gatekeeper › shields | partly built (invalid drop, SYN-flood limit, ICMP limits; BCP 38 later) |
+| 19 | Address sharing | address-sharing › masquerade | built |
+| 20 | Door forwarding | door-forwarding › forwards | built |
+| 21 | Open-to-all host | door-forwarding › dmz | built |
 | 22 | One-to-one address | address-sharing › one-to-one | planned (later) |
 | 23 | Knock-to-open | door-forwarding › triggering | not planned |
-| 24 | Automatic door opening | door-forwarding › auto | planned |
+| 24 | Automatic door opening | door-forwarding › auto | not planned (A-07: any home device could open a door to itself unasked) |
 | 25 | VPN pass-through | address-sharing › helpers | planned |
 | 26 | Tunnel (WireGuard) | tunnel › wireguard | planned |
 | 27 | Tunnel (other VPN) | tunnel › mesh-vpn, openvpn; ipsec, pptp, softether not planned | planned / not planned |
@@ -779,13 +779,13 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 36 | Hosting | hosting › reverse-proxy, reach-from-outside | planned |
 | 37 | Router web page access | admin-access › listen, https, remote | planned |
 | 38 | Devices | devices › list | in progress |
-| 39 | Usage | usage › per-device | planned |
+| 39 | Usage | usage › per-device | built |
 | 40 | Traffic history | usage › history | planned |
 | 41 | Long-term monitoring | metrics-export | not planned |
 | 42 | Speed test | diagnostics › speed | planned (later) |
 | 43 | Schedules | schedules › timetable | planned |
-| 44 | Allowed hours | access-rules › hours | planned |
-| 45 | Website blocking | access-rules › sites; keyword and URL not planned | planned |
+| 44 | Allowed hours | access-rules › hours | built |
+| 45 | Website blocking | access-rules › sites; keyword and URL not planned | planned (needs name-lookup) |
 | 46 | Wi-Fi off hours | schedules › wifi-off | planned |
 | 47 | Diagnostics | diagnostics › ping, trace, lookup, doctor | planned |
 | 48 | Live system status | system › status | planned |
@@ -800,7 +800,7 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 57 | Custom scripts | custom-commands | not planned |
 | 58 | Add-on software | software › missing | planned |
 | 59 | Wi-Fi allow/deny list | wireless-network › who-may-join | planned |
-| 60 | Guest network | guest-network | planned |
+| 60 | Guest network | guest-network | partly built (isolation; needs home-network, wireless-network) |
 | 61 | Wireless bridge / repeater | uplink › wifi (routed); wireless-network › wds not planned | planned |
 | 62 | Mesh | wireless-network › mesh | not planned |
 | 63 | Roaming help | wireless-network › roaming | planned (later) |

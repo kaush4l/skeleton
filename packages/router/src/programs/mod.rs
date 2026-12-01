@@ -10,6 +10,10 @@
 //! - [`nmcli`]: NetworkManager's command line: connection profiles. Text.
 //! - [`dnsmasq`]: the lease file of the address pool. Text.
 //! - [`hostapd`]: `hostapd_cli`, hostapd's own control interface. Text.
+//! - [`nft`]: nftables: every firewall table (JSON), and the steps that put
+//!   one wick table in place atomically.
+//! - [`ss`]: the doors the router listens on and who talks to them. Text.
+//! - [`timedatectl`]: the router's time zone. Text.
 //!
 //! Parsers never panic and never guess: a line they do not understand is
 //! skipped, a whole answer they cannot read is an error sentence.
@@ -18,7 +22,10 @@ pub mod dnsmasq;
 pub mod hostapd;
 pub mod ip;
 pub mod iw;
+pub mod nft;
 pub mod nmcli;
+pub mod ss;
+pub mod timedatectl;
 
 /// The text of a fixture recorded on the board, for parser tests.
 #[cfg(test)]

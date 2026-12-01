@@ -1,0 +1,533 @@
+//! The door forwarding job: a knock on one of the router's doors from the
+//! internet is passed to one home device.
+//!
+//! In plain words: sometimes someone outside must reach one device at home,
+//! a game console or a camera. The router puts up a sign on its front door:
+//! "visitors for door 8080, please go to the console". Every sign is a
+//! **door** here. A device that should get every knock nobody else wants is
+//! the **DMZ device**; that puts it on the internet with no gatekeeper, so
+//! the page warns. A door must point at a device that always has the same
+//! address (a fixed address from the address pool), or one day the sign
+//! would send visitors to the wrong house.
+//!
+//! On the board this cannot work today, and the page says so: the uplink is
+//! a hotel's Wi-Fi with a private address (192.168.10.212), so the hotel's
+//! own router stands in front of ours and knocks from the internet never
+//! reach us (double NAT); and NetworkManager's shared mode refuses every new
+//! connection into `br-wick` that did not start there. The tunnel job is the
+//! way in from outside.
+//!
+//! Apps opening doors by themselves (UPnP IGD, NAT-PMP, PCP) are not
+//! planned: anything on the home network, malware included, could open a
+//! door to itself with no password and nobody asked (CERT's UPnP advisory,
+//! CallStranger CVE-2020-12695; `docs/standard.md` A-07).
+//!
+//! This file is the **job**: settings, form, checks and page. One way does
+//! it, [`nftables`]: its own table `table inet wick_doors`. The gatekeeper
+//! lets these knocks through by accepting `ct status dnat` (A22).
+//!
+//! Expert terms: destination NAT (DNAT, RFC 3022 port forwarding) in the
+//! prerouting hook; a DMZ host (a catch-all DNAT, minus the router's own
+//! doors); hairpinning, or NAT loopback (RFC 4787 REQ-9, RFC 5382 REQ-8):
+//! reaching a forwarded door from home by the router's outside address,
+//! which needs DNAT and SNAT together. IPv4 only: IPv6 has no NAT; its doors
+//! are firewall pinholes, which need the next-generation addresses job.
+
+pub mod nftables;
+
+use std::net::{IpAddr, Ipv4Addr};
+
+use serde::{Deserialize, Serialize};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+
+use crate::firewall::{is_behind_another_nat, Label, Ports, Protocol, CLIENT_REPLY_PORTS};
+use crate::net::Cidr;
+use crate::programs::nft::Ruleset;
+
+pub const ABOUT: wick_core::About = wick_core::About {
+    id: "door-forwarding",
+    title: "Door forwarding",
+    expert: "Port forwarding (DNAT), DMZ host, NAT loopback (RFC 4787 REQ-9)",
+    summary: "A knock on one of the router's doors from outside is passed to one home device.",
+    parameters: &[MOST_DOORS],
+    guide: include_str!("../../../../../docs/manual/door-forwarding.md"),
+    source: file!(),
+};
+
+pub const MOST_DOORS: Parameter = Parameter {
+    key: "most_doors",
+    label: "Most doors",
+    help: "How many doors the list may hold. Every door is one more way in from the internet.",
+    unit: "doors",
+    default: 64,
+    min: 1,
+    max: 1_024,
+};
+
+/// Outside doors that usually lead to a login or a web server; a door on
+/// one of them gets a warning in the plan (networking research §10).
+const WARN_DOORS: &[(u16, &str)] = &[(22, "SSH logins"), (80, "web servers"), (443, "web servers"), (3389, "remote desktops")];
+
+/// The longest IPv4 address as text.
+const IPV4_TEXT_MOST: usize = 15;
+
+pub struct DoorForwarding;
+
+/// What the owner wants. Stored as `door-forwarding.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub doors: Vec<Door>,
+    /// The device that gets every knock no door takes (DMZ host).
+    pub dmz: Option<Ipv4Addr>,
+    /// Home devices may use a door by the uplink's address too (hairpin).
+    pub hairpin: bool,
+    #[serde(default)]
+    pub tuning: Tuning,
+}
+
+/// One door: knocks on `outside` (TCP, UDP or both) go to `to`, on
+/// `inside` or, without it, on the same door number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Door {
+    pub name: Label,
+    pub protocol: Protocol,
+    pub outside: Ports,
+    pub to: Ipv4Addr,
+    pub inside: Option<u16>,
+}
+
+impl Door {
+    /// As the owner writes it: `console tcp 8080 10.77.0.50:80`.
+    pub fn line(&self) -> String {
+        let to = match self.inside {
+            Some(port) => format!("{}:{port}", self.to),
+            None => self.to.to_string(),
+        };
+        format!("{} {} {} {to}", self.name, self.protocol.word(), self.outside)
+    }
+}
+
+/// What the machine is doing, as this job sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// The connections the roads to the internet leave by.
+    pub uplinks_now: Vec<String>,
+    /// The uplinks' IPv4 addresses.
+    pub uplink_addresses: Vec<Ipv4Addr>,
+    /// The router's IPv4 networks other than the uplink, with their
+    /// connection: where a door may lead.
+    pub inside: Vec<(Cidr, String)>,
+    /// Every address the router holds.
+    pub own_addresses: Vec<IpAddr>,
+    /// Fixed addresses the address pool left on the machine; `None` when
+    /// none of its files could be read.
+    pub fixed: Option<Vec<Ipv4Addr>>,
+    /// Doors the router itself answers on from outside: (`tcp`/`udp`,
+    /// door, program).
+    pub router_doors: Vec<(String, u16, String)>,
+    /// The whole running ruleset, if it could be read.
+    pub ruleset: Option<Ruleset>,
+    pub running: bool,
+    pub drift: Option<String>,
+    pub at_boot: bool,
+    pub source: String,
+    pub notes: Vec<String>,
+}
+
+impl Seen {
+    /// Every uplink address is private or carrier-grade NAT: the internet
+    /// cannot knock on this router at all (double NAT).
+    pub fn behind_another_nat(&self) -> bool {
+        !self.uplink_addresses.is_empty() && self.uplink_addresses.iter().all(|a| is_behind_another_nat(*a))
+    }
+
+    /// The inside network and connection holding this address.
+    pub fn network_of(&self, address: Ipv4Addr) -> Option<&(Cidr, String)> {
+        self.inside.iter().find(|(net, _)| net.contains(IpAddr::V4(address)))
+    }
+}
+
+impl Job for DoorForwarding {
+    type Settings = Settings;
+    type Seen = Seen;
+
+    fn about(&self) -> wick_core::About {
+        ABOUT
+    }
+
+    fn page(&self, settings: &Settings, seen: &Seen) -> Node<Action> {
+        page(settings, seen)
+    }
+
+    fn fields(&self, s: &Settings) -> Vec<Field> {
+        let lines: Vec<String> = s.doors.iter().map(Door::line).collect();
+        let most = usize::try_from(s.tuning.get(&MOST_DOORS)).unwrap_or(0);
+        let mut fields = vec![
+            Field::new(
+                "doors",
+                "Doors",
+                "port forwards: <name> <tcp|udp|both> <outside port or range> <address>[:<inside port>]",
+                "One door per line: a name, tcp, udp or both, the door number outside (or a range), and the device's fixed address (with its own door number if it differs).",
+                FieldKind::Lines { example: "console tcp 8080 10.77.0.50:80".into(), max_lines: most },
+                lines.join("\n"),
+            ),
+            Field::new(
+                "dmz",
+                "Everything else to one device",
+                "DMZ host: catch-all DNAT, minus the router's own doors",
+                "The fixed address of one device that gets every knock no door takes. It then faces the whole internet: leave empty unless you must.",
+                FieldKind::Text { max_len: IPV4_TEXT_MOST },
+                s.dmz.map(|a| a.to_string()).unwrap_or_default(),
+            ),
+            Field::new(
+                "hairpin",
+                "Reach doors from home by the outside address",
+                "NAT loopback (hairpin): DNAT plus SNAT for home-side traffic",
+                "On: a home device may use a door by the router's outside address too, as a friend outside would. Off: use the device's own address at home.",
+                FieldKind::Toggle,
+                if s.hairpin { "on" } else { "off" },
+            )
+            .advanced(),
+        ];
+        fields.extend(s.tuning.fields(ABOUT.parameters));
+        fields
+    }
+
+    fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if let Some(lines) = changes.get("doors") {
+            s.doors.clear();
+            for (number, line) in lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+                match parse_door(line) {
+                    Ok(door) => s.doors.push(door),
+                    Err(why) => problems.push(Problem::about("doors", format!("Line {}: {why}", number + 1))),
+                }
+            }
+        }
+        match changes.get("dmz").map(str::trim) {
+            None => {}
+            Some("") => s.dmz = None,
+            Some(text) => match text.parse::<Ipv4Addr>() {
+                Ok(address) => s.dmz = Some(address),
+                Err(_) => problems.push(Problem::about("dmz", format!("\"{text}\" is not an IPv4 address like 10.77.0.50."))),
+            },
+        }
+        if let Some(value) = changes.get("hairpin") {
+            s.hairpin = value == "on";
+        }
+        s.tuning.apply(changes, ABOUT.parameters);
+        problems
+    }
+
+    fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
+        check(settings, seen)
+    }
+
+    fn check_file(&self, settings: &Settings) -> Vec<Problem> {
+        settings.tuning.check(ABOUT.parameters)
+    }
+}
+
+/// `console tcp 8080 10.77.0.50:80`, `games udp 3074-3076 10.77.0.50`.
+pub fn parse_door(line: &str) -> Result<Door, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let [name, protocol, outside, to] = words.as_slice() else {
+        return Err(
+            "write a name, tcp, udp or both, the outside door, and the device's address, like: console tcp 8080 10.77.0.50:80".into()
+        );
+    };
+    let (address, inside) = match to.split_once(':') {
+        Some((address, port)) => (address, Some(Ports::parse(port)?)),
+        None => (*to, None),
+    };
+    let outside = Ports::parse(outside)?;
+    let inside = match inside {
+        Some(port) if port.is_range() => return Err(format!("{to}: the inside door is one number; a range keeps its own numbers.")),
+        Some(_) if outside.is_range() => {
+            return Err(format!(
+                "{outside} is a range, so it keeps its own numbers inside; leave out \":{}\".",
+                to.split(':').nth(1).unwrap_or("")
+            ))
+        }
+        Some(port) => Some(port.first),
+        None => None,
+    };
+    let to = address.parse::<Ipv4Addr>().map_err(|_| format!("\"{address}\" is not an IPv4 address like 10.77.0.50."))?;
+    Ok(Door { name: Label::parse(name)?, protocol: Protocol::parse(protocol)?, outside, to, inside })
+}
+
+fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    for (index, door) in s.doors.iter().enumerate() {
+        let problem = |says: String| Problem::about("doors", format!("{}: {says}", door.line()));
+        let before = &s.doors[..index];
+        if before.iter().any(|other| other.name == door.name) {
+            problems.push(problem("another door has this name; give each its own.".into()));
+        }
+        if let Some(other) = before.iter().find(|o| o.protocol.meets(door.protocol) && o.outside.overlaps(&door.outside)) {
+            problems.push(problem(format!("its outside door overlaps the door \"{}\"; one knock cannot go to two places.", other.name)));
+        }
+        for (protocol, port, program) in &seen.router_doors {
+            let meets = Protocol::parse(protocol).is_ok_and(|p| p.meets(door.protocol));
+            if meets && door.outside.holds(*port) {
+                problems.push(problem(format!(
+                    "{protocol} {port} is a door the router itself answers on ({program}); forwarding it would take it away from the router. Use another outside door number."
+                )));
+            }
+        }
+        problems.extend(check_target(door.to, seen).into_iter().map(problem));
+    }
+    if let Some(dmz) = s.dmz {
+        problems.extend(check_target(dmz, seen).into_iter().map(|why| Problem::about("dmz", format!("{dmz}: {why}"))));
+    }
+    for (_, network_if) in s.doors.iter().map(|d| d.to).chain(s.dmz).filter_map(|to| seen.network_of(to)) {
+        if let Some(table) = seen.ruleset.as_ref().and_then(|r| r.refuses_new_into(network_if)) {
+            problems.push(Problem::general(format!(
+                "{table} turns away every new connection into {network_if} that did not start there (NetworkManager's shared mode does this), so no door to a device on {network_if} could ever open. Its rules are not wick's to change: the home network would have to leave shared mode (the home network and address sharing jobs)."
+            )));
+            break;
+        }
+    }
+    problems
+}
+
+/// Why a door may not lead to this address, if it may not: not on a home
+/// network, the network's own first or last address, the router itself,
+/// or not a fixed address.
+fn check_target(to: Ipv4Addr, seen: &Seen) -> Vec<String> {
+    let mut why = Vec::new();
+    if seen.own_addresses.contains(&IpAddr::V4(to)) {
+        why.push("that is the router itself; doors lead to home devices, never to the router's own doors.".into());
+        return why;
+    }
+    match seen.network_of(to) {
+        None => {
+            let nets: Vec<String> = seen.inside.iter().map(|(net, dev)| format!("{net} on {dev}")).collect();
+            why.push(format!("{to} is not on any of the router's own networks ({}).", nets.join(", ")));
+            return why;
+        }
+        Some((net, _)) => {
+            if let Some((first, last)) = net.ipv4_bounds() {
+                if net.prefix < 31 && (u32::from(to) == first || u32::from(to) == last) {
+                    why.push(format!("{to} is the first or last address of {net}, not a device."));
+                }
+            }
+        }
+    }
+    match &seen.fixed {
+        Some(fixed) if fixed.contains(&to) => {}
+        Some(_) => why.push(format!(
+            "{to} is not a fixed address yet. Give that device a fixed address on the Address pool page first, so the door keeps pointing at it (needs address-pool)."
+        )),
+        None => why.push("the address pool's fixed addresses could not be read, so the door cannot be checked to keep pointing at one device.".into()),
+    }
+    why
+}
+
+/// What the plan says about doors that usually lead to logins or web
+/// servers (22, 80, 443, 3389), and about a DMZ device.
+pub fn warnings(s: &Settings) -> Vec<String> {
+    let mut said = Vec::new();
+    for door in &s.doors {
+        for (port, what) in WARN_DOORS {
+            if door.outside.holds(*port) {
+                said.push(format!(
+                    "Door \"{}\" opens {port}, where {what} usually listen: the whole internet will try passwords there. Keep that device up to date and its passwords strong.",
+                    door.name
+                ));
+            }
+        }
+    }
+    if let Some(dmz) = s.dmz {
+        said.push(format!("{dmz} gets every knock no door takes: it faces the whole internet with no gatekeeper in front of it."));
+    }
+    said
+}
+
+fn page(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut reach = vec![Node::heading("Can the internet knock here?")];
+    if seen.behind_another_nat() {
+        let addresses: Vec<String> = seen.uplink_addresses.iter().map(Ipv4Addr::to_string).collect();
+        reach.push(Node::row(vec![
+            Node::badge("no: double NAT", Status::Warning),
+            Node::body(format!(
+                "The uplink's address ({}) is a private one, so another router (the hotel's, or the provider's) stands in front of this one. Knocks from the internet stop there and never reach us: no door here can open to the internet. To reach home from outside, use the tunnel.",
+                addresses.join(", ")
+            )),
+        ]));
+        reach.push(Node::link("Tunnel: the private road in from outside", Action::open("tunnel")));
+    } else if seen.uplink_addresses.is_empty() {
+        reach.push(Node::muted("The uplink has no IPv4 address now, so nothing can knock."));
+    } else {
+        reach.push(Node::badge("yes: the uplink has a public address", Status::Neutral));
+    }
+    let mut doors = vec![Node::heading("Doors")];
+    if s.doors.is_empty() {
+        doors.push(Node::muted("No doors: nobody outside can reach a home device. That is the safe default."));
+    } else {
+        let rows = s
+            .doors
+            .iter()
+            .map(|d| {
+                let inside = d.inside.map_or_else(|| d.outside.to_string(), |p| p.to_string());
+                vec![
+                    Node::body(d.name.to_string()),
+                    Node::body(d.protocol.word()),
+                    Node::body(d.outside.to_string()),
+                    Node::body(format!("{}:{inside}", d.to)),
+                ]
+            })
+            .collect();
+        let columns = vec![
+            ColumnName::new("name", "rule name"),
+            ColumnName::new("kind", "protocol"),
+            ColumnName::new("outside door", "external port"),
+            ColumnName::new("goes to", "internal address:port"),
+        ];
+        doors.push(Node::Table { columns, rows });
+    }
+    match s.dmz {
+        Some(dmz) => {
+            doors.push(Node::row(vec![Node::badge("DMZ device", Status::Warning), Node::body(format!("{dmz} gets every other knock."))]))
+        }
+        None => doors.push(Node::muted("No DMZ device.")),
+    }
+    doors.push(Node::muted(if s.hairpin {
+        "From home, doors work by the outside address too (hairpin)."
+    } else {
+        "From home, use the device's own address; the outside address does not loop back (hairpin is off)."
+    }));
+    doors.push(Node::muted(format!(
+        "Never forwarded: the router's own doors on the uplink, and the replies it needs as a client (udp {} and {}).",
+        CLIENT_REPLY_PORTS[0], CLIENT_REPLY_PORTS[1]
+    )));
+    let mut table = vec![Node::heading("The doors' table")];
+    let (word, status) = if seen.running { ("loaded", Status::Ok) } else { ("not loaded", Status::Neutral) };
+    table.push(Node::row(vec![Node::badge(word, status), Node::muted("table inet wick_doors")]));
+    if let Some(drift) = &seen.drift {
+        table.push(Node::row(vec![Node::badge("changed by hand", Status::Warning), Node::body(drift.clone())]));
+    }
+    if seen.running && !seen.at_boot {
+        table.push(Node::badge("not loaded at boot: see the Gatekeeper guide, \"At boot\"", Status::Warning));
+    }
+    let rules: Vec<String> =
+        seen.ruleset.iter().flat_map(|r| r.rules_of("inet", nftables::TABLE.name)).map(|r| format!("{}: {}", r.chain, r.shown())).collect();
+    if !rules.is_empty() {
+        table.push(Node::code(rules.join("\n")));
+    }
+    table.push(Node::muted(format!("Read from: {}.", seen.source)));
+    for note in &seen.notes {
+        table.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
+    }
+    let not_planned = vec![
+        Node::heading("Not here"),
+        Node::body(
+            "Apps opening doors by themselves (UPnP IGD, NAT-PMP, PCP): not planned. Anything on the home network, malware included, could open a door to itself, with no password and nobody asked.",
+        ),
+        Node::body("Doors for IPv6 devices (firewall pinholes): needs the next-generation addresses job (IPv6 has no NAT; its doors are firewall openings)."),
+        Node::body("Port triggering: not planned; it opens doors for whichever home device sent the trigger."),
+    ];
+    Node::column(vec![Node::card(reach), Node::card(doors), Node::card(table), Node::card(not_planned)])
+}
+
+/// The concept: this job with its ways.
+pub fn concept() -> crate::concept::Concept {
+    crate::concept::Concept::new(DoorForwarding).way(nftables::Nftables).build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen() -> Seen {
+        let net = |t: &str| Cidr::parse(t).unwrap_or(Cidr { address: IpAddr::V4(Ipv4Addr::UNSPECIFIED), prefix: 32 });
+        Seen {
+            uplinks_now: vec!["wlx020000000a90".into()],
+            uplink_addresses: vec![Ipv4Addr::new(192, 168, 10, 212)],
+            inside: vec![(net("10.77.0.1/24"), "br-wick".into())],
+            own_addresses: vec!["10.77.0.1".parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))],
+            fixed: Some(vec![Ipv4Addr::new(10, 77, 0, 50)]),
+            router_doors: vec![("udp".into(), 41641, "tailscaled".into()), ("tcp".into(), 22, "sshd".into())],
+            ..Seen::default()
+        }
+    }
+
+    fn with(lines: &str) -> Settings {
+        Settings { doors: lines.lines().map(|l| parse_door(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect(), ..Settings::default() }
+    }
+
+    fn says(s: &Settings) -> String {
+        check(s, &seen()).iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn a_door_line_reads_back_as_written() {
+        for line in ["console tcp 8080 10.77.0.50:80", "games udp 3074-3076 10.77.0.50", "voice both 3478 10.77.0.50"] {
+            assert_eq!(parse_door(line).map(|d| d.line()), Ok(line.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_badly_written_door_says_what_is_wrong() {
+        assert!(parse_door("console tcp 0 10.77.0.50").is_err_and(|e| e.contains("1 to 65535")));
+        assert!(parse_door("console tcp 9000-8000 10.77.0.50").is_err_and(|e| e.contains("must not be above")));
+        assert!(parse_door("console tcp 3074-3076 10.77.0.50:80").is_err_and(|e| e.contains("keeps its own numbers")));
+        assert!(parse_door("console icmp 1 10.77.0.50").is_err());
+        assert!(parse_door("con\"sole tcp 80 10.77.0.50").is_err(), "a name cannot carry a quote into a comment");
+        assert!(parse_door("console tcp 80 example.com").is_err_and(|e| e.contains("not an IPv4 address")));
+    }
+
+    #[test]
+    fn a_good_door_to_a_fixed_address_has_no_problem() {
+        assert_eq!(says(&with("console tcp 8080 10.77.0.50:80")), "");
+    }
+
+    #[test]
+    fn a_door_needs_a_fixed_address_from_the_address_pool() {
+        assert!(says(&with("console tcp 8080 10.77.0.51")).contains("not a fixed address yet"));
+    }
+
+    #[test]
+    fn a_door_never_leads_to_the_router_or_off_its_networks() {
+        assert!(says(&with("x tcp 8080 10.77.0.1")).contains("the router itself"));
+        assert!(says(&with("x tcp 8080 10.99.0.5")).contains("not on any of the router's own networks"));
+        assert!(says(&with("x tcp 8080 10.77.0.255")).contains("first or last address"));
+    }
+
+    #[test]
+    fn two_doors_on_one_knock_are_refused() {
+        assert!(says(&with("a tcp 8000-8010 10.77.0.50\nb both 8005 10.77.0.50")).contains("overlaps the door \"a\""));
+        assert_eq!(says(&with("a tcp 8000 10.77.0.50\nb udp 8000 10.77.0.50")), "", "TCP and UDP doors are different doors");
+        assert!(says(&with("a tcp 8000 10.77.0.50\na tcp 9000 10.77.0.50")).contains("another door has this name"));
+    }
+
+    #[test]
+    fn the_routers_own_doors_cannot_be_forwarded() {
+        assert!(says(&with("ts udp 41641 10.77.0.50")).contains("a door the router itself answers on (tailscaled)"));
+        assert!(says(&with("ssh tcp 22 10.77.0.50")).contains("(sshd)"));
+        assert_eq!(says(&with("ssh tcp 2222 10.77.0.50:22")), "", "another outside number to the device's 22 is fine");
+    }
+
+    #[test]
+    fn the_dmz_device_is_checked_like_a_door_and_warned_about() {
+        let s = Settings { dmz: Some(Ipv4Addr::new(10, 77, 0, 1)), ..Settings::default() };
+        assert!(says(&s).contains("10.77.0.1: that is the router itself"));
+        let s = Settings { dmz: Some(Ipv4Addr::new(10, 77, 0, 50)), ..Settings::default() };
+        assert!(warnings(&s).iter().any(|w| w.contains("faces the whole internet")));
+    }
+
+    #[test]
+    fn doors_on_logins_and_web_servers_are_warned_about() {
+        assert!(warnings(&with("web tcp 443 10.77.0.50")).iter().any(|w| w.contains("443, where web servers usually listen")));
+    }
+
+    #[test]
+    fn the_boards_hotel_uplink_is_double_nat_and_the_page_points_at_the_tunnel() {
+        let text = page(&Settings::default(), &seen()).labels().join("\n");
+        assert!(text.contains("no: double NAT"));
+        assert!(text.contains("never reach us") && text.contains("Tunnel: the private road in from outside"));
+        assert!(text.contains("UPnP IGD, NAT-PMP, PCP): not planned"));
+    }
+}

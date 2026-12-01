@@ -21,6 +21,8 @@
 //! - [`layout`]: menus as data (DD-WRT tabs, OpenWrt side menu, simple).
 //! - [`net`], [`files`]: small helpers (address ranges, MAC addresses,
 //!   interface names; writing files atomically).
+//! - [`firewall`]: the checked words every firewall job writes into its
+//!   nftables file (connection names, doors, protocols).
 //!
 //! The package works without the server: `examples/look.rs` looks at the
 //! simulated board and proposes a change, in a few lines.
@@ -28,6 +30,7 @@
 pub mod applier;
 pub mod concept;
 pub mod files;
+pub mod firewall;
 pub mod jobs;
 pub mod journal;
 pub mod layout;

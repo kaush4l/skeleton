@@ -1,0 +1,267 @@
+//! The nft-counters way of counting usage: the connections' own counters,
+//! plus one counter per device address in wick's own table,
+//! `table inet wick_usage`.
+//!
+//! What it reads: what the link-counters way reads (`ip -j -s link`, the
+//! routes), the running ruleset (its sets, with a counter on each element),
+//! its own file, the boot file, and the neighbour table (`ip -j neigh`), to
+//! join a device's IPv4 and IPv6 addresses under its hardware address.
+//!
+//! What it writes: `/etc/wick/nftables/wick_usage.nft`: four dynamic sets
+//! (addresses that sent and that received, IPv4 and IPv6, each at most
+//! "Most device addresses counted" big) and one chain on the forward hook
+//! (policy accept: it only counts) that puts each packet's home-side
+//! address in its set and adds the packet to that element's counter:
+//!
+//! ```text
+//! iifname "br-wick" update @sent4 { ip saddr counter }
+//! oifname "br-wick" update @got4 { ip daddr counter }
+//! ```
+//!
+//! What Apply does: check a scratch copy with `nft -c -f`, load it with
+//! `nft -f`. Loading the table again starts every counter from zero.
+//! Counting off: the table and its file are removed. The counters live only
+//! in the kernel; nothing is written to disk. Loading a table is rated high
+//! like every firewall change, though this one only counts.
+
+use std::collections::BTreeMap;
+
+use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+
+use super::link_counters::{home_networks, see_links};
+use super::{DeviceUse, Seen, Settings, Usage, MOST_DEVICES};
+use crate::firewall::nft_names;
+use crate::net::{mac_text, parse_mac};
+use crate::programs::ip;
+use crate::programs::nft::{self, NewChain, OwnTable, Ruleset, TableState};
+
+pub const TABLE: OwnTable =
+    OwnTable { name: "wick_usage", file: "/etc/wick/nftables/wick_usage.nft", check_file: "/etc/wick/nftables/wick_usage.check" };
+
+/// The table's sets: (name, address type, counts the source or the
+/// destination).
+const SETS: [(&str, &str, &str); 4] = [
+    ("sent4", "ipv4_addr", "ip saddr"),
+    ("got4", "ipv4_addr", "ip daddr"),
+    ("sent6", "ipv6_addr", "ip6 saddr"),
+    ("got6", "ipv6_addr", "ip6 daddr"),
+];
+
+pub const WAY: WayAbout = WayAbout {
+    job: "usage",
+    id: "nft-counters",
+    title: "Per-device counters (nftables)",
+    trade_off: "Counts each device as well as each connection, with nothing new to install; the counts live only in memory, start again at every load or restart, and are personal data.",
+    reads: &[nft::READ_RULESET, nft::READ_BOOT_FILE, ip::READ_LINK_STATS, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6, ip::READ_NEIGHBOURS],
+    changes: &[
+        Change::low(Allow::File { path: TABLE.check_file }, "writes the counting table to a scratch copy that nothing loads"),
+        Change::low(Allow::Program { program: "nft", args: &["-c", "-f", TABLE.check_file] }, "checks the scratch copy without loading it; changes nothing"),
+        Change::high(Allow::File { path: TABLE.file }, "writes the counting table, which loads again at boot"),
+        Change::high(
+            Allow::Program { program: "nft", args: &["-f", TABLE.file] },
+            "loads the counting table into the firewall's forward path; every counter starts from zero",
+        ),
+        Change::high(
+            Allow::Program { program: "nft", args: &["destroy", "table", "inet", TABLE.name] },
+            "stops counting devices and forgets every count",
+        ),
+    ],
+    needs: &[Need { thing: Thing::Program("nft"), why: "loads the counting table and reads its counters", install: "apt install nftables" }],
+    source: file!(),
+};
+
+pub struct NftCounters;
+
+/// What only this way knows: its own table's state.
+pub type Facts = TableState;
+
+impl Way<Usage> for NftCounters {
+    type Own = ();
+    type Facts = Facts;
+
+    fn about(&self) -> WayAbout {
+        WAY
+    }
+
+    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        let mut looks = nft::table_looks(&TABLE);
+        looks.extend([ip::link_stats(), ip::routes_v4(), ip::routes_v6(), ip::neighbours()]);
+        looks
+    }
+
+    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
+        let facts = nft::see_table(&TABLE, answers);
+        let mut seen = see_links(answers, "ip -j -s link, ip -j route, ip -j neigh, and the counting table (nft -j list ruleset)");
+        seen.notes.extend(facts.notes.clone());
+        seen.counting = facts.running();
+        seen.drift = facts.drift.clone();
+        let neighbours = answers.text(&ip::neighbours()).and_then(|t| ip::parse_neighbours(t).ok()).unwrap_or_default();
+        if let Some(ruleset) = &facts.ruleset {
+            seen.devices = devices(ruleset, &neighbours);
+        }
+        (seen, facts)
+    }
+
+    fn in_use(&self, seen: &Seen, _facts: &Facts) -> bool {
+        seen.counting
+    }
+
+    fn adopt(&self, seen: &Seen, _facts: &Facts) -> (Settings, ()) {
+        (Settings { count_devices: seen.counting, networks: home_networks(seen), ..Settings::default() }, ())
+    }
+
+    fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        nft::plan_problems(&TABLE, facts)
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Plan {
+        if !new.count_devices {
+            return nft::plan_unload(
+                &TABLE,
+                facts,
+                "Stop counting devices: remove the counting table and its file",
+                "Every device's count is forgotten.",
+            );
+        }
+        let text = nft::table_text(&TABLE, "Usage", &body(new));
+        let notice = "Every device's count starts again from zero. Nobody's connection changes: this table only counts.";
+        nft::plan_load(&TABLE, facts, &text, "Load the counting table (one step)", notice)
+    }
+}
+
+/// The inside of `table inet wick_usage`.
+fn body(s: &Settings) -> String {
+    let size = s.tuning.get(&MOST_DEVICES);
+    let mut text = String::new();
+    for (name, kind, _) in SETS {
+        text.push_str(&format!("\tset {name} {{\n\t\ttype {kind}; size {size}; flags dynamic;\n\t}}\n"));
+    }
+    let mut count = NewChain::new("count", "type filter hook forward priority mangle; policy accept");
+    let nets = nft_names(&s.networks);
+    for (name, _, address) in SETS {
+        let side = if address.ends_with("saddr") { "iifname" } else { "oifname" };
+        let why = if side == "iifname" { "count what each home device sends" } else { "count what each home device receives" };
+        count.rule(&format!("{side} {nets} update @{name} {{ {address} counter }}"), why);
+    }
+    text.push_str(&count.text());
+    text
+}
+
+/// Each device's counts: every counted address, joined under its hardware
+/// address when the neighbour table knows it. Busiest first.
+fn devices(ruleset: &Ruleset, neighbours: &[ip::Neighbour]) -> Vec<DeviceUse> {
+    let mut by_key: BTreeMap<String, DeviceUse> = BTreeMap::new();
+    for (name, _, address) in SETS {
+        let Some(set) = ruleset.set(nft::FAMILY, TABLE.name, name) else { continue };
+        for element in &set.elements {
+            let mac =
+                neighbours.iter().find(|n| n.dst == element.value).and_then(|n| n.lladdr.as_deref()).and_then(parse_mac).map(mac_text);
+            let key = mac.clone().unwrap_or_else(|| element.value.clone());
+            let device = by_key.entry(key).or_insert_with(|| DeviceUse { mac, ..DeviceUse::default() });
+            if !device.addresses.contains(&element.value) {
+                device.addresses.push(element.value.clone());
+            }
+            let bytes = element.bytes.unwrap_or(0);
+            if address.ends_with("saddr") {
+                device.sent += bytes;
+            } else {
+                device.received += bytes;
+            }
+        }
+    }
+    let mut list: Vec<DeviceUse> = by_key.into_values().collect();
+    list.sort_by_key(|d| std::cmp::Reverse(d.sent + d.received));
+    list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concept::Concept;
+    use crate::machine::Machine;
+    use crate::simulated::Simulated;
+    use wick_core::{Answer, Command, Impact, Proposal};
+
+    fn adopted() -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        concept.propose(&typed)
+    }
+
+    #[test]
+    fn the_board_adopts_this_way_counting_links_only() {
+        let concept = adopted();
+        assert_eq!(concept.way().map(|w| w.id), Some("nft-counters"));
+        let settings = concept.settings();
+        assert!(settings.contains("\"count_devices\": false") && settings.contains("\"br-wick\""), "{settings}");
+    }
+
+    #[test]
+    fn counting_devices_loads_four_counting_sets_and_one_chain() {
+        let proposal = propose(&adopted(), &[("count_devices", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = proposal.plan().steps[0].commands[0].shown();
+        assert!(text.contains("set sent4 {\n\t\ttype ipv4_addr; size 1024; flags dynamic;"));
+        assert!(text.contains("type filter hook forward priority mangle; policy accept;"));
+        assert!(text.contains("iifname \"br-wick\" update @sent4 { ip saddr counter } comment \"count what each home device sends\""));
+        assert!(text.contains("oifname \"br-wick\" update @got6 { ip6 daddr counter }"));
+        assert_eq!(proposal.impact(), Impact::High, "every firewall load is rated high");
+        assert!(proposal.plan().steps[1].notice.as_deref().is_some_and(|n| n.contains("starts again from zero")));
+    }
+
+    #[test]
+    fn nothing_changed_means_nothing_to_run() {
+        assert!(propose(&adopted(), &[("count_devices", "off")]).plan().is_empty());
+    }
+
+    #[test]
+    fn counts_are_joined_by_hardware_address_and_shown() {
+        let file = propose(&adopted(), &[("count_devices", "on")]).plan().steps.iter().flat_map(|s| &s.commands).find_map(|c| match c {
+            Command::WriteFile { path, content, .. } if path == TABLE.file => Some(content.clone()),
+            _ => None,
+        });
+        let file = file.unwrap_or_default();
+        // Synthetic: the counting table as nft would list it after the
+        // phone (10.77.0.203, and one IPv6 address of an unknown device)
+        // used the internet.
+        let rules: String = nft::comments_in(&file)
+            .iter()
+            .map(|c| {
+                format!(r#", {{"rule": {{"family": "inet", "table": "wick_usage", "chain": "count", "expr": [], "comment": "{c}"}}}}"#)
+            })
+            .collect();
+        let listing = format!(
+            r#"{{"nftables": [{{"table": {{"family": "inet", "name": "wick_usage"}}}},
+            {{"set": {{"family": "inet", "table": "wick_usage", "name": "sent4", "type": "ipv4_addr", "elem": [{{"elem": {{"val": "10.77.0.203", "counter": {{"packets": 900, "bytes": 1200000}}}}}}]}}}},
+            {{"set": {{"family": "inet", "table": "wick_usage", "name": "got4", "type": "ipv4_addr", "elem": [{{"elem": {{"val": "10.77.0.203", "counter": {{"packets": 4000, "bytes": 52000000}}}}}}]}}}},
+            {{"set": {{"family": "inet", "table": "wick_usage", "name": "got6", "type": "ipv6_addr", "elem": [{{"elem": {{"val": "fd00::99", "counter": {{"packets": 3, "bytes": 300}}}}}}]}}}}{rules}]}}"#
+        );
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| {
+            if look == &nft::ruleset() {
+                Answer::Text(listing.clone())
+            } else if look == &Look::file(TABLE.file) {
+                Answer::Text(file.clone())
+            } else {
+                board.look(way, look)
+            }
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        assert!(concept.settings().contains("\"count_devices\": true"), "a loaded table is adopted as counting");
+        let text = concept.page().labels().join("\n");
+        assert!(text.contains("02:00:00:00:00:0d") && text.contains("52.0 MB") && text.contains("1.2 MB"), "{text}");
+        assert!(text.contains("(not in the neighbour table)") && text.contains("fd00::99"));
+        assert!(propose(&concept, &[("count_devices", "on")]).plan().is_empty(), "counting already, as the file says");
+    }
+}

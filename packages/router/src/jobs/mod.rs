@@ -6,9 +6,30 @@
 //! - [`road_map`]: the routing tables (way: iproute2).
 //! - [`devices`]: who is connected (way: neighbour table, stations, leases).
 //!
+//! The firewall family; each keeps one nftables table of its own,
+//! `table inet wick_<job>` (machinery in `programs/nft.rs`):
+//!
+//! - [`gatekeeper`]: zones, doors and the default policy (way: its own
+//!   table).
+//! - [`door_forwarding`]: doors from the internet to one home device (way:
+//!   its own table).
+//! - [`address_sharing`]: many devices share the uplink's address (ways:
+//!   NetworkManager shared mode, its own table).
+//! - [`access_rules`]: which devices may use the internet, and when (way:
+//!   its own table).
+//! - [`usage`]: how much each connection and device used (ways: per-device
+//!   counters in its own table, connection counters).
+//! - [`guest_network`]: visitors get the internet only (way: its own table).
+//!
 //! `docs/writing-a-job.md` is the standard every folder here follows.
 
+pub mod access_rules;
 pub mod address_pool;
+pub mod address_sharing;
 pub mod devices;
+pub mod door_forwarding;
+pub mod gatekeeper;
+pub mod guest_network;
 pub mod road_map;
+pub mod usage;
 pub mod wireless_network;

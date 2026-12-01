@@ -130,6 +130,43 @@ pub fn parse_neighbours(text: &str) -> Result<Vec<Neighbour>, String> {
     serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j neigh`: {e}."))
 }
 
+pub const READ_LINK_STATS: Allow = Allow::Program { program: "ip", args: &["-j", "-s", "link"] };
+
+/// `ip -j -s link`: every interface with its byte and packet counters
+/// since it came up (64-bit, `stats64`).
+pub fn link_stats() -> Look {
+    Look::command("ip", &["-j", "-s", "link"])
+}
+
+/// One interface's counters from `ip -j -s link`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LinkStats {
+    pub ifname: String,
+    /// The bridge this interface is a port of, if any.
+    #[serde(default)]
+    pub master: Option<String>,
+    #[serde(default)]
+    pub stats64: Option<Stats64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Stats64 {
+    pub rx: Counts,
+    pub tx: Counts,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Counts {
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub packets: u64,
+}
+
+pub fn parse_link_stats(text: &str) -> Result<Vec<LinkStats>, String> {
+    serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j -s link`: {e}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +210,14 @@ mod tests {
         assert_eq!(neighbours.len(), 5);
         let failed = neighbours.iter().find(|n| n.dst == "192.168.11.71");
         assert!(failed.is_some_and(|n| n.lladdr.is_none() && n.state == ["FAILED"]));
+    }
+
+    #[test]
+    fn link_counters_read_with_64_bit_bytes() {
+        let links = parse_link_stats(&fixture("ip-link-stats.json")).unwrap_or_default();
+        let wifi = links.iter().find(|l| l.ifname == "wlp3s0").and_then(|l| l.stats64.clone());
+        assert_eq!(wifi.map(|s| (s.rx.bytes, s.tx.bytes)), Some((318_849_442_341, 9_898_208_362)));
+        assert!(links.iter().any(|l| l.ifname == "vethfa59ed0" && l.master.as_deref() == Some("docker0")));
     }
 
     #[test]

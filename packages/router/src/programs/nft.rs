@@ -1,0 +1,878 @@
+//! `nft`, from nftables: the firewall's tables, read as JSON, and the one
+//! way every firewall job puts its own table in place.
+//!
+//! In plain words: the Linux firewall is a set of tables. Each table holds
+//! chains (lists of rules) hooked to a moment in a packet's trip: arriving
+//! for the router itself (input), passing through (forward), just before
+//! leaving (postrouting). Several programs keep tables at once: wick, and on
+//! the board NetworkManager, Docker and Tailscale. A packet must get past
+//! every table's chains for its moment; a "drop" in any one of them wins.
+//!
+//! **Reading.** `nft -j list ruleset` prints every table as JSON (the
+//! schema is in `libnftables-json(5)`). [`parse_ruleset`] reads the tables,
+//! chains, rules (with their comments) and sets (with their elements and
+//! per-element counters), and keeps each rule's statements as JSON so a
+//! page can show it ([`Rule::shown`]) without this file knowing every kind
+//! of statement. It needs `CAP_NET_ADMIN` (root) on the machine; without
+//! it the answer is a failure, and pages say so.
+//!
+//! **Writing: one table per job, atomically** (`docs/architecture.md`, A22).
+//! Each firewall job owns one table, `table inet wick_<job>`, kept as one
+//! file in [`FOLDER`]. The file starts with two lines that make
+//! `nft -f` replace that table and nothing else, in one transaction:
+//!
+//! ```text
+//! table inet wick_gatekeeper          (makes it, if it is not there)
+//! delete table inet wick_gatekeeper   (so this always has something to delete)
+//! table inet wick_gatekeeper { ... }  (the whole new table)
+//! ```
+//!
+//! Either all of it loads or none of it does (the nftables wiki, "Atomic
+//! rule replacement"). The plan ([`load`]) first writes a scratch copy and
+//! checks it with `nft -c -f` (which loads nothing), then writes the live
+//! file and loads it. Undo puts the old file back and loads it again, or,
+//! when no table was loaded before, removes the table with
+//! `nft destroy table` (nftables 1.0.8 and later; it does not fail when
+//! the table is already gone). Tables wick does not own are only read.
+//!
+//! Every rule wick writes carries a comment saying what it is for, in plain
+//! words. That makes `nft list ruleset` readable on its own, and lets
+//! [`drift`] notice a rule someone added or removed by hand.
+//!
+//! **At boot.** The files load at boot when `/etc/nftables.conf` holds the
+//! line [`BOOT_LINE`] and `nftables.service` is enabled (the guide says
+//! how); [`loads_at_boot`] reads that file.
+
+use serde_json::Value;
+use wick_core::{Allow, Command, Look, Problem, Step};
+
+pub const READ_RULESET: Allow = Allow::Program { program: "nft", args: &["-j", "list", "ruleset"] };
+
+pub fn ruleset() -> Look {
+    Look::command("nft", &["-j", "list", "ruleset"])
+}
+
+/// The folder every wick table's file lives in, one `<table>.nft` each.
+pub const FOLDER: &str = "/etc/wick/nftables";
+
+/// The file `nftables.service` loads at boot (Debian and Ubuntu).
+pub const BOOT_FILE: &str = "/etc/nftables.conf";
+
+pub const READ_BOOT_FILE: Allow = Allow::File { path: BOOT_FILE };
+
+/// The line in [`BOOT_FILE`] that loads every wick table at boot.
+pub const BOOT_LINE: &str = "include \"/etc/wick/nftables/*.nft\"";
+
+/// The family of every wick table: `inet` holds IPv4 and IPv6 together, so
+/// a rule can never cover one and forget the other.
+pub const FAMILY: &str = "inet";
+
+/// Tables whose name starts with this are wick's own.
+pub const OWN_PREFIX: &str = "wick_";
+
+/// One table wick owns, and its two files. Each job declares one as a
+/// `const` and names the same paths in its way's allowances, so no job can
+/// load another job's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnTable {
+    /// `wick_gatekeeper`.
+    pub name: &'static str,
+    /// `/etc/wick/nftables/wick_gatekeeper.nft`: loaded now and at boot.
+    pub file: &'static str,
+    /// `/etc/wick/nftables/wick_gatekeeper.check`: the scratch copy checked
+    /// first. Not `*.nft`, so boot never loads it.
+    pub check_file: &'static str,
+}
+
+impl OwnTable {
+    /// `table inet wick_gatekeeper`.
+    pub fn shown(&self) -> String {
+        format!("table {FAMILY} {}", self.name)
+    }
+}
+
+/// The whole ruleset, as `nft -j list ruleset` printed it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ruleset {
+    /// The nftables version (`metainfo`).
+    pub version: Option<String>,
+    pub tables: Vec<Table>,
+    pub chains: Vec<Chain>,
+    pub rules: Vec<Rule>,
+    pub sets: Vec<Set>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Table {
+    /// `ip`, `ip6`, `inet`, `bridge`, `arp` or `netdev`.
+    pub family: String,
+    pub name: String,
+}
+
+impl Table {
+    pub fn is_own(&self) -> bool {
+        self.name.starts_with(OWN_PREFIX)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chain {
+    pub family: String,
+    pub table: String,
+    pub name: String,
+    /// A base chain's type: `filter`, `nat` or `route`. `None` for a chain
+    /// only reached by a jump.
+    pub kind: Option<String>,
+    /// The moment it runs: `input`, `forward`, `postrouting`...
+    pub hook: Option<String>,
+    pub priority: Option<i64>,
+    /// What happens to a packet no rule decided: `accept` or `drop`.
+    pub policy: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rule {
+    pub family: String,
+    pub table: String,
+    pub chain: String,
+    /// The statements, as nftables' JSON.
+    pub expr: Vec<Value>,
+    pub comment: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Set {
+    pub family: String,
+    pub table: String,
+    pub name: String,
+    pub elements: Vec<Element>,
+}
+
+/// One element of a set, with its counter when the set counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Element {
+    pub value: String,
+    pub packets: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+/// A table another program keeps, described for the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Foreign {
+    pub family: String,
+    pub name: String,
+    /// Who keeps it, as far as its names tell: "NetworkManager's shared
+    /// mode", "Docker and Tailscale (iptables)".
+    pub made_by: String,
+    /// Its base chains: `forward (filter, policy accept)`.
+    pub hooks: Vec<String>,
+    pub rules: usize,
+    /// Rules that drop or reject: these apply whatever wick's tables say.
+    pub refusals: usize,
+}
+
+/// A rule that shares an address (masquerade), and from where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Masquerade {
+    pub family: String,
+    pub table: String,
+    /// The source network it matches (`10.77.0.0/24`), if it names one.
+    pub source: Option<String>,
+    /// The whole rule, as nft prints it.
+    pub rule: String,
+}
+
+/// Read `nft -j list ruleset`. Anything that is not the expected JSON is an
+/// error sentence; objects of kinds this file does not use are skipped.
+pub fn parse_ruleset(text: &str) -> Result<Ruleset, String> {
+    let root: Value = serde_json::from_str(text).map_err(|e| format!("Could not read the output of `nft -j list ruleset`: {e}."))?;
+    let items = root
+        .get("nftables")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "The output of `nft -j list ruleset` has no \"nftables\" list.".to_string())?;
+    let mut ruleset = Ruleset::default();
+    for item in items {
+        if let Some(meta) = item.get("metainfo") {
+            ruleset.version = meta.get("version").and_then(Value::as_str).map(String::from);
+        } else if let Some(t) = item.get("table") {
+            ruleset.tables.push(Table { family: field(t, "family"), name: field(t, "name") });
+        } else if let Some(c) = item.get("chain") {
+            ruleset.chains.push(Chain {
+                family: field(c, "family"),
+                table: field(c, "table"),
+                name: field(c, "name"),
+                kind: c.get("type").and_then(Value::as_str).map(String::from),
+                hook: c.get("hook").and_then(Value::as_str).map(String::from),
+                priority: c.get("prio").and_then(Value::as_i64),
+                policy: c.get("policy").and_then(Value::as_str).map(String::from),
+            });
+        } else if let Some(r) = item.get("rule") {
+            ruleset.rules.push(Rule {
+                family: field(r, "family"),
+                table: field(r, "table"),
+                chain: field(r, "chain"),
+                expr: r.get("expr").and_then(Value::as_array).cloned().unwrap_or_default(),
+                comment: r.get("comment").and_then(Value::as_str).map(String::from),
+            });
+        } else if let Some(s) = item.get("set") {
+            let elements = s.get("elem").and_then(Value::as_array).map(|list| list.iter().map(element).collect()).unwrap_or_default();
+            ruleset.sets.push(Set { family: field(s, "family"), table: field(s, "table"), name: field(s, "name"), elements });
+        }
+    }
+    Ok(ruleset)
+}
+
+fn field(object: &Value, key: &str) -> String {
+    object.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// A set element: a plain value, or `{"elem": {"val": ..., "counter": ...}}`.
+fn element(value: &Value) -> Element {
+    match value.get("elem") {
+        Some(inner) => {
+            let counter = inner.get("counter");
+            Element {
+                value: shown(inner.get("val").unwrap_or(&Value::Null)),
+                packets: counter.and_then(|c| c.get("packets")).and_then(Value::as_u64),
+                bytes: counter.and_then(|c| c.get("bytes")).and_then(Value::as_u64),
+            }
+        }
+        None => Element { value: shown(value), packets: None, bytes: None },
+    }
+}
+
+impl Ruleset {
+    pub fn has_table(&self, family: &str, name: &str) -> bool {
+        self.tables.iter().any(|t| t.family == family && t.name == name)
+    }
+
+    /// The rules of one table, in order.
+    pub fn rules_of<'a>(&'a self, family: &'a str, table: &'a str) -> impl Iterator<Item = &'a Rule> + 'a {
+        self.rules.iter().filter(move |r| r.family == family && r.table == table)
+    }
+
+    /// One set of one table.
+    pub fn set(&self, family: &str, table: &str, name: &str) -> Option<&Set> {
+        self.sets.iter().find(|s| s.family == family && s.table == table && s.name == name)
+    }
+
+    /// Every table wick does not own, described.
+    pub fn foreign(&self) -> Vec<Foreign> {
+        self.tables
+            .iter()
+            .filter(|t| !t.is_own())
+            .map(|t| {
+                let chains: Vec<&Chain> = self.chains.iter().filter(|c| c.family == t.family && c.table == t.name).collect();
+                let hooks = chains
+                    .iter()
+                    .filter_map(|c| {
+                        let hook = c.hook.as_deref()?;
+                        Some(format!(
+                            "{hook} ({}, policy {})",
+                            c.kind.as_deref().unwrap_or("filter"),
+                            c.policy.as_deref().unwrap_or("accept")
+                        ))
+                    })
+                    .collect();
+                let rules: Vec<&Rule> = self.rules_of(&t.family, &t.name).collect();
+                let refusals = rules.iter().filter(|r| r.refuses()).count();
+                Foreign {
+                    family: t.family.clone(),
+                    name: t.name.clone(),
+                    made_by: made_by(t, &chains),
+                    hooks,
+                    rules: rules.len(),
+                    refusals,
+                }
+            })
+            .collect()
+    }
+
+    /// The interface names one table's rules mention (`iifname`/`oifname`,
+    /// alone or in a set: `iifname { "br-wick", "br-guest" }`).
+    pub fn interfaces_in(&self, family: &str, table: &str) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for m in self.rules_of(family, table).flat_map(|r| &r.expr).filter_map(|s| s.get("match")) {
+            let key = m.get("left").and_then(|l| l.get("meta")).and_then(|meta| meta.get("key")).and_then(Value::as_str);
+            if !matches!(key, Some("iifname" | "oifname")) {
+                continue;
+            }
+            let right = m.get("right").unwrap_or(&Value::Null);
+            let values = match right.get("set") {
+                Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+                _ => right.as_str().into_iter().collect::<Vec<_>>(),
+            };
+            for value in values {
+                if !names.iter().any(|n| n == value) {
+                    names.push(value.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// The table (`table ip nm-shared-br-wick`) that turns away every new
+    /// connection forwarded into this interface, if one does: a forward
+    /// chain with a rule that says only "out through <interface>: reject"
+    /// (or drop). NetworkManager's shared mode has one for its bridge, so
+    /// nothing from outside the bridge can start a conversation into it.
+    pub fn refuses_new_into(&self, interface: &str) -> Option<String> {
+        let forward = |rule: &&Rule| {
+            self.chains
+                .iter()
+                .any(|c| c.family == rule.family && c.table == rule.table && c.name == rule.chain && c.hook.as_deref() == Some("forward"))
+        };
+        self.rules.iter().filter(|r| !r.table.starts_with(OWN_PREFIX)).filter(forward).find_map(|rule| {
+            let deciding: Vec<&Value> = rule.expr.iter().filter(|s| s.get("counter").is_none()).collect();
+            let [only_match, verdict] = deciding.as_slice() else { return None };
+            let out = rule.matches().into_iter().any(|(key, op, value)| key == "oifname" && op == "==" && value == interface);
+            let refuses = verdict.get("reject").is_some() || verdict.get("drop").is_some();
+            (out && refuses && only_match.get("match").is_some()).then(|| format!("table {} {}", rule.family, rule.table))
+        })
+    }
+
+    /// Every rule that shares an address (masquerade), in any table.
+    pub fn masquerades(&self) -> Vec<Masquerade> {
+        self.rules
+            .iter()
+            .filter(|r| r.expr.iter().any(is_masquerade))
+            .map(|r| {
+                let source = r.matches().into_iter().find(|(key, op, _)| key == "ip saddr" && op == "==").map(|(_, _, value)| value);
+                Masquerade { family: r.family.clone(), table: r.table.clone(), source, rule: r.shown() }
+            })
+            .collect()
+    }
+}
+
+fn is_masquerade(statement: &Value) -> bool {
+    statement.get("masquerade").is_some()
+        || statement.get("xt").is_some_and(|xt| xt.get("name").and_then(Value::as_str) == Some("MASQUERADE"))
+}
+
+/// Who keeps a foreign table, as far as its names tell.
+fn made_by(table: &Table, chains: &[&Chain]) -> String {
+    if table.name.starts_with("nm-shared-") {
+        return "NetworkManager's shared mode".to_string();
+    }
+    if table.name == "firewalld" {
+        return "firewalld".to_string();
+    }
+    let mut makers: Vec<&str> = Vec::new();
+    for chain in chains {
+        let maker = if chain.name.starts_with("DOCKER") {
+            "Docker"
+        } else if chain.name.starts_with("ts-") {
+            "Tailscale"
+        } else if chain.name.starts_with("ufw") {
+            "ufw"
+        } else {
+            continue;
+        };
+        if !makers.contains(&maker) {
+            makers.push(maker);
+        }
+    }
+    let iptables = ["filter", "nat", "mangle", "raw", "security"].contains(&table.name.as_str());
+    match (makers.as_slice(), iptables) {
+        ([], true) => "iptables rules (nft backend)".to_string(),
+        ([], false) => "another program".to_string(),
+        (list, true) => format!("{} (iptables, nft backend)", list.join(" and ")),
+        (list, false) => list.join(" and "),
+    }
+}
+
+impl Rule {
+    /// The rule as a person reads it, close to how `nft list` prints it:
+    /// `oifname "br-wick" reject`. Counters are left out.
+    pub fn shown(&self) -> String {
+        let words: Vec<String> = self.expr.iter().filter(|s| s.get("counter").is_none()).map(statement).collect();
+        words.join(" ")
+    }
+
+    /// Does it drop or reject packets?
+    pub fn refuses(&self) -> bool {
+        self.expr.iter().any(|s| s.get("drop").is_some() || s.get("reject").is_some())
+    }
+
+    /// Every simple match: (what, operator, value), as
+    /// `("oifname", "==", "br-wick")` or `("ip saddr", "==", "10.77.0.0/24")`.
+    pub fn matches(&self) -> Vec<(String, String, String)> {
+        self.expr
+            .iter()
+            .filter_map(|s| s.get("match"))
+            .map(|m| {
+                let op = m.get("op").and_then(Value::as_str).unwrap_or("==").to_string();
+                (shown(m.get("left").unwrap_or(&Value::Null)), op, shown(m.get("right").unwrap_or(&Value::Null)))
+            })
+            .collect()
+    }
+}
+
+/// One statement as nft prints it, roughly. Kinds this file does not know
+/// are shown by their name.
+fn statement(s: &Value) -> String {
+    let Some((kind, body)) = s.as_object().and_then(|o| o.iter().next()) else { return shown(s) };
+    match kind.as_str() {
+        "match" => {
+            let left = shown(body.get("left").unwrap_or(&Value::Null));
+            let right = shown(body.get("right").unwrap_or(&Value::Null));
+            match body.get("op").and_then(Value::as_str).unwrap_or("==") {
+                "==" | "in" => format!("{left} {right}"),
+                op => format!("{left} {op} {right}"),
+            }
+        }
+        "jump" | "goto" => format!("{kind} {}", field(body, "target")),
+        "xt" => format!("{} {} (iptables extension)", field(body, "type"), field(body, "name")),
+        "dnat" | "snat" => {
+            let port = body.get("port").map(|p| format!(":{}", shown(p))).unwrap_or_default();
+            format!("{kind} to {}{port}", shown(body.get("addr").unwrap_or(&Value::Null)))
+        }
+        "limit" => format!("limit rate {}/{}", shown(body.get("rate").unwrap_or(&Value::Null)), field(body, "per")),
+        "set" => format!("{} @{}", field(body, "op"), field(body, "set").trim_start_matches('@')),
+        other => other.to_string(),
+    }
+}
+
+/// An expression as nft prints it, roughly: `iifname`, `ip saddr`,
+/// `10.77.0.0/24`, `{ established, related }`.
+fn shown(e: &Value) -> String {
+    match e {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => String::new(),
+        Value::Array(list) => list.iter().map(shown).collect::<Vec<_>>().join(","),
+        Value::Object(o) => {
+            let Some((kind, body)) = o.iter().next() else { return String::new() };
+            match kind.as_str() {
+                "meta" => field(body, "key"),
+                "payload" if body.get("protocol").is_some() => format!("{} {}", field(body, "protocol"), field(body, "field")),
+                "ct" => format!("ct {}", field(body, "key")),
+                "prefix" => {
+                    format!("{}/{}", shown(body.get("addr").unwrap_or(&Value::Null)), shown(body.get("len").unwrap_or(&Value::Null)))
+                }
+                "range" => body.as_array().map(|r| r.iter().map(shown).collect::<Vec<_>>().join("-")).unwrap_or_default(),
+                "set" => match body {
+                    Value::Array(list) => format!("{{ {} }}", list.iter().map(shown).collect::<Vec<_>>().join(", ")),
+                    one => shown(one),
+                },
+                "&" | "|" | "^" => {
+                    body.as_array().map(|r| r.iter().map(shown).collect::<Vec<_>>().join(&format!(" {kind} "))).unwrap_or_default()
+                }
+                other => other.to_string(),
+            }
+        }
+    }
+}
+
+/// Where a wick table stands on the machine, before a plan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Loaded {
+    /// Neither loaded nor written.
+    #[default]
+    Absent,
+    /// Loaded, and its file is there.
+    Loaded,
+    /// Its file is there, but the table is not loaded (a restart with
+    /// nothing loading it at boot).
+    FileOnly,
+    /// Loaded, but its file is missing: an undo could not put it back.
+    WithoutFile,
+}
+
+/// Where this table stands: from the ruleset and its file's text.
+pub fn loaded(ruleset: &Ruleset, own: &OwnTable, file: Option<&str>) -> Loaded {
+    match (ruleset.has_table(FAMILY, own.name), file.is_some()) {
+        (true, true) => Loaded::Loaded,
+        (true, false) => Loaded::WithoutFile,
+        (false, true) => Loaded::FileOnly,
+        (false, false) => Loaded::Absent,
+    }
+}
+
+/// Why a plan for this table cannot be undone exactly, if it cannot: the
+/// table is loaded but wick has no file for it.
+pub fn cannot_undo(own: &OwnTable, now: Loaded) -> Option<Problem> {
+    (now == Loaded::WithoutFile).then(|| {
+        Problem::general(format!(
+            "{} is loaded, but its file {} is missing, so an undo could not put it back as it is. Put the file back, or remove the table by hand (nft delete table {FAMILY} {}), then plan again.",
+            own.shown(),
+            own.file,
+            own.name
+        ))
+    })
+}
+
+/// The longest rule comment wick writes (nftables keeps at most 128 bytes
+/// of a comment).
+pub const LONGEST_COMMENT: usize = 120;
+
+/// One chain of a wick table, written rule by rule, each rule with the
+/// reason for it as its comment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewChain {
+    name: &'static str,
+    head: String,
+    rules: Vec<String>,
+}
+
+impl NewChain {
+    /// `head` is the base chain line without its `;` ends, as nft reads it:
+    /// `type filter hook input priority filter; policy drop`.
+    pub fn new(name: &'static str, head: &str) -> NewChain {
+        NewChain { name, head: head.to_string(), rules: Vec::new() }
+    }
+
+    /// Add one rule, built only from checked values, and why it is there,
+    /// in plain words. The reason loses `"`, `\` and control characters and
+    /// is cut to [`LONGEST_COMMENT`], so it cannot end the comment early.
+    pub fn rule(&mut self, rule: &str, why: &str) {
+        let why: String =
+            why.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect::<String>().chars().take(LONGEST_COMMENT).collect();
+        self.rules.push(format!("{rule} comment \"{why}\""));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// The chain as it goes inside its table's braces.
+    pub fn text(&self) -> String {
+        let mut text = format!("\tchain {} {{\n\t\t{};\n", self.name, self.head);
+        for rule in &self.rules {
+            text.push_str(&format!("\t\t{rule}\n"));
+        }
+        text.push_str("\t}\n");
+        text
+    }
+}
+
+/// The whole file for one table: a header, the two lines that make
+/// `nft -f` replace only this table, and the table. `body` is what goes
+/// inside the table's braces, one line per declaration or rule.
+pub fn table_text(own: &OwnTable, job_title: &str, body: &str) -> String {
+    let name = own.name;
+    format!(
+        "# Written by wick-router ({job_title}). wickd rewrites this file; change it on the {job_title} page.\n\
+         # nft -f reads it as one transaction: the next two lines remove only this table, the block builds it again.\n\
+         table {FAMILY} {name}\n\
+         delete table {FAMILY} {name}\n\
+         table {FAMILY} {name} {{\n{body}}}\n"
+    )
+}
+
+/// The two steps that put a table's new text in place.
+///
+/// 1. Write a scratch copy and check it with `nft -c -f` (it loads
+///    nothing). A failing check stops the plan before anything changed.
+/// 2. Write the live file and load it with `nft -f`: one transaction that
+///    replaces only this table. Undo: the applier puts the old file back
+///    first, then the old table is loaded again from it, or, when no table
+///    was loaded before, the new one is removed (`nft destroy table`).
+pub fn load(own: &OwnTable, text: &str, now: Loaded, says: &str, notice: &str) -> Vec<Step> {
+    let check = Step::new(format!("Check the new rules for {} with nft, without loading them", own.shown()))
+        .run(Command::write_file(own.check_file, text))
+        .run(Command::program("nft", &["-c", "-f", own.check_file]));
+    let step = Step::new(says).run(Command::write_file(own.file, text)).run(Command::program("nft", &["-f", own.file]));
+    let step = match now {
+        Loaded::Loaded => step.undo(Command::program("nft", &["-f", own.file])),
+        Loaded::Absent | Loaded::FileOnly | Loaded::WithoutFile => step.undo(destroy(own)),
+    };
+    vec![check, step.notice(notice)]
+}
+
+/// The step that removes a table and its file. Undo: the applier puts the
+/// file back, then the table is loaded from it again (if it was loaded).
+pub fn unload(own: &OwnTable, now: Loaded, says: &str, notice: &str) -> Vec<Step> {
+    let step = Step::new(says).run(destroy(own)).run(Command::remove_file(own.file)).notice(notice);
+    match now {
+        Loaded::Loaded => vec![step.undo(Command::program("nft", &["-f", own.file]))],
+        Loaded::FileOnly | Loaded::WithoutFile => vec![step],
+        Loaded::Absent => Vec::new(),
+    }
+}
+
+/// `nft destroy table inet <name>`: removes it, and does not fail when it
+/// is already gone.
+fn destroy(own: &OwnTable) -> Command {
+    Command::program("nft", &["destroy", "table", FAMILY, own.name])
+}
+
+/// Every rule comment in a file wick wrote, in order (`comment "..."`).
+pub fn comments_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        if let Some((_, rest)) = line.split_once("comment \"") {
+            if let Some((comment, _)) = rest.split_once('"') {
+                found.push(comment.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// What differs between a wick table as it runs and its file, in a
+/// sentence; `None` when they agree. Every rule wick writes has a comment,
+/// so a rule added by hand (no comment) or one removed shows up here.
+pub fn drift(ruleset: &Ruleset, own: &OwnTable, file: Option<&str>) -> Option<String> {
+    let running: Vec<&Rule> = ruleset.rules_of(FAMILY, own.name).collect();
+    match (ruleset.has_table(FAMILY, own.name), file) {
+        (false, None) => None,
+        (true, None) => Some(format!("{} is loaded, but its file {} is missing.", own.shown(), own.file)),
+        (false, Some(_)) => Some(format!(
+            "The file {} is there, but its table is not loaded: after a restart nothing loaded it (see \"Loaded at boot\").",
+            own.file
+        )),
+        (true, Some(text)) => {
+            let mut wanted = comments_in(text);
+            let mut have: Vec<String> = running.iter().filter_map(|r| r.comment.clone()).collect();
+            wanted.sort();
+            have.sort();
+            let unmarked = running.iter().filter(|r| r.comment.is_none()).count();
+            if wanted == have && unmarked == 0 {
+                None
+            } else {
+                Some(format!(
+                    "{} runs {} rules, but its file has {}: someone changed the running table by hand. Applying again puts the file's rules back.",
+                    own.shown(),
+                    running.len(),
+                    wanted.len()
+                ))
+            }
+        }
+    }
+}
+
+/// What a firewall way knows about its own table after a look: the whole
+/// ruleset, its file, where the table stands, whether it drifted, and
+/// whether it loads at boot. Every firewall way asks the same three looks
+/// ([`table_looks`]) and reads them with [`see_table`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableState {
+    /// `None` when `nft -j list ruleset` could not be read (no root).
+    pub ruleset: Option<Ruleset>,
+    pub file: Option<String>,
+    pub loaded: Loaded,
+    pub drift: Option<String>,
+    pub at_boot: bool,
+    /// What could not be read, in sentences.
+    pub notes: Vec<String>,
+}
+
+impl TableState {
+    /// Is the table loaded in the kernel now?
+    pub fn running(&self) -> bool {
+        matches!(self.loaded, Loaded::Loaded | Loaded::WithoutFile)
+    }
+}
+
+/// The three looks every firewall way asks about its own table.
+pub fn table_looks(own: &OwnTable) -> Vec<Look> {
+    vec![ruleset(), Look::file(own.file), Look::file(BOOT_FILE)]
+}
+
+/// Read the answers to [`table_looks`].
+pub fn see_table(own: &OwnTable, answers: &wick_core::Answers) -> TableState {
+    use wick_core::Answer;
+    let mut state = TableState::default();
+    match answers.get(&ruleset()) {
+        Some(Answer::Text(text)) => match parse_ruleset(text) {
+            Ok(ruleset) => state.ruleset = Some(ruleset),
+            Err(why) => state.notes.push(why),
+        },
+        Some(Answer::Failed(why)) => state.notes.push(format!("The running firewall rules could not be read (it needs root): {why}")),
+        _ => {}
+    }
+    match answers.get(&Look::file(own.file)) {
+        Some(Answer::Text(text)) => state.file = Some(text.clone()),
+        Some(Answer::Failed(why)) => state.notes.push(format!("{} could not be read: {why}", own.file)),
+        _ => {}
+    }
+    state.at_boot = loads_at_boot(answers.text(&Look::file(BOOT_FILE)));
+    if let Some(ruleset) = &state.ruleset {
+        state.loaded = loaded(ruleset, own, state.file.as_deref());
+        state.drift = drift(ruleset, own, state.file.as_deref());
+    }
+    state
+}
+
+/// Why no plan for this table can be made now, if none can: the running
+/// rules could not be read (so an undo could not be exact), or the table is
+/// loaded without its file.
+pub fn plan_problems(own: &OwnTable, state: &TableState) -> Vec<Problem> {
+    if state.ruleset.is_none() {
+        return vec![Problem::general(format!(
+            "The running firewall rules could not be read (nft -j list ruleset needs root), so a change to {} could not be undone exactly. Nothing can be planned until wickd can read them.",
+            own.shown()
+        ))];
+    }
+    cannot_undo(own, state.loaded).into_iter().collect()
+}
+
+/// The plan that makes the table hold `text`: nothing when it already does
+/// (same file, loaded, no drift), else [`load`].
+pub fn plan_load(own: &OwnTable, state: &TableState, text: &str, says: &str, notice: &str) -> wick_core::Plan {
+    if state.file.as_deref() == Some(text) && state.loaded == Loaded::Loaded && state.drift.is_none() {
+        return wick_core::Plan::empty();
+    }
+    wick_core::Plan::new(load(own, text, state.loaded, says, notice))
+}
+
+/// The plan that removes the table: nothing when there is none.
+pub fn plan_unload(own: &OwnTable, state: &TableState, says: &str, notice: &str) -> wick_core::Plan {
+    wick_core::Plan::new(unload(own, state.loaded, says, notice))
+}
+
+/// Does the boot file load wick's tables (holds [`BOOT_LINE`])?
+pub fn loads_at_boot(boot_file: Option<&str>) -> bool {
+    boot_file.is_some_and(|text| text.lines().map(str::trim).any(|line| line == BOOT_LINE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::programs::fixture;
+
+    const TEST: OwnTable =
+        OwnTable { name: "wick_test", file: "/etc/wick/nftables/wick_test.nft", check_file: "/etc/wick/nftables/wick_test.check" };
+
+    fn board() -> Ruleset {
+        parse_ruleset(&fixture("nft-ruleset.json")).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_boards_ruleset_reads_with_every_table() {
+        let r = board();
+        assert_eq!(r.version.as_deref(), Some("1.0.9"));
+        let names: Vec<String> = r.tables.iter().map(|t| format!("{} {}", t.family, t.name)).collect();
+        assert_eq!(names, ["ip nm-shared-br-wick", "ip filter", "ip nat", "ip6 filter"]);
+        let forward = r.chains.iter().find(|c| c.table == "nm-shared-br-wick" && c.name == "filter_forward");
+        assert!(forward.is_some_and(|c| c.hook.as_deref() == Some("forward") && c.priority == Some(0)));
+    }
+
+    #[test]
+    fn foreign_tables_say_who_made_them() {
+        let foreign = board().foreign();
+        let by: Vec<&str> = foreign.iter().map(|f| f.made_by.as_str()).collect();
+        assert_eq!(
+            by,
+            [
+                "NetworkManager's shared mode",
+                "Docker and Tailscale (iptables, nft backend)",
+                "Docker and Tailscale (iptables, nft backend)",
+                "Tailscale (iptables, nft backend)"
+            ]
+        );
+        assert_eq!(foreign[0].refusals, 2, "NetworkManager rejects what is not the bridge's own");
+        assert!(foreign[0].hooks.contains(&"forward (filter, policy accept)".to_string()));
+    }
+
+    #[test]
+    fn networkmanager_turns_away_new_connections_into_its_bridge() {
+        let r = board();
+        assert_eq!(r.refuses_new_into("br-wick").as_deref(), Some("table ip nm-shared-br-wick"));
+        assert_eq!(r.refuses_new_into("docker0"), None);
+    }
+
+    #[test]
+    fn masquerades_are_found_with_their_source() {
+        let found = board().masquerades();
+        assert!(found.iter().any(|m| m.table == "nm-shared-br-wick" && m.source.as_deref() == Some("10.77.0.0/24")));
+        assert!(found.iter().any(|m| m.table == "nat" && m.source.as_deref() == Some("172.17.0.0/16")));
+    }
+
+    #[test]
+    fn a_rule_reads_like_nft_prints_it() {
+        let r = board();
+        let shown: Vec<String> = r.rules_of("ip", "nm-shared-br-wick").map(Rule::shown).collect();
+        assert_eq!(shown[0], "ip saddr 10.77.0.0/24 ip daddr != 10.77.0.0/24 masquerade");
+        assert_eq!(shown[1], "ip daddr 10.77.0.0/24 oifname br-wick ct state { established, related } accept");
+        assert_eq!(shown[5], "oifname br-wick reject");
+        assert!(r.interfaces_in("ip", "filter").contains(&"docker0".to_string()));
+        let set = parse_ruleset(
+            r#"{"nftables": [{"rule": {"family": "inet", "table": "t", "chain": "c", "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": {"set": ["br-wick", "br-guest"]}}}]}}]}"#,
+        )
+        .unwrap_or_default();
+        assert_eq!(set.interfaces_in("inet", "t"), ["br-wick", "br-guest"], "names inside a set count one by one");
+    }
+
+    #[test]
+    fn output_that_is_not_json_is_a_sentence_not_a_crash() {
+        assert!(parse_ruleset("Error: Could not process rule: Operation not permitted").is_err_and(|e| e.starts_with("Could not read")));
+        assert!(parse_ruleset("{}").is_err());
+    }
+
+    #[test]
+    fn set_elements_keep_their_counters() {
+        let text = r#"{"nftables": [{"set": {"family": "inet", "table": "wick_usage", "name": "sent4", "type": "ipv4_addr", "handle": 2, "size": 1024, "flags": ["dynamic"], "elem": [{"elem": {"val": "10.77.0.203", "counter": {"packets": 12, "bytes": 3456}}}, "10.77.0.9"]}}]}"#;
+        let r = parse_ruleset(text).unwrap_or_default();
+        let set = r.set("inet", "wick_usage", "sent4").map(|s| s.elements.clone()).unwrap_or_default();
+        assert_eq!(set[0], Element { value: "10.77.0.203".into(), packets: Some(12), bytes: Some(3456) });
+        assert_eq!(set[1].bytes, None);
+    }
+
+    #[test]
+    fn loading_checks_a_scratch_copy_first_then_replaces_the_table_in_one_step() {
+        let text = table_text(&TEST, "Test", "\tchain input {\n\t}\n");
+        assert!(text.contains("table inet wick_test\ndelete table inet wick_test\ntable inet wick_test {\n"));
+        let steps = load(&TEST, &text, Loaded::Absent, "Load it", "nothing");
+        let shown = |s: &Step| s.commands.iter().map(Command::short).collect::<Vec<_>>();
+        assert_eq!(
+            shown(&steps[0]),
+            ["write /etc/wick/nftables/wick_test.check (8 lines)", "nft -c -f /etc/wick/nftables/wick_test.check"]
+        );
+        assert!(steps[0].undo.is_empty(), "a check changes nothing; the applier removes the scratch copy");
+        assert_eq!(shown(&steps[1]), ["write /etc/wick/nftables/wick_test.nft (8 lines)", "nft -f /etc/wick/nftables/wick_test.nft"]);
+        assert_eq!(steps[1].undo[0].shown(), "nft destroy table inet wick_test", "no table before: undo removes it");
+        let again = load(&TEST, &text, Loaded::Loaded, "Load it", "nothing");
+        assert_eq!(again[1].undo[0].shown(), "nft -f /etc/wick/nftables/wick_test.nft", "a table before: undo loads the old file again");
+    }
+
+    #[test]
+    fn unloading_removes_the_table_and_its_file_and_undo_loads_it_back() {
+        let steps = unload(&TEST, Loaded::Loaded, "Remove it", "nothing");
+        let commands: Vec<String> = steps[0].commands.iter().map(Command::shown).collect();
+        assert_eq!(commands, ["nft destroy table inet wick_test", "remove /etc/wick/nftables/wick_test.nft"]);
+        assert_eq!(steps[0].undo[0].shown(), "nft -f /etc/wick/nftables/wick_test.nft");
+        assert!(unload(&TEST, Loaded::Absent, "Remove it", "nothing").is_empty());
+    }
+
+    #[test]
+    fn a_loaded_table_without_its_file_cannot_be_undone_exactly() {
+        let r = parse_ruleset(r#"{"nftables": [{"table": {"family": "inet", "name": "wick_test", "handle": 1}}]}"#).unwrap_or_default();
+        let now = loaded(&r, &TEST, None);
+        assert_eq!(now, Loaded::WithoutFile);
+        assert!(cannot_undo(&TEST, now).is_some_and(|p| p.says.contains("missing")));
+        assert_eq!(cannot_undo(&TEST, Loaded::Loaded), None);
+    }
+
+    #[test]
+    fn a_rule_added_by_hand_is_drift() {
+        let file = table_text(&TEST, "Test", "\tchain input {\n\t\tiifname \"lo\" accept comment \"itself\"\n\t}\n");
+        let running = |extra: &str| {
+            parse_ruleset(&format!(
+                r#"{{"nftables": [{{"table": {{"family": "inet", "name": "wick_test"}}}}, {{"rule": {{"family": "inet", "table": "wick_test", "chain": "input", "expr": [{{"accept": null}}], "comment": "itself"}}}}{extra}]}}"#
+            ))
+            .unwrap_or_default()
+        };
+        assert_eq!(drift(&running(""), &TEST, Some(&file)), None);
+        let by_hand = running(r#", {"rule": {"family": "inet", "table": "wick_test", "chain": "input", "expr": [{"accept": null}]}}"#);
+        assert!(drift(&by_hand, &TEST, Some(&file)).is_some_and(|d| d.contains("runs 2 rules, but its file has 1")));
+        assert!(drift(&Ruleset::default(), &TEST, Some(&file)).is_some_and(|d| d.contains("not loaded")));
+    }
+
+    #[test]
+    fn a_rules_reason_can_never_end_its_comment_early() {
+        let mut chain = NewChain::new("input", "type filter hook input priority filter; policy drop");
+        chain.rule("iifname \"lo\" accept", "say \"hi\"\\\n accept");
+        assert_eq!(chain.text(), "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"lo\" accept comment \"say hi accept\"\n\t}\n");
+        assert_eq!(comments_in(&chain.text()), ["say hi accept"]);
+    }
+
+    #[test]
+    fn the_boot_file_must_hold_the_exact_include_line() {
+        assert!(loads_at_boot(Some("#!/usr/sbin/nft -f\nflush ruleset\ninclude \"/etc/wick/nftables/*.nft\"\n")));
+        assert!(!loads_at_boot(Some("# include \"/etc/wick/nftables/*.nft\"\n")));
+        assert!(!loads_at_boot(None));
+    }
+}

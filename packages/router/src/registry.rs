@@ -10,11 +10,24 @@
 use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
-use crate::jobs::{address_pool, devices, road_map, wireless_network};
+use crate::jobs::{
+    access_rules, address_pool, address_sharing, devices, door_forwarding, gatekeeper, guest_network, road_map, usage, wireless_network,
+};
 
 /// Every built job, each with its ways, in the order the overview lists them.
 pub fn built() -> Vec<Concept> {
-    vec![wireless_network::concept(), address_pool::concept(), road_map::concept(), devices::concept()]
+    vec![
+        wireless_network::concept(),
+        address_pool::concept(),
+        road_map::concept(),
+        devices::concept(),
+        gatekeeper::concept(),
+        door_forwarding::concept(),
+        address_sharing::concept(),
+        access_rules::concept(),
+        usage::concept(),
+        guest_network::concept(),
+    ]
 }
 
 /// Jobs that are planned but not written yet. Plain title first, expert
@@ -45,14 +58,6 @@ pub const PLANNED: &[About] = &[
         "policy routing (ip rule, tables, fwmark)",
         "Pick a different road map by who is sending or what kind of traffic it is.",
     ),
-    About::planned("gatekeeper", "Gatekeeper", "firewall (zones, nftables)", "Decides which traffic may come in, go out, or pass through."),
-    About::planned("address-sharing", "Address sharing", "NAT, masquerade", "Many home devices share the uplink's one address."),
-    About::planned(
-        "door-forwarding",
-        "Door forwarding",
-        "port forwarding, DNAT, DMZ",
-        "A knock on one of the router's doors from outside is passed to one home device.",
-    ),
     About::planned("tunnel", "Tunnel", "VPN (WireGuard)", "A private, encrypted road between two places over the internet."),
     About::planned(
         "traffic-shaping",
@@ -78,18 +83,11 @@ pub const PLANNED: &[About] = &[
         "local services, reverse proxy, dynamic DNS",
         "Give a service at home a name and a way to reach it.",
     ),
-    About::planned("usage", "Usage", "bandwidth accounting", "How much each device or link sent and received."),
     About::planned(
         "schedules",
         "Schedules",
         "cron, access-restriction times",
         "Do something at set times (Wi-Fi off at night, a device off the internet at bedtime).",
-    ),
-    About::planned(
-        "access-rules",
-        "Access rules",
-        "per-device internet access (MAC/IP rules)",
-        "Which devices may use the internet, and when.",
     ),
     About::planned("diagnostics", "Diagnostics", "ping, traceroute, DNS lookup", "Tools to find out where a connection breaks."),
     About::planned(
@@ -97,12 +95,6 @@ pub const PLANNED: &[About] = &[
         "System",
         "hostname, time/NTP, status, logs, reboot",
         "The router's own housekeeping: its name, the time, how it is feeling, what happened.",
-    ),
-    About::planned(
-        "guest-network",
-        "Guest network",
-        "isolated SSID on its own subnet and zone",
-        "Visitors get the internet, but not the family's computers or the router's settings.",
     ),
     About::planned(
         "ipv6",

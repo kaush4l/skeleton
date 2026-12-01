@@ -41,6 +41,10 @@ const RECORDED: &[(&[&str], &str)] = &[
         include_str!("../fixtures/board/nmcli-wick-lan.txt"),
     ),
     (&["nmcli", "--version"], include_str!("../fixtures/board/nmcli-version.txt")),
+    (&["nft", "-j", "list", "ruleset"], include_str!("../fixtures/board/nft-ruleset.json")),
+    (&["ss", "-H", "-t", "-u", "-a", "-n", "-p"], include_str!("../fixtures/board/ss-tuanp.txt")),
+    (&["ip", "-j", "-s", "link"], include_str!("../fixtures/board/ip-link-stats.json")),
+    (&["timedatectl", "show"], include_str!("../fixtures/board/timedatectl.txt")),
 ];
 
 /// Files the pretend board starts with.
