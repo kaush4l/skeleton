@@ -1469,6 +1469,7 @@ fn colour_tokens(t: &Theme) -> String {
         ("glow-1", t.glows[0]),
         ("glow-2", t.glows[1]),
         ("glow-3", t.glows[2]),
+        ("warning-tint", t.warning_tint),
     ] {
         let name = if name == "shadow" { "shadow".to_string() } else { format!("{name}-rgb") };
         css.push_str(&format!("--{name}:{};", colour.channels()));
@@ -1483,8 +1484,9 @@ fn colour_tokens(t: &Theme) -> String {
         ));
     }
     css.push_str(&format!(
-        "--glow:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
+        "--glow:{};--banner-tint:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
         t.glow,
+        t.banner_tint,
         (theme::BADGE_TINT * 100.0).round(),
         t.rim_alpha,
         t.hairline_alpha
@@ -2191,6 +2193,16 @@ mod tests {
             assert!(cell.contains(wanted), "a cell's code has {wanted}: {cell}");
         }
         assert!(rules_for("tbody th pre").contains("font-weight: 600"), "a row's name reads as a name");
+    }
+
+    /// UX-17: a warning banner is tinted with a clear amber over the solid
+    /// surface (not the dark warning text colour, which turns grey), with a
+    /// card's shadow while it sits in the page.
+    #[test]
+    fn a_warning_banner_keeps_its_hue() {
+        assert!(rules_for("aside.banners > .card:has(.badge.warning)").contains("--tint: var(--warning-tint-rgb)"));
+        assert!(rules_for("aside.banners > .card").contains("var(--banner-tint)"));
+        assert!(stylesheet().contains(&format!("--warning-tint-rgb:{};", ThemeName::Light.tokens().warning_tint.channels())));
     }
 
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never

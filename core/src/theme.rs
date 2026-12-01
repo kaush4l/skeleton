@@ -165,6 +165,11 @@ pub struct Theme {
     pub control: Rgb,
     /// A switch that is on: its track.
     pub on: Rgb,
+    /// The clear amber a warning banner is tinted with (`banner_tint` of it
+    /// over the surface: a little more by night, so it stays amber). Not
+    /// the warning's text colour: a dark brown tint turns grey.
+    pub warning_tint: Rgb,
+    pub banner_tint: f64,
     /// Status colours: text and tint of a badge.
     pub ok: Rgb,
     pub warning: Rgb,
@@ -451,6 +456,8 @@ pub static LIGHT: Theme = Theme {
     border: Rgb(0xd5, 0xd9, 0xe2),
     control: Rgb(0x6c, 0x73, 0x80),
     on: Rgb(0x15, 0x80, 0x3d),
+    warning_tint: Rgb(245, 158, 11),
+    banner_tint: 0.14,
     ok: Rgb(0x0d, 0x6a, 0x33),
     warning: Rgb(0x8a, 0x43, 0x00),
     problem: Rgb(0xa8, 0x20, 0x1a),
@@ -482,6 +489,8 @@ pub static DARK: Theme = Theme {
     border: Rgb(0x33, 0x37, 0x42),
     control: Rgb(0x7d, 0x84, 0x94),
     on: Rgb(0x30, 0xc1, 0x5c),
+    warning_tint: Rgb(251, 191, 36),
+    banner_tint: 0.16,
     ok: Rgb(0x4a, 0xde, 0x80),
     warning: Rgb(0xfb, 0xbf, 0x24),
     problem: Rgb(0xff, 0x8a, 0x80),
@@ -632,6 +641,21 @@ mod tests {
                 let pills: Vec<Rgb> = cards.iter().map(|c| colour.over(BADGE_TINT, *c)).collect();
                 let (ratio, pill) = worst(colour, &pills);
                 assert!(ratio >= TEXT_CONTRAST, "{} {name} badge on {}: {ratio:.2}", theme.name.label(), pill.hex());
+            }
+        }
+    }
+
+    /// UX-17: a warning banner keeps its hue (an amber, not a grey), and
+    /// every text colour reads on it.
+    #[test]
+    fn a_warning_banner_is_amber_and_its_words_read() {
+        for theme in [&LIGHT, &DARK] {
+            let fill = theme.warning_tint.over(theme.banner_tint, theme.surface);
+            let Rgb(red, _, blue) = fill;
+            assert!(i32::from(red) - i32::from(blue) >= 25, "{} banner {} keeps its hue", theme.name.label(), fill.hex());
+            for (name, colour) in [("text", theme.text), ("muted", theme.muted), ("accent", theme.accent)] {
+                let ratio = colour.contrast(fill);
+                assert!(ratio >= TEXT_CONTRAST, "{} {name} on the banner {}: {ratio:.2}", theme.name.label(), fill.hex());
             }
         }
     }

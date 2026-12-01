@@ -1239,12 +1239,15 @@ table.diff th.will { color: var(--ok) }
    tinted by its badge. */
 
 aside.banners { display: grid; gap: 10px }
+/* Banners: a flat tint of their colour over the solid surface (a warning
+   is a clear amber, not the dark warning text colour, which turns grey),
+   an edge of the same hue, a card's shadow. */
 aside.banners > .card {
   --tint: var(--accent-rgb);
-  --card-edge: rgb(var(--tint) / .32);
-  background: linear-gradient(135deg, rgb(var(--tint) / .13), rgb(var(--tint) / .04) 60%), var(--card-sheen), var(--card-fill);
+  --card-edge: rgb(var(--tint) / .42);
+  background: linear-gradient(rgb(var(--tint) / var(--banner-tint)), rgb(var(--tint) / var(--banner-tint))), var(--surface);
 }
-aside.banners > .card:has(.badge.warning) { --tint: var(--warning-rgb) }
+aside.banners > .card:has(.badge.warning) { --tint: var(--warning-tint-rgb) }
 aside.banners > .card:has(.badge.problem) { --tint: var(--problem-rgb) }
 aside.banners > .card:has(.badge.ok) { --tint: var(--ok-rgb) }
 aside.banners .row > p { flex: 1 1 18em }
@@ -1482,7 +1485,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   /* What waits for you stays in sight while you read the page: then it
      floats, so it is glass. */
   aside.banners:has(form) { position: sticky; top: var(--sticky-top); z-index: 15 }
-  aside.banners:has(form) > .card { --card-fill: var(--bar-fill); --card-filter: var(--bar-filter); --card-shadow: var(--float-shadow) }
+  aside.banners:has(form) > .card { --card-shadow: var(--float-shadow) }
 }
 
 /* From 1024 px Simple's menu is a sticky glass rail at the left of the page. */
