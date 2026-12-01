@@ -2062,7 +2062,9 @@ mod tests {
         for wanted in ["position: sticky", "top: var(--sticky-top)", "display: block"] {
             assert!(rail.contains(wanted), "the menu rail has {wanted}: {rail}");
         }
-        assert!(rules_for(".frame.simple").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
+        // The rail's column only where there is a rail (a page with no
+        // menu, such as the live speeds, keeps the whole width: UX-24).
+        assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
     }
 
     /// UX-14, UI-15: layout and theme is a sheet in the top layer (a
@@ -2340,6 +2342,16 @@ mod tests {
         assert!(rules_for("dl.metrics .metric").contains("min-block-size: 104px"));
         let term = rules_for("dl.metrics dt small");
         assert!(term.contains("white-space: nowrap") && term.contains("text-overflow: ellipsis"), "{term}");
+    }
+
+    /// UX-24: the live speeds' pace is one track of equal segments that
+    /// scrolls rather than wrapping.
+    #[test]
+    fn the_pace_stays_one_line() {
+        let pace = rules_for(".pace").replace(' ', "");
+        for part in ["grid-auto-flow:column", "grid-auto-columns:1fr", "overflow-x:auto"] {
+            assert!(pace.contains(part), "{part}: {pace}");
+        }
     }
 
     /// UX-5: the bar floats with the same gap all round, its ends on the
