@@ -388,7 +388,12 @@ mod tests {
         let started = if at_boot {
             Lifecycle::start_at_boot(machine, settings, journal, pending, layouts, rules)
         } else {
-            Lifecycle::start(machine, settings, journal, pending, layouts, rules)
+            // A wickd that served: every job adopted, as it does in the
+            // background once it listens (BD-06).
+            Lifecycle::start(machine, settings, journal, pending, layouts, rules).map(|mut life| {
+                while life.adopt_one() {}
+                life
+            })
         };
         started.unwrap_or_else(|why| panic!("{why}"))
     }
@@ -550,6 +555,7 @@ mod tests {
         let machine = Box::new(WithQueues(Simulated::new()));
         let started = Lifecycle::start(machine, folder.join("settings"), Journal::in_memory(), pending, layouts, rules);
         let mut life = started.unwrap_or_else(|why| panic!("{why}"));
+        while life.adopt_one() {}
         let typed = typed(&[("upload_kbit", "9000"), ("download_kbit", "45000")]);
         let plan = life.propose("traffic-shaping", &typed, Actor::Owner, Duration::from_secs(1)).unwrap_or_default();
         let applied = life.apply(&plan, Actor::Owner, Duration::from_secs(2));

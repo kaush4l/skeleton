@@ -60,8 +60,10 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
     };
     let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
     let pending = Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
-    let life = Lifecycle::start(Box::new(Simulated::new()), folder.join("settings"), Journal::in_memory(), pending, layouts, rules)
+    let mut life = Lifecycle::start(Box::new(Simulated::new()), folder.join("settings"), Journal::in_memory(), pending, layouts, rules)
         .unwrap_or_else(|why| panic!("{why}"));
+    // As wickd does in the background once it listens (BD-06).
+    while life.adopt_one() {}
     let limits = Limits {
         idle: Duration::from_secs(600),
         longest: Duration::from_secs(3600),

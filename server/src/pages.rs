@@ -1303,7 +1303,11 @@ mod tests {
             without_wicks_firewall: true,
         };
         match Lifecycle::start(Box::new(Simulated::new()), folder.join("settings"), Journal::in_memory(), pending, layouts, rules) {
-            Ok(life) => Test { life, folder },
+            Ok(mut life) => {
+                // As wickd does in the background once it listens (BD-06).
+                while life.adopt_one() {}
+                Test { life, folder }
+            }
             Err(why) => panic!("start failed: {why}"),
         }
     }

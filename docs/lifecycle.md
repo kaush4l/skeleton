@@ -93,6 +93,8 @@ Read what the machine is doing now, through the active way. Only the questions t
 | Who | Function | File |
 |---|---|---|
 | server | `Lifecycle::look`, `Lifecycle::screen_with`: reuse a look younger than look_cache_seconds, or look again; draw the page | `server/src/lifecycle.rs` |
+| server | `Lifecycle::adopt_one`: on a first start, a job with no settings file is adopted from what runs when it is first looked at, or by the next call once wickd listens: nothing is asked of the machine before it serves (BD-06) | `server/src/lifecycle.rs` |
+| server | `adopt_in_background`: once wickd listens, adopt the jobs a first start left, one job per turn of the lock | `server/src/main.rs` |
 | server | `look_first`: before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time | `server/src/main.rs` |
 | server | `Lifecycle::order_look`, `Lifecycle::take_look`: a copy of the job looks with nothing locked; its answers are handed back to the job (dropped if the settings changed meanwhile) | `server/src/lifecycle.rs` |
 | router | `Concept::look`: ask the active way's questions, in rounds (at most LOOK_ROUNDS) | `packages/router/src/concept.rs` |
@@ -167,7 +169,7 @@ The owner has a short time to press Keep. Without it, every step is undone, newe
 |---|---|---|
 | server | `Lifecycle::keep`, `Lifecycle::undo`, `Lifecycle::tick`: Keep saves the settings and removes the record, or undoes the change if it cannot; Undo; the deadline | `server/src/lifecycle.rs` |
 | server | `Lifecycle::finish_keep`: save the settings; a kept schedules plan becomes the lines' approvals (a kept restore changes no kept settings: each job's own plan uses its restored file) | `server/src/lifecycle.rs` |
-| server | `tick_forever`: tell the lifecycle the time once a second, then run any due timetable line and sum the wrong passwords of a minute that is over | `server/src/main.rs` |
+| server | `tick_forever`: tell the lifecycle the time once a second, then run any due timetable line and sum the wrong passwords of a minute that is over; once a minute, put back what a watched job kept and the kernel lost (boot::put_back_watched: traffic shaping's queues on a new ppp0) | `server/src/main.rs` |
 | core | `Keeper::handle`: Keep in time, Undo, or Tick past the keep window's deadline | `core/src/keep.rs` |
 | router | `applier::undo`, `applier::recover`: newest step first, files back before undo commands; after a crash or a panic, from the record | `packages/router/src/applier.rs` |
 

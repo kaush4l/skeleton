@@ -94,6 +94,20 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Look,
         Part::Server,
+        &["Lifecycle::adopt_one"],
+        "on a first start, a job with no settings file is adopted from what runs when it is first looked at, or by the next call once wickd listens: nothing is asked of the machine before it serves (BD-06)",
+        SERVER_LIFECYCLE,
+    ),
+    spot(
+        Stage::Look,
+        Part::Server,
+        &["adopt_in_background"],
+        "once wickd listens, adopt the jobs a first start left, one job per turn of the lock",
+        SERVER_MAIN,
+    ),
+    spot(
+        Stage::Look,
+        Part::Server,
         &["look_first"],
         "before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time",
         SERVER_MAIN,
@@ -286,7 +300,7 @@ pub const PLACES: &[Spot] = &[
         "save the settings; a kept schedules plan becomes the lines' approvals (a kept restore changes no kept settings: each job's own plan uses its restored file)",
         SERVER_LIFECYCLE,
     ),
-    spot(Stage::Keep, Part::Server, &["tick_forever"], "tell the lifecycle the time once a second, then run any due timetable line and sum the wrong passwords of a minute that is over", SERVER_MAIN),
+    spot(Stage::Keep, Part::Server, &["tick_forever"], "tell the lifecycle the time once a second, then run any due timetable line and sum the wrong passwords of a minute that is over; once a minute, put back what a watched job kept and the kernel lost (boot::put_back_watched: traffic shaping's queues on a new ppp0)", SERVER_MAIN),
     spot(Stage::Keep, Part::Core, &["Keeper::handle"], "Keep in time, Undo, or Tick past the keep window's deadline", CORE_KEEP),
     spot(
         Stage::Keep,

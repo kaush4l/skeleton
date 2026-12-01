@@ -659,6 +659,7 @@ mod tests {
         let board = Box::new(wick_router::simulated::Simulated::new());
         let journal = wick_router::journal::Journal::in_memory();
         let mut life = Lifecycle::start(board, folder.join("settings"), journal, pending, layouts, rules).unwrap_or_else(|e| panic!("{e}"));
+        while life.adopt_one() {}
         let now = Duration::from_secs(1);
         let typed = vec![("channel".to_string(), "36".to_string())];
         let plan = life.propose("wireless-network", &typed, Actor::Owner, now).unwrap_or_default();

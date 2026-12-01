@@ -571,6 +571,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     actix_web::rt::System::new().block_on(async move {
         actix_web::rt::spawn(tick_forever(wick.clone()));
         actix_web::rt::spawn(health::health_forever(wick.clone()));
+        actix_web::rt::spawn(adopt_in_background(wick.clone()));
         let shared = wick.clone();
         let mut server = HttpServer::new(move || app(shared.clone(), request_limit))
             .on_connect(move |io, extensions| slots.on_connect(io, extensions))
@@ -620,6 +621,24 @@ fn app(
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))
         .route("/mcp", web::delete().to(mcp::not_allowed))
+}
+
+/// On a first start, adopt every job that has no settings file yet, one
+/// job per turn of the lock, once wickd listens (BD-06): a page asked for
+/// meanwhile adopts its own job at once and waits for one other at most.
+async fn adopt_in_background(wick: web::Data<Wick>) {
+    let started = std::time::Instant::now();
+    let mut adopted = 0;
+    loop {
+        let wick = wick.clone();
+        match web::block(move || wick.life().adopt_one()).await {
+            Ok(true) => adopted += 1,
+            _ => break,
+        }
+    }
+    if adopted > 0 {
+        wick.note(&format!("first start: {adopted} jobs adopted from the machine in the background in {:?}", started.elapsed()));
+    }
 }
 
 /// Tell the lifecycle the time once a second, so a change nobody kept is
@@ -888,23 +907,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
         let count = |looks: &std::sync::Arc<std::sync::atomic::AtomicUsize>| looks.load(std::sync::atomic::Ordering::Relaxed);
+        // (jobs, looks before serving, its time, looks to adopt the rest in
+        // the background, their time)
         let start_once = || {
             let looks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let machine = Box::new(Counting(wick_router::simulated::Simulated::new(), looks.clone()));
             let config = Config::load(&folder).unwrap_or_else(|e| panic!("{e}"));
             let prepared = Prepared { settings: folder.clone(), state: folder.join("state"), mode: Mode::Observe, config, machine };
             let started = std::time::Instant::now();
-            let life = start_prepared(prepared, For::Serving).map(|s| s.life.concepts().len()).unwrap_or_else(|e| panic!("{e}"));
-            (life, count(&looks), started.elapsed())
+            let mut life = start_prepared(prepared, For::Serving).map(|s| s.life).unwrap_or_else(|e| panic!("{e}"));
+            let (before, took) = (count(&looks), started.elapsed());
+            let waiting = life.waiting_to_adopt();
+            if waiting > 0 {
+                // A page asked for first adopts its own job at once.
+                life.look("wireless-network", Duration::ZERO);
+                assert_eq!(life.waiting_to_adopt(), waiting - 1);
+            }
+            let background = std::time::Instant::now();
+            while life.adopt_one() {}
+            (life.concepts().len(), before, took, count(&looks) - before, background.elapsed())
         };
-        let (jobs, first, first_took) = start_once();
-        let (_, later, later_took) = start_once();
+        let (jobs, first, first_took, adopting, adopting_took) = start_once();
+        let (_, later, later_took, again, _) = start_once();
         eprintln!(
-            "start-up: first start {first} looks ({first_took:?} on the simulated board), later starts {later} looks ({later_took:?})"
+            "start-up: first start {first} looks before serving ({first_took:?} on the simulated board), then {adopting} looks to adopt every job ({adopting_took:?}, after listening); later starts {later} looks ({later_took:?})"
         );
         assert_eq!(jobs, registry::built().len());
-        assert!(first >= jobs, "the first start adopts every job: {first} looks");
-        assert_eq!(later, 0, "with every settings file in place, start-up asks the machine nothing");
+        assert_eq!(first, 0, "the first start asks the machine nothing before it serves (BD-06)");
+        assert!(adopting >= jobs, "every job is adopted once wickd listens: {adopting} looks");
+        assert_eq!((later, again), (0, 0), "with every settings file in place, start-up asks the machine nothing");
         let listener = open_listeners(&["127.0.0.1:0".parse().unwrap_or_else(|e| panic!("{e}"))]).unwrap_or_else(|e| panic!("{e}"));
         assert!(listener[0].local_addr().is_ok(), "a listener is open before start_prepared runs");
         let _ = std::fs::remove_dir_all(&folder);

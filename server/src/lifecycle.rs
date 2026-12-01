@@ -270,6 +270,11 @@ pub struct Lifecycle {
     /// Whether wick's guard ran when the pages last asked, and when that
     /// was ([`Lifecycle::guard_banner`]); forgotten after every change.
     guard_seen: Option<(Duration, Result<bool, String>)>,
+    /// Jobs with no settings file yet (a first start), not adopted yet:
+    /// each is adopted from the machine the first time it is looked at, or
+    /// in the background once wickd listens ([`Lifecycle::adopt_one`]), so
+    /// the first start asks the machine nothing before it serves (BD-06).
+    unadopted: Vec<String>,
 }
 
 /// How long the pages reuse "wick's guard runs" (or not) before reading
@@ -356,6 +361,7 @@ impl Lifecycle {
             schedule_note: None,
             left_out: Vec::new(),
             guard_seen: None,
+            unadopted: Vec::new(),
         };
         let recovery = applier::recover(
             life.machine.as_ref(),
@@ -375,6 +381,7 @@ impl Lifecycle {
         }
         let machine = life.machine.as_ref();
         let mut left_out = Vec::new();
+        let mut unadopted = Vec::new();
         for concept in &mut life.concepts {
             concept.probe(&|thing| machine.has(thing));
             let id = concept.about().id;
@@ -385,19 +392,52 @@ impl Lifecycle {
             });
             match (read, loading) {
                 (Ok(true), _) | (Ok(false), Loading::AtBoot) => {}
-                (Ok(false), Loading::Strict) => {
-                    concept.adopt(&mut |way, look| machine.look(way, look));
-                    if let Err(why) = write_private(&path, &concept.settings()) {
-                        eprintln!("wickd: {why} The adopted settings for {id} are kept in memory only.");
-                    }
-                }
+                // Adopted later, when first looked at or in the background
+                // (BD-06): nothing is asked of the machine before wickd
+                // listens.
+                (Ok(false), Loading::Strict) => unadopted.push(id.to_string()),
                 (Err(why), Loading::Strict) => return Err(why),
                 (Err(why), Loading::AtBoot) => left_out.push((id.to_string(), why)),
             }
         }
         life.left_out = left_out;
+        life.unadopted = unadopted;
         let _ = life.journal.note("-", "wickd started");
         Ok(life)
+    }
+
+    /// Adopt one job that has no settings file yet from what runs on the
+    /// machine, and keep the adopted settings, so nothing changes until the
+    /// owner changes it. Nothing when it was adopted or loaded already.
+    fn adopt_now(&mut self, id: &str) {
+        let Some(at) = self.unadopted.iter().position(|u| u == id) else { return };
+        self.unadopted.remove(at);
+        let machine = self.machine.as_ref();
+        let Some(concept) = self.concepts.iter_mut().find(|c| c.about().id == id) else { return };
+        concept.adopt(&mut |way, look| machine.look(way, look));
+        let path = self.settings_dir.join(format!("{id}.json"));
+        if let Err(why) = write_private(&path, &concept.settings()) {
+            eprintln!("wickd: {why} The adopted settings for {id} are kept in memory only.");
+        }
+    }
+
+    /// Adopt the next job that has no settings file yet: wickd calls this
+    /// in the background once it listens, one job per call, so a page asked
+    /// for meanwhile waits for one job at most. `false` when none is left.
+    pub fn adopt_one(&mut self) -> bool {
+        match self.unadopted.first().cloned() {
+            Some(id) => {
+                self.adopt_now(&id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// How many jobs still wait to be adopted (a first start only).
+    #[cfg(test)]
+    pub fn waiting_to_adopt(&self) -> usize {
+        self.unadopted.len()
     }
 
     /// The jobs a start at boot left out, each with why its settings file
@@ -529,6 +569,7 @@ impl Lifecycle {
     /// look-cache parameter, or (for a caller that did not look first) a
     /// fresh look made here, while the caller holds the lifecycle.
     pub fn look(&mut self, id: &str, now: Duration) -> Option<Answers> {
+        self.adopt_now(id);
         if let Some(cached) = self.looked.get_mut(id) {
             if cached.handed || now.saturating_sub(cached.when) < self.rules.look_cache {
                 cached.handed = false;
@@ -548,6 +589,10 @@ impl Lifecycle {
     /// ways missing, so it asks exactly the questions the job would.
     pub fn order_look(&self, id: &str, now: Duration) -> Option<LookOrder> {
         if self.looked.get(id).is_some_and(|c| c.handed || now.saturating_sub(c.when) < self.rules.look_cache) {
+            return None;
+        }
+        // Not adopted yet: the look under the lock adopts it first.
+        if self.unadopted.iter().any(|u| u == id) {
             return None;
         }
         let concept = self.concept(id)?;
@@ -1089,7 +1134,11 @@ mod tests {
         let pending = Pending::in_file(folder.join("state/pending-apply.json"), LIMIT);
         let layouts = wick_router::layout::built_in(&registry::all_ids()).unwrap_or_default();
         match Lifecycle::start(machine, folder.join("settings"), Journal::in_memory(), pending, layouts, rules) {
-            Ok(life) => Test { life, folder },
+            Ok(mut life) => {
+                // As wickd does in the background once it listens (BD-06).
+                while life.adopt_one() {}
+                Test { life, folder }
+            }
             Err(why) => panic!("start failed: {why}"),
         }
     }
@@ -1197,6 +1246,22 @@ mod tests {
     #[test]
     fn the_first_start_adopts_and_saves_every_jobs_settings_owner_only() {
         use std::os::unix::fs::PermissionsExt;
+        let folder = folder("adopt-lazily");
+        let layouts = wick_router::layout::built_in(&registry::all_ids()).unwrap_or_default();
+        let raw = Lifecycle::start(
+            Box::new(Simulated::new()),
+            folder.join("settings"),
+            Journal::in_memory(),
+            Pending::nowhere(),
+            layouts,
+            rules(Mode::Observe),
+        );
+        let Ok(mut raw) = raw else { panic!("start failed") };
+        assert_eq!(raw.waiting_to_adopt(), registry::built().len(), "nothing is asked of the machine before wickd listens (BD-06)");
+        assert!(!folder.join("settings/wireless-network.json").exists());
+        raw.look("wireless-network", secs(1));
+        assert!(folder.join("settings/wireless-network.json").exists(), "a job looked at is adopted at once");
+        let _ = std::fs::remove_dir_all(&folder);
         let t = start("adopt", Mode::Observe, Simulated::new());
         let file = t.folder.join("settings/wireless-network.json");
         let text = std::fs::read_to_string(&file).unwrap_or_default();
