@@ -53,7 +53,9 @@
 //!   copy of the job with the same settings, the copy looks with no lock
 //!   held ([`LookOrder::run`]), and [`Lifecycle::take_look`] gives the
 //!   answers back to the job, which reads them without running anything.
-//!   Only a caller that did not look first looks while holding the lock.
+//!   A look ordered before a change was applied, kept or undone is dropped
+//!   when it comes back (research RQ-M2). Only a caller that did not look
+//!   first looks while holding the lock.
 //! - **Plans belong to the token that proposed them** (docs/judging
 //!   WB2-09): an agent may apply only a plan its own token proposed, and
 //!   keep or undo only a change its own token applied.
@@ -241,6 +243,8 @@ const HANDED_LOOK_WAIT: Duration = Duration::from_secs(30);
 pub struct LookOrder {
     copy: Concept,
     machine: Arc<dyn Machine>,
+    /// Which forgetting of looks it was ordered after ([`Lifecycle::forget_looks`]).
+    generation: u64,
 }
 
 /// What a look outside the lock read: the answers, and the settings they
@@ -249,6 +253,7 @@ pub struct Looked {
     job: String,
     settings: String,
     answers: Answers,
+    generation: u64,
 }
 
 impl LookOrder {
@@ -257,7 +262,7 @@ impl LookOrder {
     pub fn run(mut self) -> Looked {
         let machine = self.machine;
         let answers = self.copy.look(&mut |way, look| machine.look(way, look));
-        Looked { job: self.copy.about().id.to_string(), settings: self.copy.settings(), answers }
+        Looked { job: self.copy.about().id.to_string(), settings: self.copy.settings(), answers, generation: self.generation }
     }
 }
 
@@ -266,6 +271,11 @@ pub struct Lifecycle {
     concepts: Vec<Concept>,
     layouts: Vec<Layout>,
     looked: BTreeMap<String, Cached>,
+    /// How many times every look was forgotten (after each change): a look
+    /// ordered before the latest forgetting read the machine as it was
+    /// before that change, so [`Lifecycle::take_look`] drops it (research
+    /// RQ-M2). The settings alone cannot tell: they change only on Keep.
+    looks_forgotten: u64,
     journal: Journal,
     pending: Pending,
     keeper: Keeper,
@@ -365,6 +375,7 @@ impl Lifecycle {
             concepts: registry::built(),
             layouts,
             looked: BTreeMap::new(),
+            looks_forgotten: 0,
             journal,
             pending,
             keeper,
@@ -621,14 +632,18 @@ impl Lifecycle {
         let mut copy = registry::built().into_iter().find(|c| c.about().id == id)?;
         copy.probe(&|thing| !missing.contains(thing));
         copy.load(&concept.settings()).ok()?;
-        Some(LookOrder { copy, machine: Arc::clone(&self.machine) })
+        Some(LookOrder { copy, machine: Arc::clone(&self.machine), generation: self.looks_forgotten })
     }
 
     /// Give a look made outside the lock back to its job. The job reads the
     /// recorded answers (nothing runs on the machine), and the next
     /// [`Lifecycle::look`] of this job uses them. Answers read for settings
-    /// that changed in the meantime are dropped.
+    /// that changed in the meantime, or ordered before a change was
+    /// applied, kept or undone, are dropped.
     pub fn take_look(&mut self, looked: Looked, now: Duration) {
+        if looked.generation != self.looks_forgotten {
+            return;
+        }
         let Some(concept) = self.concepts.iter_mut().find(|c| c.about().id == looked.job) else { return };
         if concept.settings() != looked.settings {
             return;
@@ -846,6 +861,7 @@ impl Lifecycle {
     /// next page reads the machine again.
     fn forget_looks(&mut self) {
         self.looked.clear();
+        self.looks_forgotten = self.looks_forgotten.wrapping_add(1);
         self.guard_seen = None;
     }
 
@@ -1983,5 +1999,19 @@ mod tests {
             panic!("the job looks")
         };
         assert!(Arc::ptr_eq(&first, &second), "both pages hold the same answers");
+    }
+
+    /// Research RQ-M2: a look ordered before an apply and handed back after
+    /// it read the machine as it was before the change: it is dropped,
+    /// though the job's settings (saved only on Keep) did not change.
+    #[test]
+    fn a_look_ordered_before_an_apply_is_not_used_after_it() {
+        let mut t = start("look-then-apply", Mode::Apply, Simulated::new());
+        let Some(order) = t.life.order_look("wireless-network", secs(1)) else { panic!("a look is needed") };
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+        let before_the_change = order.run();
+        t.life.take_look(before_the_change, secs(3));
+        assert!(!t.life.looked.contains_key("wireless-network"), "the next page reads the machine again");
     }
 }
