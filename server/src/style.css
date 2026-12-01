@@ -859,11 +859,13 @@ details.fold[open] > summary { margin-bottom: 4px }
 .column > details.fold > summary::before { color: var(--muted) }
 .column > details.fold[open] > .card { margin-bottom: var(--gap-md) }
 
-/* A job's numbers: tiles with the plain name, the expert term in small
-   print, and the value large; good or bad news colours the value. */
+/* A job's numbers: tiles of one size, with the plain name, the expert term
+   in small print on one line, and the value large at the bottom; good or
+   bad news colours the value. */
 dl.metrics {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+  grid-auto-rows: 1fr;
   gap: 8px;
   margin: 2px 0;
 }
@@ -871,16 +873,17 @@ dl.metrics .metric {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  padding: 11px 13px 12px;
+  min-block-size: 104px;
+  padding: 10px 13px;
   border-radius: var(--field-radius);
   corner-shape: var(--corner);
   background: var(--tile-fill);
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 dl.metrics dt { font-size: var(--small); font-weight: 600; color: var(--text); line-height: 1.3; letter-spacing: var(--small-tracking) }
-dl.metrics dt small { display: block; font-size: var(--caption); font-weight: 400; letter-spacing: var(--caption-tracking); color: var(--muted) }
+dl.metrics dt small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--caption); font-weight: 400; letter-spacing: var(--caption-tracking); color: var(--muted) }
 dl.metrics dd {
   margin: 0;
   font-size: var(--heading-lg);
@@ -892,8 +895,10 @@ dl.metrics dd {
 }
 dl.metrics .ok dd { color: var(--ok) }
 dl.metrics .problem dd { color: var(--problem) }
-/* A number nobody could read yet: quiet words, an amber edge. */
-dl.metrics .warning dd { color: var(--muted); font-size: var(--small); font-weight: 500; letter-spacing: 0; line-height: 1.35 }
+/* A number nobody could read yet: a quiet dash, an amber dot; its words
+   stay for screen readers, and why is written once under the tiles. */
+dl.metrics .warning dd { font-size: 0 }
+dl.metrics .warning dd::before { content: "—" / ""; font-size: var(--heading-lg); color: var(--muted) }
 dl.metrics .metric:is(.ok, .problem, .warning) dt::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }

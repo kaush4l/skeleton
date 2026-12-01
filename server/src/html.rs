@@ -231,20 +231,28 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
 /// its value with the unit. Good or bad news is a class on the group
 /// (`ok`, `problem`, `warning` for a number nobody could read); the value's
 /// own words say it too ("up", "not known: ..."), so colour is never the
-/// only sign.
+/// only sign. A number nobody could read shows a dash (its words stay for
+/// screen readers), and why is said once under the tiles, with their names.
 fn metrics(items: &[wick_core::Metric], out: &mut String) {
     out.push_str("<dl class=\"metrics\">");
+    let mut unknown: Vec<(&str, Vec<&str>)> = Vec::new();
     for metric in items {
+        if let wick_core::metric::Reading::Unknown(why) = &metric.reading {
+            match unknown.iter_mut().find(|(reason, _)| reason == why) {
+                Some((_, names)) => names.push(&metric.plain),
+                None => unknown.push((why, vec![&metric.plain])),
+            }
+        }
+        let (status, term, plain, value) =
+            (status_class(metric.status()), escape(&metric.term), escape(&metric.plain), escape(&metric.reading.text()));
         out.push_str(&format!(
-            "<div class=\"metric {}\"><dt title=\"{}\">{} <small>{}</small></dt><dd>{}</dd></div>",
-            status_class(metric.status()),
-            escape(&metric.term),
-            escape(&metric.plain),
-            escape(&metric.term),
-            escape(&metric.reading.text())
+            "<div class=\"metric {status}\"><dt title=\"{term}\">{plain} <small>{term}</small></dt><dd>{value}</dd></div>"
         ));
     }
     out.push_str("</dl>");
+    for (why, names) in unknown {
+        out.push_str(&format!("<p class=\"muted\">— {}: not known: {}</p>", escape(&names.join(", ")), escape(why)));
+    }
 }
 
 fn children_in(class: &str, children: &[Node<Action>], pen: &mut Pen, out: &mut String) {
@@ -2312,6 +2320,26 @@ mod tests {
         let words = rules_for("main .column:not(.card *) > :is(h1, p)").replace(' ', "");
         assert!(words.contains("margin-inline:calc(var(--card-pad)+1px)"), "{words}");
         assert!(rules_for("main .column:not(.card *) > .row").replace(' ', "").contains("padding-inline:calc(var(--card-pad)+1px)"));
+    }
+
+    /// UX-23: a tile is one size and holds one figure: a number nobody
+    /// could read is a dash (its words stay for screen readers), and why
+    /// is said once under the tiles, with the tiles it is about.
+    #[test]
+    fn a_tile_holds_one_figure_and_says_why_under_the_tiles() {
+        use wick_core::metric::{Metric, Reading};
+        let root = |name: &str| Metric::new(name, name, "term", Reading::Unknown("it needs root".into()));
+        let tiles = Node::Metrics { items: vec![root("Channel"), root("Width"), Metric::new("up", "Up", "link state", Reading::Count(3))] };
+        let out = draw_page(&tiles);
+        assert!(out.contains("<dd>not known: it needs root</dd>"), "{out}");
+        assert!(out.ends_with("</dl><p class=\"muted\">— Channel, Width: not known: it needs root</p>"), "{out}");
+        let unknown = rules_for("dl.metrics .warning dd");
+        assert!(unknown.contains("font-size: 0"), "{unknown}");
+        assert!(rules_for("dl.metrics .warning dd::before").contains("content: \"—\" / \"\""));
+        assert!(rules_for("dl.metrics").contains("grid-auto-rows: 1fr"));
+        assert!(rules_for("dl.metrics .metric").contains("min-block-size: 104px"));
+        let term = rules_for("dl.metrics dt small");
+        assert!(term.contains("white-space: nowrap") && term.contains("text-overflow: ellipsis"), "{term}");
     }
 
     /// UX-5: the bar floats with the same gap all round, its ends on the
