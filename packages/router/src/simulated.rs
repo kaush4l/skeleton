@@ -27,9 +27,10 @@
 //! Two pretend boards: [`Simulated::new`] is the recorded board exactly,
 //! for tests; [`Simulated::showcase`] adds a little synthetic state so every
 //! page can show a plan from outside (the server's `--machine simulated`
-//! should use it): one fixed address (the printer), and answers to the
+//! should use it): one fixed address (the printer), answers to the
 //! diagnostics tools (ping, tracepath, a name lookup) for any place, each
-//! saying it is synthetic in its first line.
+//! saying it is synthetic in its first line, and `modinfo`'s answer for the
+//! queue modules traffic shaping needs (a made-up kernel version).
 //!
 //! It checks every request against the asking way's declaration, like
 //! the real machine (see `machine.rs`), so a plan that would be refused on
@@ -208,6 +209,14 @@ const SHOWCASE_FILES: &[(&str, &str)] = &[(
 /// none.
 const NOT_RECORDED_FOLDERS: &[&str] = &["/sys/class/leds", "/sys/class/thermal"];
 
+/// The queue modules a stock Ubuntu 24.04 kernel ships (linux-modules),
+/// which the showcase's `modinfo -F filename` answers for (round-4 LN-6:
+/// `modinfo` was not recorded on the board).
+const SHOWCASE_MODULES: &[&str] = &["sch_cake", "sch_htb", "sch_fq_codel", "ifb", "act_mirred", "cls_matchall"];
+
+/// Where the showcase says a module's file is: a made-up kernel version.
+const SHOWCASE_MODULE_FOLDER: &str = "/lib/modules/6.8.0-synthetic/kernel/net/sched";
+
 /// The round trip the showcase's ping reports, in milliseconds (made up).
 const SHOWCASE_PING_MS: &str = "12.4";
 
@@ -317,7 +326,8 @@ impl Simulated {
 
     /// The showcase's answer to a diagnostics tool, for any place:
     /// `ping -n -c <n> -w <s> [-I <if>] -- <place>`, `tracepath -n -m <hops>
-    /// -- <place>`, `resolvectl query --legend=no -- <name>`.
+    /// -- <place>`, `resolvectl query --legend=no -- <name>`; and to
+    /// `modinfo -F filename <module>` for the queue modules.
     fn tool_answer(&self, program: &str, args: &[String]) -> Option<String> {
         if !self.tools_answer {
             return None;
@@ -339,6 +349,11 @@ impl Simulated {
             )),
             ("resolvectl", ["query", "--legend=no", "--", name]) => {
                 Some(format!("{name}: {SHOWCASE_ANSWER}                      -- link: wlx020000000a90\n"))
+            }
+            // modinfo prints only the path; the kernel version in it says
+            // it is synthetic.
+            ("modinfo", ["-F", "filename", module]) if SHOWCASE_MODULES.contains(module) => {
+                Some(format!("{SHOWCASE_MODULE_FOLDER}/{module}.ko.zst\n"))
             }
             _ => None,
         }
@@ -894,6 +909,18 @@ mod tests {
         let files = backup.metrics().into_iter().find(|m| m.id == "settings_files").map(|m| format!("{:?}", m.reading));
         let _ = std::fs::remove_dir_all(&folder);
         assert!(files.is_some_and(|f| f.contains('1')), "one job file found");
+    }
+
+    /// LN-6: `modinfo` was not recorded, so traffic shaping could not
+    /// tell whether the kernel has its queues; the showcase answers for
+    /// the modules a stock Ubuntu 24.04 kernel ships, and a plan is made.
+    #[test]
+    fn on_the_showcase_traffic_shaping_can_be_planned() {
+        let board = Simulated::showcase();
+        let shaping = held(&board, crate::jobs::traffic_shaping::concept());
+        let proposal = shaping.propose(&[("upload_kbit".to_string(), "20000".to_string())]);
+        assert!(proposal.is_ready() && !proposal.plan().is_empty(), "{:?}", proposal.problems());
+        assert!(!page_words(&shaping).contains("could not tell"), "{}", page_words(&shaping));
     }
 
     #[test]

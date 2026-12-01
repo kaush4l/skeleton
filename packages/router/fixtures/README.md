@@ -130,6 +130,7 @@ Two answers come from `simulated.rs` itself, not from a file here:
 | `/etc/passwd` | a synthetic note, `root` and `ubuntu` (the first user of Ubuntu's images), so the lab can plan SSH keys; not the board's accounts |
 | `nft -j list ruleset` after a plan | the recorded ruleset with each table a plan loaded (`nft -f`) in place of any recorded one of its name: its chains with type, hook, priority and policy, its sets, each rule with its comment and no statements except the masquerade lines (round-4 UI-4) |
 | `systemctl show -p ActiveState --value <unit>` after a plan | `active` once a plan started, restarted or enabled it with `--now`, `inactive` once a plan stopped or disabled it with `--now`; otherwise the recorded answer |
+| `modinfo -F filename <module>` (the showcase only) | `/lib/modules/6.8.0-synthetic/kernel/net/sched/<module>.ko.zst` for the queue modules a stock Ubuntu 24.04 kernel ships (`sch_cake`, `sch_htb`, `sch_fq_codel`, `ifb`, `act_mirred`, `cls_matchall`); the kernel version is made up, `modinfo` was not recorded (round-4 LN-6) |
 | a file under `/etc/wick` | with `Simulated::with_settings`, the file of that name in wickd's settings folder on the laptop (read only; plans still write to memory) |
 
 ## Hand-written answers inside tests
