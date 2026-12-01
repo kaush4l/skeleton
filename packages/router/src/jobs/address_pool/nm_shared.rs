@@ -985,6 +985,40 @@ mod tests {
         assert!(!all.contains("wick-lan"), "br-wick and its leases are not touched");
     }
 
+    /// The names fixer's checker over the pool's files in the shared folder
+    /// (round-3 NW3-03): every network's dnsmasq reads the options file and
+    /// the no-pool drop-in as this way writes them, and each takes every
+    /// line, because each line names its network's tag.
+    #[test]
+    fn every_file_the_pool_puts_in_the_shared_folder_is_one_each_networks_dnsmasq_takes() {
+        use crate::programs::dnsmasq_conf::{network_problems, Network};
+        let typed = "br-guest dns 10.78.0.1,192.0.2.53\nbr-wick ntp 10.77.0.5\nbr-wick boot pxelinux.0 nas 10.77.0.5";
+        let proposal = propose(&with_guest(None), &[("options", typed)]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let mut files: Vec<(String, String)> = proposal
+            .plan()
+            .steps
+            .iter()
+            .flat_map(|step| &step.commands)
+            .filter_map(|command| match command {
+                Command::WriteFile { path, content, .. } if path.starts_with("/etc/NetworkManager/dnsmasq-shared.d/") => {
+                    Some((path.clone(), content.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(files.len(), 1, "the options file: {files:?}");
+        files.push((dnsmasq::no_pool("br-wick"), dnsmasq::no_pool_text("br-wick")));
+        let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+        let address = |text: &str| text.parse().map_or_else(|_| Vec::new(), |a| vec![a]);
+        for network in [
+            Network { bridge: "br-wick".into(), addresses: address("10.77.0.1") },
+            Network { bridge: "br-guest".into(), addresses: address("10.78.0.1") },
+        ] {
+            assert_eq!(network_problems(&network, &files), Vec::<String>::new(), "{}", network.bridge);
+        }
+    }
+
     /// The board once the time server runs and serves the home network
     /// (synthetic: chrony is not installed on the board).
     fn serving_time(options_file: Option<&'static str>) -> Concept {
