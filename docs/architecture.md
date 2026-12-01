@@ -146,6 +146,11 @@ as the user `wick` (on a laptop:
   lookup (A43); serves HTTPS on every listener that is not loopback (A25).
 - Probes what each way **needs** (is `hostapd` installed?). A way with a need missing
   cannot be active; its job's page says what to install instead of breaking.
+- Opens its listeners first, then loads every job's kept settings. On a first start a
+  job with no settings file is adopted from what runs the first time it is looked at,
+  or in the background once wickd listens, so nothing is asked of the machine before
+  it serves (A92). Once a minute while it runs, a watched job's lost work is put back
+  from its kept settings (A101: traffic shaping on a new `ppp0`).
 - Default mode is `observe`: pages, plans and MCP all work, but Apply is switched
   off and says why. The owner turns on `apply` in `wickd.json` when they trust it.
 

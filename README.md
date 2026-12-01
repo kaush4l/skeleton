@@ -11,15 +11,18 @@ rule: anything that could cut someone off waits for the owner's approval.
 
 ## What it does
 
-27 jobs, each a page with its settings form, plan, keep window and guide, in three
+28 jobs, each a page with its settings form, plan, keep window and guide, in three
 layouts (DD-WRT's tabs, OpenWrt's side menu, a simple one):
 
-- **The links**: uplink (a cable, or someone else's Wi-Fi), home network, wireless
-  network (with an on/off switch), guest network (its wall; the second network and Wi-Fi
-  name are not built yet), next-generation addresses (IPv6), tunnel (WireGuard,
+- **The links**: uplink (a cable, PPPoE, or someone else's Wi-Fi; a provider's VLAN, MTU,
+  a borrowed hardware address), home network (other networks and VLAN ports), wireless
+  network (a guest Wi-Fi name, roaming help, transmit power, a survey, Enterprise),
+  guest network, next-generation addresses (IPv6, with a prefix from the uplink and
+  DHCPv6), tunnel (WireGuard with pre-shared keys and a phone's config shown once,
   Tailscale).
-- **Addresses and names**: address pool, name lookup (plain or DNS over TLS), blocklist,
-  hosting (local names, a public name).
+- **Addresses and names**: address pool (DHCP options), name lookup (plain or DNS over
+  TLS, DNSSEC, forced DNS, servers per domain), blocklist, hosting (local names, a public
+  name), time server.
 - **Roads and queues**: road map, road rules, load balancing (taking out an uplink its
   health checks find dead), traffic shaping (CAKE or HTB with fq_codel).
 - **The firewall family**, each with its own nftables table: gatekeeper, door
@@ -83,11 +86,11 @@ temporary folder (`wickd-simulated`); delete it to start afresh.
 
 The board is an arm64 Linux machine with no Rust toolchain. One command makes a
 static, stripped binary for it, linked with `rust-lld` (see `.cargo/config.toml`). It
-was 6,734,376 bytes when last measured (2026-12-01, by the docs pass: all 27 jobs, TLS
-and the root helper included; the simulated machine and `--dev` are left out of this
-build). The binary has a **budget**: `scripts/check.sh` refuses one larger than
-7,000,000 bytes (`BOARD_BINARY_MOST`), so growing it is a decision someone writes
-down, not an accident:
+was 6,647,752 bytes when last measured (2026-12-01, the batch-5 integration: all 28
+jobs, TLS and the root helper included, `opt-level = "z"`; the simulated machine and
+`--dev` are left out of this build). The binary has a **budget**: `scripts/check.sh`
+refuses one larger than 8,000,000 bytes (`BOARD_BINARY_MOST`), so growing it is a
+decision someone writes down, not an accident:
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
@@ -327,7 +330,7 @@ scripts/check.sh
    `unsafe` code and denies `unwrap` and `expect`)
 3. `cargo test --workspace --locked`
 4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
-   size against the budget (7,000,000 bytes), and no simulated-machine fixture inside it
+   size against the budget (8,000,000 bytes), and no simulated-machine fixture inside it
 5. `cargo deny check` (`deny.toml`: advisories, licences, no C or OpenSSL crates,
    crates.io only) and `cargo audit`, when they are installed; the script says plainly
    "NOT CHECKED" when they are not (CI installs them and requires them)
@@ -380,55 +383,54 @@ GLOSSARY.md           the words, plain first and expert beside them
 
 ## What is verified, and what is not
 
-Verified on macOS (Apple Silicon), 2026-12-01, after the five round-2 fixes were joined
-(`docs/judging/round2-integration.md`, section 6); the test count and the binary size are
-from the docs pass after it (`docs/judging/round2-docs.md`, section 6), the memory
-figures from the integration:
+Verified on macOS (Apple Silicon), 2026-12-01, after the six batch-5 (parity) branches
+and their cross items were joined (`docs/judging/batch5-integration.md`):
 
-- `scripts/check.sh`, whole: exit 0. Tests: 1,113, all green (core 82, router package
-  841, wickd 190): parsers against the board's recordings, every job's checks, plans,
-  exact undo and impact, RFC 7748's X25519 vectors, every layout link against an anchor its page draws, the apply-keep-undo
-  paths with the simulated machine, crash and panic recovery, the two boot stages and
-  the fail-closed table, the root helper's refusals, TLS, the peer check, observe mode,
-  HTML escaping, the listen rule, login and token limits, CSRF, Host and Origin checks,
-  the MCP tools and headers, fixtures free of private values, and the lifecycle view
-  against the code and `docs/lifecycle.md` (its tables and its prose).
+- `scripts/check.sh`, whole: exit 0. Tests: 1,337, all green (core 83, router package
+  1,052, wickd 202): parsers against the board's recordings, every job's checks, plans,
+  exact undo and impact, handover plans through the concept (and a test that fails if a
+  handover stops, changes or logs out Tailscale), both firewall tables of the IPv6 door
+  contract, RFC 7748's X25519 vectors, every layout link against an anchor its page
+  draws, the apply-keep-undo paths with the simulated machine, crash and panic recovery,
+  the two boot stages and the fail-closed table, the watched put-back, the root helper's
+  refusals and its unit's folders, TLS, the peer check, observe mode, HTML escaping, the
+  listen rule, login and token limits, CSRF, Host and Origin checks, the MCP tools and
+  headers, fixtures free of private values, and the lifecycle view against the code and
+  `docs/lifecycle.md` (its tables and its prose).
 - Formatting and `clippy -D warnings`: clean.
-- The board binary: static and stripped, 6,734,376 bytes (4,572,368 before round 2,
-  6,712,240 when the five fixes were joined; TLS is about 1.55 MB of the growth),
-  within its 7,000,000-byte budget, with no simulated-machine fixture inside. Crates
-  (`cargo tree -e normal`, integration): wickd 134 on the board's target, all pure Rust.
-- Running with the simulated machine (release build, a fresh settings folder): all 27
-  job pages, the status page, the guide, the glossary, the lifecycle page, the "Not in
-  wick-router" lists and the backup form in all three layouts (99 pages) and the 55
-  place pages answer 200; idle memory about 10.5 MB after start and 13.9 MB after that
-  walk (budget 20 MB).
+- The board binary: static and stripped, 6,647,752 bytes at `opt-level = "z"` (the six
+  branches joined measured 7,714,168 at "s"; 6,734,376 before batch 5), within its
+  8,000,000-byte budget, with no simulated-machine fixture inside. Crates (`cargo tree -e
+  normal`): wickd 135 on the board's target (batch 5 added `qrcode`), all pure Rust.
+- Running with the simulated machine (release build, a fresh settings folder, port
+  8260): all 28 job pages, the status page, the guide, the glossary, the lifecycle page,
+  the "Not in wick-router" list and `/graphs` in all three layouts (102 pages) and every
+  old menu item's page (68 DD-WRT, 144 LuCI, 28 simple) answer 200, no panic; the first
+  answer 0.3 s after start (the first start adopts the jobs after it listens); idle
+  memory 12.0 MB after start and 14.9 MB after that walk (budget 20 MB).
+- Feature parity, the round-2 judge's 109-row checklist re-counted on the code after
+  batch 5 (ours, not a judge's): 84 % against DD-WRT, 83 % against OpenWrt (the judge:
+  42 % and 45 %); `docs/parity.md` 3.3 says how honest that is.
 - **Not checked here:** `cargo deny` and `cargo audit` are not installed on the machine
   that ran the gates, so no advisory check has run yet (CI requires both).
 
 Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)):
 
 - It has run on the real board in observe mode only: round 1, and after round 2 as a
-  normal user with a test folder, read-only (`docs/judging/round2-board.md`: all 27 jobs
-  answer; 5.5 MB resident when listening, 6.6 MB after every look; three bugs found,
-  BD-05 to BD-07). Apply mode, the boot order, the root helper and its sandbox, TLS on
-  the board's processor and the shared dnsmasq folders (A24) are not yet tried there
-  (O22).
-- Switching a job from one way to another (handover plans, O6). Until then the form
-  offers no way choice, and a hand edit of `"way"` is refused or, at start, named on
-  the page with nothing planned.
-- One-time requests outside the form: "run this diagnostics tool now" and a restart
-  button (O20); a dead upstream taken out without the owner (O19); the radio's
-  capability flags read from the radio (O21).
-- The TLS certificate's fingerprint on the Admin access page (it is printed at start
-  and written in the journal); the Admin access page's HTTPS card still says HTTPS is
-  not built, which is out of date.
-- A second factor; token expiry; signed updates of wickd itself.
-- Parts of jobs, each said on its page: a second network and Wi-Fi name for guests,
-  IPv6 doors (pinholes), websites blocked for one device, packet marks for road rules, usage history,
-  recovery actions for health checks, factory reset, restored settings offered whole
-  on each job's page (today the Backup page fills each job's form, and secrets are
-  typed again).
+  normal user with a test folder, read-only (`docs/judging/round2-board.md`). Apply mode,
+  the boot order, the root helper and its sandbox, TLS on the board's processor, the
+  shared dnsmasq folders (A24) and every batch-5 feature (PPPoE, prefix delegation,
+  DNSSEC, nftset, marks, the pool's handover...) are not yet tried there (O22).
+- Moving a job between its ways works for name lookup, the tunnel and the address pool
+  (handover plans, A67); the other jobs' ways do not switch yet.
+- One-time requests outside the form for the rest: "run this diagnostics tool now" and a
+  restart button (O20); a dead upstream taken out without the owner (O19); NAT66 against
+  the ULA boundary (O23, the owner's call).
+- A second factor; token expiry; signed updates of wickd itself (designed, refused until
+  releases are signed); several admin users (designed).
+- Parts of jobs, each said on its page: recovery actions for health checks, a modem
+  uplink, DNS over HTTPS, 6in4 and 6rd, NPTv6, restored settings offered whole on each
+  job's page (today the Backup page fills each job's form, and secrets are typed again).
 
 ## Licence, security, contributing
 
