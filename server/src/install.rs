@@ -77,6 +77,10 @@ const PROGRAM_MODE: u32 = 0o755;
 const PERMISSION_BITS: u32 = 0o7777;
 /// The end of the name a file is written under before it is moved into place.
 const BESIDE: &str = "wick-install";
+/// The end of the name a changed file is kept under before it is replaced
+/// (round-5 SEC-14), and the mode of that copy: root's only.
+const KEPT: &str = "wick-old";
+const KEPT_MODE: u32 = 0o600;
 /// The first guard's unit.
 const GUARD_UNIT: &str = "wick-first-guard.service";
 /// The units that run the wickd program and are started at install.
@@ -191,6 +195,8 @@ pub struct Facts {
 pub enum Contents {
     Text(&'static str),
     CopyOf(PathBuf),
+    /// The text a file held when install looked (a changed file, kept).
+    Kept(String),
 }
 
 /// One thing a step does to the machine.
@@ -358,14 +364,25 @@ fn binary_step(facts: &Facts) -> Step {
     Step { says, todo: Todo::Do(vec![write]) }
 }
 
-/// A shipped file, written when its text or mode differs.
+/// A shipped file, written when its text or mode differs. A file found
+/// with other text (the owner's hand, or an older wick: install cannot tell
+/// them apart) is kept beside it as `<path>.wick-old` first, and the plan
+/// says so before anything is replaced (round-5 SEC-14).
 fn file_step(facts: &Facts, file: &Shipped) -> Step {
-    let says = format!("{} (from server/systemd/{})", file.path, file.source);
-    let right = |found: &Found| found.text == file.text && found.mode == SHIPPED_FILE_MODE && found.owner == ROOT;
-    if facts.found.get(file.path).is_some_and(right) {
+    let mut says = format!("{} (from server/systemd/{})", file.path, file.source);
+    let found = facts.found.get(file.path);
+    let right = |found: &&Found| found.text == file.text && found.mode == SHIPPED_FILE_MODE && found.owner == ROOT;
+    if found.is_some_and(|f| right(&f)) {
         return Step { says, todo: Todo::Already };
     }
-    Step { says, todo: Todo::Do(vec![write_shipped(file)]) }
+    let mut actions = Vec::new();
+    if let Some(changed) = found.filter(|f| f.text != file.text) {
+        let kept = format!("{}.{KEPT}", file.path);
+        says.push_str(&format!(": the file there differs from what this wick ships, so it is kept as {kept}"));
+        actions.push(Action::Write { path: kept.into(), contents: Contents::Kept(changed.text.clone()), mode: KEPT_MODE, owner: ROOT });
+    }
+    actions.push(write_shipped(file));
+    Step { says, todo: Todo::Do(actions) }
 }
 
 fn write_shipped(file: &Shipped) -> Action {
@@ -519,6 +536,9 @@ fn action_words(action: &Action) -> String {
         Action::Run { program, args } => format!("{program} {}", args.join(" ")),
         Action::Write { path, contents: Contents::CopyOf(from), mode, .. } => {
             format!("copy {} to {} (mode {mode:04o})", from.display(), path.display())
+        }
+        Action::Write { path, contents: Contents::Kept(_), mode, .. } => {
+            format!("keep the file found there as {} (mode {mode:04o}, root's)", path.display())
         }
         Action::Write { path, mode, .. } => format!("write {} (mode {mode:04o}, root's)", path.display()),
         Action::Remove { path } => format!("remove {}", path.display()),
@@ -706,6 +726,7 @@ impl Hands for RealHands {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let bytes = match contents {
             Contents::Text(text) => text.as_bytes().to_vec(),
+            Contents::Kept(text) => text.as_bytes().to_vec(),
             Contents::CopyOf(from) => std::fs::read(from).map_err(|e| format!("could not read {}: {e}", from.display()))?,
         };
         let beside = PathBuf::from(format!("{}.{BESIDE}", path.display()));
@@ -849,6 +870,31 @@ mod tests {
         );
     }
 
+    /// SEC-14: a shipped file found changed (by the owner, or an older
+    /// wick) is kept beside it before it is replaced, and the plan says so;
+    /// a file that differs only in its mode keeps no copy.
+    #[test]
+    fn a_changed_file_is_kept_as_a_copy_and_the_plan_says_it_differs() {
+        let mut facts = installed();
+        let guard = GUARD_FILES[1];
+        facts.found.insert(guard.path.into(), Found { mode: SHIPPED_FILE_MODE, owner: ROOT, text: "# tightened by hand\n".into() });
+        let plan = plan(&facts, Wish::default());
+        let words = show(&plan);
+        assert!(words.contains("differs from what this wick ships") && words.contains("/usr/lib/wick/first-guard.nft.wick-old"), "{words}");
+        let mut hands = Recorder::default();
+        assert!(run(&plan, &mut hands).failed.is_none());
+        let kept = hands.did.iter().position(|d| d == "write /usr/lib/wick/first-guard.nft.wick-old 600");
+        let written = hands.did.iter().position(|d| d == "write /usr/lib/wick/first-guard.nft 644");
+        assert!(kept.is_some() && kept < written, "the copy is kept before the new file goes in: {:?}", hands.did);
+        let mut mode_only = installed();
+        mode_only.found.insert(guard.path.into(), Found { mode: 0o664, owner: ROOT, text: guard.text.into() });
+        assert!(!show(&plan_of(&mode_only)).contains("wick-old"), "same text, no copy");
+    }
+
+    fn plan_of(facts: &Facts) -> Plan {
+        plan(facts, Wish::default())
+    }
+
     #[test]
     fn a_changed_unit_is_written_and_only_its_service_starts_again() {
         let mut facts = installed();
@@ -858,6 +904,7 @@ mod tests {
         assert_eq!(
             commands(&plan),
             [
+                "keep the file found there as /etc/systemd/system/wickd.service.wick-old (mode 0600, root's)",
                 "write /etc/systemd/system/wickd.service (mode 0644, root's)",
                 "/usr/bin/systemctl daemon-reload",
                 "/usr/bin/systemctl restart wickd.service"

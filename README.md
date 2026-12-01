@@ -148,7 +148,8 @@ sudo -u wick wickd token --settings /etc/wick --name desk-agent   # optional: a 
 ```
 
 The steps are the ones this section used to list by hand: the group and user `wick`;
-`/etc/wick` and `/var/lib/wick` (mode 0700, `wick`'s); the program copied to
+`/etc/wick` and `/var/lib/wick` (mode 0700, `wick`'s); `/etc/wick-hosting` (mode 0700,
+root's: the public name's curl files); the program copied to
 `/usr/local/bin/wickd`, the path every unit names (unless it already is that file);
 `/usr/lib/wick` with the two first-guard files, both checked with `nft -c -f` before the
 guard is enabled; NetworkManager's drop-in
@@ -161,7 +162,11 @@ the words say what was done, what failed (in the program's own words) and what w
 tried; run it again once mended and it goes on from there. **To upgrade**, run `sudo
 ./wickd install --apply` with the newer binary: it writes only what changed and starts
 again only the helper and wickd (never a running first guard: it would load over the
-rules you kept; a changed guard file takes effect at the next boot). It never asks for,
+rules you kept; a changed guard file takes effect at the next boot). A unit, guard file or
+drop-in whose text differs from what the new binary ships (your own edit, or an older
+wick's) is kept beside it as `<file>.wick-old` (mode 0600) before it is replaced, and the
+plan says so first. Install runs every program by its full path with a clean environment,
+and never writes through a link. It never asks for,
 reads or prints the admin password or a token. Until the password is set nobody can log
 in; the pages answer on `http://127.0.0.1:8088/` (this machine only) until you put a
 `listen` address in `/etc/wick/wickd.json` (it must stay `chmod 600` and belong to
