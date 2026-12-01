@@ -791,6 +791,10 @@ fn end_words(s: &Settings, facts: &Machine, end: &Endpoint, from: bool) -> Vec<(
             .filter(|ipv6| facts.has(list, *ipv6))
             .map(|ipv6| (Some(ipv6), format!("{} {dir} @{}", if ipv6 { "ip6" } else { "ip" }, rules::set_name(list, ipv6))))
             .collect(),
+        // Both families from one line each (NW3-08); a "to" never names a
+        // device (the check refuses it).
+        Endpoint::Device(mac) if from => vec![(None, format!("ether saddr {mac}"))],
+        Endpoint::Device(_) => Vec::new(),
     }
 }
 
@@ -1938,6 +1942,21 @@ mod tests {
             forward.find(kill).unwrap_or(usize::MAX) < forward.find("ct state { established, related } accept").unwrap_or(0),
             "the kill switch stops open conversations too"
         );
+    }
+
+    /// NW3-08: a road for one device by its hardware address marks its
+    /// IPv4 and its IPv6 alike, so its kill switch leaks over neither.
+    #[test]
+    fn a_road_for_a_device_by_its_hardware_address_marks_both_families() {
+        let text = file_of(&propose(&adopted(), &[("on", "on"), ("mark_rules", "tv 02:00:00:00:00:0d any - road 1 only wg0")]));
+        let marks = text.split("chain marks").nth(1).unwrap_or_default();
+        let lines: Vec<&str> = marks.lines().filter(|l| l.contains("ether saddr 02:00:00:00:00:0d")).collect();
+        assert_eq!(lines.len(), 2, "one line per family: {marks}");
+        assert!(lines.iter().any(|l| l.contains(" ip daddr != ")) && lines.iter().any(|l| l.contains(" ip6 daddr != ")), "{lines:#?}");
+        assert!(lines.iter().all(|l| l.contains("\"br-wick\"") && !l.contains("wlx020000000a90")), "only from inside: {lines:#?}");
+        let forward = propose(&adopted(), &[("on", "on"), ("forward_rules", "x home 02:00:00:00:00:0d any - drop")]);
+        let says: Vec<&str> = forward.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().any(|s| s.contains("never where it goes")), "{says:?}");
     }
 
     #[test]

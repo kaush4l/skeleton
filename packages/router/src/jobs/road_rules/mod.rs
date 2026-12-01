@@ -404,7 +404,7 @@ fn ipv6_leaks(s: &Settings, seen: &Seen) -> Vec<Problem> {
             Problem::about(
                 "rules",
                 format!(
-                    "{}: the kill switch holds IPv4 only, but the home has public IPv6 ({home} holds an address in 2000::/3), so this device's IPv6 traffic would leave the normal way. Add the same rule for its IPv6 addresses (ipv6 ... use {} else block), or turn public IPv6 off for the home (Next-generation addresses).",
+                    "{}: the kill switch holds IPv4 only, but the home has public IPv6 ({home} holds an address in 2000::/3), so this device's IPv6 traffic would leave the normal way. Add the same rule for its IPv6 addresses (ipv6 ... use {} else block), or mark the device by its hardware address on the Gatekeeper page (Roads by port or protocol) and match mark road N here, which holds both families, or turn public IPv6 off for the home (Next-generation addresses).",
                     r.line(),
                     r.table
                 ),

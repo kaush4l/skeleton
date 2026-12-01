@@ -678,7 +678,7 @@ impl Job for Gatekeeper {
                 "forward_rules",
                 "Rules for traffic passing through",
                 "forward rules: <name> <from> <to> <tcp|udp|both|any> <ports|-> <accept|drop|reject>",
-                "Small rules on top of the zones, read in order; the first that fits decides. From and to are a zone, an address or network, @ and a list's name, or any.",
+                "Small rules on top of the zones, read in order; the first that fits decides. From and to are a zone, an address or network, @ and a list's name, or any; from may also be a device's hardware address (both its IPv4 and IPv6).",
                 FieldKind::Lines { example: "camera-out 10.77.0.20 uplink any - drop".into(), max_lines: MOST_LINES },
                 s.forward_rules.iter().map(ForwardRule::line).collect::<Vec<_>>().join("\n"),
             )
@@ -687,7 +687,7 @@ impl Job for Gatekeeper {
                 "mark_rules",
                 "Roads by port or protocol",
                 "fwmark rules (prerouting, mangle): <name> <from> <protocol> <ports|-> road <1-7> [only <interface>]",
-                "Send some traffic down another road: this puts road mark 1 to 7 on it, and a rule on the Road rules page (mark road 2) picks the road map. \"only wg0\" drops it if it would leave any other way (a kill switch).",
+                "Send some traffic down another road: this puts road mark 1 to 7 on it, and a rule on the Road rules page (mark road 2) picks the road map. \"only wg0\" drops it if it would leave any other way (a kill switch). From may be a device's hardware address (02:00:00:00:00:0d), which marks its IPv4 and IPv6 alike.",
                 FieldKind::Lines { example: "games home udp 3074-3076 road 2".into(), max_lines: MOST_LINES },
                 s.mark_rules.iter().map(MarkRule::line).collect::<Vec<_>>().join("\n"),
             )

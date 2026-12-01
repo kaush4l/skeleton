@@ -145,6 +145,11 @@ pub enum Endpoint {
     Address(Cidr),
     /// An address list (`@nvr`).
     List(Label),
+    /// One device by its hardware address (`02:00:00:00:00:0d`), for the
+    /// end traffic comes from: it matches the device's IPv4 and IPv6
+    /// alike (`ether saddr`), so a road or kill switch for it cannot leak
+    /// over the family it did not name (round-3 NW3-08).
+    Device(crate::net::Mac),
 }
 
 impl Endpoint {
@@ -154,6 +159,9 @@ impl Endpoint {
         }
         if let Some(list) = text.strip_prefix('@') {
             return Ok(Endpoint::List(Label::parse(list)?));
+        }
+        if crate::net::parse_mac(text).is_some() {
+            return Ok(Endpoint::Device(crate::net::Mac::parse(text)?));
         }
         if text.contains(['.', ':']) {
             let cidr = Cidr::parse(text).ok_or_else(|| format!("\"{}\" is not an address or a network.", shorten(text)))?;
@@ -190,6 +198,7 @@ impl fmt::Display for Endpoint {
             }
             Endpoint::Address(cidr) => write!(f, "{cidr}"),
             Endpoint::List(list) => write!(f, "@{list}"),
+            Endpoint::Device(mac) => write!(f, "{mac}"),
         }
     }
 }
@@ -589,6 +598,12 @@ pub fn check_lists(s: &Settings, seen: &Seen) -> Vec<Problem> {
             problems.push(problem("another rule has this name.".into()));
         }
         problems.extend([&rule.from, &rule.to].into_iter().filter_map(end_problem).map(problem));
+        if matches!(rule.to, Endpoint::Device(_)) {
+            problems.push(problem(
+                "a hardware address names where traffic comes from, never where it goes: write the device's address or zone as the to."
+                    .into(),
+            ));
+        }
         if rule.decision == Decision::Accept && rule.from.takes_in_the_uplink() {
             problems.push(problem("a rule may turn traffic from the uplink away, never let it in: doors in are Door forwarding's (IPv4 doors and IPv6 pinholes).".into()));
         }
