@@ -55,6 +55,45 @@ pub fn built() -> Vec<Concept> {
     ]
 }
 
+/// One built job by its id, built alone (research RQ-L2): a look's copy
+/// and the form a plan would leave need one job, not all of them. A test
+/// keeps this the same list as [`built`].
+pub fn one(id: &str) -> Option<Concept> {
+    let make: fn() -> Concept = match id {
+        "uplink" => uplink::concept,
+        "home-network" => home_network::concept,
+        "wireless-network" => wireless_network::concept,
+        "guest-network" => guest_network::concept,
+        "ipv6" => ipv6::concept,
+        "tunnel" => tunnel::concept,
+        "address-pool" => address_pool::concept,
+        "name-lookup" => name_lookup::concept,
+        "blocklist" => blocklist::concept,
+        "hosting" => hosting::concept,
+        "road-map" => road_map::concept,
+        "road-rules" => road_rules::concept,
+        "load-balancing" => load_balancing::concept,
+        "traffic-shaping" => traffic_shaping::concept,
+        "gatekeeper" => gatekeeper::concept,
+        "door-forwarding" => door_forwarding::concept,
+        "address-sharing" => address_sharing::concept,
+        "access-rules" => access_rules::concept,
+        "devices" => devices::concept,
+        "usage" => usage::concept,
+        "diagnostics" => diagnostics::concept,
+        "health-checks" => health_checks::concept,
+        "system" => system::concept,
+        "board" => board::concept,
+        "time-server" => time_server::concept,
+        "software" => software::concept,
+        "backup" => backup::concept,
+        "schedules" => schedules::concept,
+        "admin-access" => admin_access::concept,
+        _ => return None,
+    };
+    Some(make())
+}
+
 /// Jobs that are planned but not written yet. Plain title first, expert
 /// term beside it (the same words as `GLOSSARY.md`).
 pub const PLANNED: &[About] = &[];
@@ -303,6 +342,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_built_job_can_be_built_alone_by_its_id() {
+        for concept in built() {
+            let about = concept.about();
+            assert_eq!(one(about.id).map(|c| c.about()), Some(about), "{}", about.id);
+        }
+        assert!(one("no-such-job").is_none());
     }
 
     #[test]
