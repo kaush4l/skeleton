@@ -291,4 +291,31 @@ mod tests {
         assert!(!proposal.is_ready());
         assert!(proposal.plan().is_empty());
     }
+
+    /// A road typed without `out` is the road the kernel shows with its
+    /// connection named: once applied and kept, the next look plans nothing,
+    /// and removing it plans its removal.
+    #[test]
+    fn a_road_typed_without_out_once_applied_plans_nothing_again() {
+        use super::super::{parse_road, Seen, Settings};
+        use super::Iproute2;
+        use wick_core::Way;
+        let typed = parse_road("10.20.0.0/24 via 10.77.0.5 cost 10").unwrap_or_else(|e| panic!("{e}"));
+        let in_the_kernel = crate::programs::ip::Route {
+            dst: "10.20.0.0/24".into(),
+            gateway: Some("10.77.0.5".into()),
+            dev: Some("br-wick".into()),
+            protocol: Some("static".into()),
+            metric: Some(10),
+            ..Default::default()
+        };
+        let seen = Seen { routes: vec![in_the_kernel], read_v4: true, read_v6: true, ..Seen::default() };
+        let kept = Settings { roads: vec![typed], ..Settings::default() };
+        assert!(Iproute2.plan(&kept, &kept, &(), &seen, &()).is_empty(), "the kept road is planned again");
+        let removed = Iproute2.plan(&kept, &Settings::default(), &(), &seen, &());
+        assert_eq!(removed.steps.len(), 1, "removing it plans its removal");
+        let other_connection = parse_road("10.20.0.0/24 via 10.77.0.5 out eth9 cost 10").unwrap_or_else(|e| panic!("{e}"));
+        let moved = Settings { roads: vec![other_connection], ..Settings::default() };
+        assert_eq!(Iproute2.plan(&kept, &moved, &(), &seen, &()).steps.len(), 1, "a road whose connection was typed is still compared whole");
+    }
 }
