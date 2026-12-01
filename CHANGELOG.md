@@ -14,8 +14,8 @@ only (read-only), and apply mode is not yet tried there.
 
 ### The board, round 4 (2026-12-01): seven test departments, seventeen lanes of fixes
 
-Six departments and the critic of the look tested one build and filed 125 tickets; builders
-fixed them lane by lane, each joined alone with every gate after it. The ticket ids (`NET`,
+Six test departments, the critic of the look and the architect filed 125 tickets on one
+build; builders fixed them lane by lane, each joined alone with every gate after it. The ticket ids (`NET`,
 `SEC`, `BB`, `RUN`, `DOC`, `UI`, `UX`) are on [the board](docs/board/README.md), and each lane's record is in
 [docs/judging/](docs/judging/) (`b1-…`, `b2-…`, `b3-…`).
 
@@ -82,7 +82,8 @@ fixed them lane by lane, each joined alone with every gate after it. The ticket 
   (NET-6), and a service name the router's own pages answer to (K-4).
 - **A program that ends at once is answered at once**: 2.0 ms where it was 12.8 (PC-1).
 - **The documents**: the round's documents tickets, and every chapter checked key by key
-  against the code (DOC-1 to DOC-8, DOC-10 to DOC-15, DOC-17 to DOC-19, DOC-21).
+  against the code (DOC-1 to DOC-8, DOC-10 to DOC-15, DOC-17 to DOC-19, DOC-21; of these
+  DOC-4, DOC-13 and DOC-19 in part).
 
 #### Security
 
