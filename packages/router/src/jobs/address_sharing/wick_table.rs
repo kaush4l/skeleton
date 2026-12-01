@@ -14,7 +14,13 @@
 //!   current address, so a new address from the provider needs nothing);
 //! - with "Fix the packet size", an `mss` chain (forward, priority mangle)
 //!   that sets the TCP maximum segment size of new connections through the
-//!   uplink to what the route carries (`tcp option maxseg size set rt mtu`).
+//!   uplink to what the route carries (`tcp option maxseg size set rt mtu`);
+//! - rewriting rules first in `srcnat` (`ip saddr <network> oifname <uplink>
+//!   snat ip to <address>`), then each one-to-one address's way out (`ip
+//!   saddr <device> snat ip to <outside>`), before the masquerade: the first
+//!   NAT rule that matches a new conversation decides;
+//! - with one-to-one addresses, a `dstnat` chain (prerouting, priority
+//!   dstnat): `iifname <uplink> ip daddr <outside> dnat ip to <device>`.
 //!
 //! The uplinks are read from the machine: every connection a default road
 //! leaves by, in any routing table, so a second uplink waiting as a spare
@@ -104,12 +110,17 @@ impl Way<AddressSharing> for WickTable {
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, ()) {
         let home: Vec<IfName> =
             seen.networks_now.iter().filter(|(_, dev)| dev == "br-wick").filter_map(|(_, dev)| IfName::parse(dev).ok()).collect();
-        (Settings { share: facts.running(), networks: home, fix_packet_size: true }, ())
+        (Settings { share: facts.running(), networks: home, fix_packet_size: true, ..Settings::default() }, ())
     }
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Problem> {
         let mut problems = nft::plan_problems(&TABLE, facts);
-        if new.share && seen.uplinks_now.is_empty() {
+        if new.share && !seen.routes_read {
+            problems.push(Problem::about(
+                "share",
+                "The roads to the internet could not be read (ip -j route), so which connections to share through is not known. Nothing can be planned until they can.",
+            ));
+        } else if new.share && seen.uplinks_now.is_empty() {
             problems.push(Problem::about(
                 "share",
                 "No road to the internet was found (no default route), so there is no uplink to share. Connect the uplink first.",
@@ -130,6 +141,12 @@ impl Way<AddressSharing> for WickTable {
         let text = nft::table_text(&TABLE, "Address sharing", &body(new, &seen.uplinks_now));
         let mut notice =
             String::from("New conversations use the new rules at once; ones already going on keep their old address until they end.");
+        for one in &new.one_to_one {
+            notice.push_str(&format!(
+                " {} is {} on the internet: every door of that device answers there (the gatekeeper lets through what is rewritten to a home device).",
+                one.inside, one.outside
+            ));
+        }
         let both: Vec<&str> = seen
             .sharing
             .iter()
@@ -150,12 +167,36 @@ impl Way<AddressSharing> for WickTable {
 /// The inside of `table inet wick_nat`.
 fn body(s: &Settings, uplinks: &[String]) -> String {
     let uplink = nft_strings(uplinks);
+    let mut text = String::new();
+    if !s.one_to_one.is_empty() {
+        let mut dstnat = NewChain::new("dstnat", "type nat hook prerouting priority dstnat; policy accept");
+        for one in &s.one_to_one {
+            dstnat.rule(
+                &format!("iifname {uplink} ip daddr {} dnat ip to {}", one.outside, one.inside),
+                &format!("one-to-one {}: {} belongs to {}", one.name, one.outside, one.inside),
+            );
+        }
+        text.push_str(&dstnat.text());
+    }
     let mut srcnat = NewChain::new("srcnat", "type nat hook postrouting priority srcnat; policy accept");
+    for rule in &s.snat {
+        let through = rule.via.as_ref().map_or(uplink.clone(), |v| format!("\"{v}\""));
+        srcnat.rule(
+            &format!("ip saddr {} oifname {through} snat ip to {}", rule.from, rule.to),
+            &format!("rewriting rule {}: {} leaves as {}", rule.name, rule.from, rule.to),
+        );
+    }
+    for one in &s.one_to_one {
+        srcnat.rule(
+            &format!("oifname {uplink} ip saddr {} snat ip to {}", one.inside, one.outside),
+            &format!("one-to-one {}: {} leaves as {}", one.name, one.inside, one.outside),
+        );
+    }
     srcnat.rule(
         &format!("meta nfproto ipv4 iifname {} oifname {uplink} masquerade", nft_names(&s.networks)),
         "home devices share the uplink's address",
     );
-    let mut text = srcnat.text();
+    text.push_str(&srcnat.text());
     if s.fix_packet_size {
         let mut mss = NewChain::new("mss", "type filter hook forward priority mangle; policy accept");
         mss.rule(
@@ -259,5 +300,26 @@ mod tests {
     #[test]
     fn nothing_changed_means_nothing_to_run() {
         assert!(propose(&concept(), &[("share", "off")]).plan().is_empty());
+    }
+
+    #[test]
+    fn rewriting_rules_and_one_to_one_come_before_the_masquerade_and_say_every_door_is_open() {
+        let proposal = propose(
+            &concept(),
+            &[("share", "on"), ("snat", "office 10.77.0.0/25 203.0.113.7 via end0"), ("one_to_one", "nas 10.77.0.40 203.0.113.8")],
+        );
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = proposal.plan().steps[0].commands[0].shown();
+        let dnat = "iifname \"wlx020000000a90\" ip daddr 203.0.113.8 dnat ip to 10.77.0.40";
+        let snat = "ip saddr 10.77.0.0/25 oifname \"end0\" snat ip to 203.0.113.7";
+        let one = "oifname \"wlx020000000a90\" ip saddr 10.77.0.40 snat ip to 203.0.113.8";
+        for expected in ["type nat hook prerouting priority dstnat; policy accept;", dnat, snat, one] {
+            assert!(text.contains(expected), "missing {expected}\n{text}");
+        }
+        let masquerade = text.find("masquerade comment").unwrap_or(0);
+        assert!(text.find(snat).unwrap_or(usize::MAX) < masquerade && text.find(one).unwrap_or(usize::MAX) < masquerade);
+        let notice = proposal.plan().steps[1].notice.clone().unwrap_or_default();
+        assert!(notice.contains("10.77.0.40 is 203.0.113.8 on the internet: every door of that device answers there"), "{notice}");
+        assert_eq!(proposal.impact(), Impact::High);
     }
 }

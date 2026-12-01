@@ -89,7 +89,14 @@ handover: the home network out of shared mode first, then this table).
 - Where the road to the internet leaves, and what these settings ask for.
 - **How long a shared conversation is remembered**, each timer against the
   RFC that sets its minimum.
-- **Not here.** VPN passthrough helpers, one-to-one NAT, IPv6.
+- **Rewriting rules and one-to-one addresses**, each in words, with a
+  warning that a one-to-one device has every door open.
+- **Not here.** VPN passthrough helpers, IPv6.
+
+When the firewall rules cannot be read (they need root), "Sharing now"
+says **not known**, never "nobody shares": a page draws no conclusion from
+something it could not read (round-2 board run, BD-05). The same holds for
+the road to the internet when the routes cannot be read.
 
 ## Settings
 
@@ -111,6 +118,31 @@ On: the router tells each new TCP connection through the uplink the largest
 segment the route carries. Expert: TCP MSS clamping,
 `tcp option maxseg size set rt mtu`. Only the wick-table way can do it.
 
+### Rewriting rules
+
+For owners whose provider gave more than one outside address. One rule per
+line: a name, a home network, the outside address its traffic leaves with,
+and `via <uplink>` to use it on one uplink only:
+`office 10.77.0.0/24 203.0.113.7`. Expert: static source NAT,
+`ip saddr <network> oifname <uplink> snat ip to <address>`, before the
+masquerade (the first NAT rule that matches a new conversation decides).
+The address must reach the router: either the uplink holds it, or the
+provider routes it to the router (the page says when the uplink does not
+hold it). Only the wick-table way can do it. At most 32.
+
+### One-to-one addresses
+
+A whole outside address for one home device, both ways: a name, the
+device's address, the outside address: `nas 10.77.0.40 203.0.113.8`.
+Expert: bidirectional 1:1 NAT (RFC 2663, section 4.1.1, static address
+assignment): `dnat ip to <device>` for the outside address coming in,
+`snat ip to <outside>` for the device going out. **Every door of that
+device answers the internet on that address**: the gatekeeper lets through
+what is rewritten to a home device (`ct status dnat`), as DD-WRT's IP
+Forwarding does. Give the device a fixed address first. The device must be
+in a home network, and the outside address must not be a home one. At
+most 32.
+
 ## Exactly what Apply does on the board
 
 With the NetworkManager way (the board): nothing. A change is refused.
@@ -130,6 +162,11 @@ chain srcnat {
 }
 ```
 
+With rewriting rules, they come first in `srcnat`, then each one-to-one
+device's way out, then the masquerade; one-to-one adds a `dstnat` chain
+(`type nat hook prerouting priority dstnat`) with
+`iifname <uplink> ip daddr <outside> dnat ip to <device>`.
+
 Undo loads the old file again, or removes the table if there was none.
 Sharing off: `nft destroy table inet wick_nat` and the file is removed;
 undo loads it back. New conversations use the new rules at once; ones going
@@ -147,6 +184,10 @@ on keep their old address until they end.
 ## Sources
 
 - RFC 3022, traditional NAT: https://www.rfc-editor.org/rfc/rfc3022.html
+- RFC 2663, NAT terminology: §4.1.1 (static address assignment, one-to-one):
+  https://www.rfc-editor.org/rfc/rfc2663.html
+- nft(8), nftables 1.0.9: "NAT statements" (`snat`, `dnat`, `ip to` in the
+  `inet` family).
 - RFC 4787, NAT behaviour for UDP: §4.3 (mapping refresh, REQ-5):
   https://www.rfc-editor.org/rfc/rfc4787.html
 - RFC 5382, NAT behaviour for TCP: §5 (session refresh, REQ-5):

@@ -85,16 +85,24 @@ impl Way<AddressSharing> for NmShared {
     }
 
     fn adopt(&self, _seen: &Seen, facts: &Facts) -> (Settings, ()) {
-        (Settings { share: !facts.shared.is_empty(), networks: facts.shared.clone(), fix_packet_size: false }, ())
+        (Settings { share: !facts.shared.is_empty(), networks: facts.shared.clone(), ..Settings::default() }, ())
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        if seen.ruleset.is_none() {
+            // What NetworkManager shares is read from its rules; unread, it
+            // is not known, and nothing is concluded from it (BD-05).
+            return vec![Problem::general(
+                "What NetworkManager's shared mode shares is not known: the running firewall rules could not be read (nft -j list ruleset needs root). Nothing can be planned here until they can.",
+            )];
+        }
         let (as_is, ()) = self.adopt(&Seen::default(), facts);
         let mut wanted = new.networks.clone();
         let mut shared = as_is.networks.clone();
         wanted.sort();
         shared.sort();
-        if new.share == as_is.share && wanted == shared && !new.fix_packet_size {
+        let nothing_more = new.snat.is_empty() && new.one_to_one.is_empty();
+        if new.share == as_is.share && wanted == shared && !new.fix_packet_size && nothing_more {
             return Vec::new();
         }
         let now = if facts.shared.is_empty() {
@@ -157,5 +165,26 @@ mod tests {
     fn nothing_changed_means_nothing_to_run() {
         let proposal = propose(&adopted(), &[("share", "on")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
+    }
+
+    /// The board as the normal user sees it (round-2 board run): the rules
+    /// need root, so `nft -j list ruleset` fails.
+    fn without_root(way: &wick_core::WayAbout, look: &wick_core::Look) -> wick_core::Answer {
+        if look == &crate::programs::nft::ruleset() {
+            return wick_core::Answer::Failed("`nft -j list ruleset` failed (exit 1): Operation not permitted".into());
+        }
+        Simulated::new().look(way, look)
+    }
+
+    #[test]
+    fn with_the_rules_unreadable_the_page_says_not_known_and_nothing_is_planned() {
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut without_root);
+        concept.look(&mut without_root);
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("Who shares an address is not known") && !page.contains("nobody shares"), "{page}");
+        let proposal = propose(&concept, &[("share", "on"), ("networks", "br-wick")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("shared mode shares is not known")), "{:?}", proposal.problems());
     }
 }
