@@ -727,6 +727,21 @@
           ]
         },
         {
+          "label": "Interfaces › wan › Advanced Settings (Override MAC address, Override MTU)",
+          "job": "uplink",
+          "section": "mac-clone"
+        },
+        {
+          "label": "Interfaces › Devices (VLAN 802.1q on the wan port)",
+          "job": "uplink",
+          "section": "vlan"
+        },
+        {
+          "label": "Interfaces › wan › Protocol: ModemManager (LTE)",
+          "job": "uplink",
+          "section": "modem"
+        },
+        {
           "label": "Firewall › Port Forwards",
           "job": "door-forwarding",
           "section": "forwards"

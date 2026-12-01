@@ -18,10 +18,12 @@
 //! did not write), so the first change asks for it.
 //!
 //! What it reads: the profile list (with the file each profile lives in),
-//! the device list, `iw dev` (which radio is a client and which is the home
+//! the device list (and each Ethernet port's driver, for a phone shared
+//! over USB), `iw dev` (which radio is a client and which is the home
 //! access point), the profile's plain fields, the device's addresses and
 //! DHCP answer, `iw dev <if> link` (the network joined and its signal),
-//! `ip -j addr`, the IPv4 routes and the internet check when it is on.
+//! `ip -j addr`, the IPv4 and IPv6 routes and the internet check when it is
+//! on.
 //!
 //! What Apply does, as one step: write the whole profile file
 //! (`/etc/NetworkManager/system-connections/<profile>.nmconnection`, owner
@@ -39,8 +41,8 @@ use wick_core::{
 };
 
 use super::{
-    check_look, default_route_devices, notice, profile_matches, see_interface, settings_from_profile, Seen, Settings, Uplink, BRING_UP,
-    JOIN_SECONDS, PROFILE_FIELDS, READ_PROFILE,
+    check_look, default_route_devices, ipv4_group, is_uuid, notice, profile_matches, see_interface, see_ports, see_tethers,
+    settings_from_profile, tether_looks, Seen, Settings, Uplink, BRING_UP, JOIN_SECONDS, PROFILE_FIELDS, READ_DRIVER, READ_PROFILE, RELOAD,
 };
 use crate::net::IfName;
 use crate::programs::keyfile::{self, Keyfile};
@@ -69,6 +71,8 @@ pub const WAY: WayAbout = WayAbout {
         iw::READ_LINK,
         ip::READ_ADDRESSES,
         ip::READ_ROUTES_V4,
+        ip::READ_ROUTES_V6,
+        READ_DRIVER,
         curl::READ_PROBE,
     ],
     changes: &[
@@ -76,10 +80,7 @@ pub const WAY: WayAbout = WayAbout {
             Allow::File { path: "/etc/NetworkManager/system-connections/*.nmconnection" },
             "writes the uplink's profile: which Wi-Fi to join, its password, and how to get an address",
         ),
-        Change::high(
-            Allow::Program { program: "nmcli", args: &["connection", "reload"] },
-            "makes NetworkManager read its profile files again; a new profile may join at once",
-        ),
+        Change::high(RELOAD, "makes NetworkManager read its profile files again; a new profile may join at once"),
         Change::high(BRING_UP, "joins the Wi-Fi again: the internet drops while it joins and gets an address"),
     ],
     needs: &[
@@ -237,8 +238,9 @@ impl Way<Uplink> for WifiClient {
         WAY
     }
 
-    fn looks(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![nmcli::list(), nmcli::device_list(), iw::devices(), ip::addresses(), ip::routes_v4()];
+    fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
+        let mut looks = vec![nmcli::list(), nmcli::device_list(), iw::devices(), ip::addresses(), ip::routes_v4(), ip::routes_v6()];
+        looks.extend(tether_looks(seen));
         if let Some(profile) = &facts.profile {
             looks.push(nmcli::show(PROFILE_FIELDS, &profile.name));
         }
@@ -255,6 +257,8 @@ impl Way<Uplink> for WifiClient {
     fn see(&self, settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
         let mut seen = Seen { medium: "Wi-Fi".into(), source: "NetworkManager (nmcli), iw and ip".into(), ..Seen::default() };
         let mut facts = Facts::default();
+        see_ports(&mut seen, answers);
+        see_tethers(&mut seen, answers);
         let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
         facts.access_points = radios.iter().filter(|r| r.is_access_point()).map(|r| r.interface.clone()).collect();
         facts.clients = radios.iter().filter(|r| r.kind == "managed").map(|r| r.interface.clone()).collect();
@@ -451,11 +455,6 @@ fn rewrites(new: &Settings, own: &Own, facts: &Facts) -> bool {
     own.password_typed || !same_network || !same_security || !same_radio || !profile_matches(new, &facts.fields)
 }
 
-/// A profile id as NetworkManager prints it: 36 characters, hex and `-`.
-fn is_uuid(text: &str) -> bool {
-    text.len() == 36 && text.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
-}
-
 /// The whole profile file, from checked values only. A profile that exists
 /// keeps its id (`uuid`); a new one has none written, and NetworkManager
 /// makes it from the file's path.
@@ -478,16 +477,7 @@ fn profile_file(profile: &str, uuid: Option<&str>, interface: &str, s: &Settings
     if let Some(key_mgmt) = own.security.key_mgmt() {
         file = file.group("wifi-security").set("key-mgmt", key_mgmt).set("psk", own.password.expose());
     }
-    file = file.group("ipv4");
-    if s.fixed {
-        let address = s.address?;
-        let servers: String = s.name_servers.iter().map(|n| format!("{n};")).collect();
-        file =
-            file.set("method", "manual").set("address1", &address.to_string()).set("gateway", &s.gateway?.to_string()).set("dns", &servers);
-    } else {
-        file = file.set("method", "auto");
-    }
-    file.group("ipv6").set("method", "auto").set("addr-gen-mode", "stable-privacy").render()
+    ipv4_group(file, s)?.group("ipv6").set("method", "auto").set("addr-gen-mode", "stable-privacy").render()
 }
 
 #[cfg(test)]
