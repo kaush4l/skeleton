@@ -12,6 +12,80 @@ once releases begin. Each line names the decision (`A<n>`, in
 Version 0.1.0, not yet released or tagged. It has run on the real board in observe mode
 only (read-only), and apply mode is not yet tried there.
 
+### The board, round 4 (2026-12-01): six test departments, fifteen lanes of fixes
+
+Six departments tested one build and filed 125 tickets; builders fixed them lane by lane,
+each joined alone with every gate after it. The ticket ids (`NET`, `SEC`, `BB`, `RUN`,
+`DOC`, `UI`) are on [the board](docs/board/README.md), and each lane's record is in
+[docs/judging/](docs/judging/) (`b1-…`, `b2-…`, `b3-…`).
+
+#### Added
+
+- **`wickd install`** puts wick on a Linux machine that runs systemd in one step. Alone it
+  shows the plan and changes nothing; `--apply` takes the steps as root; run again, it is
+  the upgrade. Where the home bridge is missing it holds the first guard back, so SSH
+  stays reachable (F-55, A170). Not yet run on the board.
+- **A list of your own** for the blocklist, by its HTTPS address (F-31), and **pause for a
+  while** (F-32).
+- **Other name records for the home**: CNAME, MX, SRV and TXT for names in the local
+  domain (F-18, A168).
+- **A door for chosen senders**: a forwarded door can name who may knock (F-21).
+- **Security fixes that install by themselves** as a setting of the Software job, adopted
+  from the machine and changed by a plan (F-35, A172).
+- **More ways to keep a public name**: an IPv6 record, any dyndns2 server and an update
+  address of your own; each provider's answer is read into a sentence (F-20, in part,
+  A173).
+- **The Wi-Fi's country from the radio's own list**, what the radio can do on its page, the
+  channel map and a code to join (NET-14, F-10, K-6, W-1, F-12).
+- **A lossy link is judged apart from a slow one**, and each check reports its jitter
+  (NET-3, NET-17 in part, A165).
+- **The code rule as a gate test**: nine measured numbers of the code's structure, whose
+  limits only move down (F-85, A161 to A163).
+
+#### Changed
+
+- **Apply, Keep, Undo and Turn it down answer with the change's own page**, and a login
+  goes back where it was asked (UI-2, UI-11, BB-8, BB-10).
+- **A value is bounded by what its field states**, never by a hidden 16 KiB cap, and a
+  range reads as a person says it: "a priority from 1 to 32765" (BB-M2, BB-L6, A171).
+- **An address that names nothing is a page for a person and JSON for an agent**; so is a
+  refusal (BB-L4, BB-L7).
+- **A web check is up on a success or on the status it names**, never on a redirect
+  (NET-4, A166).
+- **Only channels 1, 6 and 11 are ranked on 2.4 GHz**, and WPA3 is checked against the
+  radio (NET-7, NET-8).
+- **The lab (the simulated machine) remembers what plans do**: a kept gatekeeper reads back
+  as on, and the page says what the lab still pretends (UI-4, A167).
+- **Tabs › Security › Firewall shows the Gatekeeper's settings**, as DD-WRT's page does
+  (K-12).
+
+#### Fixed
+
+- **A full journal stays bounded and never loses a wrong password**; an agent's proposals
+  are journaled as talk, so they never push a change out of it (RUN-1, BB-M5).
+- **The Status page answers 937 times a second where it answered 194** (RUN-7), and the
+  journal's chain is checked from where the last check ended (RUN-2).
+- **An answer nobody takes closes its connection** instead of holding memory (BB-1, RUN-3).
+- **No block-list text is held in wickd's memory, a look or a plan** (S-1); rulesets and
+  looks are shared, not copied (RQ-H3, RQ-H4).
+- **Refused now, each with its reason**: a name server that is the router's own address
+  (NET-5), an exempt name server at home (NET-1), a tunnel port another program holds
+  (NET-6), and a service name the router's own pages answer to (K-4).
+- **A program that ends at once is answered at once**: 2.0 ms where it was 12.8 (PC-1).
+- **The documents**: the round's documents tickets, and every chapter checked key by key
+  against the code (DOC-1 to DOC-8, DOC-10 to DOC-15, DOC-17 to DOC-19, DOC-21).
+
+#### Security
+
+- **The owner's right password is not locked out by others' wrong ones** (BB-2), and a
+  token is hashed once (BB-H1).
+- **Devices and usage are shown to an agent only with the owner's word** (K-1).
+- **A change to the SSH keys always waits for the owner** (SEC-3); names to block and
+  allow wait for the owner (SEC-1, in part); plans are counted per asker (SEC-7).
+- **A hostile block list no longer costs quadratic time** (SEC-2), and the helper's folder
+  and hostapd checks are tighter (SEC-5, SEC-6).
+- **The SYN limit is per sender**, with a connection limit per home device (NET-11, O16).
+
 ### Swarm (2026-12-01): documentation, concepts, the channel planner, research
 
 Members worked side by side on their own branches and were joined one at a time with every

@@ -6,8 +6,9 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` at the health merge (`eb716bf`): 1,891 tests pass, the
-board binary is 8,101,352 of 12,000,000 bytes (A153). Tickets live on the board
+Last update: 2026-12-01, `dev/firmware` after the links merge (`2aed58c`). The gate at the pages
+merge before it (`c847705`): 1,963 tests pass, the board binary is 8,232,792 of 12,000,000
+bytes (A153). Tickets live on the board
 ([board/README.md](board/README.md)); this page keeps the waves and the feature tracker.
 
 ## How work is split
@@ -58,11 +59,20 @@ scores its area out of 10. The rounds go on until no area is under 9.5.
 the look 5.5.
 
 **Wave 1 of the fixes**, merged one lane at a time with the gate after each: docs, firewall,
-lifecycle, shield (two passes), wifi, flow, door, steady, health. **In work now**: ux (round 3),
-machine, rest (what the server lanes left), structure (the code rule as a gate test), install
-(`wickd install`), links (public names, security fixes by themselves), and the planner's third
-pass over the board. **Round 5** starts when these are in: each department checks its Testing
-tickets, sweeps what round 4 did not reach, and scores again.
+lifecycle, shield (two passes), wifi, flow, door, steady, health, structure (the code rule as a
+gate test), machine, rest (what the server lanes left), install (`wickd install`), pages (first
+half) and links (public names, security fixes by themselves). **In work now**: ux (round 3),
+joins (what the merged lanes asked of each other), and the planner's third pass over the board.
+**Round 5** starts when joins is in: each department checks its Testing tickets, sweeps what
+round 4 did not reach, and scores again; use and the look follow the ux lane.
+
+**The hosting study** (the owner, 2026-12-01: "a router with a space and hosting, we can write
+the base infrastructure to host personal stuff, because they can connect to this using their
+own tailscale or their personal mesh. We also want to include a study on that."; A164): two
+researchers and the architect, on `dev/b4-hosting-study`. It says what a machine that only
+routes uses, what the rest can carry, how a hosted service is kept apart from the router's
+work, what storage is asked for, and it ends in choices for the owner. Nothing of it is built
+before those answers.
 
 **Then**, one at a time because each sweeps shared files: ARCH-1 (one module finds the inside
 networks), ARCH-4 (the board in a test becomes a module), ARCH-2 (the monitor becomes a module).
@@ -128,8 +138,9 @@ most files:
 | Sub networks, Tailscale as a job of its own, relays, monitoring and observability | designed by the architect; the board's wave 2 (four lanes), after ARCH-1, ARCH-4 and ARCH-2 | [swarm-architect](judging/swarm-architect.md), [board/README.md](board/README.md) |
 | The state view for engineers (every table wickd keeps, and what it means) | designed: a `/state` page, `GET /api/state` and an MCP tool over 59 tables (F-83) | [swarm-architect-2](judging/swarm-architect-2.md) |
 | Memory: small and roomy (about 1 GB) profiles | designed: one `profile` setting that sets 23 caps (F-84); the numbers are the owner's, from the space study | [research/space.md](research/space.md) |
-| Flash-ready binary and service | partly: one static arm64 binary and systemd units exist; the one-step install (`wickd install`, F-55) is in work | `server/systemd/` |
-| Every line to the standard | the code rule with nine measured numbers is designed (F-85) and its gate test is in work; the standards pass is the board's wave 3 | [swarm-architect-2](judging/swarm-architect-2.md), research reports |
+| Flash-ready binary and service | built: one static arm64 binary, systemd units, and the one-step install (`wickd install` shows the plan, `--apply` takes the steps, a second run upgrades; F-55, A170). Not yet run on Linux or the board; a `.deb` and per-device images follow | `server/systemd/`, `server/src/install.rs` |
+| Every line to the standard | the code rule is a gate test: nine measured numbers whose limits only move down, with 71 known exceptions that each have a ticket (F-85, A161 to A163); the standards pass is the board's wave 3 | `server/src/structure.rs`, [b2-structure](judging/b2-structure.md), research reports |
+| Storage, and the owner's own servers and services hosted on the router, reached over their own mesh | in scope since 2026-12-01 (A164); the study is in work, and nothing is built before the owner's choices | the hosting study, on `dev/b4-hosting-study` |
 | C libraries where they measurably help (A144) | none linked; the wait loop in `linux.rs` is fixed in plain Rust first | [dd-wrt.md](comparison/dd-wrt.md) |
 
 ## Parity snapshot
@@ -143,11 +154,11 @@ most files:
 
 | Item | State |
 |---|---|
-| One static binary for arm64, under budget | done (8,101,352 of 12,000,000 bytes at `eb716bf`) |
+| One static binary for arm64, under budget | done (8,232,792 of 12,000,000 bytes at `c847705`) |
 | Service units (wickd, root helper, apply-kept, first guard) | done (`server/systemd/`) |
 | First start is safe: observe mode, nothing changed | done |
 | A plan stopped by a crash is undone at the next start | done (C1 fixed) |
-| One step to install as a service | in work (F-55): `wickd install`; then a `.deb`, then per-device images (dropin's order) |
+| One step to install as a service | built (F-55, A170): `wickd install`, not yet run on Linux or the board; then a `.deb`, then per-device images (dropin's order) |
 | Idle memory under 20 MB in real use | Wave D (H1, RQ-H3, RQ-H4); under a crowd it needs the board (O31) |
 | TLS on chips without crypto instructions (Raspberry Pi 4) | proposal written (O30); the owner decides |
 | Apply mode proven on a real board | Wave E (owner present) |
