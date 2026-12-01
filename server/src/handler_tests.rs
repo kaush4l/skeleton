@@ -362,3 +362,44 @@ fn a_backup_file_comes_back_only_with_the_owners_token_and_only_as_a_plan() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn a_new_tunnel_ends_config_is_shown_once_to_the_owner_with_its_qr_code_and_then_removed() {
+    use wick_router::jobs::tunnel::{new_end, wireguard_nm};
+    let (wick, folder) = wick("new-end");
+    let (cookie, csrf) = owner(&wick);
+    let config = "# new end: phone\n[Interface]\nPrivateKey = c2VjcmV0LWtleS1mb3ItdGhlLXRlc3Qtb25seS0xMjM=\nAddress = 10.8.0.2/32\n";
+    let wrote = wick.life().machine().run(&wireguard_nm::WAY, &wick_core::Command::write_file(new_end::FILE, config).hiding("c2VjcmV0"));
+    assert!(wrote.is_ok(), "{wrote:?}");
+    run(async move {
+        let app = init_service(app(wick.clone(), REQUEST_LIMIT)).await;
+        let nobody = call_service(&app, post("/tunnel/new-end").set_form([("csrf", csrf.as_str())]).to_request()).await;
+        assert_eq!(nobody.status(), StatusCode::UNAUTHORIZED, "nobody logged in");
+        let agent =
+            call_service(&app, get("/tunnel/new-end").insert_header(("authorization", format!("Bearer {TOKEN}"))).to_request()).await;
+        assert_eq!(agent.status(), StatusCode::SEE_OTHER, "an agent's token never reaches it");
+        let with_cookie = |request: TestRequest| request.insert_header(("cookie", cookie.as_str()));
+        let page = read_body(call_service(&app, with_cookie(get("/c/tunnel")).to_request()).await).await;
+        let page = String::from_utf8_lossy(&page).to_string();
+        assert!(
+            page.contains("The new end <strong>phone</strong> has a config waiting") && !page.contains("c2VjcmV0"),
+            "the page names it, never shows it"
+        );
+        let forged = call_service(&app, with_cookie(post("/tunnel/new-end")).set_form([("csrf", "0000")]).to_request()).await;
+        assert_eq!(forged.status(), StatusCode::FORBIDDEN, "without its CSRF token");
+        let shown = call_service(&app, with_cookie(post("/tunnel/new-end")).set_form([("csrf", csrf.as_str())]).to_request()).await;
+        assert_eq!(shown.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let shown = String::from_utf8_lossy(&read_body(shown).await).to_string();
+        assert!(shown.contains("<svg") && shown.contains("PrivateKey = c2VjcmV0"), "{shown}");
+        assert!(shown.contains("the router has removed it"));
+        assert!(matches!(
+            wick.life().machine().look(&wireguard_nm::WAY, &wick_core::Look::file(new_end::FILE)),
+            wick_core::Answer::NoSuchFile
+        ));
+        let again = call_service(&app, with_cookie(post("/tunnel/new-end")).set_form([("csrf", csrf.as_str())]).to_request()).await;
+        let again = String::from_utf8_lossy(&read_body(again).await).to_string();
+        assert!(again.contains("No new end") && !again.contains("c2VjcmV0"), "shown once only: {again}");
+        assert!(wick.journal.recent(50).join("\n").contains("was shown the new tunnel end phone's config once"));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

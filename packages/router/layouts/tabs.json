@@ -16,6 +16,9 @@
     "address-pool.fixed": "Static Leases",
     "name-lookup.servers": "Static DNS",
     "name-lookup.local_domain": "Domain Name",
+    "name-lookup.forced_dns": "Forced DNS Redirection",
+    "name-lookup.refuse_dns_over_tls": "Forced DNS Redirection DoT",
+    "name-lookup.dnssec": "Validate DNS Replies (DNSSEC)",
     "system.hostname": "Router Name",
     "system.time_zone": "Time Zone",
     "system.ntp": "NTP Client",
@@ -176,9 +179,10 @@
             {
               "job": "name-lookup",
               "label": "Port Setup: Forced DNS Redirection",
-              "section": "upstream",
+              "section": "forced-dns",
               "fields": [
-                "servers"
+                "forced_dns",
+                "refuse_dns_over_tls"
               ]
             },
             {
@@ -206,9 +210,9 @@
             {
               "job": "name-lookup",
               "label": "Split DNS",
-              "section": "upstream",
+              "section": "forwards",
               "fields": [
-                "servers"
+                "domain_servers"
               ]
             },
             {

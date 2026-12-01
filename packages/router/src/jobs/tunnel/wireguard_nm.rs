@@ -24,11 +24,32 @@
 //! file, the one file wick wrote itself, whenever the file is written again.
 //! The page shows only the public key, worked out from it ([`super::keys`]).
 //!
+//! **Pre-shared keys** (row 54): an end marked `psk` shares a 32-byte
+//! secret with the router, mixed into the handshake (WireGuard's optional
+//! symmetric layer). The router makes it from the kernel's random bytes; it
+//! lives only in the profile file (`preshared-key`, flags 0: stored there),
+//! and reaches the other end only inside that end's one-time config. So only
+//! an end the router makes gets one.
+//!
+//! **A new end the router makes** (row 58): an end written with the key
+//! word `new` (`phone new 10.8.0.2/32`) gets its key pair and a pre-shared
+//! key from 64 fresh random bytes ([`super::new_end`]). The settings keep
+//! only its public key ([`Way::make`]); the plan writes it into the profile
+//! and writes the end's config once, owner-only, to
+//! `/run/wick-tunnel/new-end.conf`, which wickd shows once behind the
+//! password and then removes. Undo removes it with the end.
+//!
+//! **Handing over** ([`Way::HANDOVER`]): to Tailscale, this way's stop takes
+//! the tunnel down and keeps its profile with `autoconnect=false`, so the
+//! private key is still there for a return; from Tailscale, the plan is
+//! this way's usual one (Tailscale keeps running).
+//!
 //! What it reads: NetworkManager's profile list (is the profile there,
 //! active, in which file), `ip -j addr` (every other network, for the
 //! overlap checks), the profile file itself, the running firewall rules
 //! (which connections another program's table closes to new connections
-//! from outside), and random bytes only while there is no private key yet.
+//! from outside), random bytes while there is no private key yet, 64 more
+//! for a new end, and whether a new end's config is waiting.
 //!
 //! What Apply does, as one step: write the whole profile file, `nmcli
 //! connection reload`, then `nmcli connection up wick-wg0` (or `down` to turn
@@ -42,10 +63,11 @@ use wick_core::{
     Allow, Answer, Answers, Change, Changes, Command, Field, FieldKind, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout,
 };
 
-use super::keys::{PrivateKey, PublicKey};
+use super::keys::{PresharedKey, PrivateKey, PublicKey};
+use super::new_end::{self, EndConfig, EndKeys};
 use super::{carries_everything, full_tunnel_refused, PeerNow, Seen, Settings, Tunnel, MOST_PEERS};
 use crate::address_plan::{self, Claim, Prefix};
-use crate::net::{DomainName, IfName};
+use crate::net::{Cidr, DomainName, IfName};
 use crate::programs::keyfile::{self, Keyfile};
 use crate::programs::{ip, nft, nmcli, od};
 
@@ -78,6 +100,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         Allow::File { path: "/etc/NetworkManager/system-connections/wick-wg*.nmconnection" },
         od::READ_RANDOM,
+        od::READ_MORE_RANDOM,
         nft::READ_RULESET,
     ],
     changes: &[
@@ -97,6 +120,7 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "nmcli", args: &["connection", "down", "wick-wg*"] },
             "takes the tunnel down: anyone coming in through it is cut off",
         ),
+        new_end::WRITE,
     ],
     needs: &[Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the tunnel", install: "apt install network-manager" }],
     source: file!(),
@@ -196,10 +220,43 @@ pub struct Peer {
     pub endpoint: Option<Endpoint>,
     /// Send a small packet this often (seconds) to keep a NAT open; 0: never.
     pub keepalive: u16,
+    /// It shares a pre-shared key with the router (kept only in the profile
+    /// file, never here).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub psk: bool,
+}
+
+/// An end the owner asked the router to make: `phone new 10.8.0.2/32`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewEnd {
+    pub name: PeerName,
+    /// Its one address in the tunnel.
+    pub address: Prefix,
+}
+
+/// One line of the form: an end with its key, or one the router makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    Known(Peer),
+    New(NewEnd),
+}
+
+/// Read one line of the form: `<name> new <address>` for an end the router
+/// makes, else a [`parse_peer`] line.
+pub fn parse_line(line: &str) -> Result<Line, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    match words.as_slice() {
+        [name, "new", address] => {
+            let address = Prefix::parse(address)?;
+            Ok(Line::New(NewEnd { name: PeerName::parse(name)?, address }))
+        }
+        [_, "new", ..] => Err("a new end is a name, the word new and its one address in the tunnel, like phone new 10.8.0.2/32.".into()),
+        _ => parse_peer(line).map(Line::Known),
+    }
 }
 
 impl Peer {
-    /// As the owner writes it: `phone <key> 10.8.0.2/32 [endpoint h:p] [keepalive 25]`.
+    /// As the owner writes it: `phone <key> 10.8.0.2/32 [endpoint h:p] [keepalive 25] [psk]`.
     pub fn line(&self) -> String {
         let ranges: Vec<String> = self.allowed.iter().map(Prefix::to_string).collect();
         let mut words = vec![self.name.to_string(), self.key.to_string(), ranges.join(",")];
@@ -208,6 +265,9 @@ impl Peer {
         }
         if self.keepalive != 0 {
             words.extend(["keepalive".to_string(), self.keepalive.to_string()]);
+        }
+        if self.psk {
+            words.push("psk".to_string());
         }
         words.join(" ")
     }
@@ -222,9 +282,13 @@ pub fn parse_peer(line: &str) -> Result<Peer, String> {
     let name = PeerName::parse(name)?;
     let key = PublicKey::parse(key)?;
     let allowed = ranges.split(',').map(|r| Prefix::parse(r.trim())).collect::<Result<Vec<_>, _>>()?;
-    let mut peer = Peer { name, key, allowed, endpoint: None, keepalive: 0 };
+    let mut peer = Peer { name, key, allowed, endpoint: None, keepalive: 0, psk: false };
     let mut rest = rest.iter();
     while let Some(word) = rest.next() {
+        if *word == "psk" {
+            peer.psk = true;
+            continue;
+        }
         let value = rest.next().ok_or_else(|| format!("\"{word}\" needs a value after it."))?;
         match *word {
             "endpoint" => peer.endpoint = Some(Endpoint::parse(value)?),
@@ -232,7 +296,7 @@ pub fn parse_peer(line: &str) -> Result<Peer, String> {
                 peer.keepalive =
                     value.parse().map_err(|_| format!("keepalive \"{value}\" must be a whole number of seconds from 0 to 65535."))?
             }
-            other => return Err(format!("\"{}\" is not a word a line understands (endpoint, keepalive).", shorten(other))),
+            other => return Err(format!("\"{}\" is not a word a line understands (endpoint, keepalive, psk).", shorten(other))),
         }
     }
     Ok(peer)
@@ -252,6 +316,15 @@ pub struct Own {
     /// The UDP port it listens on (51820 when 0).
     pub listen_port: u16,
     pub peers: Vec<Peer>,
+    /// Where other ends find this router from the internet (`host:port`),
+    /// written into a new end's config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached_at: Option<Endpoint>,
+    /// A new end the owner asked for in this change, until [`Way::make`]
+    /// turns it into a peer with the public key the router made. Never
+    /// stored.
+    #[serde(skip)]
+    pub new_end: Option<NewEnd>,
 }
 
 impl Own {
@@ -289,6 +362,8 @@ pub struct FileNow {
     pub listen_port: Option<u16>,
     pub address: Option<Prefix>,
     pub peers: Vec<Peer>,
+    /// The pre-shared key of each end that has one, by its public key.
+    pub shared: Vec<(PublicKey, PresharedKey)>,
 }
 
 /// The file holds the private key, so `{:?}` shows only its size.
@@ -313,6 +388,8 @@ pub struct Facts {
     pub file_read: bool,
     /// A new private key from fresh random bytes, when there is none yet.
     pub fresh: Option<PrivateKey>,
+    /// Keys for a new end, from 64 fresh random bytes.
+    pub fresh_end: Option<EndKeys>,
     pub claims: Vec<Claim>,
 }
 
@@ -320,6 +397,23 @@ impl Facts {
     /// The private key the file holds, or a fresh one.
     fn private(&self) -> Option<&PrivateKey> {
         self.file.as_ref().and_then(|f| f.private.as_ref()).or(self.fresh.as_ref())
+    }
+
+    /// The pre-shared key for this end: the one the file holds, or the
+    /// fresh one when it is the end the router makes now.
+    fn shared_for(&self, key: &PublicKey) -> Option<PresharedKey> {
+        let kept = self.file.as_ref().and_then(|f| f.shared.iter().find(|(k, _)| k == key)).map(|(_, s)| s.clone());
+        kept.or_else(|| self.fresh_end.as_ref().filter(|e| &e.public() == key).map(|e| e.shared.clone()))
+    }
+
+    /// The end the router makes in this change: listed in `own`, made from
+    /// this look's fresh bytes, and not in the profile file yet.
+    fn made_now<'a>(&self, own: &'a Own) -> Option<(&'a Peer, &EndKeys)> {
+        let keys = self.fresh_end.as_ref()?;
+        let public = keys.public();
+        let in_file = self.file.as_ref().is_some_and(|f| f.peers.iter().any(|p| p.key == public));
+        let peer = own.peers.iter().find(|p| p.key == public).filter(|_| !in_file)?;
+        Some((peer, keys))
     }
 }
 
@@ -337,7 +431,7 @@ fn read_file(text: &str) -> FileNow {
             if let Some(key) = group.strip_prefix("wireguard-peer.") {
                 let label = name.take().unwrap_or_else(|| format!("peer-{}", now.peers.len() + 1));
                 if let (Ok(name), Ok(key)) = (PeerName::parse(&label), PublicKey::parse(key)) {
-                    now.peers.push(Peer { name, key, allowed: Vec::new(), endpoint: None, keepalive: 0 });
+                    now.peers.push(Peer { name, key, allowed: Vec::new(), endpoint: None, keepalive: 0, psk: false });
                 }
             }
         } else if let Some((key, value)) = line.split_once('=') {
@@ -353,6 +447,12 @@ fn read_file(text: &str) -> FileNow {
                         }
                         "endpoint" => last.endpoint = Endpoint::parse(value).ok(),
                         "persistent-keepalive" => last.keepalive = value.parse().unwrap_or(0),
+                        "preshared-key" => {
+                            if let Some(shared) = PresharedKey::from_base64(value) {
+                                last.psk = true;
+                                now.shared.push((last.key.clone(), shared));
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -363,8 +463,9 @@ fn read_file(text: &str) -> FileNow {
     now
 }
 
-/// The whole profile file, from checked values only.
-fn profile_file(own: &Own, private: &PrivateKey) -> Option<String> {
+/// The whole profile file, from checked values only. `shared` holds the
+/// pre-shared key of every end marked `psk`.
+fn profile_file(own: &Own, private: &PrivateKey, shared: &[(PublicKey, PresharedKey)]) -> Option<String> {
     let mut file = Keyfile::new("Written by wick-router (tunnel, WireGuard). Readable by its owner only: it holds the private key.")
         .group("connection")
         .set("id", own.profile())
@@ -383,6 +484,10 @@ fn profile_file(own: &Own, private: &PrivateKey) -> Option<String> {
         if peer.keepalive != 0 {
             file = file.set("persistent-keepalive", &peer.keepalive.to_string());
         }
+        if let Some((_, key)) = shared.iter().find(|(k, _)| peer.psk && k == &peer.key) {
+            // Flags 0: NetworkManager keeps the key in this file itself.
+            file = file.set("preshared-key", &key.expose()).set("preshared-key-flags", "0");
+        }
     }
     let address = own.address?;
     let (with, without) = if address.is_ipv6() { ("ipv6", "ipv4") } else { ("ipv4", "ipv6") };
@@ -393,13 +498,21 @@ fn profile_file(own: &Own, private: &PrivateKey) -> Option<String> {
 impl Way<Tunnel> for WireguardNm {
     type Own = Own;
     type Facts = Facts;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![nmcli::list(), ip::addresses(), Look::file(&keyfile::path(own.profile())), nft::ruleset()];
+        let mut looks = vec![
+            nmcli::list(),
+            ip::addresses(),
+            Look::file(&keyfile::path(own.profile())),
+            nft::ruleset(),
+            od::more_random(),
+            Look::file(new_end::FILE),
+        ];
         if facts.file_read && facts.private().is_none() {
             looks.push(od::random());
         }
@@ -428,6 +541,8 @@ impl Way<Tunnel> for WireguardNm {
             None => {}
         }
         facts.fresh = answers.text(&od::random()).and_then(od::parse_random).map(PrivateKey::from_random);
+        facts.fresh_end = answers.text(&od::more_random()).and_then(od::parse_more_random).map(EndKeys::from_random);
+        seen.new_end_waiting = answers.text(&Look::file(new_end::FILE)).and_then(new_end::waiting_name);
         if let Some(file) = &facts.file {
             seen.public_key = file.private.as_ref().map(|k| k.public().to_string());
             seen.listen_port = file.listen_port;
@@ -471,6 +586,7 @@ impl Way<Tunnel> for WireguardNm {
             address: file.address,
             listen_port: file.listen_port.unwrap_or(0),
             peers: file.peers,
+            ..Own::default()
         };
         let full = own.peers.iter().flat_map(|p| &p.allowed).any(carries_everything);
         (Settings { full_tunnel_allowed: full, tuning: Default::default() }, own)
@@ -506,10 +622,18 @@ impl Way<Tunnel> for WireguardNm {
             Field::new(
                 "wg_peers",
                 "Other ends",
-                "peers: <name> <public key> <AllowedIPs> [endpoint <host:port>] [keepalive <s>]",
-                "One per line: a name, the other end's public key, the addresses it may use (comma-separated, like 10.8.0.2/32), and where to find it and how often to say hello, if the router calls it.",
-                FieldKind::Lines { example: "phone hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo= 10.8.0.2/32".into(), max_lines: PEER_LINES_MOST },
+                "peers: <name> <public key> <AllowedIPs> [endpoint <host:port>] [keepalive <s>] [psk]; or <name> new <address>",
+                "One per line: a name, the other end's public key, the addresses it may use (comma-separated, like 10.8.0.2/32), and where to find it and how often to say hello, if the router calls it; psk at the end if it shares a pre-shared key. For a phone, write its name, new and its address (phone new 10.8.0.2/32): the router makes its keys and shows its config once.",
+                FieldKind::Lines { example: "phone new 10.8.0.2/32".into(), max_lines: PEER_LINES_MOST },
                 lines.join("\n"),
+            ),
+            Field::new(
+                "wg_reached_at",
+                "Reached at",
+                "the router's public endpoint (host:port) for other ends' configs",
+                "Where other ends find this router from the internet, as name:port or address:port, like myhome.duckdns.org:51820 (a public name from the Hosting page). Needed to make a new end's config.",
+                FieldKind::Text { max_len: crate::net::NAME_MOST + 6 },
+                own.reached_at.as_ref().map(Endpoint::to_string).unwrap_or_default(),
             ),
         ]
     }
@@ -532,14 +656,37 @@ impl Way<Tunnel> for WireguardNm {
         }
         if let Some(lines) = changes.get("wg_peers") {
             own.peers.clear();
+            own.new_end = None;
             for (number, line) in lines.lines().enumerate() {
-                match parse_peer(line) {
-                    Ok(peer) => own.peers.push(peer),
+                match parse_line(line) {
+                    Ok(Line::Known(peer)) => own.peers.push(peer),
+                    Ok(Line::New(end)) if own.new_end.is_none() => own.new_end = Some(end),
+                    Ok(Line::New(_)) => problems.push(Problem::about(
+                        "wg_peers",
+                        format!("Line {}: one new end at a time; its config is shown once before the next.", number + 1),
+                    )),
                     Err(why) => problems.push(Problem::about("wg_peers", format!("Line {}: {why}", number + 1))),
                 }
             }
         }
+        match changes.get("wg_reached_at").map(str::trim) {
+            None => {}
+            Some("") => own.reached_at = None,
+            Some(text) => match Endpoint::parse(text) {
+                Ok(endpoint) => own.reached_at = Some(endpoint),
+                Err(why) => problems.push(Problem::about("wg_reached_at", why)),
+            },
+        }
         problems
+    }
+
+    /// A new end (`phone new 10.8.0.2/32`) becomes an end with the public
+    /// key of the pair made from this look's fresh random bytes, and a
+    /// pre-shared key. Its private key and the pre-shared key stay out of
+    /// the settings; the plan makes them again from the same bytes.
+    fn make(&self, own: &mut Own, facts: &Facts) {
+        let (Some(end), Some(keys)) = (own.new_end.take(), facts.fresh_end.as_ref()) else { return };
+        own.peers.push(Peer { name: end.name, key: keys.public(), allowed: vec![end.address], endpoint: None, keepalive: 0, psk: true });
     }
 
     fn check(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Problem> {
@@ -562,6 +709,7 @@ impl Way<Tunnel> for WireguardNm {
         }
         problems.extend(check_address(own, &facts.claims));
         problems.extend(check_peers(new, own, facts));
+        problems.extend(check_new_end(own, facts));
         if facts.private().is_none() {
             problems.push(Problem::general("The tunnel needs a private key and none could be made: the random source could not be read (od -A n -t x1 -N 32 /dev/urandom)."));
         }
@@ -573,7 +721,9 @@ impl Way<Tunnel> for WireguardNm {
         if !own.on && facts.file.is_none() {
             return Plan::empty();
         }
-        let Some(text) = profile_file(own, private) else { return Plan::empty() };
+        let shared: Vec<(PublicKey, PresharedKey)> =
+            own.peers.iter().filter(|p| p.psk).filter_map(|p| facts.shared_for(&p.key).map(|s| (p.key.clone(), s))).collect();
+        let Some(text) = profile_file(own, private, &shared) else { return Plan::empty() };
         let profile = own.profile().to_string();
         let existed = facts.profile.is_some();
         let active = facts.profile.as_ref().is_some_and(|p| p.active);
@@ -592,9 +742,13 @@ impl Way<Tunnel> for WireguardNm {
         };
         let mut step = Step::new(says);
         if rewrite {
-            let secret = private.expose();
-            step = step.run(Command::write_file(&keyfile::path(&profile), text).hiding(&secret)).run(reload.clone()).undo(reload);
+            let mut write = Command::write_file(&keyfile::path(&profile), text).hiding(&private.expose());
+            for (_, key) in &shared {
+                write = write.hiding(&key.expose());
+            }
+            step = step.run(write).run(reload.clone()).undo(reload);
         }
+        let config = new_end_config(own, facts, &private.public());
         step = match (own.on, active) {
             (true, _) => step.run(up.clone()),
             (false, true) => step.run(down.clone()),
@@ -610,8 +764,81 @@ impl Way<Tunnel> for WireguardNm {
             says.push(' ');
             says.push_str(&closed_homes(&facts.closed_homes));
         }
+        if let Some((name, write)) = config {
+            step = step.run(write);
+            says.push_str(&format!(
+                " The new end {name}'s config waits on the Tunnel page: shown once, after your password, then removed (undo removes it too)."
+            ));
+        }
         Plan::new(vec![step.notice(says)])
     }
+
+    /// Hand the job to another way (Tailscale): take the tunnel down and
+    /// keep its profile with `autoconnect=false`, so its private key and
+    /// every end's key are still there for a return. Nothing when there is
+    /// no tunnel.
+    fn stop(&self, settings: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Step> {
+        if facts.file.is_none() {
+            return Vec::new();
+        }
+        let off = Own { on: false, new_end: None, ..own.clone() };
+        self.plan(settings, settings, &off, seen, facts).steps
+    }
+}
+
+/// The write of the new end's one-time config, when this change makes one
+/// and everything its config needs is set: `(its name, the write)`, with
+/// both of its secrets hidden.
+fn new_end_config(own: &Own, facts: &Facts, router: &PublicKey) -> Option<(String, Command)> {
+    let (peer, keys) = facts.made_now(own)?;
+    let address = *peer.allowed.first()?;
+    let endpoint = own.reached_at.as_ref()?.to_string();
+    let tunnel = address_plan::network(own.address?.cidr());
+    let homes = facts.claims.iter().filter(|c| c.interface.as_deref() == Some(nmcli::HOME_BRIDGE)).map(|c| c.range);
+    let reaches: Vec<Cidr> = std::iter::once(tunnel).chain(homes).collect();
+    let name = peer.name.to_string();
+    let config = EndConfig { name: &name, address, router, endpoint: &endpoint, reaches: &reaches };
+    let text = new_end::config_text(&config, keys);
+    let write = Command::write_file(new_end::FILE, text).hiding(&keys.private.expose()).hiding(&keys.shared.expose());
+    Some((name, write))
+}
+
+/// A new end and pre-shared keys: an end marked `psk` must have one (kept
+/// in the file, or made now for a new end); a new end needs fresh random
+/// bytes, where other ends find the router, and one address inside the
+/// tunnel's network.
+fn check_new_end(own: &Own, facts: &Facts) -> Vec<Problem> {
+    let problem = |key: &str, says: String| Problem::about(key, says);
+    let mut problems = Vec::new();
+    if own.new_end.is_some() {
+        problems.push(problem(
+            "wg_peers",
+            "A new end's keys need fresh random bytes, and the random source could not be read (od -A n -t x1 -N 64 /dev/urandom).".into(),
+        ));
+    }
+    for peer in own.peers.iter().filter(|p| p.psk && facts.shared_for(&p.key).is_none()) {
+        problems.push(problem(
+            "wg_peers",
+            format!("{}: only an end the router makes (with new) gets a pre-shared key, which reaches it inside its one-time config. Leave psk off for an end with its own key.", peer.name),
+        ));
+    }
+    let Some((peer, _)) = facts.made_now(own) else { return problems };
+    if own.reached_at.is_none() {
+        problems.push(problem(
+            "wg_reached_at",
+            format!("{}'s config must say where to find this router: fill in Reached at, like myhome.duckdns.org:51820.", peer.name),
+        ));
+    }
+    let tunnel = own.address.map(|a| address_plan::network(a.cidr()));
+    let single = peer.allowed.first().filter(|a| a.length() == if a.is_ipv6() { 128 } else { 32 });
+    match (single, tunnel) {
+        (Some(address), Some(tunnel)) if tunnel.contains(address.address()) => {}
+        _ => problems.push(problem(
+            "wg_peers",
+            format!("{}: a new end gets one address inside the tunnel's network, like 10.8.0.2/32 in 10.8.0.0/24.", peer.name),
+        )),
+    }
+    problems
 }
 
 /// Other ends reach the router, but no device on a network another
@@ -895,7 +1122,7 @@ mod tests {
             ..Own::default()
         };
         let key = PrivateKey::from_random([3u8; 32]);
-        let text = profile_file(&own, &key).unwrap_or_default();
+        let text = profile_file(&own, &key, &[]).unwrap_or_default();
         let list = format!(
             "wick-wg0:3f2b8c1e-7a44-4d0e-9b61-5c2d8e9f0a13:wireguard:{}:{}:/etc/NetworkManager/system-connections/wick-wg0.nmconnection\n",
             if active { "wg0" } else { "" },
@@ -953,6 +1180,143 @@ mod tests {
         assert_eq!(step.undo.last().map(Command::shown).as_deref(), Some("nmcli connection up wick-wg0"));
     }
 
+    /// The keys the simulated board's 64 fixed random bytes make.
+    fn made() -> EndKeys {
+        EndKeys::from_random(od::parse_more_random(include_str!("../../../fixtures/board/od-random-64.txt")).unwrap_or([0; 64]))
+    }
+
+    #[test]
+    fn a_new_end_gets_its_keys_and_a_pre_shared_key_made_here_and_its_config_once_with_no_secret_shown() {
+        let peers = format!("phone {} 10.8.0.2/32\nlaptop new 10.8.0.3/32", phone_key());
+        let proposal = propose(&existing(true), &[("wg_peers", &peers), ("wg_reached_at", "vpn.example.org:51820")]);
+        assert!(proposal.is_ready(), "{}", says(&proposal));
+        let public = made().public();
+        let settings = proposal.settings();
+        assert!(settings.contains(&format!("\"key\": \"{public}\"")) && settings.contains("\"psk\": true"), "{settings}");
+        assert!(!settings.contains(&made().private.expose()) && !settings.contains(&made().shared.expose()), "no secret in the settings");
+        let step = &proposal.plan().steps[0];
+        let profile = step.commands[0].shown();
+        assert!(
+            profile
+                .contains(&format!("[wireguard-peer.{public}]\nallowed-ips=10.8.0.3/32;\npreshared-key=(hidden)\npreshared-key-flags=0")),
+            "{profile}"
+        );
+        let config = step
+            .commands
+            .iter()
+            .find(|c| c.short().starts_with("write /run/wick-tunnel/new-end.conf"))
+            .unwrap_or_else(|| panic!("no config"));
+        assert!(config.holds_a_secret(), "written owner-only");
+        let shown = config.shown();
+        assert!(shown.contains("PrivateKey = (hidden)") && shown.contains("PresharedKey = (hidden)"), "{shown}");
+        assert!(shown.contains("Address = 10.8.0.3/32") && shown.contains("Endpoint = vpn.example.org:51820"), "{shown}");
+        assert!(shown.contains("AllowedIPs = 10.8.0.0/24, 10.77.0.0/24"), "the tunnel and the home network: {shown}");
+        let everything = format!(
+            "{:?} {}",
+            proposal.plan(),
+            proposal.plan().steps.iter().flat_map(|s| &s.commands).map(Command::shown).collect::<String>()
+        );
+        for secret in [made().private.expose(), made().shared.expose()] {
+            assert!(!everything.contains(&secret), "a secret is never in a plan's text");
+        }
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("shown once")));
+        assert_eq!(proposal.impact(), Impact::High);
+        let again = proposal.settings().to_string();
+        assert!(again.contains("laptop") && !again.contains("new_end"), "the request itself is never stored");
+    }
+
+    #[test]
+    fn a_new_end_needs_where_to_find_the_router_one_address_in_the_tunnel_and_comes_one_at_a_time() {
+        let said = says(&propose(&existing(true), &[("wg_peers", "laptop new 10.8.0.3/32")]));
+        assert!(said.contains("fill in Reached at"), "{said}");
+        let said = says(&propose(&existing(true), &[("wg_peers", "laptop new 10.9.0.3/32"), ("wg_reached_at", "vpn.example.org:51820")]));
+        assert!(said.contains("one address inside the tunnel's network"), "{said}");
+        let said = says(&propose(
+            &existing(true),
+            &[("wg_peers", "a new 10.8.0.3/32\nb new 10.8.0.4/32"), ("wg_reached_at", "vpn.example.org:51820")],
+        ));
+        assert!(said.contains("Line 2: one new end at a time"), "{said}");
+        let typed = format!("phone {} 10.8.0.2/32 psk", phone_key());
+        let said = says(&propose(&existing(true), &[("wg_peers", &typed)]));
+        assert!(said.contains("only an end the router makes (with new) gets a pre-shared key"), "{said}");
+    }
+
+    #[test]
+    fn a_kept_pre_shared_key_is_read_back_and_written_again_unchanged() {
+        let own = Own {
+            on: true,
+            address: Prefix::parse("10.8.0.1/24").ok(),
+            peers: parse_peer(&format!("phone {} 10.8.0.2/32 psk", phone_key())).into_iter().collect(),
+            ..Own::default()
+        };
+        let key = PrivateKey::from_random([5u8; 32]);
+        let shared = vec![(own.peers[0].key.clone(), PresharedKey::from_random([6u8; 32]))];
+        let text = profile_file(&own, &key, &shared).unwrap_or_default();
+        let back = read_file(&text);
+        assert_eq!((back.peers.clone(), back.shared.clone()), (own.peers.clone(), shared.clone()));
+        assert_eq!(profile_file(&own, &key, &back.shared), Some(text), "an unchanged end means an unchanged file");
+        assert_eq!(own.peers[0].line(), format!("phone {} 10.8.0.2/32 psk", phone_key()));
+    }
+
+    #[test]
+    fn on_the_recorded_board_wireguard_takes_over_from_tailscale_which_keeps_running() {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        assert_eq!(concept.way().map(|w| w.id), Some("tailscale"), "the board runs Tailscale");
+        assert!(concept.fields().iter().any(|f| f.key == "way"), "WireGuard can be chosen");
+        let typed = [
+            ("way", "wireguard-nm"),
+            ("wg_on", "on"),
+            ("wg_address", "10.8.0.1/24"),
+            ("wg_peers", "phone new 10.8.0.2/32"),
+            ("wg_reached_at", "vpn.example.org:51820"),
+        ];
+        let proposal = propose(&concept, &typed);
+        assert!(proposal.is_ready(), "{}", says(&proposal));
+        assert_eq!(proposal.way().map(|w| w.id), Some("wireguard-nm"));
+        assert!(proposal.plan().steps.iter().all(|s| s.way().is_none()), "Tailscale has nothing to stop");
+        let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
+        assert!(
+            shown.contains(&"nmcli connection up wick-wg0".to_string()) && shown.iter().any(|c| c.contains("new-end.conf")),
+            "{shown:?}"
+        );
+        assert_eq!(proposal.advanced_changes(), ["Way"]);
+    }
+
+    #[test]
+    fn handing_back_to_tailscale_takes_the_tunnel_down_as_this_way_and_keeps_its_keys() {
+        let own = Own {
+            on: true,
+            address: Prefix::parse("10.8.0.1/24").ok(),
+            peers: parse_peer(&format!("phone {} 10.8.0.2/32", phone_key())).into_iter().collect(),
+            ..Own::default()
+        };
+        let text = profile_file(&own, &PrivateKey::from_random([3u8; 32]), &[]).unwrap_or_default();
+        let list = "wick-wg0:3f2b8c1e-7a44-4d0e-9b61-5c2d8e9f0a13:wireguard:wg0:yes:/etc/NetworkManager/system-connections/wick-wg0.nmconnection\n";
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path.ends_with("wick-wg0.nmconnection") => Answer::Text(text.clone()),
+            _ if look == &nmcli::list() => Answer::Text(list.into()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        assert_eq!(concept.way().map(|w| w.id), Some("wireguard-nm"), "listed first, so used while both run");
+        let proposal = propose(&concept, &[("way", "tailscale")]);
+        assert!(proposal.is_ready(), "{}", says(&proposal));
+        let first = &proposal.plan().steps[0];
+        assert_eq!(first.way().map(|w| w.id), Some("wireguard-nm"), "the stop runs as the WireGuard way");
+        let shown: Vec<String> = first.commands.iter().map(Command::shown).collect();
+        assert!(shown[0].contains("autoconnect=false") && shown[0].contains("private-key=(hidden)"), "the profile and its key stay");
+        assert_eq!(shown[1..], ["nmcli connection reload", "nmcli connection down wick-wg0"]);
+        assert_eq!(first.undo.last().map(Command::shown).as_deref(), Some("nmcli connection up wick-wg0"), "undo brings it back up");
+    }
+
     #[test]
     fn the_file_reads_back_what_it_wrote() {
         let own = Own {
@@ -965,7 +1329,7 @@ mod tests {
             ..Own::default()
         };
         let key = PrivateKey::from_random([5u8; 32]);
-        let back = read_file(&profile_file(&own, &key).unwrap_or_default());
+        let back = read_file(&profile_file(&own, &key, &[]).unwrap_or_default());
         assert_eq!((back.private, back.listen_port, back.address, back.peers), (Some(key), Some(51999), own.address, own.peers));
     }
 }

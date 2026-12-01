@@ -48,6 +48,7 @@ mod html;
 mod lifecycle;
 mod listen;
 mod mcp;
+mod new_end;
 mod pages;
 mod places;
 mod schedule;
@@ -564,6 +565,7 @@ fn app(
         .configure(pages::routes)
         .configure(account::routes)
         .configure(backups::routes)
+        .configure(new_end::routes)
         .configure(api::routes)
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))

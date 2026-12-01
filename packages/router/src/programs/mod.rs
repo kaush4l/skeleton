@@ -14,6 +14,8 @@
 //!   jobs share with NetworkManager's dnsmasq (A24), and the files one job
 //!   leaves there for others to read (the fixed addresses, name lookup's
 //!   names). Text.
+//! - [`dnsmasq_build`]: `dnsmasq --version`: its version and what it was
+//!   built with (DNSSEC). Text.
 //! - [`hostname`]: the router's own name (`/etc/hostname`), which no job
 //!   may give a device.
 //! - [`wpa`]: not a reader: the Wi-Fi password (WPA passphrase) type every
@@ -44,6 +46,7 @@ pub mod apt;
 pub mod curl;
 pub mod date;
 pub mod dnsmasq;
+pub mod dnsmasq_build;
 pub mod hostapd;
 pub mod hostname;
 pub mod ip;

@@ -16,6 +16,12 @@ number at home. Your browser would then let that page talk to your router or
 your printer. The router can refuse answers like that from the internet. That
 protection is a switch on this page.
 
+Three more switches help. The router can check that an answer really comes
+from the owner of a name, by its signature, so nobody on the way can forge
+it. It can catch devices that ask some other phone book behind its back, and
+answer them itself. And it can send its own questions out in a locked
+envelope, so the hotel cannot read them.
+
 ## How it really works
 
 The router runs a caching DNS forwarder (DNS: RFC 1034 and RFC 1035; the words
@@ -48,6 +54,27 @@ the internet could use.
 - **DNS over TLS** (RFC 7858; usage profiles in RFC 8310) hides the questions
   from everyone between the router and the server, on TCP port 853. dnsmasq
   cannot speak it; systemd-resolved can.
+- **DNS over HTTPS** (RFC 8484) hides them too, inside ordinary web traffic on
+  port 443. Neither dnsmasq nor systemd-resolved speaks it (see "DNS over
+  HTTPS: designed, not built" below).
+- **Per-domain servers** ("split DNS"): `server=/corp.example/10.8.0.53` sends
+  names in one domain to one server, for example a company's over a tunnel
+  (dnsmasq(8), `--server`).
+- **DNSSEC** (RFC 4033, RFC 4034, RFC 4035): signed domains carry signatures
+  that chain up to the root zone's keys. A validating resolver refuses an
+  answer whose signature does not check out ("bogus"), and proves that an
+  unsigned answer is allowed to be unsigned. The chain starts at **trust
+  anchors**: the root's key-signing keys as IANA publishes them, key tag 20326
+  (KSK-2017) and key tag 38696 (KSK-2024, the key the root rolled to).
+  Signatures are valid only for a time window, so the clock must be right.
+- **Forced DNS**: a destination NAT rule (`redirect to :53`) turns home
+  devices' questions to other servers around to the router. Encrypted DNS on
+  port 853 (DNS over TLS, RFC 7858; DNS over QUIC, RFC 9250) can be refused by
+  port. DNS over HTTPS cannot: it looks like any web page. Firefox looks up
+  `use-application-dns.net` and leaves its own DNS over HTTPS off when the
+  network's name server says that name does not exist, unless the person
+  turned it on (Mozilla's support article "Canary domain -
+  use-application-dns.net").
 
 ## The ways
 
@@ -55,12 +82,18 @@ Two ways do this job. Both keep NetworkManager's dnsmasq answering the home
 network; they differ in how questions leave the router. The board runs the
 first.
 
-One way does the job at a time: the one wickd found running when it
-first started (or, when none was running, the first that can run here).
-The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other), which is not written yet, so it is not
-offered; a settings file edited by hand to name the other way is
-refused, and the page says why (architecture A31).
+One way does the job at a time: the one wickd found running when it first
+started (or, when none was running, the first that can run here). The two
+ways hand the job to each other: choose the other under **Way** (Advanced
+details) and the page makes one plan that takes the old way's work off and
+puts the new way's on. Your settings come along; the new way checks them
+(DNS over TLS needs each server's name). The plan is high impact, and if you
+do not press Keep in time, all of it is undone and the old way is back. On
+the board, where the plain way runs, this is how DNS over TLS is turned on.
+
+Both ways write the same dnsmasq drop-in, the same forced-DNS table and the
+same time servers by address; each way has its own way of checking
+signatures (below).
 
 ### NetworkManager's dnsmasq, plain DNS upstream
 
@@ -78,6 +111,14 @@ seconds.
   `/etc/hostname`.
 - Its own setting: the home profile's name (`wick-lan`), in
   `name-lookup.json` under `way_settings`.
+- Checks signatures itself: with DNSSEC on, the drop-in gets `dnssec` and one
+  `trust-anchor=.,<key tag>,8,2,<digest>` line per root key. Only with servers
+  you choose: with none, dnsmasq's answers come through the router's own
+  resolver, which this way does not set up to pass signatures on. Only when
+  `dnsmasq --version` lists DNSSEC (2.90 on the board does): a dnsmasq built
+  without it would refuse to start.
+- Handing over to DNS over TLS: nothing of its own to take off (its lines are
+  in the drop-in both ways write, which the new way rewrites).
 
 ### systemd-resolved, DNS over TLS upstream
 
@@ -110,17 +151,44 @@ keep them.
   checked before).
 - Refuses to plan without servers, without a name for each, without a set
   clock, or when `/etc/resolv.conf` does not point at resolved's stub.
-- Gives the clock a way out. After a long power-off the board's clock
-  starts from the last time it saved, which can be before a server's
-  certificate began; then TLS fails, every name fails, and the clock service
-  cannot look up its own time servers either. So this way also writes
-  `/etc/systemd/timesyncd.conf.d/wick-dns-over-tls.conf` with time servers
-  by address (`NTP=216.239.35.0 216.239.35.4 162.159.200.1 162.159.200.123`:
-  the anycast addresses Google and Cloudflare publish for time.google.com and
-  time.cloudflare.com) and restarts `systemd-timesyncd` (low impact: the
-  clock keeps running). The clock can then always be set, and TLS works
-  again.
-- Not run on the board yet; tested with hand-written answers.
+- Checks signatures through resolved: with DNSSEC on, its file gets
+  `DNSSEC=yes`, and `/etc/dnssec-trust-anchors.d/wick.positive` holds the
+  root's two keys as DS records (`. IN DS 20326 8 2 E06D...`). A positive
+  anchor for the root replaces resolved's built-in one
+  (dnssec-trust-anchors.d(5)), which in systemd 255 predates the 2024 key.
+- Handing back to plain DNS: its stop removes resolved's file and the trust
+  anchors and restarts resolved, run with this way's own declaration; then
+  the plain way writes its servers.
+- Not run on the board yet; tested with hand-written answers and through the
+  handover from the recorded board.
+
+### The clock's way out (both ways)
+
+After a long power-off the board's clock starts from the last time it saved,
+which can be days behind. Then a server's certificate seems not to have begun
+yet, or a signature's time window seems not to have opened: TLS fails, or
+every signed answer is refused, and the clock service cannot look up its own
+time servers' names either. So while DNS over TLS or DNSSEC is on, the way
+in use also writes `/etc/systemd/timesyncd.conf.d/wick-name-lookup.conf` with
+time servers by address (`NTP=216.239.35.0 216.239.35.4 162.159.200.1
+162.159.200.123`: the anycast addresses Google and Cloudflare publish for
+time.google.com and time.cloudflare.com) and restarts `systemd-timesyncd`
+(low impact: the clock keeps running). The clock can then always be set, and
+names work again. When neither is on, the file is taken away again. Both
+switches also wait to be planned until `timedatectl` says the clock was set
+from the network.
+
+### DNS over HTTPS: designed, not built
+
+Neither dnsmasq nor systemd-resolved speaks DNS over HTTPS (RFC 8484). A third
+way would run a small proxy on the router: dnscrypt-proxy (`apt install
+dnscrypt-proxy`; it speaks DNS over HTTPS to servers named by DNS stamps)
+listening on the router's loopback, with dnsmasq asking only it
+(`no-resolv`, `server=127.0.2.1`). Its need would be the `dnscrypt-proxy`
+program, and its plan would write the proxy's file and restart it. It is not
+built: the board has no proxy, and DNS over TLS already hides the questions
+from everyone on the way with what the board has. DNS over HTTPS helps only
+where port 853 is blocked.
 
 ## What this page shows
 
@@ -133,7 +201,15 @@ keep them.
 - A note when protection is on and the router sends some domains to their
   own servers on purpose (on the board: Tailscale's `ts.net`, whose answers
   are 100.64.0.0/10 addresses the protection would drop).
+- **Name lookup now** also says whether signatures are checked, and whether
+  devices that ask their own name server are answered by the router (or the
+  rules are written but not loaded), and any drift of the forced-DNS table.
 - **Local names**: each name with its domain, and its address.
+- **Servers for one domain**: each domain and its server, and a note when
+  rebinding protection would drop the private addresses it answers with.
+- **Signatures (DNSSEC)** and **Every question to the router (forced DNS)**:
+  what each switch does now, and what it cannot do.
+- "Not here": DNS over HTTPS (designed above), other records, a query log.
 - The settings form, what this way may read and change, and what was read.
 
 ## Settings
@@ -176,6 +252,59 @@ One domain per line, like `ts.net` or `corp.example`: names in it may answer
 with private addresses (a company VPN, Tailscale). A whole top-level domain
 (`com`) is refused. Expert note: `rebind-domain-ok`.
 
+### Servers for one domain
+
+One per line: a domain and the server that answers for it, like
+`corp.example 10.8.0.53` for a company's names over a tunnel. Questions in
+that domain go to that server only, in plain DNS, even with DNS over TLS on.
+dnsmasq does not check signatures for such a domain (dnsmasq(8), `--server`:
+validation is off for a domain with its own server unless it has its own
+trust anchor). A whole top-level domain (`com`) is refused, except names
+under `internal`; so is the local domain, which the router answers itself,
+and the same domain twice. With rebinding protection on, private addresses
+in its answers are dropped unless the domain is also under "Domains allowed
+to point inside". Expert note: per-domain servers, split DNS (dnsmasq
+`server=/domain/address`).
+
+### Check signatures (DNSSEC)
+
+On: answers from signed domains must carry a valid signature, or the name
+fails, so nobody on the way can forge them. It needs the clock to be right
+(the plan waits until it was set from the network, and the clock's way out
+is written), servers that pass signatures on (most public ones do; some
+hotel and provider servers do not, and then every name fails), and, with the
+plain way, servers you choose and a dnsmasq built with DNSSEC. High impact:
+a wrong setting breaks every name at home. Expert note: DNSSEC validation
+(RFC 4033 to 4035) with the root's trust anchors 20326 and 38696; dnsmasq
+`dnssec` and `trust-anchor=`, or resolved `DNSSEC=yes`.
+
+### Send every name question to the router
+
+On: a home device's name question (port 53, IPv4) to any other server is
+answered by the router instead, so local names, the blocklist and encrypted
+DNS apply to it too. IPv6 questions are not turned around (the board's name
+server is not known to answer on an IPv6 address a redirect would pick). The
+router also tells Firefox to leave its own DNS over HTTPS off. High impact: a
+wrong rule breaks every name at home. Expert note: forced DNS, an nftables
+`redirect to :53` in `table inet wick_names`, `prerouting` at priority
+`dstnat`.
+
+### Refuse encrypted DNS on port 853
+
+On: home devices' DNS over TLS (TCP 853) and DNS over QUIC (UDP 853) to any
+outside server is refused, so they fall back to plain questions, which forced
+DNS then answers. DNS over HTTPS uses port 443 like every web page and cannot
+be refused this way. Expert note: `reject` for TCP and UDP port 853 in the
+`forward` chain of `table inet wick_names`.
+
+### Way
+
+Which program does this job: NetworkManager's dnsmasq asking plain servers,
+or systemd-resolved asking over TLS. Choosing the other makes one handover
+plan (see "The ways"): the old way's work comes off, the new way's goes on,
+and without Keep it all goes back. Always high impact. Expert note: a
+handover plan between two ways of one job (architecture O6).
+
 ### Local domain
 
 The domain your local names live under. `home.arpa` (the default) is made
@@ -202,6 +331,11 @@ How many local names the list may hold. Unit: names. Default 256, range 1 to
 
 How many domains may be let through the rebinding protection. Unit: domains.
 Default 32, range 1 to 1024.
+
+### Most servers for one domain
+
+How many lines the list of servers for one domain may hold. Unit: lines.
+Default 16, range 1 to 256.
 
 ## Exactly what Apply does on the board
 
@@ -253,9 +387,63 @@ files back (or removes new ones), then brings the profile up and restarts
 hostapd again.
 
 With DNS over TLS, a change of servers is its own step: write
-`/etc/systemd/resolved.conf.d/wick.conf`, then
-`systemctl restart systemd-resolved.service`; undo puts the file back and
+`/etc/systemd/resolved.conf.d/wick.conf` (and, with DNSSEC,
+`/etc/dnssec-trust-anchors.d/wick.positive`), then
+`systemctl restart systemd-resolved.service`; undo puts the files back and
 restarts it again.
+
+With DNSSEC on and the plain way, the drop-in ends:
+
+```
+no-resolv
+server=9.9.9.9
+dnssec
+trust-anchor=.,20326,8,2,E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D
+trust-anchor=.,38696,8,2,683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16
+```
+
+Forced DNS is its own two steps, as every wick firewall table is: write a
+scratch copy and check it (`nft -c -f /etc/wick/nftables/wick_names.check`),
+then write `/etc/wick/nftables/wick_names.nft` and load it
+(`nft -f /etc/wick/nftables/wick_names.nft`, one transaction that replaces
+only this table). Undo loads the old file again, or removes a new table
+(`nft destroy table inet wick_names`). At boot it is loaded again before the
+network comes up. The table, with both switches on:
+
+```
+table inet wick_names {
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		iifname "br-wick" meta nfproto ipv4 udp dport 53 fib daddr type != local redirect to :53 comment "..."
+		iifname "br-wick" meta nfproto ipv4 tcp dport 53 fib daddr type != local redirect to :53 comment "..."
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		iifname "br-wick" tcp dport 853 reject with tcp reset comment "..."
+		iifname "br-wick" udp dport 853 reject comment "..."
+	}
+}
+```
+
+Forced DNS also adds `local=/use-application-dns.net/` to the drop-in (the
+home network restarts once).
+
+The clock's way out, when DNS over TLS or DNSSEC is turned on: write
+`/etc/systemd/timesyncd.conf.d/wick-name-lookup.conf`, then
+`systemctl restart systemd-timesyncd.service` (low impact). When both are
+off again, the file is removed and timesyncd restarted.
+
+### Handing over between the ways
+
+From plain DNS to DNS over TLS (Way: systemd-resolved): the plain way has
+nothing of its own to stop, so the plan is the new way's start, each step
+named "New way (...)": resolved's file and a restart, the drop-in without
+servers (the home network restarts), the time servers by address. From DNS
+over TLS back to plain DNS: first "Old way (...)": remove resolved's file
+(and the trust anchors) and restart resolved, run with the DNS-over-TLS
+way's own declaration; then the plain way's drop-in with its servers, and
+the time servers taken away when nothing needs them. Undo runs newest first,
+so the old way comes back last and whole.
 
 If nothing differs from what the machine has, nothing runs.
 
@@ -269,7 +457,9 @@ If nothing differs from what the machine has, nothing runs.
   outright, with or without the local domain: a look-alike page there could
   collect your password.
 - Every other change is **high impact**: a wrong server breaks every lookup
-  at home, and the home network restarts. Every device drops for a few
+  at home, and the home network restarts. DNSSEC and forced DNS are high
+  impact too: either can break every name at home. A handover is always high
+  impact. Every device drops for a few
   seconds, and Wi-Fi devices too, because the access point is restarted to
   rejoin the bridge. Names are not answered for those seconds.
 - With DNS over TLS, lookups stop for a second or two while the resolver
@@ -289,7 +479,13 @@ If nothing differs from what the machine has, nothing runs.
   itself.
 - **Encrypted DNS is not invisible DNS.** The servers you choose see every
   name. Apps and browsers with their own encrypted DNS skip the router (and
-  its local names and blocklist) entirely.
+  its local names and blocklist) entirely. Forced DNS catches plain questions
+  and can refuse port 853; DNS over HTTPS on port 443 still gets through
+  (Firefox is asked to leave it off; other apps are not).
+- **Signatures need time and honest servers.** With DNSSEC on and a clock
+  that is wrong, or servers that drop signatures, every signed name fails;
+  the plan waits for the clock, and the clock's way out keeps the clock
+  settable.
 - **Rebinding exceptions open a door.** Add only domains you trust to answer
   with home addresses.
 - **To verify on the board** (NetworkManager 1.46, dnsmasq 2.90): that the
@@ -299,12 +495,23 @@ If nothing differs from what the machine has, nothing runs.
 ## Sources
 
 - RFC 1034, RFC 1035 (DNS), RFC 9499 (terms), RFC 8375 (`home.arpa`),
-  RFC 6303 (locally served zones), RFC 7858 and RFC 8310 (DNS over TLS).
+  RFC 6303 (locally served zones), RFC 7858 and RFC 8310 (DNS over TLS),
+  RFC 8484 (DNS over HTTPS), RFC 9250 (DNS over QUIC, UDP port 853),
+  RFC 4033, RFC 4034 and RFC 4035 (DNSSEC; RFC 4035 section 5 on validation).
+- [IANA root zone trust anchors](https://data.iana.org/root-anchors/root-anchors.xml)
+  (read 2026-12-01): key tags 20326 and 38696, algorithm 8, digest type 2.
+- [dnssec-trust-anchors.d(5) on Ubuntu 24.04](https://manpages.ubuntu.com/manpages/noble/man5/dnssec-trust-anchors.d.5.html):
+  positive anchors for the root replace the built-in one.
+- nft(8): `redirect`, `fib`, the `nat` hook at priority `dstnat`.
+- Mozilla's support article "Canary domain - use-application-dns.net" (the
+  page could not be fetched automatically on 2026-12-01; the behaviour is
+  described from it as published).
 - [dnsmasq(8) on Ubuntu 24.04](https://manpages.ubuntu.com/manpages/noble/man8/dnsmasq.8.html):
   `--hostsdir`, `--stop-dns-rebind`, `--rebind-domain-ok`, `--cache-size`,
-  `--test`.
+  `--test`, `--dnssec`, `--trust-anchor`, `--server` (a domain with its own
+  server is not validated unless it has its own trust anchor), `--local`.
 - [resolved.conf(5) on Ubuntu 24.04](https://manpages.ubuntu.com/manpages/noble/man5/resolved.conf.5.html):
-  `DNS=`, `DNSOverTLS=`, `Domains=`.
+  `DNS=`, `DNSOverTLS=`, `Domains=`, `DNSSEC=`.
 - Jackson, Barth, Bortz, Shao and Boneh, "Protecting Browsers from DNS
   Rebinding Attacks", ACM CCS 2007.
 - `docs/research/networking-sources.md`, section 6.

@@ -10,7 +10,9 @@
 //! only in a file marked secret), never shown.
 //!
 //! A way asks this only when it needs something new: a way that already has
-//! its key or prefix does not ask.
+//! its key or prefix does not ask. A second, longer question gives 64 bytes
+//! at once ([`more_random`]): two keys' worth, for a new tunnel end whose
+//! private key and pre-shared key the router makes together.
 
 use wick_core::{Allow, Look};
 
@@ -24,14 +26,34 @@ pub fn random() -> Look {
     Look::command("od", &["-A", "n", "-t", "x1", "-N", "32", "/dev/urandom"])
 }
 
+/// How many random bytes the longer look gives.
+pub const MORE_RANDOM_BYTES: usize = 64;
+
+pub const READ_MORE_RANDOM: Allow = Allow::Program { program: "od", args: &["-A", "n", "-t", "x1", "-N", "64", "/dev/urandom"] };
+
+/// `od -A n -t x1 -N 64 /dev/urandom`
+pub fn more_random() -> Look {
+    Look::command("od", &["-A", "n", "-t", "x1", "-N", "64", "/dev/urandom"])
+}
+
 /// Read exactly 32 two-digit hex bytes (lines starting with `#` skipped).
 /// Anything else is `None`: a way never uses a short or odd answer.
 pub fn parse_random(text: &str) -> Option<[u8; RANDOM_BYTES]> {
+    parse_bytes(text)
+}
+
+/// Read exactly 64 two-digit hex bytes, the answer to [`more_random`].
+pub fn parse_more_random(text: &str) -> Option<[u8; MORE_RANDOM_BYTES]> {
+    parse_bytes(text)
+}
+
+/// Exactly `N` two-digit hex bytes, or `None`.
+fn parse_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
     let words: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).flat_map(str::split_whitespace).collect();
-    if words.len() != RANDOM_BYTES {
+    if words.len() != N {
         return None;
     }
-    let mut bytes = [0u8; RANDOM_BYTES];
+    let mut bytes = [0u8; N];
     for (byte, word) in bytes.iter_mut().zip(words) {
         if word.len() != 2 {
             return None;
@@ -53,5 +75,8 @@ mod tests {
         assert_eq!(parse_random(" 4a 7f\n"), None, "too few bytes");
         assert_eq!(parse_random(&format!("{} zz", " 00".repeat(31))), None, "not hex");
         assert_eq!(parse_random(&" 000".repeat(32)), None, "not two digits");
+        let more = parse_more_random(&fixture("od-random-64.txt"));
+        assert_eq!(more.map(|b| (b[0], b[63])), Some((0x19, 0x5c)));
+        assert_eq!(parse_more_random(&fixture("od-random.txt")), None, "32 bytes are not 64");
     }
 }

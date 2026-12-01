@@ -596,6 +596,7 @@ fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) 
             Some(card)
         }
         WickdCard::BackupFiles => Some(crate::backups::card(life, job, wick.now())),
+        WickdCard::NewTunnelEnd => Some(crate::new_end::card(life, job, wick.now())),
     }
 }
 
