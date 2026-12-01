@@ -1781,6 +1781,9 @@ async fn logout(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
         .finish()
 }
 
+/// The themes the picker offers.
+const THEMES: [&str; 3] = ["auto", "light", "dark"];
+
 async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     if !Guard::csrf_ok(&visitor(&req), &form) {
         return forged(&wick, &req).await;
@@ -1788,13 +1791,24 @@ async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let value = |key: &str| form.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
     let layout = value("layout");
     let theme = value("theme");
+    // A value the picker never offers is said, not ignored (K-37); an empty
+    // one keeps what was chosen.
+    if !layout.is_empty() && !wick.layouts.iter().any(|l| l.id == layout) {
+        let ids: Vec<&str> = wick.layouts.iter().map(|l| l.id.as_str()).collect();
+        let says = format!("There is no layout called {layout}. The layouts are: {}.", ids.join(", "));
+        return message_with(&wick, &req, StatusCode::BAD_REQUEST, "Not changed", &says).await;
+    }
+    if !theme.is_empty() && !THEMES.contains(&theme.as_str()) {
+        let says = format!("There is no theme called {theme}. The themes are auto, light or dark.");
+        return message_with(&wick, &req, StatusCode::BAD_REQUEST, "Not changed", &says).await;
+    }
     let mut response = HttpResponse::SeeOther();
     response.insert_header((header::LOCATION, back_to(&value("back"))));
     let lasting = |name: &str, value: &str| format!("{}; Max-Age={}", set_cookie(name, value, "/"), PREFS_DAYS * 24 * 3600);
-    if wick.layouts.iter().any(|l| l.id == layout) {
+    if !layout.is_empty() {
         response.append_header((header::SET_COOKIE, lasting("wick_layout", &layout)));
     }
-    if ["auto", "light", "dark"].contains(&theme.as_str()) {
+    if !theme.is_empty() {
         response.append_header((header::SET_COOKIE, lasting("wick_theme", &theme)));
     }
     response.finish()

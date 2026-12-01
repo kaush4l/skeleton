@@ -765,3 +765,48 @@ fn the_backup_upload_and_the_dd_wrt_import_put_their_title_above_the_card() {
     }
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// K-37: an unknown layout or theme sent to the picker is refused with a
+/// word naming the ones there are, not ignored; an empty one keeps what
+/// was chosen.
+#[test]
+fn an_unknown_layout_or_theme_is_refused_with_a_word() {
+    let (wick, folder) = test_wick("web-prefs");
+    let (cookie, csrf) = owner(&wick);
+    let answers = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut answers = Vec::new();
+        for form in [format!("layout=bogus&csrf={csrf}"), format!("theme=neon&csrf={csrf}"), format!("theme=dark&layout=&csrf={csrf}")] {
+            let asked = TestRequest::post()
+                .uri("/prefs")
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("origin", format!("http://{HOST}")))
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(form)
+                .to_request();
+            let (status, body) = match try_call_service(&app, asked).await {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    (
+                        status,
+                        actix_web::body::to_bytes(response.into_body())
+                            .await
+                            .map(|b| String::from_utf8_lossy(b.as_ref()).into_owned())
+                            .unwrap_or_default(),
+                    )
+                }
+                Err(error) => (error.as_response_error().status_code().as_u16(), String::new()),
+            };
+            answers.push((status, body));
+        }
+        answers
+    });
+    assert_eq!(answers[0].0, 400, "{}", answers[0].1);
+    assert!(answers[0].1.contains("bogus") && answers[0].1.contains("tabs"), "names what there is: {}", answers[0].1);
+    assert_eq!(answers[1].0, 400);
+    assert!(answers[1].1.contains("auto, light or dark"), "{}", answers[1].1);
+    assert_eq!(answers[2].0, 303, "an empty layout keeps the one chosen");
+    let _ = std::fs::remove_dir_all(folder);
+}
