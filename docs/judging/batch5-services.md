@@ -113,8 +113,8 @@ No new crate. `cargo tree` unchanged.
 ## 4. Gates, size, memory
 
 `scripts/check.sh` passes (exit 0) on the last commit: rustc 1.100.0, fmt, clippy `-D warnings`,
-tests (82 core, 886 router, 199 server; 22 of them new for this batch's rows and findings
-beyond the per-file counts above), the board build and size, no fixture in the board binary.
+tests (82 core, 886 router, 199 server: 44 new in this branch, 37 router and 7 server), the
+board build and size, no fixture in the board binary.
 Supply chain: NOT CHECKED here (cargo-deny and cargo-audit are not installed on this machine);
 no crate was added, so `Cargo.lock` is unchanged.
 
