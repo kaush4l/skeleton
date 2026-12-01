@@ -109,6 +109,16 @@ mod tests {
     /// is never followed, for a read or a write, and a plain file is.
     #[test]
     fn the_helper_reads_and_writes_only_through_links_root_made() {
+        // FOLDER is fixed (WAY must name it), so two test runs at once (two
+        // worktrees) take turns: the lock is let go when this test ends or
+        // its process stops.
+        let turn = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(format!("{FOLDER}.lock"))
+            .and_then(|f| f.lock().map(|()| f));
+        assert!(turn.is_ok(), "the test's turn: {turn:?}");
         let _ = fs::remove_dir_all(FOLDER);
         let _ = fs::create_dir_all(format!("{FOLDER}/elsewhere"));
         let _ = fs::write(format!("{FOLDER}/elsewhere/shadow"), "root:$6$secret:...\n");
