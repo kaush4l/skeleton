@@ -25,6 +25,9 @@ learners can look it up.
 | **answers** | What the machine said to each look: the text, "no such file", or why it failed (`Answers`). |
 | **proposal** | The reply to changes: problems, or a plan with the settings it leads to (`Proposal`). Problems mean no plan. |
 | **tuning** | The values chosen for a job's parameters; only those that differ from the default are stored (`Tuning`). |
+| **metric** | One number a job measures now (devices joined, bytes sent, names turned away), named twice, plain and expert, with its unit (`Metric`, `core/src/metric.rs`; a job's `Job::metrics`). A number the job could not read is "not known" with the reason, never a zero. Each chapter lists its job's under "What this job measures". |
+| **reading** | A metric's value with its unit: a count, bytes, bits per second, tenths of a percent, dBm, milliseconds, seconds, megahertz, a state in words, or not known and why (`Reading`). Whole numbers only. |
+| **concept index** | `docs/engineering/concepts.md`: every type, part, parameter, job, way and option of the project in one place; its job and parameter tables are made from the code, and `packages/router/tests/every_concept_is_explained.rs` keeps them equal to it and checks every one is explained in its chapter. |
 | **keeper** | Core's apply-keep-undo rules, a small state machine with the keep window's deadline (`Keeper`, `core/src/keep.rs`). |
 | **pending record** | `pending-apply.json` in the state folder: how to undo the change in flight, written before each command, so a crash is undone at the next start. One that cannot be used is moved to `pending-apply.unrecovered.json`, and applying stays off until the owner has looked. |
 | **in flight** | The one change applied and not yet kept or undone. |

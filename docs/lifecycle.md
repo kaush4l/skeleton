@@ -20,8 +20,15 @@ one list in the code, `PLACES` in [`server/src/places.rs`](../server/src/places.
 ways: `every_function_named_is_in_its_file` finds `fn <name>` in the named file for every function
 listed (and in every built job's and way's own file for the "each job" and "each way" rows), and
 `the_lifecycle_doc_matches_the_code` checks that the part of this page between the two markers is
-exactly what the list makes. When you move or rename a function, change `PLACES`, run the tests,
-and paste the tables the failing test prints.
+exactly what the list makes. A third, `every_function_the_lifecycle_prose_names_is_in_the_code`,
+checks that every function the prose around the tables names is a real one. When you move or rename a
+function, change `PLACES`, run the tests, and paste the tables the failing test prints (or run
+`WICK_WRITE_DOCS=1 cargo test -p wickd` and review the diff).
+
+This page is the map. For the long walk (the order of the calls, which thread runs each, which
+lock is held, how a request passes the guard, and who owns each value), read the engineer's
+manual: [`docs/engineering/working.md`](engineering/working.md) and
+[`docs/engineering/ownership.md`](engineering/ownership.md).
 
 The "each job" and "each way" functions (`Job::fields`, `Job::take`, `Job::check`, `Way::looks`,
 `Way::see`, `Way::check`, `Way::plan`) have no default in core: every job and every way writes
@@ -246,7 +253,7 @@ removed that file. The same happens when some undo commands failed.
 1. `propose` (`mcp::propose` → `Lifecycle::propose` with `Actor::Agent`): the same checks and the
    same plan as a person; the reply lists each step's impact and exact commands.
 2. `apply` of a **low-impact** plan its own token proposed (a plan belongs to the token that
-   proposed it, architecture A46), with a token whose scope is `apply` and whose autonomy is `low`: it runs, and the agent may `keep` (or `undo`) it. Only one
+   proposed it, architecture A46), with a token whose scope is `apply`, while `wickd.json`'s `mcp_autonomy` is `low` (the default; `none` makes every plan wait for the owner): it runs, and the agent may `keep` (or `undo`) it. Only one
    change is in flight at a time, and after an agent's change ends it must wait
    `agent_apply_pause_seconds` (300 by default) before applying another.
 3. `apply` of a **high-impact** plan (any step whose commands the way's declaration rates high,
