@@ -74,14 +74,7 @@ async fn said(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, says: &str
 }
 
 async fn refused(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
-    let mut response = said(
-        wick,
-        req,
-        "Refused",
-        "This form needs a logged-in owner and its security token. Reload the page and try again.",
-        Status::Problem,
-    )
-    .await;
+    let mut response = said(wick, req, "Refused", crate::pages::FORGED, Status::Problem).await;
     *response.status_mut() = actix_web::http::StatusCode::FORBIDDEN;
     response
 }

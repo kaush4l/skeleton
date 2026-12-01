@@ -39,7 +39,7 @@
 
 use std::time::Duration;
 
-use actix_web::http::header;
+use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde_json::{json, Value};
 use wick_core::{Action, ColumnName, Impact, Node, Status};
@@ -82,7 +82,7 @@ pub struct Made {
     /// The plan's id; `None` when nothing needed to change.
     pub plan: Option<String>,
     pub ready: bool,
-    pub impact: String,
+    pub impact: Impact,
     pub steps: usize,
     pub problems: Vec<String>,
     /// (label, value as shown, DD-WRT names); secrets already "(hidden)".
@@ -143,7 +143,7 @@ pub fn import(wick: &Wick, nvram: &Nvram, by: Actor) -> Imported {
             title,
             plan: None,
             ready: true,
-            impact: String::new(),
+            impact: Impact::Low,
             steps: 0,
             problems: Vec::new(),
             settings,
@@ -173,18 +173,15 @@ pub fn import(wick: &Wick, nvram: &Nvram, by: Actor) -> Imported {
     imported
 }
 
-type Proposed = (String, bool, String, usize, Vec<String>);
+type Proposed = (String, bool, Impact, usize, Vec<String>);
 
 fn propose(life: &mut Lifecycle, job: &str, typed: &[(String, String)], by: Actor, now: Duration) -> Result<Proposed, String> {
     let plan = life.propose(job, typed, by, now)?;
     let planned = life.plan(&plan).ok_or("The plan disappeared.")?;
     let proposal = &planned.proposal;
     let problems = proposal.problems().iter().map(|p| p.says.clone()).collect();
-    let impact = match proposal.impact() {
-        Impact::High => "high impact",
-        Impact::Low => "low impact",
-    };
-    Ok((plan.clone(), proposal.is_ready(), impact.to_string(), proposal.plan().steps.len(), problems))
+    let impact = proposal.impact();
+    Ok((plan.clone(), proposal.is_ready(), impact, proposal.plan().steps.len(), problems))
 }
 
 /// The logged-in owner, or `None` for anyone else.
@@ -192,15 +189,31 @@ fn owner(req: &HttpRequest) -> Option<Visitor> {
     req.extensions().get::<Visitor>().cloned().filter(|v| matches!(v, Visitor::Owner { .. }))
 }
 
-fn refused(says: &'static str) -> HttpResponse {
-    HttpResponse::Forbidden().content_type("text/plain; charset=utf-8").body(says)
+/// A plan's impact in one word, as the MCP tools say it (black-box L5):
+/// `low` or `high`.
+fn impact_word(impact: Impact) -> &'static str {
+    match impact {
+        Impact::Low => "low",
+        Impact::High => "high",
+    }
+}
+
+/// A refused upload: a page that says why, with the status code that says
+/// the kind (black-box L4: a person's form is answered with a page).
+async fn refused(wick: &web::Data<Wick>, req: &HttpRequest, code: StatusCode, says: &str) -> HttpResponse {
+    let body = Node::column(vec![wick_core::screen::message_screen("Refused", says, Status::Problem)]);
+    let mut response = crate::pages::show(wick, req, "Refused", None, body).await;
+    *response.status_mut() = code;
+    response
 }
 
 /// The form: a box to paste `nvram show` into, or a file. Plain HTML (a
 /// file input is not one of the fields jobs declare), like `/backups`.
-async fn form(req: HttpRequest) -> HttpResponse {
+async fn form(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let head = crate::html::bare_page_start("Settings from DD-WRT", crate::html::theme_of(&req).as_deref(), "");
-    let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring settings across.") };
+    let Some(owner) = owner(&req) else {
+        return refused(&wick, &req, StatusCode::FORBIDDEN, "Only the logged-in owner may bring settings across.").await;
+    };
     let csrf = escape(owner.csrf());
     let body = format!(
         "{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Bring your settings across from DD-WRT</h1><p>DD-WRT keeps every setting as a name and a value. Give wick-router those, and it fills in each job's form the way DD-WRT had it, then shows you one plan per job. <strong>Nothing changes until you open a plan and apply it.</strong> Your admin password is never brought across; the Wi-Fi password is, and is shown as (hidden) everywhere.</p><p>Two ways to get them from DD-WRT: <em>Administration › Commands</em>, run <code>nvram show</code> and copy what it prints; or <em>Administration › Backup</em>, Backup, which saves <code>nvrambak.bin</code>. The backup file is the surer of the two: in the text, a setting that runs over several lines (a script) cannot always be told apart from the next one.</p><form method=\"post\" action=\"{PATH}\" enctype=\"multipart/form-data\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"field\"><label for=\"pasted\">What nvram show printed</label><textarea id=\"pasted\" name=\"pasted\" rows=\"10\" spellcheck=\"false\" autocomplete=\"off\" aria-describedby=\"pasted-note\"></textarea><p class=\"muted\" id=\"pasted-note\">Or leave this empty and choose the file below.</p></div><div class=\"field\"><label for=\"file\">Or the backup file</label><input type=\"file\" id=\"file\" name=\"file\" accept=\".bin,.txt,text/plain,application/octet-stream\"></div><p class=\"muted\">Up to 1 MiB of settings is read.</p><button class=\"primary\" type=\"submit\">Read and show the plans</button></form><p><a href=\"/c/backup\">Back to Backup</a></p></section></main></div></body></html>"
@@ -209,17 +222,19 @@ async fn form(req: HttpRequest) -> HttpResponse {
 }
 
 async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> HttpResponse {
-    let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring settings across.") };
+    let Some(owner) = owner(&req) else {
+        return refused(&wick, &req, StatusCode::FORBIDDEN, "Only the logged-in owner may bring settings across.").await;
+    };
     let content_type = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let parts = crate::backups::boundary_of(content_type, PATH).and_then(|boundary| parts(&body, &boundary));
     let parts = match parts {
         Ok(parts) => parts,
-        Err(why) => return HttpResponse::BadRequest().content_type("text/plain; charset=utf-8").body(why),
+        Err(why) => return refused(&wick, &req, StatusCode::BAD_REQUEST, &why).await,
     };
     let csrf: Vec<(String, String)> =
         parts.iter().filter(|(k, _)| k == "csrf").map(|(k, v)| (k.clone(), String::from_utf8_lossy(v).into_owned())).collect();
     if !Guard::csrf_ok(&owner, &csrf) {
-        return refused("The form was missing its security token. Reload the page and try again.");
+        return refused(&wick, &req, StatusCode::FORBIDDEN, crate::pages::FORGED).await;
     }
     let part = |key: &str| parts.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_slice()).unwrap_or_default();
     let given = if part("pasted").iter().all(u8::is_ascii_whitespace) { part("file") } else { part("pasted") };
@@ -351,7 +366,7 @@ fn summary(made: &[Made]) -> String {
 fn job_card(made: &Made) -> Node<Action> {
     let badge = match (&made.plan, made.ready) {
         (None, true) => Node::badge("already matches", Status::Ok),
-        (Some(_), true) => Node::badge(format!("plan ready: {} step(s), {}", made.steps, made.impact), Status::Ok),
+        (Some(_), true) => Node::badge(format!("plan ready: {} step(s), {} impact", made.steps, impact_word(made.impact)), Status::Ok),
         (_, false) => Node::badge("problems", Status::Problem),
     };
     let mut children = vec![Node::heading(made.title.clone()), badge];
@@ -421,7 +436,7 @@ pub async fn for_agent(wick: &web::Data<Wick>, text: String, agent: Actor) -> (S
                 "job": m.job,
                 "plan": m.plan,
                 "ready": m.ready,
-                "impact": m.impact,
+                "impact": impact_word(m.impact),
                 "steps": m.steps,
                 "problems": m.problems.iter().map(|p| clean(p)).collect::<Vec<_>>(),
                 "settings": m.settings.iter().map(|(label, value, from)| json!({ "setting": clean(label), "value": clean(value), "from": clean(from) })).collect::<Vec<_>>(),
@@ -438,7 +453,7 @@ pub async fn for_agent(wick: &web::Data<Wick>, text: String, agent: Actor) -> (S
     for m in &imported.made {
         let state = match (&m.plan, m.ready) {
             (None, true) => "already matches".to_string(),
-            (Some(plan), true) => format!("plan {plan}, {} step(s), {}", m.steps, m.impact),
+            (Some(plan), true) => format!("plan {plan}, {} step(s), {} impact", m.steps, impact_word(m.impact)),
             (_, false) => format!("problems: {}", m.problems.iter().map(|p| clean(p)).collect::<Vec<_>>().join(" ")),
         };
         lines.push(format!("- {}: {state}", m.job));
@@ -488,7 +503,7 @@ mod tests {
             title: job.into(),
             plan: plan.map(str::to_string),
             ready,
-            impact: "low impact".into(),
+            impact: Impact::Low,
             steps: 1,
             problems: if ready { Vec::new() } else { vec!["Write it like Europe/Berlin.".into()] },
             settings: Vec::new(),
@@ -532,7 +547,7 @@ mod tests {
                 title: "Wireless network".into(),
                 plan: Some("p-00".into()),
                 ready: true,
-                impact: "high impact".into(),
+                impact: Impact::High,
                 steps: 2,
                 problems: Vec::new(),
                 settings: vec![("Password".into(), wick_router::dropin::HIDDEN.into(), "wlan0_wpa_psk".into())],

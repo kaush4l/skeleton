@@ -449,10 +449,16 @@ pub(crate) async fn nothing_here(req: HttpRequest, wick: web::Data<Wick>) -> Htt
     message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", SAYS).await
 }
 
-/// A form without its CSRF token: refused with 403, and a page that says so.
+/// What a form whose security token (CSRF) is missing or wrong is told: it
+/// may be a page from before a new login, or another browser's (black-box
+/// L7: not only "missing").
+pub(crate) const FORGED: &str =
+    "The form's security token is missing, or is not this login's (a page from before you logged in again, or from another browser). Reload the page and try again.";
+
+/// A form without its right CSRF token: refused with 403, and a page that
+/// says so.
 async fn forged(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
-    message_with(wick, req, StatusCode::FORBIDDEN, "Refused", "The form was missing its security token. Reload the page and try again.")
-        .await
+    message_with(wick, req, StatusCode::FORBIDDEN, "Refused", FORGED).await
 }
 
 /// Wrong passwords, written to the journal once a minute per address

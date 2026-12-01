@@ -825,3 +825,50 @@ fn a_large_dd_wrt_settings_file_is_read_by_the_import() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// BB-L7 and BB-L4: a form sent with a security token that is not this
+/// login's is told so (not only "missing"), on a page, with 403: a job's
+/// form, the owner's account forms and the DD-WRT import alike.
+#[test]
+fn a_form_with_another_logins_security_token_is_told_so_on_a_page() {
+    let (wick, folder) = wick("wrong-csrf");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let forms = [
+            ("/c/system", "application/x-www-form-urlencoded", "hostname=attic&csrf=not-this-logins".to_string()),
+            ("/admin/token", "application/x-www-form-urlencoded", "name=x&scope=read&csrf=not-this-logins".to_string()),
+            (
+                "/import/dd-wrt",
+                "multipart/form-data; boundary=b",
+                "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\nnot-this-logins\r\n--b--\r\n".to_string(),
+            ),
+        ];
+        for (path, kind, body) in forms {
+            let sent =
+                post(path).insert_header(("cookie", cookie.as_str())).insert_header(("content-type", kind)).set_payload(body).to_request();
+            let answer = call_service(&app, sent).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+            let html = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/html"));
+            let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            assert!(html && page.contains("is not this login"), "{path}: {page}");
+        }
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// BB-L5: the import tool tells an agent each plan's impact in the MCP
+/// tools' one word, `low` or `high`.
+#[test]
+fn an_agents_import_says_each_plans_impact_as_low_or_high() {
+    let (wick, folder) = wick("import-impact");
+    run(async move {
+        let agent = crate::lifecycle::Actor::Agent(Scope::Plan, crate::lifecycle::TokenName::new("reader"));
+        let nvram = "router_name=attic\nwlan0_channel=5180\n".to_string();
+        let (_, data, refused) = crate::dropin::for_agent(&wick, nvram, agent).await;
+        assert!(!refused, "{data}");
+        let impacts: Vec<&str> = data["plans"].as_array().into_iter().flatten().filter_map(|p| p["impact"].as_str()).collect();
+        assert!(!impacts.is_empty() && impacts.iter().all(|i| *i == "low" || *i == "high"), "{data}");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
