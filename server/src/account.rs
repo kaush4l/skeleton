@@ -62,22 +62,23 @@ fn owner(req: &HttpRequest, form: &Form) -> Option<String> {
 }
 
 /// A short page with a result, inside the usual frame.
-fn said(wick: &Wick, req: &HttpRequest, title: &str, says: &str, status: Status) -> HttpResponse {
+async fn said(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, says: &str, status: Status) -> HttpResponse {
     let body = Node::column(vec![
         wick_core::screen::message_screen(title, says, status),
         Node::link("Back to Admin access", Action::open("admin-access")),
     ]);
-    crate::pages::show(wick, req, title, Some("admin-access"), &body)
+    crate::pages::show(wick, req, title, Some("admin-access"), body).await
 }
 
-fn refused(wick: &Wick, req: &HttpRequest) -> HttpResponse {
+async fn refused(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
     let mut response = said(
         wick,
         req,
         "Refused",
         "This form needs a logged-in owner and its security token. Reload the page and try again.",
         Status::Problem,
-    );
+    )
+    .await;
     *response.status_mut() = actix_web::http::StatusCode::FORBIDDEN;
     response
 }
@@ -87,7 +88,7 @@ fn confirm(wick: &Wick, session: &str, from: IpAddr, password: &str) -> Result<(
     match wick.guard.confirm(session, from, password) {
         Login::Right => Ok(()),
         Login::Wrong => {
-            wick.note(&format!("wrong password from {from} (asked again on Admin access)"));
+            wick.wrong_password(from, " (asked again on Admin access)");
             Err("That password is not right.".into())
         }
         Login::Paused { seconds, tell } => {
@@ -114,7 +115,7 @@ fn save_tokens(wick: &Wick) -> Result<(), String> {
 }
 
 async fn password(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
-    let Some(session) = owner(&req, &form) else { return refused(&wick, &req) };
+    let Some(session) = owner(&req, &form) else { return refused(&wick, &req).await };
     let from = source(&req);
     let (current, new, again) = (value(&form, "current"), value(&form, "new"), value(&form, "again"));
     let shared = wick.clone();
@@ -142,13 +143,13 @@ async fn password(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRe
     .await
     .unwrap_or_else(|_| Err("wickd could not finish that request.".into()));
     match done {
-        Ok(says) => said(&wick, &req, "Password changed", &says, Status::Ok),
-        Err(why) => said(&wick, &req, "Password not changed", &why, Status::Problem),
+        Ok(says) => said(&wick, &req, "Password changed", &says, Status::Ok).await,
+        Err(why) => said(&wick, &req, "Password not changed", &why, Status::Problem).await,
     }
 }
 
 async fn token(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
-    let Some(session) = owner(&req, &form) else { return refused(&wick, &req) };
+    let Some(session) = owner(&req, &form) else { return refused(&wick, &req).await };
     let from = source(&req);
     let (name, scope, password) = (value(&form, "name"), value(&form, "scope"), value(&form, "password"));
     let shared = wick.clone();
@@ -190,15 +191,15 @@ async fn token(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
                 Node::card(vec![Node::code(secret)]),
                 Node::link("Back to Admin access", Action::open("admin-access")),
             ]);
-            crate::pages::show(&wick, &req, "Token made", Some("admin-access"), &body)
+            crate::pages::show(&wick, &req, "Token made", Some("admin-access"), body).await
         }
-        Err(why) => said(&wick, &req, "No token made", &why, Status::Problem),
+        Err(why) => said(&wick, &req, "No token made", &why, Status::Problem).await,
     }
 }
 
 async fn revoke(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     if owner(&req, &form).is_none() {
-        return refused(&wick, &req);
+        return refused(&wick, &req).await;
     }
     let from = source(&req);
     let name = value(&form, "token");
@@ -214,14 +215,14 @@ async fn revoke(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
     .await
     .unwrap_or_else(|_| Err("wickd could not finish that request.".into()));
     match done {
-        Ok(says) => said(&wick, &req, "Token revoked", &says, Status::Ok),
-        Err(why) => said(&wick, &req, "Not revoked", &why, Status::Problem),
+        Ok(says) => said(&wick, &req, "Token revoked", &says, Status::Ok).await,
+        Err(why) => said(&wick, &req, "Not revoked", &why, Status::Problem).await,
     }
 }
 
 async fn sign_out_everywhere(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     if owner(&req, &form).is_none() {
-        return refused(&wick, &req);
+        return refused(&wick, &req).await;
     }
     let ended = wick.guard.end_all_sessions();
     wick.note(&format!("the owner signed out everywhere from {} ({ended} login(s) ended)", source(&req)));

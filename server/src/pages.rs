@@ -6,6 +6,13 @@
 //! HTML renderer inside the chosen layout's frame. No handler changes the
 //! machine itself; every POST form must carry its CSRF token.
 //!
+//! The web server's own threads never wait for the lifecycle (docs/judging
+//! WB2-07): an apply or an undo holds it while its commands run, so every
+//! read of it, the frame's banners included, happens in [`blocking`].
+//! What never changes after start (the layouts, each job's declaration)
+//! is kept on [`Wick`] and read without it; journal lines are written with
+//! [`Wick::note`], which never takes it.
+//!
 //! | Route | What it does |
 //! |---|---|
 //! | `GET /` | the status page: the layout's chosen jobs' state now, what waits for the owner, every page, the journal |
@@ -30,8 +37,14 @@
 //! Every page also tells the owner, once, when a change was undone without
 //! anyone asking (the keep window ran out, or wickd started again after a
 //! crash): the journal says so, and a cookie remembers that this browser
-//! was told.
+//! was told. In apply mode, while wick's gatekeeper is not running, every
+//! page says so in a banner (docs/judging WB2-01, NW-06).
+//!
+//! Wrong passwords are written to the journal once a minute per address:
+//! the first as it happens, the rest of that minute counted in one line
+//! ([`WrongPasswords`], docs/judging WB2-10).
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
@@ -73,6 +86,10 @@ const UNDO_SEEN_COOKIE: &str = "wick_undo_seen";
 /// The longest suggested line (`?line=`) a page takes.
 const LONGEST_SUGGESTED_LINE: usize = 200;
 
+/// How long the wrong passwords from one address are summed into one
+/// journal line.
+const WRONG_PASSWORD_MINUTE: Duration = Duration::from_secs(60);
+
 pub fn routes(config: &mut web::ServiceConfig) {
     config
         .route("/", web::get().to(overview))
@@ -110,50 +127,97 @@ fn asked(req: &HttpRequest, name: &str) -> Option<String> {
 }
 
 /// The layout this browser chose, or the default one.
-fn chosen_layout<'a>(wick: &Wick, req: &HttpRequest, layouts: &'a [Layout]) -> Option<&'a Layout> {
-    let chosen = cookie(req.headers(), "wick_layout").unwrap_or_else(|| wick.default_layout.clone());
-    layouts.iter().find(|l| l.id == chosen).or_else(|| layouts.first())
+fn chosen_layout<'a>(wick: &'a Wick, req: &HttpRequest) -> Option<&'a Layout> {
+    layout_named(wick, cookie(req.headers(), "wick_layout"))
+}
+
+/// The layout with this id, or the default one.
+fn layout_named(wick: &Wick, chosen: Option<String>) -> Option<&Layout> {
+    let chosen = chosen.unwrap_or_else(|| wick.default_layout.clone());
+    wick.layouts.iter().find(|l| l.id == chosen).or_else(|| wick.layouts.first())
 }
 
 /// Which menu item a page belongs to.
-enum Here<'a> {
+enum Here {
     /// None: the status page, the guide, a message.
     Nowhere,
     /// A job's page, opened from menu item `at` if the address says so.
-    Job { job: &'a str, at: Option<usize> },
+    Job { job: String, at: Option<usize> },
     /// An old menu item's own page, in this layout.
-    Item { layout: &'a str, number: usize },
+    Item { layout: String, number: usize },
+}
+
+/// What the frame needs from the request, read on the web server's thread
+/// so the drawing can go to a blocking thread (a request cannot).
+struct Asked {
+    visitor: Visitor,
+    layout: Option<String>,
+    theme: Option<String>,
+    undo_seen: Option<String>,
+    path: String,
+}
+
+impl Asked {
+    fn of(req: &HttpRequest) -> Asked {
+        Asked {
+            visitor: visitor(req),
+            layout: cookie(req.headers(), "wick_layout"),
+            theme: cookie(req.headers(), "wick_theme"),
+            undo_seen: cookie(req.headers(), UNDO_SEEN_COOKIE),
+            path: req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/").to_string(),
+        }
+    }
+}
+
+/// A drawn page: its HTML, and the undo this browser was just told about.
+struct Drawn {
+    html: String,
+    told_undo: Option<String>,
 }
 
 /// Draw a page in the visitor's layout and theme, with the banners for a
 /// change in flight and for agents' plans waiting for the owner. `current`
 /// is the job whose page this is; `?at=` in the address says which menu
 /// item it was opened from.
-pub fn show(wick: &Wick, req: &HttpRequest, title: &str, current: Option<&str>, body: &Node<Action>) -> HttpResponse {
+pub async fn show(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, current: Option<&str>, body: Node<Action>) -> HttpResponse {
     let at = asked(req, "at").and_then(|n| n.parse().ok());
     let here = match current {
-        Some(job) => Here::Job { job, at },
+        Some(job) => Here::Job { job: job.to_string(), at },
         None => Here::Nowhere,
     };
-    draw(wick, req, title, here, body)
+    render(wick, req, title, here, body).await
 }
 
-fn draw(wick: &Wick, req: &HttpRequest, title: &str, here: Here, body: &Node<Action>) -> HttpResponse {
-    let visitor = visitor(req);
+/// Draw on a blocking thread (the banners read the lifecycle), then answer.
+async fn render(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, here: Here, body: Node<Action>) -> HttpResponse {
+    let (shared, asked, title) = (wick.clone(), Asked::of(req), title.to_string());
+    match blocking(move || draw(&shared, &asked, &title, &here, body)).await.flatten() {
+        Some(drawn) => {
+            let mut response = HttpResponse::Ok();
+            response.content_type("text/html; charset=utf-8");
+            if let Some(plan) = drawn.told_undo {
+                response.append_header((header::SET_COOKIE, set_cookie(UNDO_SEEN_COOKIE, &html::query_value(&plan), "/")));
+            }
+            response.body(drawn.html)
+        }
+        None => HttpResponse::InternalServerError().body("No layout is available."),
+    }
+}
+
+/// The frame and the page. Blocking: it reads the lifecycle.
+fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>) -> Option<Drawn> {
+    let visitor = &asked.visitor;
     let logged_in = matches!(visitor, Visitor::Owner { .. });
-    let life = wick.life();
-    let layouts = life.layouts();
+    let layouts = &wick.layouts;
     // An old menu item's page is drawn in its own layout's frame (a link
     // from the guide may lead to another layout's list).
-    let own = match &here {
-        Here::Item { layout: id, .. } => layouts.iter().find(|l| l.id == *id),
+    let own = match here {
+        Here::Item { layout: id, .. } => layouts.iter().find(|l| &l.id == id),
         _ => None,
     };
-    let Some(layout) = own.or_else(|| chosen_layout(wick, req, layouts)) else {
-        return HttpResponse::InternalServerError().body("No layout is available.");
-    };
-    let theme =
-        cookie(req.headers(), "wick_theme").filter(|t| ["auto", "light", "dark"].contains(&t.as_str())).unwrap_or_else(|| "auto".into());
+    let layout = own.or_else(|| layout_named(wick, asked.layout.clone()))?;
+    let theme = asked.theme.clone().filter(|t| ["auto", "light", "dark"].contains(&t.as_str())).unwrap_or_else(|| "auto".into());
+    let mut life = wick.life();
     let mut banners = Vec::new();
     if wick.guard.dev() {
         banners.push(Node::card(vec![Node::row(vec![
@@ -164,6 +228,13 @@ fn draw(wick: &Wick, req: &HttpRequest, title: &str, here: Here, body: &Node<Act
     let flight = life.in_flight(wick.now());
     if let (true, Some(blocked)) = (logged_in, life.blocked()) {
         banners.push(Node::card(vec![Node::row(vec![Node::badge("apply is off", Status::Problem), Node::body(blocked)])]));
+    }
+    if let (true, Some(says)) = (logged_in, life.guard_banner(wick.now())) {
+        banners.push(Node::card(vec![Node::row(vec![
+            Node::badge("no firewall of wick's", Status::Problem),
+            Node::body(says),
+            Node::link("Gatekeeper", Action::open(life.guard_job().unwrap_or_default())),
+        ])]));
     }
     let mut told_undo = None;
     if logged_in {
@@ -182,7 +253,7 @@ fn draw(wick: &Wick, req: &HttpRequest, title: &str, here: Here, body: &Node<Act
                 Node::link("Schedules", Action::open("schedules")),
             ])]));
         }
-        let told = cookie(req.headers(), UNDO_SEEN_COOKIE).unwrap_or_default();
+        let told = asked.undo_seen.clone().unwrap_or_default();
         let since = journal::utc_timestamp(SystemTime::now() - Duration::from_secs(UNDO_NOTICE_HOURS * 3600));
         if let Some(undone) = last_undo_by_itself(&life.recent(JOURNAL_LINES_SEARCHED)).filter(|u| u.plan != told && u.when >= since) {
             let title = life.concept(&undone.job).map(|c| c.about().title).unwrap_or("a job");
@@ -192,12 +263,12 @@ fn draw(wick: &Wick, req: &HttpRequest, title: &str, here: Here, body: &Node<Act
     }
     let current = match here {
         Here::Nowhere => None,
-        Here::Job { job, at } => layout.place_of(job, at),
-        Here::Item { layout: id, number } => (id == layout.id).then_some(number),
+        Here::Job { job, at } => layout.place_of(job, *at),
+        Here::Item { layout: id, number } => (*id == layout.id).then_some(*number),
     };
-    let mut body = body.clone();
+    let mut body = body;
     with_old_words(&mut body, layout);
-    let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let path = asked.path.as_str();
     let frame = Frame {
         layout,
         layouts,
@@ -211,12 +282,7 @@ fn draw(wick: &Wick, req: &HttpRequest, title: &str, here: Here, body: &Node<Act
         countdown: flight.is_some() && logged_in,
         path,
     };
-    let mut response = HttpResponse::Ok();
-    response.content_type("text/html; charset=utf-8");
-    if let Some(plan) = told_undo {
-        response.append_header((header::SET_COOKIE, set_cookie(UNDO_SEEN_COOKIE, &html::query_value(&plan), "/")));
-    }
-    response.body(html::page(title, &frame, &body))
+    Some(Drawn { html: html::page(title, &frame, &body), told_undo })
 }
 
 /// Show, beside each field's label, the old product's name for it (from
@@ -274,31 +340,81 @@ fn last_undo_by_itself(lines: &[String]) -> Option<Undone> {
 
 /// A message page, with a link back to the job it was about (or the
 /// status page).
-fn message(wick: &Wick, req: &HttpRequest, title: &str, says: &str, status: Status) -> HttpResponse {
-    message_back(wick, req, title, says, status, None)
+async fn message(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, says: &str, status: Status) -> HttpResponse {
+    message_back(wick, req, title, says, status, None).await
 }
 
-fn message_back(wick: &Wick, req: &HttpRequest, title: &str, says: &str, status: Status, back: Option<&str>) -> HttpResponse {
-    let life = wick.life();
-    let back_link = match back.and_then(|job| life.concept(job)) {
-        Some(concept) => Node::link(format!("Back to {}", concept.about().title), Action::open(concept.about().id)),
+async fn message_back(
+    wick: &web::Data<Wick>,
+    req: &HttpRequest,
+    title: &str,
+    says: &str,
+    status: Status,
+    back: Option<&str>,
+) -> HttpResponse {
+    let back_link = match back.and_then(|job| wick.about(job)) {
+        Some(about) => Node::link(format!("Back to {}", about.title), Action::open(about.id)),
         None => Node::link("Back to the status page", Action::open("")),
     };
-    drop(life);
     let body = Node::column(vec![message_screen(title, says, status), back_link]);
-    show(wick, req, title, back, &body)
+    show(wick, req, title, back, body).await
 }
 
 /// A message page with an HTTP status other than 200 (404 for "not found").
-fn message_with(wick: &Wick, req: &HttpRequest, code: StatusCode, title: &str, says: &str) -> HttpResponse {
-    let mut response = message(wick, req, title, says, Status::Problem);
+async fn message_with(wick: &web::Data<Wick>, req: &HttpRequest, code: StatusCode, title: &str, says: &str) -> HttpResponse {
+    let mut response = message(wick, req, title, says, Status::Problem).await;
     *response.status_mut() = code;
     response
 }
 
 /// A form without its CSRF token: refused with 403, and a page that says so.
-fn forged(wick: &Wick, req: &HttpRequest) -> HttpResponse {
+async fn forged(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
     message_with(wick, req, StatusCode::FORBIDDEN, "Refused", "The form was missing its security token. Reload the page and try again.")
+        .await
+}
+
+/// Wrong passwords, written to the journal once a minute per address
+/// (docs/judging WB2-10): the first one of a minute as it happens; the
+/// rest of that minute counted, and written as one line when the minute
+/// is over (the keep tick asks every second, [`WrongPasswords::due`]).
+#[derive(Default)]
+pub struct WrongPasswords {
+    /// Per address: when its minute began, and the wrong passwords since
+    /// the line that opened it.
+    minutes: BTreeMap<IpAddr, (Duration, u32)>,
+}
+
+impl WrongPasswords {
+    /// A wrong password from `source` at `now` (time since wickd started),
+    /// `asked` saying where it was typed. The line to write now, if any.
+    pub fn wrong(&mut self, source: IpAddr, asked: &str, now: Duration) -> Option<String> {
+        let mut said = self.closed(source, now);
+        match self.minutes.get_mut(&source) {
+            Some((_, more)) => *more += 1,
+            None => {
+                self.minutes.insert(source, (now, 0));
+                said = Some(said.map_or(String::new(), |line| format!("{line}; ")) + &format!("wrong password from {source}{asked}"));
+            }
+        }
+        said
+    }
+
+    /// The summary lines of every minute that is over.
+    pub fn due(&mut self, now: Duration) -> Vec<String> {
+        let sources: Vec<IpAddr> = self.minutes.keys().copied().collect();
+        sources.into_iter().filter_map(|source| self.closed(source, now)).collect()
+    }
+
+    /// End this address's minute if it is over: its summary line, if more
+    /// wrong passwords came after the first.
+    fn closed(&mut self, source: IpAddr, now: Duration) -> Option<String> {
+        let (began, more) = *self.minutes.get(&source)?;
+        if now.saturating_sub(began) < WRONG_PASSWORD_MINUTE {
+            return None;
+        }
+        self.minutes.remove(&source);
+        (more > 0).then(|| format!("{more} more wrong password(s) from {source} in the minute after the first"))
+    }
 }
 
 /// Run blocking work (anything that may run a command) off the async
@@ -311,7 +427,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 /// every page.
 async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let shared = wick.clone();
-    let layout = chosen_layout(&wick, &req, wick.life().layouts()).cloned();
+    let layout = chosen_layout(&wick, &req).cloned();
     let Some(layout) = layout else { return HttpResponse::InternalServerError().body("No layout is available.") };
     let body = blocking(move || {
         let now = shared.now();
@@ -333,8 +449,8 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     })
     .await;
     match body {
-        Some(body) => draw(&wick, &req, "Status", Here::Nowhere, &body),
-        None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem),
+        Some(body) => render(&wick, &req, "Status", Here::Nowhere, body).await,
+        None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
     }
 }
 
@@ -416,9 +532,9 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
             if let (Some(key), Some(line)) = (asked(&req, "add"), asked(&req, "line")) {
                 body = suggested(body, &id, &key, &line);
             }
-            show(&wick, &req, title.as_deref().unwrap_or(&id), Some(&id), &body)
+            show(&wick, &req, title.as_deref().unwrap_or(&id), Some(&id), body).await
         }
-        None => message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no job with that name."),
+        None => message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no job with that name.").await,
     }
 }
 
@@ -493,7 +609,7 @@ enum Sent {
 async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>, form: Form) -> HttpResponse {
     let visitor = visitor(&req);
     if !Guard::csrf_ok(&visitor, &form) {
-        return forged(&wick, &req);
+        return forged(&wick, &req).await;
     }
     let session = match &visitor {
         Visitor::Owner { session, .. } => session.clone(),
@@ -522,9 +638,9 @@ async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>
     .await;
     match made {
         Some(Ok(Sent::Plan(plan))) => HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/plans/{plan}"))).finish(),
-        Some(Ok(Sent::Again(page, title))) => show(&wick, &req, &title, Some(&asked_for), &page),
-        Some(Err(why)) => message(&wick, &req, "Not checked", &why, Status::Problem),
-        None => message(&wick, &req, "Not checked", "wickd could not finish that request.", Status::Problem),
+        Some(Ok(Sent::Again(page, title))) => show(&wick, &req, &title, Some(&asked_for), page).await,
+        Some(Err(why)) => message(&wick, &req, "Not checked", &why, Status::Problem).await,
+        None => message(&wick, &req, "Not checked", "wickd could not finish that request.", Status::Problem).await,
     }
 }
 
@@ -663,16 +779,19 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
     .flatten();
     match screen {
         Some((screen, job)) => {
-            let title = wick.life().concept(&job).map(|c| format!("Plan: {}", c.about().title)).unwrap_or_else(|| "Plan".into());
-            show(&wick, &req, &title, Some(&job), &screen)
+            let title = wick.about(&job).map(|a| format!("Plan: {}", a.title)).unwrap_or_else(|| "Plan".into());
+            show(&wick, &req, &title, Some(&job), screen).await
         }
-        None => message_with(
-            &wick,
-            &req,
-            StatusCode::NOT_FOUND,
-            "No such plan",
-            "That plan was applied, replaced by a newer change, or is too old. Check the settings again.",
-        ),
+        None => {
+            message_with(
+                &wick,
+                &req,
+                StatusCode::NOT_FOUND,
+                "No such plan",
+                "That plan was applied, replaced by a newer change, or is too old. Check the settings again.",
+            )
+            .await
+        }
     }
 }
 
@@ -715,37 +834,49 @@ enum Step {
 async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step) -> HttpResponse {
     let who = visitor(req);
     if !Guard::csrf_ok(&who, form) {
-        return forged(wick, req);
+        return forged(wick, req).await;
     }
-    if let (Step::Apply(plan) | Step::Approve(plan), Visitor::Owner { session, .. }) = (&step, &who) {
-        let high = wick.life().plan(plan).is_some_and(|p| p.proposal.impact() == Impact::High);
+    // Read under the lifecycle, off the web server's thread: is the plan
+    // high impact, and which job's page do the links go back to? If that
+    // cannot be read, the password is asked again (the safer answer).
+    let asked_plan = match &step {
+        Step::Apply(plan) | Step::Approve(plan) => Some(plan.clone()),
+        Step::Keep | Step::Undo => None,
+    };
+    let shared = wick.clone();
+    let (high, back) = blocking(move || {
+        let life = shared.life();
+        let planned = asked_plan.as_deref().and_then(|plan| life.plan(plan));
+        let high = planned.is_some_and(|p| p.proposal.impact() == Impact::High);
+        let back = match (&asked_plan, planned) {
+            (Some(_), planned) => planned.map(|p| p.job.clone()),
+            (None, _) => life.in_flight(shared.now()).map(|(_, job, _)| job),
+        };
+        (high, back)
+    })
+    .await
+    .unwrap_or((true, None));
+    if let (Step::Apply(_) | Step::Approve(_), Visitor::Owner { session, .. }) = (&step, &who) {
         if high && !wick.guard.fresh(session) {
             let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
             if password.is_empty() {
-                return confirm_page(wick, req, &step, None);
+                return confirm_page(wick, req, &step, None).await;
             }
             let source = req.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
             let (shared, session) = (wick.clone(), session.clone());
             let tried = blocking(move || shared.guard.confirm(&session, source, &password)).await.unwrap_or(Login::Wrong);
             match tried {
-                Login::Right => wick.life().note(&format!("the owner confirmed the password from {source} before a high-impact change")),
+                Login::Right => wick.note(&format!("the owner confirmed the password from {source} before a high-impact change")),
                 Login::Wrong => {
-                    wick.life().note(&format!("wrong password from {source} (asked again before a high-impact change)"));
-                    return confirm_page(wick, req, &step, Some("That password is not right."));
+                    wick.wrong_password(source, " (asked again before a high-impact change)");
+                    return confirm_page(wick, req, &step, Some("That password is not right.")).await;
                 }
                 Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
-                    return confirm_page(wick, req, &step, Some(&format!("Too many wrong passwords. Try again in {seconds} s.")));
+                    return confirm_page(wick, req, &step, Some(&format!("Too many wrong passwords. Try again in {seconds} s."))).await;
                 }
             }
         }
     }
-    let back = {
-        let life = wick.life();
-        match &step {
-            Step::Apply(plan) | Step::Approve(plan) => life.plan(plan).map(|p| p.job.clone()),
-            Step::Keep | Step::Undo => life.in_flight(wick.now()).map(|(_, job, _)| job),
-        }
-    };
     let shared = wick.clone();
     let done = blocking(move || {
         let now = shared.now();
@@ -760,14 +891,14 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
     .await;
     let back = back.as_deref();
     match done {
-        Some(Ok(says)) => message_back(wick, req, "Done", &says, Status::Ok, back),
-        Some(Err(why)) => message_back(wick, req, "Not done", &why, Status::Problem, back),
-        None => message_back(wick, req, "Not done", "wickd could not finish that request.", Status::Problem, back),
+        Some(Ok(says)) => message_back(wick, req, "Done", &says, Status::Ok, back).await,
+        Some(Err(why)) => message_back(wick, req, "Not done", &why, Status::Problem, back).await,
+        None => message_back(wick, req, "Not done", "wickd could not finish that request.", Status::Problem, back).await,
     }
 }
 
 /// "Is it you?": the password again before a high-impact change runs.
-fn confirm_page(wick: &Wick, req: &HttpRequest, step: &Step, problem: Option<&str>) -> HttpResponse {
+async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, problem: Option<&str>) -> HttpResponse {
     let on_submit = match step {
         Step::Apply(plan) => Action::Apply { plan: plan.clone() },
         Step::Approve(plan) => Action::Approve { plan: plan.clone() },
@@ -790,7 +921,7 @@ fn confirm_page(wick: &Wick, req: &HttpRequest, step: &Step, problem: Option<&st
         Node::body("This plan is high impact: it could cut someone off or open the router up. Type your password to apply it."),
         Node::Form { on_submit, fields: vec![field], submit: "Confirm and apply".into() },
     ];
-    show(wick, req, "Confirm", None, &Node::column(vec![Node::title("Confirm with your password"), Node::card(card)]))
+    show(wick, req, "Confirm", None, Node::column(vec![Node::title("Confirm with your password"), Node::card(card)])).await
 }
 
 fn outcome_says(outcome: Outcome) -> String {
@@ -809,12 +940,10 @@ fn outcome_says(outcome: Outcome) -> String {
 async fn old_list(req: HttpRequest, wick: web::Data<Wick>, layout: web::Path<String>) -> HttpResponse {
     let layout_id = layout.into_inner();
     let (body, first) = {
-        let life = wick.life();
-        let Some(layout) = life.layouts().iter().find(|l| l.id == layout_id) else {
-            drop(life);
-            return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such layout.");
+        let Some(layout) = wick.layouts.iter().find(|l| l.id == layout_id) else {
+            return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such layout.").await;
         };
-        let pages: Vec<About> = life.concepts().iter().map(|c| c.about()).collect();
+        let pages = &wick.pages;
         let product = layout.follows.clone().unwrap_or_else(|| layout.title.clone());
         let mut children = vec![
             Node::title(format!("Not in wick-router: {product}'s menu items")),
@@ -827,7 +956,7 @@ async fn old_list(req: HttpRequest, wick: web::Data<Wick>, layout: web::Path<Str
             for page in section.pages.iter().filter(|p| p.not_planned.is_some()) {
                 let mut line = vec![Node::badge("not planned", Status::Neutral), Node::body(page.label.clone())];
                 line.push(Node::muted(page.not_planned.clone().unwrap_or_default()));
-                for about in named_pages(page.not_planned.as_deref().unwrap_or(""), &pages) {
+                for about in named_pages(page.not_planned.as_deref().unwrap_or(""), pages) {
                     line.push(Node::link(format!("Open {}", about.title), Action::open(about.id)));
                 }
                 card.push(Node::row(line));
@@ -840,10 +969,10 @@ async fn old_list(req: HttpRequest, wick: web::Data<Wick>, layout: web::Path<Str
         (Node::column(children), first)
     };
     let here = match first {
-        Some(number) => Here::Item { layout: &layout_id, number },
+        Some(number) => Here::Item { layout: layout_id, number },
         None => Here::Nowhere,
     };
-    draw(&wick, &req, "Not in wick-router", here, &body)
+    render(&wick, &req, "Not in wick-router", here, body).await
 }
 
 /// An old menu item: a page that held several jobs is drawn as one page
@@ -851,18 +980,15 @@ async fn old_list(req: HttpRequest, wick: web::Data<Wick>, layout: web::Path<Str
 /// do not plan says why.
 async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(String, usize)>) -> HttpResponse {
     let (layout_id, number) = path.into_inner();
-    let found = {
-        let life = wick.life();
-        life.layouts().iter().find(|l| l.id == layout_id).and_then(|layout| {
-            let (section, page) = layout.item(number)?;
-            Some((layout.clone(), section.label.clone(), page.clone()))
-        })
-    };
+    let found = wick.layouts.iter().find(|l| l.id == layout_id).and_then(|layout| {
+        let (section, page) = layout.item(number)?;
+        Some((layout.clone(), section.label.clone(), page.clone()))
+    });
     let Some((layout, section, page)) = found else {
-        return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such menu item.");
+        return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such menu item.").await;
     };
     let product = layout.follows.clone().unwrap_or_else(|| layout.title.clone());
-    let here = Here::Item { layout: &layout_id, number };
+    let here = Here::Item { layout: layout_id, number };
     if page.is_place() {
         let shared = wick.clone();
         let session = match visitor(&req) {
@@ -878,28 +1004,28 @@ async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(Stri
         })
         .await;
         return match body {
-            Some(body) => draw(&wick, &req, &page_label, here, &body),
-            None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem),
+            Some(body) => render(&wick, &req, &page_label, here, body).await,
+            None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
         };
     }
     if page.job.is_some() {
         return HttpResponse::SeeOther().insert_header((header::LOCATION, html::href(&layout, number, &page))).finish();
     }
-    let pages: Vec<About> = wick.life().concepts().iter().map(|c| c.about()).collect();
+    let pages = &wick.pages;
     let why = page.not_planned.clone().unwrap_or_default();
     let mut card = vec![
         Node::badge("not planned", Status::Neutral),
         Node::body(format!("{product} has this menu item; wick-router does not plan a job for it.")),
         Node::body(format!("Why: {why}")),
     ];
-    for about in named_pages(&why, &pages) {
+    for about in named_pages(&why, pages) {
         card.push(Node::link(format!("Open {}", about.title), Action::open(about.id)));
     }
     card.push(Node::muted(format!(
         "Every {product} item wick-router does not do, with its reason, is on one list: \"Not in wick-router\" at the end of the menu."
     )));
     let body = Node::column(vec![Node::title(format!("{section} › {}", page.label)), Node::card(card)]);
-    draw(&wick, &req, &page.label, here, &body)
+    render(&wick, &req, &page.label, here, body).await
 }
 
 /// One old page that held several jobs: each part in the old page's order,
@@ -973,7 +1099,7 @@ fn place_page(
 /// The guide's front page: how to read it, and where everything else is.
 async fn guide(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- Each job's chapter is on its own page, under **Learn**: open any page from the menu or the status page.\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n");
-    for layout in wick.life().layouts().iter().filter(|l| l.follows.is_some() && l.not_planned_count() > 0) {
+    for layout in wick.layouts.iter().filter(|l| l.follows.is_some() && l.not_planned_count() > 0) {
         let product = layout.follows.clone().unwrap_or_default();
         index.push_str(&format!("- [{product} menu items wick-router does not do, and why](/old/{})\n", layout.id));
     }
@@ -983,29 +1109,34 @@ async fn guide(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         Node::card(vec![Node::heading("Where to read"), Node::Markdown { text: index }]),
         Node::card(vec![Node::heading("How to read this guide"), Node::Markdown { text: how_to_read.to_string() }]),
     ]);
-    draw(&wick, &req, "Guide", Here::Nowhere, &body)
+    render(&wick, &req, "Guide", Here::Nowhere, body).await
 }
 
 async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
     let name = page.into_inner();
     let Some((_, text)) = GUIDE_PAGES.iter().find(|(n, _)| *n == name) else {
-        return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such page in the guide.");
+        return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such page in the guide.").await;
     };
     let title = if name == "glossary" { "Glossary" } else { "How to read this guide" };
     let body = Node::column(vec![
         Node::title(title),
         Node::card(vec![Node::heading("The words, plain first and expert beside"), Node::Markdown { text: text.to_string() }]),
     ]);
-    draw(&wick, &req, title, Here::Nowhere, &body)
+    render(&wick, &req, title, Here::Nowhere, body).await
 }
 
 async fn lifecycle(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let body = {
-        let life = wick.life();
-        let parameters: Vec<_> = crate::config::PARAMETERS.iter().map(|p| (*p, wick.parameter(p))).collect();
+    let shared = wick.clone();
+    let body = blocking(move || {
+        let life = shared.life();
+        let parameters: Vec<_> = crate::config::PARAMETERS.iter().map(|p| (*p, shared.parameter(p))).collect();
         lifecycle_screen(&crate::places::all(&life), life.stage(), &parameters)
-    };
-    draw(&wick, &req, "How a change happens", Here::Nowhere, &body)
+    })
+    .await;
+    match body {
+        Some(body) => render(&wick, &req, "How a change happens", Here::Nowhere, body).await,
+        None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
+    }
 }
 
 async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
@@ -1050,25 +1181,24 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     match tried {
         Login::Right => {}
         Login::Wrong => {
-            wick.life().note(&format!("wrong password from {source}"));
+            wick.wrong_password(source, "");
             return login_form(&wick, Some("That password is not right."));
         }
         Login::Paused { seconds, tell } => {
             if tell {
-                wick.life()
-                    .note(&format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"));
+                wick.note(&format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"));
             }
             return login_form(&wick, Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")));
         }
         Login::Busy { seconds, tell } => {
             if tell {
-                wick.life().note("too many login attempts from all addresses this minute; logins wait (further refusals are not written)");
+                wick.note("too many login attempts from all addresses this minute; logins wait (further refusals are not written)");
             }
             return login_form(&wick, Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")));
         }
     }
     let Ok(session) = wick.guard.start_session(source) else { return login_form(&wick, Some("wickd could not start a session.")) };
-    wick.life().note(&format!("the owner logged in from {source}"));
+    wick.note(&format!("the owner logged in from {source}"));
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, "/"))
         .append_header((header::SET_COOKIE, set_cookie(SESSION_COOKIE, &session, "/")))
@@ -1079,7 +1209,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
 async fn logout(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     let visitor = visitor(&req);
     if !Guard::csrf_ok(&visitor, &form) {
-        return forged(&wick, &req);
+        return forged(&wick, &req).await;
     }
     if let Visitor::Owner { session, .. } = &visitor {
         wick.guard.end_session(session);
@@ -1092,7 +1222,7 @@ async fn logout(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
 
 async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     if !Guard::csrf_ok(&visitor(&req), &form) {
-        return forged(&wick, &req);
+        return forged(&wick, &req).await;
     }
     let value = |key: &str| form.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
     let layout = value("layout");
@@ -1100,7 +1230,7 @@ async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let mut response = HttpResponse::SeeOther();
     response.insert_header((header::LOCATION, back_to(&value("back"))));
     let lasting = |name: &str, value: &str| format!("{}; Max-Age={}", set_cookie(name, value, "/"), PREFS_DAYS * 24 * 3600);
-    if wick.life().layouts().iter().any(|l| l.id == layout) {
+    if wick.layouts.iter().any(|l| l.id == layout) {
         response.append_header((header::SET_COOKIE, lasting("wick_layout", &layout)));
     }
     if ["auto", "light", "dark"].contains(&theme.as_str()) {
@@ -1171,6 +1301,24 @@ mod tests {
             Ok(life) => Test { life, folder },
             Err(why) => panic!("start failed: {why}"),
         }
+    }
+
+    #[test]
+    fn wrong_passwords_are_written_once_a_minute_per_address() {
+        let mut wrong = WrongPasswords::default();
+        let (here, there) = (IpAddr::from([10, 77, 0, 20]), IpAddr::from([10, 77, 0, 21]));
+        let at = Duration::from_secs;
+        assert_eq!(wrong.wrong(here, "", at(1)).as_deref(), Some("wrong password from 10.77.0.20"));
+        assert_eq!(wrong.wrong(here, "", at(2)), None, "counted, not written");
+        assert_eq!(wrong.wrong(here, "", at(30)), None);
+        assert!(
+            wrong.wrong(there, " (asked again)", at(31)).is_some_and(|l| l.ends_with("10.77.0.21 (asked again)")),
+            "each address its own"
+        );
+        assert!(wrong.due(at(59)).is_empty(), "the minute is not over");
+        assert_eq!(wrong.due(at(62)), ["2 more wrong password(s) from 10.77.0.20 in the minute after the first"]);
+        assert!(wrong.due(at(200)).is_empty(), "one wrong password alone needs no summary");
+        assert_eq!(wrong.wrong(here, "", at(300)).as_deref(), Some("wrong password from 10.77.0.20"), "a new minute starts");
     }
 
     /// Every `href` in a piece of HTML.

@@ -10,7 +10,9 @@
 //!   care), and the change does not happen;
 //! - a logged-in owner gets job pages and the API; an agent gets only the
 //!   tools its token's scope allows and never the owner's forms;
-//! - a body over the limit is refused.
+//! - a body over the limit is refused;
+//! - the web server's thread never waits for the lifecycle (WB2-07);
+//! - in apply mode every page says when wick's gatekeeper is not running.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -39,6 +41,11 @@ const REQUEST_LIMIT: usize = 64 * 1024;
 /// A wickd on the simulated machine, in its own folder, with one agent
 /// token (scope read).
 fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
+    wick_in(name, true)
+}
+
+/// The same, saying whether `wickd.json` has `without_wicks_firewall`.
+fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBuf) {
     let folder = std::env::temp_dir().join(format!("wickd-handlers-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let rules = Rules {
@@ -49,8 +56,7 @@ fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
         look_cache: Duration::ZERO,
         agent_autonomy: Autonomy::Low,
         agent_pause: Duration::from_secs(300),
-        // Most tests are not about the guard; its own tests set this false.
-        without_wicks_firewall: true,
+        without_wicks_firewall,
     };
     let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
     let pending = Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
@@ -78,6 +84,7 @@ fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
     };
     let listen: Vec<SocketAddr> = HOST.parse().into_iter().collect();
     let journal = life.journal();
+    let (layouts, pages) = (life.layouts().to_vec(), life.concepts().iter().map(|c| c.about()).collect());
     let guard = Guard::new(&listen, &[], secrets::hash("copper kettle river lamp").ok(), vec![token], false, limits)
         .unwrap_or_else(|why| panic!("{why}"))
         .with_journal(journal.clone());
@@ -95,6 +102,9 @@ fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
         journal,
         looking: Mutex::new(Default::default()),
         look_done: Condvar::new(),
+        layouts,
+        pages,
+        wrong_passwords: Mutex::new(Default::default()),
     };
     (web::Data::new(wick), folder)
 }
@@ -249,4 +259,68 @@ fn a_body_larger_than_the_limit_is_refused_before_any_handler() {
         assert_eq!(call_service(&app, request).await.status(), StatusCode::PAYLOAD_TOO_LARGE);
     });
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Poll two requests side by side on the one test thread: `slow` (which
+/// needs the lifecycle) first, then `quick`. Returns how long `quick` took.
+/// If `slow` waited for the lifecycle on this thread, `quick` would wait
+/// with it.
+async fn quick_beside_slow<A: std::future::Future, B: std::future::Future>(slow: A, quick: B) -> Duration {
+    let started = Instant::now();
+    let (mut slow, mut quick) = (std::pin::pin!(slow), std::pin::pin!(quick));
+    let (mut slow_done, mut quick_took) = (false, None);
+    std::future::poll_fn(|cx| {
+        if !slow_done {
+            slow_done = slow.as_mut().poll(cx).is_ready();
+        }
+        if quick_took.is_none() && quick.as_mut().poll(cx).is_ready() {
+            quick_took = Some(started.elapsed());
+        }
+        match (slow_done, quick_took) {
+            (true, Some(_)) => std::task::Poll::Ready(()),
+            _ => std::task::Poll::Pending,
+        }
+    })
+    .await;
+    quick_took.unwrap_or_default()
+}
+
+#[test]
+fn the_web_servers_thread_never_waits_for_the_lifecycle() {
+    let (wick, folder) = wick("no-wait");
+    let (cookie, _) = owner(&wick);
+    let held = wick.clone();
+    let (holding, held_now) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _life = held.life();
+        let _ = holding.send(());
+        std::thread::sleep(Duration::from_millis(1500));
+    });
+    let _ = held_now.recv();
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let status_page = call_service(&app, get("/").insert_header(("cookie", cookie.as_str())).to_request());
+        let stylesheet = call_service(&app, get("/style.css").to_request());
+        let took = quick_beside_slow(status_page, stylesheet).await;
+        assert!(took < Duration::from_millis(1000), "the stylesheet waited {took:?} for a lifecycle it never needs");
+    });
+    let _ = holder.join();
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn in_apply_mode_every_page_says_while_wicks_gatekeeper_is_not_running() {
+    for (without, shown) in [(false, true), (true, false)] {
+        let (wick, folder) = wick_in(&format!("guard-banner-{without}"), without);
+        let (cookie, _) = owner(&wick);
+        run(async move {
+            let app = init_service(app(wick, REQUEST_LIMIT)).await;
+            for path in ["/", "/c/devices", "/guide"] {
+                let page = call_service(&app, get(path).insert_header(("cookie", cookie.as_str())).to_request()).await;
+                let html = String::from_utf8_lossy(&read_body(page).await).into_owned();
+                assert_eq!(html.contains("no firewall of wick&#39;s"), shown, "{path}, without_wicks_firewall {without}");
+            }
+        });
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }

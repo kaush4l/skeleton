@@ -267,7 +267,15 @@ pub struct Lifecycle {
     /// Jobs whose settings file could not be read or loaded at boot, with
     /// why (only [`Lifecycle::start_at_boot`] leaves a job out).
     left_out: Vec<(String, String)>,
+    /// Whether wick's guard ran when the pages last asked, and when that
+    /// was ([`Lifecycle::guard_banner`]); forgotten after every change.
+    guard_seen: Option<(Duration, Result<bool, String>)>,
 }
+
+/// How long the pages reuse "wick's guard runs" (or not) before reading
+/// the machine again; every apply, keep or undo reads it again at once.
+/// An apply itself always reads it fresh ([`NO_GUARD`]).
+const GUARD_FACT_REUSE: Duration = Duration::from_secs(15);
 
 /// How a start treats each job's settings file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,6 +355,7 @@ impl Lifecycle {
             approvals_path: None,
             schedule_note: None,
             left_out: Vec::new(),
+            guard_seen: None,
         };
         let recovery = applier::recover(
             life.machine.as_ref(),
@@ -705,6 +714,41 @@ impl Lifecycle {
         self.concept(id).is_some_and(|c| matches!(c.about().wickd.at_restart, AtRestart::Guard { .. }))
     }
 
+    /// The job that is the router's guard, for a link to its page.
+    pub fn guard_job(&self) -> Option<&'static str> {
+        self.concepts.iter().map(|c| c.about()).find(|a| matches!(a.wickd.at_restart, AtRestart::Guard { .. })).map(|a| a.id)
+    }
+
+    /// The sentence every page shows while wick's guard is not running, in
+    /// apply mode, unless the owner said another firewall guards the
+    /// router (docs/judging WB2-01, NW-06). Observe mode changes nothing,
+    /// so the gatekeeper's own page says it there, not every page. The
+    /// machine is read at most once per [`GUARD_FACT_REUSE`].
+    pub fn guard_banner(&mut self, now: Duration) -> Option<String> {
+        if self.rules.mode != Mode::Apply || self.rules.without_wicks_firewall {
+            return None;
+        }
+        let fresh = self.guard_seen.as_ref().is_some_and(|(when, _)| now.saturating_sub(*when) < GUARD_FACT_REUSE);
+        if !fresh {
+            self.guard_seen = Some((now, crate::boot::guard_on_machine(self)));
+        }
+        match self.guard_seen.as_ref().map(|(_, seen)| seen) {
+            Some(Ok(true)) | None => None,
+            Some(Ok(false)) => Some(
+                "wick has no firewall of its own yet: the gatekeeper's table is not running, so every other high-impact change waits. Turn the gatekeeper on first, or set \"without_wicks_firewall\": true in wickd.json if another firewall guards this router."
+                    .into(),
+            ),
+            Some(Err(why)) => Some(format!("Whether wick's gatekeeper runs could not be told ({why}), so every other high-impact change waits.")),
+        }
+    }
+
+    /// Forget every look (and whether the guard runs): after a change, the
+    /// next page reads the machine again.
+    fn forget_looks(&mut self) {
+        self.looked.clear();
+        self.guard_seen = None;
+    }
+
     /// Apply a plan. An agent's high-impact plan is not run: it waits for
     /// the owner ([`Outcome::WaitingForOwner`]).
     pub fn apply(&mut self, plan_id: &str, by: Actor, now: Duration) -> Result<Outcome, String> {
@@ -780,7 +824,7 @@ impl Lifecycle {
             // a look made before may show facts the saved plan changed (a
             // backup shown as text): the next page looks again, as after Keep.
             self.plans.retain(|p| p.job != planned.job);
-            self.looked.clear();
+            self.forget_looks();
             if by.is_agent() {
                 self.agent_last_change = Some(now);
             }
@@ -789,7 +833,7 @@ impl Lifecycle {
             return Ok(Outcome::Saved);
         }
         self.keeper.handle(Event::Apply { plan: plan_id.to_string() })?;
-        self.looked.clear();
+        self.forget_looks();
         let machine = self.machine.as_ref();
         let ran = catch_unwind(AssertUnwindSafe(|| {
             applier::apply(machine, &self.journal, &self.pending, plan_id, &way, planned.proposal.plan())
@@ -904,7 +948,7 @@ impl Lifecycle {
         let _ = self.journal.note(flight.applied.plan(), &format!("could not be kept: {why}"));
         let report =
             applier::undo(self.machine.as_ref(), &self.journal, &self.pending, flight.applied, &format!("it could not be kept: {why}"));
-        self.looked.clear();
+        self.forget_looks();
         let back = if report.complete() {
             "The change was undone instead, so the machine and its settings agree.".to_string()
         } else {
@@ -944,7 +988,7 @@ impl Lifecycle {
         }
         let report = applier::undo(self.machine.as_ref(), &self.journal, &self.pending, flight.applied, &why.says());
         let _ = self.keeper.handle(Event::Undone);
-        self.looked.clear();
+        self.forget_looks();
         if report.complete() {
             "Undone: every undo command ran, newest first. The journal lists them.".into()
         } else {

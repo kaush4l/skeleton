@@ -64,13 +64,13 @@ pub fn round(wick: &Wick) -> u64 {
         let turned = monitor(wick).record(&armed, check, sample);
         if let Some(turned) = turned {
             let word = health_checks::verdict_word(turned.verdict);
-            wick.life().note(&format!("health check {}: {word} ({})", turned.check, turned.says));
+            wick.note(&format!("health check {}: {word} ({})", turned.check, turned.says));
         }
     }
     let state = monitor(wick).state(&armed, &health_checks::utc_now());
     let text = serde_json::to_string_pretty(&state).unwrap_or_default() + "\n";
     if let Err(why) = machine.run(&native::WAY, &Command::write_file(STATE, text)) {
-        wick.life().note(&format!("the health results could not be written: {why}"));
+        wick.note(&format!("the health results could not be written: {why}"));
     }
     monitor(wick).sleep_for(wick.now().as_secs(), armed.every_seconds)
 }

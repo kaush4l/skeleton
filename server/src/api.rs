@@ -22,20 +22,27 @@ pub fn routes(config: &mut web::ServiceConfig) {
 }
 
 async fn list(wick: web::Data<Wick>) -> HttpResponse {
-    let life = wick.life();
-    let mut jobs: Vec<Value> = life
-        .concepts()
-        .iter()
-        .map(|c| {
-            let about = c.about();
-            let ways: Vec<Value> = c
-                .ways()
-                .iter()
-                .map(|w| json!({ "id": w.about.id, "title": w.about.title, "active": w.active, "available": w.missing.is_empty() }))
-                .collect();
-            json!({ "id": about.id, "title": about.title, "expert": about.expert, "summary": about.summary, "built": true, "ways": ways })
-        })
-        .collect();
+    let shared = wick.clone();
+    let built = web::block(move || {
+        let life = shared.life();
+        life
+            .concepts()
+            .iter()
+            .map(|c| {
+                let about = c.about();
+                let ways: Vec<Value> = c
+                    .ways()
+                    .iter()
+                    .map(|w| json!({ "id": w.about.id, "title": w.about.title, "active": w.active, "available": w.missing.is_empty() }))
+                    .collect();
+                json!({ "id": about.id, "title": about.title, "expert": about.expert, "summary": about.summary, "built": true, "ways": ways })
+            })
+            .collect::<Vec<Value>>()
+    })
+    .await;
+    let Ok(mut jobs) = built else {
+        return HttpResponse::InternalServerError().json(json!({ "error": "wickd could not finish that request." }));
+    };
     jobs.extend(
         registry::PLANNED
             .iter()

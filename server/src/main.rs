@@ -113,6 +113,14 @@ pub struct Wick {
     looking: Mutex<BTreeSet<String>>,
     /// Wakes whoever waits for a look of the same job to finish.
     look_done: Condvar,
+    /// The layouts (built in and the owner's), fixed at start: the pages
+    /// read them without waiting for the lifecycle.
+    layouts: Vec<Layout>,
+    /// Every built job's declaration, fixed at start (titles and links for
+    /// pages drawn without the lifecycle).
+    pages: Vec<wick_core::About>,
+    /// Wrong passwords, one journal line a minute per address.
+    wrong_passwords: Mutex<pages::WrongPasswords>,
 }
 
 /// One job's turn to look; dropping it ends the turn and wakes the waiters.
@@ -141,6 +149,28 @@ impl Wick {
 
     fn parameter(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
+    }
+
+    /// A built job's declaration, without the lifecycle.
+    fn about(&self, job: &str) -> Option<wick_core::About> {
+        self.pages.iter().find(|a| a.id == job).copied()
+    }
+
+    /// A wrong password from `source`: journaled once a minute per
+    /// address, the rest of the minute counted (`pages::WrongPasswords`).
+    fn wrong_password(&self, source: std::net::IpAddr, asked: &str) {
+        let line = lock(&self.wrong_passwords).wrong(source, asked, self.now());
+        if let Some(line) = line {
+            self.note(&line);
+        }
+    }
+
+    /// Write the summary of every wrong-password minute that is over.
+    fn wrong_password_minutes_over(&self) {
+        let lines = lock(&self.wrong_passwords).due(self.now());
+        for line in lines {
+            self.note(&line);
+        }
     }
 
     /// Write one journal line without holding the lifecycle, so a refusal
@@ -414,6 +444,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     let listening =
         listen.iter().map(|a| (a.to_string(), listen::why_allowed(a.ip(), &config.home_interfaces, connections.as_ref()))).collect();
     let default_layout = config.layout.clone().filter(|id| life.layouts().iter().any(|l| &l.id == id)).unwrap_or_else(|| "tabs".into());
+    let (layouts, pages) = (life.layouts().to_vec(), life.concepts().iter().map(|c| c.about()).collect());
     let limits = Limits {
         idle: seconds(&config::SESSION_IDLE) * 60,
         longest: seconds(&config::SESSION_LONGEST) * 3600,
@@ -455,6 +486,9 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         journal,
         looking: Mutex::new(BTreeSet::new()),
         look_done: Condvar::new(),
+        layouts,
+        pages,
+        wrong_passwords: Mutex::new(pages::WrongPasswords::default()),
     });
     let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
     let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS), peers);
@@ -527,6 +561,8 @@ async fn tick_forever(wick: web::Data<Wick>) {
             life.tick(now);
             let mut runner = wick.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             schedule::tick(&mut life, &mut runner, now);
+            drop(life);
+            wick.wrong_password_minutes_over();
         })
         .await;
     }
