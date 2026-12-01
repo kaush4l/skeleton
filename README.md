@@ -217,6 +217,17 @@ board (`systemctl status wick-first-guard`). Another firewall guards the router 
 taken down whenever the gatekeeper has no kept rules (it still goes up first, so a
 `wickd.json` wick cannot read keeps it up).
 
+**To take wick off again**, `sudo wickd uninstall` shows the plan and `sudo wickd
+uninstall --apply` takes it (F-87): wickd, its helper and the boot stages are stopped
+and disabled, the first guard is disabled (never stopped: that unloads nothing), and
+the units, NetworkManager's drop-in, the guard's files and `/usr/local/bin/wickd` are
+removed. It keeps `/etc/wick` (settings, the password's hash, tokens, kept tables),
+`/var/lib/wick` (the journal and its key, the backups), `/etc/wick-hosting` and root's
+own record `/var/lib/wick-helper`, unless you add `--erase` and then type `erase`; it
+always keeps the user `wick`, any `.wick-old` copy and what other programs keep. What
+runs in the kernel now (wick's tables, roads, queues) stays until the next boot, and
+the plan says so.
+
 To give the router away or start over, `sudo systemctl stop wickd` and `sudo wickd
 reset`: after you type `erase`, it removes wick's own stores (`wickd.json` with the
 password and tokens, every job's settings, the kept tables, the journal and its key,

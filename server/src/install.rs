@@ -36,6 +36,9 @@ use std::path::{Path, PathBuf};
 use wick_router::firewall;
 use wick_router::programs::nft;
 
+mod uninstall;
+pub use uninstall::Uninstall;
+
 /// Where the program goes: the path every unit names in `ExecStart=`.
 pub const BINARY: &str = "/usr/local/bin/wickd";
 /// The account wickd, its helper's socket group and the boot stages use.
@@ -172,6 +175,9 @@ pub struct Wish {
     pub apply: bool,
     /// `--first-guard-on` or `--first-guard-off`; neither leaves it as it is.
     pub first_guard: GuardWish,
+    /// `wickd uninstall`: take wick off instead (`install/uninstall.rs`).
+    /// main.rs has one arm for both directions.
+    pub uninstall: Option<Uninstall>,
 }
 
 /// The first guard, as the owner asked for it.
@@ -678,6 +684,9 @@ pub fn left_to_do(facts: &Facts) -> String {
 
 /// `wickd install [--apply] [--first-guard-on | --first-guard-off]` on this machine.
 pub fn main(wish: Wish) -> Result<(), String> {
+    if let Some(uninstall) = wish.uninstall {
+        return uninstall::main(wish.apply, uninstall);
+    }
     let facts = look();
     if let Some(why) = refusal(&facts, wish) {
         return Err(why);
@@ -901,7 +910,7 @@ mod tests {
     }
 
     /// The same machine after a good install.
-    fn installed() -> Facts {
+    pub(super) fn installed() -> Facts {
         let mut facts = Facts { group: true, account: Some(WICK), binary_installed: true, ..fresh() };
         for folder in OWN_FOLDERS {
             facts.found.insert(folder.into(), Found { mode: OWN_FOLDER_MODE, owner: WICK, text: String::new() });
@@ -922,15 +931,15 @@ mod tests {
         plan.steps.iter().filter(|s| matches!(s.todo, Todo::Do(_))).map(|s| s.says.as_str()).collect()
     }
 
-    fn commands(plan: &Plan) -> Vec<String> {
+    pub(super) fn commands(plan: &Plan) -> Vec<String> {
         let actions = plan.steps.iter().filter_map(|s| if let Todo::Do(a) = &s.todo { Some(a) } else { None }).flatten();
         actions.map(action_words).collect()
     }
 
     /// Hands that write down what they were asked, and fail on one program.
     #[derive(Default)]
-    struct Recorder {
-        did: Vec<String>,
+    pub(super) struct Recorder {
+        pub(super) did: Vec<String>,
         fail_on: Option<&'static str>,
     }
 
@@ -985,7 +994,7 @@ mod tests {
 
     #[test]
     fn an_installed_machine_has_nothing_to_do() {
-        let plan = plan(&installed(), Wish { apply: true, first_guard: GuardWish::AsItIs });
+        let plan = plan(&installed(), Wish { apply: true, first_guard: GuardWish::AsItIs, uninstall: None });
         assert!(plan.is_done(), "{:?}", to_do(&plan));
         assert!(plan.notes.is_empty(), "{:?}", plan.notes);
         assert!(run(&plan, &mut Recorder::default()).done.is_empty());
@@ -1074,7 +1083,7 @@ mod tests {
         upgraded.found.insert(OWN_FOLDERS[0].into(), Found { mode: 0o755, owner: ROOT, text: String::new() });
         machines.push(upgraded);
         for facts in machines {
-            let plan = plan(&facts, Wish { apply: true, first_guard: GuardWish::On });
+            let plan = plan(&facts, Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
             for step in &plan.steps {
                 if let Todo::Do(actions) = &step.todo {
                     for action in actions {
@@ -1156,14 +1165,14 @@ mod tests {
 
     #[test]
     fn the_anyway_word_enables_the_guard_after_the_warning() {
-        let plan = plan(&Facts { home_bridge: false, ..fresh() }, Wish { apply: true, first_guard: GuardWish::On });
+        let plan = plan(&Facts { home_bridge: false, ..fresh() }, Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
         assert!(commands(&plan).iter().any(|c| c.starts_with("/usr/bin/systemctl start wick-first-guard.service")));
         assert!(plan.notes.iter().any(|n| n.contains("Read this before the first guard starts")));
     }
 
     #[test]
     fn without_nft_the_guard_is_held_even_with_the_anyway_word() {
-        let plan = plan(&Facts { nft: false, ..fresh() }, Wish { apply: true, first_guard: GuardWish::On });
+        let plan = plan(&Facts { nft: false, ..fresh() }, Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
         assert!(!commands(&plan).iter().any(|c| c.contains("nft -c") || c.contains("start wick-first-guard")));
         assert!(show(&plan).contains("there is no /usr/sbin/nft"));
     }
@@ -1171,7 +1180,7 @@ mod tests {
     #[test]
     fn without_root_applying_is_refused_before_any_step() {
         let facts = Facts { root: false, ..fresh() };
-        let why = refusal(&facts, Wish { apply: true, first_guard: GuardWish::AsItIs });
+        let why = refusal(&facts, Wish { apply: true, first_guard: GuardWish::AsItIs, uninstall: None });
         assert!(why.is_some_and(|w| w.contains("needs root") && w.contains("Nothing was changed")));
         assert_eq!(refusal(&facts, Wish::default()), None, "showing the plan needs no root");
     }
@@ -1271,7 +1280,7 @@ mod tests {
     #[test]
     fn first_guard_off_takes_away_both_starters_and_then_the_first_guard_that_runs() {
         let facts = Facts { guard_table: GuardTable::FirstGuard, ..installed() };
-        let off = plan(&facts, Wish { apply: true, first_guard: GuardWish::Off });
+        let off = plan(&facts, Wish { apply: true, first_guard: GuardWish::Off, uninstall: None });
         assert_eq!(
             commands(&off),
             [
@@ -1283,8 +1292,10 @@ mod tests {
         );
         let words = show(&off);
         assert!(words.contains("The first guard is held: you turned it off") && words.contains("taken out as the last step"), "{words}");
-        let kept =
-            plan(&Facts { guard_table: GuardTable::GatekeepersOwn, ..installed() }, Wish { apply: true, first_guard: GuardWish::Off });
+        let kept = plan(
+            &Facts { guard_table: GuardTable::GatekeepersOwn, ..installed() },
+            Wish { apply: true, first_guard: GuardWish::Off, uninstall: None },
+        );
         assert!(
             !commands(&kept).iter().any(|c| c.contains("nft delete")),
             "the gatekeeper's own rules are the owner's: {:?}",
@@ -1292,10 +1303,10 @@ mod tests {
         );
         assert!(show(&kept).contains("the gatekeeper's own rules run now and stay"));
         for wish in [GuardWish::Off, GuardWish::On, GuardWish::AsItIs] {
-            let all = commands(&plan(&facts, Wish { apply: true, first_guard: wish })).join("\n");
+            let all = commands(&plan(&facts, Wish { apply: true, first_guard: wish, uninstall: None })).join("\n");
             assert!(!all.contains("stop"), "a loaded guard is never stopped to hold it: {all}");
         }
-        assert!(plan(&held(), Wish { apply: true, first_guard: GuardWish::Off }).is_done(), "held already: nothing to do");
+        assert!(plan(&held(), Wish { apply: true, first_guard: GuardWish::Off, uninstall: None }).is_done(), "held already: nothing to do");
     }
 
     /// (e) The guard's hold: a later run (an upgrade) on a held machine
@@ -1304,7 +1315,7 @@ mod tests {
     #[test]
     fn a_held_guard_stays_held_on_an_upgrade_and_the_words_say_how_to_turn_it_on() {
         for facts in [held(), Facts { home_bridge: true, binary_installed: false, ..held() }] {
-            let plan = plan(&facts, Wish { apply: true, first_guard: GuardWish::AsItIs });
+            let plan = plan(&facts, Wish { apply: true, first_guard: GuardWish::AsItIs, uninstall: None });
             let all = commands(&plan).join("\n");
             assert!(!all.contains("wick-first-guard"), "{all}");
             let words = show(&plan);
@@ -1317,7 +1328,7 @@ mod tests {
     /// the unit's link, and the guard started, after the warning.
     #[test]
     fn first_guard_on_turns_a_held_guard_on_with_both_starters() {
-        let plan = plan(&held(), Wish { apply: true, first_guard: GuardWish::On });
+        let plan = plan(&held(), Wish { apply: true, first_guard: GuardWish::On, uninstall: None });
         let all = commands(&plan);
         for expected in [
             "/usr/sbin/nft -c -f /usr/lib/wick/first-guard.nft",
