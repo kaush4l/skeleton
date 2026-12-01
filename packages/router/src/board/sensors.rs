@@ -160,10 +160,11 @@ mod tests {
     use wick_core::Answer;
 
     /// Written from documentation, not recorded: a Raspberry Pi 4's lights
-    /// and sensor, in the kernel's shapes (leds-class.rst; the Pi's device
-    /// tree labels "ACT" and "PWR", raspberrypi/linux rpi-6.12.y; the
-    /// thermal zone `cpu-thermal`, bcm283x.dtsi; temp in millidegrees,
-    /// sysfs-class-thermal). The brightness and trigger values are made up.
+    /// and sensor, in the kernel's shapes (leds-class.rst; the light labels
+    /// "PWR" from bcm2711-rpi-4-b.dts and "ACT" as the Pi 5's dts names it,
+    /// raspberrypi/linux rpi-6.12.y; the thermal zone `cpu-thermal`,
+    /// bcm283x.dtsi; temp in millidegrees, sysfs-class-thermal). The
+    /// brightness and trigger values are made up.
     fn pi_answers() -> Answers {
         let mut answers = Answers::new();
         let text = |answers: &mut Answers, look: Look, text: &str| answers.insert(look, Answer::Text(text.into()));

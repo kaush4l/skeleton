@@ -5,10 +5,12 @@
 //! lists them): the device tree names from raspberrypi/linux branch
 //! rpi-6.12.y (`bcm2711-rpi-4-b.dts`, `bcm2711-rpi-cm4.dts`: model,
 //! compatible, the Ethernet controller `brcm,bcm2711-genet-v5`, the light
-//! labels ACT and PWR), `ip -j link`'s JSON as iproute2 prints it, the
+//! label PWR; ACT is the Pi 5's label, assumed here), `ip -j link`'s JSON
+//! as iproute2 prints it, the zone `cpu-thermal` (Linux's bcm283x.dtsi), the
 //! kernel's sysfs shapes (Documentation/ABI/testing/sysfs-class-net,
-//! sysfs-class-thermal, leds-class.rst), and Raspberry Pi OS's names
-//! `eth0` and `wlan0`. Values a document does not give (the speed agreed,
+//! sysfs-class-thermal, leds-class.rst), and the interface names `wlan0`
+//! (as Raspberry Pi's hotspot tutorial names the built-in radio's) and
+//! `eth0` (assumed). Values a document does not give (the speed agreed,
 //! the temperature, which light is lit) are made up and plausible.
 //! `iw phy` is answered with a failure: no Pi's was recorded, and one
 //! written from memory would teach the tests something untrue.

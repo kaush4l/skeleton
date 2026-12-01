@@ -93,7 +93,7 @@ Package presence below is from the images' own package lists: Raspberry Pi OS Li
 | `chronyd` | chrony | no | no | no (systemd-timesyncd) | **yes** | time server |
 | `tailscale` | (Tailscale's own repository) | no | no | no | no | tunnel (`tailscale`) |
 | `systemctl`, `timedatectl`, `hostnamectl`, `journalctl`, `systemd-run` | systemd | yes (unverified in the lists: both systems start with systemd) | yes (unverified, as Trixie) | yes (unverified, as Pi OS) | yes (unverified) | system, schedules, software, health checks |
-| `date`, `install` | coreutils | yes | yes | yes | yes (with `rust-coreutils` beside `gnu-coreutils`) | schedules, backup |
+| `date`, `install` | coreutils | yes | yes | yes | yes: `coreutils-from-uutils` makes the Rust versions (`rust-coreutils`) the default, `gnu-coreutils` beside them; whether every option wick passes behaves the same was not checked (unverified) | schedules, backup |
 | `apt-get` | apt | yes (unverified in the lists) | yes (unverified) | yes (unverified) | yes (unverified) | software |
 
 wick needs no `wireguard-tools`: its WireGuard way drives NetworkManager's own WireGuard
@@ -101,8 +101,10 @@ wick needs no `wireguard-tools`: its WireGuard way drives NetworkManager's own W
 kernel's `sch_cake` or `sch_htb` and `sch_fq_codel` modules, which they check with `modinfo`;
 whether the Pi kernels ship them was not checked (unverified).
 
-**On Raspberry Pi OS (Trixie or Bookworm), 64-bit Lite**, every job has a way that runs, except
-the time server (chrony), DNS over TLS (systemd-resolved) and Tailscale. The Wi-Fi runs through
+**On Raspberry Pi OS (Trixie or Bookworm), 64-bit Lite**, every job has a way that can run except
+the time server, whose one way needs chrony. Three other ways need an install: hostapd's Wi-Fi
+way, DNS over TLS (systemd-resolved) and the Tailscale tunnel; their jobs run with their other
+ways meanwhile. Traffic shaping's ways depend on the kernel's queue modules (above). The Wi-Fi runs through
 NetworkManager's hotspot way; Raspberry Pi's own tutorial makes a hotspot the same way, `sudo
 nmcli device wifi hotspot ssid <hotspot name> password <hotspot password> ifname wlan1`
 [rpi-hotspot, "Create hotspot network"]. The owner's line, for the hostapd way (channel width,
@@ -146,9 +148,9 @@ through a U.FL connector", and the choice "can't be changed during operation"
 
 wick **reads** `config.txt` (`/boot/firmware/config.txt`, else `/boot/config.txt`) and shows the
 choice on the board page; it never writes it (`board/config_txt.rs`). It follows the file's
-sections: `[pi4]` applies to the 4B, 400, CM4 and CM4S, `[cm4]` also sees `[pi4]`'s lines,
-`[pi5]` applies to the 5, 500, 500+ and CM5, `[cm5]` also sees `[pi5]`'s, `[all]` resets, and
-`[board-type=0x14]` matches a CM4 [config-txt, "Model filters"]. A line under a condition wick
+sections: `[pi4]` applies to the 4B, 400, CM4 and CM4S, and a CM4 reads its `[cm4]` section as
+well as `[pi4]`'s; `[pi5]` applies to the 5, 500, 500+ and CM5, and a CM5 reads `[cm5]` as well;
+`[all]` resets, and `[board-type=0x14]` matches a CM4 [config-txt, "Model filters"]. A line under a condition wick
 does not judge (a pin, a screen, a serial number) is shown as "not judged". What a Bookworm
 image leaves at `/boot/config.txt` was not found in a source (unverified); wick reads the newer
 place first.
@@ -249,9 +251,11 @@ From the documents above, written into tests as answers written from documentati
 recorded (`packages/router/src/board/pi_tests.rs`; `packages/router/fixtures/README.md` lists
 them): a Pi 4 is named "Raspberry Pi 4 Model B Rev 1.4" and matched by
 `raspberrypi,4-model-b`; its `eth0` is a real port (the kernel's files) on the `bcmgenet`
-driver; `wlan0` is a radio, not a port; its lights are `ACT` and `PWR` (the device tree's
-labels [dts]) and `mmc0::`, which is listed by name only; its sensor is `cpu-thermal` (the
-mainline device tree's zone [dts]). A CM4 whose `config.txt` has `[cm4]` then
+driver; `wlan0` is a radio, not a port; its lights are `ACT` and `PWR` (the labels the Pi 5's
+device tree gives its two lights, and `PWR` the Pi 4's [dts]; the Pi 4's `ACT` label was not
+found in the files read, unverified) and `mmc0::`, which is listed by name only; its sensor is
+`cpu-thermal` (the zone Linux's `bcm283x.dtsi` names [dts]; the BCM2711's own device tree was
+not checked, unverified). A CM4 whose `config.txt` has `[cm4]` then
 `dtparam=ant2` shows "the antenna outside, through the u.FL socket". Without `iw` (Ubuntu
 Server), the radios card says "`iw phy` could not be read" and the rest of the page still
 shows.
