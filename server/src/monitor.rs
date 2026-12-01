@@ -232,6 +232,7 @@ pub fn with_pictures(wick: &Wick, mut html: String) -> String {
                             })
                         })
                         .collect(),
+                    job if !job.starts_with("check-") => wick_router::registry::picture(job, wick.machine.as_ref(), &wick.settings)?,
                     other => {
                         let check = other.strip_prefix("check-")?;
                         let (_, times) = monitor.answer_times().into_iter().find(|(n, _)| *n == check)?;

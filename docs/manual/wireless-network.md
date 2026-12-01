@@ -44,25 +44,44 @@ are called stations.
   (802.11w). With WPA3 only, the hostapd way also sends "transition
   disable", so a device that joined once never falls back to WPA2 for this
   network again.
-- **Bands and channels.** 2.4 GHz channels 1 to 11 are allowed in the US;
-  5 GHz channels 36 to 165. The page knows the US rules only, because the
-  board's regulatory domain is `country US: DFS-FCC` (`iw reg get`).
+- **Bands and channels, and the country.** Each country has its own radio
+  rules: which channels may be used, how loud, and where the radio must
+  listen for radar first, and for how long. The US allows 2.4 GHz channels
+  1 to 11; most of Europe 1 to 13. wick keeps no list of countries. The
+  kernel holds the rules (its regulatory database), and the radio says, per
+  channel, what the country it follows allows (`iw phy`: "disabled", "no
+  IR", "radar detection", the power in dBm, and on newer iw "DFS CAC time",
+  the radar wait). `iw reg get` names that country (`country US: DFS-FCC`
+  on the board). The owner chooses the country ("Country", under Advanced
+  details); the hostapd way writes it (`country_code=`, with `ieee80211d=1`,
+  so devices hear it too). A channel the country does not allow is refused,
+  naming the country. The form offers every channel of the bands (2.4 GHz
+  1 to 13, 5 GHz 36 to 165); the radio's list decides. Some radios choose
+  their country themselves ("self-managed" in `iw reg get`, as the board's
+  Intel radio does): the page says so when the country chosen and the one
+  the radio follows differ, and checks channels against the one it follows.
 - **Width.** A 5 GHz channel can be 20, 40 or 80 MHz wide. 40 MHz pairs two
   channels (the HT40+ or HT40- flag says whether the partner is above or
   below); 80 MHz uses a fixed block of four (36-48, 52-64, 100-112, 116-128,
   132-144, 149-161), and the radio is told the block's centre channel
   (`vht_oper_centr_freq_seg0_idx`, and the same for 802.11ax "HE").
   Channel 165 has no partner and can only be 20 MHz wide.
-- **Radar (DFS).** Channels 52 to 144 share the air with radar. Before using
-  one, the radio must listen for at least 60 seconds (channel availability
-  check, 47 CFR §15.407(h)(2)(ii) in the US) and must leave if radar
-  appears. Only some radios can do this while
+- **Radar (DFS).** Channels 52 to 144 share the air with radar in the US
+  and Europe (the radio's list marks each one for its country). Before
+  using one, the radio must listen for at least 60 seconds (channel
+  availability check, 47 CFR §15.407(h)(2)(ii) in the US), and for ten
+  minutes on the weather radar channels 120 to 128 in Europe (ETSI EN 301
+  893, section 4.2.6); it must leave if radar appears. Where `iw phy`
+  prints "DFS CAC time" under a channel, the page, the ranking and the
+  plan's notice give that wait; where it does not (the board's iw), at
+  least 60 s. Only some radios can do this while
   they are an access point: the radio says so in `iw phy` ("radar detect
   widths" under its valid interface combinations). Both ways read the
   radio's rules there, and a radar channel is refused unless the radio can
   listen for radar at the chosen width; a channel the radio lists as
   disabled, or "no IR" (it may not start a network there), is refused too.
-  When the rules cannot be read, radar channels are refused. The hostapd
+  When the rules cannot be read, radar channels (52 to 144) are refused,
+  and so are 2.4 GHz channels 12 and 13, which not every country allows. The hostapd
   way turns radar listening on (`ieee80211h=1`, with `ieee80211d=1`) on a
   radar channel.
 - **The radio's abilities.** `iw phy` lists, per band, numbers that say
@@ -100,11 +119,11 @@ are called stations.
   every 10 dBm more is ten times as much: 20 dBm is 100 mW). Each channel
   has a legal limit the radio knows (`iw phy`, for example 24 dBm on
   channels 36 to 144 and 30 dBm on 149 to 165 on the board's radio). A cap
-  is set with `iw dev <radio> set txpower limit <mBm>` (mBm is hundredths
-  of a dBm); the kernel takes whole dBm only and never goes above the legal
+  is set with `iw phy <phy> set txpower limit <mBm>` (mBm is hundredths
+  of a dBm; `iw dev <radio> ...` only when the radio's name could not be
+  read); the kernel takes whole dBm only and never goes above the legal
   limit. The kernel reports how loud the radio sends now, not whether a cap
-  was set. wick sets the cap on the radio (`iw phy <phy> set txpower limit
-  <mBm>`), not on one interface: the kernel then holds every interface of
+  was set. wick sets the cap on the radio, not on one interface: the kernel then holds every interface of
   that radio to it, the guest network's too, including the one hostapd
   makes again at each restart.
 - **Listening to the neighbours (site survey).** To hear the other
@@ -154,6 +173,11 @@ are called stations.
     minute of listening at every start, and a forced move when radar is
     heard);
   - **width** (speed only): 15 points off for each doubling.
+  On 2.4 GHz only channels 1, 6 and 11 are ranked (and their 40 MHz
+  pairs): busy time measured on a channel between them undercounts the
+  neighbours whose edges it hears, so it would look quieter than it is,
+  and a network there overlaps two of the three without taking turns with
+  either.
   Balanced takes half of the speed and the stability numbers. 40 MHz on
   2.4 GHz is never suggested while the last survey heard networks on 2.4
   GHz (or when there was no survey): it covers two of the three channels
@@ -202,7 +226,8 @@ timing) from one file; wickd must write that file as root.
   to `iw dev` and `iw dev <radio> station dump` when the control socket
   cannot be used (on the board it belongs to root). The page says which
   source it used. It also reads `/etc/hostapd/<radio>.conf`, the radio's
-  rules (`iw phy`) and hostapd's version (`hostapd_cli -v`).
+  rules (`iw phy`), the country it follows (`iw reg get`) and hostapd's
+  version (`hostapd_cli -v`).
 - Its own numbers: how many devices may join, the time between name
   announcements and the wake-up interval for sleeping devices are this
   way's parameters (NetworkManager's hotspot cannot set them, so its form
@@ -238,7 +263,8 @@ password safely from here.
 - Needs: `nmcli` (`apt install network-manager`) and `iw`.
 - Uses the NetworkManager profile named `wick-ap-<radio>`.
 - Reads the profile's Wi-Fi fields (never the password) and `iw` for what
-  the radio is doing and the radio's rules (`iw phy`).
+  the radio is doing, the radio's rules (`iw phy`) and the country it
+  follows (`iw reg get`). It cannot change the country.
 - With WPA3 it requires protected management frames
   (`802-11-wireless-security.pmf 3`); with WPA2 the profile keeps its own
   value.
@@ -265,13 +291,24 @@ password safely from here.
 - **On the air now** also shows how loud the radio sends, every other
   network this radio sends (the guest network), and whether the radio's
   rules and abilities could be read from `iw phy`.
-- **Settings**: the name, whether a password is set (never the password
-  itself), security (with Enterprise: the RADIUS server, and whether its
-  secret is set), band, channel and width, the transmit power choice,
-  whether the name is hidden, and whether devices are kept apart. A radar
-  channel gets a warning badge. Below, "Moving between access points":
-  802.11k, 802.11v and 802.11r, with the mobility domain when 802.11r is
-  on.
+- **The settings, in three parts**, each with its own heading so "On this
+  page" names each once. **The network**: the name, security, whether a
+  password is set (never the password itself), whether the Wi-Fi is on,
+  whether the name is hidden, and whether devices are kept apart. **Each
+  person's own login**: with Enterprise security, the RADIUS server, the
+  second server, accounting and whether the secret is set; otherwise a
+  line saying it is off. **The radio**: the country (and whose rules the
+  radio follows), band, channel and width, the transmit power choice, and
+  what the radio can do, from the board facts (the same `iw phy`): whether
+  it can be an access point, how many at once, and its antennas (how many
+  its driver says it has, and uses; some drivers, such as the Raspberry
+  Pi's brcmfmac, say nothing). A radio that cannot be an access point
+  ("AP" missing from its interface modes) is refused before any plan.
+  A radar channel gets a warning badge with its wait; a 2.4 GHz channel
+  other than 1, 6 or 11 gets one naming the channels it overlaps; a
+  country the radio does not follow gets one saying why. Below, "Moving
+  between access points": 802.11k, 802.11v and 802.11r, with the mobility
+  domain when 802.11r is on.
 - **Guest Wi-Fi**: off, or its name, whether its password is set, and
   whether guests are kept apart; an open guest network gets a warning.
 - **Best channel**: the goal; the recommendation (a green "this channel is
@@ -288,14 +325,25 @@ password safely from here.
   forgets what it heard after about 30 seconds, so look soon after a
   survey. Without a survey, what one does and what it costs; on a radio
   that cannot listen while serving, that it is not offered.
-- **The channel map** (drawn, not shown yet): the band's frequencies from
-  left to right with the channel numbers, each network heard as a bar over
-  the frequencies it uses, as tall as it is loud, this network's block
-  shaded, the planner's best block dashed when it recommends a move, and a
-  strip showing how busy each channel was; it describes itself to screen
-  readers and needs no JavaScript. The router draws it already, but a page
-  cannot show a picture yet; until it can, the table under The air around
-  holds the same networks.
+- **The channel map**, at the top of The air around: the band's
+  frequencies from left to right with the channel numbers, each network
+  heard as a bar over the frequencies it uses, as tall as it is loud, this
+  network's block shaded, the planner's best block dashed when it
+  recommends a move, and a strip showing how busy each channel was; it
+  describes itself to screen readers and needs no JavaScript. The page
+  leaves a mark (`picture-wifi-channel-map`) and wickd draws the picture
+  there after the page (architecture A151), from this job's settings file
+  and what the radio reports at that moment; the table under it holds the
+  same networks in words.
+- **Join with a code**: a square code (a QR code) a phone's camera reads to
+  join without typing the password, and one for the guest network while it
+  is on (an open guest network's code has no password). It holds the
+  password, so it is never part of the page's facts: plans, the journal,
+  the API and an agent's answers are made from those, and none ever holds
+  it. wickd draws it after the mark (`picture-wifi-join-code`) in the
+  logged-in owner's page only, which is sent with `Cache-Control:
+  no-store`. With Enterprise security there is no code (each person logs
+  in), nor while the Wi-Fi is off or wickd does not know the password.
 - **Not here**, with the reason: a list of devices that may join (a MAC
   address is easy to copy); one-button pairing (WPS: its eight-digit PIN is
   checked in two halves, so about 11,000 guesses find it, US-CERT
@@ -361,6 +409,16 @@ Expert note: WPA2-PSK (`ieee80211w=1`), transition mode (`WPA-PSK SAE`,
 `ieee80211w=1`, `sae_require_mfp=1`, `sae_pwe=2`), or WPA3-SAE
 (`ieee80211w=2`, `sae_pwe=2`, `transition_disable=0x01`).
 
+WPA3's handshake (SAE) runs either in hostapd, when the radio's driver
+hands it the frames (`iw phy`: "Device supports SAE with AUTHENTICATE
+command", nl80211's `NL80211_FEATURE_SAE`; the board's radio says so), or
+in the radio's firmware (`SAE_OFFLOAD_AP` among its extended features, for
+radios that do the access point's work themselves, such as the Raspberry
+Pi's brcmfmac). When iw lists the radio's extended features and neither
+appears, WPA2 + WPA3 and WPA3 only (and the same for the guest network)
+are refused, and WPA2 only is offered. When this iw lists no extended
+features, the page says "not known" and nothing is refused.
+
 Default: WPA2 + WPA3 (`wpa2-wpa3`).
 
 ### Band
@@ -376,10 +434,14 @@ Default: 5 GHz.
 Which slice of the air to use. Pick one your neighbours use less. Channels
 marked "radar check" wait at least a minute before sending, and only work
 with a radio that can listen for radar as an access point; the radio's own
-rules (`iw phy`) decide, and a channel it cannot use is refused with a
-reason. Expert note: the 802.11 channel number, US rules.
+rules (`iw phy`) decide, for the country it follows, and a channel that
+country does not allow is refused, saying so. A 2.4 GHz channel other
+than 1, 6 or 11 is allowed, but the page and the plan say which of the
+three it overlaps and suggest them instead. Expert note: the 802.11
+channel number; 2.4 GHz 1 to 13 and 5 GHz 36 to 165 are offered, each
+country allows some of them.
 
-Default: 36 (5 GHz) for a fresh copy; the board's adopted settings keep 149, as hostapd runs it.
+Default: 36 (5 GHz) for a fresh copy. First start on the recorded board: 149, as hostapd runs it.
 
 ### Channel width
 
@@ -563,6 +625,24 @@ the Wi-Fi. The cap covers the guest network too (same radio). Expert note:
 interface, `iw dev`, only when the radio's name could not be read).
 
 Default: as the radio decides (`auto`).
+
+### Country
+
+Under "Advanced details". The two letters of the country the router is in
+(ISO 3166-1 alpha-2: US, DE, JP), in either case; kept in capitals. Codes
+left for private use (AA, QM to QZ, XA to XZ, ZZ) are refused. Each
+country allows its own channels, power and radar waits; wick keeps no list
+of them, the radio reports them once it follows the country. So change the
+country on its own, keep it, and then choose a channel: a new country
+together with a new channel is refused, because the new country's channels
+are known only once the radio follows it. If the channel in use is not
+allowed in the new country, the access point does not start, and without
+Keep the old country comes back. The NetworkManager hotspot way cannot set
+it (NetworkManager has no such setting). Expert note: hostapd
+`country_code` with `ieee80211d=1`; the kernel's regulatory domain
+(`iw reg get`).
+
+Default: US (the board's adopted settings keep what its hostapd file says).
 
 ### Networks count from
 
@@ -793,9 +873,11 @@ nothing at all (its check stops with the note).
 
 ### Impact and what you will notice
 
-Every Wi-Fi step is **high impact**: a radio or security change can cut off
-every Wi-Fi device, including yours. An agent's Wi-Fi plan waits for you to
-approve it.
+Every step that changes the radio or its security is **high impact**: it can
+cut off every Wi-Fi device, including yours, and an agent's plan with one
+waits for you to approve it. One step only reads and is **low impact**:
+the schedule's check for a better channel, which reads `iw dev <radio>
+survey dump` again and is refused when mixed with any other change.
 
 You will notice: Wi-Fi devices drop for about 5 s while the access point
 restarts. If the name, password, security or hiding changed, devices must
@@ -804,6 +886,9 @@ a minute while the radio listens.
 
 ## Safety notes
 
+- **The join code is the password.** Anyone who sees the code on your
+  screen, or a photo of it, can join. It is drawn only on this page for the
+  logged-in owner. For visitors, show the guest network's code instead.
 - **Keep or undo.** After Apply you have the keep window (90 seconds unless changed; the server parameter
   `keep_window_seconds`) to press Keep. If you are on this Wi-Fi and the
   change cut you off, join the network again (with the new name or password)
@@ -879,12 +964,25 @@ a minute while the radio listens.
   https://www.kb.cert.org/vuls/id/723755
 - Linux 6.8, `net/mac80211/cfg.c` `ieee80211_set_tx_power` (a cap in whole
   dBm; the channel's limit still applies).
+- ETSI EN 301 893 (5 GHz RLAN), section 4.2.6 (DFS; a 10-minute channel
+  availability check on 5600 to 5650 MHz); the kernel's regulatory
+  database is where each country's rules live, read here only through what
+  the radio reports (`iw reg get`, `iw phy`). ISO 3166-1 (two-letter
+  country codes, and the ones left for private use).
 - 47 CFR §15.407 (US rules for 5 GHz devices; (h) dynamic frequency
   selection, with the 60-second channel availability check):
   https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-E/section-15.407
 - nmcli(1) and nm-settings-nmcli(5), NetworkManager 1.46
   (`802-11-wireless-security.pmf`, `802-11-wireless.ap-isolation`):
   https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html
+- ZXing, "Barcode Contents", the Wi-Fi network config section (the
+  `WIFI:T:WPA;S:...;P:...;H:true;;` text and its backslash escapes):
+  https://github.com/zxing/zxing/wiki/Barcode-Contents; ISO/IEC 18004 (QR
+  code).
+- Linux `include/uapi/linux/nl80211.h` (`NL80211_FEATURE_SAE`,
+  `NL80211_EXT_FEATURE_SAE_OFFLOAD_AP`) and iw's `info.c`, which prints
+  them as "Device supports SAE with AUTHENTICATE command" and
+  "SAE_OFFLOAD_AP".
 - Vanhoef and Ronen, "Dragonblood: Analyzing the Dragonfly Handshake of
   WPA3 and EAP-pwd" (IEEE S&P 2020): https://wpa3.mathyvanhoef.com/
 - Vanhoef, "Fragment and Forge: Breaking Wi-Fi Through Frame Aggregation
