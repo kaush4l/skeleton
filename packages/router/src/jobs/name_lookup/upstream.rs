@@ -67,6 +67,7 @@ pub const WAY: WayAbout = WayAbout {
         timedatectl::READ_SHOW,
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
+        dnsmasq::READ_NETWORK_LIST,
     ],
     changes: &[
         common::WRITE_HOSTS,
@@ -188,7 +189,7 @@ impl Way<NameLookup> for Upstream {
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Vec<Problem> {
         let mut problems: Vec<Problem> = facts.home.problem().map(Problem::general).into_iter().collect();
-        problems.extend(forced::problems(new, &facts.table));
+        problems.extend(forced::problems(new, &facts.table, facts.others_unread.as_deref()));
         if new.dnssec {
             problems.extend(common::dnssec_build_problem(facts));
             problems.extend(common::clock_problem(facts, "a signature"));
@@ -398,6 +399,50 @@ mod tests {
         assert!(propose(&adopted(), &[("servers", "9.9.9.9"), ("names_remembered", "0")]).is_ready(), "without DNSSEC, 0 is fine");
     }
 
+    fn on_guest_board() -> Concept {
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut dnsmasq::with_guest_network);
+        concept.look(&mut dnsmasq::with_guest_network);
+        concept
+    }
+
+    /// NW3-09, CD3-14: the guest network (and every other network wick
+    /// made) is covered by forced DNS, IPv6 included.
+    #[test]
+    fn forced_dns_covers_the_guest_network_too() {
+        let proposal = propose(&on_guest_board(), &[("forced_dns", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let table = proposal
+            .plan()
+            .steps
+            .iter()
+            .flat_map(|s| &s.commands)
+            .map(Command::shown)
+            .find(|c| c.starts_with("write /etc/wick/nftables/wick_names.nft"));
+        let table = table.unwrap_or_default();
+        assert!(table.contains("iifname { \"br-wick\", \"br-guest\" } meta nfproto ipv4 tcp dport 53"), "{table}");
+        assert!(table.contains("iifname { \"br-wick\", \"br-guest\" } meta nfproto ipv6 udp dport 53 reject"), "{table}");
+    }
+
+    /// NW3-11: the guest network's dnsmasq reads this job's drop-in too, so
+    /// a change restarts it as well, not only the home network.
+    #[test]
+    fn a_changed_drop_in_restarts_the_guest_network_too_and_says_so() {
+        let proposal = propose(&on_guest_board(), &[("servers", "9.9.9.9")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let shown: Vec<String> = step.commands.iter().map(Command::shown).filter(|c| !c.starts_with("write ")).collect();
+        assert_eq!(
+            shown[1..],
+            ["nmcli connection up wick-lan", "nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]
+        );
+        assert!(step.says.contains("restart the home network and br-guest"), "{}", step.says);
+        assert!(step.notice.as_deref().is_some_and(|n| n.starts_with("The home network and br-guest restart so every network's")));
+        let page = on_guest_board().page().labels().join("\n");
+        assert!(page.contains("guests see them too") && page.contains("br-guest can read these names too"), "{page}");
+    }
+
     #[test]
     fn forced_dns_loads_its_own_table_for_the_home_bridge_and_tells_firefox() {
         let proposal = propose(&adopted(), &[("forced_dns", "on"), ("refuse_dns_over_tls", "on")]);
@@ -406,7 +451,7 @@ mod tests {
         let at = shown.iter().position(|c| c == "nft -c -f /etc/wick/nftables/wick_names.check").unwrap_or_else(|| panic!("{shown:?}"));
         assert_eq!(
             shown[at + 1..at + 3],
-            ["write /etc/wick/nftables/wick_names.nft (16 lines)", "nft -f /etc/wick/nftables/wick_names.nft"]
+            ["write /etc/wick/nftables/wick_names.nft (18 lines)", "nft -f /etc/wick/nftables/wick_names.nft"]
         );
         let table = proposal
             .plan()

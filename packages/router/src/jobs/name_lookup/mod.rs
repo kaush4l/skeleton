@@ -288,6 +288,10 @@ pub struct Seen {
     pub forced_running: bool,
     /// The forced-DNS table runs differently from its file, in a sentence.
     pub forced_drift: Option<String>,
+    /// The bridges of the other networks NetworkManager shares (the
+    /// guest's, each VLAN network's): their dnsmasq reads this job's files
+    /// too, and forced DNS covers them.
+    pub other_networks: Vec<String>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -360,7 +364,7 @@ impl Job for NameLookup {
                 "forced_dns",
                 "Send every name question to the router",
                 "forced DNS: home devices' port 53 redirected to the router (nftables dstnat)",
-                "A device that asks its own name server (a television asking 8.8.8.8) gets the router's answer instead, so local names, the blocklist and encrypted DNS apply to it too.",
+                "A device on any home network (the guest network too) that asks its own name server (a television asking 8.8.8.8) gets the router's answer instead, so local names, the blocklist and encrypted DNS apply to it too. Over IPv6 such a question is refused, so the device asks again over IPv4.",
                 FieldKind::Toggle,
                 if s.forced_dns { "on" } else { "off" },
             ),
@@ -679,6 +683,16 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             s.local_names.iter().map(|l| vec![Node::code(format!("{}.{domain}", l.name)), Node::body(l.address.to_string())]).collect();
         local.push(Node::Table { columns: vec![ColumnName::new("name", "host name"), ColumnName::new("address", "A or AAAA")], rows });
     }
+    if !seen.other_networks.is_empty() {
+        local.push(Node::row(vec![
+            Node::badge("guests see them too", Status::Neutral),
+            Node::body(format!(
+                "{} {} read these names too: NetworkManager gives every shared network's name server one folder, and nothing there limits a name to one network. A guest can learn a home name's address, never reach it (the guest wall drops it). Keeping the names from guests needs a name server of the guest network's own (not built).",
+                seen.other_networks.join(", "),
+                if seen.other_networks.len() == 1 { "can" } else { "can each" }
+            )),
+        ]));
+    }
     local.push(Node::link("Give a service at home a name and a door", Action::open("hosting")));
     Node::column(vec![
         Node::card(now),
@@ -747,7 +761,7 @@ fn checks_card(s: &Settings) -> Node<Action> {
         "Off: answers are passed on as they come."
     };
     let forced = if s.forced_dns {
-        "On: a home device's name question to any other server (port 53, IPv4) is answered by the router. Encrypted DNS over HTTPS cannot be caught by port; Firefox is told to leave its own off (use-application-dns.net does not exist here)."
+        "On: on every home network (the guest network and each other network too), a device's name question on port 53 to any other server is answered by the router over IPv4, and refused over IPv6, so the device asks again over IPv4. What a port cannot catch: encrypted DNS over HTTPS travels on port 443 like every web page (Firefox is told to leave its own off: use-application-dns.net does not exist here); encrypted DNS over TLS or QUIC on port 853 is refused only with the switch below; a VPN on the device hides everything."
     } else {
         "Off: devices may ask any name server they like."
     };

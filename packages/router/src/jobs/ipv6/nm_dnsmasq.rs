@@ -572,25 +572,13 @@ mod tests {
         assert!(file.contains("\ndhcp-option=tag:br-wick,option6:dns-server,[fd4a:7f13:c290::1]\n"), "{file}");
     }
 
-    /// The board with another shared network beside the home one
-    /// (synthetic: `wick-net-guest` on `br-guest`, as the home network job
-    /// makes it).
-    fn with_guest_network(way: &WayAbout, look: &Look) -> Answer {
-        if look == &nmcli::list() {
-            let list = crate::programs::fixture("nmcli-connections-files.txt")
-                + "wick-net-guest:00000000-0000-4000-8000-0000000000aa:bridge:br-guest:yes:/etc/NetworkManager/system-connections/wick-net-guest.nmconnection\n";
-            return Answer::Text(list);
-        }
-        Simulated::new().look(way, look)
-    }
-
     /// NW3-03: the line that makes the home network's dnsmasq answer at the
     /// router's IPv6 address is read by every shared network's dnsmasq, and
     /// would stop theirs; so IPv6 is refused while another network is
     /// shared, and turning it off never is.
     #[test]
     fn ipv6_is_refused_while_another_network_shares_the_folder_and_off_is_always_allowed() {
-        let concept = on_board(with_guest_network);
+        let concept = on_board(dnsmasq::with_guest_network);
         let says: String = propose(&concept, &[("enabled", "on")]).problems().iter().map(|p| p.says.clone()).collect();
         assert!(says.contains("cannot be on while another network is shared (br-guest)"), "{says}");
         assert!(propose(&concept, &[("enabled", "off")]).is_ready());
@@ -610,7 +598,7 @@ mod tests {
         let on = announcement("br-wick", &Settings { local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() });
         let board = move |way: &WayAbout, look: &Look| match look {
             Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
-            _ => with_guest_network(way, look),
+            _ => dnsmasq::with_guest_network(way, look),
         };
         let page = on_board(board).page().labels().join("\n");
         assert!(page.contains("stops other networks") && page.contains("br-guest cannot answer names"), "{page}");

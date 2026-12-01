@@ -638,6 +638,31 @@ pub fn parse_dhcp_host_line(line: &str) -> Option<(Mac, Ipv4Addr, Option<HostNam
     Some((Mac::parse(mac).ok()?, address.parse().ok()?, name))
 }
 
+/// Synthetic board answers with a guest network beside the home one, as
+/// the home network job and the wireless network job would leave it:
+/// `wick-net-guest` up on `br-guest` (10.78.0.1/24), with the radio's
+/// guest name `wlp3s0-guest` in it. Everything else as recorded. For the
+/// tests of every job that writes into the shared folder.
+#[cfg(test)]
+pub fn with_guest_network(way: &wick_core::WayAbout, look: &Look) -> Answer {
+    use crate::machine::Machine;
+    let fixture = crate::programs::fixture;
+    if look == &other_networks_look() {
+        let guest = "wick-net-guest:00000000-0000-4000-8000-000000000021:bridge:br-guest:yes:/etc/NetworkManager/system-connections/wick-net-guest.nmconnection\n";
+        return Answer::Text(fixture("nmcli-connections-files.txt") + guest);
+    }
+    if look == &ip::addresses() {
+        let added = r#"{"ifindex":40,"ifname":"br-guest","flags":["UP"],"operstate":"UP","link_type":"ether","address":"02:00:00:00:00:20","addr_info":[{"family":"inet","local":"10.78.0.1","prefixlen":24}]},{"ifindex":41,"ifname":"wlp3s0-guest","flags":["UP"],"master":"br-guest","operstate":"UP","link_type":"ether","address":"06:00:00:00:00:04","addr_info":[]},"#;
+        return Answer::Text(fixture("ip-addr.json").replacen('[', &format!("[{added}"), 1));
+    }
+    if look == &iw::devices() {
+        let guest =
+            "phy#0\n\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\twdev 0x2\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n";
+        return Answer::Text(fixture("iw-dev.txt").replacen("phy#0\n", guest, 1));
+    }
+    crate::simulated::Simulated::new().look(way, look)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,6 +733,45 @@ mod tests {
             "the pool's own dnsmasq was bound to the old bridge"
         );
         assert!(pool_unit_look("wick-net-iot").is_none(), "no other profile has the pool's own dnsmasq");
+    }
+
+    /// The home network as [`board_home`], read from the answers of
+    /// [`with_guest_network`], with the other networks beside it.
+    fn home_and_guest() -> (SharedHome, Vec<OtherNetwork>) {
+        let mut answers = Answers::new();
+        for look in shared_home_looks(DEFAULT_PROFILE).into_iter().chain([other_networks_look()]) {
+            answers.insert(look.clone(), with_guest_network(&crate::jobs::name_lookup::upstream::WAY, &look));
+        }
+        let others = see_other_networks(&answers).unwrap_or_else(|why| panic!("{why}"));
+        (see_shared_home(&answers, DEFAULT_PROFILE), others)
+    }
+
+    #[test]
+    fn the_other_shared_networks_are_found_with_their_bridges_and_access_points() {
+        let (home, others) = home_and_guest();
+        assert_eq!(home.access_points, ["wlp3s0"]);
+        let guest = OtherNetwork {
+            profile: "wick-net-guest".into(),
+            bridge: "br-guest".into(),
+            active: true,
+            access_points: vec!["wlp3s0-guest".into()],
+        };
+        assert_eq!(others, [guest]);
+        assert!(see_other_networks(&Answers::new()).is_err(), "not read is not none");
+    }
+
+    /// NW3-11: every network's dnsmasq reads the shared folder, so each
+    /// comes up again, then the radio once, after both bridges are back.
+    #[test]
+    fn restarting_every_network_brings_each_profile_up_then_restarts_each_radio_once() {
+        let (home, others) = home_and_guest();
+        let shown: Vec<String> = restart_every_network(&home, &others).iter().map(Command::shown).collect();
+        assert_eq!(
+            shown,
+            ["nmcli connection up wick-lan", "nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]
+        );
+        assert_eq!(networks_words(&others), "the home network and br-guest");
+        assert_eq!(restart_every_network(&home, &[]), home.restart_commands(), "alone, the home network restarts as before");
     }
 
     #[test]

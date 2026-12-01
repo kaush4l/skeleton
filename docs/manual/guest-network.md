@@ -154,6 +154,16 @@ devices notice nothing.
 - Guests never reach the router's admin page or SSH, over IPv4 or IPv6.
 - The uplink is read from the machine (where the default roads leave). When
   the uplink changes, the page shows a plan again until it is applied.
+- **Guests can look up home names** (not built: keeping them from guests).
+  NetworkManager gives every shared network's dnsmasq one folder of
+  settings (`/etc/NetworkManager/dnsmasq-shared.d`), so the guest network's
+  name server reads the home's local names too: a guest who asks for
+  `printer.home.arpa` gets its address. The wall still drops every
+  connection from a guest to it. Keeping the names themselves from guests
+  needs a name server of the guest network's own. Name lookup's other
+  settings (servers, signature checks, rebinding protection) do reach the
+  guest network: a change there restarts it too. Forced DNS on the Name
+  lookup page covers the guest network as well.
 
 ## Sources
 
