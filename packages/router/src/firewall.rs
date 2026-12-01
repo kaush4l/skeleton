@@ -29,8 +29,9 @@ use crate::net::{parse_port, Cidr, IfName};
 use crate::programs::ip::{Interface, Route};
 use crate::programs::nft::Ruleset;
 
-/// The port sshd listens on unless told otherwise (IANA "ssh", RFC 4251).
-pub const SSH_PORT: u16 = 22;
+/// The port sshd listens on unless told otherwise; its home is with the
+/// other admin doors, in `programs/ss.rs`.
+pub use crate::programs::ss::SSH_PORT;
 
 /// The ports a router's own address answers on the uplink side: DHCP
 /// replies to the router as a client (RFC 2131: the client listens on UDP

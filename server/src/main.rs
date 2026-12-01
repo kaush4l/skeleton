@@ -70,6 +70,8 @@ mod reset;
 mod schedule;
 mod secrets;
 mod steady;
+#[cfg(test)]
+mod structure;
 mod text;
 mod tls;
 #[cfg(test)]

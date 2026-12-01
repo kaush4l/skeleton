@@ -31,7 +31,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use wick_core::{Allow, Look};
 
-use crate::firewall::SSH_PORT;
 use crate::net::is_interface_name;
 
 pub const READ_SOCKETS: Allow = Allow::Program { program: "ss", args: &["-H", "-t", "-u", "-a", "-n", "-p"] };
@@ -43,6 +42,12 @@ pub fn sockets() -> Look {
 /// The programs that are admin doors when they listen: the SSH server and
 /// wickd itself.
 pub const ADMIN_PROGRAMS: [&str; 2] = ["sshd", "wickd"];
+
+/// The port sshd listens on unless told otherwise (IANA "ssh", RFC 4251):
+/// an admin door even before `ss` has seen it. Kept here, with the other
+/// admin doors, so this file names nothing above `programs/` (ARCH-14);
+/// `firewall` hands it on.
+pub const SSH_PORT: u16 = 22;
 
 /// One socket.
 #[derive(Clone, Debug, PartialEq, Eq)]
