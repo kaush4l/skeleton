@@ -79,66 +79,103 @@ temporary folder (`wickd-simulated`); delete it to start afresh.
 ## Run it on the board
 
 The board is an arm64 Linux machine with no Rust toolchain. One command makes a
-static, stripped binary for it (4,572,368 bytes when last measured, all 27 jobs), linked
-with `rust-lld` (see `.cargo/config.toml`):
+static, stripped binary for it (6,120,760 bytes when last measured, all 27 jobs, TLS
+and the root helper included; the simulated machine and `--dev` are left out of this
+build), linked with `rust-lld` (see `.cargo/config.toml`):
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
-cargo build --release -p wickd --target aarch64-unknown-linux-musl
+cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
 scp target/aarch64-unknown-linux-musl/release/wickd board:/usr/local/bin/wickd
 ```
 
-On the board:
+### Who runs as what
+
+Two services, one binary (docs/judging WB2-04, architecture O15):
+
+- **`wick-helper.service`** runs `wickd helper` as root. It is the only part of
+  wick-router with root's powers, and it faces no network: it listens on the Unix
+  socket `/run/wick/helper.sock` (mode 0660, group `wick`). For each request it finds
+  the asking way in its own compiled-in list, checks the program and its arguments (or
+  the file's path) against that way's declaration, refuses a systemd unit, dnsmasq or
+  sysctl file that would make root run something, runs argument lists only (never a
+  shell), and journals every change in `/var/lib/wick-helper/journal.log`.
+- **`wickd.service`** runs the pages, the API and MCP as the unprivileged user `wick`,
+  with no capabilities and a systemd sandbox. Everything that needs root it asks the
+  helper for.
+
+Once, on the board:
 
 ```sh
-sudo mkdir -p /etc/wick /var/lib/wick
-sudo wickd password --settings /etc/wick     # at least 15 characters; asked twice, not shown
-sudo wickd token --settings /etc/wick --name desk-agent   # optional: a named MCP token, shown once (scope read; --scope plan|apply for more)
-sudo chmod 600 /etc/wick/wickd.json          # wickd refuses to start if others can read it
-sudo wickd --settings /etc/wick --listen 10.77.0.1:8088
+sudo groupadd --system wick
+sudo useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick
+sudo install -d -o wick -g wick -m 0700 /etc/wick /var/lib/wick
+sudo -u wick wickd password --settings /etc/wick    # at least 15 characters; asked twice, not shown
+sudo -u wick wickd token --settings /etc/wick --name desk-agent   # optional: a named MCP token, shown once
 ```
 
-`--listen` takes loopback, a private (RFC 1918) address on one of the home network's
-interfaces (`home_interfaces`, `br-wick` by default), and a Tailscale address
-(100.64.0.0/10) on `tailscale0`; wickd asks the machine which interface holds each
-address. An address on the uplink (the interface with the default route) is refused
-even when it is private, and when the address list cannot be read only loopback is
-allowed. Without a password nobody can log in: there is no default password.
-
-The journal and the undo record live in the state folder (`/var/lib/wick` unless
-`state` says otherwise). If wickd cannot write there, it says so at start: observe
-mode still runs, and apply mode refuses to start.
-
-wickd needs to change network settings. Either give it a fixed privilege prefix in
-`wickd.json` (`"privilege": ["sudo", "-n"]`, with a sudoers rule for exactly the
-programs the ways declare), or run it as a service (architecture O2). Two units are in
-`server/systemd/`, **a starting point, not yet tested on the board**:
-
-- `wickd.service`: the pages, the JSON API and MCP.
-- `wick-apply-kept.service`: once at boot, before wickd, `wickd apply-kept` puts back
-  what the kernel forgot at the restart (firewall tables, queues, road rules, the shared
-  road, the access point), from the settings you kept, only in apply mode, journaled
-  (architecture A29). Run it by hand to see what it would do:
-  `sudo wickd apply-kept --settings /etc/wick`.
+Then put `"helper": "/run/wick/helper.sock"` and the listen address in
+`/etc/wick/wickd.json` (it must stay `chmod 600` and belong to `wick`), and start both:
 
 ```sh
 sudo cp server/systemd/*.service /etc/systemd/system/
+sudo systemctl enable --now wick-helper.service
 sudo systemctl enable wick-apply-kept.service
 sudo systemctl enable --now wickd.service
 ```
 
-For less power than root, start from this in `wickd.service` (paths the ways write
-must stay writable):
+**The units are a starting point, not yet tried on the board.** The helper's
+`ReadWritePaths=` is worked out from the ways' declarations, and a test keeps the
+unit equal to them. Run `wickd password` and `wickd token` as `wick` (as above): a
+`wickd.json` written by root is one `wick` cannot read. The old `"privilege":
+["sudo", "-n"]` is gone (it gave wickd root's power over any file); a `wickd.json` that
+still has it is refused at start with a sentence saying what replaced it.
 
-```ini
-NoNewPrivileges=yes
-ProtectSystem=strict
-ReadWritePaths=/etc/wick /var/lib/wick /etc/hostapd /etc/NetworkManager /etc/wick-dnsmasq /var/lib/wick-blocklist /var/lib/wick-ipv6
-ProtectHome=yes
-PrivateTmp=yes
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-```
+- `wick-apply-kept.service`: once at boot, before wickd, `wickd apply-kept` puts back
+  what the kernel forgot at the restart (firewall tables, queues, road rules, the shared
+  road, the access point), from the settings you kept, only in apply mode, journaled
+  (architecture A29). Run it by hand to see what it would do:
+  `sudo -u wick wickd apply-kept --settings /etc/wick`.
+
+### Listen addresses
+
+`--listen` (or `listen` in `wickd.json`) takes loopback, a private (RFC 1918) address on
+one of the home network's interfaces (`home_interfaces`, `br-wick` by default), and a
+Tailscale address (100.64.0.0/10) on `tailscale0`; wickd asks the machine which
+interface holds each address. An address on the uplink (the interface with the default
+route) is refused even when it is private, and when the address list cannot be read only
+loopback is allowed. Without a password nobody can log in: there is no default password.
+
+Who may connect is narrower still: only loopback, the network of each home address
+wickd listens on (`10.77.0.0/24` for `10.77.0.1`), and Tailscale's ranges when wickd
+listens on a Tailscale address. Any other address (a host on the uplink that routed a
+packet to the home address, say) is closed as it connects. The gatekeeper's firewall
+table is the first lock on the uplink; this is the second.
+
+On the router the settings folder is `/etc/wick` and the state folder (journal, undo
+record, backups, health results, the timetable) is `/var/lib/wick`; the jobs keep their
+files there, so wickd refuses to start with other folders on the real machine. With
+the simulated machine any folders work. If wickd cannot write the state folder, it says
+so at start: observe mode still runs, and apply mode refuses to start.
+
+### TLS
+
+Whenever wickd listens on anything but loopback, it speaks HTTPS only (`"tls": "auto"`,
+the default; `"on"` and `"off"` also work). It uses the owner's certificate when
+`tls_certificate` and `tls_key` name PEM files (for example from `tailscale cert`);
+otherwise it makes a P-256 key and a self-signed certificate once, for the listen
+addresses and `hostnames`, in `/var/lib/wick/tls/` (`key.pem` owner-only). The browser
+warns about a self-signed certificate the first time: compare the SHA-256 fingerprint it
+shows with the one wickd prints at start (and writes in the journal). Over TLS the
+session cookie is `__Host-wick_session` (`Secure`), the Origin must be `https://`, and
+every answer carries `Strict-Transport-Security`. TLS 1.3 and 1.2 only.
+
+The TLS code is `rustls` with `rustls-graviola` (pure Rust and Rust assembly, no C
+compiler; `ring` cannot build for the board without a C cross compiler). It needs a
+processor with the AES, PMULL and SHA-2 instructions (most arm64 chips since about
+2016, not a Raspberry Pi 4): wickd checks at start and, without them, refuses to serve
+TLS and says to set `"tls": "off"` (plain HTTP, the passwords then cross the home
+network in clear) or listen on loopback only.
 
 ### wickd.json
 
@@ -158,7 +195,8 @@ the rest by hand (and keep the file `chmod 600`).
       "scope": "plan", "created": "2026-12-01T00:35:58Z" }
   ],
   "mcp_autonomy": "low",
-  "privilege": ["sudo", "-n"],
+  "helper": "/run/wick/helper.sock",
+  "tls": "auto",
   "state": "/var/lib/wick",
   "layout": "tabs",
   "tuning": { "keep_window_seconds": 120 }
@@ -175,8 +213,10 @@ the rest by hand (and keep the file `chmod 600`).
 | `mcp_tokens` | Named agent tokens (the Admin access page lists, makes and revokes them; `wickd token --name` adds one): each its name, first characters, Argon2id hash, scope and when it was made. The scope is what it may do: `read` (look; the default), `plan` (look, propose), `apply` (also apply, keep and undo its own changes). |
 | `mcp_token_hash`, `mcp_scope` | The one unnamed token older versions wrote, with its scope; it keeps working, listed as `first-token`, until revoked. |
 | `mcp_autonomy` | Plans the token may apply without the owner: `low` (default: low-impact only) or `none`. |
-| `privilege` | Put before every changing command, e.g. `["sudo", "-n"]`. Empty: none. |
-| `state` | Folder for the journal and the pending-apply record. Default `/var/lib/wick`. |
+| `helper` | The root helper's socket (`/run/wick/helper.sock`): wickd runs unprivileged and asks the helper for everything that needs root. Unset: wickd does it itself (a laptop, tests). |
+| `tls` | `auto` (default: HTTPS whenever wickd listens beyond loopback), `on` or `off`. |
+| `tls_certificate`, `tls_key` | The owner's certificate and key (PEM), both or neither; otherwise wickd makes a self-signed one. |
+| `state` | Folder for the journal and the pending-apply record. Default `/var/lib/wick`, which on the router cannot move. |
 | `layout` | The layout pages start in: `tabs`, `sidebar` or `simple`. |
 | `tuning` | Server parameters that differ from their defaults (below). |
 
@@ -202,22 +242,51 @@ page:
 | `agent_apply_pause_seconds` | 300 | 0 to 86400 | After an agent's change ends, the wait before it may apply another. |
 | `most_connections` | 256 | 8 to 4096 | Connections served at once (per worker). |
 | `connections_per_address` | 8 | 1 to 256 | Connections one address may hold open; more are closed at once. |
-| `request_timeout_seconds` | 3 | 1 to 60 | A connection that has not sent a whole request by then is closed. |
+| `request_timeout_seconds` | 3 | 1 to 60 | A connection that has not sent its first line and headers by then is closed. |
+| `body_timeout_seconds` | 5 | 1 to 60 | A request whose body has not arrived whole by then is refused (408). |
 | `disconnect_timeout_seconds` | 2 | 1 to 60 | How long a closing connection may take. |
 | `keep_alive_seconds` | 5 | 1 to 300 | How long an idle connection is kept. |
 | `workers` | 1 | 1 to 16 | Threads answering requests. |
 | `look_cache_seconds` | 2 | 0 to 60 | How long a look is reused. |
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
+| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, lines that record no change are not written when the journal is full. |
+| `helper_requests_at_once` | 8 | 1 to 64 | Requests the root helper serves at the same time. |
 | `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the overview. |
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
 | `login_lines_shown` | 10 | 0 to 100 | Login lines on the Admin access page. |
 
 The journal (`journal.log` in the state folder) chains every line to the one before
-it with a BLAKE2b-256 hash (the ` #<64 hex>` at the end of each line); the System page
-says whether the chain is whole and shows its newest hash. wickd also keeps
+it with a BLAKE2b-256 hash keyed with `journal.key` (owner-only, made at the first
+start; the ` #<64 hex>` at the end of each line), so a copy edited by someone who never
+read the key does not verify; the System page says whether the chain is whole and shows
+its newest hash. Lines written before the key existed are kept as
+`journal.before-key.log`. A flood of lines that record no change (wrong passwords, agent
+calls) cannot push out what changed: see `journal_keep_days`. wickd also keeps
 `schedule-approvals.json` there: what each timetable line was approved to run.
+
+## The gates
+
+One script runs every gate, in order, the same on a laptop and in CI
+(`.github/workflows/check.yml`):
+
+```sh
+scripts/check.sh
+```
+
+1. `cargo fmt --all --check`
+2. `cargo clippy --workspace --all-targets -- -D warnings` (the workspace also forbids
+   `unsafe` code and denies `unwrap` and `expect`)
+3. `cargo test --workspace --locked`
+4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
+   size against a budget, and no simulated-machine fixture inside it
+5. `cargo deny check` (`deny.toml`: advisories, licences, no C or OpenSSL crates,
+   crates.io only) and `cargo audit`, when they are installed; the script says plainly
+   "NOT CHECKED" when they are not (CI installs them and requires them)
+
+The compiler is pinned in `rust-toolchain.toml` (1.100.0). Add the board's target to
+it once: `rustup target add aarch64-unknown-linux-musl --toolchain 1.100.0`.
 
 ## The lifecycle in five lines
 
@@ -240,7 +309,8 @@ packages/router/      wick-router: the router package
   fixtures/             outputs recorded on the router board (and a few marked synthetic)
   examples/             using the package without the server
 server/               wickd: the program (guard, pages, JSON API, MCP, lifecycle, places, renderers)
-  systemd/              wickd.service and wick-apply-kept.service
+  systemd/              wick-helper.service (root helper), wickd.service (unprivileged), wick-apply-kept.service
+scripts/check.sh      every gate in one script (also run by .github/workflows/check.yml)
 docs/
   architecture.md       how the program runs; what is decided and what is open
   lifecycle.md          every stage of a change, and the code that does it
@@ -275,9 +345,10 @@ Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)
 
 - It has run on the real board in observe mode only (round 1); apply mode, the boot
   unit and the shared dnsmasq folders (A24) are not yet tried there.
-- Privilege separation (a small root executor behind an unprivileged front end).
+- The root helper, the unprivileged wickd unit and TLS on the board's processor
+  (built and tested on a laptop only).
 - Switching a job from one way to another (handover plans).
-- TLS on the home network; a second factor; token expiry.
+- A second factor; token expiry.
 - Parts of jobs, each said on its page: a second network and Wi-Fi name for guests,
   IPv6 doors, websites blocked for one device, packet marks for road rules, usage
   history, recovery actions for health checks, factory reset.
