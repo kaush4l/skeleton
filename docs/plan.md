@@ -6,8 +6,9 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` after the monitor merge (1,712 tests, board binary
-7,631,184 of 8,000,000 bytes).
+Last update: 2026-12-01, `dev/firmware` at the web merge (`ee61a38`): every Wave A lane is merged,
+1,788 tests pass, the board binary is 7,821,304 of 12,000,000 bytes (A153). Tickets are moving to
+a board (`docs/board/`, which the planner is filling); this page keeps the waves.
 
 ## How work is split
 
@@ -20,29 +21,45 @@ Last update: 2026-12-01, `dev/firmware` after the monitor merge (1,712 tests, bo
 - **Every merge** runs `scripts/check.sh` (format, lints as errors, every test, the board build
   under its 12,000,000-byte budget) before the next one starts.
 
-## Wave A: running now (parallel)
+## Wave A: done (parallel lanes, all merged)
 
-| Lane | Branch | What it delivers | Owner's words it answers |
-|---|---|---|---|
-| ux builder + critic | `dev/swarm-ux` | round 1 merged (glass on unskinned pages, skins untouched); the critic reviews, the builder does round 2 | "a UX focussed group that is never satisfied" |
-| web | `dev/swarm-web` | named limits, panic safety, wickd's own p99, soak test (A147); RQ-H2, RQ-M4, RQ-L5 | "actix web … a stability expectation" |
-| board | `dev/swarm-board` | board facts (model, radios, antennas, ports, LEDs, temperatures), a "This board" page, `docs/boards/raspberry-pi.md`, TLS on chips without crypto instructions (proposal) | "work out of the box on raspberry … fixed items like the antenna … read them" |
-
-Done and merged: learn (kids' course, `docs/learn/`), ui (`/concepts`, every option, metrics),
-engineer (`docs/engineering/`, the concept test), wifi (channel planner, survey), compare
+Learn (kids' course, `docs/learn/`), ui (`/concepts`, every option, metrics), engineer
+(`docs/engineering/`, the concept test), wifi (channel planner, survey), compare
 (`docs/comparison/dd-wrt.md`), look (DD-WRT and LuCI skins, A149, A150), shield (ad block
 catalogue, known-bad addresses, hardening presets), research (standards, quality, black-box
-reports), ux round 1, dropin (`/import/dd-wrt` and the MCP tool `import_dd_wrt`;
+reports), ux (two rounds), dropin (`/import/dd-wrt` and the MCP tool `import_dd_wrt`;
 [dropin/dd-wrt.md](dropin/dd-wrt.md)), monitor (p50/p95/p99, drops, timeline, auto check, A151,
-A152).
+A152), board (board facts, the This board job, [boards/raspberry-pi.md](boards/raspberry-pi.md),
+A154 to A156) and web (limits, panics caught, wickd's own answer times, soak, A157 to A159). Each
+worked in its own worktree and branch and was merged alone, with the gate after it; each one's
+record is in [judging/](judging/).
+
+## Now: round 4, on a board (parallel)
+
+The owner, 2026-12-01: "Use jira board style of passing work to complete a task, pass them in
+parallel to the testing for different departments, they add issues and we clean the backlog. We
+include every possible feature any user can expect. A sub network, tailscale, ad block, relay and
+even monitoring and observability."
+
+| Role | Runs on | What it delivers |
+|---|---|---|
+| architect | Claude Fable 5.2 | how sub networks, Tailscale, relays and observability fit jobs and ways; where modules should be deeper (`ARCH` tickets) |
+| planner | Claude Fable 5.2 | every feature a user can expect against what is built (`F` tickets); every open finding as a ticket; lanes in an order that runs side by side |
+| critic | Claude Fable 5.2 | the look after ux round 2 (`UX` tickets) |
+| test departments | Claude Opus 5.5 | networking (`NET`), security (`SEC`), documents (`DOC`) and use (`UI`) on `2ee50c7`; black box (`BB`) and stability (`RUN`) on `ee61a38` |
+| builders | Claude Opus 5.5 | take Ready tickets by lane once the board is filled |
+
+A ticket moves Backlog → Ready → Doing → Testing → Done; what waits for the owner has its own
+column. After each testing round the lead reports that round's numbers: tickets by department and
+severity, how many were real, fixed and still open, the tests, the binary's size.
 
 ## Wave B: merges (sequential, lead)
 
-Order chosen so the biggest shared-file changes land first and later merges resolve against
-them: **web → monitor → shield → look → ux → dropin → board** when two finish together;
-otherwise each merges as soon as it finishes, so conflicts stay small. After each: the gate, a crawl of every page, the concept index
-regenerated if options changed, and this page updated. A UX critic (read-only, never satisfied)
-reviews the ux lane's screenshots and its notes go back for more rounds before the ux merge.
+One lane at a time: the merge, the gate, a look at every page, the concept index made again if
+options changed, then this page and the board updated. When two lanes finish together, the one
+that changes the most shared files goes first, so the later one resolves against it. A merged
+ticket moves to Testing; it is Done when the department that filed it, or the lead by the ticket's
+own steps, has seen it fixed.
 
 ## Wave C: after Wave B (parallel again)
 
@@ -50,7 +67,7 @@ reviews the ux lane's screenshots and its notes go back for more rounds before t
 |---|---|---|
 | live | real-time pages: one server-sent-events stream that pushes a page's readings while someone watches it (a short script allowed by the content security policy, which then needs `connect-src 'self'`), and the plain refresh kept for no-script browsers | builds on monitor's history and web's limits, and touches the page frame the ux and look lanes are changing |
 | install | flash-ready as a binary and a service: the one-step install the dropin lane proposes (units, folders, first start in observe mode), its tests | needs the dropin proposal and the board lane's Pi findings |
-| architecture | deepening the modules the owner's architecture review picks (the owner starts that review) | must not collide with Wave B's merges |
+| architecture | deepening the modules the architect's review picks (`ARCH` tickets; the owner may run their own review too) | must not collide with other lanes' files |
 
 ## Wave D: the standards pass (sequential groups, after Wave C)
 
@@ -79,17 +96,17 @@ most files:
 
 | Feature | State | Where |
 |---|---|---|
-| 28 jobs, 40 ways, 247 options, every one explained | built | [parity.md](parity.md), [engineering/concepts.md](engineering/concepts.md) |
+| 29 jobs, every way and option explained (a test keeps the index equal to the code) | built | [parity.md](parity.md), [engineering/concepts.md](engineering/concepts.md) |
 | Plan → apply → keep or undo, crash-safe | built; C1 (a command-only step not undone after a crash) fixed 2026-12-01 | `packages/router/src/applier.rs` |
 | Concepts, options and metrics on every page | built | `/concepts`, each job page |
 | Kids' networking course; engineer manual | built | [learn/](learn/), [engineering/](engineering/) |
 | Wi-Fi channel planner | built; the channel map picture can now use pictures after anchors (A151) | Wireless network page |
 | Ad block and known threat lists | built: eight lists with keeper and licence, per-device exemptions, Spamhaus DROP, six hardening presets; big lists wait on the memory work (S-1, RQ-H4) | Blocklist and Gatekeeper pages |
-| Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look round 1 built, critic rounds running | Tabs and Side menu layouts; Simple layout |
+| Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look built in two rounds; the critic's third look is on the board (`UX`) | Tabs and Side menu layouts; Simple layout |
 | p99, drops, auto check | built: answer times kept an hour (and a p99 a minute for a day), drops with start and end, a timeline, the auto check by drop, button, `wickd check` and MCP `check` | Status and Health checks pages |
-| Web server stability promise | Wave A (web) | — |
+| Web server stability promise | built: named limits, a page's bug answered 500 while wickd goes on, wickd's own p50/p95/p99, static files kept and gzipped; a 30-minute soak of 1.46 M answers with none broken, on a Mac (the board's run is Wave E; memory under a crowd is O31) | Status page, `GET /api/wickd`, `server/src/steady.rs` |
 | DD-WRT drop-in, settings import | settings import built (47 names plus about 23 per radio fill 54 fields in 13 jobs, one plan per job); about 80 % parity, 9 items needed for a drop-in claim; the image base is open (O29) | Backup page, `/import/dd-wrt` |
-| Board facts, antennas; Raspberry Pi | Wave A (board) | — |
+| Board facts, antennas; Raspberry Pi | built: the machine's name, each radio's bands, widths, antennas and access point limits, ports, lights, heat; known Raspberry Pi boards from a table with sources. Nothing has run on a Pi yet; TLS on a Pi 4 is open (O30) | This board page, [boards/raspberry-pi.md](boards/raspberry-pi.md) |
 | Real-time pages | Wave C (live); today the live speed graph refreshes itself | `/graphs` |
 | Flash-ready binary and service | partly: one static arm64 binary and systemd units exist; one-step install is Wave C | `server/systemd/` |
 | Every line to the standard | Wave D | research reports |
@@ -106,12 +123,12 @@ most files:
 
 | Item | State |
 |---|---|
-| One static binary for arm64, under budget | done (7,154,432 of 8,000,000 bytes at `d6cd84d`) |
+| One static binary for arm64, under budget | done (7,821,304 of 12,000,000 bytes at `ee61a38`) |
 | Service units (wickd, root helper, apply-kept, first guard) | done (`server/systemd/`) |
 | First start is safe: observe mode, nothing changed | done |
 | A plan stopped by a crash is undone at the next start | done (C1 fixed) |
 | One step to install as a service | Wave C (install): `wickd install`, then a `.deb`, then per-device images (dropin's order) |
-| Idle memory under 20 MB in real use | Wave D (H1, RQ-H3, RQ-H4) |
-| TLS on chips without crypto instructions (Raspberry Pi 4) | Wave A proposal (board), owner decides |
+| Idle memory under 20 MB in real use | Wave D (H1, RQ-H3, RQ-H4); under a crowd it needs the board (O31) |
+| TLS on chips without crypto instructions (Raspberry Pi 4) | proposal written (O30); the owner decides |
 | Apply mode proven on a real board | Wave E (owner present) |
 | Supply-chain checks in the gate (cargo-deny, cargo-audit) | owner decision: installing them |

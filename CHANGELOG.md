@@ -39,8 +39,36 @@ gate after each; [docs/plan.md](docs/plan.md) says what runs now and what waits.
   facts no chip reports; changes nothing. **Raspberry Pi out of the box**:
   [docs/boards/raspberry-pi.md](docs/boards/raspberry-pi.md) ([swarm-board](docs/judging/swarm-board.md)).
 
+- **Two familiar looks**: the Tabs layout drawn like DD-WRT and the Side menu like LuCI,
+  written from scratch as skins a layout names (A145, A149)
+  ([swarm-look](docs/judging/swarm-look.md)).
+- **Ad block and known threats**: eight block lists with their keeper and licence,
+  devices let off the block, known-bad addresses, six hardening presets
+  ([swarm-shield](docs/judging/swarm-shield.md)).
+- **The monitor**: the usual value and the bad tail (p50, p95, p99) of every watched
+  number, drops with their start and end, a timeline, and a check that runs itself after a
+  drop, by a button, by `wickd check` or over MCP (A148, A151, A152)
+  ([swarm-monitor](docs/judging/swarm-monitor.md)).
+- **Settings brought across from DD-WRT**: `/import/dd-wrt` and the MCP tool
+  `import_dd_wrt` read `nvram show` or a backup file and make one plan per job (A146)
+  ([dropin/dd-wrt.md](docs/dropin/dd-wrt.md)).
+- **The glass look**, two rounds, on the pages no skin dresses: the page first, bars that
+  blur what is under them, one row per field ([swarm-ux](docs/judging/swarm-ux.md)).
+- **A steady web server** (A147, A157 to A159): every limit has a name; a page's bug is
+  answered 500 while wickd goes on; wickd's own answer times are on the Status page and at
+  `GET /api/wickd`; static files are kept a year and gzipped
+  ([swarm-web](docs/judging/swarm-web.md)).
+
+#### Changed
+
+- **The board binary's budget is 12,000,000 bytes**, with a note from the gate above
+  10,000,000 (A153; it was 8,000,000).
+
 #### Fixed
 
+- **A page beside a full journal answers in a millisecond again** (research-quality RQ-H2,
+  RQ-M4, RQ-L5): the journal's check is kept while the journal looks the same and its tail
+  is read outside the lock.
 - **A change stopped by a crash is now undone completely** (research-blackbox C1): a step
   that only ran a program (a host name, a route, a rule) was left in place after a stop in
   the keep window, while the journal said "undone".
