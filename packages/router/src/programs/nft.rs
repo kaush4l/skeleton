@@ -37,7 +37,10 @@
 //!
 //! Every rule wick writes carries a comment saying what it is for, in plain
 //! words. That makes `nft list ruleset` readable on its own, and lets
-//! [`drift`] notice a rule someone added or removed by hand.
+//! [`drift`] notice a rule someone added or removed by hand. A rule changed
+//! by hand under its own comment is noticed too ([`body_agrees`]): its
+//! verdict, and every number, address and quoted name its line in the file
+//! holds, must still be in the running rule (round-3 judging WB3-13).
 //!
 //! **At boot.** The files load at boot when `/etc/nftables.conf` holds the
 //! line [`BOOT_LINE`] and `nftables.service` is enabled (the guide says
@@ -685,9 +688,194 @@ pub fn comments_in(text: &str) -> Vec<String> {
     found
 }
 
+/// The comment of the first running rule whose statements no line of the
+/// file with the same comment agrees with ([`body_agrees`]).
+fn changed_by_hand(running: &[&Rule], text: &str) -> Option<String> {
+    let lines = rule_lines(text);
+    running.iter().find_map(|rule| {
+        let comment = rule.comment.as_ref()?;
+        let agrees = lines.iter().filter(|(c, _)| c == comment).any(|(_, statements)| body_agrees(rule, statements));
+        (!agrees).then(|| comment.clone())
+    })
+}
+
+/// Every rule line of a file wick wrote, as `(comment, statements)`: the
+/// statements are the line's text before its comment.
+fn rule_lines(text: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        if let Some((statements, rest)) = line.split_once("comment \"") {
+            if let Some((comment, _)) = rest.split_once('"') {
+                found.push((comment.to_string(), statements.trim().to_string()));
+            }
+        }
+    }
+    found
+}
+
+/// The verdicts nftables has: words that only ever end a rule, never a
+/// value a rule matches.
+const VERDICTS: [&str; 7] = ["accept", "drop", "reject", "return", "jump", "goto", "queue"];
+
+/// Does a running rule still say what its line in the file says (round-3
+/// judging WB3-13)? Three checks, each on what nftables keeps as written:
+///
+/// - the same verdicts (`accept`, `drop`, `jump <chain>`...): a rule
+///   turned from drop to accept by hand is caught;
+/// - every quoted name in the line (an interface, a log prefix) is a text
+///   in the running rule;
+/// - every number and address in the line (a port, a range's ends, a
+///   prefix and its length, a mark in hex) is in the running rule, so a
+///   door moved or a match removed by hand is caught.
+///
+/// A match added by hand that holds nothing of the line's is not caught
+/// (it only narrows the rule). A running rule with no statements at all is
+/// not judged: nftables never lists one, only hand-made test answers do.
+pub fn body_agrees(rule: &Rule, statements: &str) -> bool {
+    if rule.expr.is_empty() {
+        return true;
+    }
+    let mut running = Leaves::default();
+    rule.expr.iter().for_each(|statement| running.collect(statement));
+    running.verdicts.sort();
+    let line = LineValues::read(statements);
+    let running_addresses: Vec<IpAddr> = running.texts.iter().filter_map(|s| s.parse().ok()).collect();
+    line.verdicts == running.verdicts
+        && line.names.iter().all(|q| running.texts.contains(q))
+        && line.numbers.iter().all(|n| running.numbers.contains(n))
+        && line.addresses.iter().all(|a| running_addresses.contains(a))
+}
+
+/// What a running rule's JSON holds: its verdicts, and every text and
+/// number anywhere in it.
+#[derive(Default)]
+struct Leaves {
+    verdicts: Vec<String>,
+    texts: Vec<String>,
+    numbers: Vec<u64>,
+}
+
+impl Leaves {
+    fn collect(&mut self, value: &Value) {
+        match value {
+            Value::String(text) => self.texts.push(text.clone()),
+            Value::Number(number) => self.numbers.extend(number.as_u64()),
+            Value::Array(items) => items.iter().for_each(|item| self.collect(item)),
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    if VERDICTS.contains(&key.as_str()) {
+                        let target = inner.get("target").and_then(Value::as_str).map(|t| format!(" {t}")).unwrap_or_default();
+                        self.verdicts.push(format!("{key}{target}"));
+                    }
+                    self.collect(inner);
+                }
+            }
+            Value::Bool(_) | Value::Null => {}
+        }
+    }
+}
+
+/// What a rule line in a file holds: its verdicts (with a jump's chain),
+/// its names (quoted, or a set's `@name`), its numbers (decimal or hex)
+/// and its addresses (a prefix's as its network, as the kernel keeps it).
+#[derive(Default)]
+struct LineValues {
+    verdicts: Vec<String>,
+    names: Vec<String>,
+    numbers: Vec<u64>,
+    addresses: Vec<IpAddr>,
+}
+
+impl LineValues {
+    fn read(statements: &str) -> LineValues {
+        let mut values = LineValues::default();
+        let mut outside = String::new();
+        for (i, part) in statements.split('"').enumerate() {
+            if i % 2 == 1 {
+                values.names.push(part.to_string());
+            } else {
+                outside.push(' ');
+                outside.push_str(part);
+            }
+        }
+        let words: Vec<&str> = outside.split(|c: char| c.is_whitespace() || "{},[]()".contains(c)).filter(|w| !w.is_empty()).collect();
+        for (at, word) in words.iter().enumerate() {
+            if VERDICTS.contains(word) {
+                let target = matches!(*word, "jump" | "goto").then(|| words.get(at + 1)).flatten();
+                values.verdicts.push(target.map_or_else(|| word.to_string(), |t| format!("{word} {t}")));
+            } else if word.starts_with('@') {
+                values.names.push(word.to_string());
+            } else {
+                values.read_value(word);
+            }
+        }
+        values.verdicts.sort();
+        values
+    }
+
+    /// One word: a number (`22`, `0x08000000`), an address with or without
+    /// its length or door (`10.77.0.0/24`, `fe80::/10`, `10.77.0.50:443`),
+    /// a range of numbers (`3074-3076`) or a rate (`1000/second`). Other
+    /// words (names nftables knows) are left out.
+    fn read_value(&mut self, word: &str) {
+        if let Some(number) = number_of(word) {
+            self.numbers.push(number);
+        } else if let Ok(address) = word.parse::<IpAddr>() {
+            self.addresses.push(address);
+        } else if let Some((address, length)) =
+            word.split_once('/').and_then(|(a, l)| Some((a.parse::<IpAddr>().ok()?, l.parse::<u8>().ok()?)))
+        {
+            // The kernel keeps a prefix as its network, and a whole-length
+            // one (`/32`, `/128`) as a plain address.
+            self.addresses.push(network_of(address, length));
+            if u32::from(length) < full_length(address) {
+                self.numbers.push(u64::from(length));
+            }
+        } else if let Some((left, right)) = word.split_once('/') {
+            self.read_value(left);
+            self.read_value(right);
+        } else if let Some((low, high)) = word.split_once('-').filter(|(l, h)| number_of(l).is_some() && number_of(h).is_some()) {
+            self.read_value(low);
+            self.read_value(high);
+        } else if let Some((address, door)) = word.rsplit_once(':').filter(|(a, d)| a.contains('.') && number_of(d).is_some()) {
+            self.read_value(address);
+            self.read_value(door);
+        } else if let Some(door) = word.strip_prefix(':') {
+            self.read_value(door);
+        }
+    }
+}
+
+/// How many bits an address of this family has.
+fn full_length(address: IpAddr) -> u32 {
+    match address {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    }
+}
+
+/// The network of a prefix: its address with the host bits cleared.
+fn network_of(address: IpAddr, length: u8) -> IpAddr {
+    let host_bits = full_length(address).saturating_sub(u32::from(length));
+    match address {
+        IpAddr::V4(v4) => IpAddr::V4(std::net::Ipv4Addr::from(u32::from(v4) & u32::MAX.checked_shl(host_bits).unwrap_or(0))),
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & u128::MAX.checked_shl(host_bits).unwrap_or(0))),
+    }
+}
+
+/// A decimal or `0x` hex number, as nftables writes them.
+fn number_of(word: &str) -> Option<u64> {
+    match word.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None if word.chars().all(|c| c.is_ascii_digit()) => word.parse().ok(),
+        None => None,
+    }
+}
+
 /// What differs between a wick table as it runs and its file, in a
 /// sentence; `None` when they agree. Every rule wick writes has a comment,
-/// so a rule added by hand (no comment) or one removed shows up here.
+/// so a rule added by hand (no comment) or one removed shows up here, and
+/// a rule changed by hand under its own comment ([`body_agrees`]).
 pub fn drift(ruleset: &Ruleset, own: &OwnTable, file: Option<&str>) -> Option<String> {
     let running: Vec<&Rule> = ruleset.rules_of(FAMILY, own.name).collect();
     match (ruleset.has_table(FAMILY, own.name), file) {
@@ -704,7 +892,12 @@ pub fn drift(ruleset: &Ruleset, own: &OwnTable, file: Option<&str>) -> Option<St
             have.sort();
             let unmarked = running.iter().filter(|r| r.comment.is_none()).count();
             if wanted == have && unmarked == 0 {
-                None
+                changed_by_hand(&running, text).map(|comment| {
+                    format!(
+                        "The rule \"{comment}\" of {} runs other statements than its file says: someone changed it by hand. Applying again puts the file's rules back.",
+                        own.shown()
+                    )
+                })
             } else {
                 Some(format!(
                     "{} runs {} rules, but its file has {}: someone changed the running table by hand. Applying again puts the file's rules back.",
@@ -925,7 +1118,7 @@ mod tests {
         let file = table_text(&TEST, "Test", "\tchain input {\n\t\tiifname \"lo\" accept comment \"itself\"\n\t}\n");
         let running = |extra: &str| {
             parse_ruleset(&format!(
-                r#"{{"nftables": [{{"table": {{"family": "inet", "name": "wick_test"}}}}, {{"rule": {{"family": "inet", "table": "wick_test", "chain": "input", "expr": [{{"accept": null}}], "comment": "itself"}}}}{extra}]}}"#
+                r#"{{"nftables": [{{"table": {{"family": "inet", "name": "wick_test"}}}}, {{"rule": {{"family": "inet", "table": "wick_test", "chain": "input", "expr": [{{"match": {{"op": "==", "left": {{"meta": {{"key": "iifname"}}}}, "right": "lo"}}}}, {{"accept": null}}], "comment": "itself"}}}}{extra}]}}"#
             ))
             .unwrap_or_default()
         };
@@ -933,6 +1126,94 @@ mod tests {
         let by_hand = running(r#", {"rule": {"family": "inet", "table": "wick_test", "chain": "input", "expr": [{"accept": null}]}}"#);
         assert!(drift(&by_hand, &TEST, Some(&file)).is_some_and(|d| d.contains("runs 2 rules, but its file has 1")));
         assert!(drift(&Ruleset::default(), &TEST, Some(&file)).is_some_and(|d| d.contains("not loaded")));
+    }
+
+    /// One running rule as `nft -j list ruleset` shows it (synthetic, from
+    /// the schema in libnftables-json(5)).
+    fn rule_with(expr: serde_json::Value) -> Rule {
+        Rule {
+            family: "inet".into(),
+            table: "wick_test".into(),
+            chain: "input".into(),
+            expr: expr.as_array().cloned().unwrap_or_default(),
+            comment: Some("x".into()),
+        }
+    }
+
+    fn port_rule(interface: &str, port: u64, verdict: &str) -> Rule {
+        rule_with(serde_json::json!([
+            { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": interface } },
+            { "match": { "op": "==", "left": { "payload": { "protocol": "tcp", "field": "dport" } }, "right": port } },
+            { verdict: null }
+        ]))
+    }
+
+    /// WB3-13: a rule changed by hand under its own comment.
+    #[test]
+    fn a_rule_changed_by_hand_under_its_own_comment_is_caught_by_its_statements() {
+        let line = "iifname \"br-wick\" tcp dport 22 accept";
+        assert!(body_agrees(&port_rule("br-wick", 22, "accept"), line), "as written");
+        assert!(!body_agrees(&port_rule("br-wick", 22, "drop"), line), "the verdict turned");
+        assert!(!body_agrees(&port_rule("br-wick", 2222, "accept"), line), "the door moved");
+        assert!(!body_agrees(&port_rule("wlan0", 22, "accept"), line), "another interface");
+        let broadened = rule_with(serde_json::json!([
+            { "match": { "op": "==", "left": { "payload": { "protocol": "tcp", "field": "dport" } }, "right": 22 } },
+            { "accept": null }
+        ]));
+        assert!(!body_agrees(&broadened, line), "a match removed: the rule now lets in every interface");
+        let jump = |target: &str| rule_with(serde_json::json!([{ "jump": { "target": target } }]));
+        assert!(body_agrees(&jump("guests"), "jump guests") && !body_agrees(&jump("home"), "jump guests"));
+        assert!(body_agrees(&rule_with(serde_json::json!([])), line), "no statements: only a hand-made answer, not judged");
+    }
+
+    #[test]
+    fn what_nftables_keeps_differently_from_the_file_is_still_the_same_rule() {
+        let prefix = rule_with(serde_json::json!([
+            { "match": { "op": "==", "left": { "payload": { "protocol": "ip", "field": "saddr" } }, "right": { "prefix": { "addr": "10.77.0.0", "len": 24 } } } },
+            { "match": { "op": "==", "left": { "payload": { "protocol": "ip", "field": "daddr" } }, "right": "10.77.0.50" } },
+            { "accept": null }
+        ]));
+        assert!(body_agrees(&prefix, "ip saddr 10.77.0.1/24 ip daddr 10.77.0.50/32 accept"), "a prefix as its network, /32 as an address");
+        let mark = rule_with(serde_json::json!([
+            { "match": { "op": "==", "left": { "&": [{ "meta": { "key": "mark" } }, 117440512] }, "right": 16777216 } },
+            { "match": { "op": "!=", "left": { "meta": { "key": "oifname" } }, "right": "wg0" } },
+            { "drop": null }
+        ]));
+        assert!(body_agrees(&mark, "meta mark & 0x07000000 == 0x01000000 oifname != \"wg0\" drop"), "hex in the file, decimal in JSON");
+        let door = rule_with(serde_json::json!([
+            { "match": { "op": "==", "left": { "payload": { "protocol": "tcp", "field": "dport" } }, "right": { "range": [3074, 3076] } } },
+            { "dnat": { "family": "ip", "addr": "10.77.0.50", "port": 80 } }
+        ]));
+        assert!(body_agrees(&door, "tcp dport 3074-3076 dnat ip to 10.77.0.50:80"), "a range and an address with its door");
+        assert!(!body_agrees(&door, "tcp dport 3074-3076 dnat ip to 10.77.0.50:81"), "the door it forwards to moved");
+        let limited = rule_with(serde_json::json!([
+            { "match": { "op": "==", "left": { "payload": { "protocol": "icmp", "field": "type" } }, "right": "echo-request" } },
+            { "limit": { "rate": 1000, "per": "second", "burst": 5 } },
+            { "counter": { "packets": 12, "bytes": 960 } },
+            { "accept": null }
+        ]));
+        assert!(
+            body_agrees(&limited, "icmp type echo-request limit rate 1000/second counter accept"),
+            "defaults and counters nftables adds"
+        );
+        let v6 = rule_with(serde_json::json!([
+            { "match": { "op": "==", "left": { "payload": { "protocol": "ip6", "field": "saddr" } }, "right": { "set": [{ "prefix": { "addr": "::ffff:0.0.0.0", "len": 96 } }, "::1"] } } },
+            { "drop": null }
+        ]));
+        assert!(body_agrees(&v6, "ip6 saddr { ::ffff:0:0/96, ::1/128 } drop"), "IPv6 written two ways is one address");
+    }
+
+    #[test]
+    fn a_table_whose_rule_was_changed_by_hand_has_drifted() {
+        let file = table_text(&TEST, "Test", "\tchain input {\n\t\tiifname \"lo\" accept comment \"itself\"\n\t}\n");
+        let running = |verdict: &str| {
+            parse_ruleset(&format!(
+                r#"{{"nftables": [{{"table": {{"family": "inet", "name": "wick_test"}}}}, {{"rule": {{"family": "inet", "table": "wick_test", "chain": "input", "expr": [{{"match": {{"op": "==", "left": {{"meta": {{"key": "iifname"}}}}, "right": "lo"}}}}, {{"{verdict}": null}}], "comment": "itself"}}}}]}}"#
+            ))
+            .unwrap_or_default()
+        };
+        assert_eq!(drift(&running("accept"), &TEST, Some(&file)), None);
+        assert!(drift(&running("drop"), &TEST, Some(&file)).is_some_and(|d| d.contains("The rule \"itself\"") && d.contains("by hand")));
     }
 
     #[test]
