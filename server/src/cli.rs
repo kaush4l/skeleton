@@ -192,10 +192,13 @@ wickd: router software you can read.
       refused lines and fingerprint, and the same for the files dnsmasq
       reads: a few hundred bytes, so wickd never holds a list (a look).
 
-  wickd blocklist-build exact|wildcard|restore-exact|restore-wildcard
+  wickd blocklist-build
+        exact|exact-fewer|wildcard|restore-exact|restore-wildcard
       Write the blocklist's files from the recipe the plan wrote
       (/var/lib/wick-blocklist/recipe.json), keeping the files it replaces;
-      restore-* puts those back. The Blocklist page's plan runs it.
+      restore-* puts those back. exact-fewer is exact after a list in use
+      was turned off, which waits for the owner. The Blocklist page's plan
+      runs it.
 
   wickd install [--apply] [--first-guard-anyway]
       Put wick on this Linux machine in one step (install.rs): the group and
