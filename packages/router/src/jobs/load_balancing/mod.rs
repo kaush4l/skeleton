@@ -18,7 +18,8 @@
 //! default route with the lowest metric, and drops a route when its link
 //! goes down); per-flow load sharing with a weighted ECMP route and the
 //! layer-4 multipath hash (`net.ipv4.fib_multipath_hash_policy=1`), never
-//! per packet (docs/standard.md O-02, O-03). The kernel does not test an
+//! per packet (docs/standard.md O-02, O-03), and a next hop whose link is
+//! down skipped (`net.ipv4.conf.all.ignore_routes_with_linkdown=1`). The kernel does not test an
 //! upstream for itself: an uplink whose link is up but whose internet is dead
 //! keeps its road. So this job reads the health checks' results file
 //! (`/var/lib/wick/health/state.json`, architecture A23: what that job left
@@ -44,6 +45,7 @@ use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node
 
 use crate::net::IfName;
 use crate::programs::curl::{self, Internet, ProbeUrl};
+use crate::programs::internet_check;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "load-balancing",
@@ -240,6 +242,14 @@ impl UplinkNow {
     pub fn upstream_dead(&self) -> bool {
         self.upstream.as_ref().is_some_and(Upstream::is_dead)
     }
+
+    /// Its link is down, by NetworkManager's word: "unavailable" is a
+    /// device with no carrier (a cable out), and a Wi-Fi client that is
+    /// "disconnected" has no network to carry it. The kernel then flags a
+    /// shared road's next hop through it `linkdown`.
+    pub fn link_down(&self) -> bool {
+        self.state == "unavailable" || (self.kind == "Wi-Fi" && self.state == "disconnected")
+    }
 }
 
 /// The uplinks in the order the plan uses: the owner's order, with every
@@ -287,6 +297,9 @@ pub struct Seen {
     pub shared: Option<SharedRoad>,
     /// `net.ipv4.fib_multipath_hash_policy`: 0 by addresses, 1 also by ports.
     pub hash_policy: Option<u8>,
+    /// `net.ipv4.conf.all.ignore_routes_with_linkdown`: 1 when new
+    /// conversations skip a road whose link is down, 0 when they do not.
+    pub ignore_linkdown: Option<u8>,
     /// Each uplink's own road back now ([`roads_back`]), in words.
     pub roads_back: Vec<String>,
     pub source: String,
@@ -364,12 +377,7 @@ impl Job for LoadBalancing {
         if let Some(on) = changes.get("check_uplinks") {
             s.check_uplinks = on == "on";
         }
-        if let Some(text) = changes.get("check_address") {
-            match ProbeUrl::parse(text.trim()) {
-                Ok(url) => s.check_address = url,
-                Err(why) => problems.push(Problem::about("check_address", why)),
-            }
-        }
+        internet_check::take(changes, &mut s.check_address, &mut problems);
         s.tuning.apply(changes, ABOUT.parameters);
         problems
     }
@@ -546,10 +554,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     let mut how = vec![Node::anchor("policy"), Node::anchor("rules"), Node::heading("How traffic is spread")];
     match (&seen.shared, s.share) {
-        (Some(road), _) => {
-            let parts: Vec<String> = road.hops.iter().map(|h| format!("{} via {} (weight {})", h.interface, h.gateway, h.weight)).collect();
-            how.push(Node::body(format!("Shared, conversation by conversation: {}.", parts.join(", "))));
-        }
+        (Some(road), _) => how.extend(shared_road(road, seen)),
         (None, true) => how.push(Node::body("Sharing is chosen but the shared road is not there now.")),
         (None, false) => how.push(Node::body("Failover: the uplink with the lowest cost carries everything; the others wait as spares.")),
     }
@@ -593,6 +598,26 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(how),
         Node::card(vec![Node::link("The uplink itself", Action::open("uplink")), Node::link("The road map", Action::open("road-map"))]),
     ])
+}
+
+/// The shared road in words: its next routers, and each one whose link is
+/// down, with whether new conversations skip it (NET-20).
+fn shared_road(road: &SharedRoad, seen: &Seen) -> Vec<Node<Action>> {
+    let parts: Vec<String> = road.hops.iter().map(|h| format!("{} via {} (weight {})", h.interface, h.gateway, h.weight)).collect();
+    let mut lines = vec![Node::body(format!("Shared, conversation by conversation: {}.", parts.join(", ")))];
+    let down = seen.uplinks.iter().filter(|u| u.link_down() && road.hops.iter().any(|h| h.interface == u.interface));
+    for u in down {
+        let says = if seen.ignore_linkdown == Some(1) {
+            format!("{}'s link is down: new conversations skip it until it comes back.", u.interface)
+        } else {
+            format!(
+                "{}'s link is down, but new conversations still go to it: the kernel's setting that skips it (ignore_routes_with_linkdown) is off. Apply sharing again to turn it on.",
+                u.interface
+            )
+        };
+        lines.push(Node::row(vec![Node::badge("link down", Status::Warning), Node::body(says)]));
+    }
+    lines
 }
 
 /// The concept: this job with its ways.

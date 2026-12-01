@@ -83,9 +83,9 @@ Trade-off: the best result with the fewest knobs: fair between home devices,
 and it counts each line type's overhead itself; it needs the kernel's
 sch_cake module.
 
-- Uploads: `cake bandwidth <up>kbit overhead <bytes> <noatm|atm|ptm> nat dual-srchost`
+- Uploads: `cake bandwidth <up>kbit overhead <bytes> mpu <bytes> <noatm|atm|ptm> nat dual-srchost`
   as the uplink's root.
-- Downloads: `cake bandwidth <down>kbit overhead <bytes> <noatm|atm|ptm> nat dual-dsthost ingress wash`
+- Downloads: `cake bandwidth <down>kbit overhead <bytes> mpu <bytes> <noatm|atm|ptm> nat dual-dsthost ingress wash`
   on `wick-ifb` (`ingress`: count what arrived; `wash`: clear the priority
   marks strangers set).
 - Priority classes, this way's own setting: `diffserv4` (four), nothing
@@ -194,13 +194,20 @@ HTB's size table `linklayer`).
 ### Bytes added per packet
 
 What the line adds to every packet on the way. 0 means the line type's
-usual: on an Ethernet line CAKE is told 38 bytes (its `ethernet` preset's
-Ethernet header, preamble, gap and checksum), because with any overhead
-word CAKE stops counting the Ethernet header itself (tc-cake(8)) and 0
-would count every packet short. Set it when you know the line's own: a
-DOCSIS cable modem 18, PPPoE over VDSL 30, a DSL line (ask your provider, or
-see the bufferbloat.net pages). A value too small shapes small packets too
-late. Unit: bytes. Default 0, range 0 to 256.
+usual, as tc-cake(8)'s own keywords say, never 0 (which would count every
+packet short): Ethernet 38 (`ethernet`: header, preamble, gap and
+checksum), ATM 48 (`conservative`: more than any ADSL encapsulation the page
+lists, `ipoa-vcmux` 8 to `pppoe-llcsnap` 40, so an ADSL line nobody
+described is never counted short), PTM 30 (`pppoe-ptm`, the larger of the
+two VDSL keywords; `bridged-ptm` is 22). On Ethernet CAKE is also told the
+smallest packet the line carries, `mpu 84` (as `ethernet` does: a 64-byte
+frame with its preamble and gap); ATM and PTM say `mpu 0`, since their
+keywords set none, and the word is always written so a queue replaced after
+the line type changed keeps no old minimum. Set the overhead when you know
+the line's own: a DOCSIS cable modem 18, PPPoA 10, a DSL line (ask your
+provider, or see the bufferbloat.net pages); the HTB way uses your number
+as it is. A value too small shapes small packets too late. Unit: bytes.
+Default 0, range 0 to 256.
 
 ### Device speed limits
 
@@ -244,7 +251,7 @@ unusable. Unit: kbit/s. Default 256, range 64 to 100000.
 Shaping both ways with CAKE, from nothing (two steps):
 
 ```
-tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 38 noatm nat dual-srchost
+tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 38 mpu 84 noatm nat dual-srchost
 ```
 
 undo: `tc qdisc del dev wlx020000000a90 root` (the kernel puts its own queue
@@ -253,7 +260,7 @@ back). Then:
 ```
 ip link add name wick-ifb type ifb
 ip link set dev wick-ifb up
-tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 38 noatm nat dual-dsthost ingress wash
+tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 38 mpu 84 noatm nat dual-dsthost ingress wash
 tc qdisc add dev wlx020000000a90 handle ffff: ingress
 tc filter add dev wlx020000000a90 parent ffff: protocol all prio 10 matchall action mirred egress redirect dev wick-ifb
 write /var/lib/wick-traffic-shaping/applied
@@ -316,8 +323,9 @@ disconnected. The admin page is never affected: only the uplink is shaped.
   handling).
 - [tc-cake(8)](https://man7.org/linux/man-pages/man8/tc-cake.8.html),
   "SHAPER PARAMETERS" (`bandwidth`), "OVERHEAD COMPENSATION PARAMETERS"
-  (`overhead`, `atm`, `ptm`, `noatm`, `raw`, `ethernet` = overhead 38,
-  `docsis` = 18, `pppoe-ptm` = 30), "FLOW ISOLATION PARAMETERS"
+  (`overhead`, `mpu`, `atm`, `ptm`, `noatm`, `raw`; `ethernet` = overhead 38
+  mpu 84 noatm, `conservative` = overhead 48 atm, `pppoe-ptm` = overhead 30
+  ptm, `bridged-ptm` = 22, `docsis` = 18 mpu 64), "FLOW ISOLATION PARAMETERS"
   (`dual-srchost`, `dual-dsthost`, `nat`), "PRIORITY QUEUE PARAMETERS"
   (`besteffort`, `diffserv3`, `diffserv4` and its four tins), "OTHER
   PARAMETERS" (`ingress`, `wash`);

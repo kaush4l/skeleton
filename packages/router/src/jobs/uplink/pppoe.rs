@@ -314,10 +314,6 @@ impl Way<Uplink> for Pppoe {
         WAY
     }
 
-    fn tuning(own: &mut Own) -> Option<&mut Tuning> {
-        Some(&mut own.tuning)
-    }
-
     fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
         let mut looks =
             vec![nmcli::list(), nmcli::device_list(), ip::addresses(), ip::routes_v4(), ip::routes_v6(), Look::file(&port::vlan_path())];
@@ -381,6 +377,10 @@ impl Way<Uplink> for Pppoe {
             row("Login name", "pppoe.username", if user.is_empty() { "none".into() } else { wick_core::plan::shown(&user, LOGIN_MOST) }),
         ];
         (seen, facts)
+    }
+
+    fn tuning(own: &mut Own) -> Option<&mut Tuning> {
+        Some(&mut own.tuning)
     }
 
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
@@ -517,12 +517,6 @@ impl Way<Uplink> for Pppoe {
         problems
     }
 
-    /// Hand the uplink to another way: log out and keep the profile, with
-    /// its password, for a return ([`super::park_profile`]).
-    fn stop(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
-        facts.profile.as_ref().map(|p| super::park_profile(p, "the login on the cable", settings)).unwrap_or_default()
-    }
-
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         if !rewrites(own, facts) {
             return Plan::empty();
@@ -560,6 +554,12 @@ impl Way<Uplink> for Pppoe {
             step = step.undo(up(&profile));
         }
         Plan::new(vec![step.notice(notice(seen))])
+    }
+
+    /// Hand the uplink to another way: log out and keep the profile, with
+    /// its password, for a return ([`super::park_profile`]).
+    fn stop(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        facts.profile.as_ref().map(|p| super::park_profile(p, "the login on the cable", settings)).unwrap_or_default()
     }
 }
 

@@ -353,7 +353,7 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
         For::Serving => Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?,
         For::Boot => Lifecycle::start_at_boot(machine, settings.clone(), journal, pending, layouts, rules)?,
     };
-    life.keep_approvals_in(state.join("schedule-approvals.json"));
+    life.keep_approvals_in(state.join("schedule-approvals.json"), crate::schedule::lines);
     for said in &half_written {
         life.note(said);
     }
@@ -462,13 +462,13 @@ fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
     // not a job that failed to come back.
     let undone_at_start = started.life.last_undo().cloned();
     let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage);
-    for line in &said {
+    for line in said.lines() {
         println!("{line}");
     }
     // A change undone while putting back is read from the lifecycle's own
     // record (RQ-M5), not from the words of a line.
     let undone = started.life.last_undo().is_some_and(|last| Some(last) != undone_at_start.as_ref());
-    let failed = said.iter().filter(|line| line.contains("not put back") || line.contains("could not")).count();
+    let failed = said.not_back();
     if undone || failed > 0 {
         let undone = if undone { "a change was undone while putting back; " } else { "" };
         return Err(format!("{undone}{failed} job(s) were not put back; the journal says why."));

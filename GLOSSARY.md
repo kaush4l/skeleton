@@ -481,7 +481,9 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | Word | Expert term | Meaning |
 |---|---|---|
 | **install** (`wickd install`) | idempotent installer (plan, then apply) | Puts wick on a Linux machine with systemd in one step: the account, the folders, the program, the first guard's files, NetworkManager's drop-in and the five units, enabled and started (`server/src/install.rs`). Alone it shows the plan and changes nothing; `--apply`, as root, takes the steps. Run again, it skips what is already true; with a newer binary it is the **upgrade**. |
-| **held** (an install step) | skipped by policy | A step install leaves out on purpose and says why: the first guard and its drop-in on a machine with no `br-wick` (they would cut off SSH), or with no `nft`. `--first-guard-anyway` turns the first on all the same. |
+| **held** (an install step) | skipped by policy | A step install leaves out on purpose and says why: the first guard and its drop-in on a machine with no `br-wick` (they would cut off SSH), or with no `nft`. `wickd install --apply --first-guard-on` turns the first on all the same, and `--first-guard-off` holds it again; a held guard is not loaded at boot by anything. |
+| **held** (the first guard) | boot firewall disabled at the init system | Nothing starts the first guard at boot: neither its unit's link (`sysinit.target.wants/wick-first-guard.service`) nor NetworkManager's drop-in is there, so `wickd apply-kept` does not load it either and its journal says so. Root's state only. `wickd install --apply --first-guard-on` ends it, `--first-guard-off` begins it; holding unloads nothing already loaded but a first guard that runs, which `--first-guard-off` takes out. |
+| **uninstall** (`wickd uninstall`) | idempotent uninstaller (plan, then apply) | Takes wick off a machine again: install backwards (`server/src/install/uninstall.rs`). Keeps wick's settings, journal, backups and root's record unless `--erase` and the typed word `erase`; what runs in the kernel stays until the next boot. |
 
 ## Words added by the state view's first story (ST-1, 2026-12-01)
 

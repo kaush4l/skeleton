@@ -58,13 +58,13 @@ pub mod table;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{
-    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Metric, Node, Parameter,
-    Problem, Reading, Status, Step, Tuning,
+    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Metric, Need, Node,
+    Parameter, Problem, Reading, Status, Step, Thing, Tuning,
 };
 
 use crate::net::is_interface_name;
-use crate::programs::ip;
 use crate::programs::tc::{self, Qdisc, INGRESS_DEVICE};
+use crate::programs::{self, ip, nft};
 use table::{DeviceLimit, PriorityRule};
 
 pub const ABOUT: wick_core::About = wick_core::About {
@@ -89,7 +89,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const OVERHEAD: Parameter = Parameter {
     key: "overhead_bytes",
     label: "Bytes added per packet",
-    help: "What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual (CAKE counts Ethernet's 38 bytes of preamble, gap and checksum on an Ethernet line). Set it only when you know the line's own (DOCSIS 18, PPPoE over VDSL 30). A value too small shapes small packets too late.",
+    help: "What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual, as CAKE names it: Ethernet 38 (header, preamble, gap and checksum), ATM 48 (more than any ADSL line adds), PTM 30 (PPPoE over VDSL). Set it when you know the line's own (DOCSIS 18, PPPoA 10). A value too small shapes small packets too late.",
     unit: "bytes",
     default: 0,
     min: 0,
@@ -536,6 +536,21 @@ pub const WRITE_NOTE: Change = Change::low(
     Allow::File { path: APPLIED_FILE },
     "notes the speeds that were applied, so a later change can be undone; nothing else reads it",
 );
+
+/// What both ways read: the uplink's road, the queues, the kernel's
+/// modules, and the job's own table (ARCH-18: named once).
+pub const READS: &[Allow] = &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE, nft::READ_RULESET, nft::READ_BOOT_FILE];
+
+/// What both ways change after their own queues, in this order: the job's
+/// table, then the download path and the note of what was applied.
+pub const CHANGES: [Change; 13] =
+    programs::join(&[&table::CHANGES, &[DEL_ROOT, ADD_INGRESS, ADD_REDIRECT, DEL_INGRESS, ADD_DEVICE, DEVICE_UP, DEL_DEVICE, WRITE_NOTE]]);
+
+/// The programs both ways need.
+pub const NEEDS: &[Need] = &[
+    Need { thing: Thing::Program("tc"), why: "sets the queues", install: "apt install iproute2" },
+    Need { thing: Thing::Program("modinfo"), why: "says whether the kernel has the queue modules", install: "apt install kmod" },
+];
 
 /// What either way cannot do on this machine now: a module it needs is
 /// missing (or unknown), or someone else's queue is on the uplink. Found

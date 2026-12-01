@@ -187,6 +187,9 @@ const STARTING_FILES: &[(&str, &str)] = &[
     // above (fixtures/README.md).
     ("/proc/sys/net/netfilter/nf_conntrack_count", "4\n"),
     ("/proc/sys/net/netfilter/nf_conntrack_max", "262144\n"),
+    // Synthetic: the kernel's default for skipping a road whose link is
+    // down (fixtures/README.md).
+    ("/proc/sys/net/ipv4/conf/all/ignore_routes_with_linkdown", "0\n"),
     // Synthetic: rsyslog is installed on the board (recorded in
     // board-tools.txt, 2026-12-01); its main file, cut to the line wick
     // relies on.

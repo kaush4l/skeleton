@@ -12,6 +12,70 @@ once releases begin. Each line names the decision (`A<n>`, in
 Version 0.1.0, not yet released or tagged. It has run on the real board in observe mode
 only (read-only), and apply mode is not yet tried there.
 
+### The board, round 5 (2026-12-01): seven departments score again, eleven lanes of fixes so far
+
+Round 5 checked 170 tickets again by their own steps (130 fixed, 30 in part) and filed 79 new
+ones, seven of them High. The scores, of 10: stability 8.3, networking 7.8, security 7.6,
+documents 7.5, black box 7.4, use 7.2, the look 7.0. The files are in
+[docs/board/issues/](docs/board/issues/) (`…-r5.md`), the lanes' records in
+[docs/judging/](docs/judging/) (`b4-…`). Lanes still in work are not listed here.
+
+#### Added
+
+- **`wickd uninstall`** takes wick off a machine again: it shows its plan, takes `--apply`,
+  and keeps the settings, the journal and the backups unless told to erase them (F-87, A185).
+- **`wickd install --first-guard-on` and `--first-guard-off`**: one command each way for
+  wick's first guard (A185).
+- **The first piece of the state view**: a table wickd keeps is declared beside its owner,
+  and one renderer draws any declaration, never showing a secret value (ST-1, A181). No page
+  shows it yet.
+- **Settings**: how much wickd keeps of what the machine said (`answers_kept_most_kib`), how
+  long the last Wi-Fi survey stays on the page (`survey_kept_minutes`), and how many
+  connections stay free for addresses that hold none (`connections_kept_free`).
+- **The hosting study** ([docs/research/hosting.md](docs/research/hosting.md)): what a machine
+  that only routes uses, and how storage and the owner's own services could be hosted, kept
+  apart from the router's work (A164). Nothing of it is built.
+
+#### Changed
+
+- **wickd asks the machine each question once**: a full refresh runs 83 programs where it
+  ran 192 (ARCH-17, A180).
+- **A block list in use that an agent turns off waits for the owner** (SEC-10, A175); **a
+  list of your own is refused when its name leads to the router or the home**, and its fetch
+  is pinned to the address that was checked (SEC-15, A176).
+- **An IPv6 exemption is refused until the home has a provider's IPv6 address** (NET-18),
+  and **a public name's IPv6 record is refused while no door on the router is open**
+  (NET-23, A179). A timetable line approved for the public name's update must be approved
+  again: its command gained two words (K-69).
+- **With uplink sharing on, a road whose link is down is skipped** (NET-20, A184), and
+  **CAKE counts each link's real overhead** for Ethernet, ATM and PTM (NET-28).
+- **The web server's own refusals have their asker's shape** too: a page, JSON under
+  `/api/`, JSON-RPC at `/mcp` (BB-15 in part, A174).
+- **The gatekeeper's card says "Spoofing guards"** where it said "Shields" (UI-14).
+
+#### Fixed
+
+- **A machine with no home bridge keeps its SSH after a reboot**: a first guard that install
+  held back was loaded all the same at the next boot (A185). Not yet tried on a Raspberry Pi.
+- **A request whose body never ends no longer keeps its connection for good** (BB-13, A183).
+- **A hosts list that sinks its names to 127.0.0.1 is read in full** (NET-19).
+- **A fault inside one auto check no longer stops the next** (K-38).
+- **A plan says why a line shows as hidden** (K-11); the page that asks for the password
+  again names the change (UI-26, in part); three help sentences say that a tuning key goes
+  under `"tuning"` in `wickd.json` (UI-25).
+- **The documents**: the Raspberry Pi page's way back in holds across a reboot, lesson 14
+  shows what the lab gives, and marked lab steps are checked against the lab (DOC-22 to
+  DOC-26, DOC-30 to DOC-32, K-39, A186).
+
+#### Security
+
+- **root's curl reads only the lines wick writes, from a folder only root owns** (SEC-9,
+  SEC-11, A177): a wickd that was taken over could have made root write or send any file.
+- **`wickd install` runs every program by its full path in a cleared environment, never
+  writes through a link, and keeps a changed file as `.wick-old`** (SEC-12 to SEC-14, A178).
+- **The board binary no longer names its builder's home folder**, and the gate counts
+  (SEC-17, A178).
+
 ### The board, round 4 (2026-12-01): seven test departments, seventeen lanes of fixes
 
 Six test departments, the critic of the look and the architect filed 125 tickets on one

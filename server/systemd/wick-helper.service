@@ -8,14 +8,9 @@
 # /var/lib/wick-helper. It reads no file of wick's to start (round-3
 # judging WB3-02, WB3-07): its limits are its own, on the ExecStart line
 # below (--set key=value; wickd helper --help), so a typo in wickd.json
-# cannot stop it and wickd cannot loosen them. Install (once):
-#   groupadd --system wick
-#   useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick
-#   cp wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service /etc/systemd/system/
-#   systemctl enable wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
-# (and the first guard's file and NetworkManager drop-in: README, "Run it
-# on the board"). Not yet tried on the board (rule: nothing here runs
-# there yet).
+# cannot stop it and wickd cannot loosen them. Installed by `wickd install`
+# (server/src/install.rs), with the user wick and the other units. Not yet
+# tried on the board (rule: nothing here runs there yet).
 #
 # Boot order (server/src/boot.rs): wick's first guard
 # (wick-first-guard.service, root, nothing of wick's read), this helper,

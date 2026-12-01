@@ -8,8 +8,12 @@
 //! never lock the owner out for good.
 //!
 //! Only one change is in flight at a time. The [`Keeper`] holds which one and
-//! where it stands ([`KeepState`]: quiet, applying, waiting, undoing); the server tells it what happened
-//! ([`Event`]) and it answers what to do next ([`Order`]), or refuses with a
+//! where it stands ([`KeepState`]: quiet, applying, waiting, undoing), and
+//! while it waits it holds the change itself (whatever the server needs to
+//! keep or undo it, `T`): there is no second record of it that could
+//! disagree (research RQ-M3). The server tells it what happened ([`Event`],
+//! and [`Keeper::applied`] with the change) and it answers what to do next
+//! ([`Order`], handing the change back to keep or undo it), or refuses with a
 //! sentence. It never reads a clock: every event that needs the time carries
 //! `now`, measured by the caller from any fixed start (the server uses the
 //! moment it started). That is why every rule below is tested with plain
@@ -92,13 +96,13 @@ impl Stage {
 
 /// Where the one change in flight stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum KeepState {
+pub enum KeepState<T = ()> {
     /// Nothing is in flight; a plan may be applied.
     Quiet,
     /// A plan's steps are running.
     Applying { plan: String },
-    /// Applied; waiting for Keep until `deadline`.
-    Waiting { plan: String, deadline: Duration },
+    /// Applied; waiting for Keep until `deadline`, holding the change.
+    Waiting { plan: String, deadline: Duration, change: T },
     /// Being undone, and why.
     Undoing { plan: String, why: UndoReason },
 }
@@ -126,8 +130,6 @@ impl UndoReason {
 pub enum Event {
     /// Someone wants to apply this plan.
     Apply { plan: String },
-    /// Every step of the plan ran.
-    Applied { now: Duration },
     /// A step failed; the applier already undid the steps before it.
     ApplyFailed,
     /// The owner pressed Keep.
@@ -140,40 +142,66 @@ pub enum Event {
     Undone,
 }
 
-/// What the server should do next.
+/// What the server should do next. Keep and undo hand the change in flight
+/// back: from then on the server alone holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Order {
+pub enum Order<T = ()> {
     /// Run the plan's steps.
     RunSteps,
     /// Keep it: save the new settings.
-    SaveSettings,
+    SaveSettings(T),
     /// Undo the applied steps now.
-    UndoSteps(UndoReason),
+    UndoSteps(UndoReason, T),
     /// Nothing to do.
     Nothing,
 }
 
 /// Holds the one change in flight and applies the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Keeper {
-    stage: KeepState,
+pub struct Keeper<T = ()> {
+    stage: KeepState<T>,
     window: Duration,
 }
 
-impl Default for Keeper {
+impl<T> Default for Keeper<T> {
     fn default() -> Self {
         Keeper::new(Duration::from_secs(KEEP_WINDOW.default.unsigned_abs()))
     }
 }
 
-impl Keeper {
+impl<T> Keeper<T> {
     /// A keeper whose window is the [`KEEP_WINDOW`] parameter's value.
-    pub fn new(window: Duration) -> Keeper {
+    pub fn new(window: Duration) -> Keeper<T> {
         Keeper { stage: KeepState::Quiet, window }
     }
 
-    pub fn stage(&self) -> &KeepState {
+    pub fn stage(&self) -> &KeepState<T> {
         &self.stage
+    }
+
+    /// The change waiting for Keep, if one is.
+    pub fn change(&self) -> Option<&T> {
+        match &self.stage {
+            KeepState::Waiting { change, .. } => Some(change),
+            _ => None,
+        }
+    }
+
+    /// Every step of the plan ran: hold `change` and wait for Keep. When no
+    /// plan was being applied, the change comes back with why, so the
+    /// caller can undo it at once.
+    pub fn applied(&mut self, now: Duration, change: T) -> Result<(), (String, T)> {
+        match std::mem::replace(&mut self.stage, KeepState::Quiet) {
+            KeepState::Applying { plan } => {
+                self.stage = KeepState::Waiting { plan, deadline: now + self.window, change };
+                Ok(())
+            }
+            other => {
+                let wrong = format!("The keeper was told a plan was applied while {}; that cannot happen.", other.word());
+                self.stage = other;
+                Err((wrong, change))
+            }
+        }
     }
 
     /// The keep window this keeper was made with.
@@ -199,7 +227,7 @@ impl Keeper {
 
     /// Apply one event. Returns what to do next, or a sentence saying why
     /// the event makes no sense now (the stage is then unchanged).
-    pub fn handle(&mut self, event: Event) -> Result<Order, String> {
+    pub fn handle(&mut self, event: Event) -> Result<Order<T>, String> {
         let stage = std::mem::replace(&mut self.stage, KeepState::Quiet);
         let (next, result) = self.step(stage, event);
         self.stage = next;
@@ -210,7 +238,7 @@ impl Keeper {
         UndoReason::NoKeepInTime { window_seconds: self.window.as_secs() }
     }
 
-    fn step(&self, stage: KeepState, event: Event) -> (KeepState, Result<Order, String>) {
+    fn step(&self, stage: KeepState<T>, event: Event) -> (KeepState<T>, Result<Order<T>, String>) {
         match (stage, event) {
             (KeepState::Quiet, Event::Apply { plan }) => (KeepState::Applying { plan }, Ok(Order::RunSteps)),
             (stage, Event::Apply { .. }) => {
@@ -218,29 +246,26 @@ impl Keeper {
                 (stage, Err(busy))
             }
 
-            (KeepState::Applying { plan }, Event::Applied { now }) => {
-                (KeepState::Waiting { plan, deadline: now + self.window }, Ok(Order::Nothing))
-            }
             (KeepState::Applying { .. }, Event::ApplyFailed) => (KeepState::Quiet, Ok(Order::Nothing)),
 
-            (KeepState::Waiting { plan, deadline }, Event::Keep { now }) => {
+            (KeepState::Waiting { plan, deadline, change }, Event::Keep { now }) => {
                 if now < deadline {
-                    (KeepState::Quiet, Ok(Order::SaveSettings))
+                    (KeepState::Quiet, Ok(Order::SaveSettings(change)))
                 } else {
                     let why = self.ran_out();
-                    (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
+                    (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why, change)))
                 }
             }
-            (KeepState::Waiting { plan, .. }, Event::Undo { who }) => {
+            (KeepState::Waiting { plan, change, .. }, Event::Undo { who }) => {
                 let why = UndoReason::Asked { who };
-                (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
+                (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why, change)))
             }
-            (KeepState::Waiting { plan, deadline }, Event::Tick { now }) => {
+            (KeepState::Waiting { plan, deadline, change }, Event::Tick { now }) => {
                 if now >= deadline {
                     let why = self.ran_out();
-                    (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why)))
+                    (KeepState::Undoing { plan, why }, Ok(Order::UndoSteps(why, change)))
                 } else {
-                    (KeepState::Waiting { plan, deadline }, Ok(Order::Nothing))
+                    (KeepState::Waiting { plan, deadline, change }, Ok(Order::Nothing))
                 }
             }
 
@@ -250,9 +275,21 @@ impl Keeper {
             (stage, Event::Keep { .. }) => (stage, Err("There is no change waiting to be kept.".to_string())),
             (stage, Event::Undo { .. }) => (stage, Err("There is no applied change to undo.".to_string())),
             (stage, other) => {
-                let wrong = format!("The keeper was told {other:?} while {stage:?}; that cannot happen, so nothing was done.");
+                let wrong = format!("The keeper was told {other:?} while {}; that cannot happen, so nothing was done.", stage.word());
                 (stage, Err(wrong))
             }
+        }
+    }
+}
+
+impl<T> KeepState<T> {
+    /// Where it stands, in a word, for a refusal (never the change itself).
+    fn word(&self) -> &'static str {
+        match self {
+            KeepState::Quiet => "quiet",
+            KeepState::Applying { .. } => "applying",
+            KeepState::Waiting { .. } => "waiting for Keep",
+            KeepState::Undoing { .. } => "undoing",
         }
     }
 }
@@ -265,18 +302,28 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    fn applied_at(now: u64) -> Keeper {
+    fn applied_at(now: u64) -> Keeper<&'static str> {
         let mut k = Keeper::default();
         assert_eq!(k.handle(Event::Apply { plan: "p-1".into() }), Ok(Order::RunSteps));
-        assert_eq!(k.handle(Event::Applied { now: secs(now) }), Ok(Order::Nothing));
+        assert_eq!(k.applied(secs(now), "the change"), Ok(()));
         k
+    }
+
+    #[test]
+    fn the_keeper_holds_the_change_while_it_waits_and_hands_it_back_once() {
+        let mut k = applied_at(0);
+        assert_eq!(k.change(), Some(&"the change"));
+        assert_eq!(k.handle(Event::Keep { now: secs(1) }), Ok(Order::SaveSettings("the change")));
+        assert_eq!(k.change(), None, "kept: nobody else holds it now");
+        let mut quiet: Keeper<&str> = Keeper::default();
+        assert!(quiet.applied(secs(0), "stray").is_err_and(|(_, back)| back == "stray"), "a change nobody applied comes back");
     }
 
     #[test]
     fn keep_within_the_keep_window_saves_the_settings() {
         let mut k = applied_at(100);
         assert_eq!(k.seconds_left(secs(110)), Some(80));
-        assert_eq!(k.handle(Event::Keep { now: secs(189) }), Ok(Order::SaveSettings));
+        assert_eq!(k.handle(Event::Keep { now: secs(189) }), Ok(Order::SaveSettings("the change")));
         assert_eq!(k.stage(), &KeepState::Quiet);
     }
 
@@ -284,7 +331,10 @@ mod tests {
     fn no_keep_within_the_keep_window_undoes_the_change() {
         let mut k = applied_at(100);
         assert_eq!(k.handle(Event::Tick { now: secs(189) }), Ok(Order::Nothing));
-        assert_eq!(k.handle(Event::Tick { now: secs(190) }), Ok(Order::UndoSteps(UndoReason::NoKeepInTime { window_seconds: 90 })));
+        assert_eq!(
+            k.handle(Event::Tick { now: secs(190) }),
+            Ok(Order::UndoSteps(UndoReason::NoKeepInTime { window_seconds: 90 }, "the change"))
+        );
         assert_eq!(k.handle(Event::Undone), Ok(Order::Nothing));
         assert_eq!(k.stage(), &KeepState::Quiet);
     }
@@ -292,22 +342,25 @@ mod tests {
     #[test]
     fn keep_pressed_after_the_deadline_undoes_instead() {
         let mut k = applied_at(0);
-        assert_eq!(k.handle(Event::Keep { now: secs(90) }), Ok(Order::UndoSteps(UndoReason::NoKeepInTime { window_seconds: 90 })));
+        assert_eq!(
+            k.handle(Event::Keep { now: secs(90) }),
+            Ok(Order::UndoSteps(UndoReason::NoKeepInTime { window_seconds: 90 }, "the change"))
+        );
     }
 
     #[test]
     fn the_undo_reason_says_the_keep_window_in_use_not_the_default() {
         let mut k = Keeper::new(secs(120));
         let _ = k.handle(Event::Apply { plan: "p-1".into() });
-        let _ = k.handle(Event::Applied { now: secs(0) });
-        let Ok(Order::UndoSteps(why)) = k.handle(Event::Tick { now: secs(120) }) else { panic!("the window ran out") };
+        let _ = k.applied(secs(0), ());
+        let Ok(Order::UndoSteps(why, ())) = k.handle(Event::Tick { now: secs(120) }) else { panic!("the window ran out") };
         assert_eq!(why.says(), "nobody pressed Keep within 120 seconds");
     }
 
     #[test]
     fn undo_pressed_undoes_at_once() {
         let mut k = applied_at(0);
-        assert_eq!(k.handle(Event::Undo { who: "the owner" }), Ok(Order::UndoSteps(UndoReason::Asked { who: "the owner" })));
+        assert_eq!(k.handle(Event::Undo { who: "the owner" }), Ok(Order::UndoSteps(UndoReason::Asked { who: "the owner" }, "the change")));
         assert!(matches!(k.stage(), KeepState::Undoing { why: UndoReason::Asked { who: "the owner" }, .. }));
     }
 
@@ -321,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_failed_apply_goes_back_to_quiet() {
-        let mut k = Keeper::default();
+        let mut k: Keeper = Keeper::default();
         let _ = k.handle(Event::Apply { plan: "p-1".into() });
         assert_eq!(k.handle(Event::ApplyFailed), Ok(Order::Nothing));
         assert_eq!(k.stage(), &KeepState::Quiet);
@@ -329,14 +382,14 @@ mod tests {
 
     #[test]
     fn keep_or_undo_with_nothing_applied_is_refused_in_plain_words() {
-        let mut k = Keeper::default();
+        let mut k: Keeper = Keeper::default();
         assert_eq!(k.handle(Event::Keep { now: secs(1) }), Err("There is no change waiting to be kept.".into()));
         assert_eq!(k.handle(Event::Undo { who: "the owner" }), Err("There is no applied change to undo.".into()));
     }
 
     #[test]
     fn ticks_while_quiet_do_nothing() {
-        let mut k = Keeper::default();
+        let mut k: Keeper = Keeper::default();
         assert_eq!(k.handle(Event::Tick { now: secs(5) }), Ok(Order::Nothing));
     }
 }

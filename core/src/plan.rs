@@ -56,17 +56,28 @@ pub struct Problem {
     /// The setting it is about, if it is about one (the form shows it there).
     pub setting: Option<String>,
     pub says: String,
+    /// Not a fault: a check stopped the plan to tell the owner something
+    /// (a better channel exists), and nothing is wrong (W-4).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
 }
 
 impl Problem {
     /// A problem with one setting.
     pub fn about(setting: &str, says: impl Into<String>) -> Problem {
-        Problem { setting: Some(setting.to_string()), says: says.into() }
+        Problem { setting: Some(setting.to_string()), says: says.into(), news: false }
     }
 
     /// A problem with the settings as a whole, or with the machine.
     pub fn general(says: impl Into<String>) -> Problem {
-        Problem { setting: None, says: says.into() }
+        Problem { setting: None, says: says.into(), news: false }
+    }
+
+    /// News a check stops the plan to tell, about one setting: nothing
+    /// runs, and nothing is wrong (W-4: a schedule's check says it as news,
+    /// not as a line that did not run).
+    pub fn news(setting: &str, says: impl Into<String>) -> Problem {
+        Problem { news: true, ..Problem::about(setting, says) }
     }
 }
 

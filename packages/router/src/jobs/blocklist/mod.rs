@@ -716,6 +716,13 @@ impl Job for Blocklist {
         settings.tuning.check(ABOUT.parameters)
     }
 
+    fn next_step(&self, settings: &Settings, seen: &Seen) -> Option<String> {
+        match shield_state(settings, seen) {
+            (badge @ ("chosen, not in use yet" | "fetched, not in use yet"), _, says) => Some(format!("{badge}: {says}")),
+            _ => None,
+        }
+    }
+
     fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
         metrics(settings, seen)
     }
@@ -1128,15 +1135,26 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![shield_card(s, seen), Node::card(now), Node::card(lists), exempt_card(s, seen), not_here])
 }
 
+/// Whether names are blocked now, as a badge, its colour and a sentence.
+/// After the fetch was kept, the next step is the owner's: it is said where
+/// the page opens (round-4 UI-10), and it is the job's next step (K-71).
+fn shield_state(s: &Settings, seen: &Seen) -> (&'static str, Status, &'static str) {
+    let chosen = !s.lists.is_empty() || !s.block.is_empty();
+    let all_fetched = !s.lists.is_empty() && s.chosen().all(|l| seen.fetched(l.id).is_some());
+    match (seen.files_read, seen.blocking.unwrap_or(0), chosen) {
+        (false, _, _) => ("not known", Status::Neutral, "Whether names are blocked now is not known: the blocklist's files could not be read."),
+        (true, 0, false) => ("off", Status::Neutral, "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."),
+        (true, 0, true) if all_fetched => ("fetched, not in use yet", Status::Warning, "The chosen lists are downloaded, but nothing is blocked yet. Next: \"Check and show the plan\" once more, then Apply: that plan reads each download, checks every line and starts blocking."),
+        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet. Apply fetches them first; nothing is blocked until a second \"Check and show the plan\" and Apply use what was fetched."),
+        (true, _, _) => ("on", Status::Ok, "Names on the chosen lists get \"no such place\", for every device on every home network wick made, guests included (each network's name server reads the same lists)."),
+    }
+}
+
 /// The Shield: what is on, what it blocks, what it costs, when the lists
 /// were fetched, what keeps devices from skipping it, and the gatekeeper's
 /// shields beside it. Its numbers are [`metrics`].
 fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("shield"), Node::heading("Shield")];
-    let chosen = !s.lists.is_empty() || !s.block.is_empty();
-    // After the fetch was kept, the next step is the owner's: say it here,
-    // where the page opens (round-4 UI-10).
-    let all_fetched = !s.lists.is_empty() && s.chosen().all(|l| seen.fetched(l.id).is_some());
     if let (Some(until), true) = (seen.paused_until, seen.paused_until.zip(seen.now).is_none_or(|(until, now)| until > now)) {
         let day = until % 86_400;
         card.push(Node::row(vec![
@@ -1149,13 +1167,7 @@ fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
             )),
         ]));
     }
-    let (badge, status, says) = match (seen.files_read, seen.blocking.unwrap_or(0), chosen) {
-        (false, _, _) => ("not known", Status::Neutral, "Whether names are blocked now is not known: the blocklist's files could not be read."),
-        (true, 0, false) => ("off", Status::Neutral, "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."),
-        (true, 0, true) if all_fetched => ("fetched, not in use yet", Status::Warning, "The chosen lists are downloaded, but nothing is blocked yet. Next: \"Check and show the plan\" once more, then Apply: that plan reads each download, checks every line and starts blocking."),
-        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet. Apply fetches them first; nothing is blocked until a second \"Check and show the plan\" and Apply use what was fetched."),
-        (true, _, _) => ("on", Status::Ok, "Names on the chosen lists get \"no such place\", for every device on every home network wick made, guests included (each network's name server reads the same lists)."),
-    };
+    let (badge, status, says) = shield_state(s, seen);
     card.push(Node::row(vec![Node::badge(badge, status), Node::body(says)]));
     let groups: Vec<String> = catalogue::Kind::ALL
         .iter()

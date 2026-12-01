@@ -584,7 +584,8 @@ programs itself.
    (checked with `nft -c -f`), NetworkManager's drop-in, the five units, then
    `systemctl daemon-reload`, `enable`, `start` and `restart`. A step already true is
    `Todo::Already`; the first guard is held (`Todo::Held`, with why) on a machine with no
-   `br-wick`, and its drop-in with it, unless `--first-guard-anyway`.
+   `br-wick`, and its drop-in with it, unless `--first-guard-on`; `--first-guard-off` holds it
+   again, and `boot::first_guard_held` keeps a held guard from being loaded at boot.
 3. `install::run` takes each step's actions through `Hands` (`RealHands` on the machine,
    a recording pair in the tests): a program with its argument list, never a shell, or a
    file written beside its place and moved in. It stops at the first that fails.
