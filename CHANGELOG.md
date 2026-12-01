@@ -12,6 +12,80 @@ once releases begin. Each line names the decision (`A<n>`, in
 Version 0.1.0, not yet released or tagged. It has run on the real board in observe mode
 only (read-only), and apply mode is not yet tried there.
 
+### Round 3 (2026-12-01): five judges, four fixers, one integration
+
+Five judges reported first (networking and parity, security white-box, black-box, UI and
+old UIs, code and docs); four fixers worked on their own branches, joined one at a time
+with the tests after each, then the integration did every item one fixer needed from
+another ([round3-integration.md](docs/judging/round3-integration.md)).
+
+#### Added
+
+- **wick's first guard, with a smaller fallback under it** (A102, WB3-01, WB3-02): the
+  router boots behind a default-deny table root loads before the network, in every mode.
+  NetworkManager waits for it but never needs it, so a guard that will not load never
+  locks you out of Tailscale. The gatekeeper's page says which runs.
+- **Every job with two ways moves between them, or says why** (A114, CD3-01): the uplink
+  (cable, PPPoE, someone else's Wi-Fi), the home network (a new routed way out of
+  NetworkManager's shared mode, A118), address sharing, traffic shaping (CAKE and HTB),
+  the tunnel (Tailscale to WireGuard is a real plan), usage. The wireless network,
+  schedules and backup say why not. A way that cannot be chosen is badged "not offered here".
+- **Turn down an agent's plan** (A137, UI3-06): beside "Approve and apply".
+- **Replies leave by the uplink they came in on** (arrival marks, A119, NW3-10).
+- **A road or kill switch for a device by its hardware address**, IPv4 and IPv6 alike
+  (A141, NW3-08); a WireGuard tunnel can carry only chosen devices (A121).
+- **RADIUS: a second server and accounting** (NW3-22); **`wickd reset`** erases wick's own
+  stores (A112, WB3-12); **hidden jobs** in an owner's layout (A132, UI3-08); "On this page"
+  links and a guide with contents (UI3-12); the live graphs' pace and pause (A136, UI3-09).
+
+#### Changed
+
+- **No secret in "What changes"**, old or new, on a page or to an agent (A107, WB3-03,
+  NW3-02); no backup's text on any page, and sealing a copy is high impact (A108, WB3-04).
+- **Root follows no link someone else made**, and neither does wickd (A105, WB3-06); every
+  NetworkManager keyfile is written owner-only, so the provider VLAN loads (A138, NW3-04).
+- **Forced DNS covers every home network and IPv6** (A127, NW3-09); **rebinding protection
+  is on by default** (A128, WB3-11); DNSSEC needs a cache of 150 (NW3-07); name changes
+  reach the guest network too (NW3-11); IPv6 and a second shared network are refused
+  together instead of breaking each other (A125, NW3-03).
+- **The time server's chrony file reads back**, so devices are told to ask the router for
+  the time (NW3-05); a Wi-Fi power cap covers the guest network (A129, NW3-16); the
+  beacon interval stops at the kernel's 10000 (NW3-14).
+- The gatekeeper: forwarded doors only to inside zones, IPsec to home IPv6, the turned-away
+  lists stop the router's own traffic too, drift by a rule's statements (A113, A140).
+- DHCP requests to the provider carry no host name on the profiles wick writes (A143,
+  WB3-18). The rules saved while the gatekeeper is off say they do nothing yet (A135,
+  UI3-03). Every id is unique on every page (A130, UI3-04).
+
+#### Fixed
+
+- A home VLAN can no longer be put on the provider's cable (NW3-12); a one-to-one NAT can
+  no longer take the router's own address (A123, WB3-10); CAKE counts Ethernet overhead
+  (A124, NW3-17).
+
+### Batch 5 (2026-12-01): parity builders
+
+Parity work across the jobs, joined one builder at a time
+([batch5-integration.md](docs/judging/batch5-integration.md)).
+
+#### Added
+
+- **Handover plans** (A67): choosing another way is one plan, the old way's stop then the
+  new way's start (the address pool first, A74).
+- **The 28th job, the time server** (A98); **PPPoE and a provider VLAN** (A80); **more home
+  networks and VLANs** (A72); **guest Wi-Fi behind its wall** (A77); **IPv6 doors** (A82)
+  and **prefix delegation** (A81); **forced DNS** (A69) and **DNSSEC** (A70); **road marks
+  with a kill switch** (A84); **sites for one device** (A85); **owner zones** (A87);
+  **downloaded address lists** (A88); **logged drops** (A90); **Wake-on-LAN** (A91);
+  **traffic shaping's own table** with priority classes (A95); **live graphs** (A100); a
+  **new tunnel end with its QR code**, shown once (A71); 802.11r (A78).
+
+#### Changed
+
+- Factory reset is a restore of defaults, never a wipe (A96); personal data stays opt-in
+  (A99); wickd's self-update waits for a pinned signing key (A97); queues are put back
+  within a minute after a PPPoE login (A101).
+
 ### Round 2 (2026-12-01): six judges, five fixers, one integration, a docs pass
 
 Six independent judges reported first (black-box, code, docs and process, networking and
@@ -73,7 +147,8 @@ time with the gates after each ([round2-integration.md](docs/judging/round2-inte
 #### Changed
 
 - **One way does a job; switching is not offered** until handover plans exist (A31). The
-  Way field is gone from every form.
+  Way field is gone from every form. (Batch 5 brought handover plans back, A67; round 3
+  made every job with two ways hand over or say why, A114.)
 - Looks run outside the lifecycle's lock, so the web server never waits for a change
   being applied (A45).
 - On the router the settings and state folders are fixed (A47); observe mode may use a
