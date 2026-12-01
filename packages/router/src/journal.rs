@@ -253,11 +253,22 @@ impl Journal {
         inner.write(plan, what)
     }
 
-    /// The newest `count` lines, oldest first.
+    /// The newest `count` lines, oldest first. A file's tail is read after
+    /// the journal's lock is let go, so a reader never makes a writer wait
+    /// for its 64 KiB (research RQ-M4); a line being written at that moment
+    /// (no newline yet) is left out.
     pub fn recent(&self, count: usize) -> Vec<String> {
-        let lines: Vec<String> = match &self.inner().target {
-            Target::Memory(lines) => lines.clone(),
-            Target::File { path, .. } => read_tail(path).lines().map(str::to_string).collect(),
+        let place = match &self.inner().target {
+            Target::Memory(lines) => Err(lines.clone()),
+            Target::File { path, .. } => Ok(path.clone()),
+        };
+        let lines: Vec<String> = match place {
+            Err(lines) => lines,
+            Ok(path) => {
+                let tail = read_tail(&path);
+                let whole = tail.rfind('\n').map_or("", |end| &tail[..end]);
+                whole.lines().map(str::to_string).collect()
+            }
         };
         let skip = lines.len().saturating_sub(count);
         lines.into_iter().skip(skip).collect()
@@ -423,7 +434,9 @@ fn append(path: &Path, line: &str) -> Result<(), String> {
         .mode(0o600)
         .open(path)
         .map_err(|e| format!("Could not open the journal {}: {e}.", path.display()))?;
-    writeln!(file, "{line}").map_err(|e| format!("Could not write to the journal {}: {e}.", path.display()))
+    // One write of the line and its newline together, so a reader of the
+    // tail sees a line whole or not at all.
+    file.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("Could not write to the journal {}: {e}.", path.display()))
 }
 
 /// The last few kilobytes of the file, starting at a whole line.
