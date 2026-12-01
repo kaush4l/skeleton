@@ -1018,6 +1018,38 @@ fn the_pages_turn_the_first_guard_on_and_off_with_installs_commands() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The board build as a page may give it: the command, and what keeps the
+/// builder's home folder out of the binary, or the script that does.
+const BOARD_BUILD: &str = "cargo build --release";
+const BOARD_TARGET: &str = "aarch64-unknown-linux-musl";
+const KEEPS_HOME_OUT: &[&str] = &["--remap-path-prefix", "scripts/check.sh"];
+
+/// No current page gives the board build without what keeps the builder's
+/// home folder out of it (SEC-17): a published binary must not name whoever
+/// built it, and the gate counts the strings that do. Each board build a
+/// page gives has `--remap-path-prefix`, or points at `scripts/check.sh`,
+/// within the next few lines. A size cited as "measured: <command>" records
+/// how a past build was made, and is left as it was.
+#[test]
+fn every_board_build_a_page_gives_keeps_the_home_folder_out() {
+    assert!(read("scripts/check.sh").contains("--remap-path-prefix"), "the gate's board build remaps the home folder");
+    let mut bare = Vec::new();
+    for (name, text) in current_pages() {
+        let text = squashed(&text.replace('`', ""));
+        for (at, _) in text.match_indices(BOARD_BUILD) {
+            if text[..at].ends_with("measured: ") {
+                continue;
+            }
+            let after: String = text[at..].chars().take(400).collect();
+            let near: String = after.chars().take(120).collect();
+            if near.contains(BOARD_TARGET) && !KEEPS_HOME_OUT.iter().any(|k| after.contains(k)) {
+                bare.push(format!("{name}: {near}"));
+            }
+        }
+    }
+    assert!(bare.is_empty(), "the board build given without --remap-path-prefix or scripts/check.sh:\n{}", bare.join("\n"));
+}
+
 /// Lines of current pages that report a measurement with the count of its
 /// day, and say so.
 const COUNTED_THEN: &[&str] = &[
