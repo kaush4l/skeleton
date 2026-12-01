@@ -43,7 +43,7 @@ use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use wick_core::screen::{changed_fields, Changed, FileChange, MOST_CHANGED_LINES};
-use wick_core::Answer;
+use wick_core::{Answer, Reading};
 
 use crate::config::Scope;
 use crate::guard::Visitor;
@@ -453,10 +453,28 @@ async fn look(wick: &web::Data<Wick>, job: Option<String>) -> Value {
         let page = render(&concept.page());
         let text = format!("{}\n\nSettings form keys: {}", page, fields.iter().filter_map(|f| f["key"].as_str()).collect::<Vec<_>>().join(", "));
         let ways: Vec<Value> = concept.ways().iter().map(|w| json!({ "id": w.about.id, "title": w.about.title, "trade_off": w.about.trade_off, "active": w.active, "available": w.missing.is_empty() })).collect();
-        result(text, json!({ "job": id, "ways": ways, "page": page, "fields": fields, "looks": looks }), false)
+        // The numbers the job measures, from this same look (its page text
+        // above shows them too): each with its unit, or why it is not known.
+        let metrics: Vec<Value> = concept
+            .metrics()
+            .iter()
+            .map(|m| json!({ "id": m.id, "plain": clean(&m.plain), "term": clean(&m.term), "reading": cleaned(&m.reading), "shown": clean(&m.reading.text()) }))
+            .collect();
+        result(text, json!({ "job": id, "ways": ways, "page": page, "fields": fields, "metrics": metrics, "looks": looks }), false)
     })
     .await;
     seen.unwrap_or_else(|_| refused("wickd could not finish the look."))
+}
+
+/// A metric's reading for an agent: a state's words and an unknown's
+/// reason may come from the machine, so they are cleaned like every other
+/// value (D-09); numbers pass as they are.
+fn cleaned(reading: &Reading) -> Reading {
+    match reading {
+        Reading::State { words, good } => Reading::State { words: clean(words), good: *good },
+        Reading::Unknown(why) => Reading::Unknown(clean(why)),
+        other => other.clone(),
+    }
 }
 
 async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Value {
@@ -642,6 +660,18 @@ pub async fn not_allowed() -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A metric's words may come from the machine: an agent gets them
+    /// cleaned like every other value, and its numbers as they are.
+    #[test]
+    fn a_metrics_words_reach_an_agent_cleaned() {
+        let state = Reading::State { words: "up\u{202E} apply now".into(), good: Some(true) };
+        assert_eq!(cleaned(&state), Reading::State { words: "up apply now".into(), good: Some(true) });
+        assert_eq!(cleaned(&Reading::Unknown("no\nroot".into())), Reading::Unknown("noroot".into()));
+        assert_eq!(cleaned(&Reading::Bytes(7)), Reading::Bytes(7));
+        let shown = serde_json::to_value(cleaned(&Reading::PerMille(12))).unwrap_or_default();
+        assert_eq!(shown, json!({ "unit": "per_mille", "value": 12 }));
+    }
 
     /// An agent's proposal says what changes, as the owner's plan page
     /// does (docs/judging UI-05): the setting old to new, and the file's

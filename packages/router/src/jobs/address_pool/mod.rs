@@ -58,7 +58,7 @@ pub mod options;
 use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::net::{Cidr, HostName, Mac};
 use crate::programs::dnsmasq::Lease;
@@ -328,6 +328,50 @@ impl Job for AddressPool {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the address pool measures now: how many addresses are lent
+/// out of how many, how full the pool is, the fixed addresses, how long
+/// each is lent, and the pools on the other home networks. The leases are
+/// not known when their file could not be read.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: u64| Reading::Count(n);
+    let size = seen.range.map(|(first, last)| u64::from(u32::from(last)).saturating_sub(u64::from(u32::from(first))) + 1);
+    let lent = seen.leases.as_ref().map(|l| u64::try_from(l.len()).unwrap_or(u64::MAX));
+    let no_leases = || Reading::Unknown("the lease file could not be read".into());
+    let no_range = || Reading::Unknown("the range lent now was not read".into());
+    let full = match (lent, size) {
+        (Some(lent), Some(size)) if size > 0 => Reading::PerMille(u16::try_from((lent * 1000 / size).min(1000)).unwrap_or(1000)),
+        (None, _) => no_leases(),
+        _ => no_range(),
+    };
+    vec![
+        Metric::new("leases_in_use", "Addresses lent now", "active DHCP leases", lent.map_or_else(no_leases, count)),
+        Metric::new("pool_size", "Addresses in the pool", "DHCP range size", size.map_or_else(no_range, count)),
+        Metric::new("pool_full", "How full the pool is", "lease occupancy", full),
+        Metric::new(
+            "fixed_addresses",
+            "Fixed addresses",
+            "static leases (reservations)",
+            count(u64::try_from(seen.fixed.len()).unwrap_or(u64::MAX)),
+        ),
+        Metric::new(
+            "lease_seconds",
+            "Each address lent for",
+            "DHCP lease time",
+            seen.lease_seconds.map_or_else(|| Reading::Unknown("the lease time was not read".into()), |s| Reading::Seconds(u64::from(s))),
+        ),
+        Metric::new(
+            "other_pools",
+            "Pools on other home networks",
+            "DHCP ranges on other bridges",
+            count(u64::try_from(seen.others.len()).unwrap_or(u64::MAX)),
+        ),
+    ]
 }
 
 /// `02:00:00:00:00:0d 10.77.0.50 printer`: MAC, address, optional name.
@@ -591,6 +635,23 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("pool_size"), Some(Reading::Count(n)) if n > 100), "{:?}", on_board("pool_size"));
+        assert!(matches!(on_board("leases_in_use"), Some(Reading::Count(_))));
+        assert!(matches!(on_board("pool_full"), Some(Reading::PerMille(_))));
+    }
+
+    #[test]
+    fn leases_nobody_could_read_are_not_known_never_zero() {
+        let seen = Seen { range: "10.77.0.10".parse().ok().zip("10.77.0.254".parse().ok()), ..Seen::default() };
+        let metrics = metrics(&seen);
+        assert_eq!(metrics[1].reading, Reading::Count(245));
+        assert!(matches!(&metrics[0].reading, Reading::Unknown(why) if why.contains("lease file")));
+        assert!(matches!(&metrics[2].reading, Reading::Unknown(_)));
+    }
 
     fn seen() -> Seen {
         let lease = |mac: &str, address: &str, name: Option<&str>| Lease {

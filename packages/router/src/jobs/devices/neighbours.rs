@@ -102,6 +102,7 @@ impl Way<Devices> for Neighbours {
 
         match answers.text(&ip::neighbours()).map(ip::parse_neighbours) {
             Some(Ok(neighbours)) => {
+                seen.neighbours_read = true;
                 for n in neighbours {
                     let Some(mac) = n.lladdr.as_deref().and_then(tidy) else { continue };
                     if !homes.contains(&n.dev) && !access_points.contains(&n.dev) {

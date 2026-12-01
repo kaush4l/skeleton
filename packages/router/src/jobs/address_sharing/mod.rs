@@ -55,7 +55,7 @@ pub mod wick_table;
 use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Answer, Answers, Changes, ColumnName, Field, FieldKind, Job, Look, Node, Problem, Status};
+use wick_core::{Action, Answer, Answers, Changes, ColumnName, Field, FieldKind, Job, Look, Metric, Node, Problem, Reading, Status};
 
 use crate::address_plan::Prefix;
 use crate::firewall::{ipv4_networks, names_text, parse_names, Label};
@@ -361,6 +361,33 @@ impl Job for AddressSharing {
         problems.extend(check_rewrites(s, seen));
         problems
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers address sharing measures now: how many tables share an
+/// address, the uplinks and home networks it can share between, and how
+/// long Linux remembers a quiet conversation. What could not be read is
+/// not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let sharing = match seen.ruleset {
+        Some(_) => count(seen.sharing.len()),
+        None => Reading::Unknown("the running firewall rules could not be read (it needs root)".into()),
+    };
+    let uplinks = if seen.routes_read { count(seen.uplinks_now.len()) } else { Reading::Unknown("the roads could not be read".into()) };
+    let remembers = seen
+        .remembers
+        .tcp_established
+        .map_or_else(|| Reading::Unknown("the conntrack timeout could not be read (conntrack may not be loaded)".into()), Reading::Seconds);
+    vec![
+        Metric::new("sharing_tables", "Tables sharing an address", "masquerade (NAT) tables running", sharing),
+        Metric::new("uplinks_now", "Uplinks", "interfaces with a road to the internet", uplinks),
+        Metric::new("home_networks_now", "Home networks", "IPv4 networks other than the uplink", count(seen.networks_now.len())),
+        Metric::new("tcp_remembered_for", "A quiet conversation is remembered for", "conntrack TCP established timeout", remembers),
+    ]
 }
 
 /// Rewriting rules and one-to-one addresses: unique names, sharing on,
@@ -672,6 +699,21 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("sharing_tables"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("sharing_tables"));
+        assert_eq!(on_board("uplinks_now"), Some(Reading::Count(1)));
+    }
+
+    #[test]
+    fn rules_nobody_could_read_are_not_known() {
+        let metrics = metrics(&Seen::default());
+        for id in ["sharing_tables", "uplinks_now", "tcp_remembered_for"] {
+            assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
+        }
+    }
     use crate::programs::fixture;
 
     fn board() -> Ruleset {

@@ -46,7 +46,7 @@ pub mod wickd;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan;
 use crate::firewall::SSH_PORT;
@@ -152,6 +152,8 @@ pub struct Seen {
     pub connections: Option<Connections>,
     /// The listening sockets (`ss`), conversations left out.
     pub listeners: Vec<Socket>,
+    /// The socket list was read: only then is "nothing listens" a fact.
+    pub listeners_read: bool,
     /// `home_interfaces` from wickd.json (or the default).
     pub home: Vec<String>,
     /// `listen` from wickd.json, as written there.
@@ -248,6 +250,51 @@ impl Job for AdminAccess {
     fn check_file(&self, s: &Settings) -> Vec<Problem> {
         s.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers admin access measures now: the doors the router listens on,
+/// how many of them the uplink side can reach, whether the remote shell is
+/// installed, and how the pages are served. A list that could not be read
+/// is not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let no_sockets = || Reading::Unknown("the socket list could not be read".into());
+    let listening = if seen.listeners_read { count(seen.listeners.len()) } else { no_sockets() };
+    let on_uplink = match (&seen.connections, seen.listeners_read) {
+        (_, false) => no_sockets(),
+        (None, true) => Reading::Unknown("the router's addresses could not be read".into()),
+        (Some(connections), true) => {
+            let uplink_addresses: Vec<IpAddr> =
+                connections.addresses.iter().filter(|(_, i)| connections.uplinks.contains(i)).map(|(a, _)| *a).collect();
+            let reachable = |s: &&Socket| {
+                let tied_elsewhere = s.interface.as_ref().is_some_and(|i| !connections.uplinks.contains(i));
+                !tied_elsewhere && (s.local.is_unspecified() || uplink_addresses.contains(&s.local))
+            };
+            count(seen.listeners.iter().filter(reachable).count())
+        }
+    };
+    let ssh = match seen.ssh.installed {
+        Some(true) if seen.ssh.drop_in.is_some() => Reading::State { words: "installed, wick's rules in place".into(), good: Some(true) },
+        Some(true) => Reading::State { words: "installed".into(), good: None },
+        Some(false) => Reading::State { words: "not installed".into(), good: None },
+        None => Reading::Unknown("whether openssh-server is installed could not be told".into()),
+    };
+    let tls = Reading::State { words: seen.tls.clone().unwrap_or_else(|| "auto".into()), good: None };
+    vec![
+        Metric::new("doors_listening", "Doors the router listens on", "listening sockets", listening),
+        Metric::new(
+            "doors_on_uplink_side",
+            "Of them, reachable from the uplink side",
+            "sockets on any address or a WAN address",
+            on_uplink,
+        ),
+        Metric::new("remote_shell", "Remote shell", "openssh-server", ssh),
+        Metric::new("pages_over_https", "Pages over HTTPS", "wickd.json tls (auto, on, off)", tls),
+    ]
 }
 
 /// The most keys the list takes.
@@ -709,6 +756,19 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("doors_listening"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("doors_listening"));
+        assert!(matches!(on_board("doors_on_uplink_side"), Some(Reading::Count(_))), "{:?}", on_board("doors_on_uplink_side"));
+    }
+
+    #[test]
+    fn sockets_nobody_could_read_are_not_known() {
+        let metrics = metrics(&Seen::default());
+        assert!(metrics[..2].iter().all(|m| matches!(m.reading, Reading::Unknown(_))));
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap_or(IpAddr::from([0, 0, 0, 0]))
