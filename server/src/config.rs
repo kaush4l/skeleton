@@ -330,6 +330,17 @@ pub const ANSWER_TIMES_KEPT: Parameter = Parameter {
     max: 10_000,
 };
 
+/// The least time between two auto checks, however started.
+pub const AUTO_CHECK_SPACING: Parameter = Parameter {
+    key: "auto_check_spacing_seconds",
+    label: "Auto checks at least this far apart",
+    help: "An auto check asked for (the Status page's button, an agent's check, the monitor) within this many seconds of the last one's end answers with that one's report: nothing runs again and no journal line is written. Only one runs at a time.",
+    unit: "seconds",
+    default: 60,
+    min: 5,
+    max: 3_600,
+};
+
 /// Every server parameter.
 pub const PARAMETERS: &[Parameter] = &[
     KEEP_WINDOW,
@@ -369,6 +380,7 @@ pub const PARAMETERS: &[Parameter] = &[
     STOP_WAIT,
     BLOCKING_THREADS,
     ANSWER_TIMES_KEPT,
+    AUTO_CHECK_SPACING,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).

@@ -372,6 +372,7 @@ page:
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
 | `login_lines_shown` | 10 | 0 to 100 | Login lines on the Admin access page. |
+| `auto_check_spacing_seconds` | 60 | 5 to 3600 | An auto check asked for (button, agent, monitor) this soon after the last one answers with its report; nothing runs again. |
 | `graphs_reload_seconds` | 10 | 2 to 20 | How often the live speed page (`/graphs`) reads again; the page also offers 3, 5, 10, 20 s and a pause. |
 
 The root helper's own limits are not in `wickd.json` (wick could change that file, and a

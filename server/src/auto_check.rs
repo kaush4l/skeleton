@@ -14,6 +14,11 @@
 //!   timer: it prints and exits 0, 1 or 2, and writes no journal line (the
 //!   running wickd stays the journal's one writer).
 //!
+//! However it is started, a check asked for within
+//! `auto_check_spacing_seconds` of the last one's end answers with that
+//! one's report: nothing runs and no line is written (black-box BB-3,
+//! security SEC-8).
+//!
 //! It changes nothing: every question is a look. Inside wickd, one run at a
 //! time; the newest [`REPORTS_KEPT`] reports stay in memory for the Status
 //! page, and each one's summary goes to the journal as talk (counted, not
@@ -25,7 +30,7 @@
 //! Expert terms: runbook, read-only diagnostics, bounded report ring.
 
 use std::collections::VecDeque;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wick_core::metric::Reading;
 use wick_router::journal::{Kind, NO_PLAN};
@@ -37,22 +42,47 @@ use crate::Wick;
 /// keeps every one's summary).
 pub const REPORTS_KEPT: usize = 5;
 
-/// The newest reports, oldest first, and whether one is running now.
+/// The newest reports, oldest first, whether one is running now, and when
+/// the last one finished.
 #[derive(Debug, Default)]
 pub struct Reports {
     kept: VecDeque<Report>,
     running: bool,
+    finished: Option<Instant>,
+}
+
+/// What asking for a check leads to.
+#[derive(Debug)]
+pub enum Begin {
+    /// Run it now (it is marked as running).
+    Run,
+    /// One is running already.
+    Running,
+    /// The last one finished within the spacing: its report answers.
+    Recent(Report),
 }
 
 impl Reports {
-    /// Mark one as running; `false` when one already runs (one at a time).
-    pub fn begin(&mut self) -> bool {
-        !std::mem::replace(&mut self.running, true)
+    /// Ask for a check: one at a time, and none within `spacing` of the
+    /// last one's end (black-box BB-3, security SEC-8): that one's report
+    /// answers instead.
+    pub fn begin(&mut self, spacing: Duration) -> Begin {
+        if self.running {
+            return Begin::Running;
+        }
+        if let (Some(finished), Some(last)) = (self.finished, self.kept.back()) {
+            if finished.elapsed() < spacing {
+                return Begin::Recent(last.clone());
+            }
+        }
+        self.running = true;
+        Begin::Run
     }
 
     /// Keep a finished report (the oldest is forgotten beyond [`REPORTS_KEPT`]).
     pub fn finish(&mut self, report: Option<Report>) {
         self.running = false;
+        self.finished = Some(Instant::now());
         if let Some(report) = report {
             if self.kept.len() >= REPORTS_KEPT {
                 self.kept.pop_front();
@@ -85,11 +115,17 @@ pub fn own_memory_kb() -> Option<u64> {
 }
 
 /// Run inside wickd: kept in memory and written to the journal. `None`
-/// when another run is going on (one at a time). Blocking: call it off the
-/// web server's thread.
+/// when another run is going on (one at a time); within
+/// `auto_check_spacing_seconds` of the last run's end, that run's report,
+/// with nothing run and nothing written. The rule is here, so every way a
+/// check is started (the button, an agent's `check`, the monitor) meets
+/// it. Blocking: call it off the web server's thread.
 pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
-    if !wick.checks.lock().unwrap_or_else(|p| p.into_inner()).begin() {
-        return None;
+    let spacing = Duration::from_secs(wick.parameter(&crate::config::AUTO_CHECK_SPACING).unsigned_abs());
+    match wick.checks.lock().unwrap_or_else(|p| p.into_inner()).begin(spacing) {
+        Begin::Run => {}
+        Begin::Running => return None,
+        Begin::Recent(report) => return Some(report),
     }
     let machine = wick.life().machine();
     let numbers = |job: &str| {
@@ -114,11 +150,37 @@ pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
 mod tests {
     use super::*;
 
+    /// Black-box BB-3 and security SEC-8: 200 presses of "Check now" ran
+    /// 186 full checks in a second, and a read token could run 60 a minute.
+    #[test]
+    fn a_check_asked_for_within_the_spacing_answers_with_the_last_report() {
+        let report = Report { at: "x".into(), why: "test".into(), findings: Vec::new(), took: std::time::Duration::ZERO };
+        let spacing = Duration::from_secs(60);
+        let mut reports = Reports::default();
+        let mut runs = 0;
+        for press in 0..200 {
+            match reports.begin(spacing) {
+                Begin::Run => {
+                    runs += 1;
+                    reports.finish(Some(report.clone()));
+                }
+                Begin::Recent(kept) => assert_eq!(kept.at, "x", "press {press} gets the kept report"),
+                Begin::Running => panic!("nothing runs between presses here"),
+            }
+        }
+        assert_eq!(runs, 1, "one check for 200 presses");
+        assert!(matches!(reports.begin(Duration::ZERO), Begin::Run), "past the spacing a check runs again");
+        assert!(matches!(reports.begin(Duration::ZERO), Begin::Running), "and only one at a time");
+    }
+
     #[test]
     fn one_run_at_a_time_and_only_the_newest_reports_are_kept() {
         let report = Report { at: "x".into(), why: "test".into(), findings: Vec::new(), took: std::time::Duration::ZERO };
         let mut reports = Reports::default();
-        assert!(reports.begin() && !reports.begin(), "one run at a time");
+        assert!(
+            matches!(reports.begin(Duration::ZERO), Begin::Run) && matches!(reports.begin(Duration::ZERO), Begin::Running),
+            "one run at a time"
+        );
         for _ in 0..(REPORTS_KEPT + 2) {
             reports.finish(Some(report.clone()));
         }
