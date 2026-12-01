@@ -856,9 +856,15 @@ fn rows_to_lines(typed: Vec<(String, String)>, fields: &[Field]) -> Vec<(String,
         let lines: Vec<String> = rows.into_values().filter(|r| !r.removed).map(TypedRow::line).filter(|l| !l.is_empty()).collect();
         let current = fields.iter().find(|f| f.key == list).map(|f| tidy(&f.value)).unwrap_or_default();
         let plain_box = out.iter().rev().find(|(k, _)| *k == list).map(|(_, v)| tidy(v));
-        if plain_box.is_none_or(|text| text == current) {
-            out.retain(|(k, _)| *k != list);
-            out.push((list, lines.join("\n")));
+        let rows_text = lines.join("\n");
+        match plain_box {
+            // Both changed, two ways: Changes::check refuses them (BB-L8).
+            Some(text) if text != current && rows_text != current => out.push((list, rows_text)),
+            Some(text) if text != current => {}
+            _ => {
+                out.retain(|(k, _)| *k != list);
+                out.push((list, rows_text));
+            }
         }
     }
     out
@@ -1228,7 +1234,8 @@ async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, pr
         "",
     )
     .current_password()
-    .without_guide();
+    .without_guide()
+    .autofocus();
     let mut field = field;
     field.problem = problem.map(|p| format!("Not applied: {p}"));
     let card = vec![
@@ -1982,6 +1989,20 @@ mod tests {
             ("rules", "a 02:00:00:00:00:03 always"),
         ]);
         assert_eq!(rows_to_lines(typed, &rows_field()), pairs(&[("rules", "a 02:00:00:00:00:03 always")]));
+    }
+
+    /// BB-L8: when the plain box and the rows were both changed, both ways
+    /// go on, so the check refuses them instead of one quietly winning.
+    #[test]
+    fn both_the_plain_box_and_the_rows_changed_go_on_together() {
+        let typed = pairs(&[
+            ("rules.0.0", "kid"),
+            ("rules.0.1", "02:00:00:00:00:02"),
+            ("rules.0.2", "always"),
+            ("rules", "a 02:00:00:00:00:03 always"),
+        ]);
+        let lines = rows_to_lines(typed, &rows_field());
+        assert_eq!(lines, pairs(&[("rules", "a 02:00:00:00:00:03 always"), ("rules", "kid 02:00:00:00:00:02 always")]));
     }
 
     #[test]

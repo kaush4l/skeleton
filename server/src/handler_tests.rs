@@ -1081,6 +1081,7 @@ fn the_password_again_page_names_the_change_and_leads_back_to_the_plan() {
         assert!(page.contains("Is it you?"), "the password is asked again: {page}");
         assert!(page.contains(&format!("<title>Confirm: {title}")), "the title names the job: {page}");
         assert!(page.contains(&format!("href=\"/plans/{plan}\"")), "a way back to the plan: {page}");
+        assert!(page.contains(" autofocus"), "the password field takes the focus");
         let _ = std::fs::remove_dir_all(folder);
     });
 }
