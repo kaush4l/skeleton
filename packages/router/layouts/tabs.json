@@ -45,6 +45,8 @@
     "hosting.public_name": "Host Name",
     "hosting.token": "Password / Token",
     "ipv6.enabled": "IPv6 Type (enable)",
+    "ipv6.delegated": "IPv6 Type: DHCPv6 with Prefix Delegation",
+    "ipv6.dhcpv6": "Dnsmasq IPv6: DHCPv6 server",
     "health-checks.checks": "Connection Watchdog: IP Addresses"
   },
   "sections": [
@@ -116,6 +118,11 @@
           "label": "IPv6",
           "job": "ipv6",
           "section": "uplink-v6"
+        },
+        {
+          "label": "IPv6 › 6in4 Tunnel (Hurricane Electric)",
+          "job": "ipv6",
+          "section": "tunnels"
         },
         {
           "label": "DDNS",

@@ -10,8 +10,9 @@ out on the home network, every few minutes: "this street is called
 fd4a:7f13:c290, make your own house number on it". Each device then makes
 its own number. That call is a router announcement.
 
-Usually the internet company gives the router a public IPv6 street to share.
-The board's uplink, a hotel Wi-Fi, gives none. The router can still give the
+Usually the internet company gives the router a public IPv6 street to share:
+the router asks for it, and announces it at home. The board's uplink, a
+hotel Wi-Fi, gives none. The router can still give the
 home a private IPv6 street of its own, so devices and names at home work over
 IPv6 too. It then adds to every announcement: "I am not a road to the
 internet", so no device tries IPv6 to the internet and waits for nothing.
@@ -40,8 +41,25 @@ internet", so no device tries IPv6 to the internet and waits for nothing.
   page caps it at 2700 s.
 - **Prefix delegation** (DHCPv6 IA_PD; DHCPv6 is RFC 9915). With IPv6 from
   the provider, the router asks for a block (a /56, say) and announces one /64
-  of it per network (RFC 7084 WPD-1). Not written yet; the board's uplink has
-  no IPv6 to ask anyway (link-local addresses only, no IPv6 default route).
+  of it per network (RFC 7084 WPD-1). NetworkManager 1.46 does this when the
+  home profile "shares" IPv6 (`ipv6.method shared`): it asks the device that
+  holds the best IPv6 default route, puts a /64 of the answer and its `::1`
+  on the bridge, and sends the announcements itself (router lifetime 900 s,
+  the A and L flags, no DHCPv6 server). Static addresses stay allowed, so
+  the local prefix stays on the bridge too, and is announced with it. The
+  prefix size it asks for (a hint) is `ipv6.dhcp-pd-hint` on the uplink's
+  profile; unset, the provider chooses. The board's uplink has no IPv6 to
+  ask (link-local addresses only, no IPv6 default route), so this is to be
+  confirmed on a line with IPv6: that a prefix arrives, that nothing is
+  announced with a non-zero router lifetime before it does (L-4), and which
+  name server the announcements carry (NetworkManager copies the uplink's,
+  so IPv6 name lookups may then go past the router).
+- **DHCPv6 server** (RFC 7084 L-8). Devices always make their own addresses
+  from the announcement. Some also ask over DHCPv6: for the name server only
+  (stateless, the O flag in the announcement: dnsmasq's `ra-stateless`), or
+  for an address too (stateful, the M flag: dnsmasq's `slaac` mode with a
+  range, `::1000` to `::1fff` of the home /64, which keeps the A flag so
+  devices without DHCPv6, Android among them, still make their own).
 - **Guarding.** Inbound IPv6 must be refused exactly like IPv4 before any
   device gets a public IPv6 address (RFC 6092, RFC 7084 S-1; the
   gatekeeper's job). This page reads the running rules (`nft -j list
@@ -50,7 +68,8 @@ internet", so no device tries IPv6 to the internet and waits for nothing.
   (architecture A23). While it is not, turning IPv6 on is refused when the
   home network has public IPv6 addresses (put there by hand, or by
   NetworkManager's `ipv6.method shared`), and the checklist's S-1 line says
-  "not met". Prefix delegation, when it is written, keeps the same rule.
+  "not met". A public prefix from the uplink (prefix delegation) is refused
+  by the same rule until the gatekeeper runs.
   Local addresses cannot be reached from the internet at all. With the
   gatekeeper on, its table also keeps IPv6 in line on the way out: unique
   local addresses (`fc00::/7`) never cross the uplink, in or out; home
@@ -68,8 +87,9 @@ One way does this job today.
 
 Trade-off: uses the dnsmasq NetworkManager already runs for the home
 network, with nothing to install, and announces exactly what this page
-shows; it needs the home network in shared mode, every change restarts the
-home network, and it cannot yet ask the uplink for a public prefix.
+shows (a public prefix from the uplink through NetworkManager's own
+announcements); it needs the home network in shared mode, and every change
+restarts the home network.
 
 The home profile (`wick-lan`) gets the prefix's first address with
 `ipv6.method manual`, and NetworkManager's dnsmasq announces it from one file
@@ -86,7 +106,16 @@ dhcp-option=option6:dns-server,[fd4a:7f13:c290::1]
 `constructor:br-wick` takes the prefix from the bridge's own address,
 `ra-only` means devices make their own addresses, 2700 is the lifetime in
 seconds, and `ra-param` sets one announcement every 600 s with a router
-lifetime of 0.
+lifetime of 0. With "Also answer DHCPv6" the range line becomes
+`dhcp-range=::,constructor:br-wick,ra-stateless,64,2700` (name server only)
+or `dhcp-range=::1000,::1fff,constructor:br-wick,slaac,64,2700`
+(addresses too).
+
+With "Public prefix from the uplink" the home profile gets
+`ipv6.method shared` instead of `manual` (the local prefix's address stays
+in `ipv6.addresses`), and the file keeps only the name lookup line
+(`listen-address`): NetworkManager announces, and two announcers on one
+network would contradict each other.
 
 The last two lines make name lookup work over IPv6 too, in step with IPv4:
 NetworkManager starts dnsmasq listening on the bridge's IPv4 address only,
@@ -104,16 +133,34 @@ shows both addresses.
   is chosen.
 - Its own setting: the home profile's name (`wick-lan`), in `ipv6.json` under
   `way_settings`.
-- It cannot: ask the uplink for a prefix, or announce "this prefix is gone"
-  when the local prefix changes (RFC 7084 L-13): devices drop old addresses
-  when they expire. Whether dnsmasq also names itself as a name server in the
+- It cannot: announce "this prefix is gone" when the local prefix changes
+  (RFC 7084 L-13): devices drop old addresses when they expire; or answer
+  DHCPv6 next to a delegated prefix (NetworkManager runs no DHCPv6 server
+  for shared IPv6). Whether dnsmasq also names itself as a name server in the
   announcements is unverified on the board; names keep working over IPv4.
+
+### Not built, with the reasons
+
+- **IPv6 through a tunnel over IPv4** (6in4 to a tunnel broker, RFC 4213;
+  6rd from the provider, RFC 5969). 6in4 needs a public IPv4 address that IP
+  protocol 41 reaches; the board sits behind the hotel's address sharing,
+  so it could never be tried here. NetworkManager has the tunnel
+  (`ip-tunnel` mode `sit`) but nothing that keeps a broker's endpoint up to
+  date, and no 6rd at all. Designed: an `ip-tunnel` `sit` way of this job,
+  once a router with a public IPv4 address can test it.
+- **Prefix translation** (NPTv6, RFC 6296, which is Experimental) and NAT66.
+  With a delegated prefix every device has its own address, as RFC 7084
+  asks. The one case it would help, an uplink that gives the router an
+  address but no prefix, means sharing the home's local (`fd..`) addresses
+  out; the gatekeeper keeps local addresses off the uplink on purpose (RFC
+  6092 REC-7), so that needs a decision first.
 
 ## What this page shows
 
 - **IPv6 at home now**: on or off, the local prefix (or the one offered),
   the home network's /64, the router's IPv6 addresses on the bridge, the
-  bridge and NetworkManager's IPv6 method.
+  bridge, NetworkManager's IPv6 method, whether a public prefix is asked
+  for, and the DHCPv6 server's mode.
 - **IPv6 from the uplink**: whether the uplink has IPv6 of its own. On the
   board: "the uplink offers no IPv6 prefix".
 - **What RFC 7084 asks of a home router**: each requirement this job touches,
@@ -137,6 +184,26 @@ random when wickd first looked. Keep it: devices, names and rules remember
 it. Type another only to keep the one an old router used, like
 `fd4a:7f13:c290::/48`. It may not overlap Tailscale's range
 (`fd7a:115c:a1e0::/48`) or any other network. Expert note: ULA /48, RFC 4193.
+
+### Public prefix from the uplink
+
+When on, the router asks the uplink for a public IPv6 prefix and hands a
+/64 of it to the home network, so devices reach the internet over IPv6.
+Refused while wick's gatekeeper is not running: public addresses can be
+reached from the whole internet. With no IPv6 on the uplink nothing
+arrives, and devices keep the local prefix. Expert note: DHCPv6 prefix
+delegation (IA_PD, RFC 7084 WPD-1) through NetworkManager's
+`ipv6.method shared`.
+
+### Also answer DHCPv6
+
+What the router answers devices that ask over DHCPv6: "No: announcements
+only" (devices make their own addresses and learn the name server from the
+announcement), "Name server only (stateless)", or "Addresses too
+(stateful)", from `::1000` to `::1fff` of the home /64, while devices
+without DHCPv6 still make their own. Not with a public prefix from the
+uplink (NetworkManager runs no DHCPv6 server then). Expert note: RFC 7084
+L-8, dnsmasq `ra-stateless` or `slaac` with a range.
 
 ### Time between announcements
 
@@ -164,6 +231,10 @@ Turning IPv6 on, one step, **high impact**:
 5. `nmcli connection up wick-lan`;
 6. `systemctl restart hostapd@wlp3s0.service`.
 
+With a public prefix from the uplink, step 4 is
+`nmcli connection modify wick-lan ipv6.method shared ipv6.addresses fd4a:7f13:c290::1/64`,
+and the file of steps 1 and 3 holds only the `listen-address` line.
+
 Turning it off: remove the announcement file,
 `nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses ''`,
 then steps 5 and 6.
@@ -177,8 +248,12 @@ while IPv6 is off runs nothing.
 
 ## Safety notes
 
-- Announcements never offer this router as an IPv6 road to the internet (a
-  router lifetime of 0), so devices never wait on a road that is not there.
+- Announcements from dnsmasq never offer this router as an IPv6 road to the
+  internet (a router lifetime of 0), so devices never wait on a road that is
+  not there. With a public prefix from the uplink, NetworkManager announces
+  instead, and does offer it (900 s): that is what a delegated prefix is
+  for; whether it waits for the prefix is to be confirmed on a line with
+  IPv6.
 - The local prefix is random and kept: a guessable or changing one would
   collide with other sites and break every rule that names it.
 - Turning IPv6 on with public addresses would expose devices unless inbound
@@ -200,6 +275,15 @@ while IPv6 is off runs nothing.
 - RFC 9096, CE router reaction to renumbering: §3.4 (LAN-side option
   lifetimes, L-16), §4 (ND_PREFERRED_LIMIT 2700 s, ND_VALID_LIMIT 5400 s):
   https://www.rfc-editor.org/rfc/rfc9096.html
-- RFC 9915, DHCPv6: https://www.rfc-editor.org/rfc/rfc9915.html
-- dnsmasq manual (`enable-ra`, `dhcp-range` with `constructor:` and `ra-only`, `ra-param`): https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html
+- RFC 9915, DHCPv6 (IA_PD for prefix delegation): https://www.rfc-editor.org/rfc/rfc9915.html
+- RFC 7084 §4.2 (WPD-1) and §4.3 (L-8, the LAN's DHCPv6 server).
+- dnsmasq manual (`enable-ra`, `dhcp-range` with `constructor:`, `ra-only`,
+  `ra-stateless` and `slaac`, `ra-param`; "By default, the managed address
+  bits are set, and the use SLAAC bit is reset"): https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html
+- NetworkManager 1.46 nm-settings-nmcli(5), "ipv6 setting": `method shared`
+  ("requests a prefix from an upstream DHCPv6 server, assigns an address to
+  the interface, and announces the prefix") and `dhcp-pd-hint` (since 1.44):
+  https://networkmanager.dev/docs/api/1.46.0/nm-settings-nmcli.html
+- RFC 4213 (6in4), RFC 5969 (6rd) and RFC 6296 (NPTv6, Experimental): not
+  built, for the reasons above.
 - The research notes behind this chapter: `docs/research/networking-sources.md`, sections 1 and 5.
