@@ -4,9 +4,12 @@
 //! A number on its own says little: "the name lookup took 12 ms" is good news
 //! until you learn that one lookup in a hundred takes two seconds. The monitor
 //! reads each number every so often and keeps the readings in a [`History`].
-//! From it a page shows the usual value (p50), the bad moments (p95, p99), the
-//! worst one, and how many times nothing could be read at all, which is its
-//! own kind of bad news. [`Summary::of`] does the same for readings kept
+//! From it a page shows the usual value (p50), the bad moments, the worst
+//! one, and how many times nothing could be read at all, which is its own
+//! kind of bad news. Which end is bad depends on the number ([`Better`]):
+//! for an answer time the bad moments are the high readings (p95, p99, the
+//! highest); for a signal, a link rate or a speed they are the low ones
+//! (p5, p1, the lowest). [`Summary::of`] does the same for readings kept
 //! elsewhere (the health checks keep their own, with what each check said).
 //!
 //! A history holds at most the number of readings it was made with; when it is
@@ -53,10 +56,42 @@ pub struct Summary {
     pub p50: Option<u64>,
     /// 95 in 100 readings are at or below it.
     pub p95: Option<u64>,
-    /// 99 in 100 readings are at or below it: the bad moments.
+    /// 99 in 100 readings are at or below it: the bad moments of a number
+    /// where lower is better.
     pub p99: Option<u64>,
     /// The highest reading.
     pub highest: Option<u64>,
+    /// 5 in 100 readings are at or below it.
+    #[serde(default)]
+    pub p5: Option<u64>,
+    /// 1 in 100 readings are at or below it: the bad moments of a number
+    /// where higher is better.
+    #[serde(default)]
+    pub p1: Option<u64>,
+    /// The lowest reading.
+    #[serde(default)]
+    pub lowest: Option<u64>,
+}
+
+/// Which way a number is good: it says which end of its readings holds the
+/// bad moments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Better {
+    /// Lower is better: an answer time, a count of errors. The bad moments
+    /// are the high readings.
+    Lower,
+    /// Higher is better: a signal, a link rate, a speed. The bad moments
+    /// are the low readings.
+    Higher,
+}
+
+/// The bad end of a summary, for one direction: 1 in 20 and 1 in 100
+/// readings are this bad or worse, and the worst reading.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tail {
+    pub one_in_20: Option<u64>,
+    pub one_in_100: Option<u64>,
+    pub worst: Option<u64>,
 }
 
 impl Summary {
@@ -78,6 +113,18 @@ impl Summary {
             p95: percentile(&values, 95),
             p99: percentile(&values, 99),
             highest: values.last().copied(),
+            p5: percentile(&values, 5),
+            p1: percentile(&values, 1),
+            lowest: values.first().copied(),
+        }
+    }
+
+    /// The bad end for a number that is better `better`: p95, p99 and the
+    /// highest when lower is better; p5, p1 and the lowest when higher is.
+    pub fn tail(&self, better: Better) -> Tail {
+        match better {
+            Better::Lower => Tail { one_in_20: self.p95, one_in_100: self.p99, worst: self.highest },
+            Better::Higher => Tail { one_in_20: self.p5, one_in_100: self.p1, worst: self.lowest },
         }
     }
 }
@@ -140,6 +187,23 @@ mod tests {
         assert_eq!((s.p50, s.p95, s.p99, s.highest), (Some(12), Some(12), Some(12), Some(2000)));
         lookups.push(100, Some(2000));
         assert_eq!(lookups.summary(0).p99, Some(2000), "two bad readings in 101 reach p99");
+    }
+
+    #[test]
+    fn the_low_tail_is_where_a_higher_is_better_number_goes_wrong() {
+        let mut rate = History::new(100);
+        for second in 0..99 {
+            rate.push(second, Some(270));
+        }
+        rate.push(99, Some(54));
+        let s = rate.summary(0);
+        assert_eq!((s.p1, s.p5, s.lowest), (Some(54), Some(270), Some(54)));
+        assert_eq!(s.tail(Better::Higher), Tail { one_in_20: Some(270), one_in_100: Some(54), worst: Some(54) });
+        assert_eq!(s.tail(Better::Lower), Tail { one_in_20: Some(270), one_in_100: Some(270), worst: Some(270) });
+        let v: Vec<Option<u64>> = (1..=100).map(Some).collect();
+        let s = Summary::of(v);
+        assert_eq!((s.p1, s.p5, s.p95, s.p99, s.lowest, s.highest), (Some(1), Some(5), Some(95), Some(99), Some(1), Some(100)));
+        assert_eq!(Summary::of([None]).tail(Better::Higher), Tail::default());
     }
 
     #[test]
