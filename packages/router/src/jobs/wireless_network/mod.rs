@@ -92,8 +92,8 @@ pub const CHANNELS_5: &[u32] =
 /// `iw reg get` on the board lists them.
 pub const RADAR_CHANNELS: std::ops::RangeInclusive<u32> = 52..=144;
 
-/// The longest network name, in bytes (IEEE 802.11: an SSID is 0 to 32 octets).
-pub const SSID_MOST_BYTES: usize = 32;
+/// The longest network name, in bytes (`net.rs`).
+pub use crate::net::SSID_MOST_BYTES;
 
 /// The channel widths this job offers, in MHz.
 pub const WIDTHS_MHZ: [u32; 3] = [20, 40, 80];
@@ -123,41 +123,8 @@ pub const RADIUS_SECRET_CHARS: std::ops::RangeInclusive<usize> = 16..=128;
 /// The job.
 pub struct WirelessNetwork;
 
-/// A network name (SSID): at most [`SSID_MOST_BYTES`] bytes and no control
-/// characters, so it can never start a new line in a settings file. It may
-/// be empty only until the owner sets one; [`Job::check`] refuses that.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Ssid(String);
-
-impl Ssid {
-    pub fn parse(text: &str) -> Result<Ssid, String> {
-        if text.len() > SSID_MOST_BYTES {
-            return Err(format!("The network name can be at most {SSID_MOST_BYTES} bytes long."));
-        }
-        if text.chars().any(|c| c.is_control()) {
-            return Err("The network name cannot contain line breaks or control characters.".into());
-        }
-        Ok(Ssid(text.to_string()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Ssid {
-    type Error = String;
-    fn try_from(text: String) -> Result<Ssid, String> {
-        Ssid::parse(&text)
-    }
-}
-
-impl From<Ssid> for String {
-    fn from(ssid: Ssid) -> String {
-        ssid.0
-    }
-}
+/// A network name (SSID): the one SSID type, in `net.rs` (round-3 CD3-13).
+pub use crate::net::Ssid;
 
 /// What the owner wants. Stored as `wireless-network.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

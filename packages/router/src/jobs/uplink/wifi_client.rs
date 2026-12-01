@@ -50,7 +50,7 @@ use super::{
     check_look, default_route_devices, ipv4_group, is_uuid, notice, profile_matches, see_interface, see_ports, see_tethers,
     settings_from_profile, tether_looks, Seen, Settings, Uplink, BRING_UP, JOIN_SECONDS, PROFILE_FIELDS, READ_DRIVER, READ_PROFILE, RELOAD,
 };
-use crate::net::IfName;
+use crate::net::{IfName, Ssid, SSID_MOST_BYTES};
 use crate::programs::keyfile::{self, Keyfile};
 use crate::programs::nmcli::is_safe_profile_name;
 use crate::programs::nmcli::{self, Profile};
@@ -59,9 +59,6 @@ use crate::programs::{curl, ip, iw};
 
 /// NetworkManager's name for a Wi-Fi profile's type.
 const WIFI: &str = "802-11-wireless";
-
-/// The longest Wi-Fi network name, in bytes (IEEE 802.11: 0 to 32 octets).
-const NAME_MOST_BYTES: usize = 32;
 
 pub const WAY: WayAbout = WayAbout {
     job: "uplink",
@@ -142,49 +139,6 @@ impl Security {
     }
 }
 
-/// The name of the network to join, an SSID (the same idea as the wireless
-/// network's `Ssid`), narrowed to what NetworkManager's keyfile reads back
-/// exactly as written: 1 to 32 bytes of plain printable ASCII, without `\`
-/// or `;` (it treats them specially in that field) and without a space at
-/// either end. Once the one SSID type lives in `net.rs` (round-3 judging,
-/// CD3-13; asked of its owner), this becomes its keyfile constructor.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct KeyfileSsid(String);
-
-impl KeyfileSsid {
-    pub fn parse(text: &str) -> Result<KeyfileSsid, String> {
-        let plain = text.bytes().all(|b| (0x20..0x7f).contains(&b) && b != b'\\' && b != b';');
-        if text.is_empty() || text.len() > NAME_MOST_BYTES || !plain || text.starts_with(' ') || text.ends_with(' ') {
-            return Err(format!(
-                "The Wi-Fi network's name must be 1 to {NAME_MOST_BYTES} plain characters (letters, digits, spaces and punctuation except \\ and ;), not starting or ending with a space."
-            ));
-        }
-        Ok(KeyfileSsid(text.to_string()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for KeyfileSsid {
-    type Error = String;
-    fn try_from(text: String) -> Result<KeyfileSsid, String> {
-        if text.is_empty() {
-            Ok(KeyfileSsid::default())
-        } else {
-            KeyfileSsid::parse(&text)
-        }
-    }
-}
-
-impl From<KeyfileSsid> for String {
-    fn from(name: KeyfileSsid) -> String {
-        name.0
-    }
-}
-
 /// This way's own settings. Stored in `uplink.json` under `way_settings`
 /// (owner-only: it holds the password).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +151,7 @@ pub struct Own {
     #[serde(default, skip_serializing_if = "IfName::is_empty")]
     pub interface: IfName,
     /// The network to join.
-    pub network: KeyfileSsid,
+    pub network: Ssid,
     pub security: Security,
     /// Its password; empty when wickd does not know it.
     pub password: Passphrase,
@@ -312,7 +266,7 @@ impl Way<Uplink> for WifiClient {
         let own = Own {
             profile: facts.profile.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
             interface: facts.interface.as_deref().and_then(|i| IfName::parse(i).ok()).unwrap_or_default(),
-            network: KeyfileSsid::parse(&get("802-11-wireless.ssid")).unwrap_or_default(),
+            network: Ssid::parse_for_keyfile(&get("802-11-wireless.ssid")).unwrap_or_default(),
             security: Security::from_key_mgmt(&get("802-11-wireless-security.key-mgmt")),
             password: Passphrase::default(),
             password_typed: false,
@@ -327,7 +281,7 @@ impl Way<Uplink> for WifiClient {
                 "Wi-Fi network to join",
                 "SSID (station / client mode)",
                 "The name of the other Wi-Fi network, exactly as a phone shows it: the hotel's, the café's, your phone's hotspot.",
-                FieldKind::Text { max_len: NAME_MOST_BYTES },
+                FieldKind::Text { max_len: SSID_MOST_BYTES },
                 own.network.as_str(),
             ),
             Field::new(
@@ -358,7 +312,7 @@ impl Way<Uplink> for WifiClient {
     fn take(&self, own: &mut Own, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
         if let Some(name) = changes.get("wifi_network") {
-            match KeyfileSsid::parse(name) {
+            match Ssid::parse_for_keyfile(name) {
                 Ok(name) => own.network = name,
                 Err(why) => problems.push(Problem::about("wifi_network", why)),
             }
@@ -390,6 +344,9 @@ impl Way<Uplink> for WifiClient {
             problems.push(Problem::general(format!(
                 "{interface} is the home Wi-Fi's access point; joining another network needs a second radio."
             )));
+        }
+        if !own.network.as_str().is_empty() && !own.network.fits_a_keyfile() {
+            problems.push(Problem::about("wifi_network", Ssid::parse_for_keyfile(own.network.as_str()).err().unwrap_or_default()));
         }
         let profile = facts.profile.as_ref().map_or(NEW_PROFILE.to_string(), |p| p.name.clone());
         if !is_safe_profile_name(&profile) {
@@ -652,9 +609,10 @@ mod tests {
     #[test]
     fn a_name_that_could_break_the_file_is_refused() {
         for bad in ["Cafe;x", "a\\b", " lead", "", &"x".repeat(33), "Café"] {
-            assert!(KeyfileSsid::parse(bad).is_err(), "{bad:?}");
+            assert!(Ssid::parse_for_keyfile(bad).is_err(), "{bad:?}");
         }
-        assert!(KeyfileSsid::parse("Hotel-Guest 5G").is_ok());
+        assert!(Ssid::parse_for_keyfile("Hotel-Guest 5G").is_ok());
+        assert!(Ssid::parse("Café;x").is_ok_and(|kept| !kept.fits_a_keyfile()), "a name a radio may send, but no keyfile keeps");
     }
 
     #[test]
