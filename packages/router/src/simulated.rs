@@ -297,6 +297,11 @@ impl Simulated {
             ("resolvectl", ["query", "--legend=no", "--", name]) => {
                 Some(format!("{name}: {SHOWCASE_ANSWER}                      -- link: wlx020000000a90\n"))
             }
+            // The blocklist's summary when lists of the owner's own are
+            // named: none downloaded on the showcase board (round-4 F-31).
+            ("/usr/local/bin/wickd", ["blocklist-summary", ..]) => {
+                Some("built exact none\nbuilt exact6 none\nbuilt wildcard none\nkept 0\n".into())
+            }
             _ => None,
         }
     }
