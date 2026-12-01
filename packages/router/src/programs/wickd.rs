@@ -45,12 +45,11 @@ use wick_core::{Allow, Command};
 
 use crate::net::Mac;
 
-/// Where the units install wickd (`server/systemd/*.service`).
-
 /// The health checks' latest results, written by wickd's health tick
 /// (`server/src/health.rs`); shape: the health checks job's `StateFile`.
 pub const HEALTH_RESULTS: &str = "/var/lib/wick/health/state.json";
 
+/// Where the units install wickd (`server/systemd/*.service`).
 pub const PATH: &str = "/usr/local/bin/wickd";
 
 /// The version and the commit this wickd was built from, as `0.1.0 (commit
