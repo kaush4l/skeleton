@@ -479,7 +479,7 @@ details". Every field has plain `help` (shown behind its `?`) and an `expert` no
 | `Number { min, max, unit }` | whole numbers | in range |
 | `Choice { options }` | one of a list | one of the options |
 | `Toggle` | on/off | becomes `on` or `off` |
-| `Lines { example, max_lines }` | lists, one per line | line count, no control characters |
+| `Lines { example, max_lines }` | lists, one per line | line count, each line at most 4,096 bytes (`LONGEST_LIST_LINE`), no control characters |
 
 Basic fields are what most people change; advanced ones are fine tuning and parameters. Labels
 must match the `### <label>` headings in your guide exactly (section 12).
