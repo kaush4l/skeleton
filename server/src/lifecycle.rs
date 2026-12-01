@@ -181,6 +181,8 @@ pub struct Rules {
     pub mode: Mode,
     pub keep_window: Duration,
     pub plan_lifetime: Duration,
+    /// The most plans each asker (the owner, each agent token, the clock,
+    /// boot) keeps; the asker's oldest is forgotten first (SEC-7).
     pub most_plans: usize,
     pub look_cache: Duration,
     pub agent_autonomy: Autonomy,
@@ -821,11 +823,16 @@ impl Lifecycle {
             hidden,
             made: now,
         });
+        // Past the limit, this asker's own oldest plans are forgotten, never
+        // another's: an agent's imports cannot push out the owner's open
+        // plan, or one waiting for the owner's approval (SEC-7).
         let most = self.rules.most_plans.max(1);
-        if self.plans.len() > most {
-            let extra = self.plans.len() - most;
-            self.plans.drain(..extra);
-        }
+        let mut extra = self.plans.iter().filter(|p| p.by == by).count().saturating_sub(most);
+        self.plans.retain(|p| {
+            let forget = extra > 0 && p.by == by;
+            extra -= usize::from(forget);
+            !forget
+        });
         Ok(plan_id)
     }
 
@@ -2353,5 +2360,20 @@ mod tests {
             }
         }
         assert!(tried > 0, "the simulated board draws fields of a way beside the active one");
+    }
+
+    /// SEC-7: past the limit, an asker's own oldest plans are forgotten,
+    /// never another's: an agent's many proposals leave the owner's open
+    /// plan in place.
+    #[test]
+    fn many_proposals_of_an_agent_leave_the_owners_plan_in_place() {
+        let mut t = start("per-asker", Mode::Observe, Simulated::new());
+        let owners = propose_channel(&mut t, Actor::Owner);
+        let ids: Vec<String> = t.life.concepts().iter().map(|c| c.about().id.to_string()).collect();
+        assert!(ids.len() > t.life.rules.most_plans, "more jobs than plans kept, so one plan per job is not the bound here");
+        for id in ids.iter().cycle().take(40) {
+            let _ = t.life.propose(id, &[], AGENT, secs(2));
+        }
+        assert!(t.life.plan(&owners).is_some(), "the owner's plan is still there");
     }
 }
