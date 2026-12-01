@@ -286,9 +286,10 @@ pub struct TypeStep {
 pub struct TypeScale {
     /// A page's title (h1).
     pub large_title: TypeStep,
-    /// A chapter heading in the guide.
+    /// A card's name (its h2, or the link to its job), a chapter in the
+    /// guide, a number in a tile.
     pub title: TypeStep,
-    /// A card's heading (h2).
+    /// A heading inside a card, under its name.
     pub headline: TypeStep,
     /// Reading text. A little larger on a phone, so a phone never zooms
     /// into a text box (it does below 16 px).
@@ -312,12 +313,12 @@ pub const SIZES: Sizes = Sizes {
     touch: 44.0,
     sidebar: 248.0,
     text: TypeScale {
-        large_title: TypeStep { size: Span { phone: 28.0, wide: 34.0 }, leading: 1.12, tracking: -0.01, weight: 700 },
-        title: TypeStep { size: Span { phone: 20.0, wide: 22.0 }, leading: 1.25, tracking: -0.016, weight: 650 },
+        large_title: TypeStep { size: Span { phone: 28.0, wide: 34.0 }, leading: 1.12, tracking: -0.022, weight: 700 },
+        title: TypeStep { size: Span { phone: 20.0, wide: 22.0 }, leading: 1.25, tracking: -0.016, weight: 600 },
         headline: TypeStep { size: Span { phone: 17.0, wide: 17.0 }, leading: 1.3, tracking: -0.012, weight: 600 },
         body: TypeStep { size: Span { phone: 16.0, wide: 15.0 }, leading: 1.5, tracking: -0.006, weight: 400 },
         footnote: TypeStep { size: Span { phone: 13.5, wide: 13.0 }, leading: 1.45, tracking: 0.0, weight: 400 },
-        caption: TypeStep { size: Span { phone: 12.0, wide: 12.0 }, leading: 1.3, tracking: 0.012, weight: 550 },
+        caption: TypeStep { size: Span { phone: 12.0, wide: 12.0 }, leading: 1.3, tracking: 0.012, weight: 500 },
     },
 };
 
@@ -656,6 +657,21 @@ mod tests {
                 assert!(ratio >= TEXT_CONTRAST, "{} {name} badge on {}: {ratio:.2}", theme.name.label(), pill.hex());
             }
         }
+    }
+
+    /// UX-8: one type scale: six steps, four weights, and letters drawn a
+    /// little closer as the size grows.
+    #[test]
+    fn one_type_scale_with_four_weights_and_tracking_falling_as_size_grows() {
+        let t = &LIGHT.size.text;
+        let steps = [t.large_title, t.title, t.headline, t.body, t.footnote, t.caption];
+        for step in steps {
+            assert!([400, 500, 600, 700].contains(&step.weight), "weight {}", step.weight);
+        }
+        for pair in steps.windows(2) {
+            assert!(pair[0].size.wide > pair[1].size.wide && pair[0].tracking < pair[1].tracking, "{pair:?}");
+        }
+        assert!((t.large_title.tracking + 0.022).abs() < 1e-6 && (t.caption.tracking - 0.012).abs() < 1e-6);
     }
 
     /// UX-14: a sheet dims the page more by night, is rounder than a bar,

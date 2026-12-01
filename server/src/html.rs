@@ -2303,6 +2303,35 @@ mod tests {
         assert!(rules_for("table.pairs > tbody > tr > :nth-child(2)").replace(' ', "").contains("font-size:var(--caption)"));
     }
 
+    /// UX-8: every size on the page is a step of the scale (no size worked
+    /// out from another), every weight one of four; a card's name is the
+    /// 22 / 20 step and a heading under a card's name 17; small text sets
+    /// its own tracking instead of inheriting the body's.
+    #[test]
+    fn one_type_scale_is_used() {
+        let css = minify(STYLE);
+        for off in [
+            "font-weight: 650",
+            "font-weight: 550",
+            "calc(var(--heading) *",
+            "calc(var(--title) *",
+            "calc(var(--body) *",
+            "1.06em",
+            ".95em",
+            "14px/1",
+            "font-size: 14px",
+        ] {
+            assert!(!css.contains(off), "{off}");
+        }
+        assert!(rules_for("h2").contains("font-size: var(--heading-lg)"));
+        assert!(rules_for(".card > .row:first-child > a:first-child:not(.button)").contains("font-size: var(--heading-lg)"));
+        assert!(rules_for(".card:has(> .row:first-child > a:first-child:not(.button)) > h2").contains("font-size: var(--heading)"));
+        for small in ["thead th", "dl.metrics dt", ".guide table"] {
+            assert!(rules_for(small).contains("letter-spacing: var(--small-tracking)"), "{small}");
+        }
+        assert!(rules_for("samp").contains("font-size: .92em"), "mono at .92 of its line");
+    }
+
     /// UX-5: the bar floats with the same gap all round, its ends on the
     /// cards' edges, and never cuts a tool: where room is short a mode badge
     /// is one word, its sentence kept for screen readers and in its title.

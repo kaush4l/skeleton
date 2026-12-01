@@ -170,18 +170,19 @@ h1 {
   font-weight: var(--title-weight);
   margin: 6px 2px 2px;
 }
+/* A card's name: the 22 / 20 step; a heading inside a card: 17. */
 h2 {
-  font-size: calc(var(--heading) * 1.18);
-  line-height: var(--heading-leading);
-  letter-spacing: var(--heading-tracking);
-  font-weight: var(--heading-weight);
+  font-size: var(--heading-lg);
+  line-height: var(--heading-lg-leading);
+  letter-spacing: var(--heading-lg-tracking);
+  font-weight: var(--heading-lg-weight);
 }
 h3 { font-size: var(--heading-lg); line-height: var(--heading-lg-leading); letter-spacing: var(--heading-lg-tracking); font-weight: var(--heading-lg-weight); margin: 22px 0 6px }
 h4 { font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600; margin: 18px 0 4px }
 h5 { font-size: var(--body); font-weight: 600; margin: 14px 0 2px }
 p { margin: 0; text-wrap: pretty }
 .muted, small { color: var(--muted); font-size: var(--small); line-height: var(--small-leading); letter-spacing: var(--small-tracking) }
-strong { font-weight: 650 }
+strong { font-weight: 600 }
 /* A long word breaks only where it would overflow; it never lets a column
    shrink to one letter (break-word, not anywhere). */
 h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:break-word}
@@ -198,7 +199,9 @@ a {
 }
 a:hover { text-decoration-color: currentColor }
 
-code, pre, kbd, samp { font-family: var(--font-mono); font-size: .9em; letter-spacing: 0 }
+code, pre, kbd, samp { font-family: var(--font-mono); font-size: .92em; letter-spacing: 0 }
+/* In small print, code is the caption step (.92 of 13 is 12). */
+:is(.muted, small) code { font-size: var(--caption) }
 code { padding: .08em .36em; border-radius: 6px; background: rgb(var(--text-rgb) / .065) }
 pre {
   margin: 0;
@@ -208,7 +211,7 @@ pre {
   box-shadow: inset 0 0 0 1px var(--hairline);
   overflow-x: auto;
   font-size: var(--small);
-  line-height: 1.55;
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
   tab-size: 4;
@@ -285,9 +288,9 @@ header.top::before { background: var(--bar-rim) }
   min-height: 36px;
   color: var(--text);
   text-decoration: none;
-  font-weight: 700;
-  font-size: 1.06em;
-  letter-spacing: -0.018em;
+  font-weight: 600;
+  font-size: var(--heading);
+  letter-spacing: var(--heading-tracking);
   justify-self: start;
 }
 /* The mark: a lit dot with two rings of signal, on a small glass tile. */
@@ -607,9 +610,9 @@ nav.menu.tabs { display: grid; gap: 10px; justify-items: start }
   backdrop-filter: var(--bar-filter);
   box-shadow: inset 0 0 0 1px var(--bar-edge);
 }
-.subtabs a { min-height: 34px; padding: 0 12px; color: var(--accent); font-size: .95em }
-.subtabs li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--accent); font-weight: 650; view-transition-name: wick-subtab }
-nav.menu ul.parts { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 0 4px; font-size: var(--small) }
+.subtabs a { min-height: 34px; padding: 0 12px; color: var(--accent); font-size: var(--small); letter-spacing: var(--small-tracking) }
+.subtabs li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--accent); font-weight: 600; view-transition-name: wick-subtab }
+nav.menu ul.parts { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 0 4px; font-size: var(--small); letter-spacing: var(--small-tracking) }
 nav.menu.tabs ul.parts { border-radius: 18px; padding: 3px }
 nav.menu ul.parts a { display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border-radius: 999px; color: var(--accent) }
 
@@ -635,11 +638,11 @@ nav.sidebar summary, nav.simple summary {
   min-height: 38px;
   padding: 0 10px;
   border-radius: 12px;
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
   user-select: none;
 }
-nav.sidebar summary { font-size: var(--small); color: var(--muted); letter-spacing: .01em }
+nav.sidebar summary { font-size: var(--small); color: var(--muted); letter-spacing: var(--small-tracking) }
 nav.sidebar li > a {
   display: flex;
   align-items: center;
@@ -649,7 +652,7 @@ nav.sidebar li > a {
   color: var(--text);
   transition: background-color var(--hover-ms) var(--ease-out);
 }
-nav.sidebar li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--current); font-weight: 650; view-transition-name: wick-side }
+nav.sidebar li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--current); font-weight: 600; view-transition-name: wick-side }
 nav.sidebar ul.parts { display: grid; gap: 0; padding: 2px 0 4px 14px }
 nav.sidebar ul.parts a { min-height: 32px; padding: 0 10px }
 nav.sidebar ul.after, nav.simple ul.after { margin-top: 6px; padding: 6px 0 0; border-top: 1px solid var(--hairline) }
@@ -790,12 +793,15 @@ details[open]::details-content { block-size: auto }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--heading);
-  font-weight: var(--heading-weight);
-  letter-spacing: var(--heading-tracking);
+  font-size: var(--heading-lg);
+  line-height: var(--heading-lg-leading);
+  font-weight: var(--heading-lg-weight);
+  letter-spacing: var(--heading-lg-tracking);
   color: var(--text);
   text-decoration: none;
 }
+/* Under a card's name, the card's own heading is a heading inside it. */
+.card:has(> .row:first-child > a:first-child:not(.button)) > h2 { font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking) }
 .card > .row:first-child > a:first-child:not(.button)::after {
   content: "";
   width: 7px;
@@ -829,7 +835,7 @@ details[open]::details-content { block-size: auto }
   .card:has(> .card + .card) > :not(.card) { grid-column: 1 / -1 }
 }
 .card > .row:first-child:has(> h2) { row-gap: 2px }
-.card .card h2, .card h3 { font-size: var(--heading) }
+.card .card h2, .card h3 { font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking) }
 
 /* Folding parts of a card ("All 12 options"). */
 details.fold { border-top: 1px solid var(--hairline); margin-top: 2px }
@@ -840,7 +846,7 @@ details.fold[open] > summary { margin-bottom: 4px }
 .column > details.fold { margin-top: 0 }
 .column > details.fold + details.fold { margin-top: calc(-1 * var(--gap-md)) }
 .column > details.fold:last-child { border-bottom: 1px solid var(--hairline) }
-.column > details.fold > summary { min-height: 48px; padding-inline: 2px; color: var(--text); font-size: var(--heading); font-weight: 600 }
+.column > details.fold > summary { min-height: 48px; padding-inline: 2px; color: var(--text); font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600 }
 .column > details.fold > summary::before { color: var(--muted) }
 .column > details.fold[open] > .card { margin-bottom: var(--gap-md) }
 
@@ -864,14 +870,14 @@ dl.metrics .metric {
   background: var(--tile-fill);
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
-dl.metrics dt { font-size: var(--small); font-weight: 600; color: var(--text); line-height: 1.3 }
+dl.metrics dt { font-size: var(--small); font-weight: 600; color: var(--text); line-height: 1.3; letter-spacing: var(--small-tracking) }
 dl.metrics dt small { display: block; font-size: var(--caption); font-weight: 400; letter-spacing: var(--caption-tracking); color: var(--muted) }
 dl.metrics dd {
   margin: 0;
-  font-size: calc(var(--heading) * 1.25);
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
+  font-size: var(--heading-lg);
+  font-weight: var(--heading-lg-weight);
+  letter-spacing: var(--heading-lg-tracking);
+  line-height: var(--heading-lg-leading);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -963,6 +969,7 @@ td :is(button, .button) {
   margin-inline: -8px;
   font-size: var(--small);
   font-weight: 500;
+  letter-spacing: var(--small-tracking);
   color: var(--accent);
   background: none;
   box-shadow: none;
@@ -1001,7 +1008,7 @@ form .actions > button { flex: 1 1 100%; min-height: 48px }
 .field.is-toggle > .switch { grid-row: 1; grid-column: 2 }
 
 /* An error: a dot, then small words in red. */
-.field .problem { display: grid; grid-template-columns: 6px minmax(0, 1fr); column-gap: 8px; color: var(--problem); font-size: var(--small); line-height: var(--small-leading) }
+.field .problem { display: grid; grid-template-columns: 6px minmax(0, 1fr); column-gap: 8px; color: var(--problem); font-size: var(--small); line-height: var(--small-leading); letter-spacing: var(--small-tracking) }
 .field .problem::before { content: ""; width: 6px; height: 6px; margin-top: calc(var(--small-leading) * .5em - 3px); border-radius: 50%; background: currentColor }
 
 input:not([type=checkbox], [type=radio], [type=hidden], [type=file]), select, textarea {
@@ -1033,7 +1040,7 @@ textarea {
   max-height: 32em;
   font-family: var(--font-mono);
   font-size: var(--small);
-  line-height: 1.55;
+  line-height: 1.5;
   resize: vertical;
 }
 input[type=file] { font: inherit; max-width: 100% }
@@ -1171,7 +1178,7 @@ input[type=checkbox]:not(.switch), input[type=radio] {
   margin: 0;
   cursor: pointer;
 }
-.segmented label:has(input:checked) { background: light-dark(var(--lens), rgb(255 255 255 / .22)); box-shadow: var(--lens-shadow); font-weight: 650 }
+.segmented label:has(input:checked) { background: light-dark(var(--lens), rgb(255 255 255 / .22)); box-shadow: var(--lens-shadow); font-weight: 600 }
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px }
 .segmented label:active { transform: scale(.97) }
 [aria-invalid=true].segmented { box-shadow: inset 0 0 0 1px var(--problem) }
@@ -1192,7 +1199,7 @@ details.help > summary {
   height: 28px;
   margin-left: auto;
   border-radius: 50%;
-  font: 700 14px/1 var(--font-rounded);
+  font: 700 var(--small)/1 var(--font-rounded);
   color: var(--accent);
   background: rgb(var(--accent-rgb) / .09);
   cursor: pointer;
@@ -1225,7 +1232,7 @@ details.advanced > summary, details.lines > summary, details.fold > summary {
   cursor: pointer;
   user-select: none;
 }
-details.lines > summary { min-height: 40px; font-size: var(--small) }
+details.lines > summary { min-height: 40px; font-size: var(--small); letter-spacing: var(--small-tracking) }
 details.lines textarea { margin-top: 4px }
 
 /* The rows editor: one row per line. */
@@ -1266,7 +1273,8 @@ th:first-child, td:first-child { padding-left: 0 }
 th:last-child, td:last-child { padding-right: 0 }
 thead th {
   font-size: var(--small);
-  font-weight: 650;
+  font-weight: 600;
+  letter-spacing: var(--small-tracking);
   color: var(--text);
   vertical-align: bottom;
   border-bottom-color: rgb(var(--text-rgb) / calc(var(--hairline-alpha) * 1.6));
@@ -1289,7 +1297,7 @@ table.pairs > tbody > tr {
 }
 table.pairs > tbody > tr:last-child { border-bottom: 0 }
 table.pairs > tbody > tr > * { display: block; min-width: 0; padding: 0; border: 0 }
-table.pairs > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption); color: var(--muted) }
+table.pairs > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted) }
 table.pairs > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2 }
 th p, td p { margin: 0 }
 .num { text-align: right }
@@ -1347,6 +1355,7 @@ aside.banners .badge { background: var(--lens) }
   color: var(--text);
   text-decoration: none;
   font-size: var(--small);
+  letter-spacing: var(--small-tracking);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -1361,7 +1370,7 @@ td .row:has(> :is(button, .button, form.inline)) { flex-wrap: nowrap; gap: 12px 
 
 /* The guide: a reading view. */
 
-.guide { max-width: var(--measure); font-size: calc(var(--body) * 1.03); line-height: 1.62 }
+.guide { max-width: var(--measure) }
 .guide > :first-child { margin-top: 0 }
 .guide p + p, .guide p + ul, .guide p + ol, .guide ul + p, .guide ol + p, .guide pre + p, .guide p + pre { margin-top: 10px }
 .guide :is(h3, h4, h5) { scroll-margin-top: calc(var(--sticky-top) + 16px) }
@@ -1370,7 +1379,7 @@ td .row:has(> :is(button, .button, form.inline)) { flex-wrap: nowrap; gap: 12px 
 .guide li + li { margin-top: 5px }
 .guide li::marker { color: var(--muted) }
 .guide .table-wrap { margin-block: 10px }
-.guide table { font-size: var(--small) }
+.guide table { font-size: var(--small); letter-spacing: var(--small-tracking) }
 .guide pre { margin-block: 10px }
 
 /* Live graphs */
@@ -1388,7 +1397,7 @@ svg.graph.channel-map .sent { fill: var(--sent); stroke: var(--sent) }
 svg.graph .base { stroke: var(--control) }
 /* The value of the top line, written at its left. */
 .chart { position: relative; padding-top: 18px }
-.chart .scale { position: absolute; top: 0; left: 0; font-size: var(--caption); color: var(--muted); font-variant-numeric: tabular-nums }
+.chart .scale { position: absolute; top: 0; left: 0; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted); font-variant-numeric: tabular-nums }
 svg.graph .grid { stroke: var(--hairline); stroke-dasharray: 2 5 }
 svg.graph .received { stroke: var(--received); stroke-linejoin: round; stroke-linecap: round }
 svg.graph .sent { stroke: var(--sent); stroke-linejoin: round; stroke-linecap: round }
@@ -1406,7 +1415,7 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
    lines, misses on the floor; the drops
    timeline, lane names and time marks in HTML beside it. */
 figure.history { margin: 4px 0 0; display: grid; gap: 6px }
-figure.history figcaption { font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; text-wrap: pretty }
+figure.history figcaption { font-size: var(--small); letter-spacing: var(--small-tracking); color: var(--muted); font-variant-numeric: tabular-nums; text-wrap: pretty }
 figure.history figcaption strong { color: var(--text); font-weight: 600 }
 svg.history, svg.timeline { display: block; width: 100%; overflow: visible }
 /* The plot is a quiet field, no box; lines keep their width when stretched. */
@@ -1416,7 +1425,7 @@ svg.history .reading { stroke: var(--accent); stroke-width: 1.75; stroke-linejoi
 svg.history .p50 { stroke: var(--muted); stroke-dasharray: 6 4 }
 svg.history .tail { stroke: var(--warning); stroke-dasharray: 2 3 }
 svg.history .missed { fill: var(--problem) }
-div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; font-size: var(--caption); color: var(--muted) }
+div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted) }
 div.timeline ul.lanes { list-style: none; margin: 0; padding: 0 }
 div.timeline li { height: 18px; line-height: 18px; white-space: nowrap }
 div.timeline p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 4px 0 0; font-variant-numeric: tabular-nums }
@@ -1440,7 +1449,7 @@ svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--sent) }
    cards, `tile` to a card; inside, `value`, `unit` and `label`. */
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: 10px }
 .tile { gap: 4px }
-.tile .value { font-size: calc(var(--title) * .9); font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums }
+.tile .value { font-size: var(--heading-lg); font-weight: var(--heading-lg-weight); letter-spacing: var(--heading-lg-tracking); line-height: var(--heading-lg-leading); font-variant-numeric: tabular-nums }
 .tile .unit { font-size: var(--small); color: var(--muted); font-weight: 500; margin-left: 3px }
 .tile .label { font-size: var(--small); color: var(--muted) }
 meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: var(--accent) }
@@ -1504,7 +1513,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   /* Where five tools barely fit, the mark stands for the name (still read
      out) and the tools are a little tighter. */
   @media (max-width: 799px) { .brand { font-size: 0; gap: 0 } }
-  @media (max-width: 1023px) { nav.tools :is(a, .menu-tab) { padding-inline: 9px; font-size: 14px } }
+  @media (max-width: 1023px) { nav.tools :is(a, .menu-tab) { padding-inline: 9px; font-size: var(--small); letter-spacing: var(--small-tracking) } }
   /* Content scrolling up fades out above the floating bar. */
   /* It appears only as content scrolls under the bar (a fade driven by
      the scroll); at rest, and where a browser cannot drive it, it is not
@@ -1643,7 +1652,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     color: var(--text);
   }
   select option:is(:hover, :focus-visible) { background: rgb(var(--accent-rgb) / .12); outline: none }
-  select option:checked { font-weight: 650 }
+  select option:checked { font-weight: 600 }
   select option::checkmark { color: var(--accent) }
 }
 
