@@ -10,7 +10,8 @@
 //!    web page whose name points at the router still sends its own name.
 //! 2. **An Origin header must be this router's own**, and `Origin: null` is
 //!    refused, with 403, for the pages and for MCP. A changing request from
-//!    another site (`Sec-Fetch-Site: cross-site`) is refused too.
+//!    another site (`Sec-Fetch-Site: cross-site`) is refused too, and so is
+//!    one with no Origin whose `Referer` is another site's page.
 //! 3. **Who is asking.** Public: the login page, the stylesheet and the
 //!    countdown script. `/mcp`: a bearer token in the `Authorization`
 //!    header only (never in the address or a cookie), compared through its
@@ -604,11 +605,24 @@ impl Guard {
         if host.starts_with("localhost:") && !source.is_loopback() {
             return Err(FOREIGN_HOST);
         }
+        let scheme = if self.tls { "https" } else { "http" };
+        let own = format!("{scheme}://{host}");
         if let Some(origin) = headers.get(header::ORIGIN) {
             let origin = origin.to_str().unwrap_or_default().to_lowercase();
-            let scheme = if self.tls { "https" } else { "http" };
-            if origin != format!("{scheme}://{host}") {
+            if origin != own {
                 return Err(FOREIGN_SITE);
+            }
+        } else if method != Method::GET && method != Method::HEAD {
+            // No Origin: a changing request's Referer, when it has one,
+            // must be this router's own page (standard C-02; black-box
+            // BB-9). With neither, it is a script like curl: the CSRF token
+            // or the bearer token still decides.
+            if let Some(referer) = headers.get(header::REFERER) {
+                let referer = referer.to_str().unwrap_or_default().to_lowercase();
+                let same = referer.strip_prefix(&own).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
+                if !same {
+                    return Err(FOREIGN_SITE);
+                }
             }
         }
         let cross_site = headers.get("sec-fetch-site").is_some_and(|v| v.as_bytes() == b"cross-site");
@@ -1282,6 +1296,24 @@ mod tests {
         harden_for(false, &mut headers);
         let policy = headers.get("referrer-policy").and_then(|v| v.to_str().ok());
         assert_eq!(policy, Some("same-origin"));
+    }
+
+    /// Black-box BB-9 (standard C-02): with no `Origin`, a `Referer` from
+    /// another site was let through; only the CSRF token stopped it.
+    #[test]
+    fn with_no_origin_a_foreign_referer_on_a_post_is_refused() {
+        let g = guard(true);
+        let with = |referer: &str| headers(&[("host", "127.0.0.1:8088"), ("referer", referer)]);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("http://evil.example/x"), None)), 403);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("http://127.0.0.1:8088.evil.example/"), None)), 403);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("not a url"), None)), 403);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("http://127.0.0.1:8088/c/system?x=1"), None)), 200);
+        assert_eq!(
+            status(decide(&g, &Method::POST, "/keep", "", &headers(&[("host", "127.0.0.1:8088")]), None)),
+            200,
+            "no Origin, no Referer: curl"
+        );
+        assert_eq!(status(decide(&g, &Method::GET, "/", "", &with("http://evil.example/x"), None)), 200, "a link from elsewhere");
     }
 
     #[test]
