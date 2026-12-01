@@ -688,3 +688,27 @@ fn every_control_the_backup_page_names_is_on_it() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UI-9, the page's part: a changed password is a row of "What changes",
+/// hidden on both sides.
+#[test]
+fn a_changed_password_is_a_row_of_what_changes_hidden_on_both_sides() {
+    let (wick, folder) = wick("password-row");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let proposed = post("/c/wireless-network")
+            .insert_header(("cookie", cookie.as_str()))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(format!("password=a-made-up-new-one&csrf={csrf}"))
+            .to_request();
+        let plan = location(&call_service(&app, proposed).await);
+        assert!(plan.starts_with("/plans/p-"), "{plan}");
+        let page = call_service(&app, get(&plan).insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
+        let changes = page.split("What changes").nth(1).unwrap_or_default();
+        assert!(changes.contains("Password") && changes.contains("(hidden)"), "{page}");
+        assert!(!page.contains("a-made-up-new-one"));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

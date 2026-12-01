@@ -70,8 +70,8 @@ use std::time::{Duration, SystemTime};
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
-    approval_banner, changed_fields, changes_card, does_nothing_yet, handover_card, keep_banner, lifecycle_screen, message_screen,
-    overview_screen, under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
+    approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, lifecycle_screen, message_screen, overview_screen,
+    under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
 };
 use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
@@ -305,16 +305,19 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     // owner sees it. Its ways are taken now, its reads made after the
     // lifecycle is let go.
     let glance_ways = (logged_in && crate::look::Skin::of(layout).is_some()).then(|| crate::look::glance_ways(&life));
+    // The last change undone without the owner asking (the keep window ran
+    // out, an agent undid its own, wickd undid it at start), as the
+    // lifecycle's typed value (RQ-M5).
+    let last_undo = life.last_undo().filter(|u| u.cause.by_itself()).cloned();
     drop(life);
     let mut told_undo = None;
     if logged_in {
         let told = asked.undo_seen.clone().unwrap_or_default();
         let since = journal::utc_timestamp(SystemTime::now() - Duration::from_secs(UNDO_NOTICE_HOURS * 3600));
-        if let Some(undone) =
-            last_undo_by_itself(&wick.journal.recent(JOURNAL_LINES_SEARCHED)).filter(|u| u.plan != told && u.when >= since)
-        {
+        let news = last_undo.filter(|u| u.plan != told && u.when >= since);
+        if let Some(undone) = news.filter(|u| !kept_since(&wick.journal.recent(JOURNAL_LINES_SEARCHED), &u.when)) {
             if asked.told_here.as_deref() != Some(undone.plan.as_str()) {
-                banners.push(undone_banner(title_of(&undone.job), &undone.job, &undone.when, &undone.why));
+                banners.push(undone_banner(title_of(&undone.job), &undone.job, &undone.when, &undone.cause.says()));
             }
             told_undo = Some(undone.plan);
         }
@@ -380,16 +383,6 @@ fn with_old_words(body: &mut Node<Action>, layout: &Layout) {
     });
 }
 
-/// A change undone without anyone asking, found in the journal.
-#[derive(Debug, PartialEq, Eq)]
-struct Undone {
-    plan: String,
-    job: String,
-    /// When, as the journal writes it (UTC).
-    when: String,
-    why: String,
-}
-
 /// One journal line as `(when, plan, what)`, without its chain hash.
 fn journal_parts(line: &str) -> Option<(String, String, String)> {
     let line = match line.rsplit_once(" #") {
@@ -405,26 +398,20 @@ fn journal_parts(line: &str) -> Option<(String, String, String)> {
 /// (research RQ-M5).
 const KEPT: &str = "kept by ";
 const UNDONE: &str = "undo, because ";
-const UNDONE_BY_OWNER: &str = "undo, because the owner asked";
 const SAVED: &str = " saved settings for ";
 const TURNED_DOWN: &str = " turned down ";
 const FAILED: &str = "failed: ";
 const APPLIED: &str = "apply ";
 
-/// The newest undo the owner did not ask for (the keep window ran out, an
-/// agent undid its own change, wickd undid it at start), from the journal's
-/// lines (oldest first, as [`Lifecycle::recent`] gives them). None once a
-/// later change was kept or saved: the owner has moved on, and a banner
-/// about the old one would read as if the new one was lost (research M4).
-fn last_undo_by_itself(lines: &[String]) -> Option<Undone> {
-    let parsed: Vec<(String, String, String)> = lines.iter().filter_map(|l| journal_parts(l)).collect();
-    let by_itself = |what: &str| what.starts_with(UNDONE) && !what.starts_with(UNDONE_BY_OWNER);
-    let ends = |what: &str| by_itself(what) || what.starts_with(KEPT) || what.contains(SAVED);
-    let newest = parsed.iter().rev().find(|(_, plan, what)| plan.starts_with("p-") && ends(what))?;
-    let (when, plan, what) = newest;
-    let why = what.strip_prefix(UNDONE).filter(|_| by_itself(what))?.to_string();
-    let job = applied_job(&parsed, plan)?;
-    Some(Undone { plan: plan.clone(), job, when: when.clone(), why })
+/// Was a change kept or saved after `when` (the journal's time)? Then the
+/// owner has moved on, and a banner about an older undo would read as if
+/// the new change was lost (research M4). Read from the journal's words
+/// until the lifecycle gives the last keep as a typed value.
+fn kept_since(lines: &[String], when: &str) -> bool {
+    lines
+        .iter()
+        .filter_map(|l| journal_parts(l))
+        .any(|(at, plan, what)| at.as_str() > when && plan.starts_with("p-") && (what.starts_with(KEPT) || what.contains(SAVED)))
 }
 
 /// The job a plan's apply line names: `apply wireless-network (hostapd way): ...`.
@@ -1036,13 +1023,11 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
             None => screen,
         };
         if proposal.is_ready() {
-            let before = life.concept(&job).map(|c| c.fields()).unwrap_or_default();
-            let after = fields_after(&job, proposal.settings()).unwrap_or_else(|| before.clone());
             let answers = life.look(&job, now).unwrap_or_default();
             // The lifecycle's diff hides the job's secret settings too, old
             // and new (round-3 WB3-03), as MCP's does.
             let files = life.file_changes(&id, &answers);
-            screen = under_title(screen, changes_card(&changed_fields(&before, &after), &files));
+            screen = under_title(screen, changes_card(&life.setting_changes(&id), &files));
             let from = life.concept(&job).and_then(|c| c.way());
             if let (Some(from), Some(to)) = (from, proposal.way()) {
                 if from.id != to.id {
@@ -1144,7 +1129,9 @@ async fn change_page(wick: &web::Data<Wick>, req: &HttpRequest, plan: &str) -> H
 
 /// The form a job would show once these settings (a plan's settings file)
 /// were kept: a fresh copy of the job, loaded with them. Only for showing
-/// what changes; nothing is saved.
+/// what changes; nothing is saved. The plan page reads
+/// `Lifecycle::setting_changes` instead; only `mcp.rs` still calls this,
+/// and it goes when that does (UI-9, the door lane).
 pub fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
     let mut fresh = registry::built().into_iter().find(|c| c.about().id == job)?;
     fresh.load(settings).ok()?;
@@ -2034,10 +2021,7 @@ mod tests {
         let mut t = start("changes");
         let typed = vec![("channel".to_string(), "36".to_string())];
         let plan = t.life.propose("wireless-network", &typed, Actor::Owner, Duration::ZERO).unwrap_or_default();
-        let proposal = t.life.plan(&plan).map(|p| p.proposal.clone()).unwrap_or_else(|| unreachable!());
-        let before = t.life.concept("wireless-network").map(|c| c.fields()).unwrap_or_default();
-        let after = fields_after("wireless-network", proposal.settings()).unwrap_or_default();
-        let changed = changed_fields(&before, &after);
+        let changed = t.life.setting_changes(&plan);
         assert_eq!(changed.len(), 1, "{changed:?}");
         assert_eq!(
             (changed[0].label.as_str(), changed[0].before.as_str(), changed[0].after.as_str()),
@@ -2062,36 +2046,14 @@ mod tests {
     }
 
     #[test]
-    fn an_undo_by_the_timer_is_found_in_the_journal_and_the_owners_own_undo_is_not() {
-        let lines = vec![
-            "2026-12-01T05:11:18Z p-aa apply wireless-network (hostapd way): 1 step #00".to_string(),
-            "2026-12-01T05:12:48Z p-aa undo, because nobody pressed Keep within 90 seconds #01".to_string(),
-            "2026-12-01T05:20:00Z p-bb apply devices (neighbours way): 1 step #02".to_string(),
-            "2026-12-01T05:20:10Z p-bb undo, because the owner asked to undo it #03".to_string(),
-        ];
-        let found = last_undo_by_itself(&lines);
-        assert_eq!(
-            found,
-            Some(Undone {
-                plan: "p-aa".into(),
-                job: "wireless-network".into(),
-                when: "2026-12-01T05:12:48Z".into(),
-                why: "nobody pressed Keep within 90 seconds".into()
-            })
-        );
-    }
-
-    #[test]
     fn the_undone_banner_goes_once_a_later_change_was_kept_or_saved() {
-        let undone = [
-            "2026-12-01T05:11:18Z p-aa apply system (hostname way): 1 step #00",
-            "2026-12-01T05:12:48Z p-aa undo, because nobody pressed Keep within 90 seconds #01",
-        ];
-        let with = |more: &str| undone.iter().map(|l| l.to_string()).chain([more.to_string()]).collect::<Vec<_>>();
-        assert!(last_undo_by_itself(&with("2026-12-01T05:13:00Z p-bb apply system (hostname way): 1 step #02")).is_some());
-        assert_eq!(last_undo_by_itself(&with("2026-12-01T05:14:00Z p-bb kept by the owner #03")), None, "kept after it");
+        let undone_at = "2026-12-01T05:12:48Z";
+        let with = |line: &str| vec![line.to_string()];
+        assert!(!kept_since(&with("2026-12-01T05:13:00Z p-bb apply system (hostname way): 1 step #02"), undone_at), "applied only");
+        assert!(!kept_since(&with("2026-12-01T05:10:00Z p-bb kept by the owner #03"), undone_at), "kept before it");
+        assert!(kept_since(&with("2026-12-01T05:14:00Z p-bb kept by the owner #03"), undone_at), "kept after it");
         let saved = "2026-12-01T05:14:00Z p-cc the owner saved settings for system; nothing on the machine changed #04";
-        assert_eq!(last_undo_by_itself(&with(saved)), None, "saved after it");
+        assert!(kept_since(&with(saved), undone_at), "saved after it");
     }
 
     #[test]
