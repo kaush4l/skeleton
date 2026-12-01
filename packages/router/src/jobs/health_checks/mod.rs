@@ -241,8 +241,10 @@ pub enum Target {
     Ping { address: IpAddr, via: Option<String> },
     /// Open a TCP connection.
     Tcp { address: SocketAddr },
-    /// Ask a web server for a path; up when the status is below 400.
-    Http { address: SocketAddr, host: String, path: String },
+    /// Ask a web server for a path; up when the status is a success (2xx),
+    /// or exactly the status the line expects (`expect 204`). A redirect is
+    /// not up unless named: it is what a captive portal answers (NET-4).
+    Http { address: SocketAddr, host: String, path: String, expect: Option<u16> },
     /// Ask a name server for a name; up when it answers NOERROR.
     Dns { server: SocketAddr, name: String },
     /// A program on the router, as a systemd unit; up when it is active.
@@ -267,7 +269,8 @@ impl Target {
             Target::Ping { address, via: Some(via) } => format!("{address} via {via}"),
             Target::Ping { address, via: None } => address.to_string(),
             Target::Tcp { address } => address.to_string(),
-            Target::Http { address, host, path } => format!("{address} {host} {path}"),
+            Target::Http { address, host, path, expect: None } => format!("{address} {host} {path}"),
+            Target::Http { address, host, path, expect: Some(code) } => format!("{address} {host} {path} expect {code}"),
             Target::Dns { server, name } => format!("{server} {name}"),
             Target::Service { unit } => unit.clone(),
         }
@@ -564,7 +567,8 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
 ///
 /// - `<name> ping <address> [via <interface>]`
 /// - `<name> tcp <address>:<port>` (IPv6 as `[fd00::1]:22`)
-/// - `<name> http <address>:<port> <host> [<path>]` (the path is `/` when left out)
+/// - `<name> http <address>:<port> <host> [<path>] [expect <status>]` (the
+///   path is `/` when left out; without `expect`, any 2xx status is up)
 /// - `<name> dns <server>[:<port>] <name to look up>`
 /// - `<name> service <unit>` (`.service` is added when left out)
 pub fn parse_check(line: &str) -> Result<Check, String> {
@@ -582,10 +586,10 @@ pub fn parse_check(line: &str) -> Result<Check, String> {
             Target::Ping { address: address_to_test(address)?, via: Some(interface.to_string()) }
         }
         ("tcp", [address]) => Target::Tcp { address: socket_to_test(address, None)? },
-        ("http", [address, host]) => Target::Http { address: socket_to_test(address, None)?, host: dns_name(host)?, path: "/".into() },
-        ("http", [address, host, path]) => {
-            Target::Http { address: socket_to_test(address, None)?, host: dns_name(host)?, path: web_path(path)? }
-        }
+        ("http", [address, host]) => web_check(address, host, "/", None)?,
+        ("http", [address, host, "expect", code]) => web_check(address, host, "/", Some(code))?,
+        ("http", [address, host, path]) => web_check(address, host, path, None)?,
+        ("http", [address, host, path, "expect", code]) => web_check(address, host, path, Some(code))?,
         ("dns", [server, name]) => Target::Dns { server: socket_to_test(server, Some(DNS_PORT))?, name: dns_name(name)? },
         ("service", [unit]) => Target::Service { unit: unit_name(unit)? },
         ("ping" | "tcp" | "http" | "dns" | "service", _) => return Err(format!("a {kind} check is written: {}.", shape(kind))),
@@ -598,9 +602,24 @@ fn shape(kind: &str) -> &'static str {
     match kind {
         "ping" => "<name> ping <address> [via <interface>]",
         "tcp" => "<name> tcp <address>:<port>",
-        "http" => "<name> http <address>:<port> <host> [<path>]",
+        "http" => "<name> http <address>:<port> <host> [<path>] [expect <status>]",
         "dns" => "<name> dns <server> <name to look up>",
         _ => "<name> service <unit>",
+    }
+}
+
+/// A web check: every part read by its own reader.
+fn web_check(address: &str, host: &str, path: &str, expect: Option<&str>) -> Result<Target, String> {
+    let expect = expect.map(expected_status).transpose()?;
+    Ok(Target::Http { address: socket_to_test(address, None)?, host: dns_name(host)?, path: web_path(path)?, expect })
+}
+
+/// The status a web check expects: three digits, 100 to 599 (RFC 9110
+/// section 15).
+fn expected_status(text: &str) -> Result<u16, String> {
+    match text.parse::<u16>() {
+        Ok(code) if text.len() == 3 && (100..=599).contains(&code) => Ok(code),
+        _ => Err(format!("\"{text}\" is not a web status like 204 (three digits, 100 to 599).")),
     }
 }
 
@@ -1359,6 +1378,7 @@ mod tests {
             "ssh tcp 10.77.0.1:22",
             "ssh6 tcp [fd7a:115c:a1e0::10]:22",
             "web http 93.184.215.14:80 example.com /",
+            "portal http 172.217.0.0:80 connectivitycheck.gstatic.com /generate_204 expect 204",
             "dns-home dns 10.77.0.1:53 example.com",
             "wifi service hostapd@wlp3s0.service",
         ] {
@@ -1383,6 +1403,9 @@ mod tests {
             "x ping 255.255.255.255",
             "x tcp 10.77.0.1:0",
             "x telnet 10.77.0.1:23",
+            "w http 1.1.1.1:80 example.com / expect 2xx",
+            "w http 1.1.1.1:80 example.com / expect 99",
+            "w http 1.1.1.1:80 example.com / expect 204 205",
         ] {
             assert!(parse_check(bad).is_err(), "{bad:?}");
         }

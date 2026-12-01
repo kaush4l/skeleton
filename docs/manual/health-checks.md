@@ -27,7 +27,12 @@ stop using an uplink that is down.
   TCP check opens a connection (SYN, SYN/ACK) and closes it: the port is
   open, which does not prove the program behind it is healthy. A web check
   sends `GET <path> HTTP/1.1` and reads only the status line (RFC 9110); it
-  passes below 400. A name check sends one DNS question for an A record
+  passes on a success (2xx), or on exactly the status its line expects
+  (`expect 204`). A redirect (3xx) is "go elsewhere", not success (RFC
+  9110 section 15.4), and it is what a captive portal answers to every
+  plain web request (RFC 8952 section 2), so it is down unless named. The
+  uplink job's own internet test is the same rule at its strictest: only
+  204 counts. A name check sends one DNS question for an A record
   over UDP (RFC 1035), with a random id, and passes when the reply code is
   NOERROR. A service check asks systemd whether a unit is `active`.
 - **Up and down with hysteresis.** The verdict changes only after a run of
@@ -243,6 +248,7 @@ internet ping 1.1.1.1
 uplink-router ping 192.168.8.1 via wlx020000000a90
 ssh tcp 10.77.0.1:22
 web http 93.184.215.14:80 example.com /
+portal http 172.217.0.0:80 connectivitycheck.gstatic.com /generate_204 expect 204
 dns-home dns 10.77.0.1 example.com
 wifi service hostapd@wlp3s0
 ```
@@ -251,8 +257,13 @@ wifi service hostapd@wlp3s0
   would need a lookup that could itself fail), and optionally the interface
   the test leaves through.
 - `tcp <address>:<port>`: IPv6 as `[fd00::1]:22`.
-- `http <address>:<port> <host> [<path>]`: the `Host` the request names and
-  the path (`/` when left out). Plain HTTP only.
+- `http <address>:<port> <host> [<path>] [expect <status>]`: the `Host`
+  the request names and the path (`/` when left out). Plain HTTP only. It
+  is up on any 2xx status; with `expect 204` (three digits, 100 to 599)
+  only on that one. A page made to answer "no content", such as
+  `/generate_204`, should say `expect 204`: a portal that answers it with
+  its own page (200) is then caught too. A site that always redirects
+  (`http` to `https`) needs `expect 301` to count as up.
 - `dns <server>[:<port>] <name>`: port 53 when left out.
 - `service <unit>`: a systemd unit; `.service` is added when left out.
 
@@ -452,8 +463,12 @@ shared road from these results.
   they will be capped (a few per hour, backing off), and the router will
   never reboot because the internet upstream is down: that is the classic
   watchdog loop.
-- **A captive portal can pass a web check.** Hotel Wi-Fi may answer every
-  web request with its own login page. Check a path whose status you know.
+- **A captive portal fails a web check.** Hotel Wi-Fi may answer every
+  web request with a redirect to its login page, or with the page itself.
+  A redirect never passes unless the line names it, and a check of a
+  "no content" path with `expect 204` also catches a portal that answers
+  with its page. A check written before this rule that relied on a
+  redirect passing now says down: add `expect 301` (or 302) to it.
 - **Bounded.** Each test has a time limit and reads at most a kilobyte; the
   list, the interval and the history are capped by parameters.
 - **Names from the network are data.** What a failed test said is cleaned of
@@ -472,6 +487,8 @@ shared road from these results.
   metric (what "lost" means: no answer within the time limit):
   https://www.rfc-editor.org/rfc/rfc2681.html,
   https://www.rfc-editor.org/rfc/rfc7680.html
+- RFC 8952, captive portal architecture: section 2 (a portal intercepts
+  traffic until the user signs in): https://www.rfc-editor.org/rfc/rfc8952.html
 - RFC 1035, domain names: §4.1 (the message format a DNS check sends and
   reads): https://www.rfc-editor.org/rfc/rfc1035.html
 - ping(8), iputils (`-I`, `-c`, `-W`, `-w`):
