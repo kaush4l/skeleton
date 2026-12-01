@@ -22,6 +22,9 @@
 //!                                     (a look; round-4 S-1)
 //! wickd blocklist-build WHAT          build (or put back) the blocklist's files
 //!                                     outside wickd's memory (a plan's step)
+//! wickd install [--apply] [--first-guard-anyway]
+//!                                     put wick on this machine in one step:
+//!                                     the plan, then (--apply, root) the steps
 //! wickd --version                     the version and the commit it was built from
 //! wickd --help
 //! ```
@@ -67,6 +70,9 @@ pub enum Command {
         settings: Option<PathBuf>,
         state: Option<PathBuf>,
     },
+    /// Put wick on this machine in one step (`install.rs`, F-55): the plan
+    /// alone, or with `--apply` the steps too.
+    Install(crate::install::Wish),
     /// Send one Wake-on-LAN packet: the devices job's plan step
     /// (`wick_router::programs::wickd::send_wake`).
     Wake {
@@ -187,6 +193,18 @@ wickd: router software you can read.
       (/var/lib/wick-blocklist/recipe.json), keeping the files it replaces;
       restore-* puts those back. The Blocklist page's plan runs it.
 
+  wickd install [--apply] [--first-guard-anyway]
+      Put wick on this Linux machine in one step (install.rs): the group and
+      user wick, /etc/wick and /var/lib/wick, this program at
+      /usr/local/bin/wickd, the first guard's files, NetworkManager's drop-in
+      and the five units, enabled and started. Alone it shows the plan and
+      changes nothing; --apply (as root) takes the steps, skips what is
+      already true and stops at the first that fails. Run it again with a
+      newer wickd to upgrade. With no home bridge br-wick the first guard
+      is not enabled (it would cut off SSH); --first-guard-anyway enables
+      it all the same. It never asks for the admin password: it ends with
+      the command that sets it.
+
   wickd --version
       The version and the commit this wickd was built from.
 ";
@@ -208,6 +226,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             return Ok(Command::ForAJob(args.to_vec()))
         }
         Some("reset") => return reset(&args[1..]),
+        Some("install") => return install(&args[1..]),
         _ => None,
     };
     let mut serve = Serve { settings: None, listen: Vec::new(), machine: MachineKind::Linux, mode: None, helper: None, dev: false };
@@ -295,6 +314,19 @@ fn reset(words: &[String]) -> Result<Command, String> {
         }
     }
     Ok(Command::Reset { settings, state })
+}
+
+/// `wickd install [--apply] [--first-guard-anyway]`.
+fn install(words: &[String]) -> Result<Command, String> {
+    let mut wish = crate::install::Wish::default();
+    for word in words {
+        match word.as_str() {
+            "--apply" => wish.apply = true,
+            "--first-guard-anyway" => wish.first_guard_anyway = true,
+            other => return Err(format!("I do not know \"{other}\" for wickd install. Try wickd --help.")),
+        }
+    }
+    Ok(Command::Install(wish))
 }
 
 /// `wickd helper`'s flags.
@@ -399,6 +431,20 @@ mod tests {
         assert!(parse(&words("check --mode apply")).is_err(), "the auto check never changes anything");
         assert!(parse(&words("check --listen 127.0.0.1:1")).is_err(), "it serves nothing");
         assert!(parse(&words("check --dev")).is_err());
+    }
+
+    #[test]
+    fn install_alone_only_shows_the_plan_and_apply_takes_the_steps() {
+        use crate::install::Wish;
+        assert_eq!(parse(&words("install")), Ok(Command::Install(Wish { apply: false, first_guard_anyway: false })));
+        assert_eq!(parse(&words("install --apply")), Ok(Command::Install(Wish { apply: true, first_guard_anyway: false })));
+        assert_eq!(
+            parse(&words("install --first-guard-anyway --apply")),
+            Ok(Command::Install(Wish { apply: true, first_guard_anyway: true }))
+        );
+        assert!(parse(&words("install yes")).is_err_and(|e| e.contains("wickd install")));
+        assert!(parse(&words("install --settings /etc/wick")).is_err(), "the places are the units' own");
+        assert!(HELP.contains("wickd install [--apply] [--first-guard-anyway]"), "wickd --help names the command");
     }
 
     #[test]

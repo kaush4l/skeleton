@@ -232,10 +232,8 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "packages/router/src/jobs/hosting/mod.rs", "draw_page", 112, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/load_balancing/route_metric.rs", "see", 111, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/rules.rs", "check_lists", 110, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/name_lookup/mod.rs", "draw_page", 109, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 105, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "shield_card", 104, "ARCH-15"),
-    known(FunctionLength, "server/src/pages.rs", "draw", 101, "ARCH-15"),
     // 2. Files over 1,500 lines outside their tests.
     known(FileLength, "packages/router/src/jobs/wireless_network/mod.rs", "the file", 2055, "ARCH-15"),
     known(FileLength, "server/src/pages.rs", "the file", 1864, "ARCH-15"),
@@ -1305,7 +1303,9 @@ pub fn layer_crossings(source: &Source) -> Vec<Finding> {
 // ---------------------------------------------------------------- 9: the lifecycle from outside
 
 /// The root helper runs what the applier hands it: it is the machine's other half.
-const MAY_RUN_COMMANDS: &[&str] = &["server/src/helper.rs", "server/src/helper_files.rs"];
+/// `wickd install` runs, as root by hand, the commands that put wick in
+/// place before the helper or any plan exists (F-55).
+const MAY_RUN_COMMANDS: &[&str] = &["server/src/helper.rs", "server/src/helper_files.rs", "server/src/install.rs"];
 /// Written in two halves so this file is not itself a line that runs a
 /// command, for `lifecycle.rs`'s test that reads every server file.
 const RUN_WORDS: &[&str] = &[concat!("machine", ".run("), concat!("machine()", ".run("), concat!("board", ".run(")];

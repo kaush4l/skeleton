@@ -72,6 +72,19 @@ else
     echo "NOT CHECKED: this is not a git checkout."
 fi
 
+say "0c. no merge leftovers"
+if git rev-parse --git-dir >/dev/null 2>&1; then
+    # A merge committed with its conflict markers still in a file: the glossary
+    # carried three such lines through five merges before a builder saw them.
+    if git grep -nIE '^(<<<<<<<|>>>>>>>)( |$)' -- . ':!scripts/check.sh'; then
+        echo "A tracked file still holds the markers of a merge conflict."
+        exit 1
+    fi
+    echo "none"
+else
+    echo "NOT CHECKED: this is not a git checkout."
+fi
+
 say "1. formatting"
 cargo fmt --all --check
 

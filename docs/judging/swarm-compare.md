@@ -39,7 +39,9 @@ All servers were stopped by PID; port 8309 is free.
 
 ## 3. Findings
 
-1. **About 10 ms of every program wick runs is its own wait loop** (`wait_within` in
+1. *(Fixed since: PC-1, `0eba93c`, the machine lane; `true` now 2.0 ms, record
+   `docs/judging/b2-machine.md`.)*
+   **About 10 ms of every program wick runs is its own wait loop** (`wait_within` in
    `packages/router/src/linux.rs`: `try_wait`, then `thread::sleep(WAIT_STEP)` with
    `WAIT_STEP = 10 ms`). The first `try_wait` comes at once, so a program that ends in 1 to 3 ms
    is still waited on for 10. Measured on the Mac: 12.7 to 13.0 ms against 1 to 3 ms. Estimated

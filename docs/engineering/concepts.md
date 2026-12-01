@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 305 options on the job pages (119 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 307 options on the job pages (120 of them
 numbers; 33 belong to a way, not to the job), 42 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -529,6 +529,7 @@ chapter says what each option does in full.
 | `rebinding_protection` | Refuse names that point inside the home | on or off | `off` | `on` | basic | job | Drops answers from the internet that point at a private address, so a web page cannot use a name to reach the router or your devices. |
 | `rebinding_exceptions` | Domains allowed to point inside | list, up to 32 lines | (empty) | `ts.net` | advanced | job | One domain per line whose answers may point at private addresses on purpose (a company VPN, Tailscale's ts.net). |
 | `domain_servers` | Servers for one domain | list, up to 16 lines | (empty) | as default | basic | job | One per line: a domain and the server that answers for it, like a company's over a tunnel. Questions for it go to that server in plain DNS, never to the servers above. |
+| `records` | Other records | list, up to 64 lines | (empty) | as default | basic | job | One per line, for names in the local domain: cname, another name for a local name; mx, where mail for a domain goes; srv, which computer and door offer a service; txt, a note on a name. |
 | `dnssec` | Check signatures (DNSSEC) | on or off | `off` | as default | basic | job | Answers from signed domains must carry a valid signature, or they are refused, so nobody on the way can forge them. It needs the right time and servers that pass signatures on; if they do not, every name fails. |
 | `forced_dns` | Send every name question to the router | on or off | `off` | as default | basic | job | A device on any home network (the guest network too) that asks its own name server (a television asking 8.8.8.8) gets the router's answer instead, so local names, the blocklist and encrypted DNS apply to it too. Over IPv6 such a question is refused, so the device asks again over IPv4. |
 | `refuse_dns_over_tls` | Refuse encrypted DNS on port 853 | on or off | `off` | as default | advanced | job | Devices that try encrypted DNS of their own on port 853 are refused and fall back to the router. Encrypted DNS over HTTPS uses port 443 like every web page and cannot be refused this way. |
@@ -538,6 +539,7 @@ chapter says what each option does in full.
 | `most_local_names` | Most local names | number, 1 to 4096 names | `256` | as default | advanced | job | How many local names the list may hold. |
 | `most_rebinding_exceptions` | Most rebinding exceptions | number, 1 to 1024 domains | `32` | as default | advanced | job | How many domains may be let through the rebinding protection. |
 | `most_domain_servers` | Most servers for one domain | number, 1 to 256 lines | `16` | as default | advanced | job | How many lines the list of servers for one domain may hold. |
+| `most_records` | Most other records | number, 1 to 1024 records | `64` | as default | advanced | job | How many lines the list of other records (CNAME, MX, SRV, TXT) may hold. |
 | `way` | Way | choice: `upstream`, `resolved-dot` | `upstream` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 
 ### Blocklist (`blocklist`)
@@ -1045,7 +1047,7 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `ssh_kept` | Let wick keep SSH's login rules | on or off | `off` | as default | basic | job | On: wick writes the key list below for SSH and may switch password logins off. Off: wick leaves SSH as Ubuntu set it up (and removes its two files if they are there). |
 | `ssh_user` | SSH account | text, up to 32 bytes | (empty) | as default | basic | job | The account you log in to the router's shell with, like ubuntu. Not root: log in as yourself and use sudo. |
-| `ssh_keys` | SSH keys | list, up to 32 lines | (empty) | as default | basic | job | One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key. |
+| `ssh_keys` | SSH keys | list, up to 32 lines | (empty) | as default | advanced | job | One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key. |
 | `ssh_passwords` | SSH password login | on or off | `on` | as default | advanced | job | Off: only the keys above may log in, so guessing a password is useless. It can only be turned off while a key is in the list. |
 | `most_listeners_shown` | Most listening programs listed | number, 8 to 1024 sockets | `64` | as default | advanced | job | The page lists at most this many listening sockets, so a machine running many services still shows a short page. |
 

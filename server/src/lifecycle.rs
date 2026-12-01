@@ -75,8 +75,8 @@ use std::time::Duration;
 
 use wick_core::screen::{changed_fields, file_changes_hiding, job_screen, not_built_screen, proposal_screen, Changed, FileChange};
 use wick_core::{
-    Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
-    UndoReason,
+    About, Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal,
+    Stage, Status, UndoReason,
 };
 use wick_router::applier::{self, Applied, Pending, Recovery, UndoReport};
 use wick_router::files::{read_own, write_private};
@@ -88,6 +88,11 @@ use wick_router::{registry, Concept};
 use crate::config::{Autonomy, Mode, Scope, TOKEN_NAME_MOST};
 use crate::schedule::{self, Approval};
 use crate::secrets;
+
+mod endings;
+#[cfg(test)]
+use endings::ENDINGS_KEPT;
+pub use endings::{Dropped, Ended, How, LastUndo, UndoCause, UNKNOWN_PLAN};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -222,67 +227,9 @@ struct InFlight {
     by: Actor,
     impact: Impact,
     approvals: Vec<Approval>,
-}
-
-/// The last change that was undone, and why (research RQ-M5): kept as a
-/// value, so a page asks the lifecycle rather than reading the journal's
-/// sentences back. Kept in memory: the first one after a start is the
-/// undo of a change the stop left un-kept, if there was one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LastUndo {
-    pub plan: String,
-    pub job: String,
-    /// When, as the journal writes its time (UTC, `journal::utc_timestamp`).
-    pub when: String,
-    pub cause: UndoCause,
-    /// Every undo command ran.
-    pub complete: bool,
-}
-
-/// Why a change was undone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UndoCause {
-    /// Someone pressed Undo, or an agent or wickd itself called it.
-    Asked(Actor),
-    /// Nobody pressed Keep within the keep window, this many seconds.
-    NoKeepInTime { window_seconds: u64 },
-    /// A step failed while applying, so what had run went back at once.
-    StepFailed,
-    /// Keep could not finish (the settings not saved, the record not
-    /// removed), so the change went back instead.
-    KeepFailed,
-    /// An apply, keep or undo stopped on an internal error (a panic); the
-    /// change was undone from its record.
-    Panicked,
-    /// wickd stopped before anyone pressed Keep; the next start undid it.
-    StoppedBeforeKeep,
-}
-
-impl UndoCause {
-    /// Undone without the owner asking: the pages tell the owner about it.
-    pub fn by_itself(self) -> bool {
-        !matches!(self, UndoCause::Asked(Actor::Owner))
-    }
-
-    /// Why, in the journal's words ("undo, because ...").
-    pub fn says(self) -> String {
-        match self {
-            UndoCause::Asked(who) => format!("{} asked to undo it", who.says()),
-            UndoCause::NoKeepInTime { window_seconds } => format!("nobody pressed Keep within {window_seconds} seconds"),
-            UndoCause::StepFailed => "a step failed".to_string(),
-            UndoCause::KeepFailed => "it could not be kept".to_string(),
-            UndoCause::Panicked => "wickd stopped on an internal error in the middle of the change".to_string(),
-            UndoCause::StoppedBeforeKeep => "wickd stopped before anyone pressed Keep".to_string(),
-        }
-    }
-
-    fn of(why: UndoReason, by: Option<Actor>) -> UndoCause {
-        match (why, by) {
-            (UndoReason::NoKeepInTime { window_seconds }, _) => UndoCause::NoKeepInTime { window_seconds },
-            (UndoReason::Asked { .. }, Some(by)) => UndoCause::Asked(by),
-            (UndoReason::Asked { .. }, None) => UndoCause::Asked(Actor::Owner),
-        }
-    }
+    /// What the job's page warned about before the change ran
+    /// ([`Lifecycle::attention`]); Keep names only what is new (UI-10).
+    attention_before: Vec<String>,
 }
 
 /// What applying did.
@@ -305,6 +252,9 @@ struct Cached {
     /// Shared with every page drawn from it, never copied (research RQ-H4).
     answers: Arc<Answers>,
     handed: bool,
+    /// The first card of the job's page drawn from this look, kept with it
+    /// for the Status page ([`Lifecycle::first_card`]).
+    first_card: Option<Node<Action>>,
 }
 
 /// How long a look handed in by [`Lifecycle::take_look`] waits for the page
@@ -341,10 +291,6 @@ impl LookOrder {
     }
 }
 
-/// The most turned-down plans remembered at once (UI-19); each is
-/// forgotten anyway after its lifetime.
-const TURNED_DOWN_KEPT: usize = 64;
-
 pub struct Lifecycle {
     machine: Arc<dyn Machine>,
     concepts: Vec<Concept>,
@@ -360,11 +306,11 @@ pub struct Lifecycle {
     keeper: Keeper,
     in_flight: Option<InFlight>,
     plans: Vec<Planned>,
-    /// Plans the owner turned down, with when each was made: kept for the
-    /// plan's lifetime, so an agent that applies one is told so, not "it
-    /// was applied, replaced or too old" (UI-19). At most
-    /// [`TURNED_DOWN_KEPT`].
-    turned_down: Vec<(String, Duration)>,
+    /// How plans ended that ran or were decided (kept, saved, undone,
+    /// failed, turned down), newest last; at most [`ENDINGS_KEPT`].
+    ended: Vec<Ended>,
+    /// Plans let go before they ran, newest last; at most [`ENDINGS_KEPT`].
+    dropped: Vec<Ended>,
     settings_dir: PathBuf,
     rules: Rules,
     /// Why applying is off until the owner has looked, if it is.
@@ -467,7 +413,8 @@ impl Lifecycle {
             keeper,
             in_flight: None,
             plans: Vec::new(),
-            turned_down: Vec::new(),
+            ended: Vec::new(),
+            dropped: Vec::new(),
             settings_dir,
             rules,
             blocked: None,
@@ -691,11 +638,51 @@ impl Lifecycle {
     fn remember_undo(&mut self, plan: &str, job: &str, cause: UndoCause, complete: bool) {
         let when = wick_router::journal::utc_timestamp(std::time::SystemTime::now());
         self.last_undo = Some(LastUndo { plan: plan.to_string(), job: job.to_string(), when, cause, complete });
+        self.end(plan, job, How::Undone(cause));
+    }
+
+    /// What the job's page warns about now, after a look: each row of its
+    /// first card that starts with a warning or problem badge, as "badge:
+    /// what it says". Keep compares this before and after a change and
+    /// names what is new: the job's own next step, in its own words (UI-10).
+    fn attention(&mut self, job: &str, now: Duration) -> Vec<String> {
+        let Some((_, Node::Card { children })) = self.first_card(job, now) else { return Vec::new() };
+        children
+            .iter()
+            .filter_map(|row| match row {
+                Node::Row { children, .. } => match children.split_first() {
+                    Some((Node::Badge { text, status: Status::Warning | Status::Problem }, rest)) => {
+                        let says: Vec<&str> = rest.iter().flat_map(Node::labels).collect();
+                        Some(format!("{text}: {}", says.join(" ")))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
     }
 
     /// Why applying is off until the owner has looked, if it is.
     pub fn blocked(&self) -> Option<&str> {
         self.blocked.as_deref()
+    }
+
+    /// The first card of a job's page (what the Status page shows of it),
+    /// after a look. It is drawn once per look and kept with it: drawing a
+    /// whole page (the Wi-Fi's channel map) on every view of the Status
+    /// page, while the lifecycle is held, made those views wait for each
+    /// other (RUN-7). A change forgets the looks, and with them the cards.
+    pub fn first_card(&mut self, id: &str, now: Duration) -> Option<(About, Node<Action>)> {
+        self.look(id, now)?;
+        let about = self.concept(id)?.about();
+        if let Some(card) = self.looked.get(id).and_then(|c| c.first_card.clone()) {
+            return Some((about, card));
+        }
+        let card = self.concept(id)?.page().first_card()?.clone();
+        if let Some(cached) = self.looked.get_mut(id) {
+            cached.first_card = Some(card.clone());
+        }
+        Some((about, card))
     }
 
     /// Look at one job's machine state: a look handed in by
@@ -713,7 +700,7 @@ impl Lifecycle {
         let machine = self.machine.as_ref();
         let concept = self.concepts.iter_mut().find(|c| c.about().id == id)?;
         let answers = Arc::new(concept.look(&mut |way, look| machine.look(way, look)));
-        self.looked.insert(id.to_string(), Cached { when: now, answers: Arc::clone(&answers), handed: false });
+        self.looked.insert(id.to_string(), Cached { when: now, answers: Arc::clone(&answers), handed: false, first_card: None });
         Some(answers)
     }
 
@@ -753,7 +740,7 @@ impl Lifecycle {
         let recorded = &looked.answers;
         let not_asked = || Answer::Failed("This question was not asked in the look just made; look again.".into());
         let answers = concept.look(&mut |_, look| recorded.get(look).cloned().unwrap_or_else(not_asked));
-        self.looked.insert(looked.job, Cached { when: now, answers: Arc::new(answers), handed: true });
+        self.looked.insert(looked.job, Cached { when: now, answers: Arc::new(answers), handed: true, first_card: None });
     }
 
     /// A job's page (after a fresh look), or the honest page of a planned
@@ -793,7 +780,9 @@ impl Lifecycle {
         } else {
             format!("{} proposed a change to {id}: {} problem(s), nothing can run", by.says(), proposal.problems().len())
         };
-        let _ = self.journal.note(&plan_id, &note);
+        // A proposal changes nothing: talk, so a flood of them cannot push
+        // the oldest journal file (and its changes) out early (RUN-1).
+        let _ = self.journal.note_as(wick_router::journal::Kind::Talk, &plan_id, &note);
         let approvals = if self.after_keep(id) == AfterKeep::StoreTimetableApprovals && proposal.is_ready() {
             // Each line's job is looked at first, so its plan is worked out
             // against what the machine does now.
@@ -808,7 +797,7 @@ impl Lifecycle {
         // One plan per job and asker: a newer one replaces the older, so a
         // page checked again and again does not pile up plans that each
         // hold whole files (research RQ-H4).
-        self.plans.retain(|p| !(p.job == id && p.by == by));
+        self.drop_plans(Dropped::Replaced, |p| p.job == id && p.by == by);
         self.plans.push(Planned {
             id: plan_id.clone(),
             job: id.to_string(),
@@ -823,12 +812,9 @@ impl Lifecycle {
         // another's: an agent's imports cannot push out the owner's open
         // plan, or one waiting for the owner's approval (SEC-7).
         let most = self.rules.most_plans.max(1);
-        let mut extra = self.plans.iter().filter(|p| p.by == by).count().saturating_sub(most);
-        self.plans.retain(|p| {
-            let forget = extra > 0 && p.by == by;
-            extra -= usize::from(forget);
-            !forget
-        });
+        let extra = self.plans.iter().filter(|p| p.by == by).count().saturating_sub(most);
+        let oldest: Vec<String> = self.plans.iter().filter(|p| p.by == by).take(extra).map(|p| p.id.clone()).collect();
+        self.drop_plans(Dropped::Forgotten, |p| oldest.contains(&p.id));
         Ok(plan_id)
     }
 
@@ -990,11 +976,7 @@ impl Lifecycle {
     /// Apply a plan. An agent's high-impact plan is not run: it waits for
     /// the owner ([`Outcome::WaitingForOwner`]).
     pub fn apply(&mut self, plan_id: &str, by: Actor, now: Duration) -> Result<Outcome, String> {
-        if self.turned_down.iter().any(|(id, _)| id == plan_id) {
-            return Err("The owner turned this plan down; nothing ran. Propose it again only if the owner asks.".into());
-        }
-        let planned =
-            self.plan(plan_id).ok_or("There is no plan with that id: it was applied, replaced by a newer change, or is too old.")?;
+        let Some(planned) = self.plan(plan_id) else { return Err(self.not_planned(plan_id)) };
         self.may_apply(planned, now)?;
         if !planned.proposal.is_ready() {
             return Err("This plan has problems; fix them and check again.".into());
@@ -1061,10 +1043,7 @@ impl Lifecycle {
             return Err("This plan is not waiting for approval.".into());
         }
         let planned = self.plans.remove(index);
-        if self.turned_down.len() >= TURNED_DOWN_KEPT {
-            self.turned_down.remove(0);
-        }
-        self.turned_down.push((planned.id.clone(), planned.made));
+        self.end(&planned.id, &planned.job, How::TurnedDown);
         let asker = match planned.by {
             Actor::Agent(_, name) => format!("the agent \"{}\"", name.as_str()),
             other => other.says().to_string(),
@@ -1087,16 +1066,18 @@ impl Lifecycle {
             // The job's other plans were made against the old settings, and
             // a look made before may show facts the saved plan changed (a
             // backup shown as text): the next page looks again, as after Keep.
-            self.plans.retain(|p| p.job != planned.job);
+            self.drop_plans(Dropped::Overtaken, |p| p.job == planned.job);
             self.forget_looks();
             if by.is_agent() {
                 self.agent_last_change = Some(now);
             }
+            self.end(plan_id, &planned.job, How::Saved);
             let _ =
                 self.journal.note(plan_id, &format!("{} saved settings for {}; nothing on the machine changed", by.says(), planned.job));
             return Ok(Outcome::Saved);
         }
         self.keeper.handle(Event::Apply { plan: plan_id.to_string() })?;
+        let attention_before = self.attention(&planned.job, now);
         self.forget_looks();
         let machine = self.machine.as_ref();
         let ran = catch_unwind(AssertUnwindSafe(|| {
@@ -1111,20 +1092,22 @@ impl Lifecycle {
                     let report = self.undo_guarded(applied, &format!("the keeper did not take it ({why})"));
                     self.remember_undo(plan_id, &planned.job, UndoCause::KeepFailed, report.complete());
                     let _ = self.keeper.handle(Event::ApplyFailed);
-                    self.plans.clear();
+                    self.drop_plans(Dropped::Overtaken, |_| true);
                     return Err(format!(
                         "The change ran, but its keep window could not start ({why}), so it was undone. {}",
                         said(&report)
                     ));
                 }
                 let settings = planned.proposal.settings().to_string();
-                self.in_flight = Some(InFlight { applied, job: planned.job, settings, by, impact, approvals: planned.approvals });
-                self.plans.clear();
+                self.in_flight =
+                    Some(InFlight { applied, job: planned.job, settings, by, impact, approvals: planned.approvals, attention_before });
+                self.drop_plans(Dropped::Overtaken, |_| true);
                 Ok(Outcome::Applied { seconds: self.keeper.seconds_left(now).unwrap_or(0) })
             }
             Ok(Err(failure)) => {
                 let _ = self.keeper.handle(Event::ApplyFailed);
                 self.remember_undo(plan_id, &planned.job, UndoCause::StepFailed, failure.undo.complete());
+                self.end(plan_id, &planned.job, How::Failed(failure.says.clone()));
                 let back = if failure.undo.complete() {
                     "Everything that had run was undone.".to_string()
                 } else {
@@ -1137,7 +1120,7 @@ impl Lifecycle {
                 // on disk, the same way a restart would.
                 let undone = self.undo_from_the_record(plan_id, "the apply stopped on an internal error").is_some_and(|r| r.complete());
                 let _ = self.keeper.handle(Event::ApplyFailed);
-                self.plans.clear();
+                self.drop_plans(Dropped::Overtaken, |_| true);
                 Err(if undone {
                     "The apply stopped on an internal error; everything that had run was undone. The journal has the details.".to_string()
                 } else {
@@ -1170,7 +1153,7 @@ impl Lifecycle {
                 }
                 let (plan, job) = (flight.applied.plan().to_string(), flight.job.clone());
                 let before = self.concept(&job).map(|c| c.settings());
-                match catch_unwind(AssertUnwindSafe(|| self.finish_keep(flight, by))) {
+                match catch_unwind(AssertUnwindSafe(|| self.finish_keep(flight, by, now))) {
                     Ok(kept) => kept,
                     Err(_) => self.keep_panicked(&plan, &job, before),
                 }
@@ -1186,7 +1169,7 @@ impl Lifecycle {
     /// Save the settings, then remove the undo record. If either cannot be
     /// done, the change is undone and the old settings stay, so the machine
     /// and its settings never disagree.
-    fn finish_keep(&mut self, flight: InFlight, by: Actor) -> Result<String, String> {
+    fn finish_keep(&mut self, flight: InFlight, by: Actor, now: Duration) -> Result<String, String> {
         let plan = flight.applied.plan().to_string();
         let after = self.after_keep(&flight.job);
         let before = self.concept(&flight.job).map(|c| c.settings());
@@ -1203,7 +1186,18 @@ impl Lifecycle {
         if after == AfterKeep::StoreTimetableApprovals {
             self.store_approvals(flight.approvals);
         }
-        Ok("Kept. The new settings are saved.".to_string())
+        // A fresh look with the kept settings: what the job's page warns
+        // about now and did not before is the step still waiting (UI-10).
+        self.looked.remove(&flight.job);
+        let next: Vec<String> = self.attention(&flight.job, now).into_iter().filter(|w| !flight.attention_before.contains(w)).collect();
+        let next = (!next.is_empty()).then(|| next.join(" "));
+        let title = self.concept(&flight.job).map_or("The job", |c| c.about().title);
+        let says = match &next {
+            Some(next) => format!("Kept. The new settings are saved. {title} says now: {next}"),
+            None => "Kept. The new settings are saved.".to_string(),
+        };
+        self.end(&plan, &flight.job, How::Kept { next });
+        Ok(says)
     }
 
     /// Remember what each timetable line may run, on disk too.
@@ -1289,8 +1283,7 @@ impl Lifecycle {
                 .journal
                 .note(&plan, &format!("the agent's plan to change {job} waited for the owner too long and is let go; nothing ran"));
         }
-        self.plans.retain(|p| !too_old(p));
-        self.turned_down.retain(|(_, made)| now.saturating_sub(*made) <= lifetime);
+        self.drop_plans(Dropped::TooOld, too_old);
     }
 
     /// Undo the change in flight; `by`: who asked, when someone did.
@@ -2448,5 +2441,102 @@ mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows.first().map(|r| (r.before.as_str(), r.after.as_str())), Some(("(hidden)", "changed (hidden)")));
         assert!(!format!("{rows:?}").contains(password), "the value never shows");
+    }
+
+    /// RUN-1 (the lifecycle's line): a proposal changes nothing, so it is
+    /// written as talk. A flood of proposals into a full journal then stops
+    /// at its limit instead of pushing the oldest file, and the change
+    /// lines in it, out early.
+    #[test]
+    fn many_proposals_leave_every_change_line_in_the_journal() {
+        let folder = folder("proposal-talk");
+        let path = folder.join("journal.log");
+        let journal = Journal::in_file(path, 4096, 1).keeping_files_for(30);
+        let layouts = wick_router::layout::built_in(&registry::all_ids()).unwrap_or_default();
+        let pending = Pending::in_file(folder.join("state/pending-apply.json"), LIMIT);
+        let started =
+            Lifecycle::start(Box::new(Simulated::new()), folder.join("settings"), journal.clone(), pending, layouts, rules(Mode::Apply));
+        let Ok(life) = started else { panic!("start failed") };
+        let mut t = Test { life, folder };
+        while t.life.adopt_one() {}
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+        assert!(t.life.keep(Actor::Owner, secs(3)).is_ok());
+        let changes = |j: &Journal| -> Vec<String> {
+            let everything: String = j.files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+            everything.lines().filter(|l| l.contains(&plan) && !l.contains("proposed")).map(str::to_string).collect()
+        };
+        let before = changes(&journal);
+        assert!(before.iter().any(|l| l.contains("kept by")), "{before:?}");
+        for n in 0..400u64 {
+            let _ = t.life.propose("wireless-network", &typed(&[("channel", "40")]), AGENT, secs(4 + n));
+        }
+        assert_eq!(changes(&journal), before, "every change line is still in the journal");
+    }
+
+    /// RUN-7: the Status page's card of a job is drawn once per look, not on
+    /// every view, and a change (which forgets the looks) draws it again.
+    #[test]
+    fn a_home_jobs_first_card_is_drawn_once_per_look() {
+        let rules = Rules { look_cache: secs(60), ..rules(Mode::Apply) };
+        let mut t = start_with("first-card", rules, Box::new(Simulated::new()));
+        let first = t.life.first_card("wireless-network", secs(1));
+        assert!(first.is_some(), "the Wi-Fi has a first card");
+        assert!(t.life.looked.get("wireless-network").is_some_and(|c| c.first_card.is_some()), "it is kept with the look");
+        assert_eq!(t.life.first_card("wireless-network", secs(2)), first, "the same card, from the same look");
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(3)), Ok(Outcome::Applied { .. })));
+        assert!(t.life.looked.get("wireless-network").is_none_or(|c| c.first_card.is_none()), "a change forgets it");
+    }
+
+    /// UI-10: a change kept while its job still has a step to take (the ad
+    /// block fetched its lists but uses them only with the next Apply) says
+    /// so in the Keep result, with that step; once nothing is left, Keep
+    /// says only that it is kept.
+    #[test]
+    fn keep_says_the_jobs_next_step_when_one_is_left() {
+        let mut t = start("next-step", Mode::Apply, Simulated::new());
+        let walk = |t: &mut Test, job: &str, typed: &[(String, String)], at: u64| -> (String, String) {
+            let plan = t.life.propose(job, typed, Actor::Owner, secs(at)).unwrap_or_default();
+            assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(at + 1)), Ok(Outcome::Applied { .. })), "{job}");
+            (plan, t.life.keep(Actor::Owner, secs(at + 2)).unwrap_or_else(|why| why))
+        };
+        let (plan, says) = walk(&mut t, "blocklist", &typed(&[("list_hagezi_fake", "on")]), 1);
+        assert!(says.starts_with("Kept. The new settings are saved. Blocklist says now: ") && says.contains("not in use yet"), "{says}");
+        assert!(!says.contains("forced DNS off"), "a warning the page gave before the change is not news: {says}");
+        let next = t.life.ended(&plan).map(|e| e.how.clone());
+        assert!(matches!(&next, Some(How::Kept { next: Some(n) }) if n.contains("not in use yet")), "{next:?}");
+        let (plan, says) = walk(&mut t, "wireless-network", &typed(&[("channel", "36")]), 10);
+        assert_eq!(says, "Kept. The new settings are saved.");
+        assert_eq!(t.life.ended(&plan).map(|e| e.how.clone()), Some(How::Kept { next: None }));
+    }
+
+    /// RQ-M5 and black-box L7: how each plan ended is a value the pages
+    /// read (never the journal's words), and a plan that cannot be applied
+    /// says which reason it is. A flood of replaced plans does not push out
+    /// a kept change.
+    #[test]
+    fn every_plan_says_how_it_ended_and_a_second_apply_says_which() {
+        let mut t = start("endings", Mode::Apply, Simulated::new());
+        let replaced = propose_channel(&mut t, Actor::Owner);
+        let kept = t.life.propose("wireless-network", &typed(&[("channel", "40")]), Actor::Owner, secs(2)).unwrap_or_default();
+        assert_eq!(t.life.ended(&replaced).map(|e| e.how.clone()), Some(How::Dropped(Dropped::Replaced)));
+        assert!(t.life.apply(&replaced, Actor::Owner, secs(3)).is_err_and(|e| e.contains("A newer plan for the same job")));
+        let overtaken = t.life.propose("time-server", &[], Actor::Owner, secs(3)).unwrap_or_default();
+        assert!(matches!(t.life.apply(&kept, Actor::Owner, secs(4)), Ok(Outcome::Applied { .. })));
+        assert!(t.life.apply(&overtaken, Actor::Owner, secs(5)).is_err_and(|e| e.contains("Another change was applied or saved")));
+        assert!(t.life.keep(Actor::Owner, secs(5)).is_ok());
+        assert!(t.life.apply(&kept, Actor::Owner, secs(6)).is_err_and(|e| e == "This plan was applied and kept already."));
+        let when = t.life.ended(&kept).map(|e| e.when.clone()).unwrap_or_default();
+        assert!(t.life.kept_after("2000-01-01T00:00:00Z") && !t.life.kept_after(&when), "kept after an older time only");
+        for n in 0..(ENDINGS_KEPT as u64 * 2) {
+            let _ = t.life.propose("wireless-network", &typed(&[("channel", "44")]), AGENT, secs(10 + n));
+        }
+        assert!(matches!(t.life.ended(&kept).map(|e| &e.how), Some(How::Kept { .. })), "the kept change is still known");
+        let undone = t.life.propose("wireless-network", &typed(&[("channel", "48")]), Actor::Owner, secs(300)).unwrap_or_default();
+        assert!(matches!(t.life.apply(&undone, Actor::Owner, secs(301)), Ok(Outcome::Applied { .. })));
+        assert!(t.life.undo(Actor::Owner, secs(302)).is_ok());
+        assert_eq!(t.life.ended(&undone).map(|e| e.how.clone()), Some(How::Undone(UndoCause::Asked(Actor::Owner))));
+        assert_eq!(t.life.apply("p-0000", Actor::Owner, secs(303)), Err(UNKNOWN_PLAN.to_string()));
     }
 }

@@ -170,8 +170,10 @@ fresh Pi is not. Do these in this order (unverified: not tried on a Pi).
 
    A home bridge named `br-wick` also passes the guard, but a fresh Pi has none, and making one
    by hand moves the Pi's own address. Leave it to the home network's page.
-2. **Install wickd** and make its account, folders and password: README, "Run it on the
-   board", up to the `wickd.json` step.
+2. **Install wickd**: copy it to the Pi, then `sudo ./wickd install` (the plan, nothing
+   changes) and `sudo ./wickd install --apply` (README, "Run it on the board"). On a Pi with
+   no `br-wick` it puts the first guard's files in place but does not enable or start it,
+   and says why. Then set the password (`sudo -u wick wickd password --settings /etc/wick`).
 3. **Choose the listen address by model** (`listen` and `tls` in `/etc/wick/wickd.json`).
    - **Pi 5 or CM5:** the Tailscale address (or a home address, once `br-wick` exists), with
      `"tls": "auto"`. The pages are served over HTTPS.
@@ -180,7 +182,10 @@ fresh Pi is not. Do these in this order (unverified: not tried on a Pi).
      way in; or listen on the Tailscale address with `"tls": "off"` (Tailscale encrypts that
      path). Never `"tls": "off"` with a home address: the password would cross the home network
      in clear.
-4. **Check the two guard files** with `nft -c -f` (README), then enable and start the units.
+4. **Turn the first guard on** once your way in from step 1 works: `sudo wickd install
+   --apply` once the home network is `br-wick`, or `sudo wickd install --apply
+   --first-guard-anyway` when you reach the Pi over Tailscale or its console. Install checks
+   both guard files with `nft -c -f` before it enables the guard.
 5. **Check you are still in**: open a new SSH session over the way in from step 1 before you
    close the old one. A session already open keeps working (the guard lets replies through),
    so an open session proves nothing.

@@ -83,7 +83,8 @@ everything README lists as about a dozen commands. Three ways to make it one ste
 | Upgrades | `wickd install` again with the new binary | `apt`, which the software job already drives (signed releases first, parity #99) | `sysupgrade` (OpenWrt), keeping settings |
 | Risk | Root code in the binary, only when run by hand | Maintainer scripts run as root at install | A wrong image can need the bootloader's recovery |
 
-**Proposal (to decide, nothing built):** (a) `wickd install` first, because it is the one step
+**Built: (a)** `wickd install` (F-55, `server/src/install.rs`): the plan alone, `--apply` takes the steps, run again to upgrade; with no `br-wick` it leaves the first guard off (DOC-2).
+**Proposal (to decide):** (a) `wickd install` first, because it is the one step
 every other route calls: the `.deb`'s `postinst` and an image's first boot would both run it.
 Then (c) per device for the DD-WRT drop-in (it needs downloads, section 11), and (b) once
 releases are signed. One more piece (c) needs and (a) does not: OpenWrt starts services with
