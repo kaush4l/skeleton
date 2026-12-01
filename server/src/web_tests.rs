@@ -269,6 +269,40 @@ fn an_answer_that_takes_too_long_is_cut_with_503_and_the_server_goes_on() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// BB-1, RUN-3: clients that ask for answers and never read them. Each
+/// holds its connection only until its answer has waited `answer_send` to
+/// be taken; then the connection is closed and counted, so a crowd of them
+/// filling `most_connections` cannot keep a new client from being answered.
+#[test]
+fn a_client_that_never_reads_its_answers_is_closed_at_the_send_limit_and_others_are_answered() {
+    let mut steady = Steady::new(&wick_core::Tuning::default());
+    steady.answer_send = Duration::from_secs(1);
+    let (wick, folder) = wick_with("web-unread", steady);
+    let crowd = 8;
+    let running = start(&wick, WebLimits { most_connections: crowd, ..limits() }, 64);
+    let target = target(running.address, &wick);
+    // Each asks for 64 answers of 256 KiB at once (16 MiB, more than the
+    // kernel's buffers on both sides hold) and reads nothing.
+    let mut never_reading = load::never_read(&target, "/test/big?kib=256", crowd, 64);
+    assert_eq!(never_reading.len(), crowd);
+    std::thread::sleep(Duration::from_millis(500));
+    // Every connection is taken: a new client waits in the kernel's queue
+    // until the send limit frees one.
+    let began = Instant::now();
+    let mut late = connect(running.address);
+    assert_eq!(ask(&mut late, &target, "/login"), Some(303), "a new client is answered");
+    let waited = began.elapsed();
+    assert!(waited < Duration::from_secs(1) + Duration::from_secs(1), "within the send limit and a second: {waited:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(wick.steady.not_taken(), u64::try_from(crowd).unwrap_or(0), "each never-reading connection was closed and counted");
+    let metrics = wick.steady.metrics();
+    assert!(metrics.iter().any(|m| m.id == "answers_not_taken"), "and the count is a metric");
+    assert_eq!(load::closed_by_server(&mut never_reading), crowd, "their clients see the end");
+    drop(never_reading);
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_graceful_stop_lets_an_answer_in_flight_finish_within_the_stop_wait() {
     let (wick, folder) = test_wick("web-stop");

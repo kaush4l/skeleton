@@ -27,6 +27,9 @@ const HELP: &str = "load: drive a wickd of your own on this machine.
   --slow N              N slow clients (one byte every 200 ms) from --slow-address
                         while one normal client asks; the normal client's times are shown
   --slow-address A:P    where the slow clients connect (default [::1]:PORT, another address)
+  --never-read N        N clients that each ask for the first path 60 times at once and
+                        never read; RSS of --pid and a normal client's wait, every 5 s
+                        for --seconds, then again after they leave
   --big                 send an oversized body and oversized headers, show the answers
   --soak-minutes N      ask with --clients' first number for N minutes; RSS of --pid each minute
   --pid N               wickd's process id, for its memory (RSS)
@@ -42,6 +45,7 @@ struct Options {
     slow: usize,
     slow_address: Option<SocketAddr>,
     big: bool,
+    never_read: usize,
     soak_minutes: u64,
     pid: Option<u32>,
 }
@@ -57,6 +61,7 @@ fn parse() -> Result<Options, String> {
         slow: 0,
         slow_address: None,
         big: false,
+        never_read: 0,
         soak_minutes: 0,
         pid: None,
     };
@@ -75,6 +80,7 @@ fn parse() -> Result<Options, String> {
             "--slow" => o.slow = usize::try_from(number(value()?)?).map_err(|e| e.to_string())?,
             "--slow-address" => o.slow_address = Some(value()?.parse().map_err(|e| format!("--slow-address: {e}"))?),
             "--big" => o.big = true,
+            "--never-read" => o.never_read = usize::try_from(number(value()?)?).map_err(|e| e.to_string())?,
             "--soak-minutes" => o.soak_minutes = number(value()?)?,
             "--pid" => o.pid = Some(u32::try_from(number(value()?)?).map_err(|e| e.to_string())?),
             other => return Err(format!("I do not know {other}.\n\n{HELP}")),
@@ -105,6 +111,10 @@ fn main() {
     }
     if o.slow > 0 {
         slow(&o, &target, how_long);
+        return;
+    }
+    if o.never_read > 0 {
+        never_read(&o, &target, how_long);
         return;
     }
     if o.soak_minutes > 0 {
@@ -172,4 +182,29 @@ fn slow(o: &Options, target: &load::Target, how_long: Duration) {
             found.opened, found.closed_by_server, found.longest_held
         );
     }
+}
+
+/// A crowd that never reads (BB-1, RUN-3): wickd's memory, and how long a
+/// normal client waits for `/login`, while they stay and after they leave.
+fn never_read(o: &Options, target: &load::Target, how_long: Duration) {
+    let rss = || o.pid.and_then(load::rss_kib).map_or_else(|| "-".into(), |k| format!("{k} KiB"));
+    let path = o.paths.first().cloned().unwrap_or_else(|| "/".into());
+    let normal = || {
+        let began = Instant::now();
+        let report = load::hammer(target, &["/login".to_string()], 1, Duration::from_millis(1));
+        format!("normal client: {} answered in {:?}", report.answered, began.elapsed())
+    };
+    println!("before: RSS {}; {}", rss(), normal());
+    let began = Instant::now();
+    let mut crowd = load::never_read(target, &path, o.never_read, 60);
+    println!("{} never-reading clients opened, each asking for {path} 60 times", crowd.len());
+    while began.elapsed() < how_long {
+        std::thread::sleep(Duration::from_secs(5));
+        println!("{:>4} s: RSS {}; {}", began.elapsed().as_secs(), rss(), normal());
+    }
+    let closed = load::closed_by_server(&mut crowd);
+    println!("closed by wickd: {closed} of {}", crowd.len());
+    drop(crowd);
+    std::thread::sleep(Duration::from_secs(5));
+    println!("5 s after they left: RSS {}; {}", rss(), normal());
 }

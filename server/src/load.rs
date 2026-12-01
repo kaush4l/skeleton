@@ -266,6 +266,42 @@ fn slow_client(address: SocketAddr, host: &str, every: Duration, stop: &AtomicBo
     (opened, closed, longest)
 }
 
+/// `connections` clients that each ask for `path` `pipelined` times at once
+/// and never read an answer (BB-1, RUN-3). They are handed back open, so
+/// the caller decides how long they stay; [`closed_by_server`] says which
+/// the server closed meanwhile.
+pub fn never_read(target: &Target, path: &str, connections: usize, pipelined: usize) -> Vec<TcpStream> {
+    let asks: Vec<u8> = (0..pipelined).flat_map(|_| get(target, path)).collect();
+    (0..connections)
+        .filter_map(|_| {
+            let mut stream = connect(target.address)?;
+            stream.write_all(&asks).ok()?;
+            Some(stream)
+        })
+        .collect()
+}
+
+/// How many of `streams` the server has closed: each is read to its end,
+/// quickly, now (what it was sent meanwhile is thrown away).
+pub fn closed_by_server(streams: &mut [TcpStream]) -> usize {
+    let mut buffer = vec![0u8; 64 * 1024];
+    streams
+        .iter_mut()
+        .map(|stream| {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) => return true,
+                    Ok(_) => continue,
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return false,
+                    Err(_) => return true,
+                }
+            }
+        })
+        .filter(|closed| *closed)
+        .count()
+}
+
 /// Send `bytes` on a new connection and read one answer's status: `None`
 /// when the server closed the connection without one.
 pub fn send_raw(address: SocketAddr, bytes: &[u8]) -> Option<u16> {

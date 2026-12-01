@@ -35,6 +35,12 @@
 //! 5. **Static files** (the stylesheet, the skins, the countdown script)
 //!    are cached by their version and gzipped when the browser accepts it
 //!    ([`asset_url`], `cached`); pages stay `no-store`.
+//! 6. **An answer nobody takes.** An answer is handed to the connection a
+//!    piece at a time ([`Sent`]), and only as the client takes the pieces
+//!    before it; one not wholly taken `answer_send_seconds` after it was
+//!    ready has its connection closed and counted ([`Connection`]). So a
+//!    client that stops reading holds one answer, for a bounded time, and a
+//!    crowd of them cannot keep every connection.
 //!
 //! The other limits (connections at once and per address, keep-alive, the
 //! time to send a request's head and body, the largest body, agent calls
@@ -42,7 +48,8 @@
 //! are set on the server in `main.rs` (`web_server`) and checked by the
 //! guard (`guard.rs`); every one is a named parameter in `config.rs`.
 //!
-//! Expert terms: middleware (a layer around the request handlers); 431
+//! Expert terms: middleware (a layer around the request handlers); a write
+//! (send) timeout against slow readers, the other half of Slowloris; 431
 //! Request Header Fields Too Large (RFC 6585); 503 Service Unavailable with
 //! Retry-After; unwinding and `catch_unwind` (a panic travels up the stack,
 //! dropping what it passes, until something catches it); a panic hook;
@@ -50,27 +57,43 @@
 //! is not in it); nearest-rank percentiles (`wick_core::history`, the one
 //! percentile path).
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
-use std::task::Poll;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use actix_web::body::{EitherBody, MessageBody};
-use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::body::{BodySize, EitherBody, MessageBody};
+use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::http::StatusCode;
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpResponse, ResponseError};
-use wick_core::{Action, ColumnName, History, Metric, Node, Reading, Status, Summary, Tuning};
+use wick_core::{Action, ColumnName, History, Metric, Node, Parameter, Reading, Status, Summary, Tuning};
 use wick_router::journal::{Journal, NO_PLAN};
 use wick_router::machine::bytes_from_kib;
 
 use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
 use crate::Wick;
+
+/// How long an answer may wait to be taken by its client (A147, BB-1). It
+/// lives here, beside the layer that uses it, as `graphs::RELOAD` does; the
+/// server's list (`config::PARAMETERS`) names it.
+pub const ANSWER_SEND: Parameter = Parameter {
+    key: "answer_send_seconds",
+    label: "Longest time to send one answer",
+    help: "An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds.",
+    unit: "seconds",
+    default: 30,
+    min: 5,
+    max: 600,
+};
 
 /// The longest piece of a path written into the journal.
 const LONGEST_PATH_SHOWN: usize = 80;
@@ -166,6 +189,8 @@ pub struct Steady {
     /// head it is larger is refused at once (413), without waiting for a
     /// body it may never send.
     pub body_most: usize,
+    /// How long an answer may wait to be taken (`answer_send_seconds`).
+    pub answer_send: Duration,
     /// How many answer times each kind keeps (`answer_times_kept`).
     pub kept: usize,
     /// Each kind's newest answer times, in microseconds.
@@ -178,6 +203,8 @@ pub struct Steady {
     cut: AtomicU64,
     /// Panics caught, in requests and outside them.
     panics: AtomicU64,
+    /// Connections closed because an answer was not taken in time.
+    not_taken: AtomicU64,
     /// Each place that panicked, and the minute it was last journaled.
     journaled: Mutex<HashMap<String, u64>>,
 }
@@ -195,12 +222,14 @@ impl Steady {
             head_most: bytes_from_kib(tuning.get(&HEADER_LIMIT)),
             answer_time: Duration::from_secs(tuning.get(&ANSWER_TIME).unsigned_abs()),
             body_most: bytes_from_kib(tuning.get(&REQUEST_LIMIT)),
+            answer_send: Duration::from_secs(tuning.get(&ANSWER_SEND).unsigned_abs()),
             kept,
             times: Mutex::new(KINDS.iter().map(|_| History::new(kept)).collect()),
             counts: Default::default(),
             closed_at_once: AtomicU64::new(0),
             cut: AtomicU64::new(0),
             panics: AtomicU64::new(0),
+            not_taken: AtomicU64::new(0),
             journaled: Mutex::new(HashMap::new()),
         }
     }
@@ -263,6 +292,11 @@ impl Steady {
         (self.closed_at_once.load(Ordering::Relaxed), self.cut.load(Ordering::Relaxed), self.panics.load(Ordering::Relaxed))
     }
 
+    /// Connections closed because an answer was not taken in time.
+    pub fn not_taken(&self) -> u64 {
+        self.not_taken.load(Ordering::Relaxed)
+    }
+
     /// Write `line` unless a line for `place` was written this minute.
     /// Returns whether it was written. Blocking (it writes the journal).
     fn journal_once(&self, journal: &Journal, place: &str, line: &str) -> bool {
@@ -313,6 +347,12 @@ impl Steady {
             Reading::Count(closed),
         ));
         metrics.push(Metric::new("answers_cut", "Answers cut for taking too long", "503 at answer_time_seconds", Reading::Count(cut)));
+        metrics.push(Metric::new(
+            "answers_not_taken",
+            "Connections closed because their answer was not taken in time",
+            "write timeout (answer_send_seconds)",
+            Reading::Count(self.not_taken()),
+        ));
         metrics.push(Metric::new("panics_caught", "Bugs caught without stopping wickd", "panics caught (unwound)", Reading::Count(panics)));
         metrics
     }
@@ -436,10 +476,11 @@ fn path_shown(path: &str) -> String {
 pub async fn steady(
     req: ServiceRequest,
     next: Next<impl MessageBody + 'static>,
-) -> Result<ServiceResponse<EitherBody<impl MessageBody>>, Error> {
+) -> Result<ServiceResponse<Sent<EitherBody<impl MessageBody>>>, Error> {
     let arrived = Instant::now();
     let Some(wick) = req.app_data::<web::Data<Wick>>().cloned() else {
-        return next.call(req).await.map(ServiceResponse::map_into_left_body);
+        let answer = next.call(req).await.map(ServiceResponse::map_into_left_body);
+        return answer.map(|response| response.map_body(|_, body| Sent::new(body, None, Duration::ZERO)));
     };
     let kind = Kind::of(req.path());
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
@@ -476,7 +517,176 @@ pub async fn steady(
         Err(error) => error.as_response_error().status_code(),
     };
     wick.steady.record(kind, arrived.elapsed(), status, unix_seconds());
-    answer
+    let connection = answer.as_ref().ok().and_then(|r| r.request().conn_data::<Rc<Connection>>().cloned());
+    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, wick.steady.answer_send)))
+}
+
+/// The piece of an answer handed to the connection at a time: actix's own
+/// write buffer (32 KiB), so a piece is sent as it is, never copied, and
+/// the next is asked for only once the one before has gone to the client.
+const PIECE: usize = 32 * 1024;
+
+/// One connection, as the send limit sees it: a copy of its socket handle
+/// (plain `std`, no unsafe code, as `guard::Slots` closes one), the moment
+/// by which its answer in hand must be taken, and its watch ([`watch`]).
+/// Kept in the connection's own data; dropped when the connection ends.
+pub struct Connection {
+    socket: std::net::TcpStream,
+    steady: Arc<Steady>,
+    /// The answer in hand must be wholly taken by then.
+    due: Cell<Option<Instant>>,
+    /// Which answer `due` is for (each new answer counts one up).
+    answer: Cell<u64>,
+    /// The watch has been started.
+    watched: Cell<bool>,
+    /// The watch, waiting for an answer to be handed over.
+    idle_watch: RefCell<Option<Waker>>,
+}
+
+/// Called by the web server for every new connection (`main.rs`), after
+/// `guard::Slots` let it in: its [`Connection`], in its own data.
+pub fn on_connect(io: &dyn Any, extensions: &mut Extensions, steady: &Arc<Steady>) {
+    let stream = match io.downcast_ref::<actix_web::rt::net::TcpStream>() {
+        Some(plain) => plain,
+        None => match io.downcast_ref::<actix_tls::accept::rustls_0_23::TlsStream<actix_web::rt::net::TcpStream>>() {
+            Some(tls) => (**tls).get_ref().0,
+            None => return,
+        },
+    };
+    use std::os::fd::AsFd;
+    if let Ok(copy) = stream.as_fd().try_clone_to_owned() {
+        extensions.insert(Rc::new(Connection {
+            socket: std::net::TcpStream::from(copy),
+            steady: Arc::clone(steady),
+            due: Cell::new(None),
+            answer: Cell::new(0),
+            watched: Cell::new(false),
+            idle_watch: RefCell::new(None),
+        }));
+    }
+}
+
+impl Connection {
+    /// An answer is ready: it must be taken by `due`. Its number.
+    fn answer_ready(self: &Rc<Self>, due: Instant) -> u64 {
+        let answer = self.answer.get().wrapping_add(1);
+        self.answer.set(answer);
+        self.due.set(Some(due));
+        if !self.watched.replace(true) {
+            actix_web::rt::spawn(watch(Rc::downgrade(self)));
+        } else if let Some(waker) = self.idle_watch.borrow_mut().take() {
+            waker.wake();
+        }
+        answer
+    }
+
+    /// Answer `answer` was wholly taken (or its connection ended).
+    fn answer_done(&self, answer: u64) {
+        if self.answer.get() == answer {
+            self.due.set(None);
+        }
+    }
+
+    /// Close the connection both ways: the web server sees it end at its
+    /// next write and drops it, with the answer it held.
+    fn close(&self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        self.steady.not_taken.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Connection {
+    /// Let the watch see the connection is gone, and end.
+    fn drop(&mut self) {
+        if let Some(waker) = self.idle_watch.get_mut().take() {
+            waker.wake();
+        }
+    }
+}
+
+/// One connection's watch, while the connection lives: wait for an answer
+/// to be handed over, sleep until it is due, and close the connection if it
+/// is still not taken. One timer per connection, not one per answer.
+async fn watch(connection: Weak<Connection>) {
+    loop {
+        let due = std::future::poll_fn(|cx| match connection.upgrade() {
+            None => Poll::Ready(None),
+            Some(held) => match held.due.get() {
+                Some(due) => Poll::Ready(Some(due)),
+                None => {
+                    held.idle_watch.replace(Some(cx.waker().clone()));
+                    Poll::Pending
+                }
+            },
+        })
+        .await;
+        let Some(due) = due else { return };
+        actix_web::rt::time::sleep_until(due.into()).await;
+        let Some(held) = connection.upgrade() else { return };
+        if held.due.get().is_some_and(|due| due <= Instant::now()) {
+            held.close();
+            return;
+        }
+    }
+}
+
+/// An answer's body, handed to the connection in pieces of at most
+/// [`PIECE`]: actix asks for the next piece only once the one before has
+/// gone to the client, so the answer is "taken" when its last piece is
+/// asked for. Until then its [`Connection`] watches the time; and the next
+/// answer on the connection is not made, so a client that stops reading
+/// holds one answer at most.
+pub struct Sent<B> {
+    body: B,
+    /// The rest of the newest chunk, not yet handed over.
+    rest: web::Bytes,
+    connection: Option<(Rc<Connection>, u64)>,
+}
+
+impl<B> Sent<B> {
+    fn new(body: B, connection: Option<Rc<Connection>>, limit: Duration) -> Sent<B> {
+        let connection = connection.map(|c| {
+            let answer = c.answer_ready(Instant::now() + limit);
+            (c, answer)
+        });
+        Sent { body, rest: web::Bytes::new(), connection }
+    }
+
+    fn taken(&mut self) {
+        if let Some((connection, answer)) = self.connection.take() {
+            connection.answer_done(answer);
+        }
+    }
+}
+
+impl<B> Drop for Sent<B> {
+    fn drop(&mut self) {
+        self.taken();
+    }
+}
+
+impl<B: MessageBody + Unpin> MessageBody for Sent<B> {
+    type Error = B::Error;
+
+    fn size(&self) -> BodySize {
+        self.body.size()
+    }
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<web::Bytes, Self::Error>>> {
+        let this = self.get_mut();
+        if this.rest.is_empty() {
+            match Pin::new(&mut this.body).poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => this.rest = chunk,
+                Poll::Ready(None) => {
+                    this.taken();
+                    return Poll::Ready(None);
+                }
+                other => return other,
+            }
+        }
+        let piece = this.rest.split_to(this.rest.len().min(PIECE));
+        Poll::Ready(Some(Ok(piece)))
+    }
 }
 
 /// How long a browser may keep a static file asked for by its versioned
@@ -791,7 +1001,14 @@ pub mod tests {
         config
             .route("/test/panic", web::get().to(panics))
             .route("/test/panic-in-body", web::get().to(panics_in_body))
-            .route("/test/slow", web::get().to(slow));
+            .route("/test/slow", web::get().to(slow))
+            .route("/test/big", web::get().to(big));
+    }
+
+    /// An answer of `?kib=` KiB (default 256), as large as the largest pages.
+    async fn big(query: web::Query<HashMap<String, usize>>) -> HttpResponse {
+        let kib = query.get("kib").copied().unwrap_or(256);
+        HttpResponse::Ok().content_type("text/plain").body("w".repeat(kib * 1024))
     }
 
     async fn panics() -> HttpResponse {
@@ -866,7 +1083,7 @@ pub mod tests {
         assert!(matches!(find("answer_p50_pages"), Some(Reading::Unknown(_))), "no answers yet is not a zero");
         assert_eq!(find("answers"), Some(Reading::Count(1)));
         assert_eq!(find("connections_closed_at_once"), Some(Reading::Count(1)));
-        assert_eq!(metrics.len(), KINDS.len() * 3 + 6);
+        assert_eq!(metrics.len(), KINDS.len() * 3 + 7);
         assert!(metrics.iter().all(|m| !m.plain.is_empty() && !m.term.is_empty()));
     }
 

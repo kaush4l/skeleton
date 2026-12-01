@@ -815,7 +815,9 @@ fn web_server(
     let mut server = HttpServer::new(move || app(shared.clone(), request_limit))
         .on_connect(move |io, extensions| {
             slots.on_connect(io, extensions);
-            if !extensions.contains::<guard::Slot>() {
+            if extensions.contains::<guard::Slot>() {
+                steady::on_connect(io, extensions, &counted);
+            } else {
                 counted.closed_at_once();
             }
         })
