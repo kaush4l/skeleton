@@ -12,7 +12,8 @@
 //! secret, psk, private_key, token).
 //!
 //! What is read: what the job reads (every job's settings file, the list of
-//! copies, the clock, an opened copy). Nothing of its own.
+//! copies, the clock, an opened copy, restored settings, a copy to show).
+//! Nothing of its own.
 //!
 //! What Apply does:
 //!
@@ -23,24 +24,33 @@
 //!   (`cp -- <copy> /var/lib/wick/backup-staging/restore.json`), where the
 //!   page checks it. A sealed copy cannot be opened this way. Undo removes
 //!   it.
-//! - Restore and close: the job's steps (see `mod.rs`), which keep the
-//!   left-out secrets from the router's settings files as they are then.
+//! - Add a pasted backup, restore, close and forget: the job's steps (see
+//!   `mod.rs`); a restore keeps the left-out secrets from the router's
+//!   settings files as they are then.
 
 use wick_core::{Answers, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{
-    Backup, Kind, Seen, Settings, Task, BACKUPS_FOLDER, HOLD_OPENED, MAKE_BACKUPS_FOLDER, MAKE_STAGING_FOLDER, OPENED, OPEN_PLAIN,
-    READ_BACKUPS, READ_SETTINGS, RESTORE_SETTINGS, STAGING_FOLDER, WRITE_PLAIN,
+    Backup, Kind, Seen, Settings, Task, BACKUPS_FOLDER, HOLD_OPENED, MAKE_BACKUPS_FOLDER, MAKE_RESTORED_FOLDER, MAKE_STAGING_FOLDER,
+    OPENED, OPEN_PLAIN, READS, STAGING_FOLDER, WRITE_PLAIN, WRITE_RESTORED, WRITE_SEALED_TEXT,
 };
-use crate::programs::date;
 
 pub const WAY: WayAbout = WayAbout {
     job: "backup",
     id: "plain",
     title: "Plain, secrets left out",
     trade_off: "Needs no extra program and no passphrase to remember, and you can read the copy; every secret (the Wi-Fi password, keys) is left out, so a restore keeps the router's secrets of that moment and cannot bring back lost ones.",
-    reads: &[READ_SETTINGS, READ_BACKUPS, date::READ_UTC_NOW],
-    changes: &[MAKE_BACKUPS_FOLDER, MAKE_STAGING_FOLDER, WRITE_PLAIN, OPEN_PLAIN, HOLD_OPENED, RESTORE_SETTINGS],
+    reads: READS,
+    changes: &[
+        MAKE_BACKUPS_FOLDER,
+        MAKE_STAGING_FOLDER,
+        WRITE_PLAIN,
+        WRITE_SEALED_TEXT,
+        OPEN_PLAIN,
+        HOLD_OPENED,
+        MAKE_RESTORED_FOLDER,
+        WRITE_RESTORED,
+    ],
     needs: &[Need { thing: Thing::Program("install"), why: "makes the backup folders owner-only", install: "apt install coreutils" }],
     source: file!(),
 };
@@ -55,23 +65,20 @@ impl Way<Backup> for Plain {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        super::looks()
+    fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Look> {
+        super::looks(settings, seen)
     }
 
     fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
         let mut seen = super::see_files(settings, answers);
         seen.seals = false;
         seen.leaves_out = super::leaves_out(&seen);
-        seen.source = format!(
-            "the settings files in {}, the backups folder {BACKUPS_FOLDER} and the staging folder {STAGING_FOLDER}",
-            super::SETTINGS_FOLDER
-        );
+        seen.source = super::read_from();
         (seen, ())
     }
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Problem> {
-        let sealed = seen.kept.iter().flatten().any(|k| Some(&k.name) == new.name.as_ref() && k.kind == Kind::Sealed);
+        let sealed = seen.kept.iter().flatten().any(|k| Some(&k.name) == new.name.as_ref() && k.kind.sealed());
         if new.task == Task::Open && sealed {
             return vec![Problem::about(
                 "name",
@@ -85,12 +92,14 @@ impl Way<Backup> for Plain {
         let step = match new.task {
             Task::Nothing => None,
             Task::Save => new.name.as_ref().map(|name| save_step(name.as_str(), seen)),
+            Task::BringIn => new.name.as_ref().zip(new.pasted.as_ref()).map(|(name, pasted)| super::bring_in_step(name, pasted)),
             Task::Open => {
                 let kept = seen.kept.iter().flatten().find(|k| Some(&k.name) == new.name.as_ref() && k.kind == Kind::Plain);
                 kept.map(|kept| open_step(&kept.path()))
             }
             Task::Restore => super::restore_step(seen),
             Task::Close => Some(super::close_step()),
+            Task::Forget => super::forget_step(seen),
         };
         Plan::new(step.into_iter().collect())
     }
@@ -99,7 +108,7 @@ impl Way<Backup> for Plain {
 /// Write a plain copy, secrets left out. It is shown whole on the plan
 /// page: what you see is what is kept.
 fn save_step(name: &str, seen: &Seen) -> Step {
-    let copy = super::archive(seen, Some(&super::known()));
+    let copy = super::archive(seen, Some(&super::Known::now()));
     Step::new(format!("Write a plain copy of the settings of {} jobs as {name}.json, every secret left out", seen.files.len()))
         .run(Command::program("install", &["-d", "-m", "700", BACKUPS_FOLDER]))
         .run(Command::write_file(&format!("{BACKUPS_FOLDER}/{name}.json"), copy))
@@ -116,34 +125,21 @@ pub(super) fn open_step(copy: &str) -> Step {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{kept_wifi, looked, propose, WICKD};
     use super::*;
-    use crate::concept::Concept;
     use crate::machine::Machine;
     use crate::simulated::Simulated;
-    use wick_core::{Impact, Proposal};
+    use wick_core::Impact;
 
-    /// The board without gpg, so this way is the one used, with the
-    /// settings files a first start writes (made by the real jobs).
+    /// The board without gpg, so this way is the one used, with the Wi-Fi
+    /// settings file a first start writes (made by the real job).
     fn board() -> Simulated {
         let board = Simulated::new().without(Thing::Program("gpg"));
         let mut wifi = crate::jobs::wireless_network::concept();
         wifi.probe(&|thing| board.has(thing));
         wifi.adopt(&mut |way, look| board.look(way, look));
-        let _ = board.run(&WAY, &Command::write_file("/etc/wick/wireless-network.json", wifi.settings()));
+        let _ = board.run(&WICKD, &Command::write_file("/etc/wick/wireless-network.json", wifi.settings()));
         board
-    }
-
-    fn looked(board: &Simulated) -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
-
-    fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
-        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        concept.propose(&typed)
     }
 
     #[test]
@@ -173,7 +169,7 @@ mod tests {
     fn this_way_cannot_open_a_sealed_backup_but_copies_a_plain_one() {
         let board = board();
         let _ = board.run(&WAY, &Command::write_file("/var/lib/wick/backups/old.json", "{} (synthetic)"));
-        let _ = board.run(&super::super::gpg::WAY, &Command::write_file("/var/lib/wick/backups/sealed.json.gpg", "sealed (synthetic)"));
+        let _ = board.run(&WICKD, &Command::write_file("/var/lib/wick/backups/sealed.json.asc", "sealed (synthetic)"));
         let concept = looked(&board);
         let sealed = propose(&concept, &[("task", "open"), ("name", "sealed")]);
         assert!(sealed.problems().iter().any(|p| p.says.contains("sealed with a passphrase")));
@@ -192,10 +188,9 @@ mod tests {
     }
 
     #[test]
-    fn restoring_a_plain_backup_brings_back_the_settings_with_todays_password() {
+    fn restoring_a_plain_backup_leaves_its_settings_waiting_with_todays_password() {
         let board = board();
-        let mut wifi: serde_json::Value =
-            serde_json::from_str(&board.file("/etc/wick/wireless-network.json").unwrap_or_default()).unwrap_or_default();
+        let mut wifi = kept_wifi(&board);
         wifi["settings"]["channel"] = serde_json::Value::from(36);
         if let Some(settings) = wifi["settings"].as_object_mut() {
             settings.remove("password");
@@ -203,11 +198,37 @@ mod tests {
         // Synthetic: a plain copy made earlier, opened into the staging folder.
         let copy = serde_json::json!({ "format": "wick-backup", "version": 1, "made": "unknown", "files": { "wireless-network": wifi }, "left_out": { "wireless-network": [["settings", "password"]] } });
         let _ = board.run(&WAY, &Command::write_file(OPENED, copy.to_string()));
-        let proposal = propose(&looked(&board), &[("task", "restore")]);
+        let concept = looked(&board);
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("1 secrets left out of this plain backup are kept from the settings now"), "{page}");
+        let proposal = propose(&concept, &[("task", "restore")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
-        let Some(Command::WriteFile { path, content, .. }) = proposal.plan().steps[0].commands.first() else { panic!("no write") };
-        assert_eq!(path, "/etc/wick/wireless-network.json");
+        let Some(Command::WriteFile { path, content, .. }) = proposal.plan().steps[0].commands.get(1) else { panic!("no write") };
+        assert_eq!(path, "/etc/wick/restored/wireless-network.json");
         assert!(content.contains("\"channel\": 36") && content.contains("\"password\": \"example-passphrase\""));
-        assert_eq!(proposal.impact(), Impact::High);
+        assert!(!proposal.plan().steps[0].commands[1].shown().contains("example-passphrase"));
+        assert_eq!(proposal.impact(), Impact::Low);
+    }
+
+    #[test]
+    fn a_shown_plain_backup_never_shows_a_secret_even_one_pasted_in() {
+        let board = board();
+        let mut wifi = kept_wifi(&board);
+        wifi["settings"]["password"] = serde_json::Value::from("pasted-in-passphrase");
+        let copy = serde_json::json!({ "format": "wick-backup", "version": 1, "made": "unknown", "files": { "wireless-network": wifi } });
+        let pasted = serde_json::to_string_pretty(&copy).unwrap_or_default();
+        let concept = looked(&board);
+        let brought = propose(&concept, &[("task", "add-pasted"), ("name", "odd"), ("pasted", &pasted)]);
+        assert!(brought.is_ready(), "{:?}", brought.problems());
+        let write = &brought.plan().steps[0].commands[1];
+        assert!(write.shown().starts_with("write /var/lib/wick/backups/odd.json:") && !write.shown().contains("pasted-in-passphrase"));
+        assert!(board.run(&WAY, write).is_ok());
+        let shown = propose(&looked(&board), &[("shown", "odd")]);
+        let mut concept = looked(&board);
+        assert!(concept.load(shown.settings()).is_ok());
+        concept.look(&mut |way, look| board.look(way, look));
+        let text = concept.page().labels().join("\n");
+        assert!(text.contains("Copy all of it into a file called odd.json") && text.contains("\"password\": \"(hidden)\""), "{text}");
+        assert!(!text.contains("pasted-in-passphrase"));
     }
 }

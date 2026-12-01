@@ -2,12 +2,15 @@
 
 Getting a router just right takes time: the Wi-Fi name and password, the
 devices that always get the same address, the roads. A backup is a copy of
-every one of those choices, kept on the router in a folder of its own.
+every one of those choices, kept on the router in a folder of its own. The
+page can show it as text, so you can keep it on your own computer too, and
+it takes one you paste back in.
 
 If a change goes wrong, or you move to a new router, you take out the copy
-and put it back. Before it goes back, the page opens it and shows you what
-it holds and what it would change, like reading a letter before you post
-it.
+and put it back. Before anything goes back, the page opens it and shows
+you, job by job, what it would change ("Channel: 149 now, 36 in the
+backup"), like reading a letter before you post it. Then each job's
+settings go back one job at a time, each through that job's own plan.
 
 Some choices are secrets, like the Wi-Fi password. There are two ways to
 keep them safe. Either the copy is locked with a passphrase that only you
@@ -15,9 +18,12 @@ know (like a diary with a lock: everything is inside, and nobody can read it
 without the key), or the secrets are simply left out of the copy, and when
 the copy goes back the router keeps the secrets it has at that moment.
 
-Putting a copy back is a big change, so it works like every other big
-change on this router: you see the plan, you apply it, and you have a short
-time to press Keep. If you don't, everything goes back to how it was.
+Putting a copy back never changes a setting by itself. Restoring leaves
+the backup's settings of each job in a waiting room on this page. From
+there you send each job's settings to that job: you see its plan, you
+apply it, and you have a short time to press Keep, like every other change
+on this router. Nothing in the waiting room is used until then, not even
+when the router starts again.
 
 ## How it really works
 
@@ -40,17 +46,21 @@ no battery clock it is only right after the clock was set from the network.
 `left_out` is only in plain copies: where each secret was taken out.
 
 - **Which files.** Only the settings files of the jobs this router knows
-  (the list of jobs in the program). The paths are built from those job ids
-  and nothing else, so `/etc/wick/wickd.json` is never in a copy and never
-  written by a restore. That file holds the admin password's hash, the
-  agents' tokens and how much each token may do; a restore that wrote it
-  could give an agent more power than you gave it (docs/standard.md F-08,
-  D-08).
+  (the list of jobs in the program). Each of those files is named one by one
+  in what this job may read, so `/etc/wick/wickd.json` is outside it: never
+  in a copy, never read by this job, never written by a restore. That file
+  holds the admin password's hash, the agents' tokens, how much each token
+  may do and where the pages answer; a restore that wrote it could give an
+  agent more power than you gave it (docs/standard.md F-08, D-08). A copy
+  that holds settings under the name `wickd` is refused, and says why.
 - **Sealing** (the gpg way) uses OpenPGP symmetric encryption, made by the
-  GnuPG program: `gpg --symmetric --cipher-algo AES256`. A key is made from
-  the passphrase (iterated and salted, so guessing is slow) and the copy is
-  encrypted with AES-256 in an integrity-protected packet: if one byte of
-  the copy is changed, opening it fails instead of giving changed settings.
+  GnuPG program: `gpg --symmetric --cipher-algo AES256 --armor`. A key is
+  made from the passphrase (iterated and salted, so guessing is slow) and
+  the copy is encrypted with AES-256 in an integrity-protected packet: if one
+  byte of the copy is changed, opening it fails instead of giving changed
+  settings. `--armor` writes it as letters and digits (ASCII armour,
+  `<name>.json.asc`), so the page can show it and you can paste it back.
+  Copies sealed before that (`<name>.json.gpg`, raw bytes) still open.
   RFC 9580 describes the current OpenPGP format.
 - **Leaving secrets out** (the plain way). A key is secret if it is the key
   of one of the job's password fields (the Wi-Fi job's `password`), or, as a
@@ -58,23 +68,40 @@ no battery clock it is only right after the clock was set from the network.
   `passphrase`, `secret`, `psk`, `private_key` or `token`. Each one is
   removed, at any depth under `settings` and `way_settings`, and its place
   is written under `left_out`.
-- **Restoring** happens in two plans. First the copy is **opened** into a
-  private staging folder, `/var/lib/wick/backup-staging/` (unsealed with
-  the passphrase, or copied if it is plain). The page then reads it and
-  checks it strictly: the right format and version; every file belongs to
-  a job this router knows and names one of that job's ways; nothing but
-  `way`, `settings` and `way_settings` inside; not larger than "Largest
-  backup". A plain copy's left-out secrets are filled in from the router's
-  settings files as they are now; if the router has none for one of them,
-  that file is refused (the secret would come back empty). Only when the
-  opened copy passes can the second plan, **restore**, run.
-- **After a restore.** Restore writes the settings files and nothing else.
-  When you press Keep, wickd loads every job's settings from
-  `/etc/wick` again. Each job's page then shows the plan that would make
-  the machine match its restored settings; nothing on the machine changes
-  until you apply and keep that plan there, job by job. This job's own
-  settings (its parameters) are copied but not restored: Keep saves them at
-  the same moment.
+- **Opening.** First the copy is **opened** into a private staging folder,
+  `/var/lib/wick/backup-staging/` (unsealed with the passphrase, or copied
+  if it is plain). The page then reads it and checks it strictly: not
+  larger than "Largest backup"; the right format and version; every file
+  belongs to a job this router knows (so a name can never be a path such as
+  `../wickd`) and names one of that job's ways; nothing but `way`,
+  `settings` and `way_settings` inside; no settings file larger than wickd
+  reads (256 KiB); and each file loads into its own job, which checks it as
+  it would a settings file of its own (its types, its limits). A plain
+  copy's left-out secrets are filled in from the router's settings files as
+  they are now; if the router has none for one of them, that file is
+  refused (the secret would come back empty).
+- **What it would change.** For every job in the opened copy, the page
+  compares the backup's settings with the settings kept now, place by
+  place (`settings.channel`: 149 kept now, 36 in the backup). A secret is
+  compared too, but both values are shown as `(hidden)`. A job whose
+  settings are for another way than the one this router uses is marked
+  "cannot be planned here" (switching ways is not written yet).
+- **Restoring** leaves the backup's settings of every job that differs in a
+  waiting room, `/etc/wick/restored/<job id>.json` (a folder readable by
+  wickd's user only), and closes the opened copy. That is all: no job uses
+  the waiting room, and `wickd apply-kept`, which puts back at boot what
+  the kernel forgets, reads only the settings you kept,
+  `/etc/wick/<job id>.json`. A restore nobody reviewed can therefore never
+  be applied by a restart.
+- **Each job's own plan.** The page shows, for every job waiting, what
+  differs and that job's own form, filled in with the backup's values.
+  Sending it is exactly as if you had typed them on that job's page: the
+  job checks them, shows its plan with its impact, and you apply and keep
+  it there. Forms never show a secret: when a secret differs, type it to
+  restore it, or leave it empty to keep the one in use. When a job's plan
+  is kept, its differences leave the list; one that stays has no field on
+  any page and changes only by a hand edit of that job's settings file.
+  This job's own settings (its parameters) are copied but never restored.
 
 ## The ways
 
@@ -84,18 +111,19 @@ Two ways do this job. The first that can run is used: the gpg way when
 ### Sealed with a passphrase (gpg)
 
 Trade-off: every secret is in the copy, sealed with a passphrase
-(AES-256), so a restore brings everything back; forget the passphrase and
-the copy cannot be opened by anyone, and it needs the gpg program.
+(AES-256), so a restore can bring everything back; forget the passphrase
+and the copy cannot be opened by anyone, and it needs the gpg program.
 
 - Needs: `gpg` (`apt install gpg`) and `install` (`apt install coreutils`).
-- Reads: every job's settings file in `/etc/wick`, the list of copies
-  (`ls -1 -- /var/lib/wick/backups`), the clock
-  (`date -u +%Y-%m-%dT%H:%M:%SZ`) and an opened copy
-  (`/var/lib/wick/backup-staging/restore.json`).
+- Reads: each job's settings file in `/etc/wick`, named one by one, the
+  list of copies (`ls -1 -- /var/lib/wick/backups`), the clock
+  (`date -u +%Y-%m-%dT%H:%M:%SZ`), an opened copy
+  (`/var/lib/wick/backup-staging/restore.json`), the restored settings
+  waiting in `/etc/wick/restored/`, and the copy you asked to see.
 - Its own settings: the passphrase, typed twice, for one plan. It is never
   stored: not in `backup.json`, not in the journal, not on the plan page.
-- Copies are called `/var/lib/wick/backups/<name>.json.gpg`. It can open
-  plain copies too.
+- Copies are called `/var/lib/wick/backups/<name>.json.asc`. It can open
+  plain copies, and sealed ones made as raw bytes (`<name>.json.gpg`), too.
 
 ### Plain, secrets left out
 
@@ -120,18 +148,25 @@ lost ones.
   or plain, and its file, with how many are kept out of "Most backups
   kept". Other files in the folder are counted, not listed.
 - **Restore**: when a copy is open, when it was made and, job by job,
-  whether restoring would replace that job's settings or find them already
-  the same, and how many secrets would be kept from the router. If the copy
-  failed a check, the reasons, and that it cannot be restored.
+  whether its settings are the same as kept, or what differs (each place,
+  the value kept now and the value in the backup, secrets as `(hidden)`),
+  and how many secrets would be kept from the router. If the copy failed a
+  check, the reasons, and that it cannot be restored.
+- **Restored settings waiting for their plans**: every job waiting, what
+  still differs, and that job's own form filled in with the backup's
+  values, to check its plan.
+- **A backup as text**: the copy named in "Show this backup as text", to
+  copy into a file on your own computer (secrets of a plain copy shown as
+  `(hidden)`).
 - **Factory reset**: not built yet, and why.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
 ## Settings
 
-The action, the name and the passphrase are for one plan only and are
-never stored. Only the three numbers under Advanced details are kept, in
-`backup.json`.
+The action, the name, a pasted backup and the passphrase are for one plan
+only and are never stored. Only the copy shown and the three numbers under
+Advanced details are kept, in `backup.json`.
 
 ### Way
 
@@ -144,14 +179,21 @@ first started (gpg when it is installed). Expert note: implementation.
 
 One action per plan:
 
-- **Nothing**: only save the numbers under Advanced details.
+- **Nothing**: only save the copy shown and the numbers under Advanced
+  details.
 - **Make a backup now**: needs a new name (and, with the gpg way, the
   passphrase twice).
+- **Add the backup pasted below to the kept ones**: needs a new name and
+  the whole text in "Paste a backup".
 - **Open a backup to check it before restoring**: needs the name of a kept
   copy (and, for a sealed one, its passphrase). Only one copy can be open
   at a time.
-- **Restore the opened backup**: puts its settings back (high impact).
+- **Restore the opened backup**: leaves its settings of each job that
+  differs waiting on this page, for that job's own plan (low impact: no
+  setting in use changes).
 - **Close the opened backup without restoring**: removes the opened copy.
+- **Forget the restored settings waiting on this page**: removes them;
+  the kept settings stay as they are.
 
 Expert note: backup action (not stored).
 
@@ -163,6 +205,28 @@ digit, like `2026-12-01` or `before-new-wifi`. It becomes part of a file
 name and a command argument, so nothing else is allowed in it: no `/`, no
 `.`, never a leading `-`. A new name must not be one a copy already has.
 Expert note: archive name (not stored).
+
+### Paste a backup
+
+To bring back a copy you kept off the router: paste its whole text here,
+give it a name in "Backup name", and choose "Add the backup pasted below to
+the kept ones". A sealed copy starts with `-----BEGIN PGP MESSAGE-----`, a
+plain one with `{`. The page checks it is whole (only base64 lines between
+the first and last line of a sealed one; this job's format for a plain
+one) and writes it into the backups folder, where you open it like any
+other. A pasted plain copy is shown on the plan page with every secret as
+`(hidden)`. Its size is limited by "Largest backup" and by the server's
+"Largest request". Expert note: backup text: ASCII-armoured OpenPGP or
+plain JSON (not stored).
+
+### Show this backup as text
+
+The name of a kept copy to show at the bottom of this page, so you can copy
+it into a file of the same name on your own computer (`nightly.json.asc`).
+A sealed copy is unreadable without its passphrase; a plain one has no
+secrets (any found are shown as `(hidden)`). Copies sealed as raw bytes
+(`.json.gpg`) cannot be shown: open one and make a new backup. Choosing it
+runs nothing. Expert note: export (stored).
 
 ### Passphrase
 
@@ -189,7 +253,7 @@ Unit: backups. Default 10, range 1 to 100.
 
 ### Largest backup
 
-The biggest copy this page makes or opens. A bigger one is refused, so a
+The biggest copy this page makes, takes in or opens. A bigger one is refused, so a
 broken or hostile file cannot fill the router's memory. Unit: KiB.
 Default 2048, range 64 to 10240.
 
@@ -203,14 +267,14 @@ characters. Default 15, range 8 to 128.
 
 ### Make a backup, gpg way (low impact)
 
-One step, "Seal a copy of the settings of N jobs as `<name>.json.gpg`":
+One step, "Seal a copy of the settings of N jobs as `<name>.json.asc`":
 
 ```
 install -d -m 700 /var/lib/wick/backups
 install -d -m 700 /var/lib/wick/backup-staging
 write /var/lib/wick/backup-staging/passphrase       (owner-only; shown as (hidden))
 write /var/lib/wick/backup-staging/settings.json    (owner-only; shown as (hidden))
-gpg --batch --yes --pinentry-mode loopback --passphrase-file /var/lib/wick/backup-staging/passphrase --symmetric --cipher-algo AES256 --output /var/lib/wick/backups/<name>.json.gpg /var/lib/wick/backup-staging/settings.json
+gpg --batch --yes --pinentry-mode loopback --passphrase-file /var/lib/wick/backup-staging/passphrase --symmetric --cipher-algo AES256 --armor --output /var/lib/wick/backups/<name>.json.asc /var/lib/wick/backup-staging/settings.json
 remove /var/lib/wick/backup-staging/settings.json
 remove /var/lib/wick/backup-staging/passphrase
 ```
@@ -235,6 +299,17 @@ write /var/lib/wick/backups/<name>.json
 The copy is shown whole on the plan page: it holds no secret, and what you
 see is what is kept. Undo removes it.
 
+### Add a pasted backup (low impact)
+
+One step, "Keep the pasted backup as `<name>.json.asc`" (or `<name>.json`):
+
+```
+install -d -m 700 /var/lib/wick/backups
+write /var/lib/wick/backups/<name>.json.asc
+```
+
+Undo removes it.
+
 ### Open a backup (low impact)
 
 A sealed copy (gpg way):
@@ -242,7 +317,7 @@ A sealed copy (gpg way):
 ```
 install -d -m 700 /var/lib/wick/backup-staging
 write /var/lib/wick/backup-staging/passphrase       (owner-only; shown as (hidden))
-gpg --batch --yes --pinentry-mode loopback --passphrase-file /var/lib/wick/backup-staging/passphrase --decrypt --output /var/lib/wick/backup-staging/restore.json /var/lib/wick/backups/<name>.json.gpg
+gpg --batch --yes --pinentry-mode loopback --passphrase-file /var/lib/wick/backup-staging/passphrase --decrypt --output /var/lib/wick/backup-staging/restore.json /var/lib/wick/backups/<name>.json.asc
 remove /var/lib/wick/backup-staging/passphrase
 ```
 
@@ -256,24 +331,39 @@ cp -- /var/lib/wick/backups/<name>.json /var/lib/wick/backup-staging/restore.jso
 Undo removes the opened copy (and the passphrase file). A wrong passphrase
 makes `gpg` fail, the step is undone, and the reply says so.
 
-### Restore the opened backup (high impact)
+(A copy sealed as raw bytes, `<name>.json.gpg`, opens with the same
+command.)
 
-One step, "Put back the settings of ... from the opened backup":
+### Restore the opened backup (low impact)
+
+One step, "Leave the opened backup's settings of ... waiting on the Backup
+page, each for its own plan":
 
 ```
-write /etc/wick/<job id>.json      (one per job whose settings differ; owner-only; shown as (hidden))
+install -d -m 700 /etc/wick/restored
+write /etc/wick/restored/<job id>.json   (one per job whose settings differ; each secret shown as (hidden))
+remove /etc/wick/restored/<job id>.json  (only for settings an earlier restore left that this one does not hold)
 remove /var/lib/wick/backup-staging/restore.json
 ```
 
-Undo: the applier puts every old settings file back (and removes one that
-was not there before), then removes the opened copy again. If every job's
-settings are already the same, the only step closes the opened copy (low
-impact).
+The plan page shows each restored file whole, except every secret value,
+which is `(hidden)`; a file with a secret is written owner-only. Undo: the
+applier removes what was written and puts back what was replaced, then
+removes the opened copy again. If no job's settings differ and nothing is
+waiting, the only step closes the opened copy.
 
-Restore is high impact, so an agent cannot restore by itself: its plan
-waits for the owner's approval on the page. After Keep, wickd loads the
-restored settings; each job's own page then shows its plan, and nothing on
-the machine changes until you apply and keep that plan there.
+It is low impact because nothing in use changes: not now, and not at the
+next start. Each job's settings then go through that job's own plan, which
+that job rates: changing the Wi-Fi or the firewall that way is high impact,
+so an agent's plan waits for your approval there.
+
+### Forget the restored settings (low impact)
+
+```
+remove /etc/wick/restored/<job id>.json   (one per job waiting)
+```
+
+Undo puts them back.
 
 ### Close the opened backup (low impact)
 
@@ -285,17 +375,23 @@ Undo puts it back.
 
 ### What you will notice
 
-Nothing, while backups are made or opened. After a restore is kept, the
-other jobs' pages show the settings from the copy, each with a plan
-waiting to make the machine match.
+Nothing, while backups are made, added, opened or restored. Each job you
+then plan from the waiting room changes like any change on its own page,
+and its plan says what people will notice.
 
 ## Safety notes
 
 - **wickd.json is never in a copy and never restored.** A copy can only
   hold files named after the jobs this router knows; a copy that holds
-  anything else is refused when it is opened. (Its declaration allows
-  `/etc/wick/*.json`, a pattern that would also match `wickd.json`; the job
-  never builds that path.)
+  anything else is refused when it is opened. The declaration names every
+  job's settings file one by one, so even a mistake in this job could not
+  read `wickd.json`, and it may write no file in `/etc/wick` but the
+  waiting room. Restoring never changes the admin password, the agents'
+  tokens or where the pages answer.
+- **A restore is reviewed before it is used.** Restoring only fills the
+  waiting room. Every job's settings go back through that job's own checks,
+  plan, apply and keep, and the next start (`wickd apply-kept`) puts back
+  only what you kept.
 - **Secrets never travel on a command line or onto a page.** The passphrase
   goes into an owner-only file for one `gpg` run and is removed in the same
   step; plain copies of the settings are shown as `(hidden)` and live only
@@ -308,19 +404,21 @@ waiting to make the machine match.
   shown before anything runs.
 - **Bounded.** Copies larger than "Largest backup" are neither made nor
   opened, and at most "Most backups kept" are kept.
-- **Restore goes through the same plan, apply and keep as every change.**
-  If you do not press Keep, every settings file goes back.
+- **Each job's restore goes through the same plan, apply and keep as every
+  change.** If you do not press Keep, that job's settings stay as they were.
 - **Personal data.** A copy holds your device list (hardware addresses and
   names). Both folders are readable by wickd's user only.
-- **Not built yet:** downloading or uploading a copy through the page (copy
-  it with `scp` for now), removing old copies from the page, and the
-  factory reset (it must also remove the admin password and the agents'
-  tokens in `wickd.json`, which no job may touch).
+- **Not built yet:** downloading or uploading a copy as a file through the
+  browser (the page shows a copy as text to copy, and takes one pasted;
+  `scp` works too), restoring a secret without typing it (forms never carry
+  secrets), removing old copies from the page, and the factory reset (it
+  must also remove the admin password and the agents' tokens in
+  `wickd.json`, which no job may touch).
 
 Sources: GnuPG manual, options `--symmetric`, `--cipher-algo`,
-`--passphrase-file`, `--pinentry-mode` and `--batch`
+`--passphrase-file`, `--pinentry-mode`, `--batch` and `--armor`
 ([gnupg.org](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Esoteric-Options.html));
-RFC 9580, OpenPGP ([rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9580.html));
+RFC 9580, OpenPGP, section 6.2 on ASCII armour ([rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9580.html));
 docs/standard.md F-08 (backup confidentiality and safe restore) and F-10;
 docs/research/networking-sources.md section 18 (backup and restore through
 validate and rollback).
