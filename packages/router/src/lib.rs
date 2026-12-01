@@ -50,6 +50,7 @@ pub mod journal;
 pub mod layout;
 pub mod linux;
 pub mod machine;
+pub mod monitoring;
 pub mod net;
 pub mod no_links;
 pub mod probe;

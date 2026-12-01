@@ -204,7 +204,11 @@ pub async fn show(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, curren
 /// Draw on a blocking thread (the banners read the lifecycle), then answer.
 async fn render(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, here: Here, body: Node<Action>) -> HttpResponse {
     let (shared, asked, title) = (wick.clone(), Asked::of(req), title.to_string());
-    match blocking(move || draw(&shared, &asked, &title, &here, body)).await.flatten() {
+    // The monitor's pictures go in once `draw` has let go of the lifecycle.
+    let drawn = blocking(move || {
+        draw(&shared, &asked, &title, &here, body).map(|drawn| Drawn { html: crate::monitor::with_pictures(&shared, drawn.html), ..drawn })
+    });
+    match drawn.await.flatten() {
         Some(drawn) => {
             let mut response = HttpResponse::Ok();
             response.content_type("text/html; charset=utf-8");
@@ -467,6 +471,8 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let layout = chosen_layout(&wick, &req).cloned();
     let Some(layout) = layout else { return HttpResponse::InternalServerError().body("No layout is available.") };
     let body = blocking(move || {
+        // The monitor's cards first, from its own lock, before the lifecycle's.
+        let monitor = crate::monitor::status_cards(&shared);
         let now = shared.now();
         let mut life = shared.life();
         let mut states = Vec::new();
@@ -483,6 +489,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let mut recent: Vec<String> = life.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
         let screen = overview_screen(states, &waiting_lines(&life, now), &every_page(&life, &layout), &recent);
+        let screen = crate::monitor::after_waiting(screen, monitor);
         match layout_mistakes(&shared, &mut life) {
             Some(card) => under_title(screen, card),
             None => screen,

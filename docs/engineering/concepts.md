@@ -851,6 +851,20 @@ chapter says what each option does in full.
 | `up_after_successes` | Up after successes in a row | number, 1 to 100 successes | `2` | advanced | job | How many passed tests in a row mean the thing is working again. |
 | `history_kept` | Results remembered per check | number, 10 to 1000 results | `60` | advanced | job | How many of each check's latest results are kept (in memory) and shown. Older ones are forgotten. |
 | `most_checks` | Most checks | number, 1 to 64 checks | `16` | advanced | job | How many checks the list may hold. Every check sends a test every interval, so keep it modest. |
+| `detail_minutes` | Full detail kept for | number, 10 to 120 minutes | `60` | advanced | job | How far back every single answer time is kept (in memory). The page's p50, p95 and p99 for the last hour are read from these. |
+| `day_history_hours` | Day history covers | number, 1 to 48 hours | `24` | advanced | job | How far back the coarser history reaches: one number per step (below) for each check, and the uplink's signal and link rate. |
+| `day_pace_seconds` | Day history step | number, 60 to 900 seconds | `60` | advanced | job | The day history keeps one number per step: the step's p99 (the answer time 99 in 100 answers beat), or a miss when any test in it got no good answer. |
+| `drop_minutes` | A drop lasts at least | number, 2 to 60 minutes | `5` | advanced | job | A slowdown or a speed drop is only called one when it holds for most of this many minutes, so one slow answer or one weak reading is not. |
+| `learn_minutes` | Learn what is usual for | number, 10 to 1440 minutes | `30` | advanced | job | Nothing is called slow or dropped until the monitor has read this long: it first learns what is usual. A restart of wickd starts learning again. |
+| `slower_percent` | Slow when answers take | number, 150 to 2000 % of usual | `300` | advanced | job | A check is slow when its recent p99 is this share of its usual p99 or more: 300 % means three times as long as usual. |
+| `slower_by_ms` | Slow only if longer by | number, 5 to 5000 ms | `50` | advanced | job | And it must be longer than usual by at least this much, so a 1 ms answer that becomes 3 ms on the home network is not called slow. |
+| `signal_drop_db` | Signal drop | number, 3 to 40 dB | `10` | advanced | job | The uplink's Wi-Fi signal has dropped when it is this many decibels below its usual strength. Every 3 dB is half the power; 10 dB is a tenth. |
+| `rate_drop_percent` | Link rate drop | number, 10 to 90 % of usual | `50` | advanced | job | The uplink's link rate (the speed the two radios agreed, not the traffic) has dropped when it falls to this share of its usual value or below. Little traffic is never a drop. |
+| `sample_every_seconds` | Read the watched numbers every | number, 10 to 900 seconds | `60` | advanced | job | How often wickd reads the numbers a speed drop is judged on (the uplink's Wi-Fi signal and link rate) by looking at the job that measures them, the same look its page uses. It runs even when no check is armed. |
+| `weak_signal_dbm` | Weak signal below | number, -95 to -40 dBm | `-75` | advanced | job | The auto check calls the uplink's signal weak below this. -50 dBm is very strong, -67 good, -75 weak, -85 barely usable. |
+| `auto_check_gap_minutes` | Auto check at most once per | number, 1 to 1440 minutes | `15` | advanced | job | When the monitor sees a drop start, it runs the auto check (read-only tests of the whole router), but not again within this many minutes. The button and wickd check are not limited by it. |
+| `wickd_memory_most_mb` | wickd's memory is high above | number, 8 to 512 MB | `20` | advanced | job | The auto check warns when wickd itself uses more memory than this (its resident set). wickd is built to stay under 20 MB when idle. |
+| `history_memory_most_kib` | History memory at most | number, 256 to 8192 KiB | `2048` | advanced | job | The most memory the monitor's histories may take when they are full. Settings that would need more are refused: keep fewer checks, less detail or a shorter day. |
 
 ### System (`system`)
 

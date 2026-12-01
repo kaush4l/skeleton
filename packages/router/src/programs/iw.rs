@@ -128,6 +128,29 @@ pub fn parse_link(text: &str) -> Option<Link> {
     Some(link)
 }
 
+/// The two link rates of a joined Wi-Fi client, in bit/s, from the
+/// `rx bitrate:` and `tx bitrate:` lines of `iw dev <if> link` ("270.0
+/// MBit/s VHT-MCS 7 ..."): the speeds the two radios agreed to receive and
+/// send at, not the traffic. `None` for a line that is not there.
+pub fn parse_link_rates(text: &str) -> (Option<u64>, Option<u64>) {
+    let rate = |key: &str| {
+        let line = text.lines().map(str::trim).find_map(|l| l.strip_prefix(key))?;
+        let mut words = line.split_whitespace();
+        let number = words.next()?;
+        let scale: u64 = match words.next()? {
+            "MBit/s" => 1_000_000,
+            "kBit/s" => 1_000,
+            "GBit/s" => 1_000_000_000,
+            _ => return None,
+        };
+        let (whole, tenths) = number.split_once('.').unwrap_or((number, "0"));
+        let whole: u64 = whole.parse().ok()?;
+        let tenth: u64 = tenths.chars().next().and_then(|c| c.to_digit(10)).map_or(0, u64::from);
+        Some(whole.saturating_mul(scale).saturating_add(tenth * scale / 10))
+    };
+    (rate("rx bitrate:"), rate("tx bitrate:"))
+}
+
 /// One Wi-Fi interface from `iw dev`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Radio {
@@ -1002,6 +1025,9 @@ mod tests {
         };
         assert_eq!(link, Some(expected));
         assert_eq!(parse_link("Not connected.\n"), None);
+        assert_eq!(parse_link_rates(&fixture("iw-a9000-link.txt")), (Some(270_000_000), Some(108_000_000)));
+        assert_eq!(parse_link_rates("rx bitrate: 6.5 MBit/s\n"), (Some(6_500_000), None));
+        assert_eq!(parse_link_rates("Not connected.\n"), (None, None));
     }
 
     #[test]

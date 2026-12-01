@@ -368,6 +368,20 @@ The basic networking words the course for young learners uses, each explained in
 | **settings from DD-WRT** | settings import | DD-WRT's nvram read into each job's form and shown as one plan per job, never applied unseen (`/import/dd-wrt`, the MCP tool `import_dd_wrt`, `packages/router/src/dropin/`). |
 | **left out** | not imported, with a reason | A DD-WRT setting that did not come across, listed by name with why; its value is never shown. |
 
+## Words added by the monitor (A148, 2026-12-01)
+
+| Word | Meaning |
+|---|---|
+| **history** (ring buffer) | The last readings of one number, each with its time, at most as many as it was made with; the oldest is dropped when it is full. 24 bytes a reading (`core::history::History`). |
+| **p50, p95, p99** (percentiles, nearest rank) | The usual value (half the readings are at or below it), the value 1 in 20 readings reach or pass, and 1 in 100: the bad moments. Read only with `core::history` (`Summary::of`, `percentile`). On pages: "usually 12 ms; 1 in 100 takes 380 ms or more". |
+| **the monitor** | The health checks' running tally in wickd's memory: verdicts, every answer time for the last hour, each minute's p99 for the last day, the watched numbers and the drops (`health_checks::Monitor`). It only watches (O19). |
+| **drop** (outage, slowdown, speed drop) | A stretch when the network was worse, with a start and an end: an **outage** (a check was down), a **slowdown** (most of the last few minutes' p99s well above usual), a **speed drop** (the uplink's Wi-Fi signal or link rate well below usual; never traffic). Journaled and drawn on the Status page's timeline (`health_checks::drops`). |
+| **usual value** (baseline) | The middle (p50) of what was read before the last few minutes, over the day the monitor keeps; nothing is judged before "Learn what is usual for". |
+| **watched number** | A job's number the drop rules read (`drops::WATCHED`: the uplink's `uplink_signal` and `uplink_rate`), taken from the job's own look every "Read the watched numbers every". |
+| **link rate** (PHY rate, `rx bitrate`) | The speed two radios agreed to talk at, from `iw dev <if> link`; not how much traffic flows. The uplink's number `uplink_rate`. |
+| **auto check** | One fixed list of read-only checks of the whole router (road out, next router, names, internet, uplink signal and rate, addresses lent, Wi-Fi, wickd itself), started by the monitor on a drop, by the owner's button, by `wickd check` and by the MCP tool `check`. Changes nothing (`wick_router::monitoring`, `server/src/auto_check.rs`). |
+| **picture** (server-drawn SVG) | A drawing wickd makes itself with no script, coloured by theme classes: a history with its p50/p95/p99 beside it, or the drops timeline. A page leaves an anchor (`picture-...`) and the server draws after it (`server/src/pictures.rs`, `monitor::with_pictures`). |
+
 ## Words added by the board member (2026-12-01)
 
 | Word | Expert term | Meaning |

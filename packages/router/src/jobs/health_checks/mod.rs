@@ -32,6 +32,17 @@
 //! uplink out of the mix from it (docs/architecture.md A23: jobs meet on the
 //! machine, never in each other's settings).
 //!
+//! **How it has been** ([`drops`]): the monitor also keeps every answer
+//! time for the last hour and one p99 a minute for the last day, and the
+//! uplink's Wi-Fi signal and link rate (read once a minute, even with
+//! nothing armed). From them it notices outages, slowdowns and speed drops,
+//! each with a start and an end; the state file carries each check's p50,
+//! p95 and p99, and the server draws the histories and a timeline. When a
+//! drop starts, the server runs the auto check (read-only tests of the
+//! whole router, `server/src/auto_check.rs`), at most once per
+//! [`drops::AUTO_CHECK_GAP`] (architecture A148). Nothing acts on a drop
+//! (O19).
+//!
 //! **What is read**: the armed list and the state file. **What Apply does**:
 //! writes the armed list (high impact: it decides what the router tests,
 //! and where it sends tests, every few seconds); undo puts the old list back.
@@ -39,6 +50,7 @@
 //! acting without the owner needs the owner's standing approval (O19), so
 //! these checks only watch (docs/manual/health-checks.md, "A watchdog").
 
+pub mod drops;
 pub mod native;
 
 use std::collections::VecDeque;
@@ -47,6 +59,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::health::{DOWN_AFTER, UP_AFTER};
+use wick_core::history::{History, Summary};
 use wick_core::{
     Action, Changes, ColumnName, Field, FieldKind, Health, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning, UpDownRule,
     Verdict,
@@ -60,7 +73,28 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Health checks",
     expert: "connectivity and service monitoring with up/down hysteresis (ping, TCP, HTTP, DNS, systemd units)",
     summary: "Repeated small tests that say whether a link or a service is up.",
-    parameters: &[TEST_EVERY, WAIT_FOR_ANSWER, DOWN_AFTER, UP_AFTER, HISTORY_KEPT, MOST_CHECKS],
+    parameters: &[
+        TEST_EVERY,
+        WAIT_FOR_ANSWER,
+        DOWN_AFTER,
+        UP_AFTER,
+        HISTORY_KEPT,
+        MOST_CHECKS,
+        drops::DETAIL_MINUTES,
+        drops::DAY_HOURS,
+        drops::DAY_PACE,
+        drops::DROP_MINUTES,
+        drops::LEARN_MINUTES,
+        drops::SLOWER_PERCENT,
+        drops::SLOWER_BY_MS,
+        drops::SIGNAL_DROP_DB,
+        drops::RATE_DROP_PERCENT,
+        drops::SAMPLE_EVERY,
+        drops::WEAK_SIGNAL,
+        drops::AUTO_CHECK_GAP,
+        drops::WICKD_MEMORY_MOST,
+        drops::HISTORY_MEMORY_MOST,
+    ],
     guide: include_str!("../../../../../docs/manual/health-checks.md"),
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
@@ -238,6 +272,12 @@ impl Target {
         }
     }
 
+    /// Does a passed test say how long the answer took? Every kind but a
+    /// service check (systemd says only whether the program runs).
+    pub fn has_answer_time(&self) -> bool {
+        !matches!(self, Target::Service { .. })
+    }
+
     /// The interface a test leaves through, when it is bound to one.
     pub fn via(&self) -> Option<&str> {
         match self {
@@ -298,6 +338,10 @@ pub struct Armed {
     pub up_after: u32,
     pub history: usize,
     pub checks: Vec<Check>,
+    /// The monitor's numbers the owner changed ([`drops::MONITOR_PARAMETERS`]);
+    /// a list written before the monitor had them reads as the defaults.
+    #[serde(default)]
+    pub monitor: Tuning,
 }
 
 impl Armed {
@@ -313,7 +357,13 @@ impl Armed {
             up_after: u32::try_from(number(&UP_AFTER)).unwrap_or(u32::MAX),
             history: usize::try_from(number(&HISTORY_KEPT)).unwrap_or(0),
             checks: s.checks.clone(),
+            monitor: drops::Rules::from_tuning(&s.tuning).tuning().clone(),
         }
+    }
+
+    /// The monitor's numbers in use.
+    pub fn rules(&self) -> drops::Rules {
+        drops::Rules::from_tuning(&self.monitor)
     }
 
     /// The file's text.
@@ -331,6 +381,9 @@ pub fn read_armed(text: &str) -> Result<Armed, String> {
     let armed: Armed = serde_json::from_str(text).map_err(|e| format!("The armed list {ARMED} cannot be read: {e}."))?;
     if armed.format != ARMED_FORMAT || armed.version != 1 {
         return Err(format!("{ARMED} is not a version 1 \"{ARMED_FORMAT}\" file."));
+    }
+    if let Some(problem) = armed.monitor.check(&drops::MONITOR_PARAMETERS).first() {
+        return Err(format!("The armed list {ARMED} has a monitor value that cannot be used: {}", problem.says));
     }
     Ok(armed)
 }
@@ -367,6 +420,18 @@ pub struct CheckState {
     pub passed_percent: Option<u8>,
     /// The newest results, oldest first: `+` passed, `-` failed.
     pub marks: String,
+    /// The answer times kept at full detail (the last hour by default):
+    /// p50, p95, p99 and the tests with no good answer. Empty for a
+    /// service check, which has no answer time.
+    #[serde(default)]
+    pub hour: Summary,
+    /// The day history: each step's p99 (one a minute by default); a
+    /// missed step had a test with no good answer.
+    #[serde(default)]
+    pub day: Summary,
+    /// A slowdown is going on.
+    #[serde(default)]
+    pub slow: bool,
 }
 
 /// One result of one test.
@@ -589,6 +654,20 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
             problems.push(Problem::about("checks", format!("The name {} is used twice; each check needs its own.", check.name)));
         }
     }
+    let with_times = s.checks.iter().filter(|c| c.target.has_answer_time()).count();
+    let every = u64::try_from(s.tuning.get(&TEST_EVERY)).unwrap_or(1);
+    let bytes = drops::bytes_at_fullest(with_times, every, &drops::Rules::from_tuning(&s.tuning));
+    let most = s.tuning.get(&drops::HISTORY_MEMORY_MOST).saturating_mul(1024);
+    if i64::try_from(bytes).unwrap_or(i64::MAX) > most {
+        problems.push(Problem::about(
+            drops::HISTORY_MEMORY_MOST.key,
+            format!(
+                "These checks and numbers would keep up to {} KiB of history when full, more than the {} KiB allowed. Keep fewer checks, less detail, a shorter day history or a longer step.",
+                bytes.div_ceil(1024),
+                most / 1024
+            ),
+        ));
+    }
     if s.tuning.get(&WAIT_FOR_ANSWER) >= s.tuning.get(&TEST_EVERY) {
         problems.push(Problem::about(
             WAIT_FOR_ANSWER.key,
@@ -598,24 +677,97 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
     problems
 }
 
-/// The running tally of every armed check: core's up/down rule and the
-/// newest results, kept in memory by the server's health tick. Pure: the
-/// tick hands in the time and the answers.
+/// The running tally of every armed check: core's up/down rule, the newest
+/// results, each check's answer times ([`Times`]), the numbers a speed drop
+/// is judged on ([`Number`], [`drops::WATCHED`]) and the drops seen
+/// ([`drops::Events`]), kept in
+/// memory by the server's health tick. Pure: the tick hands in the time and
+/// the answers. Two clocks come in: `now`, seconds since the server started
+/// (when a check is due), and `unix`, seconds since 1970 (what the pages
+/// show).
 #[derive(Debug, Default)]
 pub struct Monitor {
     tracks: Vec<Track>,
+    /// The monitor's numbers from the latest armed list (or the defaults).
+    rules: drops::Rules,
+    /// "Test every" of the latest armed list.
+    every: u64,
+    /// The watched numbers' histories, in [`drops::WATCHED`]'s order.
+    numbers: Vec<Number>,
+    /// When (`now`) the watched numbers are next read.
+    sample_due: u64,
+    events: drops::Events,
+    /// When (`now`) the monitor last started the auto check.
+    last_auto: Option<u64>,
 }
 
 #[derive(Debug)]
 struct Track {
     /// The check's line: a check whose line changes starts afresh.
     line: String,
+    name: String,
     health: Health,
     /// When the verdict last changed (UTC).
     since: Option<String>,
     history: VecDeque<Sample>,
     /// Seconds since the server started when it is next due.
     due: u64,
+    /// The answer times, for every check but a service check.
+    times: Option<Times>,
+    /// When the current run of failed tests started (seconds since 1970):
+    /// an outage starts there, not at the test that turned it down.
+    failing_since: Option<u64>,
+    /// When the current run of passed tests started: an outage ends there.
+    passing_since: Option<u64>,
+}
+
+/// One check's answer times: every one for the last hour, and one number a
+/// step (a minute) for the last day.
+#[derive(Debug)]
+pub struct Times {
+    /// Every test's answer time in ms; `None`: no good answer.
+    pub detail: History,
+    /// Each step's p99 in ms; `None`: a test in that step got no good answer.
+    pub day: History,
+    step: drops::Step,
+    /// The sizes the two histories were made with (detail, day).
+    kept: (usize, usize),
+}
+
+impl Times {
+    fn new(kept: (usize, usize)) -> Times {
+        Times { detail: History::new(kept.0), day: History::new(kept.1), step: drops::Step::default(), kept }
+    }
+
+    /// The same readings in histories of new sizes (the owner changed the
+    /// rules): the newest readings that fit are kept.
+    fn resized(&self, kept: (usize, usize)) -> Times {
+        let mut times = Times::new(kept);
+        for s in self.detail.samples() {
+            times.detail.push(s.at, s.value);
+        }
+        for s in self.day.samples() {
+            times.day.push(s.at, s.value);
+        }
+        times
+    }
+}
+
+/// One watched number's day history, read from the job that measures it
+/// ([`wick_core::Metric`]) at the sampler's pace.
+#[derive(Debug)]
+pub struct Number {
+    pub job: String,
+    /// The metric's key.
+    pub id: String,
+    /// Its plain name ("Signal from the network").
+    pub plain: String,
+    pub unit: drops::Unit,
+    /// Which way it is good, from its [`drops::WATCHED`] row.
+    pub better: wick_core::history::Better,
+    /// `None`: the job could not read it then.
+    pub history: History,
+    kept: usize,
 }
 
 /// A verdict that changed, for the journal.
@@ -633,9 +785,15 @@ impl Monitor {
 
     /// The armed checks due at `now` (seconds since the server started).
     /// Each is then next due one interval later. Checks no longer armed are
-    /// forgotten.
-    pub fn due(&mut self, armed: &Armed, now: u64) -> Vec<Check> {
+    /// forgotten, and a drop going on for one ends at `unix`.
+    pub fn due(&mut self, armed: &Armed, now: u64, unix: u64) -> Vec<Check> {
+        self.rules = armed.rules();
+        self.every = armed.every_seconds.max(1);
+        let kept = (self.rules.detail_kept(self.every), self.rules.day_kept());
         let lines: Vec<String> = armed.checks.iter().map(Check::line).collect();
+        for gone in self.tracks.iter().filter(|t| !lines.contains(&t.line)) {
+            self.events.end_all(&gone.name, unix);
+        }
         self.tracks.retain(|t| lines.contains(&t.line));
         let mut due = Vec::new();
         for check in &armed.checks {
@@ -643,13 +801,27 @@ impl Monitor {
             let track = match self.tracks.iter().position(|t| t.line == line) {
                 Some(index) => &mut self.tracks[index],
                 None => {
-                    self.tracks.push(Track { line, health: Health::default(), since: None, history: VecDeque::new(), due: now });
+                    let times = check.target.has_answer_time().then(|| Times::new(kept));
+                    self.tracks.push(Track {
+                        line,
+                        name: check.name.to_string(),
+                        health: Health::default(),
+                        since: None,
+                        history: VecDeque::new(),
+                        due: now,
+                        times,
+                        failing_since: None,
+                        passing_since: None,
+                    });
                     let last = self.tracks.len() - 1;
                     &mut self.tracks[last]
                 }
             };
+            if let Some(times) = track.times.as_mut().filter(|t| t.kept != kept) {
+                *times = times.resized(kept);
+            }
             if track.due <= now {
-                track.due = now.saturating_add(armed.every_seconds.max(1));
+                track.due = now.saturating_add(self.every);
                 due.push(check.clone());
             }
         }
@@ -661,10 +833,23 @@ impl Monitor {
         self.tracks.iter().map(|t| t.due.saturating_sub(now)).min().unwrap_or(every).max(1)
     }
 
-    /// Count one result. Returns the change of verdict, if it changed.
-    pub fn record(&mut self, armed: &Armed, check: &Check, sample: Sample) -> Option<Turned> {
+    /// Count one result, taken at `unix`. Returns the change of verdict, if
+    /// it changed; an outage or a slowdown that starts or ends is kept for
+    /// [`Monitor::take_news`].
+    pub fn record(&mut self, armed: &Armed, check: &Check, sample: Sample, unix: u64) -> Option<Turned> {
         let line = check.line();
-        let track = self.tracks.iter_mut().find(|t| t.line == line)?;
+        let Monitor { tracks, events, rules, .. } = self;
+        let track = tracks.iter_mut().find(|t| t.line == line)?;
+        if sample.passed {
+            track.failing_since = None;
+            track.passing_since.get_or_insert(unix);
+        } else {
+            track.passing_since = None;
+            track.failing_since.get_or_insert(unix);
+        }
+        if let Some(times) = &mut track.times {
+            add_time(times, &track.name, &sample, unix, rules, events);
+        }
         let says = sample.says.clone();
         let at = sample.at.clone();
         let turned = track.health.record(sample.passed, &armed.rule());
@@ -673,8 +858,134 @@ impl Monitor {
             track.history.pop_front();
         }
         let verdict = turned?;
+        match verdict {
+            Verdict::Down => events.start(drops::Kind::Outage, &track.name, track.failing_since.unwrap_or(unix), &says),
+            Verdict::Up => events.end(drops::Kind::Outage, &track.name, track.passing_since.unwrap_or(unix)),
+            Verdict::Unknown => {}
+        }
         track.since = Some(at);
         Some(Turned { check: check.name.to_string(), verdict, says })
+    }
+
+    /// Are the watched numbers due to be read at `now`?
+    pub fn sample_due(&self, now: u64) -> bool {
+        now >= self.sample_due
+    }
+
+    /// Seconds until the watched numbers are next read (at least 1).
+    pub fn sample_sleep(&self, now: u64) -> u64 {
+        self.sample_due.saturating_sub(now).max(1)
+    }
+
+    /// Count the numbers one job measured, read at `now` (since the server
+    /// started) and `unix`: each watched one is kept, and a drop of it that
+    /// starts or ends is kept for [`Monitor::take_news`]. A number the job
+    /// does not measure now (the uplink is a cable) is not kept; one it
+    /// could not read counts as a miss.
+    pub fn record_numbers(&mut self, rules: &drops::Rules, now: u64, unix: u64, job: &str, metrics: &[wick_core::Metric]) {
+        let every = rules.get(&drops::SAMPLE_EVERY).max(1);
+        self.sample_due = now.saturating_add(every);
+        let kept = rules.numbers_kept();
+        let (window, learnt) = (rules.window(every), rules.learnt(every));
+        for watched in drops::WATCHED.iter().filter(|w| w.job == job) {
+            let found = metrics.iter().find(|m| m.id == watched.metric);
+            let read = found.and_then(|m| drops::Unit::of(&m.reading));
+            let index = self.numbers.iter().position(|n| n.job == job && n.id == watched.metric);
+            let number = match (index, found, read) {
+                (Some(index), _, Some(_)) => &mut self.numbers[index],
+                (None, Some(metric), Some((Some(unit), _))) => {
+                    self.numbers.push(Number {
+                        job: job.to_string(),
+                        id: metric.id.clone(),
+                        plain: metric.plain.clone(),
+                        unit,
+                        better: watched.better,
+                        history: History::new(kept),
+                        kept,
+                    });
+                    let last = self.numbers.len() - 1;
+                    &mut self.numbers[last]
+                }
+                _ => {
+                    // Not measured now: no drop of it can go on.
+                    self.events.end(watched.kind, &label(job, watched.metric), unix);
+                    continue;
+                }
+            };
+            if number.kept != kept {
+                number.history = resized(&number.history, kept);
+                number.kept = kept;
+            }
+            number.history.push(unix, read.and_then(|(_, value)| value));
+            let what = label(job, watched.metric);
+            let Some((recent, usual)) = drops::recent_and_usual(&number.history, window, learnt) else { continue };
+            if drops::dropped(watched.kind, recent, usual, rules) {
+                let started = first_in_window(&number.history, window, |v| drops::dropped(watched.kind, v, usual, rules)).unwrap_or(unix);
+                let says = format!(
+                    "{}: most of the last {} min it was {}; usually {}",
+                    number.plain,
+                    rules.get(&drops::DROP_MINUTES),
+                    number.unit.reading(recent).text(),
+                    number.unit.reading(usual).text()
+                );
+                self.events.start(watched.kind, &what, started, &says);
+            } else {
+                self.events.end(watched.kind, &what, unix);
+            }
+        }
+    }
+
+    /// The drops that started or ended since the last call, for the journal.
+    pub fn take_news(&mut self) -> Vec<drops::News> {
+        self.events.take_news()
+    }
+
+    /// Should the monitor start the auto check at `now` (a drop just
+    /// started)? At most once per [`drops::AUTO_CHECK_GAP`]; a yes counts
+    /// as a start.
+    pub fn auto_check_due(&mut self, now: u64) -> bool {
+        let gap = self.rules.get(&drops::AUTO_CHECK_GAP).saturating_mul(60);
+        if self.last_auto.is_some_and(|last| now.saturating_sub(last) < gap) {
+            return false;
+        }
+        self.last_auto = Some(now);
+        true
+    }
+
+    /// Every drop kept, oldest first.
+    pub fn events(&self) -> impl Iterator<Item = &drops::Event> {
+        self.events.all()
+    }
+
+    /// Each check's name and answer times (checks without times left out).
+    pub fn answer_times(&self) -> Vec<(&str, &Times)> {
+        self.tracks.iter().filter_map(|t| t.times.as_ref().map(|times| (t.name.as_str(), times))).collect()
+    }
+
+    /// The watched numbers kept, in [`drops::WATCHED`]'s order of first reading.
+    pub fn numbers(&self) -> &[Number] {
+        &self.numbers
+    }
+
+    /// A watched number's usual value (the middle of what was read), with
+    /// its unit, once the monitor has learnt it.
+    pub fn usual(&self, job: &str, id: &str) -> Option<wick_core::metric::Reading> {
+        let number = self.numbers.iter().find(|n| n.job == job && n.id == id)?;
+        let every = self.rules.get(&drops::SAMPLE_EVERY).max(1);
+        let summary = number.history.summary(0);
+        let usual = summary.p50.filter(|_| summary.read >= self.rules.learnt(every))?;
+        Some(number.unit.reading(usual))
+    }
+
+    /// The monitor's numbers in use.
+    pub fn rules(&self) -> &drops::Rules {
+        &self.rules
+    }
+
+    /// The bytes the histories take when every one is full, for the checks
+    /// kept now ([`drops::bytes_at_fullest`]).
+    pub fn bytes_at_fullest(&self) -> usize {
+        drops::bytes_at_fullest(self.answer_times().len(), self.every.max(1), &self.rules)
     }
 
     /// The state file for these armed checks, at `now` (UTC).
@@ -688,6 +999,7 @@ impl Monitor {
                 let history: Vec<&Sample> = track.map(|t| t.history.iter().collect()).unwrap_or_default();
                 let passed = history.iter().filter(|s| s.passed).count();
                 let marks: String = history.iter().rev().take(MARKS_SHOWN).rev().map(|s| if s.passed { '+' } else { '-' }).collect();
+                let times = track.and_then(|t| t.times.as_ref());
                 CheckState {
                     name: check.name.to_string(),
                     kind: check.target.kind().into(),
@@ -698,11 +1010,78 @@ impl Monitor {
                     last: history.last().map(|s| (*s).clone()),
                     passed_percent: (!history.is_empty()).then(|| (passed * 100 / history.len()) as u8),
                     marks,
+                    hour: times.map(|t| t.detail.summary(0)).unwrap_or_default(),
+                    day: times.map(|t| t.day.summary(0)).unwrap_or_default(),
+                    slow: self.events.is_open(drops::Kind::Slowdown, check.name.as_str()),
                 }
             })
             .collect();
         StateFile { format: STATE_FORMAT.into(), version: 1, updated: now.into(), checks }
     }
+}
+
+/// Add one answer time (or a miss) to a check's histories; when it starts a
+/// new step, the step before is closed into the day history and judged.
+fn add_time(times: &mut Times, name: &str, sample: &Sample, unix: u64, rules: &drops::Rules, events: &mut drops::Events) {
+    let value = match (sample.passed, sample.ms) {
+        (true, Some(ms)) => Some(ms),
+        (true, None) => return,
+        (false, _) => None,
+    };
+    times.detail.push(unix, value);
+    let pace = rules.get(&drops::DAY_PACE).max(1);
+    let start = drops::step_start(unix, pace);
+    if let Some(closed) = times.step.started.filter(|s| *s != start) {
+        times.day.push(closed, times.step.value());
+        times.step = drops::Step::default();
+        judge_slowdown(&times.day, name, closed, rules, events);
+    }
+    times.step.started = Some(start);
+    match value {
+        Some(ms) => times.step.times.push(ms),
+        None => times.step.missed = true,
+    }
+}
+
+/// After a step closed at `at`: is the check slow, or no longer slow?
+/// Nothing is said while the monitor is still learning.
+fn judge_slowdown(day: &History, name: &str, at: u64, rules: &drops::Rules, events: &mut drops::Events) {
+    let pace = rules.get(&drops::DAY_PACE).max(1);
+    let window = rules.window(pace);
+    let Some((recent, usual)) = drops::recent_and_usual(day, window, rules.learnt(pace)) else { return };
+    if drops::is_slow(recent, usual, rules) {
+        let started = first_in_window(day, window, |v| drops::is_slow(v, usual, rules)).unwrap_or(at);
+        let says = format!(
+            "most of the last {} min, 1 in 100 answers took {recent} ms or more; usually {usual} ms",
+            rules.get(&drops::DROP_MINUTES)
+        );
+        events.start(drops::Kind::Slowdown, name, started, &says);
+    } else {
+        events.end(drops::Kind::Slowdown, name, at);
+    }
+}
+
+/// How a watched number is named in a drop: by its job (`uplink`); the
+/// kind of drop says which of the job's numbers it is ([`drops::WATCHED`]
+/// holds one number per kind per job), and its words name it plainly.
+fn label(job: &str, _metric: &str) -> String {
+    job.to_string()
+}
+
+/// When the first of the newest `window` readings that passes `test` was taken.
+fn first_in_window(history: &History, window: usize, test: impl Fn(u64) -> bool) -> Option<u64> {
+    let samples: Vec<_> = history.samples().collect();
+    let from = samples.len().saturating_sub(window);
+    samples[from..].iter().find(|s| s.value.is_some_and(&test)).map(|s| s.at)
+}
+
+/// The same readings in a history of a new size: the newest that fit.
+fn resized(history: &History, most: usize) -> History {
+    let mut new = History::new(most);
+    for s in history.samples() {
+        new.push(s.at, s.value);
+    }
+    new
 }
 
 /// `up`, `down`, `unknown`.
@@ -763,7 +1142,71 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::muted("These checks only watch. Doing something by itself when a check is down (a watchdog: restart the uplink, at most a few times an hour, backing off) is designed but waits for your decision to let wick act without you (architecture O19); a reboot is never done because the internet upstream is down. Until then: when a check is down, open the page it names and apply the change yourself. Sending a notice is later too."),
         Node::link("Load balancing reads these results to stop using a failing uplink", Action::open("load-balancing")),
     ];
-    Node::column(vec![Node::card(now), Node::card(rule)])
+    Node::column(vec![Node::card(now), how_it_has_been(s, seen), Node::card(rule)])
+}
+
+/// The answer times of each check (p50, p95, p99, missed) for the last hour
+/// and the last day, from the results file, with the anchors where wickd
+/// draws each check's history and the uplink's (the server fills them from
+/// its memory; a page drawn elsewhere shows the numbers alone).
+fn how_it_has_been(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("how-it-has-been"), Node::heading("How it has been")];
+    let timed: Vec<&CheckState> =
+        seen.state.iter().flat_map(|state| state.checks.iter()).filter(|c| c.kind != "service" && seen.armed.is_some()).collect();
+    if timed.is_empty() {
+        card.push(Node::muted(
+            "Answer times appear here once armed checks run (a service check has none: it only says whether a program runs).",
+        ));
+    } else {
+        let ms = wick_core::metric::Reading::Milliseconds;
+        let text = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| ms(v).text());
+        let columns = vec![
+            ColumnName::new("check", "name"),
+            ColumnName::new("usually", "p50, last hour"),
+            ColumnName::new("1 in 20 takes", "p95"),
+            ColumnName::new("1 in 100 takes", "p99"),
+            ColumnName::new("slowest", "max"),
+            ColumnName::new("missed", "tests without a good answer"),
+            ColumnName::new("last day, each minute", "per-step p99: p50 / max, missed steps"),
+        ];
+        let rows = timed
+            .iter()
+            .map(|c| {
+                let day = match (c.day.read, c.day.missed) {
+                    (0, 0) => "still learning".to_string(),
+                    (_, missed) => format!("{} / {}, {missed} missed", text(c.day.p50), text(c.day.highest)),
+                };
+                vec![
+                    Node::body(c.name.clone()),
+                    Node::body(text(c.hour.p50)),
+                    Node::body(text(c.hour.p95)),
+                    Node::body(text(c.hour.p99)),
+                    Node::body(text(c.hour.highest)),
+                    Node::body(format!("{} of {}", c.hour.missed, c.hour.read + c.hour.missed)),
+                    Node::body(day),
+                ]
+            })
+            .collect();
+        card.push(Node::Table { columns, rows });
+        for c in &timed {
+            card.push(Node::body(format!("{}: {}.", c.name, drops::in_words(&c.hour, ms))));
+            card.push(Node::anchor(&format!("picture-check-{}", c.name)));
+        }
+    }
+    card.push(Node::anchor("picture-numbers"));
+    let get = |p: &Parameter| s.tuning.get(p);
+    card.push(Node::body(format!(
+        "A check is slow when, for most of {} minutes, its p99 is {} % of its usual p99 or more and at least {} ms longer. A speed drop is the uplink's Wi-Fi signal {} dB below its usual strength, or its link rate (the speed the radios agreed) at {} % of usual or below; traffic is never counted, so a quiet evening is no drop. Nothing is judged before {} minutes have been read.",
+        get(&drops::DROP_MINUTES),
+        get(&drops::SLOWER_PERCENT),
+        get(&drops::SLOWER_BY_MS),
+        get(&drops::SIGNAL_DROP_DB),
+        get(&drops::RATE_DROP_PERCENT),
+        get(&drops::LEARN_MINUTES)
+    )));
+    card.push(Node::muted("When a drop starts, wickd runs the auto check (read-only tests of the whole router) and writes what it found in the journal; it changes nothing (architecture A148, O19)."));
+    card.push(Node::link("The timeline of drops and the auto check are on the Status page", Action::open("")));
+    Node::card(card)
 }
 
 fn state_table(armed: Option<&Armed>, state: Option<&StateFile>) -> Node<Action> {
@@ -781,7 +1224,9 @@ fn state_table(armed: Option<&Armed>, state: Option<&StateFile>) -> Node<Action>
         .map(|check| {
             let found = state.and_then(|s| s.checks.iter().find(|c| c.name == check.name.as_str()));
             let verdict = found.map_or(Verdict::Unknown, |c| c.verdict);
+            let slow = found.is_some_and(|c| c.slow);
             let status = match verdict {
+                Verdict::Up if slow => Status::Warning,
                 Verdict::Up => Status::Ok,
                 Verdict::Down => Status::Problem,
                 Verdict::Unknown => Status::Neutral,
@@ -794,7 +1239,7 @@ fn state_table(armed: Option<&Armed>, state: Option<&StateFile>) -> Node<Action>
             vec![
                 Node::body(check.name.to_string()),
                 Node::code(format!("{} {}", check.target.kind(), check.target.written())),
-                Node::badge(verdict_word(verdict), status),
+                Node::badge(if slow && verdict == Verdict::Up { "up, slow" } else { verdict_word(verdict) }, status),
                 Node::muted(found.and_then(|c| c.since.clone()).unwrap_or_else(|| "-".into())),
                 Node::body(last),
                 Node::code(format!("{}{percent}", found.map_or("", |c| c.marks.as_str()))),
@@ -910,11 +1355,11 @@ mod tests {
     fn a_check_is_down_only_after_the_failures_the_rule_asks_for() {
         let armed = armed(&["internet ping 1.1.1.1"]);
         let mut monitor = Monitor::new();
-        let due = monitor.due(&armed, 0);
+        let due = monitor.due(&armed, 0, 0);
         assert_eq!(due.len(), 1);
-        assert_eq!(monitor.record(&armed, &due[0], sample(false)), None);
-        assert_eq!(monitor.record(&armed, &due[0], sample(false)), None);
-        let turned = monitor.record(&armed, &due[0], sample(false));
+        assert_eq!(monitor.record(&armed, &due[0], sample(false), 0), None);
+        assert_eq!(monitor.record(&armed, &due[0], sample(false), 0), None);
+        let turned = monitor.record(&armed, &due[0], sample(false), 0);
         assert_eq!(turned.map(|t| t.verdict), Some(Verdict::Down), "down after 3 failures in a row by default");
         let state = monitor.state(&armed, "2026-12-01T00:36:28Z");
         assert_eq!((verdict_word(state.checks[0].verdict), state.checks[0].marks.as_str()), ("down", "---"));
@@ -925,10 +1370,10 @@ mod tests {
     fn a_check_is_due_once_per_interval() {
         let armed = armed(&["internet ping 1.1.1.1"]);
         let mut monitor = Monitor::new();
-        assert_eq!(monitor.due(&armed, 100).len(), 1);
-        assert!(monitor.due(&armed, 105).is_empty());
+        assert_eq!(monitor.due(&armed, 100, 100).len(), 1);
+        assert!(monitor.due(&armed, 105, 105).is_empty());
         assert_eq!(monitor.sleep_for(105, 10), 5);
-        assert_eq!(monitor.due(&armed, 110).len(), 1);
+        assert_eq!(monitor.due(&armed, 110, 110).len(), 1);
     }
 
     #[test]
@@ -936,9 +1381,9 @@ mod tests {
         let mut armed = armed(&["internet ping 1.1.1.1"]);
         armed.history = 10;
         let mut monitor = Monitor::new();
-        let due = monitor.due(&armed, 0);
+        let due = monitor.due(&armed, 0, 0);
         for _ in 0..50 {
-            monitor.record(&armed, &due[0], sample(true));
+            monitor.record(&armed, &due[0], sample(true), 0);
         }
         assert_eq!(monitor.state(&armed, "x").checks[0].marks.len(), 10);
     }
@@ -947,9 +1392,9 @@ mod tests {
     fn a_check_taken_off_the_list_is_forgotten() {
         let mut monitor = Monitor::new();
         let both = armed(&["a ping 1.1.1.1", "b ping 9.9.9.9"]);
-        monitor.due(&both, 0);
+        monitor.due(&both, 0, 0);
         let one = armed(&["b ping 9.9.9.9"]);
-        monitor.due(&one, 0);
+        monitor.due(&one, 0, 0);
         assert_eq!(monitor.tracks.len(), 1);
     }
 
@@ -961,6 +1406,172 @@ mod tests {
         assert_eq!(state.checks[0].verdict, Verdict::Unknown);
         let text = serde_json::to_string(&state).unwrap_or_default();
         assert_eq!(read_state(&text).ok(), Some(state));
+    }
+
+    fn timed(ms: Option<u64>) -> Sample {
+        Sample { at: "x".into(), passed: ms.is_some(), ms, says: ms.map_or("no answer".into(), |ms| format!("{ms} ms")) }
+    }
+
+    /// Feed one check a reading every 10 s from `from` (seconds since 1970)
+    /// for `count` readings, each from `answer(n)`.
+    fn feed(monitor: &mut Monitor, armed: &Armed, from: u64, count: u64, answer: impl Fn(u64) -> Option<u64>) {
+        for n in 0..count {
+            let at = from + n * 10;
+            for check in monitor.due(armed, at, at) {
+                monitor.record(armed, &check, timed(answer(n)), at);
+            }
+        }
+    }
+
+    #[test]
+    fn an_outage_runs_from_the_first_failed_test_to_the_first_passed_one() {
+        let armed = armed(&["internet ping 1.1.1.1"]);
+        let mut monitor = Monitor::new();
+        feed(&mut monitor, &armed, 1_000, 3, |_| Some(12));
+        feed(&mut monitor, &armed, 1_030, 4, |_| None);
+        feed(&mut monitor, &armed, 1_070, 3, |_| Some(12));
+        let news = monitor.take_news();
+        assert!(matches!(&news[0], drops::News::Started(e) if e.kind == drops::Kind::Outage && e.started == 1_030));
+        assert!(matches!(&news[1], drops::News::Ended(e) if e.ended == Some(1_070) && e.lasted(0) == 40));
+    }
+
+    #[test]
+    fn a_slowdown_is_a_p99_well_above_its_usual_value_for_most_of_the_window() {
+        let armed = armed(&["internet ping 1.1.1.1"]);
+        let mut monitor = Monitor::new();
+        let start = 1_800_000_000; // on the minute
+                                   // 40 minutes at about 40 ms, then 6 minutes at 400 ms, then 40 ms again.
+        feed(&mut monitor, &armed, start, 240, |n| Some(38 + n % 5));
+        assert!(monitor.take_news().is_empty(), "40 calm minutes: nothing to say");
+        feed(&mut monitor, &armed, start + 2_400, 36, |_| Some(400));
+        let news = monitor.take_news();
+        let started = news.iter().find_map(|n| match n {
+            drops::News::Started(e) if e.kind == drops::Kind::Slowdown => Some(e.clone()),
+            _ => None,
+        });
+        let started = started.unwrap_or_else(|| panic!("a slowdown: {news:?}"));
+        assert_eq!(started.started, start + 2_400, "it started with the first slow minute");
+        assert!(started.says.contains("400 ms or more; usually 42 ms"), "{}", started.says);
+        assert!(monitor.state(&armed, "x").checks[0].slow);
+        feed(&mut monitor, &armed, start + 2_760, 60, |_| Some(40));
+        assert!(monitor.take_news().iter().any(|n| matches!(n, drops::News::Ended(e) if e.kind == drops::Kind::Slowdown)));
+        let state = monitor.state(&armed, "x");
+        assert!(!state.checks[0].slow);
+        assert_eq!(state.checks[0].hour.p99, Some(400), "the last hour's p99 shows the slow minutes");
+        assert_eq!(state.checks[0].hour.p50, Some(40));
+    }
+
+    #[test]
+    fn one_slow_answer_or_a_fast_home_network_is_no_slowdown() {
+        let armed = armed(&["router ping 10.77.0.1"]);
+        let mut monitor = Monitor::new();
+        feed(&mut monitor, &armed, 6_000_000, 400, |n| {
+            Some(if n == 300 {
+                900
+            } else if n > 330 {
+                3
+            } else {
+                1
+            })
+        });
+        assert!(monitor.take_news().is_empty(), "one spike, then 1 ms becoming 3 ms");
+    }
+
+    #[test]
+    fn a_service_check_keeps_no_answer_times() {
+        let armed = armed(&["wifi service hostapd@wlp3s0"]);
+        let mut monitor = Monitor::new();
+        let due = monitor.due(&armed, 0, 0);
+        monitor.record(&armed, &due[0], sample(true), 0);
+        assert!(monitor.answer_times().is_empty());
+        assert_eq!(monitor.state(&armed, "x").checks[0].hour, Summary::default());
+    }
+
+    fn uplink(signal: Option<i32>, rate: u64) -> Vec<wick_core::Metric> {
+        use wick_core::metric::Reading;
+        let mut metrics = vec![Metric::new("uplink_addresses", "Addresses on the uplink", "IPv4 addresses", Reading::Count(1))];
+        if let Some(dbm) = signal {
+            metrics.push(Metric::new("uplink_signal", "Signal from the network", "RSSI", Reading::Dbm(dbm)));
+            metrics.push(Metric::new("uplink_rate", "Link rate from the network", "rx bitrate", Reading::BitsPerSecond(rate)));
+        }
+        metrics
+    }
+
+    #[test]
+    fn a_speed_drop_is_the_signal_or_link_rate_well_below_usual_never_traffic() {
+        let rules = drops::Rules::default();
+        let mut monitor = Monitor::new();
+        let mut at = 0;
+        let mut read = |monitor: &mut Monitor, minutes: u64, signal: i32, rate: u64| {
+            for _ in 0..minutes {
+                monitor.record_numbers(&rules, at, 1_000_000 + at, "uplink", &uplink(Some(signal), rate));
+                at += 60;
+            }
+        };
+        read(&mut monitor, 40, -63, 270_000_000);
+        assert!(monitor.take_news().is_empty());
+        assert_eq!(monitor.usual("uplink", "uplink_signal"), Some(wick_core::metric::Reading::Dbm(-63)));
+        read(&mut monitor, 5, -79, 54_000_000);
+        let news = monitor.take_news();
+        let started: Vec<(drops::Kind, String)> = news
+            .iter()
+            .filter_map(|n| match n {
+                drops::News::Started(e) => Some((e.kind, e.says.clone())),
+                drops::News::Ended(_) => None,
+            })
+            .collect();
+        assert_eq!(started.len(), 2, "{news:?}");
+        assert_eq!(started[0].0, drops::Kind::SignalDrop);
+        assert!(started[0].1.contains("it was -79 dBm; usually -63 dBm"), "{}", started[0].1);
+        assert!(started[1].1.contains("54.0 Mbit/s; usually 270.0 Mbit/s"), "{}", started[1].1);
+        read(&mut monitor, 5, -64, 260_000_000);
+        assert_eq!(monitor.take_news().len(), 2, "both end");
+        assert!(!monitor.sample_due(at - 90) && monitor.sample_due(at), "read once a minute by default");
+        assert_eq!(monitor.numbers().len(), 2, "only the watched numbers are kept");
+    }
+
+    #[test]
+    fn a_cable_uplink_has_no_signal_to_keep_and_ends_a_drop() {
+        let rules = drops::Rules::default();
+        let mut monitor = Monitor::new();
+        monitor.record_numbers(&rules, 0, 0, "uplink", &uplink(None, 0));
+        assert!(monitor.numbers().is_empty(), "a cable has no signal to keep");
+        let unknown = vec![Metric::new("uplink_signal", "Signal", "RSSI", wick_core::metric::Reading::Unknown("iw".into()))];
+        monitor.record_numbers(&rules, 60, 60, "uplink", &unknown);
+        assert!(monitor.numbers().is_empty(), "an unknown first reading has no unit to keep it in");
+        monitor.record_numbers(&rules, 120, 120, "uplink", &uplink(Some(-63), 1));
+        monitor.record_numbers(&rules, 180, 180, "uplink", &unknown);
+        assert_eq!(monitor.numbers()[0].history.summary(0).missed, 1, "then it counts as a miss");
+    }
+
+    #[test]
+    fn the_auto_check_starts_at_most_once_per_gap() {
+        let mut monitor = Monitor::new();
+        assert!(monitor.auto_check_due(1_000));
+        assert!(!monitor.auto_check_due(1_000 + 14 * 60));
+        assert!(monitor.auto_check_due(1_000 + 15 * 60));
+    }
+
+    #[test]
+    fn the_monitors_numbers_travel_in_the_armed_list_and_a_bad_one_is_refused() {
+        let mut s = Settings { checks: vec![check("internet ping 1.1.1.1")], ..Settings::default() };
+        s.tuning.set(&drops::SLOWER_PERCENT, 500);
+        let armed = Armed::from_settings(&s);
+        assert_eq!(read_armed(&armed.text()).map(|a| a.rules().get(&drops::SLOWER_PERCENT)), Ok(500));
+        let old = armed.text().replace(",\n  \"monitor\": {\n    \"slower_percent\": 500\n  }", "");
+        assert!(read_armed(&old).is_ok_and(|a| a.rules() == drops::Rules::default()), "a list from before the monitor: {old}");
+        let bad = armed.text().replace("500", "5");
+        assert!(read_armed(&bad).is_err_and(|e| e.contains("Slow when answers take")));
+    }
+
+    #[test]
+    fn settings_whose_histories_would_outgrow_their_budget_are_refused() {
+        let lines: Vec<String> = (0..60).map(|n| format!("c{n} ping 192.0.2.{}", n + 1)).collect();
+        let mut s = Settings { checks: lines.iter().map(|l| check(l)).collect(), ..Settings::default() };
+        s.tuning.set(&MOST_CHECKS, 64);
+        assert!(says(&check_settings(&s)).contains("KiB of history"), "60 checks at the defaults");
+        s.tuning.set(&drops::DAY_PACE, 300);
+        assert!(!says(&check_settings(&s)).contains("KiB of history"), "a five-minute step fits");
     }
 
     #[test]

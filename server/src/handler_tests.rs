@@ -100,6 +100,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         settings: folder.join("settings"),
         listening: Vec::new(),
         health: health::new_monitor(),
+        checks: Mutex::new(Default::default()),
         clock: Mutex::new(schedule::Runner::default()),
         journal,
         looking: Mutex::new(Default::default()),
@@ -176,6 +177,7 @@ fn every_form_that_changes_something_is_refused_without_its_csrf_token() {
             ("/admin/token", "name=sneaky&scope=apply&password=x"),
             ("/admin/revoke", "name=reader"),
             ("/admin/sign-out-everywhere", ""),
+            ("/admin/auto-check", ""),
         ];
         for (path, body) in forms {
             for form in [body.to_string(), format!("{body}&csrf=0000")] {
@@ -190,6 +192,7 @@ fn every_form_that_changes_something_is_refused_without_its_csrf_token() {
         }
         let journal = shared.journal.recent(100).join("\n");
         assert!(!journal.contains("proposed a change"), "nothing was proposed: {journal}");
+        assert!(!journal.contains("auto check"), "the auto check did not run: {journal}");
         assert!(shared.guard.tokens().iter().any(|t| t.name == "reader"), "no token was revoked");
         assert!(shared.guard.csrf_of(cookie.trim_start_matches("wick_session=")).is_some(), "nobody was logged out");
         let with_token = post("/c/wireless-network")
@@ -241,7 +244,7 @@ fn an_agent_gets_only_the_tools_its_scope_allows_and_never_the_owners_forms() {
         let body: Value = serde_json::from_slice(&read_body(answer).await).unwrap_or_default();
         let names: Vec<&str> =
             body["result"]["tools"].as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
-        assert_eq!(names, ["look"], "a read token sees look only");
+        assert_eq!(names, ["look", "check"], "a read token sees the tools that only look");
         let form = post("/admin/token")
             .insert_header(("authorization", bearer.as_str()))
             .insert_header(("content-type", "application/x-www-form-urlencoded"))

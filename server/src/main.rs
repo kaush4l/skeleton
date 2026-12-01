@@ -28,13 +28,16 @@
 //! 8. Two background tasks, each asleep between its ticks: the keep tick,
 //!    once a second ([`tick_forever`]), so a change nobody kept is undone
 //!    on time and a due timetable line runs ([`schedule`]); and the
-//!    [`health`] tick, when an armed health check is due.
+//!    [`health`] tick, when an armed health check or the monitor's next
+//!    reading is due; when the monitor sees a drop, it has the
+//!    [`auto_check`] run ([`monitor`] and [`pictures`] show both).
 //!
 //! The owner's own forms (password, agent tokens, signing out everywhere)
 //! are in [`account`].
 
 mod account;
 mod api;
+mod auto_check;
 mod backups;
 mod boot;
 mod cli;
@@ -54,8 +57,10 @@ mod lifecycle;
 mod listen;
 mod look;
 mod mcp;
+mod monitor;
 mod new_end;
 mod pages;
+mod pictures;
 mod places;
 mod reset;
 mod schedule;
@@ -81,6 +86,7 @@ use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOS
 use wick_router::layout::{self, Layout};
 use wick_router::linux::{Linux, Powers};
 use wick_router::machine::{bytes_from_kib, Machine, ANSWER_LIMIT, SETTINGS_FOLDER, STATE_FOLDER, TIME_LIMIT};
+use wick_router::monitoring;
 use wick_router::programs::wickd as wickd_program;
 use wick_router::{files, registry};
 
@@ -111,8 +117,12 @@ pub struct Wick {
     settings: PathBuf,
     /// Where wickd listens, and why the listen rule allowed each address.
     listening: Vec<(String, String)>,
-    /// The health checks' running tally (the health tick's memory).
+    /// The health checks' running tally (the health tick's memory): the
+    /// monitor's histories and drops, under their own lock, never the
+    /// lifecycle's.
     health: Mutex<Monitor>,
+    /// The auto check's newest reports, and whether one runs now.
+    checks: Mutex<auto_check::Reports>,
     /// The schedules runner's memory between ticks.
     clock: Mutex<schedule::Runner>,
     /// A handle to the journal, for lines written without holding the
@@ -256,6 +266,7 @@ fn main() {
         Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name),
         Ok(Command::Serve(serve)) => serve_forever(serve),
         Ok(Command::ApplyKept(serve, stage)) => apply_kept_once(serve, stage),
+        Ok(Command::Check(serve)) => std::process::exit(check_once(&serve)),
         Ok(Command::Helper(options)) => helper::serve(&options),
         Ok(Command::Reset { settings, state }) => reset_everything(settings, state),
         Ok(Command::Version) => {
@@ -273,7 +284,8 @@ fn main() {
     };
     if let Err(why) = outcome {
         eprintln!("wickd: {why}");
-        std::process::exit(1);
+        // `wickd check` promises 2 for "could not run" to its scripts.
+        std::process::exit(if args.first().is_some_and(|a| a == "check") { 2 } else { 1 });
     }
 }
 
@@ -523,6 +535,46 @@ fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
     Ok(())
 }
 
+/// `wickd check`: run the auto check once from the command line (a script
+/// or a timer), print one line per check, and exit 0 (nothing wrong
+/// found), 1 (a problem found) or 2 (it could not run). It only looks: no
+/// lifecycle starts, so nothing un-kept is undone and no job adopts
+/// anything; each job's numbers come from a look made now
+/// ([`monitoring::numbers_now`]). The running wickd's journal is not
+/// written from here (one writer keeps its chain whole).
+fn check_once(serve: &Serve) -> i32 {
+    let prepared = match prepare(serve, For::Serving) {
+        Ok(prepared) => prepared,
+        Err(why) => {
+            eprintln!("wickd: the auto check could not run: {why}");
+            return 2;
+        }
+    };
+    let machine = prepared.machine.as_ref();
+    let numbers = |job: &str| monitoring::numbers_now(machine, &prepared.settings, job);
+    let usual = |_: &str, _: &str| None;
+    let inputs =
+        monitoring::Inputs { machine, numbers: &numbers, usual: &usual, itself: monitoring::Itself::Outside, unix: auto_check::unix_now() };
+    let report = monitoring::report(&inputs, "wickd check was run from the command line");
+    println!("wick auto check, {} (UTC), on the {} machine: {}", report.at, machine.name(), report.summary());
+    for line in report.lines() {
+        println!("{line}");
+    }
+    println!("Nothing was changed.");
+    report.exit_code()
+}
+
+/// `--dev` only (the simulated machine): a made-up bad stretch in the
+/// monitor, so its timeline and pictures can be seen (`health.rs`). The
+/// board's build has neither.
+#[cfg(any(feature = "simulated", not(target_env = "musl")))]
+fn pretend_for_dev(wick: &Wick) {
+    health::pretend_bad_stretch(wick);
+}
+
+#[cfg(not(any(feature = "simulated", not(target_env = "musl"))))]
+fn pretend_for_dev(_wick: &Wick) {}
+
 fn serve_forever(serve: Serve) -> Result<(), String> {
     // Listen first, then do the slow part of start-up (BD-06): the listen
     // rule needs only the machine's addresses, so the doors are open within
@@ -583,6 +635,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         settings: settings.clone(),
         listening,
         health: health::new_monitor(),
+        checks: Mutex::new(auto_check::Reports::default()),
         clock: Mutex::new(schedule::Runner::default()),
         journal,
         looking: Mutex::new(BTreeSet::new()),
@@ -593,6 +646,9 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         layout_warnings,
         graphs: Mutex::new(graphs::Readings::default()),
     });
+    if serve.dev {
+        pretend_for_dev(&wick);
+    }
     // The owner's layout files checked against the jobs as loaded: in the
     // log once, as well as on the status page (round-3 UI3-08).
     {
@@ -659,6 +715,7 @@ fn app(
         .configure(dropin::routes)
         .configure(new_end::routes)
         .configure(graphs::routes)
+        .configure(monitor::routes)
         .configure(api::routes)
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))
