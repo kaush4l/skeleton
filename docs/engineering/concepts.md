@@ -91,7 +91,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | `FieldKind` | what may be typed | `Text`, `Secret`, `Number { min, max, unit }`, `Choice`, `Toggle`, `Lines` | `core/src/field.rs` |
 | `Level` | where a field sits | `Basic`, `Advanced` (a change to an advanced field is high impact) | `core/src/field.rs` |
 | `Choice` | one option of a choice field | value and label | `core/src/field.rs` |
-| `LONGEST_VALUE` | the longest any one typed value may be | 16 KiB | `core/src/field.rs` |
+| `LONGEST_LIST_LINE` | the longest one line of a list may be; every value is bounded by its own field | 4,096 bytes | `core/src/field.rs` |
 | `Changes` | the typed values, each checked against its field | `Changes::check`; `Debug` shows only the keys | `core/src/job.rs` |
 | `Parameter` | a named number that tunes behaviour | key, label, help, unit, default, min, max; `const` | `core/src/parameter.rs` |
 | `Tuning` | the values chosen for parameters; only those that differ from the default are stored | `BTreeMap<String, i64>`, `serde(transparent)` | `core/src/parameter.rs` |

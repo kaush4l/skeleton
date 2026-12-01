@@ -433,7 +433,8 @@ answers; and `Lifecycle::order_look` builds only the one job it looks with (`reg
   ended: 64 of each list (`ENDINGS_KEPT`). Sessions: `most_sessions` (16). Tokens:
   `most_tokens` (8). Live graph readings: a ring (`graphs.rs`, `READINGS_KEPT`), cleared
   after a gap. Health results: `history_kept` per check. Request bodies: `request_limit_kib`
-  (64 KiB). Every input has a bound (`core/src/field.rs`, `LONGEST_VALUE`).
+  (64 KiB). Every input has a bound (`core/src/field.rs`: a text's `max_len`, a list's
+  `max_lines` lines of at most `LONGEST_LIST_LINE` bytes).
 - **The binary.** The board binary's size is measured by the gate (`scripts/check.sh`, under
   12,000,000 bytes, A153; the last measured size is in the README, "Run it on the board"); the
   manual chapters, layouts and CSS are in it as `&'static str` (code pages, read from flash
