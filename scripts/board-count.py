@@ -42,8 +42,9 @@ SIZES = ["S", "M", "L"]
 # The states a feature may be in, in features.md.
 STATES = ["built", "partly", "missing", "not planned", "out of reach"]
 
-# One ticket id: NET-1, RQ-H3, BB-L10, P-L1, NW3-01, or an architecture row such as O29.
-ID = re.compile(r"^(?:[A-Z]+\d*-[A-Z]?\d+|O\d+)$")
+# One ticket id: NET-1, RQ-H3, BB-L10, P-L1, NW3-01, an architecture row such as O29,
+# or one of the space study's choices for the owner, such as Q1.
+ID = re.compile(r"^(?:[A-Z]+\d*-[A-Z]?\d+|[OQ]\d+)$")
 
 # The owner's five named areas, as row numbers of features.md: (area, first row, last row).
 NAMED_AREAS = [
@@ -157,6 +158,8 @@ def where_from(ticket):
         return "research black box (BB-H1, BB-M1…)"
     if re.match(r"^O\d+$", ticket):
         return "architecture's open rows (O)"
+    if re.match(r"^Q\d+$", ticket):
+        return "the space study's choices (Q)"
     if ticket.startswith("P-"):
         return "P-E, P-L"
     if ticket.startswith("NW"):
