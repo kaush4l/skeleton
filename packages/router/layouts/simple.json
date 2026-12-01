@@ -76,7 +76,7 @@
           "section": "shield"
         },
         {
-          "label": "Safety rules (hardening presets)",
+          "label": "Hardening presets",
           "job": "gatekeeper",
           "section": "presets"
         },
