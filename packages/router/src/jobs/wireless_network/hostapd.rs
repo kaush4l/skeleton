@@ -1302,6 +1302,14 @@ mod tests {
         assert!(written_file(&proposal).contains("beacon_int=200\n"));
     }
 
+    /// NW3-14: the kernel (cfg80211) takes a beacon interval of at most
+    /// 10000; a longer one would stop the access point, so it is refused.
+    #[test]
+    fn a_beacon_interval_above_the_kernels_10000_is_refused() {
+        assert!(propose(&adopted(), &[("beacon_interval", "10000")]).is_ready());
+        assert!(!propose(&adopted(), &[("beacon_interval", "10001")]).is_ready());
+    }
+
     #[test]
     fn a_settings_file_from_before_with_the_numbers_in_the_jobs_part_says_where_they_go() {
         let mut concept = adopted();
