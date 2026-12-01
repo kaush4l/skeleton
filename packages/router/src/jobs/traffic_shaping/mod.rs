@@ -58,13 +58,13 @@ pub mod table;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{
-    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Metric, Node, Parameter,
-    Problem, Reading, Status, Step, Tuning,
+    Action, Allow, Answer, Answers, Change, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Look, Metric, Need, Node,
+    Parameter, Problem, Reading, Status, Step, Thing, Tuning,
 };
 
 use crate::net::is_interface_name;
-use crate::programs::ip;
 use crate::programs::tc::{self, Qdisc, INGRESS_DEVICE};
+use crate::programs::{self, ip, nft};
 use table::{DeviceLimit, PriorityRule};
 
 pub const ABOUT: wick_core::About = wick_core::About {
@@ -536,6 +536,21 @@ pub const WRITE_NOTE: Change = Change::low(
     Allow::File { path: APPLIED_FILE },
     "notes the speeds that were applied, so a later change can be undone; nothing else reads it",
 );
+
+/// What both ways read: the uplink's road, the queues, the kernel's
+/// modules, and the job's own table (ARCH-18: named once).
+pub const READS: &[Allow] = &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE, nft::READ_RULESET, nft::READ_BOOT_FILE];
+
+/// What both ways change after their own queues, in this order: the job's
+/// table, then the download path and the note of what was applied.
+pub const CHANGES: [Change; 13] =
+    programs::join(&[&table::CHANGES, &[DEL_ROOT, ADD_INGRESS, ADD_REDIRECT, DEL_INGRESS, ADD_DEVICE, DEVICE_UP, DEL_DEVICE, WRITE_NOTE]]);
+
+/// The programs both ways need.
+pub const NEEDS: &[Need] = &[
+    Need { thing: Thing::Program("tc"), why: "sets the queues", install: "apt install iproute2" },
+    Need { thing: Thing::Program("modinfo"), why: "says whether the kernel has the queue modules", install: "apt install kmod" },
+];
 
 /// What either way cannot do on this machine now: a module it needs is
 /// missing (or unknown), or someone else's queue is on the uplink. Found

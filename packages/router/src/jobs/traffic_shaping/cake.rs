@@ -27,11 +27,11 @@
 //! [`super::steps`]; this file only says how a CAKE queue is written.
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Allow, Answers, Change, Changes, Choice, Command, Field, FieldKind, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answers, Change, Changes, Choice, Command, Field, FieldKind, Look, Plan, Problem, Way, WayAbout};
 
 use super::{table, Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
 use crate::programs::nft::{self, TableState};
-use crate::programs::{ip, tc};
+use crate::programs::{self, tc};
 
 /// CAKE's priority classes (its "tins").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,65 +77,50 @@ pub struct Own {
 /// The modules this way asks about: its queue, then the download path.
 const MODULES: [&str; 4] = ["sch_cake", "ifb", "act_mirred", "cls_matchall"];
 
+/// A CAKE queue's words after its device: the rate, the line's overhead
+/// and its framing, then `nat` (tc-cake(8)).
+const QUEUE_WORDS: [&str; 10] = ["root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat"];
+/// The upload queue: on the uplink, fair between home devices.
+const UPLOAD_WORDS: [&str; 4 + QUEUE_WORDS.len() + 1] =
+    programs::join(&[&["qdisc", "replace", "dev", "*"], &QUEUE_WORDS, &["dual-srchost"]]);
+/// The download queue: on wick-ifb, fair between home devices, counting
+/// what arrived and clearing strangers' marks.
+const DOWNLOAD_WORDS: [&str; 4 + QUEUE_WORDS.len() + 3] =
+    programs::join(&[&["qdisc", "replace", "dev", "wick-ifb"], &QUEUE_WORDS, &["dual-dsthost", "ingress", "wash"]]);
+
+/// CAKE on the uplink, with CAKE's own priority classes.
+const UPLOAD_QUEUE: Change = Change::high(
+    Allow::Program { program: "tc", args: &UPLOAD_WORDS },
+    "sets how fast uploads may leave through the uplink; a speed too low slows every device",
+);
+/// CAKE on wick-ifb, with CAKE's own priority classes.
+const DOWNLOAD_QUEUE: Change = Change::high(
+    Allow::Program { program: "tc", args: &DOWNLOAD_WORDS },
+    "sets how fast downloads may arrive; a speed too low slows every device",
+);
+/// CAKE on the uplink, with the classes the owner chose.
+const UPLOAD_QUEUE_CLASSES: Change = Change::high(
+    Allow::Program { program: "tc", args: &programs::join::<&str, { UPLOAD_WORDS.len() + 1 }>(&[&UPLOAD_WORDS, &["*"]]) },
+    "sets how fast uploads may leave, and how many priority classes they are sorted into",
+);
+/// CAKE on wick-ifb, with the classes the owner chose.
+const DOWNLOAD_QUEUE_CLASSES: Change = Change::high(
+    Allow::Program { program: "tc", args: &programs::join::<&str, { DOWNLOAD_WORDS.len() + 1 }>(&[&DOWNLOAD_WORDS, &["*"]]) },
+    "sets how fast downloads may arrive, and how many priority classes they are sorted into",
+);
+
+/// This way's own queues, then what both ways change.
+const CHANGES: [Change; 4 + super::CHANGES.len()] =
+    programs::join(&[&[UPLOAD_QUEUE, DOWNLOAD_QUEUE, UPLOAD_QUEUE_CLASSES, DOWNLOAD_QUEUE_CLASSES], &super::CHANGES]);
+
 pub const WAY: WayAbout = WayAbout {
     job: "traffic-shaping",
     id: "cake",
     title: "CAKE",
     trade_off: "The best result with the fewest knobs: fair between home devices, and it counts each line type's overhead itself; it needs the kernel's sch_cake module.",
-    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE, nft::READ_RULESET, nft::READ_BOOT_FILE],
-    changes: &[
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-srchost"],
-            },
-            "sets how fast uploads may leave through the uplink; a speed too low slows every device",
-        ),
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &[
-                    "qdisc", "replace", "dev", "wick-ifb", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-dsthost",
-                    "ingress", "wash",
-                ],
-            },
-            "sets how fast downloads may arrive; a speed too low slows every device",
-        ),
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-srchost", "*"],
-            },
-            "sets how fast uploads may leave, and how many priority classes they are sorted into",
-        ),
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &[
-                    "qdisc", "replace", "dev", "wick-ifb", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-dsthost",
-                    "ingress", "wash", "*",
-                ],
-            },
-            "sets how fast downloads may arrive, and how many priority classes they are sorted into",
-        ),
-        table::CHANGES[0],
-        table::CHANGES[1],
-        table::CHANGES[2],
-        table::CHANGES[3],
-        table::CHANGES[4],
-        super::DEL_ROOT,
-        super::ADD_INGRESS,
-        super::ADD_REDIRECT,
-        super::DEL_INGRESS,
-        super::ADD_DEVICE,
-        super::DEVICE_UP,
-        super::DEL_DEVICE,
-        super::WRITE_NOTE,
-    ],
-    needs: &[
-        Need { thing: Thing::Program("tc"), why: "sets the queues", install: "apt install iproute2" },
-        Need { thing: Thing::Program("modinfo"), why: "says whether the kernel has the queue modules", install: "apt install kmod" },
-    ],
+    reads: super::READS,
+    changes: &CHANGES,
+    needs: super::NEEDS,
     source: file!(),
 };
 

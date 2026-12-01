@@ -87,6 +87,31 @@ pub mod timedatectl;
 pub mod wickd;
 pub mod wpa;
 
+/// One way's allowances (what it reads, or what it changes) made of parts
+/// another way shares, in order: two ways that read or change the same
+/// things name the shared part once (ARCH-18). `N` is the whole length; a
+/// wrong one stops the build, as an index out of range in a constant does.
+pub const fn join<T: Copy, const N: usize>(parts: &[&[T]]) -> [T; N] {
+    // Any item fills the array first; every place is then written in order.
+    let mut first = 0;
+    while parts[first].is_empty() {
+        first += 1;
+    }
+    let mut joined = [parts[first][0]; N];
+    let (mut at, mut part) = (0, 0);
+    while part < parts.len() {
+        let mut item = 0;
+        while item < parts[part].len() {
+            joined[at] = parts[part][item];
+            at += 1;
+            item += 1;
+        }
+        part += 1;
+    }
+    assert!(at == N, "the parts are not N items long");
+    joined
+}
+
 /// The text of a fixture recorded on the board, for parser tests.
 #[cfg(test)]
 pub fn fixture(name: &str) -> String {
