@@ -1076,12 +1076,14 @@ fn shape_class(shape: Shape) -> &'static str {
 }
 
 /// The tools in the bar: where each goes, its words, and the sign a phone's
-/// tab bar draws over them (`sign-<name>` in the stylesheet).
+/// tab bar draws over them (`sign-<name>` in the stylesheet). A word fits a
+/// phone's tab whole, so at most nine letters: "Lifecycle" opens the page
+/// titled "How a change happens" (K-73).
 const TOOLS: [(&str, &str, &str); 4] = [
     ("/", "Status", "status"),
     ("/guide", "Guide", "guide"),
     ("/concepts", "Concepts", "concepts"),
-    ("/lifecycle", "How a change happens", "lifecycle"),
+    ("/lifecycle", "Lifecycle", "lifecycle"),
 ];
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when
@@ -2200,6 +2202,13 @@ mod tests {
             assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
         }
         assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
+        // K-73: a tool's word fits a phone's tab under its sign whole: nine
+        // letters at most. The fourth is "Lifecycle"; its page keeps its title.
+        for (_, label, _) in TOOLS {
+            assert!(label.chars().count() <= 9, "{label} is too long for the tab bar");
+        }
+        assert!(status.contains("<a href=\"/lifecycle\" class=\"sign-lifecycle\"><span>Lifecycle</span></a>"), "{status}");
+        assert!(rules_for("nav.tools :is(a, .menu-tab)").contains("flex-basis: auto"), "on the narrowest phones a tab is as wide as its word");
     }
 
     /// UX-16: names and their values (what, expert term, now) read as a

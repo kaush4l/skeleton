@@ -421,7 +421,7 @@ form.prefs legend { padding: 0; margin-bottom: 6px }
 form.prefs .segmented { width: 100% }
 form.prefs button.primary { width: 100% }
 
-/* The tools: Status, Guide, How a change happens. On a phone they float
+/* The tools: Status, Guide, Concepts, Lifecycle. On a phone they float
    at the bottom as a tab bar, within reach of a thumb. */
 nav.tools {
   position: fixed;
@@ -550,6 +550,11 @@ nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent
   }
   nav.tools :is(a, .menu-tab) > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis }
   nav.tools :is(a, .menu-tab)::before { content: ""; width: 24px; height: 24px; flex: none; background: currentColor; mask: var(--sign) }
+}
+/* On the narrowest phones a tab is as wide as its word, so no word is cut
+   (K-73): the five words and their room fit in 300 px. */
+@media (max-width: 359px) {
+  nav.tools :is(a, .menu-tab) { flex-basis: auto }
 }
 
 /* The frame around a page */
