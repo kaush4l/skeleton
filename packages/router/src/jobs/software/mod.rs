@@ -141,6 +141,10 @@ pub struct Settings {
     /// Upgrade exactly these packages, in this order (line order).
     #[serde(skip)]
     pub upgrade: Vec<PackageName>,
+    /// Update wickd itself from a signed release (row 99). Refused while no
+    /// release signing key is pinned.
+    #[serde(skip)]
+    pub update_wickd: bool,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -218,6 +222,14 @@ impl Job for Software {
                 FieldKind::Lines { example: "openssl".into(), max_lines: most },
                 "",
             ),
+            Field::new(
+                "update_wickd",
+                "Update wickd itself",
+                "signed self-update (Ed25519 release signature, pinned key)",
+                "Fetch the newest wickd release, check its signature against the key built into this wickd, and install it with the old one kept. Refused until releases are signed.",
+                FieldKind::Toggle,
+                "off",
+            ),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -227,6 +239,7 @@ impl Job for Software {
         let mut problems = Vec::new();
         s.refresh = changes.get("refresh") == Some("on");
         s.upgrade_all = changes.get("upgrade_all") == Some("on");
+        s.update_wickd = changes.get("update_wickd") == Some("on");
         if let Some(lines) = changes.get("upgrade") {
             s.upgrade.clear();
             for (number, line) in lines.lines().enumerate() {
@@ -260,6 +273,12 @@ pub fn to_upgrade(s: &Settings, seen: &Seen) -> Vec<PackageName> {
 
 fn check_requests(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let mut problems = Vec::new();
+    if s.update_wickd && crate::programs::wickd::RELEASE_SIGNING_KEY.is_none() {
+        problems.push(Problem::about(
+            "update_wickd",
+            "wickd cannot update itself yet: no release signing key is built into this wickd, so a downloaded wickd could not be checked, and wick never installs a program it cannot check. Copy a new wickd onto the router by hand, as the guide says.",
+        ));
+    }
     let upgrading = s.upgrade_all || !s.upgrade.is_empty();
     if !upgrading && !s.refresh {
         return problems;
@@ -437,8 +456,8 @@ fn wickd_card() -> Node<Action> {
             std::env::consts::OS
         )),
         Node::row(vec![
-            Node::badge("updating it: later", Status::Neutral),
-            Node::body("wickd is not an Ubuntu package and cannot update itself yet: a release must be signed and checked before it is installed (standard M-05, M-06), and there is no signing key yet. Today a new wickd is copied onto the router by hand; the guide says how."),
+            Node::badge("self-update refused: releases are not signed yet", Status::Neutral),
+            Node::body("wickd updates itself only from a release signed with the key built into it (standard M-05, M-06). No release signing key exists yet, so \"Update wickd itself\" is refused. Today a new wickd is copied onto the router by hand; the guide says how, and how the signed update will work."),
         ]),
     ])
 }
@@ -574,6 +593,13 @@ mod tests {
 
     fn says(problems: &[Problem]) -> String {
         problems.iter().map(|p| p.says.as_str()).collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn updating_wickd_itself_is_refused_while_releases_are_not_signed() {
+        let s = Settings { update_wickd: true, ..Settings::default() };
+        let problems = check_requests(&s, &Seen::default());
+        assert!(problems.iter().any(|p| p.says.contains("no release signing key")), "{problems:?}");
     }
 
     #[test]

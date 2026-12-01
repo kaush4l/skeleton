@@ -52,6 +52,18 @@ pub fn version() -> String {
     format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
 }
 
+/// The public key a wickd release must be signed with (row 99), pinned in
+/// the program at build time. `None` today: no release signing key exists
+/// yet, so wickd refuses to update itself, and says so. The design, for
+/// when it does (docs/manual/software.md, "wickd updating itself"): an
+/// Ed25519 key, the release a binary and its detached signature over the
+/// binary's SHA-256 and version, fetched over HTTPS into the private
+/// staging folder, checked against this key in wickd itself, never older
+/// than the running version, the running binary kept as
+/// `wickd.previous`, installed with one rename, wickd restarted under the
+/// keep window, and the previous binary put back when nobody keeps it.
+pub const RELEASE_SIGNING_KEY: Option<&str> = None;
+
 // ---- Wake-on-LAN ------------------------------------------------------------
 
 /// `wickd wake <MAC> <broadcast address>`: send one magic packet.

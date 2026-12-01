@@ -152,6 +152,13 @@ a second word. A package that has no newer version waiting is refused, with
 its line number, and so is a package listed twice. Expert note:
 `apt-get install --only-upgrade <package>`.
 
+### Update wickd itself
+
+Fetch the newest wickd release, check its signature against the key built
+into this wickd, and install it with the old one kept (row 99). Refused
+today: no release signing key exists yet, and wick never installs a
+program it cannot check (see "wickd updating itself" below). Never stored.
+
 ### Most packages in one upgrade
 
 How many packages one upgrade may replace. Fewer at a time make it easier
@@ -251,7 +258,30 @@ If nothing is asked, nothing runs.
 - **Outbound traffic.** A check and an upgrade talk to Ubuntu's servers
   (listed on this page), which learn the router's address.
 - **wickd itself** is updated by hand today: stop it, replace the binary,
-  start it. A signed self-update is planned.
+  start it.
+
+### wickd updating itself (designed; refused until releases are signed)
+
+wickd is not an Ubuntu package, so apt's signatures do not cover it. It
+will update itself only like this (docs/standard.md M-05, M-06):
+
+1. **A pinned key.** An Ed25519 public key (RFC 8032) is built into wickd
+   (`programs::wickd::RELEASE_SIGNING_KEY`); it is empty today, which is why
+   "Update wickd itself" is refused. Changing the key needs a new wickd
+   installed by hand.
+2. **A signed release.** A release is the board binary and a detached
+   signature over its SHA-256, its version and its target, so a signature
+   cannot be moved to another file, an older version or another board.
+3. **Fetched, then checked.** The plan fetches both over HTTPS only
+   (`curl --proto =https`, size-capped) into the private staging folder, and
+   checks them in wickd itself before anything else: the signature against
+   the pinned key, the version newer than the running one (never a
+   downgrade), the target this board's.
+4. **Kept, swapped, kept again.** The running binary is copied to
+   `/usr/local/bin/wickd.previous`, the new one put in place with one
+   rename, and wickd restarted. The keep window runs over the restart: when
+   nobody presses Keep, the previous binary is put back and restarted. High
+   impact, so an agent's request waits for you.
 
 ## Sources
 
