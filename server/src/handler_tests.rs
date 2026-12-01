@@ -111,7 +111,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         layouts,
         pages,
         wrong_passwords: Mutex::new(Default::default()),
-        layout_warnings: Vec::new(),
+        warnings: Vec::new(),
         graphs: Mutex::new(Default::default()),
         machine,
         steady: std::sync::Arc::new(crate::steady::Steady::new(&wick_core::Tuning::default())),

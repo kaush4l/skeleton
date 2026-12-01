@@ -592,6 +592,10 @@ pub struct Config {
     /// Server parameter values that differ from their defaults.
     #[serde(default)]
     pub tuning: Tuning,
+    /// Known tuning keys found at the top of the file instead of under
+    /// "tuning": taken, and said to the owner, one sentence each (P-1).
+    #[serde(skip)]
+    pub misplaced: Vec<String>,
 }
 
 fn home_interfaces() -> Vec<String> {
@@ -620,6 +624,7 @@ impl Default for Config {
             state: None,
             layout: None,
             tuning: Tuning::default(),
+            misplaced: Vec::new(),
         }
     }
 }
@@ -638,7 +643,10 @@ impl Config {
                 path.display()
             ));
         }
-        let config: Config = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
+        let mut file: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
+        let misplaced = move_misplaced_tuning(&mut file);
+        let mut config: Config = serde_json::from_value(file).map_err(|e| format!("{}: {e}.", path.display()))?;
+        config.misplaced = misplaced;
         if !config.privilege.is_empty() {
             return Err(format!(
                 "{}: \"privilege\" is gone. A privilege prefix like sudo gave wickd root's power over any file; wickd now runs as its own user and asks the root helper (wick-helper.service). Remove \"privilege\" and set \"helper\": \"/run/wick/helper.sock\" (README, \"Run it on the board\").",
@@ -662,6 +670,34 @@ impl Config {
     pub fn get(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
     }
+}
+
+/// Move each known tuning key found at the top of `wickd.json` under
+/// "tuning", where it belongs, unless "tuning" sets it too (then that one is
+/// used): an old page's words put such keys there, and a refused start on
+/// the board leaves the owner with no admin page (UI-25, P-1). A key wickd
+/// does not know stays where it is, and the file is refused as before.
+/// What was moved, one sentence each, for the journal and every page.
+fn move_misplaced_tuning(file: &mut serde_json::Value) -> Vec<String> {
+    let Some(top) = file.as_object_mut() else { return Vec::new() };
+    let found: Vec<&str> = PARAMETERS.iter().map(|p| p.key).filter(|key| top.contains_key(*key)).collect();
+    let mut said = Vec::new();
+    for key in found {
+        let Some(value) = top.remove(key) else { continue };
+        let tuning = top.entry("tuning").or_insert_with(|| serde_json::json!({}));
+        let Some(tuning) = tuning.as_object_mut() else { continue };
+        let advice = format!("move it to \"tuning\": {{\"{key}\": {value}}}");
+        said.push(match tuning.get(key) {
+            Some(kept) => format!(
+                "wickd.json sets {key} at the top ({value}) and under \"tuning\" ({kept}): {kept} is used. Remove the one at the top."
+            ),
+            None => {
+                tuning.insert(key.to_string(), value.clone());
+                format!("wickd.json sets {key} at the top: it is used, but {advice}.")
+            }
+        });
+    }
+    said
 }
 
 /// The tokens the owner let see who is at home ([`Config::people_tokens`]),

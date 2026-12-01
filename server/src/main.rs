@@ -151,9 +151,10 @@ pub struct Wick {
     pages: Vec<wick_core::About>,
     /// Wrong passwords, one journal line a minute per address.
     wrong_passwords: Mutex<pages::WrongPasswords>,
-    /// Why an owner's layout file was skipped at start: every page says so
-    /// to the owner until it is fixed and wickd starts again.
-    layout_warnings: Vec<String>,
+    /// What was wrong in the settings files at start (a skipped layout
+    /// file, a tuning key at the top of wickd.json): every page says so to
+    /// the owner, (badge, words), until it is fixed and wickd starts again.
+    warnings: Vec<(String, String)>,
     /// The live graphs' last readings, kept only while someone watches
     /// (`graphs.rs`, row 96).
     graphs: Mutex<graphs::Readings>,
@@ -411,8 +412,9 @@ struct Started {
     mode: Mode,
     config: Config,
     life: Lifecycle,
-    /// Why an owner's layout file was skipped, one sentence each.
-    layout_warnings: Vec<String>,
+    /// What every page tells the owner about the settings files: a
+    /// skipped layout file, a tuning key in the wrong place. (badge, words)
+    warnings: Vec<(String, String)>,
 }
 
 /// How the lifecycle starts: to serve (a settings file that cannot be read
@@ -505,10 +507,13 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
     for said in &half_written {
         life.note(said);
     }
-    for warning in &layout_warnings {
+    for warning in layout_warnings.iter().chain(&config.misplaced) {
         life.note(warning);
     }
-    Ok(Started { settings, state, mode, config, life, layout_warnings })
+    let badge = |warning: &String| if warning.contains("was skipped") { "layout skipped" } else { "layout file" };
+    let warnings = layout_warnings.iter().map(|w| (badge(w).to_string(), w.clone()));
+    let warnings = warnings.chain(config.misplaced.iter().map(|w| ("settings file".to_string(), w.clone()))).collect();
+    Ok(Started { settings, state, mode, config, life, warnings })
 }
 
 /// What a write that was cut short (a power cut between writing a file and
@@ -682,7 +687,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     steps.done("addresses checked");
     let listeners = open_listeners(&listen)?;
     steps.done("doors opened (web)");
-    let Started { settings, state, mode, config, mut life, layout_warnings } = start_prepared(prepared, For::Serving)?;
+    let Started { settings, state, mode, config, mut life, warnings } = start_prepared(prepared, For::Serving)?;
     steps.done("jobs loaded");
     if let Err(why) = listen::publish_names(life.machine().as_ref(), &config.hostnames) {
         let says = format!("the names wickd answers to could not be published for name lookup ({why}); name lookup then cannot refuse a local name that takes one");
@@ -746,7 +751,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         layouts,
         pages,
         wrong_passwords: Mutex::new(pages::WrongPasswords::default()),
-        layout_warnings,
+        warnings,
         graphs: Mutex::new(graphs::Readings::default()),
         machine,
         steady,
@@ -1221,6 +1226,47 @@ mod tests {
     /// (no settings files) looks at every job to adopt what runs; a later
     /// start loads the files and asks nothing. The listeners open before
     /// either (`serve_forever`: `open_listeners`, then `start_prepared`).
+    /// Start wickd on the simulated machine with this `wickd.json`.
+    fn start_with_settings(name: &str, file: &str) -> Result<Started, String> {
+        let folder = std::env::temp_dir().join(format!("wickd-start-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        wick_router::files::write_private(&folder.join("wickd.json"), file)?;
+        let config = Config::load(&folder)?;
+        let machine = Box::new(wick_router::simulated::Simulated::new());
+        let prepared = Prepared { settings: folder.clone(), state: folder.join("state"), mode: Mode::Observe, config, machine };
+        start_prepared(prepared, For::Serving)
+    }
+
+    /// The owner's P-1 (UI-25): a known setting put at the top of
+    /// wickd.json, where a page's old words said, does not stop wickd. It
+    /// is taken, one journal line says so, and every page tells the owner
+    /// until the file is mended.
+    #[test]
+    fn a_known_setting_at_the_top_of_wickd_json_is_taken_journaled_and_shown() {
+        let started = start_with_settings("misplaced", "{\"reauth_window_minutes\": 1}").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(started.config.get(&config::REAUTH_WINDOW), 1, "the value is taken");
+        let shown: Vec<&String> = started.warnings.iter().map(|(_, says)| says).collect();
+        assert!(shown.len() == 1 && shown[0].contains("\"tuning\""), "the owner is told where it goes: {shown:?}");
+        assert!(started.life.recent(20).iter().any(|line| line.contains("reauth_window_minutes")), "and the journal");
+    }
+
+    /// When "tuning" sets it too, "tuning" wins, and the warning says so.
+    #[test]
+    fn a_setting_both_at_the_top_and_under_tuning_takes_tunings() {
+        let file = "{\"reauth_window_minutes\": 1, \"tuning\": {\"reauth_window_minutes\": 7}}";
+        let started = start_with_settings("both", file).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(started.config.get(&config::REAUTH_WINDOW), 7);
+        assert!(started.warnings.iter().any(|(_, says)| says.contains("7")), "{:?}", started.warnings);
+    }
+
+    /// A key wickd does not know still stops the start, with its name.
+    #[test]
+    fn an_unknown_key_at_the_top_still_stops_the_start() {
+        let refused = start_with_settings("unknown", "{\"reauth_window\": 1}").err().unwrap_or_default();
+        assert!(refused.contains("reauth_window"), "{refused}");
+    }
+
     #[test]
     fn only_the_first_start_looks_at_the_machine_and_the_listeners_open_before_it() {
         let folder = std::env::temp_dir().join(format!("wickd-start-{}", std::process::id()));
