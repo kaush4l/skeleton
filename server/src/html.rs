@@ -2729,7 +2729,7 @@ mod tests {
     #[test]
     fn the_sheets_segments_are_the_forms() {
         assert!(rules_for("form.prefs label").is_empty(), "a choice's words are not muted");
-        assert!(rules_for("form.prefs > label, form.prefs legend").contains("color: var(--muted)"));
+        assert!(rules_for("form.prefs > label").contains("color: var(--muted)"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the
