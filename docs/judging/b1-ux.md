@@ -194,4 +194,13 @@ change by building its notes and attributes in fewer lines (`7e847f8`, 124 now).
 
 ## The gate
 
-GATE_RESULT
+`scripts/check.sh` exits 0 on `29f2aaa` (the last commit with code; the record's commit after it
+changes only this file), with `dev/firmware` `2aed58c` merged: the compiler, no local paths, no
+merge leftovers, formatting, clippy, **2,017 tests passed, none failed** (the structure test among
+them), and the board binary. `cargo deny` and `cargo audit`: NOT CHECKED (not installed here).
+
+Board binary (`aarch64-unknown-linux-musl`, release): **7,821,352 bytes before** (at `044ec8c`,
+the same code as this branch's start `c16fc7f`, as the firewall, docs and flow builders measured
+it), **8,301,344 after**, of 12,000,000 (under the 10,000,000 aim). Most of the difference is the
+other lanes' work merged from `dev/firmware` (the links builder measured 8,266,520 on its branch
+with it merged); this lane's own part is a stylesheet and markup.
