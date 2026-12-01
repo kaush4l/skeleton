@@ -297,11 +297,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
             banners.push(approval_banner(&waiting.id, title_of(&waiting.job), &asker(waiting.by)));
         }
         if let Some(note) = life.standing().note() {
-            banners.push(Node::card(vec![Node::row(vec![
-                Node::badge("a schedule did not run", Status::Warning),
-                Node::body(note.to_string()),
-                Node::link("Schedules", Action::open("schedules")),
-            ])]));
+            banners.push(schedule_banner(note, life.standing().note_is_news()));
         }
     }
     let (machine, mode) = (life.machine_name(), life.mode());
@@ -460,7 +456,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let layout = layout_named(&shared, chosen)?;
         // The monitor's cards first, from its own lock, before the lifecycle's;
         // then how fast wickd itself answers (`steady.rs`, A147).
-        let monitor = (shared.cards.status)(&shared);
+        let mut monitor = (shared.cards.status)(&shared);
         // The home jobs' looks are made outside the lifecycle; under it only
         // what the page needs is copied, and it is let go before the
         // journal's tail is read and the page is drawn, so views of this
@@ -479,6 +475,9 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
                 states.extend(life.first_card(job, now));
             }
             let mistakes = if owners_layouts { layout_mistakes(&shared, &mut life) } else { None };
+            // The guard's fact is the one every page's banner reuses (cached).
+            let held = crate::boot::first_guard_held(&life);
+            monitor.splice(0..0, held_guard_card(held, life.guard_runs(now)));
             (states, waiting_lines(&life, now), every_page(&life, layout), mistakes)
         };
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
@@ -516,6 +515,31 @@ fn after_waiting(screen: Node<Action>, cards: Vec<Node<Action>>) -> Node<Action>
 }
 
 /// What waits for the owner, one sentence each.
+/// A timetable's note on every page: a line that did not run is a warning;
+/// a check's news (a better channel, W-4) is told as news.
+fn schedule_banner(note: &str, news: bool) -> Node<Action> {
+    let badge =
+        if news { Node::badge("news from a schedule", Status::Neutral) } else { Node::badge("a schedule did not run", Status::Warning) };
+    Node::card(vec![Node::row(vec![badge, Node::body(note.to_string()), Node::link("Schedules", Action::open("schedules"))])])
+}
+
+/// K-86: while the first guard is held and wick's gatekeeper does not run,
+/// nothing of wick's guards the router at boot; the Status page says so
+/// under "Waiting for you", with the one command that turns it on. (When
+/// whether the gatekeeper runs cannot be told, the guard's own banner on
+/// every page says that.)
+fn held_guard_card(held: bool, gatekeeper_runs: Result<bool, String>) -> Option<Node<Action>> {
+    (held && gatekeeper_runs == Ok(false)).then(|| {
+        Node::card(vec![Node::row(vec![
+            Node::badge("first guard held", Status::Warning),
+            Node::body(format!(
+                "The first guard is held: nothing of wick's guards the router at boot. Turn it on with: {}",
+                crate::install::TURN_ON
+            )),
+        ])])
+    })
+}
+
 fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
     let title = |job: &str| life.concept(job).map(|c| c.about().title).unwrap_or("a job");
     let mut lines = Vec::new();
@@ -2246,5 +2270,26 @@ mod tests {
         let Node::Column { children, .. } = after_waiting(screen, vec![Node::card(vec![Node::anchor("monitor")])]) else { panic!() };
         assert_eq!(children.len(), 4);
         assert!(children[2].card_with_anchor("monitor").is_some());
+    }
+
+    /// K-86: while the first guard is held and wick's gatekeeper does not
+    /// run, the Status page says so, with the command; not otherwise.
+    #[test]
+    fn a_held_first_guard_is_said_only_while_no_gatekeeper_runs() {
+        let said = format!("{:?}", held_guard_card(true, Ok(false)));
+        assert!(said.contains("The first guard is held") && said.contains(crate::install::TURN_ON), "{said}");
+        assert_eq!(held_guard_card(true, Ok(true)), None, "the gatekeeper runs: nothing to say");
+        assert_eq!(held_guard_card(false, Ok(false)), None, "the first guard is not held");
+        assert_eq!(held_guard_card(true, Err("could not read".into())), None, "the guard's own banner says that");
+    }
+
+    /// W-4: a schedule's news is told as news, a line that did not run as a
+    /// warning.
+    #[test]
+    fn a_schedules_news_is_told_as_news() {
+        let news = format!("{:?}", schedule_banner("Channel 36 is quieter.", true));
+        assert!(news.contains("news from a schedule") && news.contains("Neutral"), "{news}");
+        let missed = format!("{:?}", schedule_banner("The 02:00 line did not run.", false));
+        assert!(missed.contains("a schedule did not run") && missed.contains("Warning"), "{missed}");
     }
 }

@@ -335,9 +335,10 @@ password safely from here.
   recommends a move, and a strip showing how busy each channel was; it
   describes itself to screen readers and needs no JavaScript. The page
   leaves a mark (`picture-wifi-channel-map`) and wickd draws the picture
-  there after the page (architecture A151), from this job's settings file
-  and what the radio reports at that moment; the table under it holds the
-  same networks in words.
+  there after the page (architecture A151), from this job's settings and
+  the answers the page's own look just read (what the machine said lately,
+  P-24), so `iw` runs once for both; the table under it holds the same
+  networks in words.
 - **Join with a code**: a square code (a QR code) a phone's camera reads to
   join without typing the password, and one for the guest network while it
   is on (an open guest network's code has no password). It holds the
@@ -347,6 +348,11 @@ password safely from here.
   logged-in owner's page only, which is sent with `Cache-Control:
   no-store`. With Enterprise security there is no code (each person logs
   in), nor while the Wi-Fi is off or wickd does not know the password.
+  With WPA3 only, the code also says `R:1` (the WPA3 specification's
+  "transition disable" for WPA3-Personal, the same bit hostapd sends as
+  `transition_disable=0x01`): a phone joins with WPA3 and never falls back
+  to WPA2 for this name. WPA2 + WPA3 and WPA2 say nothing more, so a phone
+  may still use WPA2 there.
 - **Not here**, with the reason: a list of devices that may join (a MAC
   address is easy to copy); one-button pairing (WPS: its eight-digit PIN is
   checked in two halves, so about 11,000 guesses find it, US-CERT
@@ -444,6 +450,28 @@ three it overlaps and suggest them instead. Expert note: the 802.11
 channel number; 2.4 GHz 1 to 13 and 5 GHz 36 to 165 are offered, each
 country allows some of them.
 
+**Chosen at start** (`auto`) lets the radio pick: at each start it
+listens to every channel of the band that the country allows and that has
+no radar, and starts on the quietest. While it listens the Wi-Fi is off,
+some seconds; then every device joins again by itself. "On the air now"
+shows the channel it chose ("chosen by the radio at start"), and Best
+channel, the channel map and the numbers compare that channel. Radar
+channels are left out on purpose: on one, every start would keep the
+Wi-Fi off for the radar check, a minute or more (ten minutes on the
+weather-radar channels 120 to 128 in Europe), and a radar heard later
+would move the network again. To use a radar channel, pick it by number:
+the page and the plan then say how long the radio waits. It needs the
+hostapd way (NetworkManager's hotspot cannot do it), the radio's rules
+(`iw phy`), and a radio whose survey counts busy time per channel (`iw
+dev <radio> survey dump`), which is what the choice compares; otherwise
+it is refused, saying which is missing. Picking a number, or "Plan the
+move" on Best channel, ends it. Expert note: hostapd's automatic channel
+selection (ACS), `channel=acs_survey` with `acs_exclude_dfs=1`; hostapd
+surveys `acs_num_scans` times (5 unless set) and works out the 40 or 80
+MHz block itself (`[HT40+]`, no `vht_oper_centr_freq_seg0_idx`). It needs
+a hostapd built with `CONFIG_ACS`. It chooses only at start: moving later
+by itself, on a timetable, waits for the owner's decision O19.
+
 Default: 36 (5 GHz) for a fresh copy. First start on the recorded board: 149, as hostapd runs it.
 
 ### Channel width
@@ -501,8 +529,10 @@ is the mean of the speed and stability weights.
 For a schedule. It reads again how busy each channel is (`iw dev <radio>
 survey dump`, nobody's Wi-Fi pauses) and compares the channels for the
 channel goal. When a better channel exists it stops with a note saying
-which and why: the schedule's line "did not run", and every page shows the
-note until you open the Schedules page. When none is better it only reads,
+which and why, told as news, not as a failure: the Schedules page shows
+the line as "news" (not "did not run"), and every page shows the note
+until you open the Schedules page. When the radio's rules cannot be read
+(`iw phy`), that is a failure: the line "did not run". When none is better it only reads,
 and nothing changes. It never moves the channel. Make the line while this
 channel is the best (apply the recommendation first), for example
 `channel-watch daily 06:00 wireless-network channel_check=on`. It is a
@@ -939,7 +969,8 @@ a minute while the radio listens.
 - hostapd.conf, the annotated reference for hostapd 2.10 (`ieee80211w`,
   `sae_pwe`, `sae_require_mfp`, `transition_disable`, `ieee80211h`,
   `wpa_disable_eapol_key_retries`, `max_num_sta`, `beacon_int`,
-  `dtim_period`): https://w1.fi/cgit/hostap/plain/hostapd/hostapd.conf
+  `dtim_period`; the automatic channel selection: `channel=acs_survey`,
+  `acs_num_scans`, `acs_exclude_dfs`): https://w1.fi/cgit/hostap/plain/hostapd/hostapd.conf
 - iw(8) and `iw phy` (channels, "no IR", radar detect widths, interface
   combinations, "AP scan"); `iw help`: `scan [...] ap-force`, `scan dump`,
   `set txpower <auto|fixed|limit> [<tx power in mBm>]`:
@@ -982,6 +1013,9 @@ a minute while the radio listens.
   `WIFI:T:WPA;S:...;P:...;H:true;;` text and its backslash escapes):
   https://github.com/zxing/zxing/wiki/Barcode-Contents; ISO/IEC 18004 (QR
   code).
+- Wi-Fi Alliance, WPA3 Specification v3.1 and later, the Wi-Fi URI
+  section (`R:`, the transition disable bitmap in hex: 1 WPA3-Personal, 2
+  SAE-PK, 4 WPA3-Enterprise, 8 Enhanced Open).
 - Linux `include/uapi/linux/nl80211.h` (`NL80211_FEATURE_SAE`,
   `NL80211_EXT_FEATURE_SAE_OFFLOAD_AP`) and iw's `info.c`, which prints
   them as "Device supports SAE with AUTHENTICATE command" and

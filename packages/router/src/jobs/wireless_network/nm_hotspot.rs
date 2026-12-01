@@ -244,6 +244,12 @@ impl Way<WirelessNetwork> for NmHotspot {
         if new.width != old.width {
             problems.push(Problem::about("width", "NetworkManager's hotspot picks the channel width itself; this way cannot set it."));
         }
+        if new.channel_auto && !old.channel_auto {
+            problems.push(Problem::about(
+                "channel",
+                "NetworkManager's hotspot cannot have the radio choose its channel at start; pick a channel, or use the hostapd way (hostapd's automatic channel selection).",
+            ));
+        }
         if new.security == Security::Wpa2Wpa3 {
             problems.push(Problem::about("security", "This way offers WPA2 or WPA3, not both at once; the hostapd way can do both."));
         }
@@ -403,6 +409,12 @@ mod tests {
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         concept.propose(&typed)
+    }
+
+    #[test]
+    fn a_channel_chosen_at_start_is_refused_with_the_way_that_can() {
+        let refused = propose(&hotspot(), &[("channel", "auto")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("hostapd's automatic channel selection")), "{:?}", refused.problems());
     }
 
     #[test]

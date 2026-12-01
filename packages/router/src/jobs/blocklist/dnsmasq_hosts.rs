@@ -102,7 +102,7 @@ use crate::net::Cidr;
 use crate::networks::{self, OtherNetwork};
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::nft::{self, Loaded, NewChain, OwnTable, TableState};
-use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, resolvectl, stat, wickd};
+use crate::programs::{date, dnsmasq_log, fetch_pin, hostapd, ip, iw, nmcli, resolvectl, stat, wickd};
 
 /// The tables of other jobs this way looks for in the running rules (read
 /// only, never changed): name lookup's forced DNS and the gatekeeper's.
@@ -371,6 +371,9 @@ pub struct Facts {
     pub own_sites: Vec<(String, Vec<std::net::IpAddr>)>,
     /// Every address on the router's own interfaces.
     pub router_addresses: Vec<std::net::IpAddr>,
+    /// Every network the router is on: the inside networks, and the
+    /// uplink's own (where the modem is), so no list comes from there.
+    pub near_networks: Vec<Cidr>,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -466,9 +469,14 @@ impl Way<Blocklist> for DnsmasqHosts {
         seen.turned_away = settings.count_turned_away.then(|| turned_away(settings, answers, wildcard_text));
         facts.inside_networks = inside_networks(&facts, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
-        facts.router_addresses = interfaces.iter().flat_map(|i| &i.addr_info).filter_map(|a| a.local.parse().ok()).collect();
+        facts.router_addresses = fetch_pin::addresses_of(&interfaces);
+        facts.near_networks = facts.inside_networks.iter().copied().chain(fetch_pin::networks_of(&interfaces)).collect();
         for host in settings.own_lists.iter().map(OwnList::host) {
             let found = answers.text(&resolvectl::query(host)).map(resolvectl::parse_query).unwrap_or_default();
+            if found.is_empty() {
+                seen.notes
+                    .push(format!("{host} has no address the router could find, so your list there is not fetched until it has one."));
+            }
             facts.own_sites.push((host.to_string(), found));
         }
         facts.exempt_table = nft::see_table(&EXEMPT_TABLE, answers);
@@ -647,7 +655,7 @@ impl Way<Blocklist> for DnsmasqHosts {
 /// name had at the last look; why not, when it has none or a wrong one.
 fn own_site(facts: &Facts, list: &OwnList) -> Result<String, String> {
     let found = facts.own_sites.iter().find(|(host, _)| host == list.host()).map(|(_, a)| a.as_slice()).unwrap_or_default();
-    list.pinned(found, &facts.router_addresses, &facts.inside_networks)
+    list.pinned(found, &fetch_pin::Near { router: &facts.router_addresses, networks: &facts.near_networks, public: &[] })
 }
 
 /// What the build is asked for: the chosen downloads with the fingerprints
@@ -1244,6 +1252,29 @@ mod tests {
         }
     }
 
+    /// Round-6, SEC-15's rest: a name that points at the uplink's own
+    /// network (where the modem is) is refused as that, and a name with no
+    /// answer is said on the page and not fetched.
+    #[test]
+    fn a_list_on_the_uplinks_network_is_refused_and_a_name_with_no_answer_is_said() {
+        const ANSWERS: &[(&str, &str)] = &[("modem.example.net", "192.168.10.1")];
+        let files = files(&[]);
+        let looked = |address: &str| {
+            let mut concept = resolving(&files, ANSWERS);
+            let saved = propose(&concept, &[("own_lists", address)]);
+            assert!(concept.load(saved.settings()).is_ok(), "{:?}", saved.problems());
+            board_over_into(&mut concept, &files, &|way, look| resolved(way, look, ANSWERS));
+            concept
+        };
+        let modem = propose(&looked("https://modem.example.net/x"), &[]);
+        let says: Vec<&str> = modem.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().any(|s| s.contains("192.168.10.1 (on a network the router is on, 192.168.10.")), "{says:?}");
+        let silent = looked("https://silent.example.org/x");
+        assert!(silent.page().labels().join("\n").contains("silent.example.org has no address the router could find"));
+        let shown: Vec<String> = propose(&silent, &[]).plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(!shown.iter().any(|c| c.starts_with("curl ")), "{shown:?}");
+    }
+
     #[test]
     fn only_an_https_address_of_a_name_on_the_internet_is_a_list_of_your_own() {
         for bad in [
@@ -1521,24 +1552,29 @@ mod tests {
     }
 
     /// Round-4 SEC-2: a list full of names under one the router needs is
-    /// read in time that grows with its length, not its square, and only a
-    /// few of those names are kept. With S-1 the reading is the summary's,
-    /// in a process of its own.
+    /// read with work that grows with its length, not its square, and only
+    /// a few of those names are kept. With S-1 the reading is the
+    /// summary's, in a process of its own. The work is counted (the
+    /// comparisons between kept names, where the square was: a list
+    /// searched again for every name), never timed, so a busy machine
+    /// changes nothing (RUN-15: 10.1 s against a 10 s bound at a load of 130).
     #[test]
     fn a_list_full_of_names_the_router_needs_is_read_quickly_and_keeps_only_a_few() {
-        let hostile: String = (0..200_000).map(|i| format!("0.0.0.0 h{i}.tailscale.com\n")).collect();
-        let files = files(&[(SB, &hostile)]);
-        let started = std::time::Instant::now();
-        let said = build::summary(&files, &[]);
-        let took = started.elapsed();
-        // About 1 s in a debug build on the M4 Max run alone, most of it
-        // reading the list, and a few seconds beside the other tests; the
-        // square took 15 s in a release build at 160,000 names, minutes in
-        // a debug one at 200,000. The bound leaves room for a busy machine,
-        // not for a square.
-        assert!(took < std::time::Duration::from_secs(10), "one summary took {took:?}");
-        let summary = build::parse_summary(&said);
-        assert_eq!((summary.kept.len(), summary.kept_count), (super::super::KEPT_SHOWN, 200_000));
+        const HALF: usize = 100_000;
+        let read = |count: usize| {
+            let hostile: String = (0..count).map(|i| format!("0.0.0.0 h{i}.tailscale.com\n")).collect();
+            let files = files(&[(SB, &hostile)]);
+            build::COMPARISONS.with(|c| c.set(0));
+            let summary = build::parse_summary(&build::summary(&files, &[]));
+            assert_eq!((summary.kept.len(), summary.kept_count), (super::super::KEPT_SHOWN, count));
+            (build::COMPARISONS.with(std::cell::Cell::get), files)
+        };
+        let (half, _) = read(HALF);
+        let (whole, files) = read(2 * HALF);
+        // Twice the names: a little more than twice the comparisons (a
+        // sorted set, n log n: 4,067,850 then 8,828,344); the square was
+        // four times as many. Counted, so the same on any machine.
+        assert!(whole * 2 <= half * 5, "{half} comparisons for {HALF} names, then {whole} for twice as many");
         let page = board(&files).page().labels().join("\n");
         assert!(page.contains(", and 199980 more."), "{}", page.lines().find(|l| l.contains("Kept reachable")).unwrap_or_default());
     }

@@ -326,7 +326,9 @@ fn save_step(name: &BackupName, own: &Own, seen: &Seen) -> Step {
         .undo(Command::remove_file(&sealed.path()))
         .undo(Command::remove_file(PASSPHRASE_FILE))
         .undo(Command::remove_file(PLAIN_COPY))
-        .notice("Nothing anyone uses changes. Without the passphrase nobody can open this backup, not even you.")
+        // High impact is about the secrets, not the network: say both, so
+        // the rating and the notice agree (UI-29).
+        .notice("Nothing anyone uses changes, but the copy holds every secret (Wi-Fi passwords, the PPPoE login, tokens): whoever has it and the passphrase reads them all. That is why it is high impact: your password is asked again, and an agent's copy waits for your approval. Without the passphrase nobody can open it, not even you.")
 }
 
 /// Unseal a kept copy into the staging folder, where the page checks it.
@@ -422,6 +424,18 @@ mod tests {
         );
         assert_eq!(step.impact(), Impact::High, "every secret, sealed with a passphrase the proposer chose (WB3-04)");
         assert_eq!(proposal.impact(), Impact::High, "so an agent's sealed backup waits for the owner's approval");
+    }
+
+    /// Sealing stays high impact (WB3-04: it hands every secret to whoever
+    /// knows the passphrase), so the step must say that, not only that
+    /// nothing in use changes (UI-29).
+    #[test]
+    fn a_sealed_backup_says_why_it_is_high_impact_beside_saying_nothing_in_use_changes() {
+        let proposal = save(&looked(&board()));
+        let notice = proposal.plan().steps[0].notice.clone().unwrap_or_default();
+        assert_eq!(proposal.impact(), Impact::High);
+        assert!(notice.contains("Nothing anyone uses changes"), "{notice}");
+        assert!(notice.contains("every secret") && notice.contains("your password"), "the notice says why it is high: {notice}");
     }
 
     #[test]

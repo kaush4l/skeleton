@@ -477,6 +477,8 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
 | **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
 | **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |
+| **chosen at start** (the channel) | automatic channel selection, hostapd ACS (`channel=acs_survey`, `acs_exclude_dfs=1`) | The radio listens to every channel without radar each time it starts and sends on the quietest; the page shows the one it chose. |
+| **transition disable** (join code) | WPA3 Wi-Fi URI `R:` field | `R:1` in a WPA3-only network's join code: a phone joins with WPA3 and never falls back to WPA2 for that name. |
 
 ## Words added by the install builder (wave 1, 2026-12-01)
 
@@ -497,6 +499,8 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **cap** (of a table) | limit, bound, quota | The named number that bounds a table: a parameter, a named constant, or the machine's own (`wick_core::state::Cap`). |
 | **open, personal, secret** | data classification | How a column's values may be shown, said by each column with no default: to anyone who may read the state; to the owner only, because it says something about a person or a device; to nobody, on any door, where the owner reads "kept secret" (`wick_core::state::Shown`). |
 | **counted** (a table) | cardinality and size report | What the part that owns a table says about it, under its own lock: rows now, bytes now, bytes at its cap; the state view's list is drawn from these numbers alone (`wick_core::state::Counted`). |
+| **comes after** (an imported part) | ordered import, dependency | A part of an import that was read against another job's imported value (the address pool against the old router's home network) waits while that job's plan would change something, and is proposed when the file is brought again after that plan is kept (`dropin::After`, `JobImport::fit_after`). A setting that **changes on its own** (the Wi-Fi's country) is proposed alone first, and the rest of its job waits the same way (`Setting::on_its_own`). |
+| **uci text** | `uci export`, `/etc/config` | OpenWrt's settings as text: `package`, `config <kind> <name>`, `option` and `list` lines, the words the OpenWrt importer reads (`dropin::uci`). |
 
 ## Words added by the documents builder (third round, 2026-12-01)
 
@@ -504,3 +508,10 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 |---|---|---|
 | **lab mark** | doc test annotation | The hidden line `<!-- lab: job \| setting=value -->` at the end of a lab step: a test builds that job on the pretend router, types the values, and looks for each quoted phrase of the step in the job's page and plan. A step that tries two things has two marks (K-39). |
 | **what the machine said** | shared read cache, one entry per question | The answers wickd keeps once per question, with when each was read and which jobs asked it, so twenty jobs that ask for the addresses read them once (`Said`, `server/src/lifecycle/said.rs`). Held under `answers_kept_most_kib`, let go by the tick, forgotten after any change. |
+
+## Words added by the small security builder (b5-small, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **masked** (a unit) | systemd unit masking (`systemctl mask`, a link to `/dev/null`) | The owner's plain word that systemd never start a unit. `wickd install` leaves a mask as it is, says "masked by you: left as it is", and holds that unit: no write, enable, start or restart. Only `--first-guard-on` takes the first guard's mask away, first. |
+| **pin** (a fetch) | resolve-check-pin (curl `--resolve host:port:address`) | The address a site's name had when the router looked, checked to be on the internet and not near the router, then given to curl, so the fetch goes there and nowhere else however the name answers later. A list of your own and the public name's update are pinned (`programs/fetch_pin.rs`). |
