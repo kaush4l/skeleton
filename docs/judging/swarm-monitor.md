@@ -2,7 +2,9 @@
 
 Member: monitor. Worktree `wick-router-s9`, branch `dev/swarm-monitor`, from `640be66`, moved forward
 (fast-forward, nothing rewritten) to `dev/firmware` `485d5d6` when the coordinator asked the sampler
-to read `Concept` metrics, which arrived there with the ui member's merge.
+to read `Concept` metrics, which arrived there with the ui member's merge; `dev/firmware` `f2b7c4f`
+merged in before the last gate (`fa90835`: GLOSSARY both sections, MCP seven tools, the ux member's
+stylesheets taken whole and the monitor's classes added to `style.css` and `base.css`).
 
 The owner: "Include auto check script which can get triggered by the inbuild monitor. The p99, or the
 drop in speed or service should be visible in the UI as well." (A148; O19 stays open: nothing acts.)
@@ -19,7 +21,7 @@ drop in speed or service should be visible in the UI as well." (A148; O19 stays 
 | Auto check in wickd | `server/src/auto_check.rs` | One run at a time; newest 5 kept; one journal line through `Wick::note`. Started by the monitor when a drop starts (at most once per "Auto check at most once per", 15 min), the owner's button (`POST /admin/auto-check`, owner + CSRF, 303 to the card), the MCP tool `check` (read scope; `readOnlyHint`, `openWorldHint`), and `wickd check`. |
 | `wickd check` | `server/src/main.rs` `check_once`, `server/src/cli.rs` | `wickd check [--settings] [--machine] [--helper]`, always observe; no lifecycle starts (nothing undone or adopted); jobs read with `monitoring::numbers_now`. Prints one line per check; exit 0 fine, 1 a problem, 2 could not run (usage mistakes too). Writes no journal line (wickd stays its one writer). |
 | Pictures | `server/src/pictures.rs` | **`history_svg(history: &History, from: u64, until: u64, title: &str, show: &dyn Fn(u64) -> Reading) -> String`**: any History as a small SVG (reading line, dashed p50, dotted p99, misses on the floor) in a `<figure>` with p50/p95/p99/max/missed written beside it, plain words first. `timeline_svg`: one lane per kind, a bar per drop with a `<title>`; lane names and time marks in HTML beside it; `aria-hidden`, the list beside it is what screen readers read. Theme classes only, no script, no inline style. |
-| Pages | `server/src/monitor.rs`; additive lines in `pages.rs`, `html.rs` | Status page, under "Waiting for you": "How the network has been" (timeline, the drops in words, each check's hour in words, the watched numbers now and usual, bytes at fullest) and "The auto check" (newest report as a table, older summaries, the button). Health checks page: "How it has been" (p50, p95, p99, slowest, missed; last day per step) and each check's two pictures plus the watched numbers'. Pictures go after their anchors (`picture-*`) once `draw` has let go of the lifecycle (`with_pictures` in `render`); cards are made from the monitor's own lock before the lifecycle's (RQ-H2). |
+| Pages | `server/src/monitor.rs`; additive lines in `pages.rs`, `style.css`, `base.css` | Status page, under "Waiting for you": "How the network has been" (timeline, the drops in words, each check's hour in words, the watched numbers now and usual, bytes at fullest) and "The auto check" (newest report as a table, older summaries, the button). Health checks page: "How it has been" (p50, p95, p99, slowest, missed; last day per step) and each check's two pictures plus the watched numbers'. Pictures go after their anchors (`picture-*`) once `draw` has let go of the lifecycle (`with_pictures` in `render`); cards are made from the monitor's own lock before the lifecycle's (RQ-H2). |
 | `--dev` bad stretch | `server/src/health.rs` `pretend_bad_stretch` | `#[cfg(any(feature = "simulated", not(target_env = "musl")))]`, `--dev` only: two hours through the real rules (outage 40 min ago, slowdown 25, signal and rate drop 15), every name saying "simulated". The board binary holds none of it (`strings` finds no `simulated-router`). |
 | Docs | `docs/manual/health-checks.md`, `GLOSSARY.md`, `docs/parity.md`, `README.md` | Guide: the monitor, drops, the auto check, memory sums, 14 parameter sections. Glossary: 9 rows (a section at the end). Parity: one line under health-checks. README: read scope names `check`. |
 
@@ -34,9 +36,15 @@ drop in speed or service should be visible in the UI as well." (A148; O19 stays 
   the whole uplink page draws in 30 ms. Not measured on the board. A dedicated 2-program reader
   (`ip route`, `iw link`) was my first version; replaced as asked, so new jobs' numbers come free.
 - Idle RSS (macOS release, simulated, `--dev`, fresh settings, 90 pages): **640be66** 12.5 → 17.1 MB;
-  **dev/firmware 485d5d6** 12.6 → 16.9 MB; **this branch** 13.0 → 17.1 MB (walk 29 s both). Budget 20 MB.
-- Board binary (aarch64 musl, release): 640be66 **6,949,504**; 485d5d6 **7,059,864**; this branch
-  **7,176,536** (+116,672 over 485d5d6). Budget 8,000,000.
+  **dev/firmware 485d5d6** 12.6 → 16.9 MB; this branch on it 13.0 → 17.1 MB (walk 29 s both); after
+  merging **f2b7c4f** (ux, look, shield, dropin) 13.6 → 17.7 MB. Budget 20 MB. Not measured on the board.
+- Board binary (aarch64 musl, release): 640be66 **6,949,504**; 485d5d6 **7,059,864**; this branch on it
+  **7,176,536** (+116,672); after merging f2b7c4f **7,631,184**, **+121,920** over the lead's 7,509,264
+  for f2b7c4f. Budget 8,000,000. What costs what (not measured part by part): the drop rules and the
+  monitor (job), the auto check list (`monitoring.rs`), the two pictures, the two Status cards, `wickd
+  check`, the MCP tool, and about 12 KB of guide text compiled into the job (`ABOUT.guide`). What could
+  be cut first: the guide's monitor sections (they are also in `docs/manual`), the day pictures on the
+  Health checks page (the numbers stay), the older-reports lines. The `--dev` stretch is not in it.
 
 ## Tests (added or changed; all pass)
 
@@ -82,11 +90,12 @@ exit 0 on the simulated machine and 2 on a usage mistake. Servers stopped by PID
   "wickd's answer times", &wick_core::metric::Reading::Milliseconds)` (`from`/`until` in seconds since 1970).
   To put it on a page drawn from a view tree, leave `Node::anchor("picture-<name>")` and add `<name>` to
   `monitor::with_pictures`.
-- **UX builder (s6)**: style the new classes (one plain CSS line each, replace freely): `figure.history`,
-  `svg.history .reading/.p50/.p99/.missed`, `div.timeline`, `ul.lanes`, `p.axis`, `svg.timeline
-  .lane/.outage/.slowdown/.signal-drop/.rate-drop`. A drop row (badge + long sentence) wraps the sentence
-  under its badge. Found, not mine: at 375–390 px the Status page is 554–565 px wide, the same at
-  `640be66` with the monitor's cards hidden (`main`'s column is a grid item with `min-width:auto`).
+- **UX builder (s6)**: restyle freely the monitor's block in `style.css` (and its one line in
+  `base.css`): `figure.history`, `svg.history .frame-line/.reading/.p50/.p99/.missed`, `div.timeline`,
+  `ul.lanes`, `p.axis`, `svg.timeline .lane/.outage/.slowdown/.signal-drop/.rate-drop`. The pictures do
+  not use `svg.graph` (its `main:has(...)` rule lays the live graphs' cards in columns). A drop row
+  (badge + long sentence) wraps the sentence under its badge. Found before the merge, not mine: at
+  375–390 px the Status page was 554–565 px wide at `640be66` too, with the monitor's cards hidden.
 - **lead**: A20 and A148 rows above; `boot.rs`'s pinned reach list is unchanged (the server reaches the
   monitor through `wick_router::monitoring`).
 - **wifi (s4)**: I added `parse_link_rates` after `parse_link` in `programs/iw.rs` (no overlap with your
@@ -94,4 +103,7 @@ exit 0 on the simulated machine and 2 on a usage mistake. Servers stopped by PID
 
 ## Gates
 
-`scripts/check.sh`: see the last line below. Supply chain not checked (cargo-deny and cargo-audit not installed; the script says so).
+`scripts/check.sh` on `fa90835` (dev/firmware f2b7c4f merged in): **exit 0**. fmt and clippy `-D warnings`
+clean; tests core 115, router 1313 (1 ignored) + 5, wickd 279, all passed; board binary 7,631,184 bytes
+(budget 8,000,000), no fixture strings, no `simulated-router`. Supply chain not checked (cargo-deny and
+cargo-audit are not installed; the script says so).
