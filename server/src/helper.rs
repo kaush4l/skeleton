@@ -196,17 +196,21 @@ fn one_word(text: &str) -> String {
 }
 
 /// The folders root may write in (`ReadWritePaths=` in the helper's unit):
-/// the folder of every file any way declares under `changes`, plus the
-/// helper's own state folder. Worked out from the declarations; a test
+/// the folder of every file any way declares under `changes`, and of every
+/// file a declared program writes (its `--output`, round-5 SEC-11), plus
+/// the helper's own state folder. Worked out from the declarations; a test
 /// checks the unit file lists exactly these.
 #[cfg(test)]
 pub fn writable_folders() -> Vec<String> {
     let mut folders: Vec<String> = known_ways()
         .iter()
         .flat_map(|w| w.changes.iter())
-        .filter_map(|change| match change.allow {
-            wick_core::Allow::File { path } => Some(path),
-            _ => None,
+        .flat_map(|change| match change.allow {
+            wick_core::Allow::File { path } => vec![path],
+            wick_core::Allow::Program { args, .. } => {
+                args.windows(2).filter(|pair| matches!(pair[0], "--output" | "-o")).map(|pair| pair[1]).collect()
+            }
+            _ => vec![],
         })
         .filter_map(|pattern| {
             let fixed = pattern.split('*').next().unwrap_or(pattern);

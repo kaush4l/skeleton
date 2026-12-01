@@ -282,7 +282,7 @@ impl Job for Hosting {
                 "ipv6_record",
                 "IPv6 record",
                 "AAAA record, from a second update request over IPv6",
-                "Also point the name at the router's IPv6 address: a second request goes over IPv6, and the provider takes the address it came from.",
+                "Also point the name at the router's own IPv6 address: a second request goes over IPv6, and the provider takes the address it came from. Only for a service the router itself runs, behind a door you opened on the gatekeeper: home devices are reached through IPv4 doors.",
                 FieldKind::Toggle,
                 if s.ipv6_record { "on" } else { "off" },
             ),
