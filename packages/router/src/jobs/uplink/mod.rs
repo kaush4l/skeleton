@@ -24,6 +24,12 @@
 //!   `guest-a9000`). The network's name and password are that way's own
 //!   settings.
 //!
+//! The three ways hand the job to each other ([`wick_core::Way::HANDOVER`],
+//! round-3 judging CD3-01, NW3-06, UI3-02): one plan takes the old uplink
+//! down (the old way's stop: [`park_profile`] for a login or a Wi-Fi, the
+//! cable keeping only the link) and brings the new one up (the new way's
+//! start). The tests are in `handover_tests.rs`.
+//!
 //! A phone sharing its internet over USB (USB tethering) appears as one
 //! more Ethernet port (`usb0`, `enx...`), with NetworkManager's own cable
 //! profile: the page names it by its driver (`rndis_host`, `ipheth`), and
@@ -54,6 +60,8 @@
 //! uplink is always high impact.
 
 pub mod cable;
+#[cfg(test)]
+mod handover_tests;
 pub mod port;
 pub mod pppoe;
 pub mod wifi_client;
@@ -62,7 +70,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::{
-    Action, Allow, Answer, Answers, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning,
+    Action, Allow, Answer, Answers, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning,
 };
 
 use crate::address_plan::{self, Claim, Prefix};
@@ -120,6 +128,36 @@ pub const BRING_UP: Allow = Allow::Program { program: "nmcli", args: &["--wait",
 /// Makes NetworkManager read its profile files again: shared by the ways
 /// that write a whole profile file.
 pub const RELOAD: Allow = Allow::Program { program: "nmcli", args: &["connection", "reload"] };
+
+/// Stops a profile from coming up by itself, or lets it again: what a
+/// handover's stop does to the old way's profile, and its undo.
+pub const AUTOCONNECT: Allow = Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "connection.autoconnect", "*"] };
+
+/// Takes a profile down: the old uplink in a handover.
+pub const TAKE_DOWN: Allow = Allow::Program { program: "nmcli", args: &["connection", "down", "*"] };
+
+/// The stop of a way whose work is one profile that logs in or joins (PPPoE,
+/// someone else's Wi-Fi): the profile stays, with its password, but no
+/// longer comes up by itself, and goes down now, so the new way's uplink
+/// carries the internet. Undo lets it come up by itself again and brings
+/// it up within the time limit. Nothing when the profile is not up.
+pub(crate) fn park_profile(profile: &nmcli::Profile, what: &str, settings: &Settings) -> Vec<wick_core::Step> {
+    if !profile.active {
+        return Vec::new();
+    }
+    let name = profile.name.clone();
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    let wait = settings.tuning.get(&JOIN_SECONDS).to_string();
+    let autoconnect = |on: &str| Command::program_with("nmcli", words(&["connection", "modify", &name, "connection.autoconnect", on]));
+    let down = Command::program_with("nmcli", words(&["connection", "down", &name]));
+    let up = Command::program_with("nmcli", words(&["--wait", &wait, "connection", "up", &name]));
+    vec![wick_core::Step::new(format!("Take {what} ({name}) down; its profile stays, with its password, but no longer comes up by itself"))
+        .run(autoconnect("no"))
+        .run(down)
+        .undo(autoconnect("yes"))
+        .undo(up)
+        .notice(format!("The internet stops going through {what} now; the next step brings the new uplink up."))]
+}
 
 /// The kernel driver of one network device, which tells a phone shared
 /// over USB from a plain Ethernet port.
@@ -522,10 +560,15 @@ pub(crate) fn ipv4_group(file: crate::programs::keyfile::Keyfile, s: &Settings) 
     Some(file.set("method", "manual").set("address1", &s.address?.to_string()).set("gateway", &s.gateway?.to_string()).set("dns", &servers))
 }
 
-/// Does the profile, as read, already hold these settings?
+/// Does the profile, as read, already hold these settings? "Automatic"
+/// means exactly `ipv4.method auto`: a profile that keeps only the link
+/// (`disabled`, after a handover away from the cable) does not hold it.
 pub(crate) fn profile_matches(s: &Settings, fields: &std::collections::BTreeMap<String, String>) -> bool {
     let now = settings_from_profile(fields);
-    now.fixed == s.fixed && (!s.fixed || (now.address == s.address && now.gateway == s.gateway && now.name_servers == s.name_servers))
+    let method = fields.get("ipv4.method").map(|m| m.trim());
+    let automatic = !s.fixed && method == Some("auto");
+    let fixed = s.fixed && now.fixed && now.address == s.address && now.gateway == s.gateway && now.name_servers == s.name_servers;
+    automatic || fixed
 }
 
 /// What the network sent, made safe to show: no control characters, cut

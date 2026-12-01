@@ -42,6 +42,15 @@
 //! then bring the tagged profile up; undo removes the file (the applier),
 //! reloads, puts the port's fields back and brings it up. Every step is
 //! high impact.
+//!
+//! **Handing over** ([`Way::HANDOVER`], round-3 judging CD3-01): to another
+//! way, this way's stop takes the uplink off the cable: without a tag the
+//! port's own profile keeps only the link (`ipv4.method disabled`,
+//! `ipv6.method disabled`), so a login can run on the same port; with a
+//! tag the tagged profile's file goes. From another way, its start is the
+//! usual plan, giving the port its IPv6 back when a handover left it only
+//! the link. On the board, with no cable plugged in, the move is refused
+//! with that sentence.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -313,6 +322,7 @@ impl Way<Uplink> for Cable {
     type Own = Own;
     type Facts = Facts;
     const PARAMETERS: &'static [Parameter] = &[MTU, VLAN_ID];
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -447,7 +457,7 @@ impl Way<Uplink> for Cable {
 
     fn check(&self, _old: &Settings, _new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Problem> {
         let Some(profile) = &facts.profile else {
-            let ports: Vec<&str> = facts.ports.iter().map(|(p, _)| p.as_str()).collect();
+            let ports: Vec<&str> = facts.ports.iter().filter(|(_, state)| state != "unmanaged").map(|(p, _)| p.as_str()).collect();
             return vec![Problem::general(format!(
                 "There is no cable uplink to change: no Ethernet profile is active. Plug the provider's cable into one of the Ethernet ports ({}); NetworkManager then makes a profile this page can change.",
                 if ports.is_empty() { "this router has none".to_string() } else { ports.join(", ") }
@@ -583,6 +593,58 @@ impl Way<Uplink> for Cable {
             }
         };
         Plan::new(vec![step.notice(notice(seen))])
+    }
+
+    /// Hand the uplink to another way (a login on the cable, someone
+    /// else's Wi-Fi): the cable stops carrying it. Without a tag, the
+    /// port's profile keeps only the link (no IPv4, no IPv6), the way it
+    /// does under a tag, so PPPoE can log in on the same port; with a tag,
+    /// the tagged profile's file goes (the port's profile already keeps
+    /// only the link). Undo puts every field and the file back and brings
+    /// the profile up again.
+    fn stop(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        let (Some(profile), Some(port_name), Some(before), Some(ipv6_before)) =
+            (&facts.profile, &facts.interface, Ipv4Now::read(&facts.fields), ipv6_now(&facts.port_fields))
+        else {
+            return Vec::new();
+        };
+        let name = profile.name.as_str();
+        let wait = settings.tuning.get(&JOIN_SECONDS).to_string();
+        let up = |profile: &str| Command::program_with("nmcli", ["--wait", &wait, "connection", "up", profile].map(String::from).to_vec());
+        let reload = Command::program("nmcli", &["connection", "reload"]);
+        let step = match facts.vlan_now() {
+            None => Step::new(format!("Take the address off the cable ({name} on {port_name}): the port keeps only the link"))
+                .run(modify(name, &Ipv4Now::off()))
+                .run(modify_ipv6(name, "disabled"))
+                .run(up(name))
+                .undo(modify(name, &before))
+                .undo(modify_ipv6(name, &ipv6_before))
+                .undo(up(name)),
+            Some(id) => Step::new(format!("Take the tagged uplink off the cable ({VLAN_PROFILE}, VLAN {id} on {port_name})"))
+                .run(Command::remove_file(&port::vlan_path()))
+                .run(reload.clone())
+                .undo(reload)
+                .undo(up(VLAN_PROFILE)),
+        };
+        vec![step.notice("The internet stops going through the cable now; the next step brings the new uplink up.")]
+    }
+
+    /// Take the uplink over from another way: the usual plan, and IPv6 back
+    /// on the port's profile when a handover away from the cable left it
+    /// only the link (its usual plan changes only IPv4 without a tag).
+    fn start(&self, old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Result<Plan, Vec<Problem>> {
+        let mut plan = self.plan(old, new, own, seen, facts);
+        let untagged = facts.vlan_now().is_none() && own.tuning.get(&VLAN_ID) == 0;
+        if let (true, Some(profile), Some(ipv6_before)) = (untagged, &facts.profile, ipv6_now(&facts.port_fields)) {
+            if ipv6_before == "disabled" {
+                let name = profile.name.as_str();
+                let ipv6 = Step::new(format!("Let the cable's profile ({name}) take IPv6 from the provider again"))
+                    .run(modify_ipv6(name, "auto"))
+                    .undo(modify_ipv6(name, &ipv6_before));
+                plan.steps.insert(0, ipv6);
+            }
+        }
+        Ok(plan)
     }
 }
 

@@ -32,11 +32,20 @@
 //! profile someone else made, the first change asks for the password once.
 //!
 //! Which profile: the one named in this way's own settings, or the active
-//! PPPoE profile with the road to the internet. The board has no DSL or
-//! fibre line, so this way is not in use there, and since a job keeps the
-//! way it found running (architecture A31), it is adopted only on a router
-//! where a PPPoE profile already runs; its plans are tested with
-//! hand-written answers.
+//! PPPoE profile with the road to the internet; with none, a new one,
+//! `wick-uplink-pppoe`, on the cable port the owner chooses (the first
+//! Ethernet port that is not a phone, until they do). The board has no DSL
+//! or fibre line, so this way is not in use there; its plans are tested
+//! with hand-written answers.
+//!
+//! **Handing over** ([`Way::HANDOVER`], round-3 judging CD3-01, NW3-06,
+//! UI3-02): the uplink's three ways pass the job between them. Choosing
+//! PPPoE under Way (or under "WAN Connection Type" in the old layouts) on
+//! a cable uplink is one plan: the cable's stop leaves its port only the
+//! link (no address), then this way writes its profile on that port and
+//! logs in. This way's own stop keeps its profile and password but takes
+//! it down and stops it coming up by itself
+//! ([`super::park_profile`]).
 //!
 //! What it reads: the profile list and device list (and each Ethernet
 //! port's driver), the profile's plain fields and its PPPoE fields
@@ -127,6 +136,8 @@ pub const WAY: WayAbout = WayAbout {
         ),
         Change::high(RELOAD, "makes NetworkManager read its profile files again; a new profile may log in at once"),
         Change::high(BRING_UP, "logs in again: the internet drops while the line logs in and gets an address"),
+        Change::high(super::AUTOCONNECT, "stops the login's profile from coming up by itself when the uplink moves to another way, or lets it again on undo"),
+        Change::high(super::TAKE_DOWN, "logs out of the line when the uplink moves to another way: the internet goes through the new one"),
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the login", install: "apt install network-manager" },
@@ -225,8 +236,9 @@ impl From<LoginPassword> for String {
 pub struct Own {
     /// The NetworkManager profile (a new one is `wick-uplink-pppoe`).
     pub profile: String,
-    /// The Ethernet port the line is on (`end0`), adopted; changed by
-    /// editing `uplink.json`.
+    /// The Ethernet port the line is on (`end0`): adopted from a running
+    /// login, else the first Ethernet port that is not a phone; on the
+    /// form as "Cable port of the line".
     #[serde(default, skip_serializing_if = "IfName::is_empty")]
     pub port: IfName,
     pub user: LoginName,
@@ -285,10 +297,18 @@ fn parent(own: &Own) -> String {
     }
 }
 
+/// The cable port a new login goes on when none runs: the first Ethernet
+/// port NetworkManager knows that is not a phone shared over USB.
+fn first_cable_port(seen: &Seen) -> Option<IfName> {
+    let phone = |port: &String| seen.phones.iter().any(|(p, _)| p == port);
+    seen.ethernet_ports.iter().filter(|p| !phone(p)).find_map(|p| IfName::parse(p).ok())
+}
+
 impl Way<Uplink> for Pppoe {
     type Own = Own;
     type Facts = Facts;
     const PARAMETERS: &'static [Parameter] = &[MTU, VLAN_ID];
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -367,7 +387,7 @@ impl Way<Uplink> for Pppoe {
         facts.profile.as_ref().is_some_and(|p| p.kind == PPPOE && p.active) && facts.has_default
     }
 
-    fn adopt(&self, _seen: &Seen, facts: &Facts) -> (Settings, Own) {
+    fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
         let parent = facts.get("pppoe.parent");
         let tagged = facts
             .vlan_file
@@ -379,7 +399,7 @@ impl Way<Uplink> for Pppoe {
         };
         let mut own = Own {
             profile: facts.profile.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
-            port: IfName::parse(&port_name).unwrap_or_default(),
+            port: IfName::parse(&port_name).ok().or_else(|| first_cable_port(seen)).unwrap_or_default(),
             user: LoginName::parse(&facts.get("pppoe.username")).unwrap_or_default(),
             ..Own::default()
         };
@@ -390,6 +410,14 @@ impl Way<Uplink> for Pppoe {
 
     fn fields(&self, own: &Own) -> Vec<Field> {
         vec![
+            Field::new(
+                "pppoe_port",
+                "Cable port of the line",
+                "pppoe.parent: the Ethernet port (WAN port) the PPPoE session runs on",
+                "The router's Ethernet port the provider's box (DSL modem or fibre box) is plugged into, like end0.",
+                FieldKind::Text { max_len: crate::net::IFNAMSIZ_MOST },
+                own.port.as_str(),
+            ),
             Field::new(
                 "pppoe_user",
                 "Login name",
@@ -411,6 +439,12 @@ impl Way<Uplink> for Pppoe {
 
     fn take(&self, own: &mut Own, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
+        if let Some(port) = changes.get("pppoe_port").map(str::trim) {
+            match IfName::parse(port) {
+                Ok(port) => own.port = port,
+                Err(why) => problems.push(Problem::about("pppoe_port", why)),
+            }
+        }
         if let Some(name) = changes.get("pppoe_user") {
             match LoginName::parse(name.trim()) {
                 Ok(name) => own.user = name,
@@ -428,7 +462,7 @@ impl Way<Uplink> for Pppoe {
         problems
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
         let mut problems = Vec::new();
         if new.fixed {
             problems.push(Problem::about(
@@ -437,8 +471,12 @@ impl Way<Uplink> for Pppoe {
             ));
         }
         if own.port.is_empty() {
-            problems
-                .push(Problem::general("The Ethernet port the line is on is not known; set way_settings.port in uplink.json (like end0)."));
+            problems.push(Problem::about("pppoe_port", "Choose the cable port the provider's box is plugged into, like end0."));
+        } else if !seen.ethernet_ports.is_empty() && !seen.ethernet_ports.iter().any(|p| p == own.port.as_str()) {
+            problems.push(Problem::about(
+                "pppoe_port",
+                format!("{} is not one of this router's Ethernet ports ({}).", own.port, seen.ethernet_ports.join(", ")),
+            ));
         }
         let profile = facts.profile.as_ref().map_or(NEW_PROFILE.to_string(), |p| p.name.clone());
         if !is_safe_profile_name(&profile) {
@@ -477,6 +515,12 @@ impl Way<Uplink> for Pppoe {
             ));
         }
         problems
+    }
+
+    /// Hand the uplink to another way: log out and keep the profile, with
+    /// its password, for a return ([`super::park_profile`]).
+    fn stop(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        facts.profile.as_ref().map(|p| super::park_profile(p, "the login on the cable", settings)).unwrap_or_default()
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {

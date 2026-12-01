@@ -86,10 +86,28 @@ Three ways do this job. The board runs the third.
 
 One way does the job at a time: the one wickd found running when it
 first started (or, when none was running, the first that can run here).
-The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other, architecture A67), which this job's ways do not
-write yet, so it is not offered; a settings file edited by hand to name the
-other way is refused, and the page says why (A31).
+The three ways hand the job to each other: under **Way** (Advanced details)
+choose the new one, fill in its fields in the same change (they are under
+Advanced details too, each saying "Only for ..."), and press Plan. One
+plan takes the old uplink down, then brings the new one up; it is high
+impact, and without Keep everything goes back, the old uplink included
+(architecture A67).
+
+- **Moving to a login on the cable (PPPoE)**, the usual move to DSL or
+  fibre: choose "Login on the cable" under Way, then **Cable port of the
+  line** (the port the provider's box is plugged into), **Login name** and
+  **Login password**. From a cable on the same port, the cable's profile
+  first keeps only the link (no address), so the login runs on top of it.
+- **Moving to a cable**: plug the provider's cable in first. Without a
+  cable in a port, NetworkManager makes no profile to drive, and the plan
+  is refused with that sentence.
+- **Moving to someone else's Wi-Fi**: give the network's name and password.
+- **The old way's profile stays.** A login or a Wi-Fi network you leave
+  keeps its profile and password, but no longer comes up by itself
+  (`connection.autoconnect no`) and is taken down now; coming back
+  rewrites it. A cable you leave keeps only the link.
+- A choice that would change nothing on the machine is refused, never
+  saved as a plan with nothing to run.
 
 ### Cable (NetworkManager Ethernet profile)
 
@@ -144,14 +162,17 @@ NetworkManager runs `pppd` for it.
   (`apt install ppp`; NetworkManager only recommends it).
 - Reads: the same as the cable way, but `pppoe.parent,pppoe.username,ppp.mtu`
   instead of the port fields; never the password.
-- Its own settings: the profile, the port the line is on (adopted; change
-  it in `uplink.json`), the login name and password (on the form), the
-  largest packet and the provider's VLAN (under "Advanced details").
+- Its own settings: the profile, the port the line is on (adopted from a
+  running login, else the first Ethernet port that is not a phone; on the
+  form as **Cable port of the line**), the login name and password (on the
+  form), the largest packet and the provider's VLAN (under "Advanced
+  details").
 - Like the Wi-Fi client way, it writes the whole profile file, owner-only,
   because the password may never travel on a command line; after adopting
   a profile someone else made, the first change asks for the password once.
-- It is adopted only where a PPPoE profile already runs: one way does the
-  job at a time (above). The board has no DSL or fibre line.
+- With no login running, choosing it under Way makes a new profile,
+  `wick-uplink-pppoe`, on the port you name (above). The board has no DSL
+  or fibre line.
 - Cannot: a fixed address (the provider hands it out when the line logs
   in), a PPPoE service name, or a packet larger than 1492 (RFC 4638).
 
@@ -311,6 +332,21 @@ put on every frame (7, 10, 101...); 0 means none. Unit: VLAN id. Default
 tagged interface, `<port>.<id>`, from its own profile `wick-uplink-vlan`.
 Expert note: an IEEE 802.1Q VLAN sub-interface, NetworkManager `vlan.parent`
 and `vlan.id`.
+
+### Way
+
+Which way runs the uplink: a cable, a login on the cable (PPPoE), or
+someone else's Wi-Fi. Choosing another makes one handover plan (see "The
+ways"). Always high impact. In the DD-WRT layout this is the closest to
+"WAN Connection Type". Expert note: a handover plan between two ways of one
+job (architecture A67).
+
+### Cable port of the line
+
+PPPoE way only: the router's Ethernet port the provider's DSL modem or
+fibre box is plugged into, like `end0`. It must be one of the router's
+Ethernet ports. Expert note: `pppoe.parent` (or, with a provider VLAN, the
+tagged interface on it).
 
 ### Login name
 

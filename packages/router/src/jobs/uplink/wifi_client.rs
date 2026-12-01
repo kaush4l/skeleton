@@ -34,6 +34,12 @@
 //! reloads, and brings the old profile up again. Settings of the profile
 //! that this page does not know are not kept in the new file: the plan shows
 //! the whole new file, and undo restores the old one.
+//!
+//! **Handing over** ([`Way::HANDOVER`], round-3 judging CD3-01): to another
+//! way, this way's stop leaves the other Wi-Fi and keeps its profile, with
+//! its password, no longer joining by itself ([`super::park_profile`]);
+//! from another way, its start is the usual plan, which writes a new
+//! profile (`wick-uplink-wifi`) when none is active.
 
 use serde::{Deserialize, Serialize};
 use wick_core::{
@@ -82,6 +88,8 @@ pub const WAY: WayAbout = WayAbout {
         ),
         Change::high(RELOAD, "makes NetworkManager read its profile files again; a new profile may join at once"),
         Change::high(BRING_UP, "joins the Wi-Fi again: the internet drops while it joins and gets an address"),
+        Change::high(super::AUTOCONNECT, "stops the Wi-Fi profile from joining by itself when the uplink moves to another way, or lets it again on undo"),
+        Change::high(super::TAKE_DOWN, "leaves the other Wi-Fi when the uplink moves to another way: the internet goes through the new one"),
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which joins the Wi-Fi", install: "apt install network-manager" },
@@ -233,6 +241,7 @@ fn choose(own: &Own, profiles: &[Profile], clients: &[String], defaults: &[Strin
 impl Way<Uplink> for WifiClient {
     type Own = Own;
     type Facts = Facts;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -412,6 +421,13 @@ impl Way<Uplink> for WifiClient {
             ));
         }
         problems
+    }
+
+    /// Hand the uplink to another way (a cable, a login on the cable):
+    /// leave the other Wi-Fi and keep its profile, with its password, for
+    /// a return ([`super::park_profile`]).
+    fn stop(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        facts.profile.as_ref().map(|p| super::park_profile(p, "the other Wi-Fi", settings)).unwrap_or_default()
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
