@@ -325,6 +325,64 @@ pub fn guards_inbound(ruleset: &Ruleset) -> bool {
     ruleset.has_table("inet", GUARD_TABLE) && drops("input") && drops("forward")
 }
 
+/// The bits of a packet's mark (`meta mark`, and the connection's
+/// `ct mark`) that wick may use. In plain words: a mark is a small number
+/// stuck on a packet so a later rule, or the road map, can treat it
+/// differently. Other programs use marks too, so wick keeps to its own
+/// bits: Tailscale uses `0x00ff0000` (its `fwmark` rules 5210 to 5270),
+/// and wick uses only the four bits above it. Every job that sets or
+/// matches a mark takes it from here (architecture O17).
+pub const WICK_MARK_MASK: u32 = 0x0f00_0000;
+
+/// The bits of [`WICK_MARK_MASK`] that say which road a packet takes
+/// (road rules: "games on line 2", "only the TV through the tunnel"). The
+/// value is a [`RoadMark`] from 1 to 7 shifted into these bits.
+pub const ROAD_MARK_MASK: u32 = 0x0700_0000;
+
+/// The one bit that says "the owner opened a door for this" on an IPv6
+/// connection that is not address-shared (a pinhole: door forwarding sets
+/// it on the connection, the gatekeeper's forward chain lets such
+/// connections through). IPv4 forwarded doors need no mark: the
+/// gatekeeper already lets through what door forwarding rewrote.
+pub const PINHOLE_MARK: u32 = 0x0800_0000;
+
+/// Which road a marked packet takes: 1 to 7 (0 means "no road chosen").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct RoadMark(u8);
+
+impl RoadMark {
+    /// The highest road number that fits in [`ROAD_MARK_MASK`].
+    pub const MOST: u8 = 7;
+
+    /// The mark value as nftables and `ip rule` write it (`0x01000000`).
+    pub fn value(self) -> u32 {
+        u32::from(self.0) << ROAD_MARK_MASK.trailing_zeros()
+    }
+
+    /// `0x01000000/0x07000000`: how `ip rule ... fwmark` matches it.
+    pub fn with_mask(self) -> String {
+        format!("{:#010x}/{:#010x}", self.value(), ROAD_MARK_MASK)
+    }
+}
+
+impl TryFrom<u8> for RoadMark {
+    type Error = String;
+    fn try_from(n: u8) -> Result<Self, String> {
+        if (1..=Self::MOST).contains(&n) {
+            Ok(RoadMark(n))
+        } else {
+            Err(format!("A road mark is a number from 1 to {}, not {n}.", Self::MOST))
+        }
+    }
+}
+
+impl From<RoadMark> for u8 {
+    fn from(mark: RoadMark) -> u8 {
+        mark.0
+    }
+}
+
 /// The interface that holds this address, if any (`ip -j addr`).
 pub fn interface_holding(interfaces: &[Interface], address: IpAddr) -> Option<String> {
     let address = match address {
@@ -420,6 +478,21 @@ mod tests {
             assert!(IfName::parse(bad).is_err(), "{bad:?}");
         }
         assert!(serde_json::from_str::<IfName>("\"br wick\"").is_err(), "a hand-edited file cannot carry a bad name");
+    }
+
+    #[test]
+    fn wicks_mark_bits_stay_clear_of_tailscales_and_hold_every_road() {
+        const TAILSCALE_MARK_MASK: u32 = 0x00ff_0000;
+        assert_eq!(WICK_MARK_MASK & TAILSCALE_MARK_MASK, 0);
+        assert_eq!(ROAD_MARK_MASK | PINHOLE_MARK, WICK_MARK_MASK);
+        assert_eq!(ROAD_MARK_MASK & PINHOLE_MARK, 0);
+        for n in 1..=RoadMark::MOST {
+            let mark = RoadMark::try_from(n).map(RoadMark::value).unwrap_or_default();
+            assert_eq!(mark & !ROAD_MARK_MASK, 0, "road {n} leaves its bits");
+            assert_ne!(mark, 0);
+        }
+        assert_eq!(RoadMark::try_from(1).map(RoadMark::with_mask), Ok("0x01000000/0x07000000".into()));
+        assert!(RoadMark::try_from(0).is_err() && RoadMark::try_from(8).is_err());
     }
 
     #[test]
