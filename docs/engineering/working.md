@@ -220,6 +220,7 @@ sequenceDiagram
     W->>C: LookOrder::run
     loop at most LOOK_ROUNDS rounds
         C->>C: Way::looks (new questions only)
+        C->>C: Said::ask (an answer read lately is taken, not asked again)
         C->>MA: Machine::look (reach::check_look first)
         MA->>H: one JSON line (Linux, Powers::Helper)
         H-->>MA: the answer
@@ -237,13 +238,18 @@ sequenceDiagram
    one's answers. The turn is a `LookTurn` value: when it is dropped, `Drop for LookTurn`
    removes the job from the set and wakes the waiters, even if the look panicked.
 2. `Lifecycle::order_look` (under the lifecycle's lock, briefly) returns `None` when a
-   look younger than `look_cache_seconds` (2 s) can be reused. Otherwise it builds a
-   **copy** of the job: a fresh `Concept` from `registry::built`, `Concept::probe` with the
-   same missing needs, `Concept::load` with the same settings text, and an `Arc` clone of
-   the machine. The lock is released when `order_look` returns.
-3. `LookOrder::run` looks with **no lock held**: `Concept::look` → `Holding::look` → the
-   active way's `Kept::look`, which asks in rounds (at most `LOOK_ROUNDS`, 3): `Way::looks`
-   lists what to read, given what was seen so far; every question passes
+   look younger than `look_cache_seconds` (2 s), or one handed in and not yet used, can be
+   reused. Otherwise it builds a **copy** of the job: a fresh `Concept` from
+   `registry::one`, `Concept::probe` with the same missing needs, `Concept::load` with the
+   same settings text, an `Arc` clone of the machine and of `Said`, and the look's terms
+   (`Said::asking`: answers younger than `look_cache_seconds` will do). The lock is
+   released when `order_look` returns.
+3. `LookOrder::run` looks with **no lock held**: `Concept::look_shared` → `Holding::look` →
+   the active way's `Kept::look`, which asks in rounds (at most `LOOK_ROUNDS`, 3): `Way::looks`
+   lists what to read, given what was seen so far. Each question goes to `Said::ask` first
+   (`server/src/lifecycle/said.rs`): an answer another job's look read within
+   `look_cache_seconds` is handed over as it is (an `Arc`, never a copy), but only to a way
+   that declared the question itself; a question no look asked lately reaches the machine. Such a question passes
    `reach::check_look` (only what the way declared) and goes to `Machine::look`, which
    checks it again (`machine::admit_look`). On the board `Linux::look` sends it to the root
    helper (`Linux::ask_helper`, one JSON line); `helper::answer` finds the way in its own
@@ -253,10 +259,11 @@ sequenceDiagram
    answers so far into the job's `Seen` and the way's `Facts`. A failed look never crashes
    a way: it becomes `Answer::Failed` with the reason, and the page says what it could not
    read.
-4. `Lifecycle::take_look` (under the lock, briefly) hands the answers back: if the job's
-   settings changed meanwhile the answers are dropped; otherwise the real concept is made to
-   look again with a closure that answers from the recorded answers (nothing runs on the
-   machine), and the look is cached as `handed`.
+4. `Lifecycle::take_look` (under the lock, briefly) hands the look back: if the job's
+   settings changed meanwhile, or a change was applied, kept or undone since it was ordered
+   (`Said::generation`), it is dropped; otherwise the copy that looked takes the job's
+   place, with what it saw, so nothing is read or worked out again under the lock, and its
+   answers are cached as `handed`.
 5. The handler, `pages::job_page`, runs on the blocking pool and takes the lock:
    `Lifecycle::screen_with` calls `Lifecycle::look` (it finds the handed look and runs
    nothing), then `Concept::page` (the job's own `Job::page`, with a way note when needed),

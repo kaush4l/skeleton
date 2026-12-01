@@ -71,7 +71,9 @@ serve_forever (stack frame, lives until wickd stops)
       │     │     ├─ seen: J::Seen                   the last look, replaced on each look
       │     │     └─ ways: Vec<Box<dyn HeldWay<J>>>  = Kept<J, W> per way
       │     │        └─ Kept { way: W, own: W::Own, facts: W::Facts, beside: Option<J::Seen> }
-      │     ├─ looked: BTreeMap<String, Cached>      one look per job: Arc<Answers> and its first card
+      │     ├─ looked: BTreeMap<String, Cached>      each job's last look: Arc<Answers>, pointers to the
+      │     │                                        answers Said keeps once per question, and its first card
+      │     ├─ said: Arc<Said>                       what the machine said, one answer per question, shared with looks
       │     ├─ plans: Vec<Planned>                   shown, not yet applied: one per job and asker
       │     ├─ ended, dropped: Vec<Ended>            how the newest 64 plans of each kind ended
       │     ├─ in_flight: Option<InFlight>           the one change applied, not yet kept
@@ -99,7 +101,8 @@ serve_forever (stack frame, lives until wickd stops)
 | a job's settings | `J::Settings` inside `Holding<J>` | its `Concept` | `Concept::load` of `<job>.json`, or `Concept::adopt` | `Lifecycle::save` on Keep (`Concept::load` of the new text) | only `Lifecycle::save`, under the lifecycle lock |
 | a way's own settings | `W::Own` inside `Kept<J, W>` | its way's `Kept` | with the settings file (`way_settings`) | as above | as above |
 | what was seen | `J::Seen` (`Holding::seen`), `W::Facts` (`Kept::facts`) | the concept | every look (`Kept::look` returns it, `Holding::look` stores it) | the next look overwrites it; the old one is dropped | the look, under the lock (or in the look's copy) |
-| the answers of a look | `Answers`, `core/src/job.rs` | `Lifecycle::looked` (`Cached`), as `Arc<Answers>` shared with every page drawn from it | `Concept::look` | the next look of that job; by the tick once older than `look_cache_seconds` (a handed look after `HANDED_LOOK_WAIT`); all of them after any change (`Lifecycle::forget_looks`) | the lifecycle |
+| the answers of a look | `Answers`, `core/src/job.rs`: one `Arc<Answer>` per question, pointing at the answer `Said` keeps | `Lifecycle::looked` (`Cached`), as `Arc<Answers>` shared with every page drawn from it | `Concept::look_shared` | the next look of that job; by the tick once older than `look_cache_seconds` (a handed look after `HANDED_LOOK_WAIT`); all of them after any change (`Lifecycle::forget_looks`) | the lifecycle |
+| the answers themselves | `Said`, `server/src/lifecycle/said.rs`: one answer per question, with when it was read and which jobs asked it | `Lifecycle::said`, an `Arc<Said>` shared with every `LookOrder` | `Said::ask`, the first time a question is asked, or when its answer is older than the look may take | by the tick once no look may take it (`Said::let_go`); all of them after any change (`Said::forget`); the oldest first past `answers_kept_most_kib` (2048 KiB) | `Said`'s own `Mutex`, never held while the machine answers |
 | a home job's first card | `Node<Action>` in `Cached::first_card` | the look it was drawn from | `Lifecycle::first_card`, once per look, for the Status page | with its look | nobody |
 | a proposal | `Proposal`, `core/src/job.rs` | first `Concept::propose`'s caller, then a `Planned` in `plans` | `Lifecycle::propose` | applied (moved out by `Lifecycle::run`), or let go unrun (`Lifecycle::drop_plans`): a newer plan for the same job and asker, past `most_plans` per asker (that asker's oldest), older than `plan_lifetime_minutes` (the tick), or another change applied | nobody: a proposal is never changed, only made again |
 | how a plan ended | `Ended`, `How`, `server/src/lifecycle.rs` | `Lifecycle::ended` (kept, saved, undone, failed, turned down) or `Lifecycle::dropped` (let go unrun) | `Lifecycle::end` | past the newest `ENDINGS_KEPT` (64) of its list; at a stop | nobody |
@@ -314,8 +317,9 @@ every job.
 `--machine` at run time), turned into `Arc<dyn Machine>` by `Lifecycle::begin`
 (`Arc::from(machine)`) so it can be shared; `&dyn Fn(&Thing) -> bool` for `Concept::probe`;
 `&mut dyn FnMut(&WayAbout, &Look) -> Answer` for `Concept::look`, which is how a look is
-answered by the real machine, by recorded answers (`Lifecycle::take_look`) or by a test,
-with the same job code; and the journal's `Chain`, an `Arc<dyn Fn(&str, &str) -> String +
+answered by the real machine or by a test, with the same job code; `&mut Ask`
+(`dyn FnMut(&WayAbout, &Look) -> Arc<Answer>`) for `Concept::look_shared`, which is how
+`LookOrder::run` answers from `Said`, so a question several jobs ask is read once; and the journal's `Chain`, an `Arc<dyn Fn(&str, &str) -> String +
 Send + Sync>`.
 
 **`Send` and `Sync` are asked for where values cross threads:**
@@ -365,7 +369,8 @@ A **lifetime** is the stretch of code during which a borrow is valid. Most are e
   the same way.
 - **Closures borrowed for one call.** `Concept::look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer)`:
   the concept uses the closure during the call and cannot keep it, so the closure may borrow
-  local variables (`Lifecycle::take_look` passes one that borrows the recorded answers).
+  local variables (`LookOrder::run` passes one to `Concept::look_shared` that borrows the
+  machine and the `Said`, and moves the oldest answer's time into a local).
 - **`PhantomData<fn() -> J>`** in `Kept<J, W>`: `Kept` must name the job type `J` (its way
   is a `Way<J>`) without owning a `J`. `fn() -> J` says "produces a J" without "contains a
   J", so `Kept` stays `Send` and `Sync` and the compiler does not think dropping a `Kept`
@@ -408,7 +413,7 @@ once:
 | Holder | Live heap | Share |
 |---|---|---|
 | the nftables ruleset as JSON trees: `programs::nft::parse_ruleset` keeps each rule's statements as `serde_json::Value` (`Rule::expr: Vec<Value>`), and every job whose look reads `nft -j list ruleset` keeps its own parsed copy in its `Seen` (11 job files call it, at 2026-12-01). Measured before RQ-H3: since then `Ruleset` holds its parts behind an `Arc` (`programs/nft.rs`), so a clone shares them; not measured again | 3.8 MB | 59 % |
-| the look cache's answers (`Lifecycle::looked`), one copy per job looked at | 0.87 MB | 14 % |
+| the look cache's answers (`Lifecycle::looked`), one copy per job looked at. Measured before ARCH-17: now each answer is kept once per question (`Said`), 139,002 bytes after a full refresh of the recorded board (`a_full_refresh_runs_each_program_once_and_keeps_each_answer_once` prints it); not measured again | 0.87 MB | 14 % |
 | other JSON parsing (settings files, `ip -j` outputs) | 0.67 MB | 10 % |
 | the web server and the async runtime | 0.16 MB | 3 % |
 | everything else (concepts, layouts, the guard, CSS) | 0.2 MB | 3 % |
