@@ -90,19 +90,19 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 12 | [tunnel](#tunnel) | Tunnel | VPN (WireGuard, Tailscale) | T2 | planned | high | 2 |
 | 13 | [traffic-shaping](#traffic-shaping) | Traffic shaping | SQM (CAKE, fq_codel) | T2 | planned | low | 3 |
 | 14 | [load-balancing](#load-balancing) | Load balancing | multi-WAN (mwan3 model) | T3 | planned | high | 2 |
-| 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | planned | high | 4 |
+| 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | built | high | 4 |
 | 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | planned | high | 3 |
 | 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | in progress | low | 0 |
 | 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | planned | low | 1 |
-| 19 | [schedules](#schedules) | Schedules | timed actions | T2/T3 | planned | high | 4 |
+| 19 | [schedules](#schedules) | Schedules | timed actions | T2/T3 | built | high | 4 |
 | 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | planned | high | 1 |
 | 21 | [diagnostics](#diagnostics) | Diagnostics | ping, traceroute, lookup, doctor | T2 | planned | low | 3 |
-| 22 | [system](#system) | System | hostname, time, status, logs, reboot | T1 | planned | high | 4 |
+| 22 | [system](#system) | System | hostname, time, status, logs, reboot | T1 | built | high | 4 |
 | 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | planned | high | 1 |
 | 24 | [ipv6](#ipv6) | Next-generation addresses | IPv6: RA, SLAAC, DHCPv6, PD, ULA | T2 | planned | high | 2 |
-| 25 | [software](#software) | Software and updates | package and self-update | T1 | planned | high | 4 |
-| 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | planned | high | 4 |
-| 27 | [admin-access](#admin-access) | Admin access | login, listen, HTTPS, SSH, MCP tokens | T1 | planned | high | 4 |
+| 25 | [software](#software) | Software and updates | package and self-update | T1 | built | high | 4 |
+| 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | built | high | 4 |
+| 27 | [admin-access](#admin-access) | Admin access | login, listen, HTTPS, SSH, MCP tokens | T1 | built | high | 4 |
 
 Batch 0 = the writer already on these files (part 4).
 
@@ -441,7 +441,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** interval 10 s, timeout 4 s (mwan3track); down after 3 failures, up after 2 successes (`DOWN_AFTER`, `UP_AFTER` in `core/src/health.rs`); at most 2 recovery actions per hour with exponential back-off (proposed); never reboot because the upstream is down (networking §14); ±10 % jitter (proposed).
 - **Impact.** High with recovery actions; low when only watching.
 - **Security.** O-01, L-03, L-04, K-03 (probe targets are third parties and configurable), D-07 (an agent cannot switch on reboot-recovery without a human).
-- **Status.** Planned, batch 4. The up/down rule already exists in core.
+- **Status.** Built (batch 4). One way, native probes: TCP, HTTP and DNS probes done by the machine itself (`Look::Probe`, `packages/router/src/probe.rs`), `ping [-I <uplink>]` and `systemctl is-active`; core's up/down rule with every threshold a parameter; a server health tick that only sleeps between rounds; a history ring per check; the results file `/var/lib/wick/health/state.json` for load balancing (A23). Recovery actions and notices are later; TCP/HTTP/DNS probes are not bound to an uplink (no `SO_BINDTODEVICE` without `unsafe`); no HTTPS probe (no TLS library).
 
 ### hosting
 
@@ -532,7 +532,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** nothing runs while the clock is unsynced (proposed; the board has no RTC).
 - **Impact.** High: Wi-Fi off and reboot cut access.
 - **Security.** N-08 (daylight-saving and time arithmetic), L-08, O-09, D-07 (a timed high-impact action is approved by a human when made), P-01 (no raw crontab lines).
-- **Status.** Planned, batch 4. Two ways now.
+- **Status.** Built (batch 4), two ways: systemd timers (`wick-schedule-<name>.timer`, a due note wickd picks up) and wickd's own clock. Each line's plan is approved when the owner keeps the timetable; at its time wickd proposes it through the same lifecycle and runs it only within the approved commands and impact, with the clock synced, then keeps it; otherwise nothing runs and the owner is told (`server/src/schedule.rs`). "Wi-Fi off" needs an on/off setting in wireless-network (not there yet); the kernel time-match way is not built.
 
 ### access-rules
 
@@ -599,7 +599,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** status refresh 5 s (proposed); 500 log lines per view (proposed).
 - **Impact.** High for reboot and clock changes (a clock jump breaks DNSSEC, TLS and schedules); low for the rest.
 - **Security.** O-04, O-05, A-09 (nothing before login: DD-WRT's "Sys Info" page is not reproduced), L-08, K-01, D-07.
-- **Status.** Planned, batch 4.
+- **Status.** Built (batch 4), way `systemd`: status, name, clock with the no-battery-clock warning, time zone and NTP, system log (tail only), wickd's journal with the chain check (E-10), restart (a transient field, high impact). Processes, temperature, chrony and remote syslog are later.
 
 ### guest-network
 
@@ -666,7 +666,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** check every 24 h (proposed).
 - **Impact.** High: installing updates is a high-impact change in the standard.
 - **Security.** M-01, M-02, M-05, M-06, M-07, M-08, D-07, K-03 (update checks are disclosed outbound traffic), L-07.
-- **Status.** Planned, batch 4.
+- **Status.** Built (batch 4), way `apt`: upgradable packages (`apt list --upgradable`), security-update status, package servers and their signing, each way's needs, wickd's version; an upgrade is a high-impact plan run as a background unit (`systemd-run`), never automatic, with no undo. wickd self-update is later (needs a release signing key, M-05).
 
 ### backup
 
@@ -687,7 +687,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** 10 snapshots (proposed); archive ≤ 10 MB (proposed; L-01 upload cap).
 - **Impact.** High: restore and reset.
 - **Security.** F-08, F-10, E-08, C-14 (no path traversal or links inside archives), L-01, D-07, K-05.
-- **Status.** Planned, batch 4.
+- **Status.** Built (batch 4), two ways: `gpg` (sealed with the owner's passphrase, `gpg --symmetric --cipher-algo AES256 --passphrase-file`) and `plain` (secrets left out, and said so); restore is high impact, and after Keep every restored job's settings are loaded (each checked first; one that cannot load undoes the restore). Never `wickd.json`. Download/upload through the page and factory reset are later.
 
 ### admin-access
 
@@ -710,7 +710,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** password at least 15 characters, 64 or more allowed (F-02); idle timeout 15 min, absolute 12 h (proposed; C-05 asks for both); login delay doubles per failure (proposed; C-06); tokens ≥ 128 bits (D-03).
 - **Impact.** High.
 - **Security.** C-01 to C-15, D-01 to D-14, F-01, F-02, F-03, F-09, A-01, A-02, A-09, A-10, E-09, E-10. C-11 asks for TLS on any non-LAN admin path; admin over Tailscale counts.
-- **Status.** Planned, batch 4. Touches `server/`, so it is written with the server's writer.
+- **Status.** Built (batch 4), way `wickd`: the listen rule shown for every address (one rule, shared with `server/src/listen.rs`), SSH exposure (blocking it is the gatekeeper's), what listens; the owner's cards: password change (current password required), named MCP tokens listed with scope and time and revocable (D-03), logins with sign-out-everywhere, recent logins; re-authentication before a high-impact Apply from a page (C-12, `reauth_window_minutes`). HTTPS (O8) and more users are later.
 
 ---
 

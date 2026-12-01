@@ -1,0 +1,317 @@
+//! The native-probes way of doing health checks: knock without helpers
+//! where the standard library can, use a small program where it cannot.
+//!
+//! - TCP, HTTP and DNS checks are probes the machine does itself
+//!   ([`wick_core::Probe`], `packages/router/src/probe.rs`): no program is
+//!   started, each has the "Wait for an answer" time limit, and each reads at
+//!   most a kilobyte back. They leave by the main routing table.
+//! - Ping checks run `ping -n -c 1 -W <seconds> [-I <interface>] <address>`
+//!   (iputils): an ICMP socket needs a system call the standard library does
+//!   not offer without `unsafe` code. `-I` binds the test to one uplink, so
+//!   "is this uplink working?" is asked of that uplink and not of whichever
+//!   road the main table picks (docs/standard.md O-01).
+//! - Service checks run `systemctl is-active <unit>.service`: up when systemd
+//!   says `active`.
+//!
+//! What is read for the page: the armed list ([`super::ARMED`]) and the
+//! results file ([`super::STATE`]). The probes themselves are asked by the
+//! server's health tick, with this way's declaration, on its own clock; a
+//! page view sends none.
+//!
+//! What Apply does: writes the armed list when it differs from the
+//! settings (high impact: it decides what the router tests and where it
+//! sends tests). Undo: the applier puts the old list back (or removes it).
+//! The health tick writes the results file through the machine with this
+//! declaration too (rated low: nothing acts on it but pages and load
+//! balancing).
+
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probe, ProbeKind, Problem, Step, Thing, Way, WayAbout};
+
+use super::{read_armed, read_state, Armed, Check, HealthChecks, Sample, Seen, Settings, Target, ARMED, STATE};
+use crate::programs::ping;
+
+/// Is a program on the router running?
+pub const READ_UNIT_STATE: Allow = Allow::Program { program: "systemctl", args: &["is-active", "*.service"] };
+
+pub const WAY: WayAbout = WayAbout {
+    job: "health-checks",
+    id: "native-probes",
+    title: "Native probes",
+    trade_off: "TCP, HTTP and DNS tests need no helper program and have exact time limits; they follow the main routing table and HTTPS is not tested (no TLS library). Ping and service checks start a small program each time.",
+    reads: &[
+        Allow::Probe(ProbeKind::Tcp),
+        Allow::Probe(ProbeKind::Http),
+        Allow::Probe(ProbeKind::Dns),
+        ping::READ_PING,
+        ping::READ_PING_VIA,
+        READ_UNIT_STATE,
+    ],
+    changes: &[
+        Change::high(
+            Allow::File { path: ARMED },
+            "decides what the router tests and where it sends tests every few seconds; those places learn the router's address, and a list could map the home network",
+        ),
+        Change::low(
+            Allow::File { path: STATE },
+            "records the latest results; only pages and load balancing read them, and nothing is changed because of them",
+        ),
+    ],
+    needs: &[
+        Need { thing: Thing::Program("ping"), why: "sends ping checks", install: "apt install iputils-ping" },
+        Need { thing: Thing::Program("systemctl"), why: "says whether a program on the router runs", install: "apt install systemd" },
+    ],
+    source: file!(),
+};
+
+pub struct Native;
+
+/// What only this way needs: the armed list's text as it is now, to plan
+/// nothing when it already matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub armed_text: Option<String>,
+}
+
+impl Way<HealthChecks> for Native {
+    type Own = ();
+    type Facts = Facts;
+
+    fn about(&self) -> WayAbout {
+        WAY
+    }
+
+    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        vec![Look::file(ARMED), Look::file(STATE)]
+    }
+
+    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
+        let mut seen = Seen {
+            source: format!("the armed list {ARMED} and the results file {STATE}, written by wickd's health tick"),
+            ..Seen::default()
+        };
+        let mut facts = Facts::default();
+        match answers.get(&Look::file(ARMED)) {
+            Some(Answer::Text(text)) => {
+                facts.armed_text = Some(text.clone());
+                match read_armed(text) {
+                    Ok(armed) => seen.armed = Some(armed),
+                    Err(why) => seen.notes.push(why),
+                }
+            }
+            Some(Answer::Failed(why)) => seen.notes.push(format!("The armed list could not be read: {why}")),
+            _ => {}
+        }
+        match answers.get(&Look::file(STATE)) {
+            Some(Answer::Text(text)) => match read_state(text) {
+                Ok(state) => seen.state = Some(state),
+                Err(why) => seen.notes.push(why),
+            },
+            Some(Answer::Failed(why)) => seen.notes.push(format!("The results could not be read: {why}")),
+            _ => {}
+        }
+        (seen, facts)
+    }
+
+    fn in_use(&self, _seen: &Seen, _facts: &Facts) -> bool {
+        // The only way: whatever is armed is this way's.
+        true
+    }
+
+    fn adopt(&self, seen: &Seen, _facts: &Facts) -> (Settings, ()) {
+        let Some(armed) = &seen.armed else { return (Settings::default(), ()) };
+        let mut settings = Settings { checks: armed.checks.clone(), ..Settings::default() };
+        let pairs = [
+            (&super::TEST_EVERY, armed.every_seconds),
+            (&super::WAIT_FOR_ANSWER, armed.wait_seconds),
+            (&wick_core::health::DOWN_AFTER, u64::from(armed.down_after)),
+            (&wick_core::health::UP_AFTER, u64::from(armed.up_after)),
+            (&super::HISTORY_KEPT, u64::try_from(armed.history).unwrap_or(0)),
+        ];
+        for (parameter, value) in pairs {
+            settings.tuning.set(parameter, i64::try_from(value).unwrap_or(i64::MAX));
+        }
+        (settings, ())
+    }
+
+    fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Problem> {
+        // Every check the job accepts, this way can run.
+        Vec::new()
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Plan {
+        let text = Armed::from_settings(new).text();
+        if facts.armed_text.as_deref() == Some(text.as_str()) {
+            return Plan::empty();
+        }
+        let checks = new.checks.len();
+        let step = Step::new(format!("Arm {checks} health check(s) for wickd's health tick"))
+            .run(Command::write_file(ARMED, text))
+            .notice("From the next tick, the router sends these tests every interval. Nothing else changes.");
+        Plan::new(vec![step])
+    }
+}
+
+/// The question the health tick asks the machine for one check, with
+/// "Wait for an answer" as its time limit.
+pub fn probe_look(check: &Check, wait_seconds: u64) -> Look {
+    let timeout_ms = u32::try_from(wait_seconds.saturating_mul(1000)).unwrap_or(u32::MAX);
+    match &check.target {
+        Target::Ping { address, via } => ping::ping(&address.to_string(), wait_seconds, via.as_deref()),
+        Target::Tcp { address } => Look::Probe(Probe::Tcp { address: *address, timeout_ms }),
+        Target::Http { address, host, path } => {
+            Look::Probe(Probe::Http { address: *address, host: host.clone(), path: path.clone(), timeout_ms })
+        }
+        Target::Dns { server, name } => Look::Probe(Probe::Dns { server: *server, name: name.clone(), timeout_ms }),
+        Target::Service { unit } => Look::command("systemctl", &["is-active", unit]),
+    }
+}
+
+/// The most a result's words may be.
+const SAYS_MOST: usize = 120;
+
+/// One answer as a result: passed or not, how long it took, what happened.
+pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
+    let words = |text: &str| -> String { text.chars().filter(|c| !c.is_control()).take(SAYS_MOST).collect() };
+    let failed = |why: &str| Sample { at: at.into(), passed: false, ms: None, says: words(why) };
+    let text = match answer {
+        Answer::Text(text) => text.trim(),
+        Answer::Failed(why) => return failed(why),
+        Answer::NoSuchFile => return failed("no answer"),
+    };
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    let number = |word: Option<&&str>| word.and_then(|w| w.parse::<u64>().ok());
+    match &check.target {
+        Target::Ping { .. } => match ping::parse_time(text) {
+            Some(ms) => Sample { at: at.into(), passed: true, ms: Some(ms), says: format!("{ms} ms") },
+            None => failed("ping answered, but its time could not be read"),
+        },
+        Target::Tcp { .. } => match number(fields.first()) {
+            Some(ms) => Sample { at: at.into(), passed: true, ms: Some(ms), says: "the door is open".into() },
+            None => failed("the answer could not be read"),
+        },
+        Target::Http { .. } => {
+            let status = number(fields.first());
+            let passed = status.is_some_and(|code| (100..400).contains(&code));
+            let says = status.map_or("no status".to_string(), |code| format!("status {code}"));
+            Sample { at: at.into(), passed, ms: number(fields.get(1)), says }
+        }
+        Target::Dns { .. } => {
+            let code = fields.first().copied().unwrap_or("no reply code");
+            let passed = code == "NOERROR";
+            Sample {
+                at: at.into(),
+                passed,
+                ms: number(fields.get(2)),
+                says: words(&format!("{code}, {} answer(s)", fields.get(1).unwrap_or(&"0"))),
+            }
+        }
+        Target::Service { .. } => Sample { at: at.into(), passed: text == "active", ms: None, says: words(text) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concept::Concept;
+    use crate::machine::Machine;
+    use crate::simulated::Simulated;
+    use wick_core::{Impact, Proposal};
+
+    fn adopted() -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        concept.propose(&typed)
+    }
+
+    fn check(line: &str) -> Check {
+        super::super::parse_check(line).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn arming_checks_writes_the_armed_list_and_is_high_impact() {
+        let proposal = propose(&adopted(), &[("checks", "internet ping 1.1.1.1\nwifi service hostapd@wlp3s0")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        assert_eq!(step.commands.len(), 1);
+        assert!(step.commands[0].shown().starts_with(&format!("write {ARMED}:")));
+        assert!(step.commands[0].shown().contains("\"wifi service hostapd@wlp3s0.service\""));
+        assert!(step.undo.is_empty(), "the applier puts the old list back itself");
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn an_armed_list_that_matches_the_settings_needs_nothing() {
+        let board = Simulated::new();
+        let settings = Settings { checks: vec![check("internet ping 1.1.1.1")], ..Settings::default() };
+        let _ = board.run(&WAY, &Command::write_file(ARMED, Armed::from_settings(&settings).text()));
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        assert!(concept.settings().contains("internet ping 1.1.1.1"), "the armed list is adopted");
+        assert!(propose(&concept, &[("checks", "internet ping 1.1.1.1")]).plan().is_empty());
+    }
+
+    #[test]
+    fn the_tick_asks_each_kind_of_check_its_own_question() {
+        assert_eq!(
+            probe_look(&check("u ping 192.168.8.1 via wlx020000000a90"), 4).shown(),
+            "ping -n -c 1 -W 4 -I wlx020000000a90 192.168.8.1"
+        );
+        assert_eq!(probe_look(&check("s tcp 10.77.0.1:22"), 4).shown(), "probe tcp 10.77.0.1:22");
+        assert_eq!(probe_look(&check("w service hostapd@wlp3s0"), 4).shown(), "systemctl is-active hostapd@wlp3s0.service");
+        for line in [
+            "u ping 192.168.8.1 via wlx020000000a90",
+            "s tcp 10.77.0.1:22",
+            "d dns 1.1.1.1 example.com",
+            "h http 1.1.1.1:80 example.com /",
+            "w service NetworkManager",
+        ] {
+            assert!(wick_core::reach::check_look(&WAY, &probe_look(&check(line), 4)).is_ok(), "{line} is declared");
+        }
+    }
+
+    #[test]
+    fn the_simulated_board_answers_its_own_services_and_its_uplinks_router() {
+        let board = Simulated::new();
+        let at = "2026-12-01T00:35:58Z";
+        for line in [
+            "wifi service hostapd@wlp3s0",
+            "nm service NetworkManager",
+            "ts service tailscaled",
+            "uplink ping 192.168.8.1",
+            "dns-home dns 10.77.0.1 example.com",
+        ] {
+            let check = check(line);
+            let result = sample(&check, &board.look(&WAY, &probe_look(&check, 4)), at);
+            assert!(result.passed, "{line}: {}", result.says);
+        }
+        let far = check("far tcp 1.1.1.1:443");
+        assert!(!sample(&far, &board.look(&WAY, &probe_look(&far, 4)), at).passed);
+    }
+
+    #[test]
+    fn a_web_check_passes_below_400_and_a_name_check_on_noerror() {
+        let at = "x";
+        let web = check("w http 1.1.1.1:80 example.com /");
+        assert!(sample(&web, &Answer::Text("301 12".into()), at).passed);
+        assert!(!sample(&web, &Answer::Text("503 12".into()), at).passed);
+        let dns = check("d dns 1.1.1.1 example.com");
+        assert!(sample(&dns, &Answer::Text("NOERROR 1 9".into()), at).passed);
+        assert!(!sample(&dns, &Answer::Text("SERVFAIL 0 9".into()), at).passed);
+    }
+
+    #[test]
+    fn what_a_failure_says_cannot_forge_a_second_line() {
+        let result = sample(&check("w service x"), &Answer::Failed("inactive\n2026-01-01 admin login ok".into()), "x");
+        assert!(!result.says.contains('\n'));
+    }
+}

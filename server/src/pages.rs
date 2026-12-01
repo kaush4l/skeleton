@@ -12,25 +12,33 @@
 //! | `GET /c/{job}` | a job's page (a fresh look), or its honest "not built yet" page |
 //! | `POST /c/{job}` | check the settings form and make a plan, then show it |
 //! | `GET /plans/{plan}` | a plan: problems, or the steps and commands |
-//! | `POST /plans/{plan}/apply` | apply it (refused in observe mode) |
-//! | `POST /plans/{plan}/approve` | the owner approves an agent's waiting plan |
+//! | `POST /plans/{plan}/apply` | apply it (refused in observe mode); a high-impact plan asks for the password again unless the login is fresh |
+//! | `POST /plans/{plan}/approve` | the owner approves an agent's waiting plan (the password again, the same way) |
 //! | `POST /keep`, `POST /undo` | keep or undo the change in flight |
 //! | `GET /old/{layout}/{n}` | an old menu item we do not plan, with the reason |
 //! | `GET /lifecycle` | how a change happens, and which code does each stage |
 //! | `GET/POST /login`, `POST /logout`, `POST /prefs` | login, and the layout and theme picker |
+//! | `POST /admin/...` | the owner's password, tokens and logins (`account.rs`) |
+//!
+//! Three job pages get a card of facts only wickd knows, drawn by the job
+//! itself: Admin access (the owner's login, tokens, logins), System (whether
+//! the journal's chain is whole), Schedules (what each line was approved to
+//! run, and what ran).
 
 use std::net::IpAddr;
 
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{approval_banner, keep_banner, lifecycle_screen, message_screen, overview_screen};
-use wick_core::{Action, Node, Status};
-use wick_router::registry;
+use wick_core::{Action, Field, FieldKind, Impact, Node, Status};
+use wick_router::jobs::system::{self, ChainFacts};
+use wick_router::machine::bytes_from_kib;
+use wick_router::{journal, registry};
 
 use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
 use crate::html::{self, escape, Frame};
-use crate::lifecycle::{Actor, Outcome};
-use crate::{secrets, Wick};
+use crate::lifecycle::{Actor, Lifecycle, Outcome};
+use crate::{account, schedule, secrets, Wick};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -63,7 +71,7 @@ fn visitor(req: &HttpRequest) -> Visitor {
 
 /// Draw a page in the visitor's layout and theme, with the banners for a
 /// change in flight and for agents' plans waiting for the owner.
-fn show(wick: &Wick, req: &HttpRequest, title: &str, current: Option<&str>, body: &Node<Action>) -> HttpResponse {
+pub fn show(wick: &Wick, req: &HttpRequest, title: &str, current: Option<&str>, body: &Node<Action>) -> HttpResponse {
     let visitor = visitor(req);
     let logged_in = matches!(visitor, Visitor::Owner { .. });
     let life = wick.life();
@@ -92,6 +100,13 @@ fn show(wick: &Wick, req: &HttpRequest, title: &str, current: Option<&str>, body
         for waiting in life.waiting_for_owner() {
             let title = life.concept(&waiting.job).map(|c| c.about().title).unwrap_or("a job");
             banners.push(approval_banner(&waiting.id, title, "An agent"));
+        }
+        if let Some(note) = life.schedule_note() {
+            banners.push(Node::card(vec![Node::row(vec![
+                Node::badge("a schedule did not run", Status::Warning),
+                Node::body(note.to_string()),
+                Node::link("Schedules", Action::open("schedules")),
+            ])]));
         }
     }
     let frame = Frame {
@@ -162,9 +177,15 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
     let id = job.into_inner();
     let shared = wick.clone();
     let lookup = id.clone();
+    let session = match visitor(&req) {
+        Visitor::Owner { session, .. } => session,
+        _ => String::new(),
+    };
     let body = blocking(move || {
         let now = shared.now();
-        shared.life().screen(&lookup, now)
+        let mut life = shared.life();
+        let extra = wickds_own_card(&shared, &mut life, &lookup, &session);
+        life.screen_with(&lookup, now, extra)
     })
     .await
     .flatten();
@@ -173,6 +194,39 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
         None => message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no job with that name."),
     }
 }
+
+/// The card of facts only wickd knows, for the three jobs that have one.
+fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) -> Option<Node<Action>> {
+    match job {
+        "admin-access" => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
+        "system" => {
+            let limit = u64::try_from(bytes_from_kib(wick.parameter(&journal::JOURNAL_MOST))).unwrap_or(u64::MAX);
+            let facts = life.journal_chain(limit).map(|(found, files)| ChainFacts {
+                checked: found.checked,
+                unchained: found.unchained,
+                broken: found.broken,
+                head: found.head,
+                files,
+            });
+            Some(system::chain_card(facts.as_ref()))
+        }
+        "schedules" => {
+            let recent: Vec<String> = life
+                .recent(JOURNAL_LINES_SEARCHED)
+                .into_iter()
+                .filter(|l| l.contains("schedule"))
+                .map(|l| system::change_line(&l))
+                .collect();
+            let card = schedule::status(life.approvals(), &recent, life.schedule_note());
+            life.clear_schedule_note();
+            Some(card)
+        }
+        _ => None,
+    }
+}
+
+/// How many of the journal's newest lines the own-facts cards search.
+const JOURNAL_LINES_SEARCHED: usize = 200;
 
 async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>, form: Form) -> HttpResponse {
     let visitor = visitor(&req);
@@ -195,7 +249,15 @@ async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>
 }
 
 async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<String>) -> HttpResponse {
-    let screen = wick.life().plan_screen(&plan, wick.now());
+    let screen = {
+        let life = wick.life();
+        life.plan_screen(&plan, wick.now()).map(|screen| match life.plan(&plan) {
+            Some(planned) if planned.job == schedule::JOB && planned.proposal.is_ready() => {
+                Node::column(vec![screen, schedule::preview(&planned.approvals)])
+            }
+            _ => screen,
+        })
+    };
     match screen {
         Some(screen) => show(&wick, &req, "Plan", None, &screen),
         None => message_with(
@@ -231,10 +293,36 @@ enum Step {
     Undo,
 }
 
-/// Apply, approve, keep or undo, for the logged-in owner.
+/// Apply, approve, keep or undo, for the logged-in owner. Applying or
+/// approving a high-impact plan asks for the password again unless the
+/// login (or the last confirmation) is within the re-authentication window
+/// (docs/standard.md C-12).
 async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step) -> HttpResponse {
-    if !Guard::csrf_ok(&visitor(req), form) {
+    let who = visitor(req);
+    if !Guard::csrf_ok(&who, form) {
         return forged(wick, req);
+    }
+    if let (Step::Apply(plan) | Step::Approve(plan), Visitor::Owner { session, .. }) = (&step, &who) {
+        let high = wick.life().plan(plan).is_some_and(|p| p.proposal.impact() == Impact::High);
+        if high && !wick.guard.fresh(session) {
+            let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
+            if password.is_empty() {
+                return confirm_page(wick, req, &step, None);
+            }
+            let source = req.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
+            let (shared, session) = (wick.clone(), session.clone());
+            let tried = blocking(move || shared.guard.confirm(&session, source, &password)).await.unwrap_or(Login::Wrong);
+            match tried {
+                Login::Right => wick.life().note(&format!("the owner confirmed the password from {source} before a high-impact change")),
+                Login::Wrong => {
+                    wick.life().note(&format!("wrong password from {source} (asked again before a high-impact change)"));
+                    return confirm_page(wick, req, &step, Some("That password is not right."));
+                }
+                Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
+                    return confirm_page(wick, req, &step, Some(&format!("Too many wrong passwords. Try again in {seconds} s.")));
+                }
+            }
+        }
     }
     let shared = wick.clone();
     let done = blocking(move || {
@@ -253,6 +341,32 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
         Some(Err(why)) => message(wick, req, "Not done", &why, Status::Problem),
         None => message(wick, req, "Not done", "wickd could not finish that request.", Status::Problem),
     }
+}
+
+/// "Is it you?": the password again before a high-impact change runs.
+fn confirm_page(wick: &Wick, req: &HttpRequest, step: &Step, problem: Option<&str>) -> HttpResponse {
+    let on_submit = match step {
+        Step::Apply(plan) => Action::Apply { plan: plan.clone() },
+        Step::Approve(plan) => Action::Approve { plan: plan.clone() },
+        _ => Action::open(""),
+    };
+    let field = Field::new(
+        "password",
+        "Your password",
+        "re-authentication (docs/standard.md C-12)",
+        "This change is high impact and your login is not fresh, so the password is asked again.",
+        FieldKind::Secret { max_len: 256 },
+        "",
+    );
+    let mut card = vec![
+        Node::heading("Is it you?"),
+        Node::body("This plan is high impact: it could cut someone off or open the router up. Type your password to apply it."),
+    ];
+    if let Some(problem) = problem {
+        card.push(Node::row(vec![Node::badge("not applied", Status::Problem), Node::body(problem.to_string())]));
+    }
+    card.push(Node::Form { on_submit, fields: vec![field], submit: "Confirm and apply".into() });
+    show(wick, req, "Confirm", None, &Node::column(vec![Node::title("Confirm with your password"), Node::card(card)]))
 }
 
 fn outcome_says(outcome: Outcome) -> String {
@@ -358,7 +472,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
             return login_form(&wick, Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")));
         }
     }
-    let Ok(session) = wick.guard.start_session() else { return login_form(&wick, Some("wickd could not start a session.")) };
+    let Ok(session) = wick.guard.start_session(source) else { return login_form(&wick, Some("wickd could not start a session.")) };
     wick.life().note(&format!("the owner logged in from {source}"));
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, "/"))

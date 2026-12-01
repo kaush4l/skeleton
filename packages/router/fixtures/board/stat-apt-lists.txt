@@ -1,0 +1,2 @@
+# synthetic: written by hand; `stat --format=%Y /var/lib/apt/lists` prints when the package lists last changed, in seconds since 1970 (not recorded on the board).
+1796022000

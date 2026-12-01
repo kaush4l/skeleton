@@ -26,6 +26,11 @@ actix-web = { version = "=4.20.0", default-features = false }
 # Password hashing for the admin login (Argon2id, pure Rust). The random salt
 # comes from /dev/urandom, so the getrandom feature stays off.
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash"] }
+# BLAKE2b (RFC 7693), the hash inside Argon2: chains the journal's lines so
+# an edited or removed line shows (docs/standard.md E-10). argon2 already
+# depends on this exact crate, so naming it adds no code to the build; a
+# SHA-256 crate would add one.
+blake2 = { version = "=0.11.0", default-features = false }
 
 # The board binary: small and fast. `panic` stays "unwind" on purpose: a
 # panic in one request then ends that request, not the daemon (and with it

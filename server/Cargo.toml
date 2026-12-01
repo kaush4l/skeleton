@@ -16,3 +16,5 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # Hashing the admin password and the MCP token (Argon2id).
 argon2 = { workspace = true }
+# Chaining the journal's lines (BLAKE2b-256; already inside argon2).
+blake2 = { workspace = true }

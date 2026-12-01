@@ -28,6 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::SocketAddr;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -246,6 +247,93 @@ pub enum Look {
     Command { program: String, args: Vec<String> },
     /// Read a file.
     File { path: String },
+    /// A small test the machine does itself, without starting a program
+    /// (a health check): see [`Probe`].
+    Probe(Probe),
+}
+
+/// A small network test the machine does itself: no program is started,
+/// nothing is changed, and each test has its own time limit. Health checks
+/// ask these again and again; the answer is how long it took, or why it
+/// failed.
+///
+/// Every target comes from the owner's checked settings, and the machine
+/// checks its shape again ([`Probe::well_formed`]) before it sends a byte.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Probe {
+    /// Open a TCP connection to `address`, then close it at once (is the
+    /// door open?). Answer: the milliseconds it took.
+    Tcp { address: SocketAddr, timeout_ms: u32 },
+    /// Ask the web server at `address` for `path` with `Host: host`, over
+    /// plain HTTP/1.1, and read only the status line (does the shop answer?).
+    /// Answer: the status code and the milliseconds.
+    Http { address: SocketAddr, host: String, path: String, timeout_ms: u32 },
+    /// Ask the name server at `server` for the address (A record) of `name`
+    /// (does the phone book answer?). Answer: the reply code, how many
+    /// answers, and the milliseconds.
+    Dns { server: SocketAddr, name: String, timeout_ms: u32 },
+}
+
+/// The kinds of [`Probe`], as a way declares them (`Allow::Probe`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum ProbeKind {
+    Tcp,
+    Http,
+    Dns,
+}
+
+/// The longest name or host a probe carries (RFC 1035: 253 characters).
+pub const PROBE_NAME_MOST: usize = 253;
+
+/// The longest path an HTTP probe asks for.
+pub const PROBE_PATH_MOST: usize = 256;
+
+impl Probe {
+    pub fn kind(&self) -> ProbeKind {
+        match self {
+            Probe::Tcp { .. } => ProbeKind::Tcp,
+            Probe::Http { .. } => ProbeKind::Http,
+            Probe::Dns { .. } => ProbeKind::Dns,
+        }
+    }
+
+    /// The time limit, in milliseconds.
+    pub fn timeout_ms(&self) -> u32 {
+        match self {
+            Probe::Tcp { timeout_ms, .. } | Probe::Http { timeout_ms, .. } | Probe::Dns { timeout_ms, .. } => *timeout_ms,
+        }
+    }
+
+    /// Can this probe go out as it is? A real address and port (never
+    /// "every address" or port 0), a time limit, and a name or path that can
+    /// never become a second header or a second question: DNS letters,
+    /// digits, `-` and `.` only; a path of visible characters starting with
+    /// `/`. Both machines refuse a probe that is not.
+    pub fn well_formed(&self) -> bool {
+        let address_ok = |a: &SocketAddr| !a.ip().is_unspecified() && a.port() != 0;
+        let name_ok = |n: &str| {
+            !n.is_empty()
+                && n.len() <= PROBE_NAME_MOST
+                && !n.starts_with(['-', '.'])
+                && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        };
+        let path_ok = |p: &str| p.starts_with('/') && p.len() <= PROBE_PATH_MOST && p.chars().all(|c| c.is_ascii_graphic());
+        self.timeout_ms() > 0
+            && match self {
+                Probe::Tcp { address, .. } => address_ok(address),
+                Probe::Http { address, host, path, .. } => address_ok(address) && name_ok(host) && path_ok(path),
+                Probe::Dns { server, name, .. } => address_ok(server) && name_ok(name),
+            }
+    }
+
+    /// As a person reads it: `probe http 93.184.215.14:80 example.com /`.
+    pub fn shown(&self) -> String {
+        match self {
+            Probe::Tcp { address, .. } => format!("probe tcp {address}"),
+            Probe::Http { address, host, path, .. } => format!("probe http {address} {host} {path}"),
+            Probe::Dns { server, name, .. } => format!("probe dns {server} {name}"),
+        }
+    }
 }
 
 impl Look {
@@ -262,6 +350,7 @@ impl Look {
         match self {
             Look::Command { program, args } => std::iter::once(program).chain(args).cloned().collect::<Vec<_>>().join(" "),
             Look::File { path } => format!("read {path}"),
+            Look::Probe(probe) => probe.shown(),
         }
     }
 }
@@ -505,6 +594,25 @@ mod tests {
             Field::new("password", "Password", "p", "", FieldKind::Secret { max_len: 63 }, ""),
             Field::new("hidden", "Hidden", "h", "", FieldKind::Toggle, "off"),
         ]
+    }
+
+    #[test]
+    fn a_probe_that_could_carry_a_second_header_or_question_is_not_well_formed() {
+        let at = |text: &str| text.parse::<SocketAddr>().unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+        let http = |host: &str, path: &str| Probe::Http {
+            address: at("93.184.215.14:80"),
+            host: host.into(),
+            path: path.into(),
+            timeout_ms: 4000,
+        };
+        assert!(http("example.com", "/").well_formed());
+        assert!(!http("example.com\r\nX: y", "/").well_formed());
+        assert!(!http("example.com", "/ HTTP/1.0\r\n").well_formed());
+        assert!(!http("example.com", "no-slash").well_formed());
+        assert!(!Probe::Tcp { address: at("0.0.0.0:22"), timeout_ms: 4000 }.well_formed(), "never every address");
+        assert!(!Probe::Tcp { address: at("10.77.0.1:0"), timeout_ms: 4000 }.well_formed(), "never port 0");
+        assert!(!Probe::Dns { server: at("1.1.1.1:53"), name: "-x".into(), timeout_ms: 4000 }.well_formed());
+        assert!(!Probe::Tcp { address: at("10.77.0.1:53"), timeout_ms: 0 }.well_formed(), "a probe needs a time limit");
     }
 
     #[test]

@@ -1,0 +1,201 @@
+# Admin access
+
+The router's settings pages are like the key to a house. Whoever has the
+key can change everything: the Wi-Fi password, who may come in, where the
+internet goes. So the key has to be hard to copy, and the door has to be in
+the right place.
+
+- **The key** is a long password. Only you know it. The router keeps only a
+  scrambled copy that cannot be turned back into the password.
+- **The door** is only inside the house: the pages answer on the home
+  network, on the router itself, and through your private tunnel
+  (Tailscale). They never answer from the internet side.
+- **Helpers get their own keys.** An AI agent that helps run the router gets
+  a token: a long random key with a name ("desk-agent") and a list of what
+  it may do (only look, or also suggest changes, or also make small ones).
+  You can take a token back at any time. A helper can never make a big
+  change by itself: big changes wait for you.
+- **Before anything risky**, the router asks for your password again if you
+  did not log in just now, in case someone else is sitting at your computer.
+- **Everything is written down**: every login, every wrong password, every
+  token made or taken back.
+
+This page shows where the pages may answer and why, what else listens on the
+router (SSH, the remote shell, included), your password, your helpers'
+tokens, and who is logged in right now.
+
+## How it really works
+
+- **Password storage.** The admin password is stored only as an Argon2id hash
+  (the PHC string `$argon2id$v=19$m=19456,t=2,p=1$...`) in `wickd.json`,
+  which is readable by its owner only. It must be at least 15 characters (NIST
+  SP 800-63B for a single factor), up to 256, without composition rules, and
+  not a common password. Changing it needs the current password (BSI, and
+  docs/standard.md F-02); after a change, every other login ends.
+- **Sessions.** A login is a random 256-bit session id in an `HttpOnly`,
+  `SameSite=Strict` cookie. It ends after a while idle and after a longest
+  time (server parameters), or on "Sign out everywhere". Every form carries a
+  CSRF token, and requests from another site are refused.
+- **Re-authentication** (docs/standard.md C-12). Applying or approving a
+  high-impact plan from a page asks for the password again unless the
+  session logged in (or confirmed its password) within the
+  `reauth_window_minutes` server parameter. Changing the password and making
+  a token always ask for it. The password check counts against the same
+  login limits as the login page, so it cannot be used to guess.
+- **Agent tokens** (MCP, docs/standard.md D-03). A token is 32 random bytes
+  from the operating system, written as 64 hex characters, shown once when it
+  is made and stored only as an Argon2id hash. Each has a name, a scope
+  (`read`, `plan` or `apply`) and the time it was made; its first eight
+  characters (not secret: 224 random bits remain) tell tokens apart in lists
+  and in the journal. An agent sends it as `Authorization: Bearer <token>`.
+  Revoking a token removes its hash at once; the agent's next request is
+  refused. Tokens do not expire by themselves: the board has no battery
+  clock, so its date is only right after time sync (L-08), and an expiry
+  that trusted it could end early or late.
+- **The listen rule** (architecture A7). wickd listens only on loopback
+  (`127.0.0.0/8`, `::1`), a private RFC 1918 address held by a home interface
+  (`home_interfaces` in `wickd.json`, `br-wick` by default), or a
+  `100.64.0.0/10` address held by `tailscale0` (RFC 6598; internet providers
+  use the same range for carrier-grade NAT, so anywhere else it is the
+  internet side). An address on the uplink (an interface holding a default
+  road in the main table) is refused even when it is private: behind a hotel
+  or another router, that private network is someone else's. The rule is
+  checked when wickd starts; this page shows it for every address of the
+  machine.
+- **SSH** (the owner's remote shell, RFC 4253, port 22). Ubuntu's OpenSSH
+  listens on every address by default (`0.0.0.0:22` and `[::]:22`), the
+  uplink included. Keeping it off the uplink is a firewall rule, so it is the
+  gatekeeper job's work (docs/standard.md A-01, A-03).
+
+## The ways
+
+### wickd's own login
+
+Trade-off: one place for the pages, the API and MCP: one password, named
+agent tokens, logins in the journal; HTTPS and more than one user are not
+built yet.
+
+- Needs: `ss` and `ip` (`apt install iproute2`).
+- Reads: `ss -tulpnH` (what listens), `ip -j addr`,
+  `ip -j -4 route show table all` and `ip -j -6 route show table all` (which
+  interface holds which address, and which holds the road to the internet),
+  and `/etc/wick/wickd.json`, of which it keeps only `listen` and
+  `home_interfaces`. The file also holds the password and token hashes;
+  they are never kept, shown or sent to an agent.
+- Changes: nothing on the machine. The password, the tokens and the logins
+  are wickd's own; the forms on this page change them directly, with the
+  password asked again (they are not plans, because they change wickd and
+  not the router, and an agent can never ask for them).
+
+## What this page shows
+
+- **Where the admin pages may answer**: every address of the machine, its
+  interface (marked "uplink" when it holds the road to the internet), and
+  whether the listen rule allows the pages there, with the reason. Below it,
+  the home interfaces and listen addresses from `wickd.json`, and how to
+  reach the pages from outside (through Tailscale or another tunnel).
+- **SSH**: where it listens, a warning when it answers on the uplink, and
+  that blocking it there is the gatekeeper's work.
+- **What listens on this machine now**: every listening socket, with the
+  program when wickd may see it, and whether it answers on every network.
+- **HTTPS**: not built yet, and why the Tailscale path does not need it.
+- **Admin password**: whether one is set, and the form to change it; where
+  wickd listens now and why the rule allowed it; how long a login counts as
+  "just now".
+- **Agent tokens**: every token's name, first characters, scope and the time
+  it was made; a form to revoke one; a form to make one (shown once).
+- **Logins now**: every open login, where it came from, when it started,
+  how long it has been idle, whether it counts as "just now", and a button
+  to sign out everywhere. Below it, the newest login lines from the journal
+  (logins, wrong passwords, pauses).
+
+## Settings
+
+This job has no settings of its own, only one parameter, under Advanced
+details. The owner's forms below the facts are described after it.
+
+### Most listening programs listed
+
+The page lists at most this many listening sockets, so a machine running
+many services still shows a short page. Unit: sockets. Default 64, range 8
+to 1024.
+
+### Current password
+
+The password you log in with now. Asked every time the password changes,
+even right after a login (F-02).
+
+### New password
+
+At least 15 characters, up to 256; a few unrelated words make a good one.
+Common passwords and ones made of one repeated character are refused.
+
+### New password again
+
+The same new password, to catch a typo. If the two differ nothing changes.
+
+### Token to revoke
+
+The agent using that token can do nothing more from its next request on.
+The journal says which token was revoked, and from where.
+
+### Token name
+
+A name to know the token by, like the agent's: small letters, digits and
+`-`, up to 32 characters, starting with a letter or digit. Two tokens cannot
+share a name.
+
+### What it may do
+
+The token's scope. `read`: look only. `plan`: look and propose. `apply`:
+also apply low-impact plans it proposed, and keep or undo its own change.
+High-impact plans always wait for you, whatever the scope (D-07).
+
+### Your password
+
+Making a token is a high-impact change: the password is asked again.
+
+## Exactly what Apply does on the board
+
+The parameter is saved in `admin-access.json`; nothing runs on the machine.
+
+The owner's forms do this, each written in the journal with the address it
+came from:
+
+- **Change the password**: check the current password (counted like a
+  login attempt), check the new one, hash it with Argon2id and a fresh salt,
+  write it as `admin_password_hash` into `wickd.json` (atomically, mode
+  0600), use it at once, and end every other login.
+- **Make a token**: check your password, make 32 random bytes, hash them,
+  add `{"name", "id", "hash", "scope", "created"}` to `mcp_tokens` in
+  `wickd.json`, use it at once, and show the token once.
+- **Revoke**: remove that token from `mcp_tokens` and from memory.
+- **Sign out everywhere**: end every login, this browser's too.
+
+On the router itself, `wickd password` sets the password and
+`wickd token --name <name> --scope <scope>` makes a token, as before.
+
+## Safety notes
+
+- **An agent can never change any of this.** No MCP tool writes
+  `wickd.json`; the forms need a logged-in owner, a CSRF token and the
+  password.
+- **Nothing secret leaves the router through this page.** The page, the
+  JSON API and MCP show token names and first characters, never a hash; a
+  password field is never filled in; a new token is shown once and only its
+  hash is kept.
+- **Wrong passwords pause.** The password check on these forms counts like a
+  login: after a few wrong ones the address pauses, doubling each time.
+- **SSH on the uplink** is the one exposure on the board today; the
+  gatekeeper job closes it.
+- **Plain HTTP on the home network** is still open (O8): use the Tailscale
+  path from outside, and a strong Wi-Fi password at home.
+
+## Sources
+
+- NIST SP 800-63B, Digital Identity Guidelines: Authentication: https://pages.nist.gov/800-63-4/sp800-63b.html
+- RFC 9106, Argon2: https://www.rfc-editor.org/rfc/rfc9106.html
+- RFC 1918, private addresses; RFC 6598, shared address space: https://www.rfc-editor.org/rfc/rfc6598.html
+- OWASP ASVS 5.0, re-authentication (7.5): https://owasp.org/www-project-application-security-verification-standard/
+- MCP security best practices (tokens, sessions): https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices
+- Tailscale, how it works: https://tailscale.com/blog/how-tailscale-works

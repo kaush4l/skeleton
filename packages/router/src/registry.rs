@@ -10,11 +10,22 @@
 use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
-use crate::jobs::{address_pool, devices, road_map, wireless_network};
+use crate::jobs::{address_pool, admin_access, backup, devices, health_checks, road_map, schedules, software, system, wireless_network};
 
 /// Every built job, each with its ways, in the order the overview lists them.
 pub fn built() -> Vec<Concept> {
-    vec![wireless_network::concept(), address_pool::concept(), road_map::concept(), devices::concept()]
+    vec![
+        wireless_network::concept(),
+        address_pool::concept(),
+        road_map::concept(),
+        devices::concept(),
+        health_checks::concept(),
+        admin_access::concept(),
+        system::concept(),
+        software::concept(),
+        backup::concept(),
+        schedules::concept(),
+    ]
 }
 
 /// Jobs that are planned but not written yet. Plain title first, expert
@@ -67,12 +78,6 @@ pub const PLANNED: &[About] = &[
         "Spread traffic over several uplinks, and stop using one that fails.",
     ),
     About::planned(
-        "health-checks",
-        "Health checks",
-        "ping/TCP/HTTP/DNS probes with up/down rules",
-        "Repeated small tests that say whether a link or service is up.",
-    ),
-    About::planned(
         "hosting",
         "Hosting",
         "local services, reverse proxy, dynamic DNS",
@@ -80,24 +85,12 @@ pub const PLANNED: &[About] = &[
     ),
     About::planned("usage", "Usage", "bandwidth accounting", "How much each device or link sent and received."),
     About::planned(
-        "schedules",
-        "Schedules",
-        "cron, access-restriction times",
-        "Do something at set times (Wi-Fi off at night, a device off the internet at bedtime).",
-    ),
-    About::planned(
         "access-rules",
         "Access rules",
         "per-device internet access (MAC/IP rules)",
         "Which devices may use the internet, and when.",
     ),
     About::planned("diagnostics", "Diagnostics", "ping, traceroute, DNS lookup", "Tools to find out where a connection breaks."),
-    About::planned(
-        "system",
-        "System",
-        "hostname, time/NTP, status, logs, reboot",
-        "The router's own housekeeping: its name, the time, how it is feeling, what happened.",
-    ),
     About::planned(
         "guest-network",
         "Guest network",
@@ -109,24 +102,6 @@ pub const PLANNED: &[About] = &[
         "Next-generation addresses",
         "IPv6: router advertisements, SLAAC, DHCPv6, prefix delegation, ULA",
         "The newer, longer addresses, handed out to each home network and guarded like the old ones.",
-    ),
-    About::planned(
-        "software",
-        "Software and updates",
-        "OS package updates, missing programs, wick self-update",
-        "Take the fixes safely, install what a chosen way needs, and have a way back.",
-    ),
-    About::planned(
-        "backup",
-        "Backup",
-        "save, restore, factory reset",
-        "Keep a copy of the settings, put it back, or wipe everything before giving the router away.",
-    ),
-    About::planned(
-        "admin-access",
-        "Admin access",
-        "admin login, listen addresses, HTTPS, SSH, MCP tokens",
-        "Only the owner may change the router: a strong password, and a page that answers only at home.",
     ),
 ];
 

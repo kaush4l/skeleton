@@ -1,0 +1,632 @@
+//! The software job: which programs have fixes waiting, and installing them
+//! when the owner says so.
+//!
+//! In plain words: the router runs many programs, and the people who write
+//! them keep fixing mistakes, some of which would let a stranger in. This
+//! page lists the programs that have a newer, fixed version waiting, marks
+//! the ones that fix a security problem, says whether the router already
+//! takes security fixes by itself every day, and shows which version of
+//! wickd (this program) runs. When you choose programs and press Apply,
+//! the router fetches and installs the new versions. Nothing is upgraded
+//! by itself from this page, and an upgrade cannot be taken back here.
+//!
+//! This file is the **job**: settings, form, checks and page. One way does
+//! it, in its own file:
+//!
+//! - [`apt`]: Ubuntu's package tool, which checks the signature of every
+//!   package against the keys of the package servers.
+//!
+//! Expert terms: Debian/Ubuntu package management (apt, dpkg), package
+//! lists per suite (`noble-updates`, `noble-security`), automatic security
+//! updates (unattended-upgrades, `APT::Periodic` settings), repository
+//! signing keys (`Signed-By`, OpenPGP). The standard's criteria: M-06
+//! (update authenticity), M-07 (the installed version shown), D-07 (an
+//! upgrade is high impact, so an agent's waits for the owner).
+//!
+//! What is read: `apt list --upgradable`, Ubuntu's automatic-update switch
+//! file and its list of package servers, whether the automatic updates and
+//! wick's own background upgrade are running, and when the lists were last
+//! refreshed (see the way's file for the exact commands). The "what each
+//! way needs" part lists the needs every built job's ways declare, from the
+//! registry; it does not probe them (the server does, at start, and each
+//! job's own page shows what is missing).
+//!
+//! What Apply does: "Check for new versions now" runs `apt-get update` in
+//! the background (low impact: it downloads lists and installs nothing).
+//! "Packages to upgrade" or "Upgrade everything listed" runs
+//! `apt-get install --only-upgrade` for exactly those packages, in the
+//! background (high impact: programs are replaced and may restart). There
+//! is no undo for an upgrade: Undo and the end of the keep window do
+//! nothing to it, and the page and the guide say so before Apply. The
+//! requests are never stored: the settings file holds only the parameters.
+
+pub mod apt;
+
+use serde::{Deserialize, Serialize};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+
+use crate::journal::utc_timestamp;
+use crate::programs::apt::{is_package_name, Package, Source, LONGEST_PACKAGE_NAME};
+
+pub const ABOUT: wick_core::About = wick_core::About {
+    id: "software",
+    title: "Software and updates",
+    expert: "OS package updates (apt, unattended-upgrades), what each way needs, wickd's version",
+    summary: "Which programs have fixes waiting, and installing them when you say so.",
+    parameters: &[MOST_PER_UPGRADE, MOST_SHOWN],
+    guide: include_str!("../../../../../docs/manual/software.md"),
+    source: file!(),
+};
+
+pub const MOST_PER_UPGRADE: Parameter = Parameter {
+    key: "most_packages_per_upgrade",
+    label: "Most packages in one upgrade",
+    help: "How many packages one upgrade may replace. Fewer at a time make it easier to see which one caused a problem.",
+    unit: "packages",
+    default: 64,
+    min: 1,
+    max: 2_000,
+};
+
+pub const MOST_SHOWN: Parameter = Parameter {
+    key: "most_upgradable_shown",
+    label: "Most waiting packages listed",
+    help: "The page lists at most this many packages with a newer version; the rest are counted.",
+    unit: "packages",
+    default: 200,
+    min: 10,
+    max: 5_000,
+};
+
+pub struct Software;
+
+/// A Debian package name, checked (see [`is_package_name`]): it can never
+/// be an option or carry a second word onto a command line.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PackageName(String);
+
+impl PackageName {
+    pub fn parse(text: &str) -> Result<PackageName, String> {
+        if is_package_name(text) {
+            Ok(PackageName(text.to_string()))
+        } else {
+            Err(format!(
+                "\"{text}\" is not a package name (lower-case letters, digits, + - and ., 2 to {LONGEST_PACKAGE_NAME} characters, starting with a letter or digit)."
+            ))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for PackageName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for PackageName {
+    type Error = String;
+    fn try_from(text: String) -> Result<PackageName, String> {
+        PackageName::parse(&text)
+    }
+}
+
+impl From<PackageName> for String {
+    fn from(name: PackageName) -> String {
+        name.0
+    }
+}
+
+/// What the owner wants. Stored as `software.json`: only the parameters.
+/// The three requests are for one plan and are never stored, so a saved
+/// file can never ask for an upgrade again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Download fresh package lists now.
+    #[serde(skip)]
+    pub refresh: bool,
+    /// Upgrade every package that has a newer version waiting.
+    #[serde(skip)]
+    pub upgrade_all: bool,
+    /// Upgrade exactly these packages, in this order (line order).
+    #[serde(skip)]
+    pub upgrade: Vec<PackageName>,
+    #[serde(default)]
+    pub tuning: Tuning,
+}
+
+/// What the machine is doing, as this job sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// Packages with a newer version waiting; `None` when the list could not
+    /// be read.
+    pub upgradable: Option<Vec<Package>>,
+    /// Ubuntu's automatic updates: the lists are refreshed every day.
+    pub lists_daily: Option<bool>,
+    /// Ubuntu's automatic updates: security fixes install by themselves.
+    pub security_by_itself: Option<bool>,
+    /// The automatic-updates service is running.
+    pub automatic_running: Option<bool>,
+    /// wick's own background upgrade is still running (`None`: unknown).
+    pub upgrade_running: Option<bool>,
+    /// wick's own background list refresh is still running.
+    pub refresh_running: Option<bool>,
+    /// When the package lists last changed, seconds since 1970.
+    pub lists_changed: Option<u64>,
+    /// The package servers and the keys that sign them.
+    pub sources: Vec<Source>,
+    pub source: String,
+    pub notes: Vec<String>,
+}
+
+impl Seen {
+    fn waiting(&self) -> &[Package] {
+        self.upgradable.as_deref().unwrap_or_default()
+    }
+}
+
+impl Job for Software {
+    type Settings = Settings;
+    type Seen = Seen;
+
+    fn about(&self) -> wick_core::About {
+        ABOUT
+    }
+
+    fn page(&self, settings: &Settings, seen: &Seen) -> Node<Action> {
+        draw_page(settings, seen)
+    }
+
+    fn fields(&self, s: &Settings) -> Vec<Field> {
+        let most = usize::try_from(s.tuning.get(&MOST_PER_UPGRADE)).unwrap_or(0);
+        let mut fields = vec![
+            Field::new(
+                "refresh",
+                "Check for new versions now",
+                "apt-get update (in the background)",
+                "Download the newest lists of versions from Ubuntu's servers. Nothing is installed. Do this before choosing what to upgrade.",
+                FieldKind::Toggle,
+                "off",
+            ),
+            Field::new(
+                "upgrade_all",
+                "Upgrade everything listed",
+                "apt-get install --only-upgrade <every listed package>",
+                "Install the newer version of every package in the list above. Programs being replaced may restart.",
+                FieldKind::Toggle,
+                "off",
+            ),
+            Field::new(
+                "upgrade",
+                "Packages to upgrade",
+                "apt-get install --only-upgrade <package>",
+                "One package name per line, from the list above. Only packages that already have a newer version waiting can be chosen.",
+                FieldKind::Lines { example: "openssl".into(), max_lines: most },
+                "",
+            ),
+        ];
+        fields.extend(s.tuning.fields(ABOUT.parameters));
+        fields
+    }
+
+    fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        s.refresh = changes.get("refresh") == Some("on");
+        s.upgrade_all = changes.get("upgrade_all") == Some("on");
+        if let Some(lines) = changes.get("upgrade") {
+            s.upgrade.clear();
+            for (number, line) in lines.lines().enumerate() {
+                match PackageName::parse(line.trim()) {
+                    Ok(name) => s.upgrade.push(name),
+                    Err(why) => problems.push(Problem::about("upgrade", format!("Line {}: {why}", number + 1))),
+                }
+            }
+        }
+        s.tuning.apply(changes, ABOUT.parameters);
+        problems
+    }
+
+    fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
+        check_requests(settings, seen)
+    }
+
+    fn check_file(&self, settings: &Settings) -> Vec<Problem> {
+        settings.tuning.check(ABOUT.parameters)
+    }
+}
+
+/// The packages a plan would upgrade, in order: every waiting one, or the
+/// ones the owner listed.
+pub fn to_upgrade(s: &Settings, seen: &Seen) -> Vec<PackageName> {
+    if s.upgrade_all {
+        return seen.waiting().iter().filter_map(|p| PackageName::parse(&p.name).ok()).collect();
+    }
+    s.upgrade.clone()
+}
+
+fn check_requests(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let upgrading = s.upgrade_all || !s.upgrade.is_empty();
+    if !upgrading && !s.refresh {
+        return problems;
+    }
+    if upgrading && s.refresh {
+        problems.push(Problem::about(
+            "refresh",
+            "Check for new versions and upgrade in two goes: both need apt's lock, and an upgrade should use lists you have seen.",
+        ));
+    }
+    match (seen.upgrade_running, seen.refresh_running) {
+        (Some(true), _) => problems
+            .push(Problem::general("An upgrade started from this page is still running in the background; wait until it has finished.")),
+        (_, Some(true)) => {
+            problems.push(Problem::general("A check for new versions is still running in the background; wait until it has finished."))
+        }
+        (None, _) | (_, None) => problems
+            .push(Problem::general("Whether an earlier upgrade or check is still running could not be read, so nothing new is started.")),
+        _ => {}
+    }
+    if !upgrading {
+        return problems;
+    }
+    let Some(waiting) = &seen.upgradable else {
+        problems.push(Problem::about("upgrade", "The list of packages with a newer version could not be read, so none can be chosen."));
+        return problems;
+    };
+    if s.upgrade_all && waiting.is_empty() {
+        problems.push(Problem::about("upgrade_all", "No package has a newer version waiting. Check for new versions first."));
+    }
+    for (index, name) in s.upgrade.iter().enumerate() {
+        if s.upgrade[..index].contains(name) {
+            problems.push(Problem::about("upgrade", format!("Line {}: {name} is listed twice.", index + 1)));
+        } else if !waiting.iter().any(|p| p.name == name.as_str()) {
+            problems.push(Problem::about(
+                "upgrade",
+                format!(
+                    "Line {}: {name} has no newer version waiting (it is not in the list above). Check for new versions, or fix the name.",
+                    index + 1
+                ),
+            ));
+        }
+    }
+    let count = to_upgrade(s, seen).len();
+    let most = s.tuning.get(&MOST_PER_UPGRADE);
+    if i64::try_from(count).unwrap_or(i64::MAX) > most {
+        problems.push(Problem::about(
+            "upgrade",
+            format!("That is {count} packages; one upgrade may replace at most {most} (\"Most packages in one upgrade\"). Choose fewer."),
+        ));
+    }
+    problems
+}
+
+fn yes_no(value: Option<bool>, yes: &str, no: &str) -> String {
+    match value {
+        Some(true) => yes.to_string(),
+        Some(false) => no.to_string(),
+        None => "unknown".to_string(),
+    }
+}
+
+fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
+    Node::column(vec![updates_card(s, seen), wickd_card(), missing_card(), keys_card(seen), settings_card(seen)])
+}
+
+fn updates_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("updates")];
+    match &seen.upgradable {
+        None => {
+            card.push(Node::heading("Updates waiting"));
+            card.push(Node::row(vec![
+                Node::badge("could not read", Status::Warning),
+                Node::body("The list of waiting updates could not be read."),
+            ]));
+        }
+        Some(waiting) => {
+            let security = waiting.iter().filter(|p| p.security()).count();
+            card.push(Node::heading(format!("Updates waiting ({})", waiting.len())));
+            if waiting.is_empty() {
+                card.push(Node::row(vec![
+                    Node::badge("up to date", Status::Ok),
+                    Node::body("Every package is at the newest version in the lists."),
+                ]));
+            } else if security > 0 {
+                card.push(Node::row(vec![
+                    Node::badge(format!("{security} security fixes"), Status::Warning),
+                    Node::body("Some waiting versions fix security problems. Install them soon."),
+                ]));
+            }
+            let limit = usize::try_from(s.tuning.get(&MOST_SHOWN)).unwrap_or(0);
+            if !waiting.is_empty() {
+                card.push(upgradable_table(&waiting[..waiting.len().min(limit)]));
+            }
+            if waiting.len() > limit {
+                card.push(Node::muted(format!("{} more are not listed (see \"Most waiting packages listed\").", waiting.len() - limit)));
+            }
+        }
+    }
+    let refreshed = seen
+        .lists_changed
+        .and_then(|at| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(at)))
+        .map_or("unknown".to_string(), utc_timestamp);
+    card.push(Node::muted(format!("The lists of versions last changed at {refreshed} (UTC). The list above is only as new as they are.")));
+    for (running, says) in [
+        (seen.upgrade_running, "An upgrade started from this page is running in the background."),
+        (seen.refresh_running, "A check for new versions is running in the background."),
+    ] {
+        if running == Some(true) {
+            card.push(Node::row(vec![Node::badge("running", Status::Neutral), Node::body(says)]));
+        }
+    }
+    card.push(Node::heading("Security fixes by themselves"));
+    let automatic = match (seen.security_by_itself, seen.lists_daily) {
+        (Some(true), Some(true)) => Node::row(vec![
+            Node::badge("on", Status::Ok),
+            Node::body("Ubuntu checks every day and installs security fixes by itself (unattended-upgrades)."),
+        ]),
+        (Some(false), _) | (_, Some(false)) => Node::row(vec![
+            Node::badge("off", Status::Warning),
+            Node::body("Security fixes are not installed by themselves; only what you upgrade here is."),
+        ]),
+        _ => Node::row(vec![
+            Node::badge("unknown", Status::Warning),
+            Node::body("Whether security fixes install by themselves could not be read."),
+        ]),
+    };
+    card.push(automatic);
+    card.push(Node::muted(format!(
+        "Lists refreshed daily: {}. Security fixes installed daily: {}. Its service: {}.",
+        yes_no(seen.lists_daily, "yes", "no"),
+        yes_no(seen.security_by_itself, "yes", "no"),
+        yes_no(seen.automatic_running, "running", "not running")
+    )));
+    card.push(Node::muted(format!("Read from: {}.", seen.source)));
+    for note in &seen.notes {
+        card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
+    }
+    Node::card(card)
+}
+
+fn upgradable_table(packages: &[Package]) -> Node<Action> {
+    let columns = vec![
+        ColumnName::new("program", "package"),
+        ColumnName::new("now", "installed version"),
+        ColumnName::new("new", "candidate version"),
+        ColumnName::new("from", "suite"),
+        ColumnName::new("fixes", "kind"),
+    ];
+    let rows = packages
+        .iter()
+        .map(|p| {
+            let kind = if p.security() { Node::badge("security", Status::Warning) } else { Node::muted("other fixes") };
+            vec![
+                Node::code(p.name.clone()),
+                Node::muted(p.from.clone().unwrap_or_else(|| "-".into())),
+                Node::body(p.version.clone()),
+                Node::muted(p.suites.join(", ")),
+                kind,
+            ]
+        })
+        .collect();
+    Node::Table { columns, rows }
+}
+
+fn wickd_card() -> Node<Action> {
+    let build = if cfg!(debug_assertions) { "a development (debug) build" } else { "a release build" };
+    Node::card(vec![
+        Node::anchor("wickd"),
+        Node::heading("wickd, this program"),
+        Node::body(format!(
+            "Version {}, {build} for {} ({}).",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        )),
+        Node::row(vec![
+            Node::badge("updating it: later", Status::Neutral),
+            Node::body("wickd is not an Ubuntu package and cannot update itself yet: a release must be signed and checked before it is installed (standard M-05, M-06), and there is no signing key yet. Today a new wickd is copied onto the router by hand; the guide says how."),
+        ]),
+    ])
+}
+
+/// What every built job's ways need installed, from their declarations.
+fn missing_card() -> Node<Action> {
+    let mut rows = Vec::new();
+    for concept in crate::registry::built() {
+        let job = concept.about();
+        for way in concept.ways() {
+            for need in way.about.needs {
+                rows.push(vec![
+                    Node::body(job.title),
+                    Node::muted(way.about.title),
+                    Node::body(format!("{}: it {}", need.thing.shown(), need.why)),
+                    Node::code(need.install),
+                ]);
+            }
+        }
+    }
+    let columns = vec![
+        ColumnName::new("job", "job"),
+        ColumnName::new("way", "implementation"),
+        ColumnName::new("needs", "dependency"),
+        ColumnName::new("how to install it", "install command"),
+    ];
+    Node::card(vec![
+        Node::anchor("missing"),
+        Node::heading("What each way needs"),
+        Node::body("Every way of doing a job names the programs and files it needs. This list is read from those declarations; it does not test this machine."),
+        Node::Table { columns, rows },
+        Node::muted("Whether each one is installed here is shown on that job's own page, under \"How this job can be done\": wickd checks every need when it starts. Installing is done on the router itself, with the command shown."),
+    ])
+}
+
+fn keys_card(seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("repo-keys"), Node::heading("Where programs come from, and who signs them")];
+    if seen.sources.is_empty() {
+        card.push(Node::muted("No package servers were read from /etc/apt/sources.list.d/ubuntu.sources."));
+    } else {
+        let columns = vec![
+            ColumnName::new("server", "URIs"),
+            ColumnName::new("collections", "suites"),
+            ColumnName::new("parts", "components"),
+            ColumnName::new("signed by", "Signed-By key file"),
+        ];
+        let rows = seen
+            .sources
+            .iter()
+            .map(|source| {
+                let signed = if source.trusted {
+                    Node::badge("signatures NOT checked (Trusted: yes)", Status::Problem)
+                } else {
+                    match &source.signed_by {
+                        Some(key) => Node::code(key.clone()),
+                        None => Node::muted("the keys in /etc/apt/trusted.gpg.d"),
+                    }
+                };
+                let server = if source.enabled { source.uris.clone() } else { format!("{} (switched off)", source.uris) };
+                vec![Node::code(server), Node::body(source.suites.clone()), Node::muted(source.components.clone()), signed]
+            })
+            .collect();
+        card.push(Node::Table { columns, rows });
+    }
+    card.push(Node::muted(
+        "apt checks every downloaded list against the server's key before it trusts any version in it, and refuses lists whose signature does not match. Other files in /etc/apt/sources.list.d are not read here.",
+    ));
+    Node::card(card)
+}
+
+fn settings_card(seen: &Seen) -> Node<Action> {
+    let waiting = seen.waiting().len();
+    Node::card(vec![
+        Node::anchor("settings"),
+        Node::heading("Choosing what to upgrade"),
+        Node::body(format!(
+            "Nothing is upgraded by itself from this page. Below, check for new versions, then choose packages (or every one of the {waiting} listed). You see the plan before anything runs."
+        )),
+        Node::row(vec![
+            Node::badge("cannot be undone", Status::Warning),
+            Node::body("wickd cannot put an older version back: Undo and the keep window do nothing to an upgrade."),
+        ]),
+    ])
+}
+
+/// The concept: this job with its ways.
+pub fn concept() -> crate::concept::Concept {
+    crate::concept::Concept::new(Software).way(apt::Apt).build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package(name: &str, suites: &[&str]) -> Package {
+        Package {
+            name: name.into(),
+            suites: suites.iter().map(|s| s.to_string()).collect(),
+            version: "2.0".into(),
+            arch: "arm64".into(),
+            from: Some("1.0".into()),
+        }
+    }
+
+    fn seen() -> Seen {
+        Seen {
+            upgradable: Some(vec![package("openssl", &["noble-updates", "noble-security"]), package("systemd", &["noble-updates"])]),
+            upgrade_running: Some(false),
+            refresh_running: Some(false),
+            ..Seen::default()
+        }
+    }
+
+    fn asking(names: &[&str]) -> Settings {
+        let upgrade = names.iter().filter_map(|n| PackageName::parse(n).ok()).collect();
+        Settings { upgrade, ..Settings::default() }
+    }
+
+    fn says(problems: &[Problem]) -> String {
+        problems.iter().map(|p| p.says.as_str()).collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn nothing_asked_is_never_a_problem() {
+        assert!(check_requests(&Settings::default(), &Seen::default()).is_empty());
+    }
+
+    #[test]
+    fn a_package_without_a_newer_version_is_refused_with_its_line() {
+        assert!(says(&check_requests(&asking(&["openssl", "vim"]), &seen())).contains("Line 2: vim has no newer version waiting"));
+        assert!(check_requests(&asking(&["openssl"]), &seen()).is_empty());
+    }
+
+    #[test]
+    fn a_package_listed_twice_is_a_problem() {
+        assert!(says(&check_requests(&asking(&["openssl", "openssl"]), &seen())).contains("Line 2: openssl is listed twice"));
+    }
+
+    #[test]
+    fn checking_and_upgrading_at_once_is_refused() {
+        let s = Settings { refresh: true, ..asking(&["openssl"]) };
+        assert!(says(&check_requests(&s, &seen())).contains("in two goes"));
+    }
+
+    #[test]
+    fn nothing_new_starts_while_an_upgrade_runs() {
+        let busy = Seen { upgrade_running: Some(true), ..seen() };
+        assert!(says(&check_requests(&asking(&["openssl"]), &busy)).contains("still running"));
+        let refreshing = Seen { refresh_running: Some(true), ..seen() };
+        assert!(says(&check_requests(&Settings { refresh: true, ..Settings::default() }, &refreshing)).contains("still running"));
+    }
+
+    #[test]
+    fn when_nobody_can_tell_whether_an_upgrade_runs_nothing_starts() {
+        let unknown = Seen { upgrade_running: None, ..seen() };
+        assert!(says(&check_requests(&asking(&["openssl"]), &unknown)).contains("could not be read"));
+    }
+
+    #[test]
+    fn without_the_list_nothing_can_be_chosen() {
+        let blind = Seen { upgradable: None, ..seen() };
+        assert!(says(&check_requests(&asking(&["openssl"]), &blind)).contains("could not be read, so none can be chosen"));
+    }
+
+    #[test]
+    fn upgrading_everything_with_nothing_waiting_is_a_problem() {
+        let current = Seen { upgradable: Some(Vec::new()), ..seen() };
+        let s = Settings { upgrade_all: true, ..Settings::default() };
+        assert!(says(&check_requests(&s, &current)).contains("No package has a newer version waiting"));
+    }
+
+    #[test]
+    fn more_packages_than_the_parameter_allows_is_a_problem() {
+        let mut s = Settings { upgrade_all: true, ..Settings::default() };
+        s.tuning.set(&MOST_PER_UPGRADE, 1);
+        assert!(says(&check_requests(&s, &seen())).contains("at most 1"));
+    }
+
+    #[test]
+    fn upgrading_everything_means_every_listed_package_in_order() {
+        let s = Settings { upgrade_all: true, ..Settings::default() };
+        let names: Vec<String> = to_upgrade(&s, &seen()).iter().map(|n| n.to_string()).collect();
+        assert_eq!(names, ["openssl", "systemd"]);
+    }
+
+    #[test]
+    fn a_name_that_could_be_an_option_or_two_words_is_not_a_package_name() {
+        for bad in ["-y", "--allow-unauthenticated", "openssl vim", "openssl;reboot", "../x", "OpenSSL"] {
+            assert!(PackageName::parse(bad).is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<PackageName>("\"-o\"").is_err(), "a hand-edited file goes through the same check");
+    }
+
+    #[test]
+    fn the_requests_are_never_written_to_the_settings_file() {
+        let s = Settings { refresh: true, upgrade_all: true, ..asking(&["openssl"]) };
+        let text = serde_json::to_string(&s).unwrap_or_default();
+        assert_eq!(text, "{\"tuning\":{}}");
+    }
+}

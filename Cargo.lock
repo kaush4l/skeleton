@@ -1075,6 +1075,7 @@ version = "0.1.0"
 dependencies = [
  "actix-web",
  "argon2",
+ "blake2",
  "serde",
  "serde_json",
  "wick-core",

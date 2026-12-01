@@ -19,6 +19,8 @@
 //! - [`programs`]: readers for what `ip`, `iw`, `nmcli`, `hostapd_cli` and
 //!   dnsmasq print, tested against outputs recorded on the board.
 //! - [`layout`]: menus as data (DD-WRT tabs, OpenWrt side menu, simple).
+//! - [`probe`]: the small network tests health checks ask the machine to
+//!   do itself (TCP connect, HTTP status, DNS question).
 //! - [`net`], [`files`]: small helpers (address ranges, MAC addresses,
 //!   interface names; writing files atomically).
 //!
@@ -34,6 +36,7 @@ pub mod layout;
 pub mod linux;
 pub mod machine;
 pub mod net;
+pub mod probe;
 pub mod programs;
 pub mod registry;
 pub mod simulated;

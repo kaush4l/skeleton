@@ -24,6 +24,19 @@
 //! is removed. So a flood of lines (wrong passwords from a stranger, say)
 //! can fill neither the disk nor the undo record's folder, and the newest
 //! history is always kept.
+//!
+//! **Tamper evidence** (docs/standard.md E-10, architecture O7). When a
+//! [`Chain`] is handed in ([`Journal::with_chain`]), every line ends with
+//! ` #` and a 64-hex-digit hash of the line before it and this line's own
+//! text: `h(n) = chain(h(n-1), text(n))`. Editing, removing or reordering a
+//! line breaks every hash after it, and [`verify`] finds the first broken
+//! line. The chain runs on across put-aside files, and a restart picks it up
+//! from the newest line. What a chain cannot show: lines cut off the end
+//! (the newest), or a whole file rewritten by someone who also rewrites
+//! every hash after it; so the page shows the newest hash (the chain's
+//! head), which the owner can write down. The hash itself is computed by the
+//! caller (the server uses BLAKE2b-256): this package depends on serde
+//! alone, so it takes the function, not a hashing crate.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -64,10 +77,24 @@ pub const JOURNAL_KEPT: Parameter = Parameter {
     max: 32,
 };
 
+/// Hashes the chain's previous head and one line's text into the next
+/// head: 64 lower-case hex digits.
+pub type Chain = fn(previous: &str, text: &str) -> String;
+
+/// The head the very first chained line starts from.
+pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The length of a chain hash in hex digits.
+const HASH_HEX: usize = 64;
+
 /// Where journal lines go.
 pub struct Journal {
     target: Target,
     clock: fn() -> SystemTime,
+    /// The hash function, when lines are chained.
+    chain: Option<Chain>,
+    /// The newest line's hash.
+    head: String,
 }
 
 enum Target {
@@ -84,12 +111,34 @@ impl Journal {
     /// A journal kept in a file, appended to, readable by its owner only,
     /// rotated at `most` bytes with `kept` old files kept.
     pub fn in_file(path: PathBuf, most: u64, kept: u32) -> Journal {
-        Journal { target: Target::File { path, most, kept }, clock: SystemTime::now }
+        Journal { target: Target::File { path, most, kept }, clock: SystemTime::now, chain: None, head: GENESIS.to_string() }
     }
 
     /// A journal kept in memory.
     pub fn in_memory() -> Journal {
-        Journal { target: Target::Memory(Vec::new()), clock: SystemTime::now }
+        Journal { target: Target::Memory(Vec::new()), clock: SystemTime::now, chain: None, head: GENESIS.to_string() }
+    }
+
+    /// Chain every line from now on with `chain`, carrying on from the
+    /// newest chained line already written (or from [`GENESIS`]).
+    pub fn with_chain(mut self, chain: Chain) -> Journal {
+        self.chain = Some(chain);
+        self.head = self.recent(1).first().and_then(|line| split_hash(line).1).unwrap_or(GENESIS).to_string();
+        self
+    }
+
+    /// The newest line's hash (the chain's head), when lines are chained.
+    pub fn head(&self) -> Option<&str> {
+        self.chain.map(|_| self.head.as_str())
+    }
+
+    /// The journal's files, oldest first (the put-aside ones, then the
+    /// current one); empty for a journal in memory.
+    pub fn files(&self) -> Vec<PathBuf> {
+        match &self.target {
+            Target::File { path, kept, .. } => (1..=*kept).rev().map(|n| numbered(path, n)).chain([path.clone()]).collect(),
+            Target::Memory(_) => Vec::new(),
+        }
     }
 
     /// Use another clock (tests use a fixed one).
@@ -106,10 +155,21 @@ impl Journal {
         }
     }
 
-    /// Write one line: the time, the plan, what happened.
+    /// Write one line: the time, the plan, what happened (and, when
+    /// chained, the hash).
     pub fn note(&mut self, plan: &str, what: &str) -> Result<(), String> {
-        let line = format!("{} {} {}", utc_timestamp((self.clock)()), one_line(plan), one_line(what));
-        let line: String = line.chars().take(LONGEST_LINE).collect();
+        let text = format!("{} {} {}", utc_timestamp((self.clock)()), one_line(plan), one_line(what));
+        let room = if self.chain.is_some() { LONGEST_LINE - HASH_HEX - 2 } else { LONGEST_LINE };
+        let text: String = text.chars().take(room).collect();
+        let line = match self.chain {
+            Some(chain) => {
+                let hash = chain(&self.head, &text);
+                let line = format!("{text} #{hash}");
+                self.head = hash;
+                line
+            }
+            None => text,
+        };
         match &mut self.target {
             Target::Memory(lines) => {
                 lines.push(line);
@@ -133,6 +193,71 @@ impl Journal {
     }
 }
 
+/// A chained line's text and its hash: `("<text>", Some("<64 hex>"))`, or
+/// the whole line and `None` when it carries no hash.
+pub fn split_hash(line: &str) -> (&str, Option<&str>) {
+    match line.rsplit_once(" #") {
+        Some((text, hash)) if hash.len() == HASH_HEX && hash.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) => {
+            (text, Some(hash))
+        }
+        _ => (line, None),
+    }
+}
+
+/// What [`verify`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verified {
+    /// Chained lines whose hash matched.
+    pub checked: usize,
+    /// Lines with no hash (written before the chain started).
+    pub unchained: usize,
+    /// The first line that does not follow from the one before it: its
+    /// number (1 = the oldest line given) and why.
+    pub broken: Option<(usize, String)>,
+    /// The newest good hash.
+    pub head: String,
+}
+
+/// Walk lines oldest first and check every hash. The first chained line is
+/// taken as it is (the lines before it were put aside and dropped); every
+/// later one must follow from the one before it. An unchained line after a
+/// chained one is a break too: someone wrote it without the hash.
+pub fn verify(lines: &[&str], chain: Chain) -> Verified {
+    let mut found = Verified { head: GENESIS.to_string(), ..Verified::default() };
+    let mut started = false;
+    for (index, line) in lines.iter().enumerate() {
+        let (text, hash) = split_hash(line);
+        match (hash, started) {
+            (None, false) => found.unchained += 1,
+            (None, true) => {
+                found.broken = Some((index + 1, "this line has no hash, but the lines before it do".into()));
+                return found;
+            }
+            (Some(hash), false) => {
+                started = true;
+                found.checked += 1;
+                found.head = hash.to_string();
+            }
+            (Some(hash), true) => {
+                if chain(&found.head, text) != hash {
+                    found.broken = Some((index + 1, "its hash does not follow from the line before it".into()));
+                    return found;
+                }
+                found.checked += 1;
+                found.head = hash.to_string();
+            }
+        }
+    }
+    found
+}
+
+/// `journal.log.<n>`.
+fn numbered(path: &Path, n: u32) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{n}"));
+    PathBuf::from(name)
+}
+
 /// When one more line would take the file past `most` bytes, put it aside
 /// as `<name>.1` (moving `.1` to `.2` and so on, dropping the oldest).
 fn rotate_if_full(path: &Path, most: u64, kept: u32, adding: usize) -> Result<(), String> {
@@ -140,11 +265,7 @@ fn rotate_if_full(path: &Path, most: u64, kept: u32, adding: usize) -> Result<()
     if size == 0 || size.saturating_add(u64::try_from(adding).unwrap_or(u64::MAX)) < most {
         return Ok(());
     }
-    let old = |n: u32| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(format!(".{n}"));
-        PathBuf::from(name)
-    };
+    let old = |n: u32| numbered(path, n);
     let _ = fs::remove_file(old(kept));
     for n in (1..kept).rev() {
         let _ = fs::rename(old(n), old(n + 1));
@@ -232,6 +353,75 @@ mod tests {
         let mut journal = Journal::in_memory().with_clock(board_time);
         assert!(journal.note("p-3", "kept").is_ok());
         assert_eq!(journal.recent(10), ["2026-12-01T00:35:57Z p-3 kept"]);
+    }
+
+    /// A stand-in hash for tests (not cryptographic): the server hands in
+    /// BLAKE2b-256. 64 hex digits, so lines look like the real thing.
+    fn toy_chain(previous: &str, text: &str) -> String {
+        let mut sum: u64 = 1469598103934665603;
+        for byte in previous.bytes().chain(text.bytes()) {
+            sum = (sum ^ u64::from(byte)).wrapping_mul(1099511628211);
+        }
+        format!("{sum:016x}").repeat(4)
+    }
+
+    #[test]
+    fn chained_lines_end_with_a_hash_that_follows_from_the_line_before() {
+        let mut journal = Journal::in_memory().with_clock(board_time).with_chain(toy_chain);
+        for what in ["apply", "kept", "wickd started"] {
+            assert!(journal.note("p-1", what).is_ok());
+        }
+        let lines = journal.recent(10);
+        assert!(lines.iter().all(|l| split_hash(l).1.is_some()));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let found = verify(&refs, toy_chain);
+        assert_eq!((found.checked, found.broken.clone()), (3, None));
+        assert_eq!(journal.head(), Some(found.head.as_str()));
+    }
+
+    #[test]
+    fn an_edited_or_removed_line_breaks_the_chain_where_it_happened() {
+        let mut journal = Journal::in_memory().with_clock(board_time).with_chain(toy_chain);
+        for n in 0..5 {
+            assert!(journal.note("p-1", &format!("line {n}")).is_ok());
+        }
+        let mut lines = journal.recent(10);
+        lines[2] = lines[2].replace("line 2", "line 9");
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(verify(&refs, toy_chain).broken.map(|(n, _)| n), Some(3));
+        let mut lines = journal.recent(10);
+        lines.remove(1);
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(verify(&refs, toy_chain).broken.map(|(n, _)| n), Some(2));
+    }
+
+    #[test]
+    fn a_restarted_journal_carries_the_chain_on_from_its_newest_line() {
+        let path = std::env::temp_dir().join(format!("wick-journal-chain-{}.log", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let mut first = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time).with_chain(toy_chain);
+        assert!(first.note("-", "before").is_ok());
+        let mut again = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time).with_chain(toy_chain);
+        assert_eq!(again.head(), first.head());
+        assert!(again.note("-", "after").is_ok());
+        let lines = again.recent(10);
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(
+            verify(&refs, toy_chain),
+            Verified { checked: 2, unchained: 0, broken: None, head: again.head().unwrap_or_default().into() }
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_forged_hash_inside_a_note_is_not_taken_for_the_lines_own() {
+        let mut journal = Journal::in_memory().with_clock(board_time).with_chain(toy_chain);
+        let forged = format!("wrong password from x #{}", "a".repeat(64));
+        assert!(journal.note("-", &forged).is_ok());
+        assert!(journal.note("-", "next").is_ok());
+        let lines = journal.recent(10);
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(verify(&refs, toy_chain).broken, None);
     }
 
     #[test]

@@ -1,0 +1,2 @@
+# synthetic: what `timedatectl show -p NTPSynchronized --value` prints, taken from the NTPSynchronized=yes line of timedatectl.txt (recorded); this exact command was not recorded
+yes

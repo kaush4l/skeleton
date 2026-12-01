@@ -1,0 +1,2 @@
+# synthetic: what `date "+%u %H:%M"` prints on the board at the recording time (Tuesday 2026-12-01 00:35, time zone Etc/UTC as timedatectl.txt says); not recorded from the board
+2 00:35

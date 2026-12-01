@@ -45,7 +45,7 @@
 
 use serde::Serialize;
 
-use crate::job::{Look, WayAbout};
+use crate::job::{Look, ProbeKind, WayAbout};
 use crate::plan::{Command, Impact, Plan, Problem};
 
 /// This file, for the lifecycle view.
@@ -58,6 +58,10 @@ pub enum Allow {
     Program { program: &'static str, args: &'static [&'static str] },
     /// The file at `path` (a `*` stands for one name).
     File { path: &'static str },
+    /// Send this kind of small network test ([`crate::Probe`]) to any target
+    /// the job's checked settings name. Only for reading: a probe changes
+    /// nothing, so it is never a [`Change`].
+    Probe(ProbeKind),
 }
 
 impl Allow {
@@ -66,21 +70,31 @@ impl Allow {
         match self {
             Allow::Program { program, args } => std::iter::once(*program).chain(args.iter().copied()).collect::<Vec<_>>().join(" "),
             Allow::File { path } => path.to_string(),
+            Allow::Probe(kind) => format!("probe {}", probe_word(*kind)),
         }
     }
 
     fn allows_program(&self, program: &str, given: &[String]) -> bool {
         match self {
             Allow::Program { program: allowed, args } => *allowed == program && args_match(args, given),
-            Allow::File { .. } => false,
+            Allow::File { .. } | Allow::Probe(_) => false,
         }
     }
 
     fn allows_file(&self, path: &str) -> bool {
         match self {
             Allow::File { path: pattern } => path_matches(pattern, path),
-            Allow::Program { .. } => false,
+            Allow::Program { .. } | Allow::Probe(_) => false,
         }
+    }
+}
+
+/// `tcp`, `http`, `dns`: how a probe kind is written in a declaration.
+fn probe_word(kind: ProbeKind) -> &'static str {
+    match kind {
+        ProbeKind::Tcp => "tcp",
+        ProbeKind::Http => "http",
+        ProbeKind::Dns => "dns",
     }
 }
 
@@ -158,6 +172,7 @@ pub fn check_look(about: &WayAbout, look: &Look) -> Result<(), String> {
         Look::File { path } => {
             plain_path(path) && (about.reads.iter().any(|a| a.allows_file(path)) || about.changes.iter().any(|c| c.allow.allows_file(path)))
         }
+        Look::Probe(probe) => probe.well_formed() && about.reads.contains(&Allow::Probe(probe.kind())),
     };
     if allowed {
         Ok(())
@@ -330,6 +345,17 @@ mod tests {
         assert!(check_command(&ABOUT, &sneaky).is_err());
         let sneaky = Command::program("nmcli", &["connection", "modify", "wick-lan", "ipv4.shared-dhcp-range", "--help"]);
         assert!(check_command(&ABOUT, &sneaky).is_err());
+    }
+
+    #[test]
+    fn a_probe_may_go_out_only_when_its_kind_is_declared_and_its_target_is_well_formed() {
+        let way = WayAbout { reads: &[Allow::Probe(ProbeKind::Tcp)], ..ABOUT };
+        let at = |text: &str| text.parse().unwrap_or_else(|_| std::net::SocketAddr::from(([0, 0, 0, 0], 0)));
+        assert!(check_look(&way, &Look::Probe(crate::Probe::Tcp { address: at("10.77.0.1:53"), timeout_ms: 4000 })).is_ok());
+        assert!(check_look(&way, &Look::Probe(crate::Probe::Tcp { address: at("0.0.0.0:53"), timeout_ms: 4000 })).is_err());
+        let dns = crate::Probe::Dns { server: at("1.1.1.1:53"), name: "example.com".into(), timeout_ms: 4000 };
+        assert!(check_look(&way, &Look::Probe(dns)).is_err(), "dns was not declared");
+        assert_eq!(Allow::Probe(ProbeKind::Http).shown(), "probe http");
     }
 
     #[test]

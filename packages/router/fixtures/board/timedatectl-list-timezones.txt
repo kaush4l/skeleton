@@ -1,0 +1,13 @@
+# synthetic: a short excerpt of `timedatectl list-timezones` (Ubuntu 24.04 lists about 600 zones; recording the whole list adds nothing for the tests)
+Africa/Abidjan
+America/Los_Angeles
+America/New_York
+America/Sao_Paulo
+Asia/Kolkata
+Asia/Tokyo
+Australia/Sydney
+Etc/GMT+5
+Etc/UTC
+Europe/Berlin
+Europe/London
+UTC

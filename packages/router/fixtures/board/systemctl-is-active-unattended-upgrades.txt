@@ -1,0 +1,2 @@
+# synthetic: written by hand; `systemctl is-active unattended-upgrades.service` prints one word, "active" when Ubuntu's automatic updates are on (not recorded on the board).
+active

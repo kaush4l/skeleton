@@ -201,12 +201,14 @@ file, never on a command line.
 
 ### 7. Health checks
 
-A background tick runs each **health check** (ping, TCP connect, HTTP status, DNS
-lookup) on its interval, for an uplink or any local service. The rule that turns
-samples into up/down is pure core code: "down after 3 failures in a row, up after 2
-successes" (the same idea as OpenWrt's mwan3 and watchcat), with the thresholds as
-parameters. Load balancing will read the uplink checks to take a failing uplink out
-of the mix. (The rule is built; the health-checks job is not yet.)
+A background tick runs each armed **health check** (TCP connect, HTTP status and DNS
+question done by the machine itself as **probes**; `ping`, bound to an uplink with
+`-I`; `systemctl is-active` for local services) when it is due, and sleeps in between.
+The rule that turns results into up/down is pure core code: "down after 3 failures in a
+row, up after 2 successes" (the same idea as OpenWrt's mwan3 and watchcat), with the
+thresholds as parameters. The results go to `/var/lib/wick/health/state.json` through
+the machine, where load balancing reads them (A23). The checks only watch; recovery
+actions are later.
 
 ### 8. MCP
 
@@ -257,7 +259,7 @@ flood cannot use up the agent's calls.
 | A10 | Machine seam with two adapters: Linux and simulated (fixtures recorded from the board) | testability; two adapters make the seam real |
 | A11 | Code reads like a book: each file opens with what it does in plain words; plain names with the expert term beside them | owner 2026-11-30, "even a 10 year old reading the code should be able to make out what the file is doing" |
 | A12 | Pure-Rust dependencies only, so one `cargo build --target aarch64-unknown-linux-musl` makes a static binary for the board, under the dependency rule of A13 | the board has no Rust toolchain; owner 2026-11-30 |
-| A13 | "0 dependencies apart from serde": core depends on serde alone; the router package adds serde_json (serde's own JSON crate, to read `ip -j`); the server adds actix-web (every default feature off: no C code, no TLS, no macros) and argon2. Reputable community crates are allowed when each is justified. Settings, layouts and `wickd.json` are JSON, so no TOML crate. Measured with `cargo tree -e normal`: wick-core 8 crates, wick-router 13, wickd 116 | owner 2026-11-30, "This project I think will be 0 dependencies apart from serde, giving the ability to be the lightest and fastest"; then "they are the core ... there are reputable ones" |
+| A13 | "0 dependencies apart from serde": core depends on serde alone; the router package adds serde_json (serde's own JSON crate, to read `ip -j`); the server adds actix-web (every default feature off: no C code, no TLS, no macros) and argon2 (and names blake2, argon2's own hash, for the journal chain, O7: no new crate). Reputable community crates are allowed when each is justified. Settings, layouts and `wickd.json` are JSON, so no TOML crate. Measured with `cargo tree -e normal`: wick-core 8 crates, wick-router 13, wickd 116 | owner 2026-11-30, "This project I think will be 0 dependencies apart from serde, giving the ability to be the lightest and fastest"; then "they are the core ... there are reputable ones" |
 | A14 | Job vs way: a job (settings, checks, page, guide) is written once; each way (needs, allowances, look, plan) is one file, with its own settings and facts in its own types (`Way::Own`, `Way::Facts`), so the job's types never name a way and a new way is a new file plus one `.way(...)`. The wireless network and the address pool have two ways each, so the seam is real | owner 2026-11-30, "features are the jobs, are to solve an issue. And the solution also have alternative implementations"; round 1 judging (CD-01) |
 | A15 | No magic numbers: every tunable is a named parameter with plain help, unit, default and range, shown under "Advanced details" and changed through the lifecycle (job parameters) or `wickd.json` (server parameters) | owner 2026-11-30, "code is a trust machine. So everyone should be able to read it. And we make it customizable" |
 | A16 | Each way declares, as data, the programs (with the exact shape of their arguments) and files it may read and change, and what it needs installed. Core and both machines refuse anything undeclared; needs are probed at start; each page prints the declaration | owner 2026-11-30 |
@@ -282,10 +284,10 @@ flood cannot use up the agent's calls.
 | O4 | Bandwidth per device: nft counters vs conntrack accounting | nft counters per address (no new package) |
 | O5 | Final look and interaction | after parity, a design pass using Google's web design guidance (owner 2026-11-30) |
 | O6 | Switching a job from one way to another | refused today with a plain problem; needs handover plans (stop one program, start the other) |
-| O7 | Tamper evidence for the journal | a hash chain over lines (docs/standard.md E-10); today it is append-only and line-safe but not chained |
+| O7 | Tamper evidence for the journal | Built in batch 4: every line ends with a BLAKE2b-256 hash chaining it to the one before (`journal.rs` takes the hash function; the server supplies it from `blake2`, which argon2 already brings in, so no new crate); the System page checks the chain over every kept file and shows its head. Open: anchoring the head off the box (a chain cannot show lines cut off the end) |
 | O8 | TLS for the admin page on the home network | docs/standard.md C-11; today plain HTTP on private addresses only |
-| O9 | Re-authentication before high-impact actions on the page | docs/standard.md C-12 |
-| O10 | A password-change page, and listing and revoking MCP tokens | docs/standard.md D-03; today `wickd password` and `wickd token` on the router |
+| O9 | Re-authentication before high-impact actions on the page | Built in batch 4: Apply or Approve of a high-impact plan from a page asks for the password again unless the login is within `reauth_window_minutes` (5); a new password and a new token always ask. A second factor is open |
+| O10 | A password-change page, and listing and revoking MCP tokens | Built in batch 4 (Admin access): password change with the current password, named tokens with a scope each, listed and revocable at once, sign-out-everywhere. Token expiry is open: it would trust a clock the board only has after NTP sync |
 | O11 | ~~A settings file that cannot be saved after Keep~~ | Decided (round 1, CD-08): Keep undoes the change instead, and the old settings stay |
 | O12 | Firewall input rules for the admin ports | docs/standard.md A-01; today the only guard is the listen address (A7), until the gatekeeper job exists |
 | O13 | Ideas from the owner's reference `bidhata/untangled` (ideas only; its GPL code is not copied) | a "network doctor" check page, and a network map |

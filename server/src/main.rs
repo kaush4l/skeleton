@@ -21,26 +21,36 @@
 //!    [`api`] (JSON) or [`mcp`] (agents; text drawn by [`text`]) answer,
 //!    always through the lifecycle. [`places`] lists where each stage of a
 //!    change happens in the code, for the lifecycle page.
-//! 8. One background task ticks once a second ([`tick_forever`]), so a
-//!    change nobody kept is undone on time.
+//! 8. Two background tasks, each asleep between its ticks: the keep tick,
+//!    once a second ([`tick_forever`]), so a change nobody kept is undone
+//!    on time and a due timetable line runs ([`schedule`]); and the
+//!    [`health`] tick, when an armed health check is due.
+//!
+//! The owner's own forms (password, agent tokens, signing out everywhere)
+//! are in [`account`].
 
+mod account;
 mod api;
 mod cli;
 mod config;
 mod guard;
+mod health;
 mod html;
 mod lifecycle;
 mod listen;
 mod mcp;
 mod pages;
 mod places;
+mod schedule;
 mod secrets;
 mod text;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+
 use std::time::{Duration, Instant};
+use wick_router::jobs::health_checks::Monitor;
 
 use actix_web::{middleware, web, App, HttpServer};
 use wick_core::{Parameter, KEEP_WINDOW};
@@ -53,8 +63,8 @@ use wick_router::simulated::Simulated;
 use wick_router::{files, registry};
 
 use cli::{Command, MachineKind, Serve};
-use config::{Config, Mode, Scope};
-use guard::{Guard, Limits, Slots};
+use config::{Config, Mode, Scope, TokenEntry};
+use guard::{Guard, Limits, Slots, Token, FIRST_TOKEN, TOKEN_ID_LENGTH};
 use lifecycle::{Lifecycle, Rules};
 
 /// This file, for the lifecycle view.
@@ -73,8 +83,16 @@ pub struct Wick {
     started: Instant,
     css: String,
     default_layout: String,
-    agent_scope: Scope,
     tuning: wick_core::Tuning,
+    /// The settings folder (`wickd.json` is rewritten here by the owner's
+    /// forms).
+    settings: PathBuf,
+    /// Where wickd listens, and why the listen rule allowed each address.
+    listening: Vec<(String, String)>,
+    /// The health checks' running tally (the health tick's memory).
+    health: Mutex<Monitor>,
+    /// The schedules runner's memory between ticks.
+    clock: Mutex<schedule::Runner>,
 }
 
 impl Wick {
@@ -101,7 +119,7 @@ fn main() {
             Ok(())
         }
         Ok(Command::Password { settings }) => set_password(&settings_folder(settings, MachineKind::Linux)),
-        Ok(Command::Token { settings, scope }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope),
+        Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name),
         Ok(Command::Serve(serve)) => serve_forever(serve),
         Err(why) => Err(why),
     };
@@ -132,11 +150,24 @@ fn set_password(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn make_token(folder: &Path, scope: &str) -> Result<(), String> {
+/// Add a named token to `wickd.json` (the Admin access page does the same
+/// while wickd runs).
+fn make_token(folder: &Path, scope: &str, name: &str) -> Result<(), String> {
+    if let Some(problem) = config::token_name_problem(name) {
+        return Err(problem);
+    }
+    let scope = Scope::from_word(scope).ok_or("The scope is read, plan or apply.")?;
+    let mut tokens = Config::load(folder)?.mcp_tokens;
+    if tokens.iter().any(|t| t.name == name) {
+        return Err(format!("There is already a token called {name}; revoke it on the Admin access page, or choose another name."));
+    }
     let token = secrets::token()?;
-    config::set_key(folder, "mcp_token_hash", serde_json::Value::String(secrets::hash(&token)?))?;
-    let path = config::set_key(folder, "mcp_scope", serde_json::Value::String(scope.to_string()))?;
-    println!("New MCP token (shown only now; only its hash is kept in {}):\n{token}", path.display());
+    let id = token.get(..TOKEN_ID_LENGTH).unwrap_or_default().to_string();
+    let created = wick_router::journal::utc_timestamp(std::time::SystemTime::now());
+    tokens.push(TokenEntry { name: name.to_string(), id, hash: secrets::hash(&token)?, scope, created });
+    let value = serde_json::to_value(&tokens).map_err(|e| format!("Could not write the tokens: {e}."))?;
+    let path = config::set_key(folder, "mcp_tokens", value)?;
+    println!("New MCP token {name} (scope {}; shown only now; only its hash is kept in {}):\n{token}", scope.word(), path.display());
     println!("Agents send it as: Authorization: Bearer <token>. Restart wickd to use it.");
     Ok(())
 }
@@ -164,8 +195,10 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         MachineKind::Linux => Box::new(Linux::new(config.privilege.clone(), seconds(&TIME_LIMIT), answer_limit, state.join("staging"))?),
         MachineKind::Simulated => Box::new(Simulated::new()),
     };
-    let connections = listen::Connections::read(machine.as_ref());
+    let connections = listen::read(machine.as_ref());
     let listen = listen_addresses(&serve, &config, connections.as_ref())?;
+    let listening =
+        listen.iter().map(|a| (a.to_string(), listen::why_allowed(a.ip(), &config.home_interfaces, connections.as_ref()))).collect();
     let layouts = load_layouts(&settings)?;
     let default_layout = config.layout.clone().filter(|id| layouts.iter().any(|l| &l.id == id)).unwrap_or_else(|| "tabs".into());
     let rules = Rules {
@@ -174,17 +207,19 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         plan_lifetime: seconds(&config::PLAN_LIFETIME) * 60,
         most_plans: count(&config::MOST_PLANS),
         look_cache: seconds(&config::LOOK_CACHE),
-        agent_scope: config.mcp_scope,
         agent_autonomy: config.mcp_autonomy,
         agent_pause: seconds(&config::AGENT_PAUSE),
     };
     let journal_most = u64::try_from(bytes_from_kib(get(&JOURNAL_MOST))).unwrap_or(u64::MAX);
-    let journal = Journal::in_file(state.join("journal.log"), journal_most, u32::try_from(get(&JOURNAL_KEPT)).unwrap_or(1));
+    let journal = Journal::in_file(state.join("journal.log"), journal_most, u32::try_from(get(&JOURNAL_KEPT)).unwrap_or(1))
+        .with_chain(secrets::chain);
     let pending = Pending::in_file(state.join("pending-apply.json"), answer_limit);
-    let life = Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?;
+    let mut life = Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?;
+    life.keep_approvals_in(state.join("schedule-approvals.json"));
     let limits = Limits {
         idle: seconds(&config::SESSION_IDLE) * 60,
         longest: seconds(&config::SESSION_LONGEST) * 3600,
+        fresh: seconds(&config::REAUTH_WINDOW) * 60,
         most_sessions: count(&config::MOST_SESSIONS),
         tries: u32::try_from(get(&config::LOGIN_TRIES)).unwrap_or(u32::MAX),
         pause: seconds(&config::LOGIN_PAUSE),
@@ -192,16 +227,18 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         attempts_per_minute: u32::try_from(get(&config::LOGIN_ATTEMPTS_ALL)).unwrap_or(u32::MAX),
         mcp_per_minute: u32::try_from(get(&config::MCP_CALLS)).unwrap_or(u32::MAX),
     };
-    let guard =
-        Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), config.mcp_token_hash.clone(), serve.dev, limits)?;
+    let guard = Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), tokens(&config), serve.dev, limits)?;
     let wick = web::Data::new(Wick {
         life: Mutex::new(life),
         guard,
         started: Instant::now(),
         css: html::stylesheet(),
         default_layout,
-        agent_scope: config.mcp_scope,
         tuning: config.tuning.clone(),
+        settings: settings.clone(),
+        listening,
+        health: health::new_monitor(),
+        clock: Mutex::new(schedule::Runner::default()),
     });
     let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
     let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS));
@@ -211,6 +248,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         (seconds(&config::REQUEST_TIMEOUT), seconds(&config::DISCONNECT_TIMEOUT), seconds(&config::KEEP_ALIVE));
     actix_web::rt::System::new().block_on(async move {
         actix_web::rt::spawn(tick_forever(wick.clone()));
+        actix_web::rt::spawn(health::health_forever(wick.clone()));
         let shared = wick.clone();
         let mut server = HttpServer::new(move || {
             App::new()
@@ -219,6 +257,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
                 .app_data(web::PayloadConfig::new(request_limit))
                 .wrap(middleware::from_fn(guard::gate))
                 .configure(pages::routes)
+                .configure(account::routes)
                 .configure(api::routes)
                 .route("/mcp", web::post().to(mcp::endpoint))
                 .route("/mcp", web::get().to(mcp::not_allowed))
@@ -246,14 +285,38 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
 }
 
 /// Tell the lifecycle the time once a second, so a change nobody kept is
-/// undone on time. It runs on the blocking pool: an undo runs commands.
+/// undone on time, then let the schedules runner act on a due line. It runs
+/// on the blocking pool: an undo or a scheduled change runs commands.
 async fn tick_forever(wick: web::Data<Wick>) {
     let mut clock = actix_web::rt::time::interval(TICK);
     loop {
         clock.tick().await;
         let wick = wick.clone();
-        let _ = web::block(move || wick.life().tick(wick.now())).await;
+        let _ = web::block(move || {
+            let now = wick.now();
+            let mut life = wick.life();
+            life.tick(now);
+            let mut runner = wick.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            schedule::tick(&mut life, &mut runner, now);
+        })
+        .await;
     }
+}
+
+/// The tokens the guard accepts: the named ones, and the one unnamed token
+/// of older versions (with `mcp_scope`), listed as "first-token".
+fn tokens(config: &Config) -> Vec<Token> {
+    let mut tokens: Vec<Token> = config.mcp_tokens.iter().map(Token::from_entry).collect();
+    if let Some(hash) = &config.mcp_token_hash {
+        tokens.push(Token {
+            name: FIRST_TOKEN.into(),
+            id: String::new(),
+            hash: hash.clone(),
+            scope: config.mcp_scope,
+            created: String::new(),
+        });
+    }
+    tokens
 }
 
 /// Can wickd write its journal and undo record in `state`? Apply mode needs
