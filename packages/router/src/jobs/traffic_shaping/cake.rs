@@ -6,7 +6,7 @@
 //! between hosts, and compensates the line's per-packet overhead itself.
 //!
 //! - Uploads: the uplink's root becomes
-//!   `cake bandwidth <up>kbit overhead <bytes> <noatm|atm|ptm> nat dual-srchost`
+//!   `cake bandwidth <up>kbit overhead <bytes> mpu <bytes> <noatm|atm|ptm> nat dual-srchost`
 //!   (`nat`: look up the home device behind address sharing, so fairness is
 //!   per home device; `dual-srchost`: fair between those devices first).
 //! - Downloads: the same on `wick-ifb` with `dual-dsthost ingress wash`
@@ -27,11 +27,11 @@
 //! [`super::steps`]; this file only says how a CAKE queue is written.
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Allow, Answers, Change, Changes, Choice, Command, Field, FieldKind, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answers, Change, Changes, Choice, Command, Field, FieldKind, Look, Plan, Problem, Way, WayAbout};
 
 use super::{table, Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
 use crate::programs::nft::{self, TableState};
-use crate::programs::{ip, tc};
+use crate::programs::{self, tc};
 
 /// CAKE's priority classes (its "tins").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,65 +77,50 @@ pub struct Own {
 /// The modules this way asks about: its queue, then the download path.
 const MODULES: [&str; 4] = ["sch_cake", "ifb", "act_mirred", "cls_matchall"];
 
+/// A CAKE queue's words after its device: the rate, the line's overhead,
+/// its smallest packet and its framing, then `nat` (tc-cake(8)).
+const QUEUE_WORDS: [&str; 12] = ["root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "mpu", "?", "?", "nat"];
+/// The upload queue: on the uplink, fair between home devices.
+const UPLOAD_WORDS: [&str; 4 + QUEUE_WORDS.len() + 1] =
+    programs::join(&[&["qdisc", "replace", "dev", "*"], &QUEUE_WORDS, &["dual-srchost"]]);
+/// The download queue: on wick-ifb, fair between home devices, counting
+/// what arrived and clearing strangers' marks.
+const DOWNLOAD_WORDS: [&str; 4 + QUEUE_WORDS.len() + 3] =
+    programs::join(&[&["qdisc", "replace", "dev", "wick-ifb"], &QUEUE_WORDS, &["dual-dsthost", "ingress", "wash"]]);
+
+/// CAKE on the uplink, with CAKE's own priority classes.
+const UPLOAD_QUEUE: Change = Change::high(
+    Allow::Program { program: "tc", args: &UPLOAD_WORDS },
+    "sets how fast uploads may leave through the uplink; a speed too low slows every device",
+);
+/// CAKE on wick-ifb, with CAKE's own priority classes.
+const DOWNLOAD_QUEUE: Change = Change::high(
+    Allow::Program { program: "tc", args: &DOWNLOAD_WORDS },
+    "sets how fast downloads may arrive; a speed too low slows every device",
+);
+/// CAKE on the uplink, with the classes the owner chose.
+const UPLOAD_QUEUE_CLASSES: Change = Change::high(
+    Allow::Program { program: "tc", args: &programs::join::<&str, { UPLOAD_WORDS.len() + 1 }>(&[&UPLOAD_WORDS, &["*"]]) },
+    "sets how fast uploads may leave, and how many priority classes they are sorted into",
+);
+/// CAKE on wick-ifb, with the classes the owner chose.
+const DOWNLOAD_QUEUE_CLASSES: Change = Change::high(
+    Allow::Program { program: "tc", args: &programs::join::<&str, { DOWNLOAD_WORDS.len() + 1 }>(&[&DOWNLOAD_WORDS, &["*"]]) },
+    "sets how fast downloads may arrive, and how many priority classes they are sorted into",
+);
+
+/// This way's own queues, then what both ways change.
+const CHANGES: [Change; 4 + super::CHANGES.len()] =
+    programs::join(&[&[UPLOAD_QUEUE, DOWNLOAD_QUEUE, UPLOAD_QUEUE_CLASSES, DOWNLOAD_QUEUE_CLASSES], &super::CHANGES]);
+
 pub const WAY: WayAbout = WayAbout {
     job: "traffic-shaping",
     id: "cake",
     title: "CAKE",
     trade_off: "The best result with the fewest knobs: fair between home devices, and it counts each line type's overhead itself; it needs the kernel's sch_cake module.",
-    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE, nft::READ_RULESET, nft::READ_BOOT_FILE],
-    changes: &[
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-srchost"],
-            },
-            "sets how fast uploads may leave through the uplink; a speed too low slows every device",
-        ),
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &[
-                    "qdisc", "replace", "dev", "wick-ifb", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-dsthost",
-                    "ingress", "wash",
-                ],
-            },
-            "sets how fast downloads may arrive; a speed too low slows every device",
-        ),
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-srchost", "*"],
-            },
-            "sets how fast uploads may leave, and how many priority classes they are sorted into",
-        ),
-        Change::high(
-            Allow::Program {
-                program: "tc",
-                args: &[
-                    "qdisc", "replace", "dev", "wick-ifb", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-dsthost",
-                    "ingress", "wash", "*",
-                ],
-            },
-            "sets how fast downloads may arrive, and how many priority classes they are sorted into",
-        ),
-        table::CHANGES[0],
-        table::CHANGES[1],
-        table::CHANGES[2],
-        table::CHANGES[3],
-        table::CHANGES[4],
-        super::DEL_ROOT,
-        super::ADD_INGRESS,
-        super::ADD_REDIRECT,
-        super::DEL_INGRESS,
-        super::ADD_DEVICE,
-        super::DEVICE_UP,
-        super::DEL_DEVICE,
-        super::WRITE_NOTE,
-    ],
-    needs: &[
-        Need { thing: Thing::Program("tc"), why: "sets the queues", install: "apt install iproute2" },
-        Need { thing: Thing::Program("modinfo"), why: "says whether the kernel has the queue modules", install: "apt install kmod" },
-    ],
+    reads: super::READS,
+    changes: &CHANGES,
+    needs: super::NEEDS,
     source: file!(),
 };
 
@@ -239,18 +224,40 @@ impl Way<TrafficShaping> for Cake {
     }
 }
 
-/// What every packet costs on the line beyond what Linux counts, as CAKE
-/// is told. With an `overhead` word CAKE stops counting the Ethernet header
-/// itself (tc-cake(8)), so 0 on an Ethernet line means its `ethernet`
-/// preset's 38 bytes (header, preamble, gap and checksum), never 0, which
-/// would count every packet short (round-3 judging, NW3-17).
+/// What every packet costs on the line beyond what Linux counts, when the
+/// owner leaves it at 0: the line type's usual, by tc-cake(8)'s own keywords,
+/// never 0, which would count every packet short (round-3 judging, NW3-17;
+/// NET-28). Ethernet: `ethernet`, 38 bytes (header, preamble, gap and
+/// checksum).
 pub const ETHERNET_OVERHEAD: u32 = 38;
+/// ATM (ADSL): `conservative`, 48 bytes, more than any ADSL encapsulation
+/// the page lists (`ipoa-vcmux` 8 to `pppoe-llcsnap` 40), so a line whose
+/// encapsulation nobody typed is never counted short; a few bytes too many
+/// cost a little speed, too few move the queue back into the modem.
+pub const ATM_OVERHEAD: u32 = 48;
+/// PTM (VDSL2): `pppoe-ptm`, 30 bytes, the larger of its two keywords
+/// (`bridged-ptm` is 22).
+pub const PTM_OVERHEAD: u32 = 30;
+/// The smallest packet an Ethernet line carries, counted with its overhead:
+/// `ethernet`'s `mpu 84` (a 64-byte frame, preamble and gap). The ATM and
+/// PTM keywords set none, so those lines say 0; it is always written, so a
+/// queue replaced on a line whose type changed keeps no old minimum.
+pub const ETHERNET_SMALLEST: u32 = 84;
 
 fn cake_overhead(shape: &Shape) -> u32 {
-    if shape.link == LinkLayer::Ethernet && shape.overhead == 0 {
-        ETHERNET_OVERHEAD
-    } else {
-        shape.overhead
+    match (shape.overhead, shape.link) {
+        (0, LinkLayer::Ethernet) => ETHERNET_OVERHEAD,
+        (0, LinkLayer::Atm) => ATM_OVERHEAD,
+        (0, LinkLayer::Ptm) => PTM_OVERHEAD,
+        (owners, _) => owners,
+    }
+}
+
+/// CAKE's `mpu`: the smallest packet the line carries.
+fn smallest_packet(link: LinkLayer) -> u32 {
+    match link {
+        LinkLayer::Ethernet => ETHERNET_SMALLEST,
+        LinkLayer::Atm | LinkLayer::Ptm => 0,
     }
 }
 
@@ -263,6 +270,7 @@ fn build(dev: &str, shape: &Shape, direction: Direction) -> Vec<Command> {
         LinkLayer::Atm => "atm",
         LinkLayer::Ptm => "ptm",
     };
+    let mpu = smallest_packet(shape.link).to_string();
     let mut args = vec![
         "qdisc",
         "replace",
@@ -276,6 +284,8 @@ fn build(dev: &str, shape: &Shape, direction: Direction) -> Vec<Command> {
         &bandwidth,
         "overhead",
         &overhead,
+        "mpu",
+        &mpu,
         link,
         "nat",
     ];
@@ -379,7 +389,7 @@ mod tests {
         let steps = &proposal.plan().steps;
         assert_eq!(
             shown(&steps[0].commands),
-            ["tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 38 noatm nat dual-srchost diffserv4"],
+            ["tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 38 mpu 84 noatm nat dual-srchost diffserv4"],
             "a fresh start sorts into four classes"
         );
         assert_eq!(shown(&steps[0].undo), ["tc qdisc del dev wlx020000000a90 root"], "undo gives back the kernel's own queue");
@@ -389,7 +399,7 @@ mod tests {
             [
                 "ip link add name wick-ifb type ifb",
                 "ip link set dev wick-ifb up",
-                "tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 38 noatm nat dual-dsthost ingress wash diffserv4",
+                "tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 38 mpu 84 noatm nat dual-dsthost ingress wash diffserv4",
                 "tc qdisc add dev wlx020000000a90 handle ffff: ingress",
                 "tc filter add dev wlx020000000a90 parent ffff: protocol all prio 10 matchall action mirred egress redirect dev wick-ifb",
             ]
@@ -474,7 +484,37 @@ mod tests {
         let shape = Shape { kbit: 900, overhead: 44, link: LinkLayer::Atm, classes: None };
         assert_eq!(
             shown(&build("ppp0", &shape, Direction::Upload)),
-            ["tc qdisc replace dev ppp0 root handle 77: cake bandwidth 900kbit overhead 44 atm nat dual-srchost"]
+            ["tc qdisc replace dev ppp0 root handle 77: cake bandwidth 900kbit overhead 44 mpu 0 atm nat dual-srchost"]
         );
+    }
+
+    /// NET-28: an overhead left at 0 is the line type's usual, by
+    /// tc-cake(8)'s keywords (`ethernet`, `conservative`, `pppoe-ptm`), never
+    /// 0; an Ethernet line's smallest packet is 84 bytes on the wire.
+    #[test]
+    fn an_overhead_left_at_0_is_the_line_types_usual_and_ethernet_has_its_smallest_packet() {
+        let queue = |overhead: u32, link: LinkLayer| {
+            let shape = Shape { kbit: 10_000, overhead, link, classes: Some("diffserv4") };
+            shown(&build("eth1", &shape, Direction::Upload)).concat()
+        };
+        let words = |overhead: u32, link: LinkLayer| {
+            let line = queue(overhead, link);
+            line.split_once("10000kbit ").and_then(|(_, rest)| rest.split_once(" nat")).map(|(w, _)| w.to_string()).unwrap_or(line)
+        };
+        assert_eq!(words(0, LinkLayer::Ethernet), "overhead 38 mpu 84 noatm");
+        assert_eq!(words(0, LinkLayer::Atm), "overhead 48 mpu 0 atm");
+        assert_eq!(words(0, LinkLayer::Ptm), "overhead 30 mpu 0 ptm");
+        assert_eq!(words(42, LinkLayer::Ethernet), "overhead 42 mpu 84 noatm", "a VLAN tag on Ethernet: the owner's number");
+        assert_eq!(words(10, LinkLayer::Atm), "overhead 10 mpu 0 atm", "the owner's number stands");
+        for link in [LinkLayer::Ethernet, LinkLayer::Atm, LinkLayer::Ptm] {
+            for (dev, direction) in [("eth1", Direction::Upload), (tc::INGRESS_DEVICE, Direction::Download)] {
+                for classes in [None, Some("diffserv4")] {
+                    let shape = Shape { kbit: 10_000, overhead: 0, link, classes };
+                    for command in build(dev, &shape, direction) {
+                        assert!(Simulated::new().run(&WAY, &command).is_ok(), "declared: {}", command.short());
+                    }
+                }
+            }
+        }
     }
 }

@@ -41,6 +41,8 @@
 //! - [`tailscale`]: the mesh VPN's status and preferences. JSON.
 //! - [`curl`]: the internet check through one uplink (the one look that
 //!   leaves the machine, asked only when the owner turns it on).
+//! - [`internet_check`]: not a reader: the check address setting the uplink
+//!   and load balancing both take from their page.
 //! - [`od`]: random bytes from the kernel, for keys and prefixes made once.
 //! - [`keyfile`]: not a reader: NetworkManager's profile files, written only
 //!   from checked values (for profiles that hold a secret).
@@ -66,6 +68,7 @@ pub mod dnsmasq_conf;
 pub mod dnsmasq_log;
 pub mod hostapd;
 pub mod hostname;
+pub mod internet_check;
 pub mod ip;
 pub mod iputils;
 pub mod iw;
