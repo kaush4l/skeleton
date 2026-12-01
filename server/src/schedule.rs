@@ -46,7 +46,7 @@ use wick_router::jobs::schedules::{self, systemd_timers, wickd_clock, Edge, Entr
 use wick_router::programs::{date, timedatectl};
 use wick_router::Concept;
 
-use crate::lifecycle::{Actor, Lifecycle, Outcome};
+use crate::lifecycle::{Actor, ByItself, Lifecycle};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -365,22 +365,14 @@ fn run(life: &mut Lifecycle, entry: &Entry, edge: Edge, now: Duration) {
             "the router's clock is not synced with the internet yet (it has no battery clock), so the time cannot be trusted".into(),
         );
     }
-    let plan = match life.propose(&entry.job, &entry.typed(edge), Actor::Clock, now) {
-        Ok(plan) => plan,
-        Err(why) => return refuse(life, why),
-    };
-    let fit = life.plan(&plan).map(|p| fits(&approval, &p.proposal)).unwrap_or(Err("its plan disappeared".into()));
-    if let Err(why) = fit {
-        return refuse(life, why);
-    }
-    match life.apply(&plan, Actor::Clock, now) {
-        Ok(Outcome::Saved) => life.note(&format!("{name} ran: nothing on the machine needed to change; the settings are saved")),
-        Ok(Outcome::Applied { .. }) => match life.keep(Actor::Clock, now) {
-            Ok(_) => life.note(&format!("{name} ran plan {plan} and kept it (approved {})", approval.made)),
-            Err(why) => refuse(life, format!("it was applied but could not be kept, so it was undone: {why}")),
-        },
-        Ok(Outcome::WaitingForOwner) => refuse(life, "it waits for the owner".into()),
-        Err(why) => refuse(life, why),
+    let allowed = |proposal: &Proposal| fits(&approval, proposal);
+    match life.apply_and_keep(&entry.job, &entry.typed(edge), Actor::Clock, now, &allowed) {
+        ByItself::NotPlanned(why) | ByItself::NotRun(why) => refuse(life, why),
+        ByItself::AlreadySo | ByItself::Saved => {
+            life.note(&format!("{name} ran: nothing on the machine needed to change; the settings are saved"))
+        }
+        ByItself::Kept { plan, .. } => life.note(&format!("{name} ran plan {plan} and kept it (approved {})", approval.made)),
+        ByItself::Undone(why) => refuse(life, format!("it was applied but could not be kept, so it was undone: {why}")),
     }
 }
 

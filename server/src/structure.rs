@@ -290,10 +290,7 @@ pub const KNOWN: &[Known] = &[
     known(RunsACommand, "server/src/listen.rs", RUNS, 1, "ARCH-3"),
     known(RunsACommand, "server/src/new_end.rs", RUNS, 1, "ARCH-3"),
     known(RunsACommand, "server/src/schedule.rs", RUNS, 1, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/schedule.rs", "run", 4, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/boot.rs", "put_back", 3, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/pages.rs", "act", 3, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/boot.rs", "put_back_watched", 2, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "propose", 2, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "keep_or_undo", 2, "ARCH-3"),
 ];

@@ -249,6 +249,26 @@ pub enum Outcome {
     WaitingForOwner,
 }
 
+/// What a change wickd makes by itself came to (the clock, boot): it is
+/// planned, checked, applied and kept at once, with nobody to press Keep
+/// ([`Lifecycle::apply_and_keep`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ByItself {
+    /// No plan could be made, and why.
+    NotPlanned(String),
+    /// Planned, but not run, and why (its problems, the actor's own check,
+    /// a refusal).
+    NotRun(String),
+    /// The machine and the settings already are as asked: nothing ran.
+    AlreadySo,
+    /// Nothing needed to run; the settings were saved.
+    Saved,
+    /// It ran and was kept.
+    Kept { plan: String, steps: usize },
+    /// It ran but could not be kept, so it was undone, and why.
+    Undone(String),
+}
+
 /// A job's look kept for reuse: when its oldest answer was read, which
 /// answers it used, and whether it was handed in by a look outside the
 /// lock and not used yet (the next look takes it whatever its age, so a
@@ -1383,6 +1403,54 @@ impl Lifecycle {
     pub fn in_flight(&self, now: Duration) -> Option<(String, String, u64)> {
         let flight = self.keeper.change()?;
         Some((flight.applied.plan().to_string(), flight.job.clone(), self.keeper.seconds_left(now)?))
+    }
+
+    /// Plan, check, apply and keep at once, for an actor that is not a
+    /// person (the clock, boot): the one road wickd takes by itself, so
+    /// neither spells out the protocol (ARCH-3). `allowed` is the actor's
+    /// own check of the proposal (a timetable line's approval).
+    pub fn apply_and_keep(
+        &mut self,
+        id: &str,
+        typed: &[(String, String)],
+        by: Actor,
+        now: Duration,
+        allowed: &dyn Fn(&Proposal) -> Result<(), String>,
+    ) -> ByItself {
+        let plan = match self.propose(id, typed, by, now) {
+            Ok(plan) => plan,
+            Err(why) => return ByItself::NotPlanned(why),
+        };
+        let Some(planned) = self.plan(&plan) else { return ByItself::NotPlanned("the plan disappeared".into()) };
+        let proposal = Arc::clone(&planned.proposal);
+        if !proposal.is_ready() {
+            let problems: Vec<String> = proposal.problems().iter().map(|p| p.says.clone()).collect();
+            return ByItself::NotRun(format!("its plan has problems: {}", problems.join(" ")));
+        }
+        if proposal.plan().is_empty() && self.concept(id).is_some_and(|c| c.settings() == proposal.settings()) {
+            self.drop_plans(Dropped::Overtaken, |p| p.id == plan);
+            return ByItself::AlreadySo;
+        }
+        if let Err(why) = allowed(&proposal) {
+            return ByItself::NotRun(why);
+        }
+        match self.apply(&plan, by, now) {
+            Ok(Outcome::Saved) => ByItself::Saved,
+            Ok(Outcome::Applied { .. }) => match self.keep(by, now) {
+                Ok(_) => ByItself::Kept { plan, steps: proposal.plan().steps.len() },
+                Err(why) => ByItself::Undone(why),
+            },
+            Ok(Outcome::WaitingForOwner) => ByItself::NotRun("it waits for the owner".into()),
+            Err(why) => ByItself::NotRun(why),
+        }
+    }
+
+    /// Would this job's plan from its kept settings, against a fresh look,
+    /// change the machine? (A watched job lost its work: a PPPoE login
+    /// made `ppp0` again.)
+    pub fn differs_from_kept(&mut self, id: &str, now: Duration) -> bool {
+        self.look(id, now);
+        self.concept(id).map(|c| c.propose(&[])).is_some_and(|p| p.is_ready() && !p.plan().is_empty())
     }
 
     /// Plans an agent asked for that wait for the owner.
