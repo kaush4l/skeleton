@@ -1,32 +1,64 @@
 # Put back, at boot and before the network comes up, the firewall the owner
-# kept (wickd apply-kept, stage "before-network", server/src/boot.rs): the
+# kept (wickd apply-kept --stage before-network, server/src/boot.rs): the
 # gatekeeper's table first, then every other wick table, each loaded from
 # its kept file in /etc/wick/nftables/. If the gatekeeper's kept file will
-# not load, a fail-closed table is loaded instead. NetworkManager (and so
-# forwarding and every connection) starts only after this has finished, so
-# the router is never up without its firewall (docs/standard.md B-02).
-# Install (with wick-apply-kept-network.service):
-#   cp wick-apply-kept.service wick-apply-kept-network.service /etc/systemd/system/
-#   systemctl enable wick-apply-kept.service wick-apply-kept-network.service
-# It does nothing unless wickd.json says "mode": "apply". wick's tables do
-# not need nftables.service or an include line in /etc/nftables.conf.
+# not load, or its settings file cannot be used, a fail-closed table is
+# loaded instead; one job's unusable settings file leaves only that job
+# out. NetworkManager (and so forwarding and every connection) starts only
+# after this has finished, so the router is never up without its firewall
+# (docs/standard.md B-02).
+#
+# It runs as the user wick, like wickd, and asks the root helper for each
+# command: as root it would save settings files wickd could not read at
+# its next start. Install with the other three units (see
+# wick-helper.service). It does nothing unless wickd.json says
+# "mode": "apply". wick's tables need neither nftables.service nor an
+# include line in /etc/nftables.conf.
 [Unit]
 Description=wick-router: load the firewall the owner kept, before the network
 DefaultDependencies=no
-After=local-fs.target systemd-modules-load.service
+Requires=wick-helper.service
+After=wick-helper.service local-fs.target systemd-modules-load.service
 Before=network-pre.target shutdown.target
 Wants=network-pre.target
 Conflicts=shutdown.target
-# Nothing is kept before the first wickd start writes the settings files;
-# skipping it then also keeps wickd from adopting settings before the network.
+# Nothing is kept before the first wickd start writes the settings files.
 ConditionPathExists=/etc/wick/gatekeeper.json
 
 [Service]
 Type=oneshot
-Environment=WICK_BOOT_STAGE=before-network
-ExecStart=/usr/local/bin/wickd apply-kept --settings /etc/wick
+User=wick
+Group=wick
+ExecStart=/usr/local/bin/wickd apply-kept --stage before-network --settings /etc/wick --helper /run/wick/helper.sock
 # Loading a few files is quick; a stuck boot must not wait long for it.
 TimeoutStartSec=60
+# The same sandbox as wickd.service: it writes only wick's settings and
+# state; everything that needs root it asks the root helper for.
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/wick /var/lib/wick
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Before the network it talks only to the helper's socket.
+RestrictAddressFamilies=AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

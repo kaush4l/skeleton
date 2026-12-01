@@ -269,6 +269,7 @@ pub fn serve(options: &Options) -> Result<(), String> {
     let ways: Arc<Vec<WayAbout>> = Arc::new(known_ways());
     let _ = journal.note("-", &format!("the root helper started on {} ({} ways known)", options.socket.display(), ways.len()));
     eprintln!("wickd helper: listening on {} for the group {}", options.socket.display(), options.group);
+    tell_systemd_ready();
     for connection in listener.incoming() {
         let Ok(stream) = connection else { continue };
         if busy.fetch_add(1, Ordering::SeqCst) >= most {
@@ -322,6 +323,38 @@ fn bind(socket: &Path, group: &str) -> Result<UnixListener, String> {
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o660))
         .map_err(|e| format!("Could not set the mode of {}: {e}.", socket.display()))?;
     Ok(listener)
+}
+
+/// Tell systemd the helper is ready, once its socket listens, when it runs
+/// as a `Type=notify` service: one datagram, `READY=1`, to the socket
+/// systemd names in `NOTIFY_SOCKET` (the sd_notify protocol). The boot
+/// stage ordered after the helper then never finds the socket missing.
+/// Not started by systemd: nothing to tell.
+fn tell_systemd_ready() {
+    let Some(target) = std::env::var_os("NOTIFY_SOCKET") else { return };
+    let Ok(socket) = std::os::unix::net::UnixDatagram::unbound() else { return };
+    let target = target.to_string_lossy().into_owned();
+    let sent = match target.strip_prefix('@') {
+        Some(name) => send_to_abstract(&socket, name),
+        None => socket.send_to(b"READY=1", &target).map(|_| ()),
+    };
+    if let Err(e) = sent {
+        eprintln!("wickd helper: could not tell systemd it is ready ({e}).");
+    }
+}
+
+/// A `NOTIFY_SOCKET` that starts with `@` names a socket in Linux's
+/// abstract namespace, which has no file.
+#[cfg(target_os = "linux")]
+fn send_to_abstract(socket: &std::os::unix::net::UnixDatagram, name: &str) -> std::io::Result<()> {
+    use std::os::linux::net::SocketAddrExt;
+    let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())?;
+    socket.send_to_addr(b"READY=1", &address).map(|_| ())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_to_abstract(_socket: &std::os::unix::net::UnixDatagram, _name: &str) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "abstract sockets exist only on Linux"))
 }
 
 /// The helper's own journal, in its own state folder (root only), chained
@@ -467,15 +500,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// The words after `key=` on the unit's line for that key.
+    fn unit_words<'a>(unit: &'a str, key: &str) -> Vec<&'a str> {
+        let line = unit.lines().find(|l| l.starts_with(&format!("{key}="))).unwrap_or_default();
+        let mut words: Vec<&str> = line.split_once('=').map(|(_, v)| v).unwrap_or_default().split_whitespace().collect();
+        words.sort_unstable();
+        words
+    }
+
     #[test]
     fn the_helpers_unit_lets_root_write_exactly_the_declared_folders() {
         let unit = include_str!("../systemd/wick-helper.service");
-        let line = unit.lines().find(|l| l.starts_with("ReadWritePaths=")).unwrap_or_default();
-        let mut listed: Vec<&str> = line.trim_start_matches("ReadWritePaths=").split_whitespace().collect();
-        listed.sort_unstable();
+        let listed: Vec<&str> = unit_words(unit, "ReadWritePaths").into_iter().map(|p| p.trim_start_matches('-')).collect();
         let mut wanted = writable_folders();
         wanted.push("/var/lib/wick-helper".into());
         wanted.sort();
         assert_eq!(listed, wanted, "update ReadWritePaths= in server/systemd/wick-helper.service");
+        let made: Vec<&str> =
+            unit_words(unit, "ExecStartPre").into_iter().filter(|w| w.starts_with('/') && !w.ends_with("mkdir")).collect();
+        let declared: Vec<String> = writable_folders();
+        assert_eq!(made, declared, "the folders made before the sandbox are the declared ones (ExecStartPre= in the helper's unit)");
     }
 }

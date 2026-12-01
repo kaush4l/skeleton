@@ -117,14 +117,15 @@ sudo -u wick wickd password --settings /etc/wick    # at least 15 characters; as
 sudo -u wick wickd token --settings /etc/wick --name desk-agent   # optional: a named MCP token, shown once
 ```
 
-Then put `"helper": "/run/wick/helper.sock"` and the listen address in
-`/etc/wick/wickd.json` (it must stay `chmod 600` and belong to `wick`), and start them:
+Then put the listen address in `/etc/wick/wickd.json` (it must stay `chmod 600` and
+belong to `wick`), and start them. The units give the helper's socket on the command
+line (`--helper /run/wick/helper.sock`), so nothing on the board depends on a key in
+`wickd.json`:
 
 ```sh
 sudo cp server/systemd/*.service /etc/systemd/system/
-sudo systemctl enable --now wick-helper.service
-sudo systemctl enable wick-apply-kept.service wick-apply-kept-network.service
-sudo systemctl enable --now wickd.service
+sudo systemctl enable wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
+sudo systemctl start wick-helper.service wickd.service
 ```
 
 **The units are a starting point, not yet tried on the board.** The helper's
@@ -134,29 +135,40 @@ unit equal to them. Run `wickd password` and `wickd token` as `wick` (as above):
 ["sudo", "-n"]` is gone (it gave wickd root's power over any file); a `wickd.json` that
 still has it is refused at start with a sentence saying what replaced it.
 
-At boot, `wickd apply-kept` puts back what the kernel forgot, in two stages:
+At boot the order is: the root helper; then `wickd apply-kept`, as the user `wick`
+through the helper (so the settings it saves are ones wickd can read), in two stages;
+then wickd.
 
-- `wick-apply-kept.service`: **before the network comes up**
+- `wick-helper.service`: before the network, like a firewall's own unit (no default
+  dependencies); it tells systemd it is ready once its socket listens (`Type=notify`),
+  and first makes any missing folder the ways declare (`mkdir -p`, existing folders
+  untouched).
+- `wick-apply-kept.service` (`--stage before-network`): **before the network comes up**
   (`Before=network-pre.target`), it loads the firewall you kept: the gatekeeper's table
   first, then every other wick table, each from its kept file in `/etc/wick/nftables/`.
   If the gatekeeper's kept file will not load, a fail-closed table is loaded instead
   (only loopback, `br-wick` and Tailscale reach the router) and the journal says why. One
-  table that will not load does not stop the others.
-- `wick-apply-kept-network.service`: once the network is up, before wickd, it puts back
-  the rest the kernel forgot (road rules, roads, the shared road, queues, the access
-  point), planned from the settings you kept.
+  table that will not load does not stop the others. A job whose settings file cannot be
+  read is left out (journaled) and the rest go on; if it is the gatekeeper's, the
+  fail-closed table goes up.
+- `wick-apply-kept-network.service` (`--stage after-network`): once the network is up,
+  before wickd, it puts back the rest the kernel forgot (road rules, roads, the shared
+  road, queues, the access point), planned from the settings you kept.
 
 Both put back only what you kept, only in apply mode, journaled as "wickd at boot"
 (`server/src/boot.rs`). Which job goes in which stage is the job's own declaration
 (`About::wickd`). Run both stages by hand to see what they would do:
-`sudo -u wick wickd apply-kept --settings /etc/wick`. wick's tables need neither
+`sudo -u wick wickd apply-kept --settings /etc/wick --helper /run/wick/helper.sock`. wick's tables need neither
 `nftables.service` nor an include line in `/etc/nftables.conf` (and an
 `/etc/nftables.conf` that starts with `flush ruleset` wipes NetworkManager's sharing table
 whenever it is reloaded: see the gatekeeper's guide, "At boot").
 
 **Before apply mode, turn the gatekeeper on.** On a fresh router nothing of wick's guards
 it: the gatekeeper starts off (it adopts what runs, and nothing runs), and its page says
-so in red with the doors the uplink can reach. Its settings, once on, turn away every new
+so in red with the doors the uplink can reach. In apply mode every page says so in a
+banner, and every other high-impact plan waits (its Apply is off, with the reason) until
+the gatekeeper's table runs, read from the machine. If another firewall guards the
+router, say so with `"without_wicks_firewall": true` in `wickd.json`. Its settings, once on, turn away every new
 knock from the uplink except what the router needs (replies, DHCP, the ICMP and ICMPv6
 messages RFC 4890 lists, Tailscale's door), and answer the admin doors only from home,
 Tailscale and loopback.
@@ -220,6 +232,7 @@ the rest by hand (and keep the file `chmod 600`).
   ],
   "mcp_autonomy": "low",
   "helper": "/run/wick/helper.sock",
+  "without_wicks_firewall": false,
   "tls": "auto",
   "state": "/var/lib/wick",
   "layout": "tabs",
@@ -237,7 +250,8 @@ the rest by hand (and keep the file `chmod 600`).
 | `mcp_tokens` | Named agent tokens (the Admin access page lists, makes and revokes them; `wickd token --name` adds one): each its name, first characters, Argon2id hash, scope and when it was made. The scope is what it may do: `read` (look; the default), `plan` (look, propose), `apply` (also apply, keep and undo its own changes). |
 | `mcp_token_hash`, `mcp_scope` | The one unnamed token older versions wrote, with its scope; it keeps working, listed as `first-token`, until revoked. |
 | `mcp_autonomy` | Plans the token may apply without the owner: `low` (default: low-impact only) or `none`. |
-| `helper` | The root helper's socket (`/run/wick/helper.sock`): wickd runs unprivileged and asks the helper for everything that needs root. Unset: wickd does it itself (a laptop, tests). |
+| `helper` | The root helper's socket (`/run/wick/helper.sock`): wickd runs unprivileged and asks the helper for everything that needs root. `--helper` (which the units pass) wins over it. Unset: wickd does it itself (a laptop, tests). |
+| `without_wicks_firewall` | `true` only if another firewall guards this router: then apply mode runs high-impact plans while wick's gatekeeper is not running. Default `false` (they wait, and every page says why). No agent can set it. |
 | `tls` | `auto` (default: HTTPS whenever wickd listens beyond loopback), `on` or `off`. |
 | `tls_certificate`, `tls_key` | The owner's certificate and key (PEM), both or neither; otherwise wickd makes a self-signed one. |
 | `state` | Folder for the journal and the pending-apply record. Default `/var/lib/wick`, which on the router cannot move. |

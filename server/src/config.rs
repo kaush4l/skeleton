@@ -420,6 +420,13 @@ pub struct Config {
     pub mcp_tokens: Vec<TokenEntry>,
     #[serde(default)]
     pub mcp_autonomy: Autonomy,
+    /// The owner's word that another firewall guards this router, so apply
+    /// mode may run high-impact plans while wick's gatekeeper is not
+    /// running (docs/judging WB2-01). Owner-only: no agent writes this
+    /// file. Default false: wick does not run without its gatekeeper by
+    /// accident.
+    #[serde(default)]
+    pub without_wicks_firewall: bool,
     /// The root helper's socket (`/run/wick/helper.sock` on the board):
     /// wickd runs unprivileged and asks the helper for everything that
     /// needs root. Unset: wickd does it itself.
@@ -466,6 +473,7 @@ impl Default for Config {
             mcp_scope: Scope::default(),
             mcp_tokens: Vec::new(),
             mcp_autonomy: Autonomy::default(),
+            without_wicks_firewall: false,
             helper: None,
             tls: crate::tls::Tls::default(),
             tls_certificate: None,

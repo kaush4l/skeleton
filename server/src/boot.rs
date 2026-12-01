@@ -31,9 +31,17 @@
 //! Which job belongs to which stage is the job's own declaration
 //! (`About::wickd.at_restart`: `Guard`, `FirewallTable`, `PlannedAgain`, or
 //! `Kept` for work that lives in files programs read by themselves). This
-//! file names no job (round-2 judging, CD-01). Each unit says its stage in
-//! the environment variable [`STAGE_VARIABLE`]; run by hand, without it,
-//! both stages run, firewall first.
+//! file names no job (round-2 judging, CD-01). Each unit says its stage on
+//! the command line (`wickd apply-kept --stage before-network`, `cli.rs`);
+//! run by hand, without it, both stages run, firewall first.
+//!
+//! Who does the work: `wickd apply-kept` runs as the user `wick`, like
+//! wickd, and asks the root helper (`wick-helper.service`, started before
+//! either stage) for each command and file, so the settings it saves are
+//! ones wickd can read at its next start. A settings file that cannot be
+//! read or loaded leaves only that job out
+//! ([`Lifecycle::start_at_boot`]); if it is the guard's, the fail-closed
+//! table goes up in its place.
 //!
 //! The rules, so this can never do more than put back what was kept:
 //!
@@ -67,10 +75,6 @@ use crate::lifecycle::{Actor, Lifecycle, Outcome};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// The environment variable a unit file sets to choose the stage:
-/// `before-network` or `after-network`. Unset: both, firewall first.
-pub const STAGE_VARIABLE: &str = "WICK_BOOT_STAGE";
-
 /// Which part of the put-back this run does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -83,13 +87,13 @@ pub enum Stage {
 }
 
 impl Stage {
-    /// The stage a unit file asked for (`before-network`,
-    /// `after-network`), or both when it asked for none.
-    pub fn from_word(word: Option<&str>) -> Stage {
+    /// The stage a unit file asks for with `--stage`: `before-network` or
+    /// `after-network`; `None` for any other word.
+    pub fn from_word(word: &str) -> Option<Stage> {
         match word {
-            Some("before-network") => Stage::BeforeNetwork,
-            Some("after-network") => Stage::AfterNetwork,
-            _ => Stage::Both,
+            "before-network" => Some(Stage::BeforeNetwork),
+            "after-network" => Some(Stage::AfterNetwork),
+            _ => None,
         }
     }
 
@@ -134,36 +138,37 @@ pub fn kept_jobs(settings_dir: &Path) -> Vec<&'static str> {
 }
 
 /// Put back what was kept, for the stage the unit file asked for
-/// ([`STAGE_VARIABLE`]). Returns one sentence per job, also written to the
+/// (`--stage`). Returns one sentence per job, also written to the
 /// journal; `Err` only when nothing may run at all.
-pub fn apply_kept(life: &mut Lifecycle, kept: &[&str], now: Duration) -> Result<Vec<String>, String> {
-    let stage = Stage::from_word(std::env::var(STAGE_VARIABLE).ok().as_deref());
-    apply_kept_at(life, kept, now, stage)
-}
-
-/// Put back what was kept, for one stage.
-pub fn apply_kept_at(life: &mut Lifecycle, kept: &[&str], now: Duration, stage: Stage) -> Result<Vec<String>, String> {
+pub fn apply_kept(life: &mut Lifecycle, kept: &[&str], now: Duration, stage: Stage) -> Result<Vec<String>, String> {
     if life.mode() == Mode::Observe {
         let says = "apply-kept: observe mode, so nothing was put back (wickd.json \"mode\": \"apply\" turns it on)";
         life.note(says);
         return Err(says.into());
     }
     let blocked = life.blocked().map(str::to_string);
+    let left_out: Vec<(String, String)> = life.left_out().to_vec();
+    for (id, why) in &left_out {
+        life.note(&format!("apply-kept: {id}: its settings file could not be used ({why}); it is left out and the rest go on"));
+    }
+    let unreadable = |id: &str| left_out.iter().find(|(left, _)| left == id).map(|(_, why)| why.clone());
     let mut said = Vec::new();
     for job in to_put_back() {
         let says = match job.at_restart {
             AtRestart::Guard { table_file, fail_closed_file, fail_closed } if stage.tables() => {
-                put_back_guard(life, job.id, table_file, fail_closed_file, fail_closed)
+                let guard = Guard { id: job.id, table_file, fail_closed_file, fail_closed };
+                put_back_guard(life, &guard, unreadable(job.id).as_deref())
             }
             AtRestart::FirewallTable { table_file } if stage.tables() => match &blocked {
                 Some(why) => format!("{}: not put back: {why}", job.id),
                 None => put_back_table(life, job.id, table_file),
             },
             AtRestart::PlannedAgain { why } if stage.the_rest() => {
-                let says = match &blocked {
-                    Some(blocked) => format!("{}: not put back: {blocked}", job.id),
-                    None if kept.contains(&job.id) => put_back(life, job.id, now),
-                    None => format!("{}: no kept settings, so nothing to put back", job.id),
+                let says = match (&blocked, unreadable(job.id)) {
+                    (Some(blocked), _) => format!("{}: not put back: {blocked}", job.id),
+                    (None, Some(unread)) => format!("{}: not put back: its settings file could not be used ({unread})", job.id),
+                    (None, None) if kept.contains(&job.id) => put_back(life, job.id, now),
+                    (None, None) => format!("{}: no kept settings, so nothing to put back", job.id),
                 };
                 format!("{says} ({why})")
             }
@@ -223,18 +228,31 @@ fn put_back_table(life: &mut Lifecycle, id: &str, table_file: &str) -> String {
     }
 }
 
+/// The router's guard, as its declaration names it.
+struct Guard<'a> {
+    id: &'a str,
+    table_file: &'a str,
+    fail_closed_file: &'a str,
+    fail_closed: &'a str,
+}
+
 /// The router's guard: its kept file, or the fail-closed table when the
-/// kept file is there but cannot be read or will not load.
-fn put_back_guard(life: &mut Lifecycle, id: &str, table_file: &str, fail_closed_file: &str, fail_closed: &str) -> String {
+/// kept file is there but cannot be read or will not load, or when the
+/// guard's own settings file could not be used (`unreadable`): then wick
+/// cannot tell what the owner kept, and a router that comes up closed is
+/// better than one that comes up open (docs/standard.md B-02).
+fn put_back_guard(life: &mut Lifecycle, guard: &Guard, unreadable: Option<&str>) -> String {
+    let Guard { id, table_file, fail_closed_file, fail_closed } = *guard;
     let Some(way) = table_way(life, id, table_file) else {
         return format!("{id}: its way in use keeps no table of its own, so wick has no firewall of its own at this boot");
     };
-    let why = match life.machine().look(&way, &Look::file(table_file)) {
-        Answer::NoSuchFile => {
+    let why = match (unreadable, life.machine().look(&way, &Look::file(table_file))) {
+        (Some(unread), _) => format!("its settings file could not be used ({unread})"),
+        (None, Answer::NoSuchFile) => {
             return format!("{id}: no kept table (it was never turned on), so wick has no firewall of its own at this boot")
         }
-        Answer::Failed(why) => format!("{table_file} could not be read ({why})"),
-        Answer::Text(_) => match run(life, &way, &load(table_file)) {
+        (None, Answer::Failed(why)) => format!("{table_file} could not be read ({why})"),
+        (None, Answer::Text(_)) => match run(life, &way, &load(table_file)) {
             Ok(_) => return format!("{id}: table put back from {table_file}, before the network"),
             Err(why) => format!("{table_file} would not load ({why})"),
         },
@@ -314,6 +332,16 @@ mod tests {
     /// restart (the simulated board keeps nothing between two of them,
     /// except the files `board` already holds).
     fn life_on(folder: &Path, mode: Mode, board: Simulated) -> Lifecycle {
+        start_on(folder, mode, board, false)
+    }
+
+    /// As `wickd apply-kept` starts: a job whose file cannot be used is
+    /// left out, nothing is adopted.
+    fn boot_life_on(folder: &Path, board: Simulated) -> Lifecycle {
+        start_on(folder, Mode::Apply, board, true)
+    }
+
+    fn start_on(folder: &Path, mode: Mode, board: Simulated, at_boot: bool) -> Lifecycle {
         let rules = Rules {
             mode,
             keep_window: Duration::from_secs(90),
@@ -322,10 +350,17 @@ mod tests {
             look_cache: Duration::ZERO,
             agent_autonomy: Autonomy::Low,
             agent_pause: Duration::from_secs(300),
+            // Most tests are not about the guard; its own tests set this false.
+            without_wicks_firewall: true,
         };
         let pending = Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let started = Lifecycle::start(Box::new(board), folder.join("settings"), Journal::in_memory(), pending, layouts, rules);
+        let (machine, settings, journal) = (Box::new(board), folder.join("settings"), Journal::in_memory());
+        let started = if at_boot {
+            Lifecycle::start_at_boot(machine, settings, journal, pending, layouts, rules)
+        } else {
+            Lifecycle::start(machine, settings, journal, pending, layouts, rules)
+        };
         started.unwrap_or_else(|why| panic!("{why}"))
     }
 
@@ -353,7 +388,7 @@ mod tests {
     fn before_the_network_the_kept_gatekeeper_table_is_loaded_from_its_file_first() {
         let folder = folder("guard-first");
         let mut after = life_on(&folder, Mode::Apply, board_with_file(GUARD_FILE, "table inet wick_gatekeeper { }\n"));
-        let said = apply_kept_at(&mut after, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
+        let said = apply_kept(&mut after, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
         assert!(said[0].starts_with("gatekeeper: table put back from /etc/wick/nftables/wick_gatekeeper.nft"), "{said:#?}");
         assert!(said.iter().any(|s| s == "door-forwarding: no kept table, so nothing to put back"), "{said:#?}");
         assert!(!said.iter().any(|s| s.starts_with("road-rules")), "roads wait for the network: {said:#?}");
@@ -368,7 +403,7 @@ mod tests {
         let board = board_with_file(GUARD_FILE, "this is not nftables\n");
         board.fail_when("nft -f /etc/wick/nftables/wick_gatekeeper.nft");
         let mut after = life_on(&folder, Mode::Apply, board);
-        let said = apply_kept_at(&mut after, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
+        let said = apply_kept(&mut after, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
         assert!(said[0].contains("the fail-closed table was loaded instead") && said[0].contains("would not load"), "{said:#?}");
         let journal = after.recent(400).join("\n");
         assert!(journal.contains("nft -f /etc/wick/nftables/wick_gatekeeper.fail-closed"), "{journal}");
@@ -384,7 +419,7 @@ mod tests {
         assert!(board.run(&doors, &Command::write_file("/etc/wick/nftables/wick_doors.nft", "broken\n")).is_ok());
         board.fail_when("nft -f /etc/wick/nftables/wick_doors.nft");
         let mut after = life_on(&folder, Mode::Apply, board);
-        let said = apply_kept_at(&mut after, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
+        let said = apply_kept(&mut after, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
         assert!(said.iter().any(|s| s.starts_with("door-forwarding: not put back")), "{said:#?}");
         assert!(said[0].starts_with("gatekeeper: table put back"), "{said:#?}");
         assert!(said.iter().any(|s| s == "usage: no kept table, so nothing to put back"), "the ones after it still ran: {said:#?}");
@@ -398,7 +433,7 @@ mod tests {
         std::fs::write(folder.join("state/pending-apply.unrecovered.json"), "{}").unwrap_or_else(|e| panic!("{e}"));
         let mut after = life_on(&folder, Mode::Apply, board_with_file(GUARD_FILE, "table inet wick_gatekeeper { }\n"));
         assert!(after.blocked().is_some());
-        let said = apply_kept_at(&mut after, &["road-rules"], Duration::ZERO, Stage::Both).unwrap_or_default();
+        let said = apply_kept(&mut after, &["road-rules"], Duration::ZERO, Stage::Both).unwrap_or_default();
         assert!(said[0].starts_with("gatekeeper: table put back"), "a firewall is better than none: {said:#?}");
         assert!(said.iter().filter(|s| !s.starts_with("gatekeeper")).all(|s| s.contains("not put back")), "{said:#?}");
         let _ = std::fs::remove_dir_all(&folder);
@@ -408,7 +443,7 @@ mod tests {
     fn a_gatekeeper_never_turned_on_is_said_plainly_and_nothing_is_loaded() {
         let folder = folder("never-on");
         let mut first = life(&folder, Mode::Apply);
-        let said = apply_kept_at(&mut first, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
+        let said = apply_kept(&mut first, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
         assert!(said[0].contains("wick has no firewall of its own at this boot"), "{said:#?}");
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -424,7 +459,7 @@ mod tests {
         let kept = kept_jobs(&folder.join("settings"));
         assert!(kept.contains(&"gatekeeper") && kept.contains(&"road-rules"), "{kept:?}");
         let mut after = life(&folder, Mode::Apply);
-        let said = apply_kept_at(&mut after, &kept, Duration::from_secs(10), Stage::AfterNetwork).unwrap_or_default();
+        let said = apply_kept(&mut after, &kept, Duration::from_secs(10), Stage::AfterNetwork).unwrap_or_default();
         assert!(!said.iter().any(|s| s.starts_with("gatekeeper")), "the tables went up before the network: {said:#?}");
         assert!(said.iter().any(|s| s.starts_with("road-rules: already as kept")), "what the machine still has is left alone: {said:#?}");
         assert!(!said.iter().any(|s| s.contains("not put back") || s.contains("undone")), "{said:#?}");
@@ -437,10 +472,62 @@ mod tests {
         let kept = kept_jobs(&folder.join("settings"));
         assert!(kept.is_empty(), "a first start has kept nothing yet");
         let mut observing = life(&folder, Mode::Observe);
-        assert!(apply_kept_at(&mut observing, &["gatekeeper"], Duration::ZERO, Stage::Both).is_err_and(|e| e.contains("observe mode")));
+        assert!(apply_kept(&mut observing, &["gatekeeper"], Duration::ZERO, Stage::Both).is_err_and(|e| e.contains("observe mode")));
         let mut first = life(&folder, Mode::Apply);
-        let said = apply_kept_at(&mut first, &kept, Duration::ZERO, Stage::AfterNetwork).unwrap_or_default();
+        let said = apply_kept(&mut first, &kept, Duration::ZERO, Stage::AfterNetwork).unwrap_or_default();
         assert!(said.iter().all(|s| s.contains("no kept settings, so nothing to put back")), "{said:#?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The settings every job keeps after the owner turned the gatekeeper
+    /// on and kept it (written by a wickd that served).
+    fn kept_with_the_gatekeeper_on(folder: &Path) {
+        let mut before = life(folder, Mode::Apply);
+        let plan = before.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, Duration::from_secs(1)).unwrap_or_default();
+        assert!(matches!(before.apply(&plan, Actor::Owner, Duration::from_secs(2)), Ok(Outcome::Applied { .. })));
+        assert!(before.keep(Actor::Owner, Duration::from_secs(3)).is_ok());
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_used_leaves_only_that_job_out_at_boot() {
+        let folder = folder("unreadable-one");
+        kept_with_the_gatekeeper_on(&folder);
+        std::fs::write(folder.join("settings/road-rules.json"), "{ not json").unwrap_or_else(|e| panic!("{e}"));
+        let kept = kept_jobs(&folder.join("settings"));
+        let mut after = boot_life_on(&folder, Simulated::new());
+        assert_eq!(after.left_out().iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["road-rules"]);
+        let said = apply_kept(&mut after, &kept, Duration::from_secs(10), Stage::AfterNetwork).unwrap_or_default();
+        assert!(said.iter().any(|s| s.starts_with("road-rules: not put back: its settings file could not be used")), "{said:#?}");
+        assert!(said.iter().any(|s| s.starts_with("road-map: already as kept")), "the others still go: {said:#?}");
+        let journal = after.recent(400).join("\n");
+        assert!(
+            journal.contains("apply-kept: road-rules: its settings file could not be used") && journal.contains("left out"),
+            "{journal}"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_unusable_gatekeeper_settings_file_puts_up_the_fail_closed_table() {
+        let folder = folder("unreadable-guard");
+        kept_with_the_gatekeeper_on(&folder);
+        std::fs::write(folder.join("settings/gatekeeper.json"), "{ not json").unwrap_or_else(|e| panic!("{e}"));
+        let mut after = boot_life_on(&folder, board_with_file(GUARD_FILE, "table inet wick_gatekeeper { }\n"));
+        let said = apply_kept(&mut after, &[], Duration::ZERO, Stage::BeforeNetwork).unwrap_or_default();
+        assert!(said[0].contains("the fail-closed table was loaded instead, because its settings file could not be used"), "{said:#?}");
+        let journal = after.recent(400).join("\n");
+        assert!(journal.contains("nft -f /etc/wick/nftables/wick_gatekeeper.fail-closed"), "{journal}");
+        assert!(!journal.contains("nft -f /etc/wick/nftables/wick_gatekeeper.nft"), "what wick cannot read is not trusted: {journal}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn at_boot_nothing_is_adopted_or_written() {
+        let folder = folder("boot-adopts-nothing");
+        let first = boot_life_on(&folder, Simulated::new());
+        assert!(first.left_out().is_empty());
+        let written = std::fs::read_dir(folder.join("settings")).map(|entries| entries.count()).unwrap_or(0);
+        assert_eq!(written, 0, "before the network the machine is not as it will be: nothing is adopted or saved");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -460,7 +547,7 @@ mod tests {
         let backup = wick_router::jobs::backup::plain::WAY;
         assert!(board.run(&backup, &Command::write_file("/etc/wick/restored/gatekeeper.json", waiting)).is_ok());
         let mut after = life_on(&folder, Mode::Apply, board);
-        let said = apply_kept_at(&mut after, &kept, Duration::ZERO, Stage::Both).unwrap_or_default();
+        let said = apply_kept(&mut after, &kept, Duration::ZERO, Stage::Both).unwrap_or_default();
         assert!(said[0].contains("no kept table (it was never turned on)"), "{said:#?}");
         assert!(said.iter().any(|s| s.starts_with("road-rules: no kept settings")), "{said:#?}");
         let journal = after.recent(400).join("\n");
@@ -469,15 +556,80 @@ mod tests {
     }
 
     #[test]
-    fn the_stage_comes_from_the_unit_file_and_by_hand_both_run_firewall_first() {
-        assert_eq!(Stage::from_word(Some("before-network")), Stage::BeforeNetwork);
-        assert_eq!(Stage::from_word(Some("after-network")), Stage::AfterNetwork);
-        assert_eq!(Stage::from_word(None), Stage::Both);
+    fn the_stage_comes_from_the_command_line_and_by_hand_both_run_firewall_first() {
+        assert_eq!(Stage::from_word("before-network"), Some(Stage::BeforeNetwork));
+        assert_eq!(Stage::from_word("after-network"), Some(Stage::AfterNetwork));
+        assert_eq!(Stage::from_word("both"), None, "by hand, leave --stage out");
         let order: Vec<&str> = to_put_back().iter().map(|j| j.id).collect();
         assert_eq!(order[0], "gatekeeper", "the guard goes up before any other table: {order:?}");
         let last_table = to_put_back().iter().rposition(|j| matches!(j.at_restart, AtRestart::FirewallTable { .. }));
         let first_road = to_put_back().iter().position(|j| matches!(j.at_restart, AtRestart::PlannedAgain { .. }));
         assert!(last_table < first_road, "every table before any road: {order:?}");
+    }
+
+    /// The words after `key=` on every line of a unit file for that key.
+    fn unit_words<'a>(unit: &'a str, key: &str) -> Vec<&'a str> {
+        let prefix = format!("{key}=");
+        unit.lines().filter_map(|l| l.strip_prefix(prefix.as_str())).flat_map(str::split_whitespace).collect()
+    }
+
+    /// One coherent boot (docs/judging WB2-01, WB2-04): the root helper,
+    /// then the firewall from its kept files, both before the network;
+    /// then the rest once the network is up; then wickd. Every part but
+    /// the helper runs as the user `wick` and asks the helper for root's
+    /// work, each in a sandbox.
+    #[test]
+    fn the_units_start_the_helper_then_the_firewall_before_the_network_then_the_rest_then_wickd() {
+        let helper = include_str!("../systemd/wick-helper.service");
+        let firewall = include_str!("../systemd/wick-apply-kept.service");
+        let rest = include_str!("../systemd/wick-apply-kept-network.service");
+        let wickd = include_str!("../systemd/wickd.service");
+        assert_eq!(unit_words(helper, "DefaultDependencies"), ["no"], "the helper must answer before the network");
+        assert_eq!(unit_words(helper, "Type"), ["notify"], "ready only once its socket listens");
+        for later in ["network-pre.target", "wick-apply-kept.service", "wick-apply-kept-network.service", "wickd.service"] {
+            assert!(unit_words(helper, "Before").contains(&later), "the helper starts before {later}");
+        }
+        assert_eq!(unit_words(firewall, "DefaultDependencies"), ["no"]);
+        assert!(unit_words(firewall, "Before").contains(&"network-pre.target"));
+        assert!(unit_words(firewall, "Wants").contains(&"network-pre.target"), "so the network waits for it");
+        assert!(unit_words(firewall, "ExecStart").windows(2).any(|w| w == ["--stage", "before-network"]));
+        for after in ["wick-apply-kept.service", "network-online.target"] {
+            assert!(unit_words(rest, "After").contains(&after), "the rest waits for {after}");
+        }
+        assert!(unit_words(rest, "Before").contains(&"wickd.service"));
+        assert!(unit_words(rest, "ExecStart").windows(2).any(|w| w == ["--stage", "after-network"]));
+        for after in ["wick-apply-kept.service", "wick-apply-kept-network.service"] {
+            assert!(unit_words(wickd, "After").contains(&after), "wickd serves after {after}");
+        }
+        for (name, unit) in [("wick-apply-kept", firewall), ("wick-apply-kept-network", rest), ("wickd", wickd)] {
+            assert_eq!(unit_words(unit, "User"), ["wick"], "{name} runs as wick, so the settings it saves are wickd's to read");
+            assert!(unit_words(unit, "Requires").contains(&"wick-helper.service"), "{name}");
+            assert!(unit_words(unit, "After").contains(&"wick-helper.service"), "{name}");
+            assert!(unit_words(unit, "ExecStart").windows(2).any(|w| w == ["--helper", "/run/wick/helper.sock"]), "{name}");
+            for line in
+                ["CapabilityBoundingSet=", "PrivateDevices=yes", "MemoryDenyWriteExecute=yes", "SystemCallFilter=~@privileged @resources"]
+            {
+                assert!(unit.lines().any(|l| l == line), "{name} lacks {line}");
+            }
+        }
+        for (name, unit) in [("wick-helper", helper), ("wick-apply-kept", firewall), ("wick-apply-kept-network", rest), ("wickd", wickd)] {
+            for line in [
+                "NoNewPrivileges=yes",
+                "ProtectSystem=strict",
+                "ProtectHome=yes",
+                "PrivateTmp=yes",
+                "ProtectKernelModules=yes",
+                "ProtectControlGroups=yes",
+                "LockPersonality=yes",
+                "RestrictRealtime=yes",
+                "RestrictSUIDSGID=yes",
+                "RestrictNamespaces=yes",
+                "SystemCallArchitectures=native",
+            ] {
+                assert!(unit.lines().any(|l| l == line), "{name} lacks {line}");
+            }
+            assert!(!unit.contains("WICK_BOOT_STAGE"), "{name}: the stage is a command-line argument now");
+        }
     }
 
     #[test]

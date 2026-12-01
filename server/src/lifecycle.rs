@@ -63,7 +63,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wick_core::screen::{job_screen, not_built_screen, proposal_screen};
-use wick_core::{Action, AfterKeep, Answer, Answers, Event, Impact, KeepState, Keeper, Node, Offer, Order, Proposal, Stage, UndoReason};
+use wick_core::{
+    Action, AfterKeep, Answer, Answers, AtRestart, Event, Impact, KeepState, Keeper, Node, Offer, Order, Proposal, Stage, UndoReason,
+};
 use wick_router::applier::{self, Applied, Pending, Recovery};
 use wick_router::files::{read_own, write_private};
 use wick_router::journal::Journal;
@@ -165,6 +167,10 @@ pub struct Rules {
     pub agent_autonomy: Autonomy,
     /// After an agent's change ends, how long before it may apply another.
     pub agent_pause: Duration,
+    /// `wickd.json`'s `without_wicks_firewall`: the owner says another
+    /// firewall guards this router, so high-impact plans need not wait for
+    /// wick's gatekeeper.
+    pub without_wicks_firewall: bool,
 }
 
 /// A plan that was shown and may be applied.
@@ -258,7 +264,27 @@ pub struct Lifecycle {
     approvals_path: Option<PathBuf>,
     /// The newest thing a schedule could not do, until the owner looks.
     schedule_note: Option<String>,
+    /// Jobs whose settings file could not be read or loaded at boot, with
+    /// why (only [`Lifecycle::start_at_boot`] leaves a job out).
+    left_out: Vec<(String, String)>,
 }
+
+/// How a start treats each job's settings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loading {
+    /// wickd serving: a file that cannot be read stops the start (wickd
+    /// does not guess), and a job with no file adopts what runs and saves
+    /// it.
+    Strict,
+    /// `wickd apply-kept` at boot (docs/judging WB2-01): a job whose file
+    /// cannot be read or loaded is left out, with why, and the rest go on;
+    /// nothing is adopted or written, because before the network the
+    /// machine is not yet as it will be.
+    AtBoot,
+}
+
+/// Why a high-impact plan waits while wick's gatekeeper is not running.
+pub const NO_GUARD: &str = "wick's gatekeeper is not running: turn it on first on the Gatekeeper page, or set \"without_wicks_firewall\": true in wickd.json if another firewall guards this router.";
 
 const OBSERVE: &str = "Apply is switched off: wickd runs in observe mode, so it looks and plans but changes nothing. The owner can turn on apply mode in wickd.json (\"mode\": \"apply\").";
 
@@ -274,6 +300,33 @@ impl Lifecycle {
         pending: Pending,
         layouts: Vec<Layout>,
         rules: Rules,
+    ) -> Result<Lifecycle, String> {
+        Lifecycle::begin(machine, settings_dir, journal, pending, layouts, rules, Loading::Strict)
+    }
+
+    /// Start for `wickd apply-kept` at boot: as [`Lifecycle::start`], but a
+    /// job whose settings file cannot be read or loaded is left out
+    /// ([`Lifecycle::left_out`]) instead of stopping every other job, and
+    /// nothing is adopted or saved.
+    pub fn start_at_boot(
+        machine: Box<dyn Machine>,
+        settings_dir: PathBuf,
+        journal: Journal,
+        pending: Pending,
+        layouts: Vec<Layout>,
+        rules: Rules,
+    ) -> Result<Lifecycle, String> {
+        Lifecycle::begin(machine, settings_dir, journal, pending, layouts, rules, Loading::AtBoot)
+    }
+
+    fn begin(
+        machine: Box<dyn Machine>,
+        settings_dir: PathBuf,
+        journal: Journal,
+        pending: Pending,
+        layouts: Vec<Layout>,
+        rules: Rules,
+        loading: Loading,
     ) -> Result<Lifecycle, String> {
         let keeper = Keeper::new(rules.keep_window);
         let mut life = Lifecycle {
@@ -293,6 +346,7 @@ impl Lifecycle {
             approvals: Vec::new(),
             approvals_path: None,
             schedule_note: None,
+            left_out: Vec::new(),
         };
         let recovery = applier::recover(
             life.machine.as_ref(),
@@ -311,22 +365,36 @@ impl Lifecycle {
             }
         }
         let machine = life.machine.as_ref();
+        let mut left_out = Vec::new();
         for concept in &mut life.concepts {
             concept.probe(&|thing| machine.has(thing));
             let id = concept.about().id;
             let path = life.settings_dir.join(format!("{id}.json"));
-            match read_own(&path, LONGEST_SETTINGS)? {
-                Some(text) => concept.load(&text)?,
-                None => {
+            let read = read_own(&path, LONGEST_SETTINGS).and_then(|text| match text {
+                Some(text) => concept.load(&text).map(|()| true),
+                None => Ok(false),
+            });
+            match (read, loading) {
+                (Ok(true), _) | (Ok(false), Loading::AtBoot) => {}
+                (Ok(false), Loading::Strict) => {
                     concept.adopt(&mut |way, look| machine.look(way, look));
                     if let Err(why) = write_private(&path, &concept.settings()) {
                         eprintln!("wickd: {why} The adopted settings for {id} are kept in memory only.");
                     }
                 }
+                (Err(why), Loading::Strict) => return Err(why),
+                (Err(why), Loading::AtBoot) => left_out.push((id.to_string(), why)),
             }
         }
+        life.left_out = left_out;
         let _ = life.journal.note("-", "wickd started");
         Ok(life)
+    }
+
+    /// The jobs a start at boot left out, each with why its settings file
+    /// could not be used.
+    pub fn left_out(&self) -> &[(String, String)] {
+        &self.left_out
     }
 
     /// What a recovery (at start, or after a panic) means for applying.
@@ -603,7 +671,38 @@ impl Lifecycle {
         if self.keeper.plan().is_some() {
             return Err("Another change is still in flight. Keep it or undo it first.".into());
         }
-        Ok(())
+        match self.waits_for_the_guard(planned) {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    /// Why this plan waits for wick's gatekeeper, if it does (docs/judging
+    /// WB2-01: wick does not run without its gatekeeper by accident). In
+    /// apply mode a high-impact plan of any job but the guard itself waits
+    /// while the guard's table is not running, read from the machine
+    /// ([`crate::boot::guard_on_machine`]), never from the gatekeeper's
+    /// settings (A23). The owner can say in `wickd.json` that another
+    /// firewall guards the router (`without_wicks_firewall`); no agent can
+    /// write that file. Observe mode runs nothing, so it never waits.
+    fn waits_for_the_guard(&self, planned: &Planned) -> Option<String> {
+        let plan = planned.proposal.plan();
+        if self.rules.mode != Mode::Apply || self.rules.without_wicks_firewall || plan.is_empty() {
+            return None;
+        }
+        if planned.proposal.impact() != Impact::High || self.is_the_guard(&planned.job) {
+            return None;
+        }
+        match crate::boot::guard_on_machine(self) {
+            Ok(true) => None,
+            Ok(false) => Some(NO_GUARD.to_string()),
+            Err(why) => Some(format!("{NO_GUARD} (Whether it runs could not be told: {why})")),
+        }
+    }
+
+    /// Is this job the router's guard (`About::wickd.at_restart`)?
+    pub fn is_the_guard(&self, id: &str) -> bool {
+        self.concept(id).is_some_and(|c| matches!(c.about().wickd.at_restart, AtRestart::Guard { .. }))
     }
 
     /// Apply a plan. An agent's high-impact plan is not run: it waits for
@@ -930,6 +1029,8 @@ mod tests {
             look_cache: Duration::ZERO,
             agent_autonomy: Autonomy::Low,
             agent_pause: Duration::from_secs(300),
+            // Most tests are not about the guard; its own tests set this false.
+            without_wicks_firewall: true,
         }
     }
 
@@ -977,6 +1078,76 @@ mod tests {
 
     fn agent_adds_a_fixed_address(t: &mut Test, line: &str, now: u64) -> String {
         t.life.propose("address-pool", &typed(&[("fixed", line)]), AGENT, secs(now)).unwrap_or_default()
+    }
+
+    /// The recorded board, but its running rules show wick's guard loaded
+    /// (the simulated board's own answer never changes when a table loads).
+    struct GuardedBoard(Simulated);
+
+    const GUARDED_RULESET: &str = r#"{"nftables": [{"table": {"family": "inet", "name": "wick_gatekeeper"}},
+        {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}},
+        {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}}]}"#;
+
+    impl Machine for GuardedBoard {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, asking: &WayAbout, look: &Look) -> Answer {
+            match look {
+                Look::Command { program, args } if program == "nft" && args.join(" ") == "-j list ruleset" => {
+                    Answer::Text(GUARDED_RULESET.into())
+                }
+                _ => self.0.look(asking, look),
+            }
+        }
+        fn run(&self, asking: &WayAbout, command: &Command) -> Result<String, String> {
+            self.0.run(asking, command)
+        }
+        fn has(&self, thing: &Thing) -> bool {
+            self.0.has(thing)
+        }
+    }
+
+    fn guard_rules() -> Rules {
+        Rules { without_wicks_firewall: false, ..rules(Mode::Apply) }
+    }
+
+    #[test]
+    fn in_apply_mode_a_high_impact_plan_waits_until_wicks_gatekeeper_runs() {
+        let mut t = start_with("needs-guard", guard_rules(), Box::new(Simulated::new()));
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.impact() == Impact::High));
+        let refused = t.life.apply(&plan, Actor::Owner, secs(2));
+        assert!(
+            refused.as_ref().is_err_and(|e| e.contains("gatekeeper is not running") && e.contains("without_wicks_firewall")),
+            "{refused:?}"
+        );
+        let page = format!("{:?}", t.life.plan_screen(&plan, secs(2)));
+        assert!(page.contains("gatekeeper is not running"), "the plan page says why Apply is off");
+    }
+
+    #[test]
+    fn the_gatekeeper_itself_and_low_impact_plans_do_not_wait_for_it() {
+        let mut t = start_with("guard-first", guard_rules(), Box::new(Simulated::new()));
+        let on = t.life.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(matches!(t.life.apply(&on, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })), "turning the guard on never waits");
+        assert!(t.life.keep(Actor::Owner, secs(3)).is_ok());
+        let mut t = start_with("guard-low", guard_rules(), Box::new(dnsmasq_board()));
+        let plan = t.life.propose("address-pool", &typed(&[("fixed", "02:00:00:00:00:0e 10.77.0.50 tablet")]), Actor::Owner, secs(1));
+        let plan = plan.unwrap_or_default();
+        assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.impact() == Impact::Low));
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+    }
+
+    #[test]
+    fn with_wicks_guard_running_or_the_owners_word_high_impact_plans_go_ahead() {
+        let mut t = start_with("guarded", guard_rules(), Box::new(GuardedBoard(Simulated::new())));
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+        let rules = Rules { without_wicks_firewall: true, ..guard_rules() };
+        let mut t = start_with("other-firewall", rules, Box::new(Simulated::new()));
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })), "another firewall guards it");
     }
 
     #[test]

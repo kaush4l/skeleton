@@ -209,7 +209,7 @@ fn main() {
         Ok(Command::Password { settings }) => set_password(&settings_folder(settings, MachineKind::Linux)),
         Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name),
         Ok(Command::Serve(serve)) => serve_forever(serve),
-        Ok(Command::ApplyKept(serve)) => apply_kept_once(serve),
+        Ok(Command::ApplyKept(serve, stage)) => apply_kept_once(serve, stage),
         Ok(Command::Helper(options)) => helper::serve(&options),
         Err(why) => Err(why),
     };
@@ -273,7 +273,15 @@ struct Started {
     life: Lifecycle,
 }
 
-fn start(serve: &Serve) -> Result<Started, String> {
+/// How the lifecycle starts: to serve (a settings file that cannot be read
+/// stops wickd), or at boot (that job alone is left out).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Serving,
+    Boot,
+}
+
+fn start(serve: &Serve, purpose: For) -> Result<Started, String> {
     let settings = settings_folder(serve.settings.clone(), serve.machine);
     let config = Config::load(&settings)?;
     let mode = match serve.mode.as_deref() {
@@ -297,7 +305,7 @@ fn start(serve: &Serve) -> Result<Started, String> {
     let answer_limit = bytes_from_kib(get(&ANSWER_LIMIT));
     let machine: Box<dyn Machine> = match serve.machine {
         MachineKind::Linux => {
-            let powers = config.helper.clone().map_or(Powers::Own, Powers::Helper);
+            let powers = serve.helper.clone().or_else(|| config.helper.clone()).map_or(Powers::Own, Powers::Helper);
             Box::new(Linux::new(powers, seconds(&TIME_LIMIT), answer_limit))
         }
         MachineKind::Simulated => simulated_machine()?,
@@ -311,10 +319,14 @@ fn start(serve: &Serve) -> Result<Started, String> {
         look_cache: seconds(&config::LOOK_CACHE),
         agent_autonomy: config.mcp_autonomy,
         agent_pause: seconds(&config::AGENT_PAUSE),
+        without_wicks_firewall: config.without_wicks_firewall,
     };
     let journal = open_journal(&state, &get)?;
     let pending = Pending::in_file(state.join("pending-apply.json"), answer_limit);
-    let mut life = Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?;
+    let mut life = match purpose {
+        For::Serving => Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?,
+        For::Boot => Lifecycle::start_at_boot(machine, settings.clone(), journal, pending, layouts, rules)?,
+    };
     life.keep_approvals_in(state.join("schedule-approvals.json"));
     Ok(Started { settings, state, mode, config, life })
 }
@@ -374,13 +386,14 @@ fn simulated_machine() -> Result<Box<dyn Machine>, String> {
         .into())
 }
 
-/// `wickd apply-kept`: put back what the owner kept, once, then exit
-/// (`boot.rs`). The kept jobs are found before the lifecycle starts, since
-/// starting adopts settings for jobs that have none.
-fn apply_kept_once(serve: Serve) -> Result<(), String> {
+/// `wickd apply-kept --stage ...`: put back what the owner kept, once,
+/// then exit (`boot.rs`). The kept jobs are the ones with a settings file;
+/// a start at boot adopts nothing and leaves out a job whose file cannot
+/// be used, so one bad file never stops the others.
+fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
     let kept = boot::kept_jobs(&settings_folder(serve.settings.clone(), serve.machine));
-    let mut started = start(&serve)?;
-    let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO)?;
+    let mut started = start(&serve, For::Boot)?;
+    let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage)?;
     for line in &said {
         println!("{line}");
     }
@@ -392,7 +405,7 @@ fn apply_kept_once(serve: Serve) -> Result<(), String> {
 }
 
 fn serve_forever(serve: Serve) -> Result<(), String> {
-    let Started { settings, state, mode, config, life } = start(&serve)?;
+    let Started { settings, state, mode, config, life } = start(&serve, For::Serving)?;
     let get = |p: &Parameter| config.get(p);
     let seconds = |p: &Parameter| Duration::from_secs(get(p).unsigned_abs());
     let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);

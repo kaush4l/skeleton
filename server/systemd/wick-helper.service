@@ -1,22 +1,40 @@
 # The root helper (wickd helper, server/src/helper.rs): the only part of
-# wick-router that runs as root. wickd (wickd.service) runs as the user
-# wick and asks it, over /run/wick/helper.sock (mode 0660, group wick), to
-# run each program and change each file its plans need. The helper acts
-# only for the ways compiled into it, checks every request against that
-# way's declaration, runs argument lists (never a shell), and journals
-# every change in /var/lib/wick-helper. Install (once):
+# wick-router that runs as root. wickd (wickd.service) and wickd apply-kept
+# (the two boot stages) run as the user wick and ask it, over
+# /run/wick/helper.sock (mode 0660, group wick), to run each program and
+# change each file their plans need. The helper acts only for the ways
+# compiled into it, checks every request against that way's declaration,
+# runs argument lists (never a shell), and journals every change in
+# /var/lib/wick-helper. Install (once):
 #   groupadd --system wick
 #   useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick
-#   cp wick-helper.service wickd.service /etc/systemd/system/
-#   systemctl enable --now wick-helper.service
+#   cp wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service /etc/systemd/system/
+#   systemctl enable wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
 # Not yet tried on the board (rule: nothing here runs there yet).
+#
+# Boot order (server/src/boot.rs): this helper, then wick's firewall from
+# its kept files (wick-apply-kept.service), both before the network
+# (network-pre.target); then, once the network is up, the rest
+# (wick-apply-kept-network.service); then wickd. So, like a firewall's own
+# unit, it has no default dependencies: those would order it after
+# basic.target, later than the firewall must go up.
 [Unit]
 Description=wick-router: the root helper (runs only what the ways declare)
-After=NetworkManager.service
-Before=wickd.service wick-apply-kept.service
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target wick-apply-kept.service wick-apply-kept-network.service wickd.service shutdown.target
+Conflicts=shutdown.target
 
 [Service]
+# It tells systemd it is ready once its socket listens, so the boot stage
+# after it never finds the socket missing.
+Type=notify
 ExecStart=/usr/local/bin/wickd helper --settings /etc/wick --socket /run/wick/helper.sock --group wick --state /var/lib/wick-helper
+# Every folder a way declares a file in must exist before the sandbox below
+# can make it writable. mkdir -p makes only the missing ones and leaves an
+# existing folder's owner and mode alone (system-connections stays 0700).
+# "+": this one line runs outside the sandbox.
+ExecStartPre=+/usr/bin/mkdir -p -m 0755 /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/hostapd /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick-dnsmasq /etc/wick/dnsmasq/dhcp-hosts.d /etc/wick/dnsmasq/hosts.d /etc/wick/hosting /etc/wick/nftables /etc/wick/restored /var/lib/wick-blocklist /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=wick
@@ -26,11 +44,12 @@ StateDirectoryMode=0700
 UMask=0022
 # What root may touch: every folder a way declares a file in (worked out
 # from the declarations; server/src/helper.rs has a test that keeps this
-# line equal to them), and the helper's own journal. Everything else is
-# read-only.
+# line and the one above equal to them), and the helper's own journal.
+# Everything else is read-only. "-": a folder that is still missing is
+# skipped rather than stopping the helper.
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/hostapd /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick-dnsmasq /etc/wick/dnsmasq/dhcp-hosts.d /etc/wick/dnsmasq/hosts.d /etc/wick/hosting /etc/wick/nftables /etc/wick/restored /var/lib/wick-blocklist /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules /var/lib/wick-helper
+ReadWritePaths=-/etc/NetworkManager/dnsmasq-shared.d -/etc/NetworkManager/system-connections -/etc/hostapd -/etc/sysctl.d -/etc/systemd/resolved.conf.d -/etc/systemd/system -/etc/systemd/timesyncd.conf.d -/etc/wick-dnsmasq -/etc/wick/dnsmasq/dhcp-hosts.d -/etc/wick/dnsmasq/hosts.d -/etc/wick/hosting -/etc/wick/nftables -/etc/wick/restored -/var/lib/wick-blocklist -/var/lib/wick-ipv6 -/var/lib/wick-name-lookup -/var/lib/wick-traffic-shaping -/var/lib/wick/backup-staging -/var/lib/wick/backups -/var/lib/wick/health -/var/lib/wick/schedules -/var/lib/wick-helper
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes

@@ -2,11 +2,12 @@
 //!
 //! ```text
 //! wickd [--settings DIR] [--listen ADDR:PORT]... [--machine linux|simulated]
-//!       [--mode observe|apply] [--dev]
+//!       [--mode observe|apply] [--helper SOCKET] [--dev]
 //! wickd password [--settings DIR]     set the admin password (asked, not echoed)
 //! wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply]
 //!                                     make a new named MCP token (shown once)
-//! wickd apply-kept [--settings DIR] [--machine linux|simulated] [--mode observe|apply]
+//! wickd apply-kept [--stage before-network|after-network] [--settings DIR]
+//!       [--machine linux|simulated] [--mode observe|apply] [--helper SOCKET]
 //!                                     put back, once at boot, what the owner kept
 //! wickd helper [--settings DIR] [--socket PATH] [--group NAME] [--state DIR]
 //!                                     the root helper: runs what the ways declared,
@@ -19,6 +20,8 @@
 //! login and the MCP token, so it is refused with the real machine.
 
 use std::path::PathBuf;
+
+use crate::boot::Stage;
 
 /// Which machine to drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,8 +42,9 @@ pub enum Command {
         scope: String,
         name: String,
     },
-    /// Put back what the owner kept, once at boot, then exit (`boot.rs`).
-    ApplyKept(Serve),
+    /// Put back what the owner kept, once at boot, then exit (`boot.rs`):
+    /// one stage, as its unit file says, or both when run by hand.
+    ApplyKept(Serve, Stage),
     /// Serve as the root helper (`helper.rs`).
     Helper(crate::helper::Options),
     Help,
@@ -52,6 +56,10 @@ pub struct Serve {
     pub listen: Vec<String>,
     pub machine: MachineKind,
     pub mode: Option<String>,
+    /// The root helper's socket (the unit files say it, so the board never
+    /// depends on a key someone may forget in `wickd.json`); unset:
+    /// `wickd.json`'s `helper`, if any.
+    pub helper: Option<PathBuf>,
     pub dev: bool,
 }
 
@@ -59,7 +67,7 @@ pub const HELP: &str = "\
 wickd: router software you can read.
 
   wickd [--settings DIR] [--listen ADDR:PORT]... [--machine linux|simulated]
-        [--mode observe|apply] [--dev]
+        [--mode observe|apply] [--helper SOCKET] [--dev]
       Serve the pages, the JSON API and the MCP endpoint.
       --settings  the settings folder (default /etc/wick; with the simulated
                   machine, a folder in the system's temporary folder)
@@ -69,6 +77,9 @@ wickd: router software you can read.
       --machine   linux drives this computer; simulated answers from outputs
                   recorded on the router board (default linux)
       --mode      observe (look and plan only) or apply (overrides wickd.json)
+      --helper    the root helper's socket: ask it for everything that needs
+                  root (overrides wickd.json's \"helper\"; the units say
+                  /run/wick/helper.sock)
       --dev       no login and no MCP token: only with --machine simulated
 
   wickd password [--settings DIR]
@@ -81,11 +92,15 @@ wickd: router software you can read.
       is read (look only) unless you say plan or apply. The Admin access
       page lists, makes and revokes tokens too.
 
-  wickd apply-kept [--settings DIR] [--machine linux|simulated] [--mode observe|apply]
-      Once at boot, before wickd serves: for each job whose work a restart
-      wipes (firewall tables, queues, road rules...), plan from the settings
-      the owner kept and apply what differs, journaled; then exit. Only in
-      apply mode, only kept settings; wick-apply-kept.service runs it.
+  wickd apply-kept [--stage before-network|after-network] [--settings DIR]
+        [--machine linux|simulated] [--mode observe|apply] [--helper SOCKET]
+      Once at boot, put back what a restart wipes, from what the owner kept,
+      journaled; then exit. Only in apply mode, only kept settings.
+      --stage before-network: the firewall tables, each from its kept file,
+              the gatekeeper first (wick-apply-kept.service)
+      --stage after-network: the rest (roads, queues, the access point),
+              planned again from kept settings (wick-apply-kept-network.service)
+      Without --stage: both, firewall first (a run by hand).
 
   wickd helper [--settings DIR] [--socket PATH] [--group NAME] [--state DIR]
       The root helper (run as root, by wick-helper.service): listen on PATH
@@ -107,7 +122,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("--help") | Some("-h") | Some("help") => return Ok(Command::Help),
         _ => None,
     };
-    let mut serve = Serve { settings: None, listen: Vec::new(), machine: MachineKind::Linux, mode: None, dev: false };
+    let mut serve = Serve { settings: None, listen: Vec::new(), machine: MachineKind::Linux, mode: None, helper: None, dev: false };
+    let mut stage = Stage::Both;
     let mut scope = "read".to_string();
     let mut name = "agent".to_string();
     while let Some(word) = words.next() {
@@ -129,6 +145,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 }
                 serve.mode = Some(mode);
             }
+            "--helper" if sub.is_none() || sub.as_deref() == Some("apply-kept") => serve.helper = Some(PathBuf::from(value("--helper")?)),
+            "--stage" if sub.as_deref() == Some("apply-kept") => {
+                let word = value("--stage")?;
+                stage = Stage::from_word(&word).ok_or_else(|| format!("--stage is before-network or after-network, not \"{word}\"."))?;
+            }
             "--dev" if sub.is_none() => serve.dev = true,
             "--scope" if sub.as_deref() == Some("token") => {
                 scope = value("--scope")?;
@@ -146,7 +167,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     Ok(match sub.as_deref() {
         Some("password") => Command::Password { settings: serve.settings },
         Some("token") => Command::Token { settings: serve.settings, scope, name },
-        Some("apply-kept") => Command::ApplyKept(serve),
+        Some("apply-kept") => Command::ApplyKept(serve, stage),
         _ => Command::Serve(serve),
     })
 }
@@ -184,14 +205,26 @@ mod tests {
         assert!(serve.dev);
         assert_eq!(serve.listen, ["127.0.0.1:8199", "10.77.0.1:8088"]);
         assert_eq!(serve.mode.as_deref(), Some("apply"));
+        let parsed = parse(&words("--helper /run/wick/helper.sock"));
+        assert!(matches!(parsed, Ok(Command::Serve(Serve { helper: Some(_), .. }))), "{parsed:?}");
     }
 
     #[test]
-    fn apply_kept_reads_the_settings_machine_and_mode_only() {
-        let parsed = parse(&words("apply-kept --settings /etc/wick --machine simulated --mode apply"));
-        let Ok(Command::ApplyKept(boot)) = parsed else { panic!("{parsed:?}") };
+    fn apply_kept_reads_the_settings_machine_mode_helper_and_stage_only() {
+        let parsed = parse(&words("apply-kept --settings /etc/wick --machine simulated --mode apply --helper /run/wick/helper.sock"));
+        let Ok(Command::ApplyKept(boot, stage)) = parsed else { panic!("{parsed:?}") };
         assert_eq!((boot.machine, boot.mode.as_deref()), (MachineKind::Simulated, Some("apply")));
+        assert_eq!(boot.helper, Some(PathBuf::from("/run/wick/helper.sock")));
+        assert_eq!(stage, Stage::Both, "by hand, without --stage, both stages run, firewall first");
         assert!(parse(&words("apply-kept --listen 127.0.0.1:1")).is_err(), "it serves nothing");
+    }
+
+    #[test]
+    fn the_boot_stage_is_an_argument_the_unit_file_gives() {
+        assert!(matches!(parse(&words("apply-kept --stage before-network")), Ok(Command::ApplyKept(_, Stage::BeforeNetwork))));
+        assert!(matches!(parse(&words("apply-kept --stage after-network")), Ok(Command::ApplyKept(_, Stage::AfterNetwork))));
+        assert!(parse(&words("apply-kept --stage sometime")).is_err_and(|e| e.contains("before-network or after-network")));
+        assert!(parse(&words("--stage before-network")).is_err(), "only apply-kept has stages");
     }
 
     #[test]

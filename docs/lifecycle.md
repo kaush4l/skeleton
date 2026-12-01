@@ -112,7 +112,7 @@ The steps run through the machine, in order. A copy of every file is kept first;
 | server | `Guard::fresh`, `Guard::confirm`: is the login fresh; check the password again, counted like a login attempt | `server/src/guard.rs` |
 | server | `mcp::apply`: the MCP tool apply | `server/src/mcp.rs` |
 | server | `schedule::tick`, `schedule::fits`: a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock | `server/src/schedule.rs` |
-| server | `apply_kept`, `put_back`: once at boot (wickd apply-kept): for each job whose work a restart wipes, plan from the kept settings and apply and keep what differs, as wickd at boot; apply mode only | `server/src/boot.rs` |
+| server | `apply_kept`, `put_back_guard`, `put_back_table`, `put_back`: at boot, apply mode only, as the user wick through the root helper: before the network, load each kept firewall table, the guard first (fail-closed if it will not load or its settings cannot be used); after the network, plan the rest from kept settings and apply and keep what differs, as wickd at boot; a job whose settings file cannot be used is left out | `server/src/boot.rs` |
 | server | `Lifecycle::apply`, `Lifecycle::run`: mode, blocking problems, age, one change at a time, the agent's rules; a panic is undone from the record | `server/src/lifecycle.rs` |
 | core | `Keeper::handle`: Apply, then Applied or ApplyFailed | `core/src/keep.rs` |
 | router | `applier::apply`: journal first; the undo record before each command; a copy of each file; undo at once on a failure | `packages/router/src/applier.rs` |

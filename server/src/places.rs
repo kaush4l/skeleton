@@ -202,8 +202,8 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Apply,
         Part::Server,
-        &["apply_kept", "put_back"],
-        "once at boot (wickd apply-kept): for each job whose work a restart wipes, plan from the kept settings and apply and keep what differs, as wickd at boot; apply mode only",
+        &["apply_kept", "put_back_guard", "put_back_table", "put_back"],
+        "at boot, apply mode only, as the user wick through the root helper: before the network, load each kept firewall table, the guard first (fail-closed if it will not load or its settings cannot be used); after the network, plan the rest from kept settings and apply and keep what differs, as wickd at boot; a job whose settings file cannot be used is left out",
         SERVER_BOOT,
     ),
     spot(

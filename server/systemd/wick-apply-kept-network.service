@@ -1,22 +1,54 @@
 # Put back, once the network is up, the rest of what the owner kept (wickd
-# apply-kept, stage "after-network", server/src/boot.rs): roads, road
+# apply-kept --stage after-network, server/src/boot.rs): roads, road
 # rules, the shared road, queues, the access point. Each is planned from
 # its kept settings and what differs is applied and kept, journaled as
-# "wickd at boot". The firewall went up before the network
-# (wick-apply-kept.service). Install it with that unit (see there).
-# It does nothing unless wickd.json says "mode": "apply".
+# "wickd at boot"; a job whose settings file cannot be used is left out
+# and the rest go on. The firewall went up before the network
+# (wick-apply-kept.service). Runs as the user wick through the root helper,
+# like the first stage. It does nothing unless wickd.json says
+# "mode": "apply".
 [Unit]
 Description=wick-router: put back the roads and queues the owner kept
-After=wick-apply-kept.service NetworkManager.service network-online.target
+Requires=wick-helper.service
+After=wick-helper.service wick-apply-kept.service NetworkManager.service network-online.target
 Wants=network-online.target
 Before=wickd.service
+ConditionPathExists=/etc/wick/gatekeeper.json
 
 [Service]
 Type=oneshot
-Environment=WICK_BOOT_STAGE=after-network
-ExecStart=/usr/local/bin/wickd apply-kept --settings /etc/wick
+User=wick
+Group=wick
+ExecStart=/usr/local/bin/wickd apply-kept --stage after-network --settings /etc/wick --helper /run/wick/helper.sock
 # One plan at a time, each with wickd's command time limit; give it room.
 TimeoutStartSec=300
+# The same sandbox as wickd.service: it writes only wick's settings and
+# state; everything that needs root it asks the root helper for.
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/wick /var/lib/wick
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Everything goes through the helper's socket.
+RestrictAddressFamilies=AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

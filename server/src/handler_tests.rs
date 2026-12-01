@@ -49,6 +49,8 @@ fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
         look_cache: Duration::ZERO,
         agent_autonomy: Autonomy::Low,
         agent_pause: Duration::from_secs(300),
+        // Most tests are not about the guard; its own tests set this false.
+        without_wicks_firewall: true,
     };
     let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
     let pending = Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);

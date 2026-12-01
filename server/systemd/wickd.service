@@ -1,8 +1,9 @@
 # wickd: the pages, the JSON API and the MCP endpoint (server/src/main.rs).
 # It faces the network, so it runs as the unprivileged user wick and has no
 # root powers at all: everything that needs root it asks the root helper
-# (wick-helper.service) for, over /run/wick/helper.sock. wickd.json must
-# say "helper": "/run/wick/helper.sock". Install (after wick-helper.service):
+# (wick-helper.service) for, over /run/wick/helper.sock (--helper below).
+# It starts after both boot stages (wick-apply-kept.service,
+# wick-apply-kept-network.service). Install (after wick-helper.service):
 #   install -d -o wick -g wick -m 0700 /etc/wick /var/lib/wick
 #   chown wick:wick /etc/wick/*.json && chmod 600 /etc/wick/wickd.json
 #   cp wickd.service /etc/systemd/system/
@@ -19,7 +20,7 @@ Wants=network-online.target
 [Service]
 User=wick
 Group=wick
-ExecStart=/usr/local/bin/wickd --settings /etc/wick
+ExecStart=/usr/local/bin/wickd --settings /etc/wick --helper /run/wick/helper.sock
 Restart=on-failure
 RestartSec=5
 UMask=0077
