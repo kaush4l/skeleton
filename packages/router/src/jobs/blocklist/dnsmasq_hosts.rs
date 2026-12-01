@@ -561,7 +561,9 @@ impl Way<Blocklist> for DnsmasqHosts {
             // Only from the address checked at the last look (SEC-15): a
             // list added just now is looked up first, so its fetch waits.
             let pinned = |l: &OwnList| own_site(facts, l).ok();
-            for (list, pin) in new.own_lists.iter().filter(|l| new.fetch_now || seen.fetched(&l.id()).is_none()).filter_map(|l| Some((l, pinned(l)?))) {
+            for (list, pin) in
+                new.own_lists.iter().filter(|l| new.fetch_now || seen.fetched(&l.id()).is_none()).filter_map(|l| Some((l, pinned(l)?)))
+            {
                 let download = list.download();
                 let mut args = fetch_args(new, &download, list.url());
                 args.splice(args.len() - 3..args.len() - 3, ["--resolve".to_string(), pin]);
@@ -1684,8 +1686,10 @@ mod tests {
     /// it is not.
     #[test]
     fn an_exemption_covers_ipv6_with_an_ipv6_server_and_says_so_without_one() {
-        let both =
-            propose(&home_ipv6("2001:db8:5:1::1"), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")]);
+        let both = propose(
+            &home_ipv6("2001:db8:5:1::1"),
+            &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")],
+        );
         assert!(both.is_ready(), "{:?}", both.problems());
         let shown: Vec<String> = both.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
         let file = shown.iter().find(|c| c.starts_with("write /etc/wick/nftables/wick_blocklist.nft")).cloned().unwrap_or_default();
