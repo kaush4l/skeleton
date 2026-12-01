@@ -1106,8 +1106,12 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
     match verdict {
         Ok(visitor) => {
             req.extensions_mut().insert(visitor);
+            let kept_for_back = kept_for_back(req.method(), req.path());
             let mut response = next.call(req).await?;
             harden(response.headers_mut());
+            if kept_for_back {
+                response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            }
             Ok(response.map_into_left_body())
         }
         Err(refusal) => {
@@ -1139,6 +1143,17 @@ fn body_most_for(visitor: &Visitor, method: &Method, path: &str, most: usize) ->
         Visitor::Owner { .. } if method == Method::POST && path == crate::dropin::PATH => most.max(IMPORT_MOST),
         _ => most,
     }
+}
+
+/// May this answer be kept by the browser for Back (`private, no-cache`)
+/// instead of `no-store`? Only the DD-WRT import form's own page (UI-12):
+/// with `no-store`, Back after a refused import loses the pasted settings.
+/// The page holds nothing secret until it is posted (its form token is
+/// tied to the owner's session, which this browser holds anyway); it is
+/// kept by this browser only (`private`) and asked for again each time
+/// (`no-cache`).
+fn kept_for_back(method: &Method, path: &str) -> bool {
+    method == Method::GET && path == crate::dropin::PATH
 }
 
 /// Read the request's whole body before any handler sees it: within
@@ -1398,6 +1413,13 @@ mod tests {
         assert_eq!(body_most_for(&Visitor::Public, &Method::POST, crate::dropin::PATH, most), most, "not before a login");
         assert_eq!(body_most_for(&agent, &Method::POST, crate::dropin::PATH, most), most);
         assert_eq!(body_most_for(&owner, &Method::POST, "/c/system", most), most);
+    }
+
+    #[test]
+    fn only_the_import_form_is_kept_for_back() {
+        assert!(kept_for_back(&Method::GET, crate::dropin::PATH));
+        assert!(!kept_for_back(&Method::POST, crate::dropin::PATH), "the answer with the plans is not");
+        assert!(!kept_for_back(&Method::GET, "/c/system") && !kept_for_back(&Method::GET, "/login"));
     }
 
     #[test]
