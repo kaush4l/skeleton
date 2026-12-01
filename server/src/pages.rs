@@ -323,19 +323,15 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     // owner sees it. Its ways are taken now, its reads made after the
     // lifecycle is let go.
     let glance_ways = (logged_in && crate::look::Skin::of(layout).is_some()).then(|| crate::look::glance_ways(&life));
-    // The last change undone without the owner asking (the keep window ran
-    // out, an agent undid its own, wickd undid it at start), as the
-    // lifecycle's typed value (RQ-M5).
-    // Once a later change was kept or saved, the owner has moved on, and
-    // the notice would read as if the newer change was lost (research M4).
+    // The last change undone without the owner asking, as the lifecycle's
+    // value (RQ-M5), unless a later change was kept (the owner moved on, M4).
     let last_undo = life.last_undo().filter(|u| u.cause.by_itself() && !life.kept_after(&u.when)).cloned();
     drop(life);
     let mut told_undo = None;
     if logged_in {
         let told = asked.undo_seen.clone().unwrap_or_default();
         let since = journal::utc_timestamp(SystemTime::now() - Duration::from_secs(UNDO_NOTICE_HOURS * 3600));
-        let news = last_undo.filter(|u| u.plan != told && u.when >= since);
-        if let Some(undone) = news {
+        if let Some(undone) = last_undo.filter(|u| u.plan != told && u.when >= since) {
             if asked.told_here.as_deref() != Some(undone.plan.as_str()) {
                 banners.push(undone_banner(title_of(&undone.job), &undone.job, &undone.when, &undone.cause.says()));
             }

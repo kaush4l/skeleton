@@ -235,7 +235,6 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "packages/router/src/jobs/name_lookup/mod.rs", "draw_page", 109, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 105, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "shield_card", 104, "ARCH-15"),
-    known(FunctionLength, "server/src/pages.rs", "draw", 101, "ARCH-15"),
     // 2. Files over 1,500 lines outside their tests.
     known(FileLength, "packages/router/src/jobs/wireless_network/mod.rs", "the file", 2055, "ARCH-15"),
     known(FileLength, "server/src/pages.rs", "the file", 1864, "ARCH-15"),
