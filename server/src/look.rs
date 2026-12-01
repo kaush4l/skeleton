@@ -224,7 +224,7 @@ pub fn help_column(body: &Node<Action>, out: &mut String) {
         escape(&guide)
     ));
     if fields.is_empty() {
-        out.push_str("<p>This page shows what the router is doing; it has no settings to explain.</p>");
+        out.push_str("<p>This page has no settings to explain; the guide has more.</p>");
     } else {
         out.push_str("<dl>");
         for field in fields {

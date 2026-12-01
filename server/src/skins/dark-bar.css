@@ -327,6 +327,30 @@
 }
 .skin-dark-bar main .card > span[id]:empty { position: absolute; }
 
+/* A long page's own list of its sections ("On this page:"), drawn as a row of tabs. */
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) {
+  align-items: flex-end;
+  gap: 0;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--db-line);
+}
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) > p.muted { margin: 0 6px 5px 0; }
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) > a {
+  margin: 4px 2px 0;
+  padding: 0 6px;
+  line-height: 25px;
+  border: 1px solid var(--db-line);
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: linear-gradient(var(--db-panel), var(--db-line));
+  color: var(--db-ink);
+  text-decoration: none;
+}
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) > a:hover {
+  background: var(--db-page);
+  color: var(--db-blue);
+}
+
 /* What waits for the owner: the pale yellow note. */
 .skin-dark-bar aside.banners { gap: 8px; }
 .skin-dark-bar aside.banners .card {
@@ -519,6 +543,8 @@
 .skin-dark-bar main tbody tr:hover > td { background: var(--db-panel); }
 
 /* State words as small coloured labels. */
+.skin-dark-bar main .column > .badge,
+.skin-dark-bar main .card > .badge { align-self: flex-start; }
 .skin-dark-bar main .badge {
   padding: 3px 3px 2px;
   border: 0;

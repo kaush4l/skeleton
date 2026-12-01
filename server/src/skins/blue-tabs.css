@@ -290,7 +290,8 @@
   -webkit-backdrop-filter: none;
 }
 .skin-blue-tabs main .card > span[id]:empty { position: absolute; }
-.skin-blue-tabs main .card > h2 {
+/* Only a heading that opens its card (anchors aside) sits on the edge. */
+.skin-blue-tabs main .card > h2:not(:not(span) ~ h2) {
   align-self: flex-start;
   margin: -25px 0 0 -5px;
   padding: 0 4px;
@@ -300,9 +301,28 @@
   font-weight: bold;
   line-height: 18px;
 }
+.skin-blue-tabs main .card > div.row:has(> h2):not(:not(span) ~ div) {
+  align-self: flex-start;
+  margin: -25px 0 0 -5px;
+  padding: 0 4px;
+  background: var(--bt-paper);
+}
+.skin-blue-tabs main h2 { margin: 0; color: var(--bt-legend); font-size: 12px; font-weight: bold; line-height: 18px; }
 .skin-blue-tabs main h3,
 .skin-blue-tabs main h4,
 .skin-blue-tabs main h5 { color: var(--bt-legend); font-size: 12px; margin: 10px 0 4px; }
+
+/* A long page's own list of its sections ("On this page:"): small links split by bars. */
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) { gap: 2px 0; font-size: 11px; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > p.muted { margin: 0 6px 0 0; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > a { text-decoration: none; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > a:hover { text-decoration: underline; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > a:not(:last-child)::after {
+  content: "|";
+  padding: 0 7px;
+  color: var(--bt-dots);
+  display: inline-block;
+}
 
 /* What waits for the owner: a pale box. */
 .skin-blue-tabs aside.banners { gap: 6px; }
@@ -436,6 +456,8 @@
 .skin-blue-tabs main tbody th { font-weight: normal; }
 
 /* Small square state tags instead of pills. */
+.skin-blue-tabs main .column > .badge,
+.skin-blue-tabs main .card > .badge { align-self: flex-start; }
 .skin-blue-tabs main .badge {
   border-radius: 2px;
   padding: 0 4px;
