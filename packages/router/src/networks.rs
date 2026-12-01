@@ -52,6 +52,13 @@ pub const MAIN: NetworkNames = NetworkNames { name: "home", profile: nmcli::HOME
 /// (`wick-net-guest`). Named once here, so the three never drift apart.
 pub const GUEST: NetworkNames = NetworkNames { name: "guest", profile: "wick-net-guest", bridge: "br-guest" };
 
+/// The short name of the network on `bridge`, as the home network job
+/// names its bridges (`br-iot` is `iot`); a bridge it did not make keeps its
+/// whole name.
+pub fn name_of(bridge: &str) -> &str {
+    bridge.strip_prefix(nmcli::NETWORK_BRIDGE_PREFIX).unwrap_or(bridge)
+}
+
 /// Reading the profile list, to find the other networks.
 pub const READ_NETWORK_LIST: Allow = nmcli::READ_LIST;
 
@@ -131,7 +138,6 @@ mod tests {
     /// (ARCH-1); empty when it is done.
     const NOT_SWEPT_YET: &[&str] = &[
         "blocklist",
-        "gatekeeper",
         "guest_network",
         "home_network",
         "ipv6",

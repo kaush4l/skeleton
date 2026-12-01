@@ -1165,9 +1165,9 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
     // of its own, the safest kind, until the owner says otherwise; the
     // guest network's bridge is the guest zone.
     let shared: Vec<String> = ruleset.tables.iter().filter_map(|t| t.name.strip_prefix("nm-shared-")).map(String::from).collect();
-    let home = take(vec!["br-wick".to_string()]);
-    let guest = take(vec!["br-guest".to_string()]);
-    let others = take(shared.into_iter().filter(|n| n != "br-wick" && n != "br-guest").collect());
+    let home = take(vec![crate::networks::MAIN.bridge.to_string()]);
+    let guest = take(vec![crate::networks::GUEST.bridge.to_string()]);
+    let others = take(shared.into_iter().filter(|n| n != crate::networks::MAIN.bridge && n != crate::networks::GUEST.bridge).collect());
     let zones: Vec<NamedZone> = others.iter().filter_map(NamedZone::adopted).collect();
     let zoned: Vec<&IfName> =
         home.iter().chain(&uplink).chain(&tunnel).chain(&guest).chain(zones.iter().flat_map(|z| &z.members)).collect();

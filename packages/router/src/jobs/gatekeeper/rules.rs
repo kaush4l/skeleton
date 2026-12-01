@@ -105,7 +105,7 @@ impl NamedZone {
     /// name makes no zone name (a reserved word, or too long): it then
     /// stays in no zone and is turned away (fail closed).
     pub fn adopted(bridge: &IfName) -> Option<NamedZone> {
-        let name = bridge.as_str().strip_prefix("br-").unwrap_or(bridge.as_str());
+        let name = crate::networks::name_of(bridge.as_str());
         if RESERVED.contains(&name) {
             return None;
         }
