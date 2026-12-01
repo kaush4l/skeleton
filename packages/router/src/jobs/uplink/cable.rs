@@ -236,7 +236,7 @@ impl Way<Uplink> for Cable {
                 profile.name, profile.kind
             )));
         }
-        if !wifi_safe_name(&profile.name) {
+        if !nmcli::is_safe_profile_name(&profile.name) {
             problems.push(Problem::general(format!(
                 "The profile \"{}\" has a name this page does not put on a command line (letters, digits, ., _, - and @ only). Rename it in NetworkManager, or set way_settings.profile in uplink.json.",
                 profile.name
@@ -296,15 +296,9 @@ impl Way<Uplink> for Cable {
     }
 }
 
-/// A profile name that fits the declaration's `*`: letters, digits, `.`,
-/// `_`, `-` and `@`, at most 64, not starting with `-`.
-pub(crate) fn wifi_safe_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name != "."
-        && name != ".."
-        && !name.starts_with('-')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
-}
+/// Still here only for load balancing, which checks profile names through
+/// this way (CD-03); the one check is `programs::nmcli::is_safe_profile_name`.
+pub(crate) use crate::programs::nmcli::is_safe_profile_name as wifi_safe_name;
 
 #[cfg(test)]
 mod tests {

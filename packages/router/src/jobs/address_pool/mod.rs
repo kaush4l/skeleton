@@ -392,10 +392,9 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![Node::card(now), Node::card(fixed)])
 }
 
-/// The router's own names, from `/etc/hostname` (both ways read it).
-pub fn router_names(text: Option<&str>) -> Vec<String> {
-    text.into_iter().flat_map(str::lines).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_lowercase).collect()
-}
+/// Still here only for name lookup, which reads the router's names through
+/// this job (CD-03); the one reader is `programs::hostname`.
+pub use crate::programs::hostname::router_names;
 
 /// The concept: this job with its ways, best first.
 pub fn concept() -> crate::concept::Concept {

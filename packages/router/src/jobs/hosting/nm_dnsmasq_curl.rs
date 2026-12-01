@@ -41,13 +41,14 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{duckdns_label, parse_service, Hosting, Provider, Seen, Service, Settings, UPDATE_SECONDS};
 use crate::net::DomainName;
 use crate::programs::dnsmasq::{self, SharedHome};
-use crate::programs::{hostapd, ip, iw, nmcli};
+use crate::programs::{hostapd, hostname, ip, iw, nft, nmcli};
 
 /// This job's file in wick's shared hosts folder.
 const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/hosting";
-/// Name lookup's files (another job's; read only).
-const NAME_LOOKUP_HOSTS: &str = "/etc/wick/dnsmasq/hosts.d/name-lookup";
-const NAME_LOOKUP_DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf";
+/// Name lookup's files (another job's; read only), named once in
+/// `programs/dnsmasq.rs`.
+const NAME_LOOKUP_HOSTS: &str = dnsmasq::NAME_LOOKUP_HOSTS;
+const NAME_LOOKUP_DROP_IN: &str = dnsmasq::NAME_LOOKUP_DROP_IN;
 /// The curl configuration that holds the provider's address and token.
 const CONFIG: &str = "/etc/wick/hosting/ddns.curl";
 /// Where curl writes the provider's answer.
@@ -58,8 +59,9 @@ const ANSWER_SHOWN: usize = 80;
 const MESH_VPN: &str = "tailscale0";
 
 /// The file door forwarding writes its table to (A22, A23): its rules say
-/// which doors are open, by their comments (`door <name>`).
-const DOORS_FILE: &str = "/etc/wick/nftables/wick_doors.nft";
+/// which doors are open, by their comments (`door <name>`). Named once in
+/// `programs/nft.rs`.
+const DOORS_FILE: &str = nft::DOORS.file;
 
 pub const WAY: WayAbout = WayAbout {
     job: "hosting",
@@ -76,7 +78,7 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: NAME_LOOKUP_DROP_IN },
         Allow::File { path: DOORS_FILE },
         Allow::File { path: ANSWER },
-        Allow::File { path: "/etc/hostname" },
+        hostname::READ,
     ],
     changes: &[
         Change::low(
@@ -165,7 +167,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
         looks.extend(
-            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, ANSWER, "/etc/hostname", DOORS_FILE]
+            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, ANSWER, hostname::FILE, DOORS_FILE]
                 .into_iter()
                 .map(Look::file)
                 .chain([ip::routes_v4()]),
@@ -194,7 +196,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
             .as_deref()
             .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("domain=")))
             .and_then(|d| DomainName::parse(d).ok());
-        seen.domain = domain.as_ref().map_or(crate::jobs::name_lookup::HOME_ARPA.to_string(), DomainName::to_string);
+        seen.domain = domain.as_ref().map_or(dnsmasq::HOME_ARPA.to_string(), DomainName::to_string);
         seen.taken = name_lookup_hosts
             .as_deref()
             .map(dnsmasq::parse_hosts)
@@ -202,7 +204,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
             .into_iter()
             .filter_map(|(_, names)| names.last().map(DomainName::to_string))
             .collect();
-        seen.router_names = crate::jobs::address_pool::router_names(answers.text(&Look::file("/etc/hostname")));
+        seen.router_names = hostname::router_names(answers.text(&hostname::look()));
         seen.provider_said =
             answer.map(|t| t.lines().next().unwrap_or_default().chars().filter(|c| !c.is_control()).take(ANSWER_SHOWN).collect());
         uplink(answers, &mut seen);
@@ -313,7 +315,7 @@ fn uplink(answers: &Answers, seen: &mut Seen) {
 /// The hosts file: a header, then for each service its comment line and
 /// its record. Every value is a checked type.
 fn hosts_text(services: &[Service], domain: Option<&DomainName>) -> String {
-    let domain = domain.map_or(crate::jobs::name_lookup::HOME_ARPA.to_string(), DomainName::to_string);
+    let domain = domain.map_or(dnsmasq::HOME_ARPA.to_string(), DomainName::to_string);
     let mut text = String::from("# Written by wick-router (hosting). Service names; change them on the Hosting page.\n");
     for service in services {
         let (Ok(full), Ok(bare)) = (DomainName::parse(&format!("{}.{domain}", service.name)), DomainName::parse(service.name.as_str()))

@@ -48,12 +48,11 @@ use wick_core::{
     WayAbout,
 };
 
-use super::{
-    interface, is_radar, notice, radio_rules, Band, OnAir, Passphrase, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ,
-};
+use super::{interface, is_radar, notice, radio_rules, Band, OnAir, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ};
 use crate::net::is_interface_name;
 use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE};
 use crate::programs::iw;
+use crate::programs::wpa::Passphrase;
 
 pub const WAY: WayAbout = WayAbout {
     job: "wireless-network",

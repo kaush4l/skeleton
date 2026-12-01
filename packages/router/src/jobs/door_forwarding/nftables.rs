@@ -6,7 +6,8 @@
 //! file, the boot file, `ip -j addr` and the roads to the internet (the
 //! uplink and its address, the home networks), `ss` (the router's own doors,
 //! never forwarded), and the fixed addresses the address pool left on the
-//! machine: `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`
+//! machine (read with [`dnsmasq::fixed_addresses`], the one reader of them;
+//! formerly only `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`
 //! and `/etc/wick-dnsmasq/<home>.hosts` (A23: what the other job left on the
 //! machine, never its settings).
 //!
@@ -35,13 +36,10 @@ use super::{warnings, DoorForwarding, Seen, Settings};
 use crate::firewall::{interface_holding, ipv4_networks, nft_list, nft_strings, own_addresses, CLIENT_REPLY_PORTS};
 use crate::net::is_interface_name;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
-use crate::programs::{ip, ss};
+use crate::programs::{dnsmasq, ip, ss};
 
-pub const TABLE: OwnTable =
-    OwnTable { name: "wick_doors", file: "/etc/wick/nftables/wick_doors.nft", check_file: "/etc/wick/nftables/wick_doors.check" };
-
-/// The address pool's fixed addresses, NetworkManager shared way.
-const NM_FIXED: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf";
+/// This job's own table (named in `programs/nft.rs`, which hosting reads).
+pub const TABLE: OwnTable = nft::DOORS;
 
 pub const WAY: WayAbout = WayAbout {
     job: "door-forwarding",
@@ -55,8 +53,9 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ROUTES_V4,
         ip::READ_ROUTES_V6,
         ss::READ_SOCKETS,
-        Allow::File { path: NM_FIXED },
-        Allow::File { path: "/etc/wick-dnsmasq/*.hosts" },
+        dnsmasq::READ_FIXED_ADDRESSES,
+        dnsmasq::READ_OLD_FIXED_ADDRESSES,
+        dnsmasq::READ_OWN_FIXED_ADDRESSES,
     ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new doors to a scratch copy that nothing loads"),
@@ -80,10 +79,6 @@ pub struct Nftables;
 /// What only this way knows: its own table's state.
 pub type Facts = TableState;
 
-fn own_hosts(interface: &str) -> String {
-    format!("/etc/wick-dnsmasq/{interface}.hosts")
-}
-
 impl Way<DoorForwarding> for Nftables {
     type Own = ();
     type Facts = Facts;
@@ -94,10 +89,10 @@ impl Way<DoorForwarding> for Nftables {
 
     fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
-        looks.extend([ip::addresses(), ip::routes_v4(), ip::routes_v6(), ss::sockets(), Look::file(NM_FIXED)]);
-        // Second round: the dnsmasq way's fixed addresses, one file per home
-        // network found in the first.
-        looks.extend(seen.inside.iter().map(|(_, dev)| Look::file(&own_hosts(dev))));
+        looks.extend([ip::addresses(), ip::routes_v4(), ip::routes_v6(), ss::sockets()]);
+        // The address pool's fixed-address files; in the second round also
+        // the dnsmasq way's, one per home network found in the first.
+        looks.extend(dnsmasq::fixed_address_looks(&home_interfaces(seen)));
         looks
     }
 
@@ -196,36 +191,22 @@ impl Way<DoorForwarding> for Nftables {
     }
 }
 
-/// The fixed addresses the address pool left: NetworkManager's file
-/// (`dhcp-host=<mac>,<address>[,<name>]`) and the dnsmasq way's files
-/// (`<mac>,<address>[,<name>]`). `None` only when no file could be read.
-fn see_fixed(seen: &mut Seen, answers: &Answers) {
-    let mut fixed: Option<Vec<Ipv4Addr>> = None;
-    let paths = std::iter::once(NM_FIXED.to_string()).chain(seen.inside.iter().map(|(_, dev)| own_hosts(dev)));
-    for path in paths {
-        match answers.get(&Look::file(&path)) {
-            Some(Answer::Text(text)) => fixed.get_or_insert_with(Vec::new).extend(fixed_addresses(text)),
-            Some(Answer::NoSuchFile) => {
-                fixed.get_or_insert_with(Vec::new);
-            }
-            Some(Answer::Failed(why)) => seen.notes.push(format!("{path} could not be read: {why}")),
-            None => {}
-        }
-    }
-    seen.fixed = fixed;
+/// The home networks' interfaces seen so far.
+fn home_interfaces(seen: &Seen) -> Vec<String> {
+    seen.inside.iter().map(|(_, dev)| dev.clone()).collect()
 }
 
-/// Every IPv4 address in `dhcp-host` lines (with or without the
-/// `dhcp-host=` start).
-fn fixed_addresses(text: &str) -> Vec<Ipv4Addr> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            let value = l.strip_prefix("dhcp-host=").unwrap_or(l);
-            value.split(',').find_map(|part| part.trim().parse::<Ipv4Addr>().ok())
-        })
-        .collect()
+/// The fixed addresses the address pool left, through the one reader of
+/// them ([`dnsmasq::fixed_addresses`]). `None` only when no file could be
+/// read.
+fn see_fixed(seen: &mut Seen, answers: &Answers) {
+    match dnsmasq::fixed_addresses(answers, &home_interfaces(seen)) {
+        Ok(found) => seen.fixed = Some(found.into_iter().map(|f| f.address).collect::<Vec<Ipv4Addr>>()),
+        Err(why) => {
+            seen.notes.extend(why.into_iter().map(|w| format!("The address pool's fixed addresses could not be read: {w}")));
+            seen.fixed = None;
+        }
+    }
 }
 
 /// The inside of `table inet wick_doors`.
@@ -298,7 +279,7 @@ mod tests {
     /// in shared mode). The uplink stays the hotel's.
     fn board(nm_shared: bool) -> impl FnMut(&WayAbout, &Look) -> Answer {
         move |way, look| {
-            if look == &Look::file(NM_FIXED) {
+            if look == &Look::file(dnsmasq::OLD_FIXED_ADDRESSES) {
                 return Answer::Text("dhcp-host=02:00:00:00:00:0e,10.77.0.50,console\n".into());
             }
             if look == &nft::ruleset() && !nm_shared {
@@ -395,10 +376,28 @@ mod tests {
     }
 
     #[test]
-    fn fixed_addresses_read_from_both_kinds_of_file() {
-        let text =
-            "# fixed\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-host=02:00:00:00:00:0e,10.77.0.50,console\n02:00:00:00:00:0f,10.77.0.51\n";
-        assert_eq!(fixed_addresses(text), [Ipv4Addr::new(10, 77, 0, 50), Ipv4Addr::new(10, 77, 0, 51)]);
+    fn a_fixed_address_the_pool_just_kept_is_one_a_door_may_point_at() {
+        // The address pool (NetworkManager shared way) plans a fixed address
+        // on the simulated board, and its plan runs there; door forwarding
+        // then looks at the same board through the one reader.
+        let board = Simulated::new();
+        let mut pool = crate::jobs::address_pool::concept();
+        pool.probe(&|thing| board.has(thing));
+        pool.adopt(&mut |way, look| board.look(way, look));
+        pool.look(&mut |way, look| board.look(way, look));
+        let fixed = pool.propose(&[("fixed".to_string(), "02:00:00:00:00:0e 10.77.0.50 console".to_string())]);
+        assert!(fixed.is_ready(), "{:?}", fixed.problems());
+        let way = fixed.way().copied().unwrap_or(WAY);
+        for command in fixed.plan().steps.iter().flat_map(|s| &s.commands) {
+            assert!(board.run(&way, command).is_ok(), "{}", command.short());
+        }
+        assert!(board.file(dnsmasq::FIXED_ADDRESSES).is_some_and(|f| f.contains("10.77.0.50")), "the pool wrote the shared file");
+        let mut doors = super::super::concept();
+        doors.probe(&|thing| board.has(thing));
+        doors.adopt(&mut |way, look| board.look(way, look));
+        doors.look(&mut |way, look| board.look(way, look));
+        let proposal = propose(&doors, &[("doors", "console tcp 8080 10.77.0.50:80")]);
+        assert!(!proposal.problems().iter().any(|p| p.says.contains("not a fixed address")), "{:?}", proposal.problems());
     }
 
     #[test]

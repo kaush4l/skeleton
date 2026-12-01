@@ -34,13 +34,12 @@
 pub mod hostapd;
 pub mod nm_hotspot;
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Problem, Status, Tuning};
 
 use crate::net::is_interface_name;
 use crate::programs::iw::RadioRules;
+use crate::programs::wpa::Passphrase;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "wireless-network",
@@ -71,10 +70,6 @@ pub const RADAR_CHANNELS: std::ops::RangeInclusive<u32> = 52..=144;
 
 /// The longest network name, in bytes (IEEE 802.11: an SSID is 0 to 32 octets).
 pub const SSID_MOST_BYTES: usize = 32;
-
-/// How long a WPA passphrase may be, in characters (IEEE 802.11i: 8 to 63
-/// printable ASCII characters).
-pub const PASSPHRASE_CHARS: std::ops::RangeInclusive<usize> = 8..=63;
 
 /// The channel widths this job offers, in MHz.
 pub const WIDTHS_MHZ: [u32; 3] = [20, 40, 80];
@@ -122,55 +117,6 @@ impl TryFrom<String> for Ssid {
 impl From<Ssid> for String {
     fn from(ssid: Ssid) -> String {
         ssid.0
-    }
-}
-
-/// The Wi-Fi password (WPA passphrase): empty when wickd does not know it,
-/// otherwise 8 to 63 printable ASCII characters, not starting or ending with
-/// a space. `{:?}` never shows it; [`Passphrase::expose`] gives it to the one
-/// place that needs it, the access point's own file.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Passphrase(String);
-
-impl Passphrase {
-    pub fn parse(text: &str) -> Result<Passphrase, String> {
-        if text.is_empty() {
-            return Ok(Passphrase::default());
-        }
-        match check_password(text) {
-            Some(problem) => Err(problem.says),
-            None => Ok(Passphrase(text.to_string())),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The password itself: only for the file the access point reads (and
-    /// marked secret there, so every display shows "(hidden)").
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Passphrase {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.0.is_empty() { "Passphrase(not known)" } else { "Passphrase((hidden))" })
-    }
-}
-
-impl TryFrom<String> for Passphrase {
-    type Error = String;
-    fn try_from(text: String) -> Result<Passphrase, String> {
-        Passphrase::parse(&text)
-    }
-}
-
-impl From<Passphrase> for String {
-    fn from(passphrase: Passphrase) -> String {
-        passphrase.0
     }
 }
 
@@ -521,21 +467,6 @@ fn check(s: &Settings) -> Vec<Problem> {
     problems
 }
 
-/// WPA passphrase rules (IEEE 802.11i: 8 to 63 printable ASCII characters).
-pub fn check_password(password: &str) -> Option<Problem> {
-    let problem = |says: &str| Some(Problem::about("password", says));
-    if !PASSPHRASE_CHARS.contains(&password.chars().count()) {
-        return problem("The password must be 8 to 63 characters long.");
-    }
-    if !password.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
-        return problem("The password may use only plain letters, digits, spaces and the symbols on a US keyboard.");
-    }
-    if password.starts_with(' ') || password.ends_with(' ') {
-        return problem("The password cannot start or end with a space (devices often drop it).");
-    }
-    None
-}
-
 /// Is this channel shared with radar (DFS)? On 5 GHz, 52 to 144; every 40
 /// and 80 MHz block there is all radar or all not, so the first channel
 /// says it for the whole block.
@@ -736,6 +667,7 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::programs::wpa::check_password;
 
     fn settings() -> Settings {
         Settings {

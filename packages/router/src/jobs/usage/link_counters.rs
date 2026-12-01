@@ -83,9 +83,11 @@ pub fn see_links(answers: &Answers, source: &str) -> Seen {
     seen
 }
 
-/// The home network to count on first start: `br-wick`, when it exists.
+/// The home network to count on first start: the board's home bridge
+/// ([`crate::programs::nmcli::HOME_BRIDGE`]), when it exists.
 pub fn home_networks(seen: &Seen) -> Vec<crate::net::IfName> {
-    seen.links.iter().filter(|l| l.name == "br-wick").filter_map(|l| crate::net::IfName::parse(&l.name).ok()).collect()
+    let home = crate::programs::nmcli::HOME_BRIDGE;
+    seen.links.iter().filter(|l| l.name == home).filter_map(|l| crate::net::IfName::parse(&l.name).ok()).collect()
 }
 
 #[cfg(test)]

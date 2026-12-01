@@ -10,8 +10,14 @@
 //! - [`ip`]: iproute2 (`ip -j ...`): addresses, routes, neighbours. JSON.
 //! - [`iw`]: the Wi-Fi tool: radios and the devices joined to them. Text.
 //! - [`nmcli`]: NetworkManager's command line: connection profiles. Text.
-//! - [`dnsmasq`]: the lease file of the address pool, and the folders
-//!   wick's jobs share with NetworkManager's dnsmasq (A24). Text.
+//! - [`dnsmasq`]: the lease file of the address pool, the folders wick's
+//!   jobs share with NetworkManager's dnsmasq (A24), and the files one job
+//!   leaves there for others to read (the fixed addresses, name lookup's
+//!   names). Text.
+//! - [`hostname`]: the router's own name (`/etc/hostname`), which no job
+//!   may give a device.
+//! - [`wpa`]: not a reader: the Wi-Fi password (WPA passphrase) type every
+//!   job that hands one to a Wi-Fi program uses.
 //! - [`resolvectl`]: systemd-resolved, the router's own resolver. Text.
 //! - [`timedatectl`]: systemd's clock, time zone and time sync. `Key=Value` text.
 //! - [`tc`]: the queues in front of each interface (JSON), and `modinfo`.
@@ -39,6 +45,7 @@ pub mod curl;
 pub mod date;
 pub mod dnsmasq;
 pub mod hostapd;
+pub mod hostname;
 pub mod ip;
 pub mod iputils;
 pub mod iw;
@@ -54,6 +61,7 @@ pub mod systemctl;
 pub mod tailscale;
 pub mod tc;
 pub mod timedatectl;
+pub mod wpa;
 
 /// The text of a fixture recorded on the board, for parser tests.
 #[cfg(test)]

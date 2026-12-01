@@ -38,15 +38,15 @@ use wick_core::{
     Allow, Answer, Answers, Change, Changes, Choice, Command, Field, FieldKind, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout,
 };
 
-use super::cable::wifi_safe_name;
 use super::{
     check_look, default_route_devices, notice, profile_matches, see_interface, settings_from_profile, Seen, Settings, Uplink, BRING_UP,
     JOIN_SECONDS, PROFILE_FIELDS, READ_PROFILE,
 };
-use crate::jobs::wireless_network::Passphrase;
 use crate::net::IfName;
 use crate::programs::keyfile::{self, Keyfile};
+use crate::programs::nmcli::is_safe_profile_name;
 use crate::programs::nmcli::{self, Profile};
+use crate::programs::wpa::Passphrase;
 use crate::programs::{curl, ip, iw};
 
 /// NetworkManager's name for a Wi-Fi profile's type.
@@ -377,7 +377,7 @@ impl Way<Uplink> for WifiClient {
             )));
         }
         let profile = facts.profile.as_ref().map_or(NEW_PROFILE.to_string(), |p| p.name.clone());
-        if !wifi_safe_name(&profile) {
+        if !is_safe_profile_name(&profile) {
             problems.push(Problem::general(format!(
                 "The profile \"{profile}\" has a name this page does not put in a file name or on a command line (letters, digits, ., _, - and @ only)."
             )));

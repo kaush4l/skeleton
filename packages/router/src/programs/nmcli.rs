@@ -24,6 +24,26 @@ use wick_core::{Allow, Change, Command, Look};
 
 use crate::programs::hostapd;
 
+/// The board's home network: the NetworkManager profile, and the bridge it
+/// makes. Jobs use these when their settings name none (adopting a machine
+/// that has no wick settings yet).
+pub const HOME_PROFILE: &str = "wick-lan";
+pub const HOME_BRIDGE: &str = "br-wick";
+
+/// The longest profile name wick passes to nmcli.
+const PROFILE_NAME_MOST: usize = 64;
+
+/// A profile name that fits a declaration's `*` and can never become an
+/// option or a path: letters, digits, `.`, `_`, `-` and `@`, 1 to 64 of
+/// them, not starting with `-`, and not `.` or `..`.
+pub fn is_safe_profile_name(name: &str) -> bool {
+    (1..=PROFILE_NAME_MOST).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && !name.starts_with('-')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+}
+
 /// The profile fields every NetworkManager this project knows has.
 pub const PROFILE_FIELDS: &str = "connection.interface-name,ipv4.method,ipv4.addresses";
 
@@ -314,6 +334,14 @@ fn unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_safe_profile_name_can_never_be_an_option_or_a_path() {
+        assert!(is_safe_profile_name(HOME_PROFILE) && is_safe_profile_name("guest-a9000"));
+        for bad in ["", ".", "..", "-x", "a/b", "a b", &"x".repeat(65)] {
+            assert!(!is_safe_profile_name(bad), "{bad:?}");
+        }
+    }
     use crate::programs::fixture;
 
     #[test]
