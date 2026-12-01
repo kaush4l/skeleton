@@ -52,6 +52,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[LOG_LINES, CHANGE_LINES],
     guide: include_str!("../../../../../docs/manual/system.md"),
     source: file!(),
+    wickd: wick_core::FromWickd { card: Some(wick_core::WickdCard::JournalChain), ..wick_core::FromWickd::NOTHING },
 };
 
 pub const LOG_LINES: Parameter = Parameter {

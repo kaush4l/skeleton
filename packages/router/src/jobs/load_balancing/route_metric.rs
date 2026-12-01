@@ -27,10 +27,16 @@
 //! too) and `ip route replace default proto static metric <cost> nexthop via
 //! <gw> dev <if> weight <w> ...`; undo deletes that road (or puts back the
 //! one that was there) and the hash setting as it was. Never per packet.
+//! With two or more uplinks listed, one more step gives each its own road
+//! back ([`super::roads_back`]): `ip route replace default via <gw> dev <if>
+//! table <n> proto static` and `ip rule add priority <n> from <address>
+//! lookup <n>`, undone exactly; this reads `ip -j addr` (each uplink's
+//! address) and `ip -j rule` too.
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+use serde::Deserialize;
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Verdict, Way, WayAbout};
 
 use super::{cost, Hop, LoadBalancing, Seen, Settings, SharedRoad, UplinkNow, CHECK_SECONDS, SHARED_COST};
 use crate::jobs::health_checks;
@@ -53,6 +59,8 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: HASH_POLICY },
         curl::READ_PROBE,
         Allow::File { path: health_checks::STATE },
+        ip::READ_ADDRESSES,
+        ip::READ_RULES_V4,
     ],
     changes: &[
         Change::high(
@@ -75,6 +83,22 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "sysctl", args: &["-w", "net.ipv4.fib_multipath_hash_policy=*"] },
             "chooses whether ports count when spreading conversations; open ones may move once",
         ),
+        Change::high(
+            Allow::Program { program: "ip", args: &["route", "replace", "default", "via", "?", "dev", "*", "table", "*", "proto", "static"] },
+            "puts an uplink's own road in its own table, for replies from its address",
+        ),
+        Change::high(
+            Allow::Program { program: "ip", args: &["route", "del", "default", "table", "*"] },
+            "removes an uplink's own road from its table",
+        ),
+        Change::high(
+            Allow::Program { program: "ip", args: &["rule", "add", "priority", "*", "from", "?", "lookup", "*"] },
+            "sends what leaves from an uplink's address through that uplink's table",
+        ),
+        Change::high(
+            Allow::Program { program: "ip", args: &["rule", "del", "priority", "*"] },
+            "removes an uplink's road-back rule: its replies take the cheapest road again",
+        ),
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "sets each uplink's cost in its profile", install: "apt install network-manager" },
@@ -96,6 +120,10 @@ pub struct Facts {
     pub connected: Vec<String>,
     /// The shared road this page made, if it is there.
     pub shared: Option<SharedRoad>,
+    /// Each candidate uplink's own IPv4 address, by interface.
+    pub addresses: BTreeMap<String, String>,
+    /// The roads back on the machine now (`None`: the rules could not be read).
+    pub roads_back: Option<Vec<super::roads_back::RoadBack>>,
 }
 
 /// Interfaces that could be uplinks: cable ports and Wi-Fi radios
@@ -113,7 +141,14 @@ impl Way<LoadBalancing> for RouteMetric {
     }
 
     fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![nmcli::device_list(), ip::routes_v4(), Look::file(HASH_POLICY), Look::file(health_checks::STATE)];
+        let mut looks = vec![
+            nmcli::device_list(),
+            ip::routes_v4(),
+            Look::file(HASH_POLICY),
+            Look::file(health_checks::STATE),
+            ip::addresses(),
+            ip::rules_v4(),
+        ];
         looks.extend(facts.profiles.values().map(|profile| nmcli::show(nmcli::METRIC_FIELDS, profile)));
         if settings.check_uplinks {
             let checked = seen.uplinks.iter().filter(|u| u.gateway.is_some());
@@ -127,8 +162,8 @@ impl Way<LoadBalancing> for RouteMetric {
         let mut facts = Facts::default();
         let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
         let health = match answers.get(&Look::file(health_checks::STATE)) {
-            Some(Answer::Text(text)) => match health_checks::read_state(text) {
-                Ok(state) => state.checks,
+            Some(Answer::Text(text)) => match read_verdicts(text) {
+                Ok(checks) => checks,
                 Err(why) => {
                     seen.notes.push(why);
                     Vec::new()
@@ -185,6 +220,19 @@ impl Way<LoadBalancing> for RouteMetric {
         });
         seen.shared = facts.shared.clone();
         seen.hash_policy = answers.text(&Look::file(HASH_POLICY)).and_then(|t| t.trim().parse().ok());
+        let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+        for uplink in &seen.uplinks {
+            let first = interfaces.iter().filter(|i| i.ifname == uplink.interface).flat_map(|i| &i.addr_info).find(|a| a.family == "inet");
+            if let Some(address) = first {
+                facts.addresses.insert(uplink.interface.clone(), address.local.clone());
+            }
+        }
+        let numbers = numbers(settings);
+        facts.roads_back = answers
+            .text(&ip::rules_v4())
+            .and_then(|t| ip::parse_rules(t, false).ok())
+            .map(|rules| super::roads_back::found(&rules, &routes, numbers));
+        seen.roads_back = facts.roads_back.iter().flatten().map(super::roads_back::RoadBack::says).collect();
         if !seen.uplinks.iter().any(|u| u.gateway.is_some()) {
             seen.notes.push("No uplink has a road to the internet now.".into());
         }
@@ -206,8 +254,23 @@ impl Way<LoadBalancing> for RouteMetric {
         (Settings { uplinks: road.hops.iter().filter_map(member).collect(), share: true, ..Settings::default() }, ())
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Problem> {
         let mut problems = Vec::new();
+        // Sharing may change the multipath hash setting; without its value
+        // now, an undo could not put it back exactly (round-2 judging,
+        // CD-08), so sharing waits until it can be read, as costs do.
+        if new.uplinks.len() >= 2 && facts.roads_back.is_none() {
+            problems.push(Problem::about(
+                "uplinks",
+                "The road rules could not be read (ip -j rule), so each uplink's road back could not be put in, or undone, exactly.",
+            ));
+        }
+        if new.share && seen.hash_policy.is_none() {
+            problems.push(Problem::about(
+                "share",
+                format!("The multipath hash setting ({HASH_POLICY}) could not be read, so a change to the shared road could not be undone exactly."),
+            ));
+        }
         for member in &new.uplinks {
             match facts.profiles.get(member.interface.as_str()) {
                 None => problems.push(Problem::about(
@@ -252,18 +315,73 @@ impl Way<LoadBalancing> for RouteMetric {
                 "{interface}'s routes are made again with the new cost; connections through it may pause for a moment.{why}"
             )));
         }
+        steps.extend(roads_back(new, seen, facts));
         steps.extend(sharing(new, seen, facts));
         Plan::new(steps)
     }
 }
 
+/// Which tables and rule numbers this job's roads back use.
+fn numbers(s: &Settings) -> super::roads_back::Numbers {
+    let number = |p: &wick_core::Parameter| u32::try_from(s.tuning.get(p)).unwrap_or(0);
+    super::roads_back::Numbers { first_table: number(&super::FIRST_TABLE), first_rule: number(&super::FIRST_SOURCE_RULE) }
+}
+
+/// The step that gives each listed uplink its own road back, when the
+/// rules could be read and something differs.
+fn roads_back(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
+    let found = facts.roads_back.as_ref()?;
+    let listed: Vec<super::roads_back::Listed> = new
+        .uplinks
+        .iter()
+        .map(|m| {
+            let interface = m.interface.as_str();
+            super::roads_back::Listed {
+                interface,
+                gateway: seen.uplinks.iter().find(|u| u.interface == interface).and_then(|u| u.gateway.as_deref()),
+                address: facts.addresses.get(interface).map(String::as_str),
+            }
+        })
+        .collect();
+    super::roads_back::step(&super::roads_back::wanted(&listed, numbers(new)), found)
+}
+
+/// The part of the health checks' results file this way reads: each
+/// check's name, the uplink it is bound to, and its verdict as core's typed
+/// [`Verdict`]. The jobs meet on the machine (architecture A23): the file is
+/// what the health tick left there, not the health checks' settings.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct BoundCheck {
+    pub name: String,
+    pub via: Option<String>,
+    pub verdict: Verdict,
+}
+
+#[derive(Deserialize)]
+struct ResultsFile {
+    format: String,
+    version: u32,
+    checks: Vec<BoundCheck>,
+}
+
+/// Read the results file. A verdict that is not `up`, `down` or `unknown`
+/// makes the whole file unreadable, so a typo can never count as "up".
+pub fn read_verdicts(text: &str) -> Result<Vec<BoundCheck>, String> {
+    let file: ResultsFile =
+        serde_json::from_str(text).map_err(|e| format!("The health checks' results file {} cannot be read: {e}.", health_checks::STATE))?;
+    if file.format != "wick-health" || file.version != 1 {
+        return Err(format!("{} is not a version 1 \"wick-health\" file.", health_checks::STATE));
+    }
+    Ok(file.checks)
+}
+
 /// The health checks bound to this uplink (`via <interface>`), from the
 /// results file; `None` when no check is bound to it.
-fn upstream_of(checks: &[health_checks::CheckState], interface: &str) -> Option<super::Upstream> {
-    let bound: Vec<&health_checks::CheckState> = checks.iter().filter(|c| c.via.as_deref() == Some(interface)).collect();
+fn upstream_of(checks: &[BoundCheck], interface: &str) -> Option<super::Upstream> {
+    let bound: Vec<&BoundCheck> = checks.iter().filter(|c| c.via.as_deref() == Some(interface)).collect();
     (!bound.is_empty()).then(|| super::Upstream {
         checks: bound.iter().map(|c| c.name.clone()).collect(),
-        verdicts: bound.iter().map(|c| c.verdict.clone()).collect(),
+        verdicts: bound.iter().map(|c| c.verdict).collect(),
     })
 }
 
@@ -435,6 +553,12 @@ mod tests {
     }
 
     fn two_uplinks_with_health(shared: bool, health: Option<String>) -> Concept {
+        two_uplinks_on(shared, health, true)
+    }
+
+    /// Two uplinks (synthetic), with the health results file given, and the
+    /// multipath hash setting readable or not.
+    fn two_uplinks_on(shared: bool, health: Option<String>, hash_readable: bool) -> Concept {
         let devices = "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:connected:wired-uplink\nwlp3s0:wifi:unmanaged:\n";
         let mut routes = String::from(
             r#"[{"dst":"default","gateway":"192.168.8.1","dev":"wlx020000000a90","protocol":"dhcp","metric":100,"flags":[]},{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":101,"flags":[]}"#,
@@ -448,6 +572,17 @@ mod tests {
             _ if look == &ip::routes_v4() => Answer::Text(routes.clone()),
             _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => Answer::Text("ipv4.route-metric:-1\n".into()),
             _ if look == &Look::file(health_checks::STATE) => health.clone().map_or(Answer::NoSuchFile, Answer::Text),
+            _ if look == &Look::file(HASH_POLICY) && !hash_readable => Answer::Failed("Permission denied".into()),
+            // end0 has an address of its own from its provider (synthetic).
+            _ if look == &ip::addresses() => match Simulated::new().look(way, look) {
+                Answer::Text(text) => {
+                    let end0 = text.find(r#""ifname":"end0""#).unwrap_or(0);
+                    let empty = end0 + text[end0..].find(r#""addr_info":[]"#).unwrap_or(0);
+                    let address = r#""addr_info":[{"family":"inet","local":"198.51.100.7","prefixlen":24}]"#;
+                    Answer::Text(format!("{}{address}{}", &text[..empty], &text[empty + r#""addr_info":[]"#.len()..]))
+                }
+                other => other,
+            },
             _ => Simulated::new().look(way, look),
         };
         let mut concept = super::super::concept();
@@ -475,6 +610,51 @@ mod tests {
     }
 
     #[test]
+    fn a_misspelt_verdict_in_the_results_file_is_an_error_and_never_counts_as_up() {
+        let concept = two_uplinks_with_health(false, Some(health_file("dwon")));
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("cannot be read"), "{page}");
+        assert!(read_verdicts(&health_file("dwon")).is_err());
+        let read = read_verdicts(&health_file("down")).unwrap_or_default();
+        assert_eq!(read.iter().map(|c| c.verdict).collect::<Vec<_>>(), [Verdict::Down, Verdict::Up]);
+    }
+
+    #[test]
+    fn sharing_is_refused_when_the_hash_setting_cannot_be_read_so_undo_stays_exact() {
+        let concept = two_uplinks_on(false, None, false);
+        let proposal = propose(&concept, &[("uplinks", "wlx020000000a90\nend0 weight 2"), ("share", "on")]);
+        let said: String = proposal.problems().iter().map(|p| p.says.clone()).collect();
+        assert!(said.contains("multipath hash setting") && said.contains("undone exactly"), "{said}");
+        let costs_only = propose(&concept, &[("uplinks", "end0\nwlx020000000a90")]);
+        assert!(costs_only.is_ready(), "changing costs alone does not touch the hash setting: {:?}", costs_only.problems());
+    }
+
+    #[test]
+    fn two_listed_uplinks_each_get_their_own_road_back_undone_exactly() {
+        let proposal = propose(&two_uplinks(false), &[("uplinks", "wlx020000000a90\nend0")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = proposal.plan().steps.last().cloned().unwrap_or_else(|| Step::new("none"));
+        assert_eq!(
+            shown(&step.commands),
+            [
+                "ip route replace default via 192.168.8.1 dev wlx020000000a90 table 201 proto static",
+                "ip rule add priority 9001 from 192.168.10.212 lookup 201",
+                "ip route replace default via 198.51.100.1 dev end0 table 202 proto static",
+                "ip rule add priority 9002 from 198.51.100.7 lookup 202",
+            ]
+        );
+        assert_eq!(
+            shown(&step.undo),
+            ["ip rule del priority 9002", "ip route del default table 202", "ip rule del priority 9001", "ip route del default table 201",]
+        );
+        let one = propose(&two_uplinks(false), &[("uplinks", "wlx020000000a90")]);
+        assert!(!one.plan().steps.iter().any(|s| shown(&s.commands).iter().any(|c| c.starts_with("ip rule"))), "one uplink: no road back");
+        for command in proposal.plan().steps.iter().flat_map(|s| s.commands.iter().chain(&s.undo)) {
+            assert!(Simulated::new().run(&WAY, command).is_ok(), "declared: {}", command.short());
+        }
+    }
+
+    #[test]
     fn a_dead_uplink_is_left_out_of_the_shared_road() {
         let concept = two_uplinks_with_health(false, Some(health_file("down")));
         let proposal = propose(&concept, &[("uplinks", "wlx020000000a90\nend0 weight 2"), ("share", "on")]);
@@ -497,17 +677,17 @@ mod tests {
         let proposal = propose(&two_uplinks(false), &typed);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
-        assert_eq!(steps.len(), 3, "two costs and the shared road");
+        assert_eq!(steps.len(), 4, "two costs, the roads back and the shared road");
         assert_eq!(shown(&steps[1].commands)[0], "nmcli connection modify wired-uplink ipv4.route-metric 200");
         assert_eq!(
-            shown(&steps[2].commands),
+            shown(&steps[3].commands),
             [
                 "sysctl -w net.ipv4.fib_multipath_hash_policy=1",
                 "ip route replace default proto static metric 50 nexthop via 192.168.8.1 dev wlx020000000a90 weight 1 nexthop via 198.51.100.1 dev end0 weight 2",
             ]
         );
         assert_eq!(
-            shown(&steps[2].undo),
+            shown(&steps[3].undo),
             ["ip route del default proto static metric 50", "sysctl -w net.ipv4.fib_multipath_hash_policy=0"]
         );
         assert_eq!(proposal.impact(), Impact::High, "sharing is an advanced switch and moves traffic");

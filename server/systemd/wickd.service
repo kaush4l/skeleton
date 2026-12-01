@@ -7,7 +7,7 @@
 # today; how wickd gets only the powers it needs is architecture O2.
 [Unit]
 Description=wick-router: the router's pages, API and MCP endpoint
-After=wick-apply-kept.service NetworkManager.service network-online.target
+After=wick-apply-kept.service wick-apply-kept-network.service NetworkManager.service network-online.target
 Wants=network-online.target
 
 [Service]

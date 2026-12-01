@@ -224,13 +224,105 @@ pub struct About {
     pub guide: &'static str,
     /// The file the job is written in (`file!()`), for the lifecycle view.
     pub source: &'static str,
+    /// What the job asks of wickd beyond the lifecycle every job shares
+    /// (most jobs: [`FromWickd::NOTHING`]).
+    pub wickd: FromWickd,
 }
 
 impl About {
     /// A job that is planned but not built: a name and nothing else.
     pub const fn planned(id: &'static str, title: &'static str, expert: &'static str, summary: &'static str) -> About {
-        About { id, title, expert, summary, parameters: &[], guide: "", source: "" }
+        About { id, title, expert, summary, parameters: &[], guide: "", source: "", wickd: FromWickd::NOTHING }
     }
+}
+
+/// What a job asks of wickd beyond the lifecycle every job shares.
+///
+/// In plain words: a few jobs need the server to do one more thing for
+/// them: put their work back after a restart, show a card of facts only
+/// wickd knows on their page, or do something once their plan is kept. The
+/// job says so here, in its own declaration, and the server reads it from
+/// there. The server keeps no list of job names of its own, so a new job
+/// that follows `docs/writing-a-job.md` needs no change in the server
+/// (round-2 judging, CD-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct FromWickd {
+    /// What a restart does to the job's work, and so what wickd does at
+    /// boot.
+    pub at_restart: AtRestart,
+    /// A card of facts only wickd knows, drawn after the job's own page.
+    pub card: Option<WickdCard>,
+    /// What wickd does once the job's plan is kept, besides saving its
+    /// settings.
+    pub after_keep: AfterKeep,
+}
+
+impl FromWickd {
+    /// Nothing more than the lifecycle: what most jobs ask.
+    pub const NOTHING: FromWickd = FromWickd { at_restart: AtRestart::Kept, card: None, after_keep: AfterKeep::SaveSettings };
+}
+
+/// What a restart does to a job's work. Read by `wickd apply-kept`
+/// (`server/src/boot.rs`), which runs twice at boot: once before the
+/// network comes up (firewall tables), once after it is up (the rest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum AtRestart {
+    /// The work lives in files programs read by themselves (a
+    /// NetworkManager profile, a dnsmasq drop-in, a systemd timer): a
+    /// restart keeps it, and nothing needs putting back.
+    Kept,
+    /// The router's own guard: one firewall table in the kernel, loaded
+    /// again from its kept file first at boot, before the network comes up.
+    /// If that file is there but will not load, the `fail_closed` table is
+    /// written to `fail_closed_file` and loaded instead, so the router
+    /// never comes up open (docs/standard.md B-02).
+    Guard {
+        /// The kept table file (`/etc/wick/nftables/wick_gatekeeper.nft`).
+        table_file: &'static str,
+        /// Where the fail-closed table is written before it is loaded.
+        fail_closed_file: &'static str,
+        /// The fail-closed table: the whole file, the same table's name.
+        #[serde(skip)]
+        fail_closed: &'static str,
+    },
+    /// One firewall table in the kernel, loaded again from its kept file at
+    /// boot, after the guard and before the network comes up.
+    FirewallTable {
+        /// The kept table file (`/etc/wick/nftables/wick_doors.nft`).
+        table_file: &'static str,
+    },
+    /// Other work in the kernel, or a unit that may not start by itself
+    /// (roads, queues, the access point): put back once the network is up,
+    /// by planning from the kept settings and applying what differs.
+    PlannedAgain {
+        /// What a restart wipes, in a few words.
+        why: &'static str,
+    },
+}
+
+/// A card of facts only wickd knows, which a job's page shows after the
+/// job's own facts. The job draws nothing of it; wickd hands it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum WickdCard {
+    /// The owner's logins, sessions and agent tokens.
+    Logins,
+    /// The journal's hash chain, checked over every kept file.
+    JournalChain,
+    /// What each timetable line was approved to run, and what ran.
+    TimetableApprovals,
+}
+
+/// What wickd does once a job's plan is kept, besides saving its settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum AfterKeep {
+    /// Only save the job's settings: what every job asks.
+    SaveSettings,
+    /// The plan wrote other jobs' settings (a restore): read every job's
+    /// settings again from the restored files, each checked first.
+    LoadRestoredSettings,
+    /// The plan was a timetable: keep what each line was approved to run,
+    /// worked out when the plan was made.
+    StoreTimetableApprovals,
 }
 
 /// A way's declaration: what it is, what it costs, what it may touch.

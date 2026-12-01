@@ -17,9 +17,19 @@ Docker's). Each zone has its own rules. A door that is in no zone is kept
 shut, so a new door nobody thought about can never be a way in.
 
 Some doors are special: the **admin doors**, where the owner changes the
-router (SSH, and this page). They never open to the street. On the board
-they do today, because the SSH server answers on every address, the hotel's
-side included. Turning the gatekeeper on closes that.
+router (SSH, and this page). They open only to the family's rooms, to the
+owner's own tunnel (Tailscale) and to the house itself; never to the
+street, a guest room, a container, or a tunnel the owner did not choose. On
+the board they do open to the street today, because the SSH server answers
+on every address, the hotel's side included. Turning the gatekeeper on
+closes that.
+
+On a new router the gatekeeper starts **off**, because nothing of wick's
+runs yet and wick changes nothing until you do: the page says in red that
+wick has no firewall of its own yet. Turn it on first. Its starting settings
+are safe: nothing new comes in from the street, the admin doors answer only
+home, Tailscale and the router itself, and the lock-out check refuses a plan
+that would shut you out.
 
 ## How it really works
 
@@ -39,6 +49,21 @@ rules (`docs/standard.md` A-05).
 - **Zones and policies** follow OpenWrt's firewall4 defaults (B-01): home
   input accept and forward to the uplink; uplink input reject, forward drop;
   nothing new from the uplink passes through.
+- **Admin doors.** The first rule after replies drops the admin doors (SSH,
+  and every door sshd and wickd listen on) from every connection except
+  loopback, the home connections and the tunnels chosen for them:
+  `tcp dport { 22, 8088 } iifname != { "lo", "br-wick", "tailscale0" } drop`.
+  It matches the connection a knock arrives on, not the address it is for:
+  Linux answers a packet for any of its addresses on any connection (the
+  weak host model), so a neighbour on the hotel network who sends a knock
+  for `10.77.0.1` to the router's hotel address would otherwise reach a page
+  that listens on the home address (A-01).
+- **Uplinks follow the roads.** The uplink zone in the table is your list
+  plus every connection a road to the internet leaves through when the plan
+  is made, in any routing table: a second uplink waiting with a higher cost,
+  or one with a table of its own, is guarded and shared like the first, so
+  failover is not dropped (O-02). The page says which it added. Plan again
+  when an uplink appears later.
 - **What the uplink may still bring in**: the router's own DHCP replies (UDP
   67 to 68, RFC 2131) and DHCPv6 replies (UDP 547 to 546 from a link-local
   address, RFC 9915); ICMP errors (destination unreachable, time exceeded,
@@ -49,16 +74,47 @@ rules (`docs/standard.md` A-05).
   255, as RFC 4861 requires, so they come from the link itself); multicast
   listener discovery from link-local addresses; pings if you want them; the
   tunnel's UDP door (Tailscale listens on 41641 by default); the UDP door of
-  every WireGuard tunnel NetworkManager runs (its profile's
-  `wireguard.listen-port`, read with `nmcli`); and doors you opened. Errors
+  every WireGuard tunnel NetworkManager runs whose connection is in the
+  tunnel zone (its profile's `wireguard.listen-port`, read with `nmcli`);
+  and doors you opened. Errors
   and pings are rate-limited. Everything else from the uplink, IPv4 and IPv6
   alike, is turned away: one `inet` table, so the two families cannot
   drift apart, and nothing new is forwarded from the uplink (RFC 6092).
 - **Shields.** `ct state invalid drop`; a SYN-flood limit on new TCP
   connections from the uplink (firewall4's 25 per second, burst 50).
+  New knocks from the uplink whose source cannot be on the internet (the
+  RFC 6890 ranges: private, shared, loopback, link-local, multicast,
+  reserved; for IPv6 loopback, IPv4-mapped, unique local, multicast and the
+  home's own prefix) are dropped, except from the uplink's own network (a
+  hotel's router has a private address) and except ICMP (a router on the
+  way with a private address may say "too big"); replies are not touched,
+  so a hotel's private name server still answers (RFC 6092 REC-3, REC-6;
+  B-09). Home devices may send to the internet only from the home
+  network's own addresses (BCP 38, RFC 6092 REC-5); with no IPv6 prefix of
+  its own from the uplink, no IPv6 from home leaves at all. Unique local
+  IPv6 (`fc00::/7`) never crosses the uplink, in or out (REC-7). A
+  `prerouting` chain drops a packet from a home or guest connection whose
+  source address that connection does not route back to
+  (`fib saddr . iif oif missing drop`, strict, IPv4 and IPv6 alike; the
+  kernel's `rp_filter` covers IPv4 only and is loose on the board).
+- **Kernel switches.** While the gatekeeper is on, its plan also keeps the
+  kernel's safety switches (I-06): ICMP redirects neither accepted nor sent,
+  source routing off, impossible addresses noted (`log_martians`, the kernel
+  rate-limits it), SYN cookies on, reverse-path filtering loose (2) because a
+  second uplink or a road rule can bring a reply in on another connection.
+  They are set with `sysctl -w` (only the ones that differ, each undone to
+  the value read) and kept in `/etc/sysctl.d/90-wick-gatekeeper.conf` for
+  every boot. If `sysctl -n` cannot read them, they are left alone and the
+  page says so. Turning the gatekeeper off leaves them as they are: they
+  only stop tricks. Whether NetworkManager turning forwarding on resets
+  some of them (Linux resets some per-connection values when forwarding
+  changes) is to be verified on the board.
 - **Door forwarding.** Forwarded doors are DNAT rules in another table
   (`wick_doors`). The gatekeeper accepts `ct status dnat` in forward, so those
-  knocks pass; nothing else new from the uplink does.
+  knocks pass; so do ports Docker publishes with its own DNAT. Nothing else
+  new from the uplink passes, except IPv6 pings to home devices when pings
+  are answered (rate-limited; RFC 4890 4.3.1 says transit echo requests must
+  not be dropped).
 - **Other tables.** Every base chain on a hook runs. An `accept` in one table
   does not stop a `drop` in another: a packet must get past all of them.
   NetworkManager's shared mode, Docker and Tailscale keep tables of their own
@@ -82,43 +138,58 @@ root.
   must run as root or with that capability), `ip -j addr`, `ip -j -4 route
   show table all` and `-6` (where the roads to the internet leave),
   `ss -H -t -u -a -n -p` (who listens, and who is talking to the admin doors
-  now), its own file `/etc/wick/nftables/wick_gatekeeper.nft`, and
-  `/etc/nftables.conf` (does it load wick's tables at boot?).
-- Writes: `/etc/wick/nftables/wick_gatekeeper.check` (a scratch copy) and
-  `/etc/wick/nftables/wick_gatekeeper.nft`.
+  now), its own file `/etc/wick/nftables/wick_gatekeeper.nft`,
+  `/etc/nftables.conf` (does it also load wick's tables, and flush every
+  table first?), the kernel's safety switches (`sysctl -n ...`) and their
+  drop-in.
+- Writes: `/etc/wick/nftables/wick_gatekeeper.check` (a scratch copy),
+  `/etc/wick/nftables/wick_gatekeeper.nft`, and
+  `/etc/sysctl.d/90-wick-gatekeeper.conf`; at boot, only when the kept file
+  will not load, `/etc/wick/nftables/wick_gatekeeper.fail-closed`.
 - Cannot: take raw rule text (every rule comes from the settings; P-03),
   log dropped packets yet, or manage tables it does not own.
 
 ### At boot
 
-The file loads again at boot only if `nftables.service` loads it. Add this
-line at the end of `/etc/nftables.conf` and enable the service once:
+wick puts its own tables back at boot: `wick-apply-kept.service` runs
+`wickd apply-kept` before the network comes up (`Before=network-pre.target`,
+`Wants=network-pre.target`), in apply mode, and loads this table first from
+the file you kept, then every other wick table (README, "Run it on the
+board"). NetworkManager, and so forwarding and every connection, starts
+only after it, so the router is never up without its firewall (B-02). If
+the kept file is there but will not load, a **fail-closed table** is loaded
+in its place, under the same name: only loopback, the home bridge `br-wick`
+and Tailscale (`tailscale0`, and its door) reach the router, the router
+still gets its own DHCP and DHCPv6 replies and the ICMP and ICMPv6 messages
+it needs, home devices keep the internet, and nothing new comes in. The
+journal says why. Fix the gatekeeper on this page and apply: the fail-closed
+table is replaced in one step.
 
-```
-include "/etc/wick/nftables/*.nft"
-```
-
-```
-sudo systemctl enable nftables.service
-```
-
-`nftables.service` runs before the network comes up, so the rules are there
-before the uplink is (B-02). The page says "loaded at boot" when the line is
-there. Ubuntu's own `/etc/nftables.conf` starts with `flush ruleset`, which
-is fine at boot: Docker and Tailscale add their tables again when they start.
+You do not need `nftables.service` or an include line in
+`/etc/nftables.conf` for wick's tables. Do not add one to a file that starts
+with `flush ruleset` (Ubuntu's does): that is harmless at boot, but any
+later `systemctl reload nftables` (by you or a package) flushes every table,
+NetworkManager's sharing table among them, and the home loses the internet
+until NetworkManager starts sharing again. The page warns when it finds
+both lines.
 
 ## What this page shows
 
-- **Is the gatekeeper on?** On or off, whether its table is loaded, whether
-  it loads at boot, and whether someone changed the running table by hand
-  (every rule wick writes carries a comment; a rule without one, or a missing
-  one, shows up here). While it is off, the page lists every door the
-  uplink can knock on right now: programs listening on every address, or on
-  the uplink's own.
+- **Is the gatekeeper on?** On or off, whether its table is loaded, how it
+  comes back at boot (and a warning when `/etc/nftables.conf` flushes every
+  table), whether the kernel's safety switches are as they should be, and
+  whether someone changed the running table by hand (every rule wick writes
+  carries a comment; a rule without one, or a missing one, shows up here).
+  While it is off, the page says plainly that wick has no firewall of its
+  own yet, and lists every door the uplink can knock on right now: programs
+  listening on every address, or on the uplink's own.
 - **Zones.** Each zone, its connections, what it may reach on the router
   (input) and where it may go on to (forward). Connections in no zone are
-  listed: they are turned away. A warning appears when the road to the
-  internet leaves through a connection that is not in the uplink zone.
+  listed: they are turned away. The uplink row shows the connections the
+  table follows (your list and the roads out now). A warning appears when
+  the road to the internet leaves through a connection in another zone, and
+  when "Tunnel devices may reach home devices" is on but another program's
+  table turns away new connections into a home connection.
 - **Doors.** Doors open to the internet, the tunnel's door, the admin doors,
   and who is talking to an admin door right now, from where and through
   which zone.
@@ -151,12 +222,24 @@ start puts here the connections the default routes leave by.
 
 ### Tunnel connections
 
-Private roads from far away, such as `tailscale0`. Devices on them may reach
-the router, like home devices (A25: the Tailscale path is already encrypted
-and authenticated). Every WireGuard interface (`wg*`, such as the Tunnel
-page's `wg0`) is in this zone too, whatever the list says (one
-`iifname "wg*"` rule), and may not be listed in another zone. Expert: zone
-tunnel (VPN).
+Private roads from far away, such as `tailscale0` and the Tunnel page's
+WireGuard `wg0`. Devices on them may reach the router's services (names,
+pings, a page you host), but the admin doors only through a tunnel named in
+the next setting. WireGuard connections are listed by name like any other:
+the first start puts the ones it finds here, and one made later is in no
+zone, so it is turned away until you list it (B-10, J-03). A WireGuard
+name may not be listed in another zone. Expert: zone tunnel (VPN).
+
+### Tunnels that may reach the admin doors
+
+Tunnel connections whose devices may reach SSH and this page, separated by
+spaces. The first start lists Tailscale's (`tailscale0`): its devices are
+yours, and Tailscale already encrypts and authenticates the path (A25). A
+WireGuard peer is a key on a phone or a friend's laptop; if one is lost, it
+should not get your admin page, so list a WireGuard connection here only if
+you mean it (J-03: admin access through a tunnel is an explicit choice).
+Each must also be in the tunnel connections. Expert: admin doors accepted
+from these interfaces only.
 
 ### Guest connections
 
@@ -189,9 +272,14 @@ echo-request accept.
 ### Tunnel devices may reach home devices
 
 On: from far away over the tunnel you may reach devices at home (a printer, a
-camera), not only the router. Expert: forward tunnel to home. On the board,
-NetworkManager's shared table still refuses new connections into `br-wick`
-from anywhere else; the page lists that table.
+camera), not only the router. Off at first: a tunnel peer reaches only what
+you grant (J-03). Expert: forward tunnel to home. On the board,
+NetworkManager's shared table (`ip nm-shared-br-wick`) turns away every new
+connection into `br-wick` that did not start there, and an accept in this
+table cannot undo a refusal in another, so tunnel devices still reach no
+home device; the page says so in the Zones card while this is on. Sharing
+the home network with wick's own table instead (Address sharing) has no
+such refusal.
 
 ### Tunnel devices may use the uplink
 
@@ -231,7 +319,7 @@ starts. Unit: connections. Default 50 (firewall4), from 1 to 100000.
 
 ## Exactly what Apply does on the board
 
-Turning it on, or changing any setting, is two steps:
+Turning it on, or changing any setting, is two or three steps:
 
 1. Write `/etc/wick/nftables/wick_gatekeeper.check` and run
    `nft -c -f /etc/wick/nftables/wick_gatekeeper.check`. That checks the
@@ -243,6 +331,12 @@ Turning it on, or changing any setting, is two steps:
    the whole table, so this one command replaces only the gatekeeper's table,
    in one transaction: either all the new rules are there, or none changed.
    High impact.
+
+3. When the kernel's safety switches differ (or their drop-in does): write
+   `/etc/sysctl.d/90-wick-gatekeeper.conf` and run `sysctl -w key=value` for
+   each switch that differs. High impact (it includes the reverse-path
+   check). Undo sets each one back to the value read before, and the applier
+   puts the old drop-in back.
 
 Undo puts the old file back and runs `nft -f` on it again, or, if no table
 was loaded before, runs `nft destroy table inet wick_gatekeeper`.

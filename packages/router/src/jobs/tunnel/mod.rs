@@ -50,6 +50,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_PEERS],
     guide: include_str!("../../../../../docs/manual/tunnel.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const MOST_PEERS: Parameter = Parameter {
@@ -238,7 +239,7 @@ fn page(seen: &Seen) -> Node<Action> {
     }
     carries.extend(seen.carries.iter().map(|c| Node::body(c.clone())));
     carries.push(Node::muted(
-        "Which home devices the other ends may reach, and the tunnel's port on the uplink, are the gatekeeper's to decide: it puts wg interfaces in the tunnel zone and opens the listen port it finds.",
+        "Which home devices the other ends may reach, and the tunnel's port on the uplink, are the gatekeeper's to decide: list the tunnel's connection (wg0, tailscale0) in its tunnel zone; it opens a listed WireGuard tunnel's port, and lets tunnel devices reach home devices or the admin doors only when you say so.",
     ));
     Node::column(vec![
         Node::card(now),

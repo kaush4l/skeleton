@@ -58,6 +58,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[CHECK_SECONDS, JOIN_SECONDS],
     guide: include_str!("../../../../../docs/manual/uplink.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const CHECK_SECONDS: Parameter = Parameter {

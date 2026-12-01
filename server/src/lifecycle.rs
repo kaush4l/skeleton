@@ -35,11 +35,13 @@
 //! - **The clock** (a schedule the owner approved, `schedule.rs`) applies
 //!   and keeps through the same path, as its own actor: only a plan the
 //!   owner approved when the line was made, and only in apply mode.
-//! - **After a restore is kept** (the backup job), every job's settings are
+//! - **After a restore is kept** (a job whose declaration asks for it,
+//!   `AfterKeep::LoadRestoredSettings`: the backup job), every job's settings are
 //!   read again from the restored files, each checked by loading it into a
 //!   fresh copy of its job first; if one cannot be loaded, Keep undoes the
 //!   restore instead.
-//! - **Schedule approvals** (what each timetable line was approved to run)
+//! - **Schedule approvals** (what each timetable line was approved to run,
+//!   for a job whose declaration asks, `AfterKeep::StoreTimetableApprovals`)
 //!   are worked out when the schedules job's plan is made, shown on its
 //!   plan page, and kept only when the owner keeps that plan.
 //! - **Time** is passed in by the caller (time since the server started),
@@ -52,7 +54,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wick_core::screen::{job_screen, not_built_screen, proposal_screen};
-use wick_core::{Action, Answers, Event, Impact, KeepState, Keeper, Node, Offer, Order, Proposal, Stage, UndoReason};
+use wick_core::{Action, AfterKeep, Answers, Event, Impact, KeepState, Keeper, Node, Offer, Order, Proposal, Stage, UndoReason};
 use wick_router::applier::{self, Applied, Pending, Recovery};
 use wick_router::files::{read_own, write_private};
 use wick_router::journal::Journal;
@@ -75,9 +77,6 @@ const PLAN_ID_HEX: usize = 32;
 
 /// How much of an unknown job id a refusal repeats.
 const LONGEST_ECHO: usize = 40;
-
-/// The job whose kept plan replaces other jobs' settings (a restore).
-const RESTORE_JOB: &str = "backup";
 
 /// Who asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,6 +349,12 @@ impl Lifecycle {
         self.concepts.iter().find(|c| c.about().id == id)
     }
 
+    /// What wickd does once this job's plan is kept, as the job's own
+    /// declaration says (`About::wickd`): the server names no job itself.
+    fn after_keep(&self, id: &str) -> AfterKeep {
+        self.concept(id).map_or(AfterKeep::SaveSettings, |c| c.about().wickd.after_keep)
+    }
+
     /// The keep window, in whole seconds, for sentences that name it.
     pub fn keep_seconds(&self) -> u64 {
         self.keeper.window().as_secs()
@@ -409,7 +414,7 @@ impl Lifecycle {
             format!("{} proposed a change to {id}: {} problem(s), nothing can run", by.says(), proposal.problems().len())
         };
         let _ = self.journal.note(&plan_id, &note);
-        let approvals = if id == schedule::JOB && proposal.is_ready() {
+        let approvals = if self.after_keep(id) == AfterKeep::StoreTimetableApprovals && proposal.is_ready() {
             // Each line's job is looked at first, so its plan is worked out
             // against what the machine does now.
             for job in schedule::target_jobs(proposal.settings()) {
@@ -549,7 +554,7 @@ impl Lifecycle {
         let impact = planned.proposal.impact();
         if planned.proposal.plan().is_empty() {
             self.save(&planned.job, planned.proposal.settings())?;
-            if planned.job == schedule::JOB {
+            if self.after_keep(&planned.job) == AfterKeep::StoreTimetableApprovals {
                 self.store_approvals(planned.approvals.clone());
             }
             // The job's other plans were made against the old settings.
@@ -642,8 +647,9 @@ impl Lifecycle {
     /// and its settings never disagree.
     fn finish_keep(&mut self, flight: InFlight, by: Actor) -> Result<String, String> {
         let plan = flight.applied.plan().to_string();
-        let restored = if flight.job == RESTORE_JOB {
-            match self.restored_settings() {
+        let after = self.after_keep(&flight.job);
+        let restored = if after == AfterKeep::LoadRestoredSettings {
+            match self.restored_settings(&flight.job) {
                 Ok(restored) => restored,
                 Err(why) => return Err(self.keep_failed(flight, &why)),
             }
@@ -661,7 +667,7 @@ impl Lifecycle {
             return Err(self.keep_failed(flight, &format!("the undo record could not be removed ({why}), so the next start would undo it")));
         }
         let _ = self.journal.note(&plan, &format!("kept by {}", by.says()));
-        if flight.job == schedule::JOB {
+        if after == AfterKeep::StoreTimetableApprovals {
             self.store_approvals(flight.approvals);
         }
         if restored.is_empty() {
@@ -700,14 +706,14 @@ impl Lifecycle {
     /// checked by loading it into a fresh copy of its job (with this
     /// machine's ways probed). Only files that differ from the settings in
     /// use are returned; any that cannot be loaded refuses the whole keep.
-    fn restored_settings(&self) -> Result<Vec<(String, String)>, String> {
-        let Some(way) = self.concept(RESTORE_JOB).and_then(|c| c.way()) else {
-            return Err("the backup job has no active way to read the restored files with".into());
+    fn restored_settings(&self, restore_job: &str) -> Result<Vec<(String, String)>, String> {
+        let Some(way) = self.concept(restore_job).and_then(|c| c.way()) else {
+            return Err(format!("{restore_job} has no active way to read the restored files with"));
         };
         let mut restored = Vec::new();
         for concept in &self.concepts {
             let id = concept.about().id;
-            if id == RESTORE_JOB {
+            if id == restore_job {
                 continue;
             }
             let look = wick_core::Look::file(&wick_router::jobs::backup::settings_path(id));

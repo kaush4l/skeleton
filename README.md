@@ -111,21 +111,40 @@ mode still runs, and apply mode refuses to start.
 
 wickd needs to change network settings. Either give it a fixed privilege prefix in
 `wickd.json` (`"privilege": ["sudo", "-n"]`, with a sudoers rule for exactly the
-programs the ways declare), or run it as a service (architecture O2). Two units are in
+programs the ways declare), or run it as a service (architecture O2). Three units are in
 `server/systemd/`, **a starting point, not yet tested on the board**:
 
 - `wickd.service`: the pages, the JSON API and MCP.
-- `wick-apply-kept.service`: once at boot, before wickd, `wickd apply-kept` puts back
-  what the kernel forgot at the restart (firewall tables, queues, road rules, the shared
-  road, the access point), from the settings you kept, only in apply mode, journaled
-  (architecture A29). Run it by hand to see what it would do:
-  `sudo wickd apply-kept --settings /etc/wick`.
+- `wick-apply-kept.service`: at boot, **before the network comes up**
+  (`Before=network-pre.target`), `wickd apply-kept` loads the firewall you kept: the
+  gatekeeper's table first, then every other wick table, each from its kept file in
+  `/etc/wick/nftables/`. If the gatekeeper's kept file will not load, a fail-closed table
+  is loaded instead (only loopback, `br-wick` and Tailscale reach the router) and the
+  journal says why. One table that will not load does not stop the others.
+- `wick-apply-kept-network.service`: once the network is up, before wickd, `wickd
+  apply-kept` puts back the rest the kernel forgot (road rules, roads, the shared road,
+  queues, the access point), planned from the settings you kept.
+
+Both put back only what you kept, only in apply mode, journaled as "wickd at boot"
+(`server/src/boot.rs`). Which job goes in which stage is the job's own declaration
+(`About::wickd`). Run both stages by hand to see what they would do:
+`sudo wickd apply-kept --settings /etc/wick`. wick's tables need neither
+`nftables.service` nor an include line in `/etc/nftables.conf` (and an
+`/etc/nftables.conf` that starts with `flush ruleset` wipes NetworkManager's sharing table
+whenever it is reloaded: see the gatekeeper's guide, "At boot").
 
 ```sh
 sudo cp server/systemd/*.service /etc/systemd/system/
-sudo systemctl enable wick-apply-kept.service
+sudo systemctl enable wick-apply-kept.service wick-apply-kept-network.service
 sudo systemctl enable --now wickd.service
 ```
+
+**Before apply mode, turn the gatekeeper on.** On a fresh router nothing of wick's guards
+it: the gatekeeper starts off (it adopts what runs, and nothing runs), and its page says
+so in red with the doors the uplink can reach. Its settings, once on, turn away every new
+knock from the uplink except what the router needs (replies, DHCP, the ICMP and ICMPv6
+messages RFC 4890 lists, Tailscale's door), and answer the admin doors only from home,
+Tailscale and loopback.
 
 For less power than root, start from this in `wickd.service` (paths the ways write
 must stay writable):
@@ -241,7 +260,8 @@ packages/router/      wick-router: the router package
                         cleaned of private values by scripts/sanitize-fixtures.py
   examples/             using the package without the server
 server/               wickd: the program (guard, pages, JSON API, MCP, lifecycle, places, renderers)
-  systemd/              wickd.service and wick-apply-kept.service
+  systemd/              wickd.service, wick-apply-kept.service (firewall, before the network),
+                        wick-apply-kept-network.service (the rest, after it)
 scripts/              sanitize-fixtures.py: cleans new board recordings of private values
 docs/
   architecture.md       how the program runs; what is decided and what is open

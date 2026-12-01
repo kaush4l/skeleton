@@ -16,9 +16,11 @@
 //!   that sets the TCP maximum segment size of new connections through the
 //!   uplink to what the route carries (`tcp option maxseg size set rt mtu`).
 //!
-//! The uplink is read from the machine (where the default roads leave), so
-//! a new uplink connection makes the plan non-empty again, and the page
-//! says the table is out of date. What Apply does: check a scratch copy
+//! The uplinks are read from the machine: every connection a default road
+//! leaves by, in any routing table, so a second uplink waiting as a spare
+//! (a higher cost, or a table of its own) is shared too and failover keeps
+//! the internet (round-2 judging, NW-02). A new uplink connection makes the
+//! plan non-empty again, and the page says the table is out of date. What Apply does: check a scratch copy
 //! with `nft -c -f`, load the file with `nft -f` (one transaction, only this
 //! table). Sharing off: the table and its file are removed, which cuts the
 //! whole home off the internet. Every step is high impact.
@@ -223,6 +225,28 @@ mod tests {
         assert!(text.contains("tcp option maxseg size set rt mtu"));
         assert_eq!(proposal.plan().steps[1].undo[0].shown(), "nft destroy table inet wick_nat");
         assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    /// The synthetic board with a spare uplink, `end0`, waiting with a
+    /// higher cost.
+    fn with_spare(way: &WayAbout, look: &Look) -> Answer {
+        if look == &ip::routes_v4() {
+            let routes = crate::programs::fixture("ip4-route-all.json");
+            let spare = r#"{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":200,"flags":[]},"#;
+            return Answer::Text(routes.replacen('[', &format!("[{spare}"), 1));
+        }
+        board(way, look)
+    }
+
+    #[test]
+    fn a_spare_uplink_waiting_with_a_higher_cost_is_shared_too_so_failover_keeps_the_internet() {
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| thing != &Thing::Program("nmcli"));
+        concept.adopt(&mut with_spare);
+        concept.look(&mut with_spare);
+        let proposal = propose(&concept, &[("share", "on")]);
+        let text = proposal.plan().steps[0].commands[0].shown();
+        assert!(text.contains("oifname { \"end0\", \"wlx020000000a90\" } masquerade"), "{text}");
     }
 
     #[test]

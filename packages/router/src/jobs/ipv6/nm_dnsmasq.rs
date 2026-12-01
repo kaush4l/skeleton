@@ -16,8 +16,9 @@
 //!
 //! What it reads: the home profile's fields, `ip -j addr`, the IPv4 routes
 //! (to find the uplink), the IPv6 routes (an IPv6 road to the internet, if
-//! any), `iw dev`, the drop-in, and random bytes only while no local prefix
-//! is chosen.
+//! any), `iw dev`, the drop-in, the running firewall rules (is wick's
+//! gatekeeper guarding inbound IPv6?), and random bytes only while no local
+//! prefix is chosen.
 //!
 //! What Apply does, to turn IPv6 on, as one step: write a copy of the
 //! drop-in where nothing reads it and check it with `dnsmasq --test` (both
@@ -41,7 +42,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{Ipv6, LocalPrefix, Seen, Settings, ADDRESS_LIFETIME, ANNOUNCE_EVERY, SITE_PREFIX};
 use crate::address_plan::{self, Prefix};
 use crate::net::Cidr;
-use crate::programs::{hostapd, ip, iw, nmcli, od};
+use crate::programs::{hostapd, ip, iw, nft, nmcli, od};
 
 /// The profile the board's home network uses, when the settings name none.
 const DEFAULT_PROFILE: &str = "wick-lan";
@@ -61,7 +62,16 @@ pub const WAY: WayAbout = WayAbout {
     id: "nm-dnsmasq",
     title: "NetworkManager address, dnsmasq announcements",
     trade_off: "Uses the dnsmasq NetworkManager already runs for the home network, with nothing to install, and announces exactly what this page shows; it needs the home network in shared mode, every change restarts the home network, and it cannot yet ask the uplink for a public prefix.",
-    reads: &[nmcli::READ_HOME, ip::READ_ADDRESSES, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6, iw::READ_DEVICES, od::READ_RANDOM, Allow::File { path: DROP_IN }],
+    reads: &[
+        nmcli::READ_HOME,
+        ip::READ_ADDRESSES,
+        ip::READ_ROUTES_V4,
+        ip::READ_ROUTES_V6,
+        iw::READ_DEVICES,
+        od::READ_RANDOM,
+        Allow::File { path: DROP_IN },
+        nft::READ_RULESET,
+    ],
     changes: &[
         Change::low(Allow::File { path: CHECK_COPY }, "writes a copy of the announcement settings for dnsmasq to check; nothing uses it"),
         Change::low(
@@ -170,6 +180,7 @@ impl Way<Ipv6> for NmDnsmasq {
             ip::routes_v6(),
             iw::devices(),
             Look::file(DROP_IN),
+            nft::ruleset(),
         ];
         if settings.local_prefix.is_none() {
             looks.push(od::random());
@@ -218,6 +229,8 @@ impl Way<Ipv6> for NmDnsmasq {
         let v6_routes = answers.text(&ip::routes_v6()).and_then(|t| ip::parse_routes(t, true).ok()).unwrap_or_default();
         seen.ipv6_road = v6_routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
         seen.suggested = answers.text(&od::random()).and_then(od::parse_random).and_then(|bytes| LocalPrefix::from_random(&bytes));
+        seen.inbound_guarded =
+            answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok()).map(|r| crate::firewall::guards_inbound(&r));
         let named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
         seen.claims = address_plan::seen_claims(&interfaces, &named);
         (seen, facts)
@@ -319,6 +332,48 @@ mod tests {
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
+    }
+
+    /// The board with a public IPv6 address on the home bridge (synthetic:
+    /// put there by hand or by another program), and the gatekeeper's
+    /// table loaded or not.
+    fn with_public_home(guarded: bool) -> impl FnMut(&WayAbout, &Look) -> Answer + Clone {
+        move |way, look| {
+            if look == &ip::addresses() {
+                let text = crate::programs::fixture("ip-addr.json");
+                let bridge = text.find(r#""ifname":"br-wick""#).unwrap_or(0);
+                let addresses = bridge + text[bridge..].find(r#""addr_info":["#).unwrap_or(0) + r#""addr_info":["#.len();
+                let public = r#"{"family":"inet6","local":"2001:db8:77::1","prefixlen":64},"#;
+                return Answer::Text(format!("{}{public}{}", &text[..addresses], &text[addresses..]));
+            }
+            if look == &nft::ruleset() && guarded {
+                return Answer::Text(
+                    r#"{"nftables": [{"table": {"family": "inet", "name": "wick_gatekeeper"}},
+                    {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}},
+                    {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}}]}"#
+                        .into(),
+                );
+            }
+            Simulated::new().look(way, look)
+        }
+    }
+
+    fn on_board(answer: impl FnMut(&WayAbout, &Look) -> Answer + Clone) -> Concept {
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut answer.clone());
+        concept.look(&mut answer.clone());
+        concept
+    }
+
+    #[test]
+    fn public_ipv6_on_the_home_network_is_refused_while_the_gatekeepers_table_is_not_running() {
+        let unguarded = propose(&on_board(with_public_home(false)), &[("enabled", "on")]);
+        let said: String = unguarded.problems().iter().map(|p| p.says.clone()).collect();
+        assert!(said.contains("public IPv6 addresses (2001:db8:77::1/64)") && said.contains("Turn the gatekeeper on first"), "{said}");
+        let guarded = propose(&on_board(with_public_home(true)), &[("enabled", "on")]);
+        assert!(!guarded.problems().iter().any(|p| p.says.contains("public IPv6")), "{:?}", guarded.problems());
+        assert!(on_board(with_public_home(true)).page().labels().join("\n").contains("wick's gatekeeper table runs"));
     }
 
     #[test]

@@ -138,9 +138,11 @@ address.
 ### Listen port
 
 WireGuard: the UDP port other ends knock on, 51820 unless you choose another.
-Opening it on the uplink is the gatekeeper's job: when it is on, it reads
-this profile's port from NetworkManager and opens it, and puts every `wg*`
-interface in its tunnel zone. Expert note: `ListenPort`.
+Opening it on the uplink is the gatekeeper's job: when it is on and the
+tunnel's connection (`wg0`) is listed in its tunnel zone, it reads this
+profile's port from NetworkManager and opens it. A WireGuard connection is
+zoned by name like any other; one in no zone is turned away. Expert note:
+`ListenPort`.
 
 ### Other ends
 
@@ -174,8 +176,13 @@ devices offer, through them. Expert note: `--accept-routes`.
 
 Tailscale: this router's own networks that other Tailscale devices may reach
 through it, one per line, like `10.77.0.0/24`: whole networks the router is
-on, never the uplink's (that is someone else's network). Expert note:
-`--advertise-routes` (subnet router).
+on, never the uplink's (that is someone else's network). A network that
+another program's table closes to new connections from outside is refused,
+with the table's name: on the board, NetworkManager's shared mode keeps
+`table ip nm-shared-br-wick`, which rejects every new connection into
+`br-wick` that did not start there, so other devices would reach the router
+and no home device. Share the home network with wick's own table (Address
+sharing) first. Expert note: `--advertise-routes` (subnet router).
 
 ## Exactly what Apply does on the board
 
@@ -208,9 +215,13 @@ only when it works.
   `wg show ... dump` command (which prints it) is never used.
 - Peers' ranges may not overlap one another or any of the router's networks
   (docs/standard.md J-02, N-04).
-- Which home devices a tunnel's other ends may reach, and opening the
-  WireGuard port on the uplink, are the gatekeeper's: until it is built,
-  treat every other end as trusted.
+- Which home devices a tunnel's other ends may reach, whether they may reach
+  the admin doors, and opening the WireGuard port on the uplink, are the
+  gatekeeper's: list `wg0` in its tunnel zone; tunnel to home and the admin
+  doors over WireGuard are off until you turn them on. While the home
+  network is in NetworkManager's shared mode, its table refuses new
+  connections into `br-wick` from the tunnel whatever the gatekeeper says;
+  the WireGuard plan's notice and this page say so.
 - Tailscale's coordination server decides which keys the router trusts.
 
 ## Sources

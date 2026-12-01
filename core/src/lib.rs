@@ -42,7 +42,10 @@ pub mod theme;
 pub use action::Action;
 pub use field::{Choice, Field, FieldKind, Level};
 pub use health::{Health, UpDownRule, Verdict};
-pub use job::{About, Answer, Answers, Changes, Job, Look, Probe, ProbeKind, Proposal, Way, WayAbout, WayStatus, LOOK_ROUNDS};
+pub use job::{
+    About, AfterKeep, Answer, Answers, AtRestart, Changes, FromWickd, Job, Look, Probe, ProbeKind, Proposal, Way, WayAbout, WayStatus,
+    WickdCard, LOOK_ROUNDS,
+};
 pub use keep::{Event, KeepState, Keeper, Order, Stage, UndoReason, KEEP_WINDOW};
 pub use node::{ColumnName, Gap, Node, Status, TextRole};
 pub use parameter::{Parameter, Tuning};

@@ -44,6 +44,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[PINGS, PING_SECONDS, HOPS],
     guide: include_str!("../../../../../docs/manual/diagnostics.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const PINGS: Parameter = Parameter {

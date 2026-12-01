@@ -53,6 +53,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_LISTENERS],
     guide: include_str!("../../../../../docs/manual/admin-access.md"),
     source: file!(),
+    wickd: wick_core::FromWickd { card: Some(wick_core::WickdCard::Logins), ..wick_core::FromWickd::NOTHING },
 };
 
 /// How many listening sockets the page lists.

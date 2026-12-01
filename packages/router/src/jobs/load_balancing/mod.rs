@@ -29,13 +29,18 @@
 //! other change. The page can also run the uplink page's internet check
 //! through each uplink, and shows what it finds.
 //!
+//! With two or more uplinks listed, each also gets its own road back
+//! ([`roads_back`]: a table per uplink and a rule "from its address, use its
+//! table"), so a reply from a spare uplink's address leaves through it.
+//!
 //! What is read and what Apply does is the way's. Changing which uplink
 //! carries the traffic is always high impact.
 
+pub mod roads_back;
 pub mod route_metric;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning, Verdict};
 
 use crate::net::IfName;
 use crate::programs::curl::{self, Internet, ProbeUrl};
@@ -45,9 +50,15 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Load balancing",
     expert: "Multi-WAN: failover by route metric; per-flow sharing over weighted ECMP next hops, never per packet",
     summary: "Spread traffic over several uplinks, and stop using one that fails.",
-    parameters: &[FIRST_COST, COST_STEP, SHARED_COST, CHECK_SECONDS],
+    parameters: &[FIRST_COST, COST_STEP, SHARED_COST, CHECK_SECONDS, FIRST_TABLE, FIRST_SOURCE_RULE],
     guide: include_str!("../../../../../docs/manual/load-balancing.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::PlannedAgain {
+            why: "the shared road, each uplink's road back and the multipath hash setting live in the kernel",
+        },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const FIRST_COST: Parameter = Parameter {
@@ -90,12 +101,32 @@ pub const CHECK_SECONDS: Parameter = Parameter {
     max: 15,
 };
 
+pub const FIRST_TABLE: Parameter = Parameter {
+    key: "first_uplink_table",
+    label: "Table of the first uplink",
+    help: "With two or more uplinks, each gets a routing table of its own holding only its road out: the first uplink's has this number, the next one more. Pick numbers no other program uses (Tailscale uses 52; 253 to 255 are the kernel's own).",
+    unit: "table number",
+    default: 201,
+    min: 100,
+    max: 240,
+};
+
+pub const FIRST_SOURCE_RULE: Parameter = Parameter {
+    key: "first_source_rule",
+    label: "Rule number of the first uplink's road back",
+    help: "Each uplink's road rule (from its own address, use its own table) has this number, the next uplink one more. It must come after Tailscale's rules (5210 to 5270) and before the road rules page's own (10000 and up).",
+    unit: "rule number",
+    default: 9001,
+    min: 5300,
+    max: 9900,
+};
+
 /// A next hop's weight in a multipath route: 1 to 256 (the kernel stores it
 /// as one byte, weight minus one).
 pub const MOST_WEIGHT: u16 = 256;
 
 /// The most uplinks the list takes.
-const MOST_UPLINKS: usize = 8;
+pub const MOST_UPLINKS: usize = 8;
 
 pub struct LoadBalancing;
 
@@ -177,23 +208,24 @@ pub struct UplinkNow {
 pub struct Upstream {
     /// The checks' names.
     pub checks: Vec<String>,
-    /// Each check's verdict: `up`, `down` or `unknown`.
-    pub verdicts: Vec<String>,
+    /// Each check's verdict, typed (core's [`Verdict`]): a word the results
+    /// file misspells is a reading error, never a silent "up".
+    pub verdicts: Vec<Verdict>,
 }
 
 impl Upstream {
     /// Dead: at least one check has a verdict, and every check with one
     /// says down (one passing check is enough to keep the uplink).
     pub fn is_dead(&self) -> bool {
-        let said: Vec<&String> = self.verdicts.iter().filter(|v| *v != "unknown").collect();
-        !said.is_empty() && said.iter().all(|v| *v == "down")
+        let said: Vec<&Verdict> = self.verdicts.iter().filter(|v| **v != Verdict::Unknown).collect();
+        !said.is_empty() && said.iter().all(|v| **v == Verdict::Down)
     }
 
     /// In words: `down (uplink-router)`.
     pub fn says(&self) -> String {
         let word = if self.is_dead() {
             "down"
-        } else if self.verdicts.iter().any(|v| v == "up") {
+        } else if self.verdicts.contains(&Verdict::Up) {
             "up"
         } else {
             "not known yet"
@@ -248,6 +280,8 @@ pub struct Seen {
     pub shared: Option<SharedRoad>,
     /// `net.ipv4.fib_multipath_hash_policy`: 0 by addresses, 1 also by ports.
     pub hash_policy: Option<u8>,
+    /// Each uplink's own road back now ([`roads_back`]), in words.
+    pub roads_back: Vec<String>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -463,6 +497,11 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     how.push(Node::muted(
         "The kernel drops an uplink's road only when its link goes down. An uplink whose link is up but whose internet is dead is found by a health check bound to it (on Health checks: <name> ping <address> via <uplink>).",
     ));
+    if seen.roads_back.is_empty() {
+        how.push(Node::muted("Roads back: none. With two or more uplinks listed, each gets a table and a rule of its own, so replies from its address leave through it."));
+    } else {
+        how.push(Node::body(format!("Roads back (replies from each uplink's address leave through it): {}.", seen.roads_back.join("; "))));
+    }
     how.push(Node::link("Health checks", Action::open("health-checks")));
     Node::column(vec![
         Node::card(now),

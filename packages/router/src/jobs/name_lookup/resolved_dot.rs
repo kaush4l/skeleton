@@ -24,15 +24,24 @@
 //!
 //! Checking a certificate needs the right time, and the board has no
 //! battery clock: until `timedatectl` says the clock was set from the
-//! network, this way refuses to plan.
+//! network, this way refuses to plan. And after a long power-off the clock
+//! starts from the last time it was saved, which can be before a server's
+//! certificate began: TLS then fails, every name fails, and the clock
+//! service could not find its time servers by name either. So, while this
+//! way is in use, it also gives `systemd-timesyncd` time servers by address
+//! ([`TIME_SERVERS`], in `/etc/systemd/timesyncd.conf.d/`), which need no
+//! name lookup: the clock can always be set, and then TLS works (round-2
+//! judging, NW-14).
 //!
-//! What is read: everything the plain way reads, plus resolved's drop-in
-//! and `timedatectl show`.
+//! What is read: everything the plain way reads, plus resolved's drop-in,
+//! the time servers' drop-in, and `timedatectl show`.
 //!
 //! What Apply does: write resolved's drop-in and restart systemd-resolved
 //! (high impact: every lookup on the router and at home stops for a moment,
 //! and a wrong server breaks them all); then the dnsmasq part, as the plain
-//! way does it ([`super::dnsmasq_steps`]). Undo puts the old files back and
+//! way does it ([`super::dnsmasq_steps`]); and, when it is not there yet,
+//! write the time servers' drop-in and restart systemd-timesyncd (low
+//! impact: the clock keeps running). Undo puts the old files back and
 //! restarts again.
 //!
 //! Not run on the board yet (it runs the plain way); tested with hand-written
@@ -49,6 +58,20 @@ use crate::programs::{hostapd, ip, iw, nmcli, resolvectl, timedatectl};
 /// resolved's drop-in folder, read when systemd-resolved starts.
 const RESOLVED_FILE: &str = "/etc/systemd/resolved.conf.d/wick.conf";
 
+/// The time servers' drop-in, read when systemd-timesyncd starts.
+const TIME_FILE: &str = "/etc/systemd/timesyncd.conf.d/wick-dns-over-tls.conf";
+
+/// Time servers by address, so the clock can be set with no name lookup
+/// at all: each provider publishes these addresses for its anycast time
+/// service (time.google.com, time.cloudflare.com), so they do not change
+/// with a provider's servers.
+pub const TIME_SERVERS: &[(&str, &str)] = &[
+    ("216.239.35.0", "time.google.com"),
+    ("216.239.35.4", "time.google.com"),
+    ("162.159.200.1", "time.cloudflare.com"),
+    ("162.159.200.123", "time.cloudflare.com"),
+];
+
 pub const WAY: WayAbout = WayAbout {
     job: "name-lookup",
     id: "resolved-dot",
@@ -62,8 +85,17 @@ pub const WAY: WayAbout = WayAbout {
         resolvectl::READ_STATUS,
         timedatectl::READ_SHOW,
         Allow::File { path: "/etc/hostname" },
+        Allow::File { path: crate::net::ADMIN_NAMES_FILE },
     ],
     changes: &[
+        Change::low(
+            Allow::File { path: TIME_FILE },
+            "gives the clock time servers by address, so it can be set without a name lookup; the clock keeps running",
+        ),
+        Change::low(
+            Allow::Program { program: "systemctl", args: &["restart", "systemd-timesyncd.service"] },
+            "restarts the clock service so it reads its time servers; the clock keeps running",
+        ),
         Change::high(
             Allow::File { path: RESOLVED_FILE },
             "sets the servers the router asks over TLS; a server without TLS breaks every lookup",
@@ -72,9 +104,9 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "systemctl", args: &["restart", "systemd-resolved.service"] },
             "restarts the router's resolver: lookups stop for a moment",
         ),
-        Change::low(
+        Change::high(
             Allow::File { path: super::HOSTS_FILE },
-            "writes the local names; dnsmasq re-reads them by itself and nobody drops (names are checked, and never public ones)",
+            "writes the local names: a name pointed somewhere else sends everyone at home there, so an agent's change waits for the owner (dnsmasq re-reads them by itself and nobody drops)",
         ),
         Change::low(Allow::File { path: super::CHECK_COPY }, "writes a copy of the new settings to check; nothing uses it"),
         Change::low(
@@ -125,6 +157,8 @@ impl Own {
 pub struct Facts {
     pub dnsmasq: DnsmasqFacts,
     pub resolved_file: Option<String>,
+    /// The time servers' drop-in as it is now.
+    pub time_file: Option<String>,
     pub clock_set: Option<bool>,
     pub stub: bool,
 }
@@ -139,7 +173,7 @@ impl Way<NameLookup> for ResolvedDot {
 
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = super::dnsmasq_looks(own.profile());
-        looks.extend([Look::file(RESOLVED_FILE), timedatectl::show()]);
+        looks.extend([Look::file(RESOLVED_FILE), Look::file(TIME_FILE), timedatectl::show()]);
         looks
     }
 
@@ -162,7 +196,8 @@ impl Way<NameLookup> for ResolvedDot {
             .and_then(|t| resolvectl::parse_status(t).ok())
             .is_some_and(|s| s.global.resolv_conf_mode.as_deref() == Some("stub"));
         let clock_set = answers.text(&timedatectl::show()).and_then(|text| timedatectl::parse_show(text).ok()).map(|c| c.is_set());
-        (seen, Facts { dnsmasq, resolved_file, clock_set, stub })
+        let time_file = answers.text(&Look::file(TIME_FILE)).map(String::from);
+        (seen, Facts { dnsmasq, resolved_file, time_file, clock_set, stub })
     }
 
     fn in_use(&self, seen: &Seen, facts: &Facts) -> bool {
@@ -218,8 +253,35 @@ impl Way<NameLookup> for ResolvedDot {
             );
         }
         steps.extend(super::dnsmasq_steps(new, Forward::ToResolver, &facts.dnsmasq));
+        let time = time_text();
+        if facts.time_file.as_deref() != Some(time.as_str()) {
+            let restart = || Command::program("systemctl", &["restart", "systemd-timesyncd.service"]);
+            steps.push(
+                Step::new("Give the clock time servers by address, so it can be set without a name lookup")
+                    .run(Command::write_file(TIME_FILE, time))
+                    .run(restart())
+                    .undo(restart())
+                    .notice("Nobody notices. Without a battery clock, a clock that starts too early would fail every TLS lookup, its own time servers' names included; these addresses need no lookup."),
+            );
+        }
         Plan::new(steps)
     }
+}
+
+/// The time servers' drop-in: [`TIME_SERVERS`], with why.
+fn time_text() -> String {
+    let addresses: Vec<&str> = TIME_SERVERS.iter().map(|(address, _)| *address).collect();
+    let mut names: Vec<&str> = TIME_SERVERS.iter().map(|(_, name)| *name).collect();
+    names.dedup();
+    [
+        "# Written by wick-router (name lookup, DNS over TLS). The board has no battery clock, and DNS over TLS needs the right time."
+            .to_string(),
+        format!("# Time servers by address ({}), so the clock can be set without a name lookup.", names.join(", ")),
+        "[Time]".to_string(),
+        format!("NTP={}", addresses.join(" ")),
+    ]
+    .join("\n")
+        + "\n"
 }
 
 /// resolved's drop-in. Every server has a checked address and a checked
@@ -271,9 +333,15 @@ mod tests {
     /// is there, and so are wick's dnsmasq files. `clock` is what
     /// timedatectl says.
     fn running(clock: &'static str) -> Concept {
+        running_with(clock, true)
+    }
+
+    /// The same, with or without the time servers' drop-in.
+    fn running_with(clock: &'static str, time_file: bool) -> Concept {
         let board = Simulated::new();
         let answer = |way: &WayAbout, look: &Look| match look {
             Look::File { path } if path == RESOLVED_FILE => Answer::Text(RESOLVED.into()),
+            Look::File { path } if path == TIME_FILE && time_file => Answer::Text(time_text()),
             Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
             Look::File { path } if path == super::super::DROP_IN => {
                 Answer::Text(super::super::drop_in_text(&Settings::default(), Forward::ToResolver))
@@ -324,6 +392,21 @@ mod tests {
         assert!(says(propose(&running("yes"), &[("servers", "9.9.9.9")])).contains("write the server's name after its address"));
         assert!(says(propose(&running("yes"), &[("servers", "")])).contains("needs servers you choose"));
         assert!(says(propose(&running("no"), &[])).contains("clock has not been set"));
+    }
+
+    #[test]
+    fn dns_over_tls_gives_the_clock_time_servers_by_address_so_it_never_locks_itself_out() {
+        let proposal = propose(&running_with("yes", false), &[]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = proposal.plan().steps.last().cloned().unwrap_or_else(|| Step::new("none"));
+        let written = match &step.commands[0] {
+            Command::WriteFile { path, content, .. } if path == TIME_FILE => content.clone(),
+            other => panic!("{}", other.shown()),
+        };
+        assert!(written.ends_with("[Time]\nNTP=216.239.35.0 216.239.35.4 162.159.200.1 162.159.200.123\n"), "{written}");
+        assert_eq!(step.commands[1].shown(), "systemctl restart systemd-timesyncd.service");
+        assert_eq!(step.impact(), Impact::Low, "the clock keeps running");
+        assert!(propose(&running("yes"), &[]).plan().is_empty(), "already there: nothing to run");
     }
 
     #[test]

@@ -47,6 +47,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[SHORTEST_LEASE, LONGEST_LEASE, MOST_FIXED],
     guide: include_str!("../../../../../docs/manual/address-pool.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const SHORTEST_LEASE: Parameter = Parameter {

@@ -60,6 +60,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[OVERHEAD, SLOWEST],
     guide: include_str!("../../../../../docs/manual/traffic-shaping.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::PlannedAgain { why: "tc queues live in the kernel" },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const OVERHEAD: Parameter = Parameter {

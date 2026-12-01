@@ -61,6 +61,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[TEST_EVERY, WAIT_FOR_ANSWER, DOWN_AFTER, UP_AFTER, HISTORY_KEPT, MOST_CHECKS],
     guide: include_str!("../../../../../docs/manual/health-checks.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 /// How often every check runs (mwan3track's `interval`).

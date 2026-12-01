@@ -31,6 +31,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[STRONG_SIGNAL, WEAK_SIGNAL, MOST_DEVICES_SHOWN],
     guide: include_str!("../../../../../docs/manual/devices.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 
 pub const STRONG_SIGNAL: Parameter = Parameter {

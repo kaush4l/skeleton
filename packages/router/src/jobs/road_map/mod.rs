@@ -42,6 +42,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_ROADS, ROWS_SHOWN],
     guide: include_str!("../../../../../docs/manual/road-map.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::PlannedAgain { why: "roads added with ip route live in the kernel" },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const MOST_ROADS: Parameter = Parameter {

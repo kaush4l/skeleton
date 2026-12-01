@@ -63,6 +63,11 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_ENTRIES, MOST_SETTINGS],
     guide: include_str!("../../../../../docs/manual/schedules.md"),
     source: file!(),
+    wickd: wick_core::FromWickd {
+        card: Some(wick_core::WickdCard::TimetableApprovals),
+        after_keep: wick_core::AfterKeep::StoreTimetableApprovals,
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const MOST_ENTRIES: Parameter = Parameter {
