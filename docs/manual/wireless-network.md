@@ -22,8 +22,9 @@ The radio runs as an IEEE 802.11 access point ("AP mode"). Devices that join
 are called stations.
 
 - **Security.** WPA2 uses a pre-shared key with CCMP encryption. WPA3 uses
-  SAE, the "dragonfly" handshake (RFC 7664), which resists password guessing
-  from a captured handshake. Both at once is called transition mode: new
+  SAE (Simultaneous Authentication of Equals), defined in IEEE 802.11-2020
+  §12.4. SAE is built on the "dragonfly" key exchange, which RFC 7664
+  describes; it resists password guessing from a captured handshake. Both at once is called transition mode: new
   devices use WPA3, old ones WPA2, and a nearby attacker can pretend to be
   a WPA2-only copy of the network and make a device fall back (the
   "Dragonblood" downgrade, 2019). WPA3 requires protected management frames
@@ -41,7 +42,8 @@ are called stations.
   Channel 165 has no partner and can only be 20 MHz wide.
 - **Radar (DFS).** Channels 52 to 144 share the air with radar. Before using
   one, the radio must listen for at least 60 seconds (channel availability
-  check) and must leave if radar appears. Only some radios can do this while
+  check, 47 CFR §15.407(h)(2)(ii) in the US) and must leave if radar
+  appears. Only some radios can do this while
   they are an access point: the radio says so in `iw phy` ("radar detect
   widths" under its valid interface combinations). Both ways read the
   radio's rules there, and a radar channel is refused unless the radio can
@@ -136,11 +138,6 @@ password safely from here.
   what was read just now.
 
 ## Settings
-
-### Way
-
-There is no way choice on the form: the way is the one found running at
-first start (see "The ways"). Expert note: the implementation.
 
 ### Wi-Fi on
 
@@ -313,3 +310,32 @@ a minute while the radio listens.
 - **Agents.** An AI agent using MCP sees the same checks and plans, cannot
   read the password, and cannot apply a Wi-Fi change without your approval
   on this page.
+
+## Sources
+
+- IEEE 802.11-2020: §12.4 (SAE, the WPA3 handshake), protected management
+  frames (from the 802.11w amendment), DFS (from 802.11h). IEEE standards
+  are free to read through the IEEE GET program:
+  https://standards.ieee.org/standard/802_11-2020.html
+- RFC 7664, Dragonfly key exchange (the idea SAE is built on):
+  https://www.rfc-editor.org/rfc/rfc7664.html
+- Wi-Fi Alliance, WPA3 specification (transition mode, "transition
+  disable"): https://www.wi-fi.org/discover-wi-fi/security
+- hostapd.conf, the annotated reference for hostapd 2.10 (`ieee80211w`,
+  `sae_pwe`, `sae_require_mfp`, `transition_disable`, `ieee80211h`,
+  `wpa_disable_eapol_key_retries`, `max_num_sta`, `beacon_int`,
+  `dtim_period`): https://w1.fi/cgit/hostap/plain/hostapd/hostapd.conf
+- iw(8) and `iw phy` (channels, "no IR", radar detect widths):
+  https://wireless.docs.kernel.org/en/latest/en/users/documentation/iw.html
+- 47 CFR §15.407 (US rules for 5 GHz devices; (h) dynamic frequency
+  selection, with the 60-second channel availability check):
+  https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-E/section-15.407
+- nmcli(1) and nm-settings-nmcli(5), NetworkManager 1.46
+  (`802-11-wireless-security.pmf`, `802-11-wireless.ap-isolation`):
+  https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html
+- Vanhoef and Ronen, "Dragonblood: Analyzing the Dragonfly Handshake of
+  WPA3 and EAP-pwd" (IEEE S&P 2020): https://wpa3.mathyvanhoef.com/
+- Vanhoef, "Fragment and Forge: Breaking Wi-Fi Through Frame Aggregation
+  and Fragmentation" (USENIX Security 2021): https://www.fragattacks.com/
+- Vanhoef and Piessens, "Key Reinstallation Attacks" (ACM CCS 2017):
+  https://www.krackattacks.com/

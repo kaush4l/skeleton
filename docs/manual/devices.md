@@ -27,21 +27,23 @@ address:
 
 - **The neighbour table**: which IP address answered from which MAC address
   recently. For IPv4 this is ARP (RFC 826); for IPv6, Neighbor Discovery
-  (RFC 4861). Read with `ip -j neigh`.
+  (RFC 4861 §7: address resolution and neighbour unreachability detection).
+  Read with `ip -j neigh`.
 - **The station list** of each access point: which devices are joined to the
   Wi-Fi, their signal (in dBm, received signal strength) and how long they
   have been connected. Read with `iw dev <radio> station dump`.
 - **The lease file** of the address pool: the address each device was lent,
-  until when, and the host name it gave (DHCP option 12). On the board:
+  until when, and the host name it gave (DHCP option 12, RFC 2132 §3.14). On the board:
   `/var/lib/NetworkManager/dnsmasq-br-wick.leases` (NetworkManager's shared
   mode), or `/var/lib/wick-dnsmasq/br-wick.leases` (the address pool's own
   dnsmasq); both are asked, and the one that does not exist shows as "no such
   file".
 
 A MAC address whose first byte has the second-lowest bit set is "locally
-administered" (an IEEE 802 rule): it was made up rather than assigned by the
-manufacturer. Phones use such addresses for privacy. The documentation
-range `00:00:5e:00:53:xx` (RFC 7042) is used in examples.
+administered" (an IEEE 802 rule; RFC 7042 §2.1 explains the bit): it was
+made up rather than assigned by the manufacturer. Phones use such addresses
+for privacy. The documentation range `00:00:5e:00:53:xx` (RFC 7042 §2.1.2)
+is used in examples.
 
 The "home network" is the bridge each access point is a port of (found with
 `ip -j addr`), or the access point itself if it is not bridged. Neighbours
@@ -135,3 +137,21 @@ waiting for Keep.
   devices listed".
 - **Privacy.** This page lists who is at home and when they joined. It needs
   a login, or, for an agent, the MCP token.
+
+## Sources
+
+- RFC 826, the Address Resolution Protocol (ARP):
+  https://www.rfc-editor.org/rfc/rfc826.html
+- RFC 4861, Neighbor Discovery for IPv6: §7 (address resolution and
+  neighbour unreachability detection): https://www.rfc-editor.org/rfc/rfc4861.html
+- RFC 2132, DHCP options: §3.14 (host name, option 12):
+  https://www.rfc-editor.org/rfc/rfc2132.html
+- RFC 7042, IANA considerations for IEEE 802 parameters: §2.1 (the group
+  and local bits of a MAC address), §2.1.2 (the documentation range):
+  https://www.rfc-editor.org/rfc/rfc7042.html
+- ip-neighbour(8), iproute2 (`ip -j neigh`, the neighbour states):
+  https://man7.org/linux/man-pages/man8/ip-neighbour.8.html
+- iw(8) (`iw dev <radio> station dump`: signal, connected time):
+  https://wireless.docs.kernel.org/en/latest/en/users/documentation/iw.html
+- dnsmasq(8), the lease file (`dhcp-leasefile`):
+  https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html

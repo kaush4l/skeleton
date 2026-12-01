@@ -91,7 +91,8 @@ One per line: a name, the device's address and the service's port:
 photos 10.77.0.20 8080
 ```
 
-A name uses letters, digits and `-` (RFC 952 and RFC 1123); reserved names
+A name uses letters, digits and `-` (RFC 952, and RFC 1123 §2.1, which
+lets a name start with a digit); reserved names
 (`wpad`, `localhost`), the router's own name, a name listed twice and a name
 name lookup already gives are refused. The port is 1 to 65535. Expert note:
 local A and AAAA records (a hosts file), with the service's port.

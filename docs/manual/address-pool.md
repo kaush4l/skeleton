@@ -22,7 +22,9 @@ long, how many are lent right now, and your list of fixed addresses.
 
 The pool is a DHCP server for IPv4 (DHCPv4, RFC 2131). A client broadcasts a
 DISCOVER, the server OFFERs an address, the client REQUESTs it and the server
-ACKs it, with a lease time. Clients renew before the lease runs out.
+ACKs it, with a lease time (RFC 2131 §3.1; the lease time is option 51,
+RFC 2132 §9.2). Clients renew before the lease runs out: by default at half
+the lease, and from any server at seven eighths (RFC 2131 §4.4.5).
 
 - **Range.** The server lends addresses from a dynamic range inside the home
   network's subnet (for the board, 10.77.0.0/24, router at 10.77.0.1). The
@@ -38,6 +40,13 @@ ACKs it, with a lease time. Clients renew before the lease runs out.
 ## The ways
 
 Two ways do this job. The board runs the first.
+
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
 
 ### NetworkManager shared mode (dnsmasq)
 
@@ -152,14 +161,6 @@ WantedBy=multi-user.target
   what was read just now.
 
 ## Settings
-
-### Way
-
-There is no way choice on the form. Switching ways needs a handover plan
-(stop one program, start the other), which is not written yet, so the way is
-the one wickd found running when it first started; a hand edit of `"way"` in
-the settings file does not switch either (see the Wireless network chapter,
-"The ways"). Expert note: implementation.
 
 ### First address to lend
 
@@ -334,3 +335,20 @@ for an address wait a few seconds; a reload is not noticed.)
 - **Agents.** An AI agent using MCP goes through the same checks and plans.
   With either way an agent may add a fixed address itself (low impact);
   every other pool change waits for you.
+
+## Sources
+
+- RFC 2131, DHCP: §3.1 (the DISCOVER, OFFER, REQUEST, ACK exchange), §4.4.5
+  (renewing at half the lease, rebinding at seven eighths):
+  https://www.rfc-editor.org/rfc/rfc2131.html
+- RFC 2132, DHCP options: §3.14 (host name, option 12), §9.2 (lease time,
+  option 51): https://www.rfc-editor.org/rfc/rfc2132.html
+- RFC 9915, DHCPv6 (obsoletes RFC 8415), for the IPv6 part this page does
+  not do yet: https://www.rfc-editor.org/rfc/rfc9915.html
+- dnsmasq(8), version 2.90 (`dhcp-range`, `dhcp-host`, `dhcp-hostsdir`, the
+  quoted lines on re-reading a folder):
+  https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html
+- nm-settings-nmcli(5), NetworkManager (`ipv4.method shared`, and from 1.52
+  `ipv4.shared-dhcp-range` and `ipv4.shared-dhcp-lease-time`):
+  https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html
+- The research notes behind this chapter: `docs/research/networking-sources.md`.

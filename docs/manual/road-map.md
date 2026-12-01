@@ -11,15 +11,16 @@ fits better, the letter takes the road to "everywhere else", which usually
 leads out to the internet. If two roads fit equally well, the cheaper one
 wins.
 
-There can be more than one map on the wall. The router's road rules (not
-built yet) decide which map a letter uses. This page shows every map, and
-lets you add your own roads.
+There can be more than one map on the wall. The router's road rules (the
+Road rules page) decide which map a letter uses. This page shows every map,
+and lets you add your own roads.
 
 ## How it really works
 
 The Linux kernel forwards packets by longest-prefix match over routing
-tables (forwarding behaviour as in RFC 1812). A route has a destination
-prefix (CIDR, RFC 4632; IPv6 prefixes per RFC 4291), an optional gateway
+tables (forwarding behaviour as in RFC 1812 §5.2.4.3, "Next Hop Address").
+A route has a destination prefix (CIDR, RFC 4632 §3.1; IPv6 prefixes per
+RFC 4291 §2.3), an optional gateway
 (next hop), an output interface, a metric (lower wins between equal
 prefixes) and the protocol that installed it (`kernel`, `dhcp`, `static`,
 `boot`, or a number).
@@ -43,6 +44,11 @@ profiles, so they survive a restart.
 
 Trade-off: takes effect at once with nothing extra installed; the kernel
 forgets added roads when the router restarts.
+
+In apply mode, wick puts your roads back at boot: once the network is up,
+`wickd apply-kept --stage after-network` (`wick-apply-kept-network.service`)
+plans them again from the settings you kept and applies that plan
+(architecture A29).
 
 - Needs: the `ip` program (`apt install iproute2`).
 - Reads: `ip -j -4 route show table all` and `ip -j -6 route show table all`,
@@ -174,9 +180,26 @@ new road.
   the "Allow changing the road to the internet" setting first.
 - **Roads made by others** (kernel, DHCP, VPNs) are never replaced or
   deleted by this page.
-- **Restarts.** Roads added with this way are lost when the router
-  restarts. On the next look they are missing, and planning again puts them
-  back.
+- **Restarts.** The kernel forgets roads added with this way when the
+  router restarts. In apply mode the boot stage after the network puts back
+  the ones you kept; in observe mode the next look shows them missing, and
+  planning again puts them back.
 - **Arguments.** Every value in a road is checked (an address range, an
   address, an interface name, a number), and no value can start with `-`,
   so nothing typed here can become an option of `ip`.
+
+## Sources
+
+- RFC 1812, Requirements for IP Version 4 Routers: §5.2.4.3 (choosing the
+  next hop: the longest matching prefix wins):
+  https://www.rfc-editor.org/rfc/rfc1812.html
+- RFC 4632, Classless Inter-domain Routing (CIDR): §3.1 (prefixes and their
+  lengths): https://www.rfc-editor.org/rfc/rfc4632.html
+- RFC 4291, IPv6 Addressing Architecture: §2.3 (text form of prefixes),
+  §2.5.6 (link-local addresses): https://www.rfc-editor.org/rfc/rfc4291.html
+- ip-route(8), iproute2 6.1 (`replace`, `del`, `table`, `metric`, `proto`,
+  `-j`): https://man7.org/linux/man-pages/man8/ip-route.8.html
+- The kernel's reserved table numbers and route protocols:
+  `/etc/iproute2/rt_tables` and `/etc/iproute2/rt_protos` (iproute2).
+- Tailscale's table 52, as recorded on the board:
+  `packages/router/fixtures/board/ip-rule.json` and `ip4-route-all.json`.

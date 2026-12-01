@@ -40,7 +40,7 @@ far away is the tunnel.
 - **Hairpin (NAT loopback).** A home device knocking on the router's outside
   address needs the same DNAT, and also a source NAT, so the answer comes
   back through the router instead of straight from the device (RFC 4787
-  REQ-9 for UDP, RFC 5382 REQ-8 for TCP).
+  §6 REQ-9 for UDP, RFC 5382 §7.2 REQ-8 for TCP).
 - **Double NAT.** If the uplink's own address is private (RFC 1918) or
   carrier-grade NAT space (100.64.0.0/10, RFC 6598), another NAT stands in
   front; inbound knocks cannot reach this router.

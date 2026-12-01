@@ -253,10 +253,26 @@ If nothing is asked, nothing runs.
 - **wickd itself** is updated by hand today: stop it, replace the binary,
   start it. A signed self-update is planned.
 
-Sources:
-[apt-get(8)](https://manpages.ubuntu.com/manpages/noble/man8/apt-get.8.html),
-[apt(8)](https://manpages.ubuntu.com/manpages/noble/man8/apt.8.html),
-[sources.list(5)](https://manpages.ubuntu.com/manpages/noble/man5/sources.list.5.html),
-[Ubuntu Server: automatic updates](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/),
-[Debian Policy 5.6.1, package names](https://www.debian.org/doc/debian-policy/ch-controlfields.html#source),
-[systemd-run(1)](https://manpages.ubuntu.com/manpages/noble/man1/systemd-run.1.html).
+## Sources
+
+- apt-get(8), Ubuntu 24.04 (`update`, `install --only-upgrade`, `-o`):
+  https://manpages.ubuntu.com/manpages/noble/man8/apt-get.8.html
+- apt(8) (`apt list --upgradable`):
+  https://manpages.ubuntu.com/manpages/noble/man8/apt.8.html
+- apt.conf(5) (`APT::Get::AllowUnauthenticated`,
+  `Acquire::AllowInsecureRepositories`,
+  `Acquire::AllowDowngradeToInsecureRepositories`, `APT::Periodic`):
+  https://manpages.ubuntu.com/manpages/noble/man5/apt.conf.5.html
+- sources.list(5) (`Signed-By:`, `Trusted:`, `[trusted=yes]`, the one-line
+  and deb822 forms): https://manpages.ubuntu.com/manpages/noble/man5/sources.list.5.html
+- apt-secure(8) (how apt checks the signed lists and each package's
+  checksum): https://manpages.ubuntu.com/manpages/noble/man8/apt-secure.8.html
+- Ubuntu Server documentation, automatic updates (unattended-upgrades and
+  `20auto-upgrades`):
+  https://documentation.ubuntu.com/server/how-to/software/automatic-updates/
+- Debian Policy §5.6.1 (package names) and §5.6.12 (versions: epoch,
+  upstream version, revision):
+  https://www.debian.org/doc/debian-policy/ch-controlfields.html
+- systemd-run(1) (`--unit`, `--collect`, `--no-block`, `--setenv`):
+  https://manpages.ubuntu.com/manpages/noble/man1/systemd-run.1.html
+- docs/standard.md M-06 (checked updates) and M-07 (the version shown).
