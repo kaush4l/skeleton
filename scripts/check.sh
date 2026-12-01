@@ -21,9 +21,14 @@ cd "$(dirname "$0")/.."
 # The largest the board binary may be, in bytes. It was 4,572,368 before
 # the round-2 fixes; TLS added about 1.5 MB, the other four fixers about
 # 480 KB together (jobs, firewall, UI, housekeeping), the integration about
-# 90 KB: 6,712,112 when the five were joined (2026-12-01). The budget keeps
-# about 290 KB of room, so a growth that size or larger is a decision.
-BOARD_BINARY_MOST=7000000
+# 90 KB: 6,712,112 when the five were joined (2026-12-01).
+# Raised from 7,000,000 to 8,000,000 at the batch-5 (parity) integration,
+# 2026-12-01: the six parity builders added about 980 KB (7,714,168 bytes
+# merged at opt-level "s"); opt-level "z" then brought it to about 6.6 MB
+# (Cargo.toml says why). The board has gigabytes of storage; the budget
+# that matters there is memory (idle RSS, 20 MB). The limit still makes a
+# large growth a decision someone writes down.
+BOARD_BINARY_MOST=8000000
 BOARD_TARGET=aarch64-unknown-linux-musl
 
 # The compiler the gates last passed with. Move it on purpose, with the

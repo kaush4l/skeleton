@@ -89,8 +89,19 @@ expect_used = "deny"
 # panic in one request then ends that request, not the daemon (and with it
 # the keep timer), as docs/standard.md L-06 asks. The pending-apply record
 # still covers a real crash.
+#
+# opt-level "z" (size) since the batch-5 integration, 2026-12-01; it was
+# "s". Measured on the same commit (b2fa7ea): the board binary is
+# 6,640,392 bytes at "z" and 7,787,312 at "s" (-1,146,920, -14.7 %). Speed:
+# a walk of every page in three layouts (1,026 requests, host release build,
+# simulated machine) took 0.998 s at "z" and 0.804 s at "s" (about 0.2 ms
+# more per page; a router's pages are not hot paths); the admin password's
+# Argon2id hash and checks took the same time at both (0.06 s for one hash
+# and two checks: memory-bound); idle memory was lower at "z" (12.6 against
+# 13.6 MB after start). TLS's hot paths are graviola's own assembly, which
+# opt-level does not change. Recorded in docs/judging/batch5-integration.md.
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
