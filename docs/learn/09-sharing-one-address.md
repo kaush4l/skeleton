@@ -125,7 +125,7 @@ is one program that can do a job. Lesson 10 says more about all of them.
    **Fix the packet size**, and press **Check and show the plan**. Read the steps:
    the old way keeps sharing meanwhile (low impact), then wick's table is checked
    with `nft -c`, then loaded (high impact). Find the two lines that matter:
-   `... iifname "br-wick" oifname "wlx020000000a90" masquerade` and
+   `... iifname "br-wick" oifname "wlx020000000a90" ip saddr 10.77.0.0/24 masquerade` and
    `... tcp option maxseg size set rt mtu`.
    <!-- lab: address-sharing | way=wick-table | fix_packet_size=on -->
 4. Open **Door forwarding** (<http://127.0.0.1:8199/c/door-forwarding>). **Can the
@@ -198,12 +198,15 @@ Address sharing's own line, in
 is just as short:
 
 ```rust
-        &format!("meta nfproto ipv4 iifname {} oifname {uplink} masquerade", nft_names(&s.networks)),
+        &format!("meta nfproto ipv4 iifname {} oifname {uplink} ip saddr {} masquerade", nft_names(&s.networks), sources(s, seen)),
         "home devices share the uplink's address",
 ```
 
-"An IPv4 packet that came in from the home networks and goes out of the uplink:
-give it the uplink's address." The second line is its comment.
+"An IPv4 packet that came in from the home networks, from one of their own
+addresses, and goes out of the uplink: give it the uplink's address." The second
+line is its comment. The sources are each home network's own (`10.77.0.0/24`)
+and any network the owner put behind a home device with a road on the Road map;
+a packet from any other source is not shared.
 
 ## What wick cannot do
 

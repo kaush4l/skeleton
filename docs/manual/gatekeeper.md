@@ -87,7 +87,11 @@ rules (`docs/standard.md` A-05).
   counted for each sender on its own in a dynamic set per family
   (`update @syn_senders_v4 { ip saddr limit rate over 25/second burst 50
   packets } drop`), so one sender past the limit is slowed and nobody
-  else; firewall4 counts every sender together. A flood from many senders
+  else; firewall4 counts every sender together. An IPv6 sender is its
+  whole /64 (`ip6 saddr and ffff:ffff:ffff:ffff::`): a host may send from
+  any address of its /64 (an interface identifier is 64 bits, RFC 4291
+  section 2.5.1; temporary addresses, RFC 8981), so keyed on the address
+  each new one would get a fresh count (networking NET-27). A flood from many senders
   meets the kernel's SYN cookies (below; RFC 4987, section 3.6). Each home
   device may hold at most 256 TCP connections to the router itself at once
   (`ct count`, counted per device in a dynamic set); more are reset.
@@ -99,8 +103,16 @@ rules (`docs/standard.md` A-05).
   way with a private address may say "too big"); replies are not touched,
   so a hotel's private name server still answers (RFC 6092 §3.1 REC-3, REC-6;
   B-09). Home devices may send to the internet only from the home
-  network's own addresses (BCP 38, RFC 6092 REC-5); with no IPv6 prefix of
-  its own from the uplink, no IPv6 from home leaves at all. Unique local
+  network's own addresses (BCP 38, RFC 6092 REC-5), or from a network
+  behind a home device that a road you added on the Road map names (a lab
+  router, a second router in router mode: `ip route` with `proto static`
+  in the main table, out through a home connection, no wider than a /8 or
+  an IPv6 /16). Such a network is inside only because you said so: a road
+  DHCP, the kernel or a VPN made never counts, and any other source is
+  still dropped (networking NET-24). With no IPv6 prefix of its own from
+  the uplink and no such road, no IPv6 from home leaves at all. A network
+  behind a home device also counts as inside for the road marks, and the
+  uplink turns its IPv6 away like the home's own prefix. Unique local
   IPv6 (`fc00::/7`) never crosses the uplink, in or out (REC-7). A
   `prerouting` chain drops a packet from a home or guest connection whose
   source address that connection does not route back to

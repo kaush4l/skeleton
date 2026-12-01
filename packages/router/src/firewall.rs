@@ -111,6 +111,40 @@ pub fn networks_on(interfaces: &[Interface], names: &[&str], family: &str) -> Ve
     out
 }
 
+/// A road at least this wide (a shorter prefix) reaches most of the
+/// internet, so it is never a network behind a home device: more than one
+/// /8 of IPv4, or more than one /16 of IPv6 (the road map counts the same
+/// widths as roads to the internet).
+pub const WIDEST_BEHIND_V4: u8 = 8;
+pub const WIDEST_BEHIND_V6: u8 = 16;
+
+/// Who made a road the owner added on the Road map: it runs
+/// `ip route replace … proto static`, and `ip -j route` reads it back so.
+pub const OWNERS_ROAD: &str = "static";
+
+/// The networks behind a device on these connections, for one family: each
+/// road the owner added on the Road map (`proto static`, the main table)
+/// that leaves through one of them, as a network (`192.168.50.0/24`). A
+/// network behind a home device (a lab router, a second router in router
+/// mode) is inside only because the owner said so: a road the kernel, DHCP
+/// or a VPN made is never one, nor is a road wide enough to be a road to
+/// the internet (networking NET-24).
+pub fn networks_behind(routes: &[Route], connections: &[&str], ipv6: bool) -> Vec<Cidr> {
+    let widest = if ipv6 { WIDEST_BEHIND_V6 } else { WIDEST_BEHIND_V4 };
+    let mut out: Vec<Cidr> = Vec::new();
+    let owners = routes.iter().filter(|r| r.ipv6 == ipv6 && r.kind() == "unicast" && r.table() == "main");
+    for route in owners.filter(|r| r.protocol.as_deref() == Some(OWNERS_ROAD)) {
+        if !route.dev.as_deref().is_some_and(|d| connections.contains(&d)) {
+            continue;
+        }
+        let Some(network) = Cidr::parse(&route.dst).map(crate::address_plan::network) else { continue };
+        if network.prefix >= widest && !out.contains(&network) {
+            out.push(network);
+        }
+    }
+    out
+}
+
 /// Read a list of connection names, separated by spaces or commas:
 /// `br-wick br-lab`. Empty text is an empty list; a name twice is refused.
 pub fn parse_names(text: &str) -> Result<Vec<IfName>, String> {
@@ -348,6 +382,13 @@ pub const WICK_MARK_MASK: u32 = 0xff00_0000;
 /// value is a [`RoadMark`] from 1 to 7 shifted into these bits.
 pub const ROAD_MARK_MASK: u32 = 0x0700_0000;
 
+/// The words that mark a door the owner opened on the router itself: the
+/// gatekeeper writes them as the start of that door's rule comment in its
+/// `input` chain (`a door you opened: tcp 443`), and hosting reads them from
+/// the running rules (a machine fact, A23) to know whether the router can
+/// answer for its public name (K-78).
+pub const OPENED_DOOR: &str = "a door you opened";
+
 /// The one bit that says "the owner opened a door for this" on an IPv6
 /// connection that is not address-shared (a pinhole: door forwarding sets
 /// it on the connection, the gatekeeper's forward chain lets such
@@ -498,6 +539,20 @@ mod tests {
             assert!(IfName::parse(bad).is_err(), "{bad:?}");
         }
         assert!(serde_json::from_str::<IfName>("\"br wick\"").is_err(), "a hand-edited file cannot carry a bad name");
+    }
+
+    /// K-78: the words that mark a door the owner opened on the router are
+    /// written once, here; the gatekeeper writes them and hosting reads
+    /// them, each through [`OPENED_DOOR`].
+    #[test]
+    fn the_words_for_a_door_you_opened_are_written_only_here() {
+        let quoted = ["\"a door", " you opened"].concat();
+        let elsewhere: Vec<String> = production_code()
+            .into_iter()
+            .filter(|(name, code)| !name.ends_with("/firewall.rs") && code.contains(&quoted))
+            .map(|(name, _)| name)
+            .collect();
+        assert!(elsewhere.is_empty(), "name it firewall::OPENED_DOOR instead: {elsewhere:?}");
     }
 
     /// Every `.rs` file under `src/`, with its code up to its tests.
