@@ -639,6 +639,15 @@ If nothing differs from what the machine has, nothing runs.
 - Changing your own names to allow or to block is **high impact**: a name
   blocked cuts everyone at home off it, and a name allowed lets it through,
   so an agent's change waits for you. A list's refresh stays low.
+- Turning off a list in use is **high impact**: the names only that list
+  held answer again, so an agent's change waits for you. The plan's build
+  then reads `/usr/local/bin/wickd blocklist-build exact-fewer` (the same
+  build; the word is what the declaration rates high). Which lists are in
+  use is read from the recipe the last build used
+  (`/var/lib/wick-blocklist/recipe.json`), so turning a list off while
+  another is fetched still waits at the build that leaves it out.
+  Removing the exact names altogether is high impact too. Turning a list
+  on, and a refresh of the same lists, stay low.
 - Changing a parameter is high impact for an agent too.
 
 ## Safety notes

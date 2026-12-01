@@ -208,6 +208,7 @@ pub const WAY: WayAbout = WayAbout {
         SUMMARY,
         Allow::File { path: RESOLVED_FILE },
         Allow::File { path: WILDCARD_FILE },
+        Allow::File { path: RECIPE_FILE },
         Allow::Program { program: "stat", args: &["--format=%Y", "/var/lib/wick-blocklist/*.download"] },
         date::READ_UTC_NOW,
         dnsmasq_log::READ_TODAY,
@@ -254,14 +255,10 @@ pub const WAY: WayAbout = WayAbout {
             Allow::File { path: "/var/lib/wick-blocklist/*.download" },
             "removes a download nothing uses (when a fetch is undone, or its list was turned off)",
         ),
-        Change::low(
-            Allow::File { path: HOSTS_FILE },
-            "writes the blocked names; dnsmasq re-reads them by itself and nobody drops (the router's own needs and your allowed names are never in it)",
-        ),
-        Change::low(
-            Allow::File { path: HOSTS6_FILE },
-            "writes the same names for IPv6 questions; dnsmasq re-reads them by itself and nobody drops",
-        ),
+        // Only ever removed by a plan (the build writes them): every name
+        // they held answers again, so an agent's removal waits (SEC-10).
+        Change::high(Allow::File { path: HOSTS_FILE }, "removes the blocked names: every name the lists held answers again"),
+        Change::high(Allow::File { path: HOSTS6_FILE }, "removes the same names for IPv6 questions"),
         Change::low(
             Allow::File { path: RECIPE_FILE },
             "writes the recipe the build reads (which downloads, your own names, the router's needs); nothing else reads it",
@@ -269,6 +266,10 @@ pub const WAY: WayAbout = WayAbout {
         Change::low(
             Allow::Program { program: wickd::PATH, args: &["blocklist-build", "exact"] },
             "writes the blocked names from the downloads, in a process of its own; dnsmasq re-reads them by itself and nobody drops",
+        ),
+        Change::high(
+            Allow::Program { program: wickd::PATH, args: &["blocklist-build", build::EXACT_FEWER] },
+            "writes the blocked names without a list now in use: the names only that list held answer again",
         ),
         Change::low(
             Allow::Program { program: wickd::PATH, args: &["blocklist-build", "restore-exact"] },
@@ -358,6 +359,9 @@ pub struct Facts {
     /// network's, IPv4 and IPv6 but not link-local): an exempt device's
     /// server may not be on one (round-4 NET-1).
     pub inside_networks: Vec<Cidr>,
+    /// The lists in the recipe the exact names were last built from: one
+    /// left out takes a protection away (round-5 SEC-10).
+    pub in_use: Vec<String>,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -370,7 +374,7 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), dnsmasq::other_networks_look()]);
+        looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), Look::file(RECIPE_FILE), dnsmasq::other_networks_look()]);
         looks.extend(nft::table_looks(&EXEMPT_TABLE));
         looks.push(date::utc_now());
         // Round two: when each download that is there was made, and, while
@@ -422,6 +426,9 @@ impl Way<Blocklist> for DnsmasqHosts {
         seen.file_bytes = seen.files_read.then(|| summary.exact.bytes() + summary.exact6.bytes() + summary.wildcard.bytes());
         if let Some(text) = answers.text(&Look::file(RESOLVED_FILE)) {
             facts.dot_names = build::dot_names(text);
+        }
+        if let Some(recipe) = answers.text(&Look::file(RECIPE_FILE)).and_then(|t| serde_json::from_str::<Recipe>(t).ok()) {
+            facts.in_use = recipe.exact.lists.into_iter().map(|l| l.id).collect();
         }
         seen.now = answers.text(&date::utc_now()).and_then(stat::seconds_since_1970);
         for list in CATALOGUE {
@@ -590,10 +597,12 @@ impl Way<Blocklist> for DnsmasqHosts {
                         exact_names(new, seen)
                     )
                 };
+                // A list in use left out takes a protection away (SEC-10).
+                let fewer = facts.in_use.iter().any(|id| !recipe.exact.lists.iter().any(|l| &l.id == id));
                 steps.push(
                     Step::new(says)
                         .run(Command::write_file(RECIPE_FILE, recipe_text.clone()))
-                        .run(build_command(Mode::Exact.word()))
+                        .run(build_command(if fewer { build::EXACT_FEWER } else { Mode::Exact.word() }))
                         .undo(build_command("restore-exact")),
                 );
             }
@@ -1050,7 +1059,7 @@ mod tests {
                 Command::WriteFile { path, content, .. } => files.write(path, content),
                 Command::RemoveFile { path } => files.remove(path),
                 Command::Run { program, args, .. } if program == wickd::PATH => match args.get(1).map(String::as_str) {
-                    Some("exact") => build::build(Mode::Exact, files).map(|_| ()),
+                    Some("exact" | build::EXACT_FEWER) => build::build(Mode::Exact, files).map(|_| ()),
                     Some("wildcard") => build::build(Mode::Wildcard, files).map(|_| ()),
                     _ => Ok(()),
                 },
@@ -1642,6 +1651,38 @@ mod tests {
         assert!(shown.contains(&"remove /var/lib/wick-blocklist/oisd-small.download".to_string()), "{shown:?}");
         let step = off.plan().steps.iter().find(|s| s.says.contains("no longer chosen")).unwrap_or_else(|| panic!("{shown:?}"));
         assert_eq!(step.impact(), Impact::Low);
+    }
+
+    /// Round-5 SEC-10 (the rest of SEC-1): a list in use turned off is a
+    /// protection taken away, so an agent's change waits for the owner;
+    /// turning one on and a refresh of the same lists stay low.
+    #[test]
+    fn turning_a_list_in_use_off_waits_for_the_owner_and_turning_one_on_does_not() {
+        const ARMY: &str = "# Title: Phishing Army\nlogin-bank.example.com\n";
+        let two = files(&[(SB, STEVENBLACK), (PHISHING_ARMY.download, ARMY)]);
+        let both = used(&two, &[("list_stevenblack", "on"), ("list_phishing_army", "on")]);
+        let army_off = propose(&both, &[("list_stevenblack", "on"), ("list_phishing_army", "off")]);
+        assert!(army_off.is_ready(), "{:?}", army_off.problems());
+        assert_eq!(army_off.impact(), Impact::High, "{:?}", army_off.plan());
+        let all_off = propose(&both, &[("list_stevenblack", "off"), ("list_phishing_army", "off")]);
+        assert_eq!(all_off.impact(), Impact::High, "{:?}", all_off.plan());
+        let refresh = propose(&both, &[("list_stevenblack", "on"), ("list_phishing_army", "on"), ("use_downloaded", "on")]);
+        assert_eq!(refresh.impact(), Impact::Low, "{:?}", refresh.plan());
+
+        // Turned off while another list is fetched: the download goes, the
+        // names stay until the next build, and that build waits.
+        let one = files(&[(PHISHING_ARMY.download, ARMY)]);
+        let army = used(&one, &[("list_phishing_army", "on")]);
+        let swap = propose(&army, &[("list_phishing_army", "off"), ("list_stevenblack", "on")]);
+        assert!(swap.plan().steps.iter().any(|s| s.says.starts_with("Download StevenBlack")), "{:?}", swap.plan());
+        apply(&swap, &one);
+        one.0.borrow_mut().insert(SB.to_string(), STEVENBLACK.to_string());
+        let later = propose(&board(&one), &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
+        assert!(later.is_ready(), "{:?}", later.problems());
+        assert_eq!(later.impact(), Impact::High, "Phishing Army's names leave the built file now: {:?}", later.plan());
+        apply(&later, &one);
+        let after = propose(&board(&one), &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
+        assert_eq!(after.impact(), Impact::Low, "once built without it, a refresh is low again");
     }
 
     /// Not a gate, a measurement (round-4 research RQ-H4): what the
