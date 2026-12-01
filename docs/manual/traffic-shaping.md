@@ -212,7 +212,7 @@ unusable. Unit: kbit/s. Default 256, range 64 to 100000.
 Shaping both ways with CAKE, from nothing (two steps):
 
 ```
-tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 0 noatm nat dual-srchost
+tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 38 noatm nat dual-srchost
 ```
 
 undo: `tc qdisc del dev wlx020000000a90 root` (the kernel puts its own queue
@@ -221,7 +221,7 @@ back). Then:
 ```
 ip link add name wick-ifb type ifb
 ip link set dev wick-ifb up
-tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 0 noatm nat dual-dsthost ingress wash
+tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 38 noatm nat dual-dsthost ingress wash
 tc qdisc add dev wlx020000000a90 handle ffff: ingress
 tc filter add dev wlx020000000a90 parent ffff: protocol all prio 10 matchall action mirred egress redirect dev wick-ifb
 write /var/lib/wick-traffic-shaping/applied
