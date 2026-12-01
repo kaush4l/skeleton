@@ -55,6 +55,7 @@ mod helper;
 mod helper_content;
 mod helper_files;
 mod html;
+mod install;
 mod lifecycle;
 mod listen;
 #[cfg(test)]
@@ -304,6 +305,7 @@ fn main() {
         Ok(Command::Check(serve)) => std::process::exit(check_once(&serve)),
         Ok(Command::Helper(options)) => helper::serve(&options),
         Ok(Command::Reset { settings, state }) => reset_everything(settings, state),
+        Ok(Command::Install(wish)) => install::main(wish),
         Ok(Command::Version) => {
             println!("wickd {}", wickd_program::version());
             Ok(())
