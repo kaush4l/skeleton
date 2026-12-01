@@ -1328,7 +1328,8 @@ const LAB_MARK: &str = "<!-- lab: ";
 
 /// Words a lab step may quote that the server's page adds around a job's
 /// own text, so a job's page and plan cannot hold them. Each must still be
-/// in `core/src/screen.rs` or `server/src/pages.rs`, which draw them.
+/// drawn by core or the server: found in a file under `core/src` or
+/// `server/src` outside its tests, wherever a move put it.
 const SERVER_WORDS: &[&str] = &[
     "you will notice",
     "Runs, in this order",
@@ -1479,8 +1480,12 @@ fn every_marked_lab_step_quotes_what_the_lab_says() {
         "lab steps the lab no longer bears out (try them on the simulated machine, then mend the lesson):\n{}",
         wrong.join("\n")
     );
-    let screen = read("core/src/screen.rs") + &read("server/src/pages.rs");
-    let gone: Vec<&&str> = SERVER_WORDS.iter().filter(|w| !screen.contains(**w)).collect();
+    let mut drawers = Vec::new();
+    for folder in ["core/src", "server/src"] {
+        rust_files(&Path::new(ROOT).join(folder), &mut drawers);
+    }
+    let drawn: String = drawers.iter().filter(|(name, _)| !name.ends_with("tests.rs")).map(|(_, code)| outside_tests(code)).collect();
+    let gone: Vec<&&str> = SERVER_WORDS.iter().filter(|w| !drawn.contains(**w)).collect();
     assert!(gone.is_empty(), "the server no longer draws {gone:?}: mend the lessons that quote them");
     assert!(checked >= LAB_STEPS_CHECKED_LEAST, "{checked} lab steps are marked; at least {LAB_STEPS_CHECKED_LEAST} were");
 }

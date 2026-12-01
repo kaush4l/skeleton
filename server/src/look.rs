@@ -110,7 +110,7 @@ pub async fn stylesheet(name: web::Path<String>) -> HttpResponse {
     let wanted = name.into_inner();
     match SKINS.into_iter().find(|skin| format!("{}.css", skin.name()) == wanted) {
         Some(skin) => HttpResponse::Ok().content_type("text/css; charset=utf-8").body(skin.css()),
-        None => crate::pages::bare_message(actix_web::http::StatusCode::NOT_FOUND, "Not found", "There is no such skin."),
+        None => crate::refused::bare_message(actix_web::http::StatusCode::NOT_FOUND, "Not found", "There is no such skin."),
     }
 }
 

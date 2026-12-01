@@ -93,9 +93,8 @@ simulated board has no recording of"; mended.
    kernel forgets what it heard)": a page now keeps the last survey up to `survey_kept_minutes`,
    so "30 s" is true only for a plan. Say "no survey the router still knows of" in both; the
    lifecycle record's part-2 need 3 (the survey's age on the page) is the fuller fix.
-2. **README owner (`README.md:101`).** The build line remaps only `$HOME=~`; it keeps the home
-   folder out, but differs from the script's three entries. Either give the script's `remap=`
-   line or say "as `scripts/check.sh` builds it". The new test accepts both.
+2. ~~README.md:101~~: mended in the merge with `dev/firmware` (the coordinator gave the line
+   to this lane): the build points at `scripts/check.sh` and says why.
 3. **Lead (`GLOSSARY.md:484`)** is mended already; `cli.rs:359-370` may now drop
    `--first-guard-anyway`: no current page gives it, and the new test keeps it so.
 
@@ -105,6 +104,14 @@ simulated board has no recording of"; mended.
   settings folder as `/etc/wick`; a lesson about restoring could use that.
 - `docs/dropin/dd-wrt.md:69` cites a past size as "measured: `cargo build --release ...`"
   without the remap: a record of that build, left as it was (the test skips "measured:").
+
+## The merge with ARCH-13
+
+`dev/firmware` at `454ab73` moved `Wick` to `server/src/wick.rs` and the guard's middleware
+to `gate.rs`. In `working.md` both sides kept: the BB-13 sentences now name
+`gate::BodyRead` and `gate::gate`, and `gate::IMPORT_MOST` (all read in `gate.rs`).
+`ownership.md`: `Wick`, `lock` and `look_first` are in `server/src/wick.rs`. The test's server
+words are looked for in every file under `core/src` and `server/src` outside its tests.
 
 ## The gate
 

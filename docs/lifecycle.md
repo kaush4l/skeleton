@@ -113,7 +113,7 @@ connect at all (`Peers::allows`: loopback, the home networks wickd listens on, a
 when wickd listens there); any other is closed as it opens. It takes one of its address's few
 slots (`Slots`); more are closed as they open.
 
-Then every request passes `guard::gate` (`server/src/guard.rs`). Its body must arrive whole
+Then every request passes `gate::gate` (`server/src/gate.rs`). Its body must arrive whole
 within `body_timeout_seconds` (else 408). The guard refuses a foreign `Host` (421), a foreign or
 `null` `Origin` (403), a cross-site POST (403), and anything without a login (pages) or the bearer
 token (MCP, and the API without a login). Only `/login`, `/style.css` and `/keep.js` are public.
@@ -136,7 +136,7 @@ Read what the machine is doing now, through the active way. Only the questions t
 | core | `Way::in_use`, `Way::runs_here`, `Way::adopt`: at a first start: the way whose own work runs is adopted (a positive claim), else the first that can run here; its settings are read back from the machine | `core/src/job.rs` |
 | server | `Lifecycle::adopt_one`: on a first start, a job with no settings file is adopted from what runs when it is first looked at, or by the next call once wickd listens: nothing is asked of the machine before it serves (BD-06) | `server/src/lifecycle.rs` |
 | server | `adopt_in_background`: once wickd listens, adopt the jobs a first start left, one job per turn of the lock | `server/src/main.rs` |
-| server | `look_first`: before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time | `server/src/main.rs` |
+| server | `look_first`: before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time | `server/src/wick.rs` |
 | server | `Lifecycle::order_look`, `Lifecycle::take_look`: a copy of the job looks with nothing locked; its answers are handed back to the job (dropped if the settings changed meanwhile) | `server/src/lifecycle.rs` |
 | router | `Concept::look`: ask the active way's questions, in rounds (at most LOOK_ROUNDS) | `packages/router/src/concept.rs` |
 | server | `health::round`: the health tick: ask the armed checks' probes through the machine when due, count them with the up/down rule, write the results file | `server/src/health.rs` |

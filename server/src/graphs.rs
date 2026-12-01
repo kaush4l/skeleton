@@ -29,110 +29,25 @@
 //! card, WCAG 1.4.11), so the page keeps its content security policy (no
 //! inline style or script).
 
-use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::{Answer, Parameter};
+use wick_core::Answer;
 use wick_router::jobs::usage::{self, link_counters};
 use wick_router::programs::ip;
 
+use crate::config::RELOAD;
 use crate::guard::Visitor;
 use crate::html::escape;
-use crate::Wick;
-
-/// How often the page reloads itself, and so how far apart the points are.
-/// Slow by default: each reload starts a screen reader again, and the page
-/// offers faster paces and a pause (docs/judging UI3-09).
-pub const RELOAD: Parameter = Parameter {
-    key: "graphs_reload_seconds",
-    label: "Live graphs reload every",
-    help: "How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused.",
-    unit: "seconds",
-    default: 10,
-    min: 2,
-    max: 20,
-};
+use crate::wick::speeds::{peak, Reading, READINGS_KEPT};
+use crate::wick::Wick;
 
 /// The paces the page offers beside its default, in seconds.
 const PACES: [i64; 4] = [3, 5, 10, 20];
 
-/// How many readings wickd keeps: 60 x 10 s = ten minutes of graph at the
-/// default pace.
-pub const READINGS_KEPT: usize = 60;
-
-/// A reading older than this is not joined to the next one: nobody was
-/// watching in between, so the graph starts again. Longer than the slowest
-/// pace ([`RELOAD`]'s most).
-const GAP_SECONDS: u64 = 30;
-
-/// The most connections drawn (the busiest ones: the fastest in the
-/// window, then the most bytes since they came up).
-const MOST_GRAPHS: usize = 8;
-
 /// The picture's size, in SVG units.
 const WIDTH: f64 = 600.0;
 const HEIGHT: f64 = 120.0;
-
-/// One reading: when (since wickd started) and every connection's counters.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reading {
-    pub at: Duration,
-    /// (connection, bytes received, bytes sent)
-    pub links: Vec<(String, u64, u64)>,
-}
-
-/// The readings wickd remembers between two reloads of the page.
-#[derive(Debug, Default)]
-pub struct Readings {
-    kept: VecDeque<Reading>,
-}
-
-impl Readings {
-    /// Keep a new reading; forget the oldest beyond [`READINGS_KEPT`], and
-    /// every older one after a gap (nobody watched).
-    pub fn add(&mut self, reading: Reading) {
-        if self.kept.back().is_some_and(|last| reading.at.saturating_sub(last.at) > Duration::from_secs(GAP_SECONDS)) {
-            self.kept.clear();
-        }
-        self.kept.push_back(reading);
-        while self.kept.len() > READINGS_KEPT {
-            self.kept.pop_front();
-        }
-    }
-
-    /// Each connection's speeds between readings, in bit/s, oldest first:
-    /// (connection, [(received, sent)]). A counter that went down (the
-    /// connection restarted) gives no point.
-    pub fn speeds(&self) -> Vec<(String, Vec<(f64, f64)>)> {
-        let mut names: Vec<String> = self.kept.back().map(|r| r.links.iter().map(|(n, _, _)| n.clone()).collect()).unwrap_or_default();
-        names.sort();
-        let mut graphs = Vec::new();
-        for name in names {
-            let mut points = Vec::new();
-            for pair in self.kept.iter().collect::<Vec<_>>().windows(2) {
-                let seconds = pair[1].at.saturating_sub(pair[0].at).as_secs_f64();
-                let find = |r: &Reading| r.links.iter().find(|(n, _, _)| n == &name).map(|(_, rx, tx)| (*rx, *tx));
-                if let (Some((rx0, tx0)), Some((rx1, tx1))) = (find(pair[0]), find(pair[1])) {
-                    if seconds > 0.0 && rx1 >= rx0 && tx1 >= tx0 {
-                        points.push(((rx1 - rx0) as f64 * 8.0 / seconds, (tx1 - tx0) as f64 * 8.0 / seconds));
-                    }
-                }
-            }
-            graphs.push((name, points));
-        }
-        // Busiest first: the highest speed seen, then the most bytes so far.
-        let total = |name: &str| self.kept.back().and_then(|r| r.links.iter().find(|(n, _, _)| n == name)).map_or(0, |(_, rx, tx)| rx + tx);
-        graphs.sort_by(|a, b| peak(&b.1).total_cmp(&peak(&a.1)).then(total(&b.0).cmp(&total(&a.0))));
-        graphs.truncate(MOST_GRAPHS);
-        graphs
-    }
-}
-
-fn peak(points: &[(f64, f64)]) -> f64 {
-    points.iter().map(|(rx, tx)| rx.max(*tx)).fold(0.0, f64::max)
-}
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config.route("/graphs", web::get().to(show));
@@ -291,7 +206,7 @@ fn svg(name: &str, points: &[(f64, f64)]) -> String {
 }
 
 /// A speed in bit/s, in the unit people read: kbit/s, Mbit/s, Gbit/s.
-fn rate(bits: f64) -> String {
+pub fn rate(bits: f64) -> String {
     match bits {
         b if b >= 1e9 => format!("{:.2} Gbit/s", b / 1e9),
         b if b >= 1e6 => format!("{:.1} Mbit/s", b / 1e6),
@@ -303,42 +218,11 @@ fn rate(bits: f64) -> String {
 mod tests {
     use super::*;
 
-    fn reading(at: u64, rx: u64, tx: u64) -> Reading {
-        Reading { at: Duration::from_secs(at), links: vec![("wlx020000000a90".into(), rx, tx)] }
-    }
-
-    #[test]
-    fn speeds_are_the_differences_between_readings_in_bits_per_second() {
-        let mut readings = Readings::default();
-        readings.add(reading(0, 0, 0));
-        readings.add(reading(3, 3_000_000, 300_000));
-        let speeds = readings.speeds();
-        assert_eq!(speeds[0].1, vec![(8_000_000.0, 800_000.0)]);
-        assert_eq!(rate(8_000_000.0), "8.0 Mbit/s");
-    }
-
-    #[test]
-    fn a_restart_gives_no_point_and_a_long_gap_starts_again() {
-        let mut readings = Readings::default();
-        readings.add(reading(0, 5_000, 5_000));
-        readings.add(reading(3, 1_000, 1_000));
-        assert!(readings.speeds()[0].1.is_empty(), "a counter that went down");
-        readings.add(reading(100, 2_000, 2_000));
-        assert_eq!(readings.kept.len(), 1, "nobody watched for 97 s");
-    }
-
-    #[test]
-    fn only_the_last_readings_are_kept() {
-        let mut readings = Readings::default();
-        for i in 0..(READINGS_KEPT as u64 + 10) {
-            readings.add(reading(i * 3, i * 1_000, 0));
-        }
-        assert_eq!(readings.kept.len(), READINGS_KEPT);
-    }
+    use crate::wick::speeds::tests::reading;
 
     #[test]
     fn the_page_reloads_itself_and_draws_without_script_or_inline_style() {
-        let mut readings = Readings::default();
+        let mut readings = crate::wick::speeds::Readings::default();
         readings.add(reading(0, 0, 0));
         readings.add(reading(3, 3_000_000, 300_000));
         let html = page(&readings.speeds(), None, Some(10), None);
@@ -382,6 +266,6 @@ mod tests {
         assert_eq!(pace_asked("every=5", 10), Some(5));
         assert_eq!(pace_asked("every=1", 10), Some(10), "faster than the range allows");
         assert_eq!(pace_asked("every=x", 7), Some(7));
-        assert!(RELOAD.max < GAP_SECONDS as i64, "the slowest pace still joins its points");
+        assert!(RELOAD.max < crate::wick::speeds::GAP_SECONDS as i64, "the slowest pace still joins its points");
     }
 }

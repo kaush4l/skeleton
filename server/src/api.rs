@@ -19,7 +19,7 @@ use wick_router::registry;
 
 use crate::guard::Visitor;
 use crate::text::{clean, render};
-use crate::Wick;
+use crate::wick::Wick;
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config.route("/api/jobs", web::get().to(list)).route("/api/jobs/{id}", web::get().to(one));

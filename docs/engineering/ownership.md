@@ -60,7 +60,7 @@ serve_forever (stack frame, lives until wickd stops)
 ├─ config: Config                       wickd.json, read once (server/src/config.rs)
 ├─ listeners, peers, TLS ServerConfig
 └─ wick: web::Data<Wick>                = Arc<Wick>, one clone per task and per app instance
-   └─ Wick (server/src/main.rs)
+   └─ Wick (server/src/wick.rs)
       ├─ life: Mutex<Lifecycle>         THE lock: every job, every plan, the change in flight
       │  └─ Lifecycle (server/src/lifecycle.rs)
       │     ├─ machine: Arc<dyn Machine>             Linux or Simulated, shared with looks
@@ -212,8 +212,8 @@ the value back from a poisoned lock (a lock whose holder panicked) with the same
 function everywhere:
 
 ```rust
-// server/src/main.rs
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+// server/src/wick.rs
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 ```
@@ -248,8 +248,8 @@ commands for many seconds (a diagnostics ping), and every page needs the lock, s
 must not hold it. The pattern, in `Wick::look_first`:
 
 ```rust
-// server/src/main.rs
-fn look_first(&self, job: &str) {
+// server/src/wick.rs
+pub(crate) fn look_first(&self, job: &str) {
     let Some(_turn) = self.turn_to_look(job) else { return };
     let order = self.life().order_look(job, self.now());
     if let Some(order) = order {
