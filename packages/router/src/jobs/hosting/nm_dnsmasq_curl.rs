@@ -15,15 +15,19 @@
 //! **The public name.** An update is one HTTPS request to the provider. The
 //! token must never be on a command line (other users of the router could
 //! read `/proc/<pid>/cmdline`), so the plan writes a curl configuration file
-//! of mode 0600, `/etc/wick-hosting/ddns.curl`, holding the address (and,
-//! for deSEC, the user and token), and runs
+//! of mode 0600, `/etc/wick-hosting/ddns.curl`, holding the address and,
+//! for every provider but DuckDNS, `user = "<user>:<token>"` (DuckDNS takes
+//! the token in the address), and runs
 //!
 //! ```text
-//! curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --fail --silent --show-error --max-time <s> --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
+//! curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --resolve <server>:<port>:<address> --fail-with-body --silent --show-error --max-time <s> --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
 //! ```
 //!
-//! `--disable` first, so no other curl configuration is read; `--proto
-//! =https`, so nothing but HTTPS with its certificate checked. An option in
+//! (the IPv6 record's request: `ddns6.curl`, `--ipv6`, `ddns6-answer.txt`,
+//! `ddns6-status.txt`). `--disable` first, so no other curl configuration
+//! is read; `--proto =https`, so nothing but HTTPS with its certificate
+//! checked; `--resolve`, so the token goes only to the update server's
+//! address the last look found and checked (round-6 K-85). An option in
 //! the file beats the command line (an `output` line would send the answer
 //! anywhere root may write), so the root helper writes only the lines this
 //! way writes (`programs::curl::ddns_file_problem`), and the file lives in root's own
@@ -1068,6 +1072,24 @@ mod tests {
         assert!(text.contains("tailscale0, 100.64.0.10"));
         assert!(text.contains("None open, and none could work") && text.contains("Running: tailscale0, 100.64.0.10"));
         assert!(text.contains("the tunnel is the way in") && text.contains("hosting update_now=on"));
+    }
+
+    /// K-82: the command shown at the head of this file is the IPv4
+    /// request's, word for word.
+    #[test]
+    fn the_command_at_the_head_of_this_file_is_the_one_the_plan_runs() {
+        let head = include_str!("nm_dnsmasq_curl.rs").lines().find_map(|l| l.strip_prefix("//! curl ")).unwrap_or_default();
+        let words: Vec<String> = CURL_V4
+            .iter()
+            .zip(std::iter::once(&"").chain(CURL_V4.iter()))
+            .map(|(word, before)| match *before {
+                "--resolve" => "<server>:<port>:<address>".to_string(),
+                "--max-time" => "<s>".to_string(),
+                "--write-out" => format!("'{word}'"),
+                _ => word.to_string(),
+            })
+            .collect();
+        assert_eq!(head, words.join(" "));
     }
 
     #[test]
