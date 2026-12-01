@@ -34,7 +34,7 @@ Severity counts: **Critical 0, High 0, Medium 6, Low 9.**
 
 | Item | Value |
 |---|---|
-| Repository | `/Users/kaush/Downloads/Dev/wick-router`, branch `dev/firmware` |
+| Repository | `<local checkout>`, branch `dev/firmware` |
 | Commit | `7738fa9401ab758c5532351d4664366c83bfdcd9` (`git rev-parse HEAD`) |
 | Binary | prebuilt `wickd`, macOS arm64 release, SHA-256 `a29091a77b8ba67f6afe247872e56966fb8e0b7de3c28f7bcc320edbb0fe7bcd` (checked with `shasum -a 256`) |
 | Judge role | networking correctness and feature parity |
@@ -44,6 +44,8 @@ Severity counts: **Critical 0, High 0, Medium 6, Low 9.**
 | What was run | `curl` of all 27 job pages; layout switch to the side menu through `POST /prefs`; MCP `tools/list`, `look` and 22 `propose` calls (no `apply`); `cargo test --workspace` (889 passed: 71 + 710 + 108) |
 | Read | `docs/architecture.md`, `docs/standard.md` (sections 1, B, I, J), `docs/parity.md`, `docs/research/parity-sources.md`, the three layouts, every way that writes rules, routes, queues or configuration files, the board fixtures |
 | Public sources | RFC 6092 and RFC 4890 (rfc-editor.org); Linux v6.8 `net/netfilter/nft_meta.c` and `net/ipv4/ip_output.c` (torvalds/linux tag v6.8 on raw.githubusercontent.com); the nft man page (netfilter.org). The hostapd.conf reference on w1.fi answered with a bot wall and was not read |
+
+Path redacted on 2026-12-01 (private machine path).
 
 ## Findings, ranked
 
