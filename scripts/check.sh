@@ -6,6 +6,8 @@
 #   1. formatting           cargo fmt --all --check
 #   2. lints                cargo clippy --workspace --all-targets -- -D warnings
 #   3. tests                cargo test --workspace --locked
+#   3b. the soak            one minute of mixed clients against wickd: nothing breaks,
+#                           memory settles (K-40)
 #   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
 #                           (and its size, against the budget below; no home folder named in it)
 #   5. supply chain         cargo deny check (advisories, licences, bans, sources)
@@ -93,6 +95,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 say "3. tests"
 cargo test --workspace --locked
+
+say "3b. the soak (K-40)"
+# One minute of mixed clients against wickd itself: no answer may break and
+# memory must settle. The test is marked ignored, so the ordinary run skips
+# it; the gate builds the release tests once and runs it here. For a longer
+# soak set WICK_SOAK_SECONDS (1800 is half an hour). Set to 0 it is switched
+# off, and the gate says so: it never pretends to have checked.
+if [ "${WICK_SOAK_SECONDS:-60}" = "0" ]; then
+    echo "NOT CHECKED: the soak is switched off (WICK_SOAK_SECONDS=0)."
+else
+    WICK_SOAK_SECONDS="${WICK_SOAK_SECONDS:-60}" cargo test --release --locked -p wickd soak_mixed -- --ignored --nocapture
+fi
 
 say "4. the board binary ($BOARD_TARGET)"
 if ! rustup target list --installed 2>/dev/null | grep -qx "$BOARD_TARGET"; then

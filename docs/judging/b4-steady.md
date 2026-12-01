@@ -348,3 +348,56 @@ failed; the structure gate unchanged; supply chain NOT CHECKED. Board binary: **
 
 Not yet: K-40 (the gate's soak and never-reading client; its lines for the lead), MS-7, and the
 door lane's three small items.
+
+# Part 2, the end: NET-25's page half, the door lane's items, the 405, K-40, MS-7
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| NET-25 (page half) | fixed | `dropin::the_import_page_says_the_pool_waits_for_the_home_network_plan` | `3c29490` | the import calls `fit_after` with one shared set: the pool and the doors wait for the Home network plan with why |
+| the door lane's need 1 | done | `health::every_line_the_health_tick_writes_is_talk` | `15f42e0` | its message says where a health line goes; it checks the line reaches `journal.log.talk` |
+| the door lane's need 2 (login note) | not taken | | | optional, and its record says nothing is missing: the guard's own page says why |
+| RUN-13's second way | not taken | | | it is the owner's word (drops in the chained file or not), not plainly right |
+| BB-21 (6) | fixed | `mcp::a_get_at_the_agents_door_is_a_json_rpc_405` | `848015f` | `GET`/`DELETE /mcp`: 405, `Allow: POST`, and a JSON-RPC error body |
+| K-40 | fixed in the code; the gate's line is the lead's | `web_tests::with_each_slow_shape_holding_the_connections_another_address_is_answered`, `web_tests::soak_mixed_clients_break_nothing_and_memory_settles` (ignored) | `d426dd1` | three slow shapes from 127.0.0.1 hold `most_connections`; a client from [::1] is answered; a soak the gate can run |
+| MS-7 (the part that waits for no one) | the ledger built; the memory runs not | `web_tests::the_ledger_of_wickds_memory_at_its_caps_holds` | `a181afc` | every memory table's bytes at its cap, the answers not taken, one password check, wickd at start: 61.2 MiB today |
+
+K-40's shapes test was seen failing with no places kept free and no crowded limit (the [::1]
+client was not answered). It answers BB-14's second question for two addresses on one machine:
+with `connections_kept_free`, an address that holds none is answered while another holds every
+other place.
+
+## MS-7: what is built, what waits
+
+**The ledger today** (the test prints it): answers 2,048 KiB, endings 15, sessions 1, answer times
+140, the monitor's histories 94 (no check armed in the test; it grows with each armed check),
+answers not taken 32,768, one password check 19,456, wickd at start 8,192: **61.2 MiB**. Plans,
+the auto check's reports, the graphs' readings and the wrong passwords are bounded by rows or by
+time, not bytes; the test names them. The study's small budget is 48 MB at worst: **today's caps
+do not fit it**, and the largest line is `answers_held_most_mib` (32 MiB, RUN-12's). At 16 MiB the
+sum is about 45 MiB. That number is the owner's (Q2 for the budget, Q9 for connections), so the
+test holds today's sum (`LEDGER_TODAY_MOST`, 72 MiB) and no more.
+
+**Ready for the owner's profile (MS-1)**: the ledger is per table and per cap, so a profile's two
+budgets become two constants and the test runs once per profile. **Not built**: the two memory
+runs (RSS on Linux only: a Mac's allocator is not the board's, O31) and the crowd's RSS; both need
+the board or a Linux CI, and the crowd's waits are already counted by RUN-12's and K-40's tests.
+
+## Needs from others (the end)
+
+- **The lead, `scripts/check.sh`** (K-40): after step 3's `cargo test --workspace --locked`, add
+  ```sh
+  say "3b. the soak (K-40)"
+  WICK_SOAK_SECONDS="${WICK_SOAK_SECONDS:-60}" cargo test --release --locked -p wickd soak_mixed -- --ignored --nocapture
+  ```
+  It builds the release test binary once (about a minute here) and runs one minute.
+- **The state lane** (`server/src/state.rs`, now its file): nothing to change for MS-7; the ledger
+  reads `state::memory(wick, 0)`. When ST-6 removes `memory`'s `expect(dead_code)`, the test still
+  holds. A later story could give the four tables bounded by rows a `fullest` of their own (their
+  row size times their cap), so the ledger names every byte.
+
+## The gate, the end of part 2
+
+`scripts/check.sh` exits 0 on `e06c574` (`dev/firmware` merged in): **2,198 tests** passed and none
+failed (the soak is ignored there until the lead adds its line); the structure gate unchanged;
+supply chain NOT CHECKED. Board binary: **8,541,128 bytes** (8,501,896 at the third stop).
+Budget 12,000,000.

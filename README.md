@@ -474,6 +474,8 @@ scripts/check.sh
 2. `cargo clippy --workspace --all-targets -- -D warnings` (the workspace also forbids
    `unsafe` code and denies `unwrap` and `expect`)
 3. `cargo test --workspace --locked`
+   3b. a one-minute soak of mixed clients against wickd (`WICK_SOAK_SECONDS`, 60; a test
+   marked ignored, run in release): no answer breaks and memory settles (K-40)
 4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
    size against the budget (12,000,000 bytes), no home folder named in it (built with
    `--remap-path-prefix`), and no simulated-machine fixture inside it
