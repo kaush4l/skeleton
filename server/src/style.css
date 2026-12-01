@@ -1601,6 +1601,8 @@ main h1 { view-transition-name: wick-title }
 /* Less movement: things change in place, with a short fade at most. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; scroll-behavior: auto !important }
+  /* `*` does not reach these: a fold and a list change in place too. */
+  details::details-content, ::picker(select) { transition: none !important }
   :is(button, .button, a, summary, label):active { transform: none !important }
   ::view-transition-group(*) { animation: none !important }
   ::view-transition-old(root) { animation: wick-leave 120ms linear both }

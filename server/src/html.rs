@@ -2172,6 +2172,16 @@ mod tests {
         }
     }
 
+    /// UX-12: under reduced motion a fold and a list change in place: the
+    /// rule names the parts `*` does not reach.
+    #[test]
+    fn reduced_motion_stills_folds_and_lists() {
+        let css = minify(STYLE);
+        let at = css.find("@media (prefers-reduced-motion: reduce)").unwrap_or(0);
+        let block = &css[at..at + closing(&css[at..], css[at..].find('{').unwrap_or(0)).max(1)];
+        assert!(block.contains("::details-content") && block.contains("::picker(select)"), "{block}");
+    }
+
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
     /// a wall of blue pills.
     #[test]
