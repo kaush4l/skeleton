@@ -2091,6 +2091,15 @@ mod tests {
         }
     }
 
+    /// UI-14: one thing, one name. The gatekeeper's presets are "Hardening
+    /// presets" on their page, so Simple's menu says the same.
+    #[test]
+    fn simples_menu_calls_the_presets_what_their_page_does() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(out.contains(">Hardening presets</a>") && !out.contains("Safety rules ("), "{out}");
+    }
+
     /// UI-22: the keyboard meets things in the order the eye does. At a
     /// desk Simple's rail is left of the page, so it comes before `main` in
     /// the page, right after the bar; the skip link is the first stop.
