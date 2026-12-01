@@ -1089,7 +1089,9 @@ pub fn with_pictures(steady: &Steady, mut html: String) -> String {
             let history = steady.history(*kind);
             let from = history.samples().next()?.at;
             let title = format!("{}, the newest answer times", kind.plain());
-            let ms = |micros: u64| Reading::Milliseconds(micros.div_ceil(1000));
+            // Kept in microseconds and drawn as they were: an answer under
+            // 1 ms is not rounded up to 1 ms (K-75).
+            let ms = |micros: u64| Reading::Microseconds(micros);
             // An answer time is better lower: its bad end is the high tail.
             Some(crate::pictures::history_svg(&history, from, now, &title, wick_core::history::Better::Lower, &ms))
         })
@@ -1256,6 +1258,17 @@ pub mod tests {
             assert_eq!(shape, "application/json", "{refused:?}");
             assert!(answer.headers().get("x-content-type-options").is_some(), "hardened");
         }
+    }
+
+    /// K-75: the answer-time picture draws a time under 1 ms as it was, not
+    /// rounded up to a whole millisecond.
+    #[test]
+    fn the_answer_time_picture_keeps_times_under_a_millisecond() {
+        let layer = steady();
+        layer.record(Kind::Api, Duration::from_micros(120), StatusCode::OK, unix_seconds());
+        let html = with_pictures(&layer, format!("<span id=\"section-{PICTURES}\"></span>"));
+        assert!(html.contains("0.12 ms"), "{html}");
+        assert!(!html.contains(">1 ms") && !html.contains(" 1 ms"), "{html}");
     }
 
     #[test]
