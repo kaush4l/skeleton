@@ -427,7 +427,7 @@
         },
         {
           "label": "banIP (Overview, Edit Allowlist, Edit Blocklist, Custom Feed Editor, Set Reporting, Firewall Log, Processing Log)",
-          "job": "blocklist",
+          "job": "gatekeeper",
           "section": "ip-sets"
         },
         {

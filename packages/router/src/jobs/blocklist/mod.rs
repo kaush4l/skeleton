@@ -530,7 +530,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     lists.push(Node::muted(format!("Your own lists: {} allowed, {} blocked (the settings below).", s.allow.len(), s.block.len())));
     let not_here = Node::not_here(&[(
         "ip-sets",
-        "Blocking whole addresses instead of names (banIP's IP lists): the gatekeeper's work, not built as a list there yet. This page blocks names only; a device that uses an address directly is not stopped.",
+        "Blocking whole addresses instead of names (banIP's IP lists) is the gatekeeper's work: its address lists, typed or downloaded, and its lists to turn away (Gatekeeper, Address lists). This page blocks names only; a device that uses an address directly is not stopped here.",
     )]);
     Node::column(vec![Node::card(now), Node::card(lists), not_here])
 }

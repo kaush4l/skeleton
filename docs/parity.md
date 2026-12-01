@@ -66,8 +66,8 @@ nftables 1.0.9, iproute2 6.1, dnsmasq, tc; no `wireguard-tools`; no `conntrack` 
 
 ### 1.0 Index
 
-27 jobs: the 22 ids the layouts list, plus 5 added from the research (`guest-network`, `ipv6`,
-`software`, `backup`, `admin-access`). The glossary's **system** row ("hostname, time/NTP, logs,
+28 jobs: the 22 ids the layouts list, plus 5 added from the research (`guest-network`, `ipv6`,
+`software`, `backup`, `admin-access`), and `time-server` (batch 5). The glossary's **system** row ("hostname, time/NTP, logs,
 backup, reboot, admin") is split here: backup, updates and admin access get their own jobs
 because their impact and machinery differ (restore, updates and credentials are high-impact
 changes in the standard's definition; hostname is not). GLOSSARY.md should follow.
@@ -97,12 +97,12 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | built | high | 4 |
 | 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | built | high | 3 |
 | 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | built | low | 0 |
-| 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | partly built | low (high for the per-device table) | 1 |
+| 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | built | low (high for the per-device table) | 1 |
 | 19 | [schedules](#schedules) | Schedules | timed actions | T2/T3 | built | high | 4 |
-| 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | partly built | high | 1 |
+| 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | built | high | 1 |
 | 21 | [diagnostics](#diagnostics) | Diagnostics | ping, traceroute, lookup, doctor | T2 | built | low | 3 |
 | 22 | [system](#system) | System | hostname, time, status, logs, reboot | T1 | built | high | 4 |
-| 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | partly built | high | 1 |
+| 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | built (its parts across four jobs, A26) | high | 1 |
 | 24 | [ipv6](#ipv6) | Next-generation addresses | IPv6: RA, SLAAC, DHCPv6, PD, ULA | T2 | built | high | 2 |
 | 25 | [software](#software) | Software and updates | package and self-update | T1 | built | high | 4 |
 | 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | built | low (restore proposes, A50) | 4 |
@@ -501,7 +501,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 
 ### usage
 
-**Usage** · bandwidth accounting per link and per device · T2 · partly built (not yet: history by day and month) · impact low for link counters; high for the per-device counting table (it loads into the firewall's forward path)
+**Usage** · bandwidth accounting per link and per device · T2 · built (history by month in batch 5) · impact low for link counters; high for the per-device counting table (it loads into the firewall's forward path)
 
 - **Issue.** "Who used all the internet?" The router counts bytes per link and per device, by day and by month.
 - **DD-WRT today.** Status > Bandwidth (live), Status > WAN > Traffic by Month; Services > WAN Traffic Counter (ttraff), Bandwidth Monitoring (rstats); no per-device page [dd-st-bw] [dd-st-inet] [dd-mod-ttraff] [dd-mod-rstats].
@@ -545,7 +545,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 
 ### access-rules
 
-**Access rules** · per-device internet restrictions: block, allowed hours, sites (parental controls) · T2 · partly built (not yet: sites) · impact high
+**Access rules** · per-device internet restrictions: block, allowed hours, sites (parental controls) · T2 · built (sites for one device in batch 5) · impact high
 
 - **Issue.** A family wants a child's tablet off the internet at bedtime, or kept away from some sites, without touching the tablet.
 - **DD-WRT today.** Access Restrictions > WAN Access (policies, clients, days, time, blocked services, URL and keyword blocking, country) [dd-filters].
@@ -563,7 +563,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** none of its own; the router's offset from UTC is read with `date +%z` (A34).
 - **Impact.** High: a rule can cut off the admin's own device (the plan checks the admin's address, E-07).
 - **Security.** O-09, K-04, N-08, A-05, E-07. The page states the bypasses (MAC change, the device's own DNS, another SSID).
-- **Status.** Partly built: one way, `table inet wick_access`: block-device with each rule's days and hours (`ether saddr` with `meta day`/`meta hour`; waits for a set clock; the plan names the owner's own device). The windows are written for the clocks the kernel uses: `meta hour` is UTC and `meta day` follows the kernel's day clock, so each window is cut at every midnight of those clocks and the router's own (A34, NW-03); after a daylight-saving change the rules are an hour off until applied again, and the plan says so. Batch 5: sites kept from one device (this job's own dnsmasq drop-in `wick-access.conf` with `nftset=` lines filling timeout sets in `wick_access`; the limits are on the page: encrypted DNS on the device, shared CDN addresses, only after a lookup), and the page says when daylight saving made the windows an hour off (the file records its offset). Missing: services (ports), pause.
+- **Status.** Built: one way, `table inet wick_access`: block-device with each rule's days and hours (`ether saddr` with `meta day`/`meta hour`; waits for a set clock; the plan names the owner's own device). The windows are written for the clocks the kernel uses: `meta hour` is UTC and `meta day` follows the kernel's day clock, so each window is cut at every midnight of those clocks and the router's own (A34, NW-03); after a daylight-saving change the rules are an hour off until applied again, and the plan says so. Batch 5: sites kept from one device (this job's own dnsmasq drop-in `wick-access.conf` with `nftset=` lines filling timeout sets in `wick_access`; the limits are on the page: encrypted DNS on the device, shared CDN addresses, only after a lookup), and the page says when daylight saving made the windows an hour off (the file records its offset). Blocking a service by its port for one device is the gatekeeper's forward rules (batch 5); pausing a device is the Devices page's button. Missing here: nothing of the job's own issue.
 
 ### diagnostics
 
@@ -621,7 +621,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 
 ### guest-network
 
-**Guest network** · isolated SSID on its own subnet and zone · T2 · partly built (the wall here; the guest Wi-Fi name built in wireless-network; the bridge and pool from home-network and address-pool) · impact high
+**Guest network** · isolated SSID on its own subnet and zone · T2 · built across four jobs (the wall here; the guest Wi-Fi name in wireless-network; the bridge and pool from home-network and address-pool; its zone in the gatekeeper; all batch 5) · impact high
 
 - **Issue.** Visitors need the internet, but should not see the family's computers, printers or the router's settings.
 - **DD-WRT today.** Composed: a virtual interface in Wireless > Basic Settings set Unbridged with Net Isolation, plus Setup > Networking (bridges, multiple DHCP) [dd-wlbasic] [dd-portsetup] [dd-mdhcp]. No single page.
@@ -639,7 +639,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** subnet 10.78.0.0/24 (proposed, overlap-checked); lease 1 h (proposed; guests come and go, networking §5).
 - **Impact.** High: wrong isolation exposes the home.
 - **Security.** A-06, G-07, A-01, A-08, B-10, K-04; H-10 only if a portal is ever built.
-- **Status.** Partly built: the isolation part, `table inet wick_guest` (input DHCP/DHCPv6/DNS/ICMP only; forward to the uplink only, never to private, shared, link-local or ULA destinations; BCP 38 on the guest range), with the guest range checked against every other network. The page shows each part as there or missing, read from the machine, with the page that makes it: the `br-guest` bridge (Home network), its pool (Address pool: NetworkManager's shared table or `wick-dnsmasq@br-guest.service`), the guest SSID with `ap_isolate` (Wireless network, built in batch 5: on the air only while this wall is loaded), and "needs gatekeeper" when its table does not know `br-guest`. Taking the wall down is refused while a guest Wi-Fi is in the bridge. Missing: limits (traffic-shaping), the parts other jobs own (A26).
+- **Status.** Built (with the parts other jobs make, A26): the isolation part, `table inet wick_guest` (input DHCP/DHCPv6/DNS/ICMP only; forward to the uplink only, never to private, shared, link-local or ULA destinations; BCP 38 on the guest range), with the guest range checked against every other network. The page shows each part as there or missing, read from the machine, with the page that makes it: the `br-guest` bridge (Home network), its pool (Address pool: NetworkManager's shared table or `wick-dnsmasq@br-guest.service`), the guest SSID with `ap_isolate` (Wireless network, built in batch 5: on the air only while this wall is loaded), and "needs gatekeeper" when its table does not know `br-guest`. Taking the wall down is refused while a guest Wi-Fi is in the bridge. Missing: limits (traffic-shaping), the parts other jobs own (A26).
 
 ### ipv6
 
@@ -874,24 +874,24 @@ settings sit in Basic Settings) and Roaming does.
 
 | # | Tab › Sub-tab | Page | Shown when | Job › section |
 |---|---|---|---|---|
-| 1 | Setup › Basic Setup | `index.asp` | always | A place: uplink › kind (WAN Connection Type), system › name (Router Name), home-network (Router IP, STP), address-pool (DHCP start, last address, lease), name-lookup › upstream (Static DNS, Domain), blocklist › lists (Block ads using DNS), system › clock (Time Zone, NTP Client). Not built: PPPoE, MTU, SFE/NSS offload, Recursive DNS via Unbound. Not planned: PPTP, L2TP, PPPoA, PPPoE Dual/MLPPP, DSL Modem Bridge, Heartbeat, Mobile Broadband |
-| 2 | Setup › IPv6 | `IPV6.asp` | `HAVE_IPV6` | ipv6 › uplink-v6 (the home side's router advertisements are on the same page; a DHCPv6 server is not built); tunnel endpoints → not planned (ipv6 › tunnels) |
+| 1 | Setup › Basic Setup | `index.asp` | always | A place: uplink › kind (WAN Connection Type), system › name (Router Name), home-network (Router IP, STP), address-pool (DHCP start, last address, lease), name-lookup › upstream (Static DNS, Domain), blocklist › lists (Block ads using DNS), system › clock (Time Zone, NTP Client). PPPoE and MTU → uplink › kind, mtu (batch 5). Not built: SFE/NSS offload, Recursive DNS via Unbound. Not planned: PPTP, L2TP, PPPoA, PPPoE Dual/MLPPP, DSL Modem Bridge, Heartbeat, Mobile Broadband |
+| 2 | Setup › IPv6 | `IPV6.asp` | `HAVE_IPV6` | ipv6 › uplink-v6 (the home side's router advertisements, the DHCPv6 server and prefix delegation are on the same page, batch 5); tunnel endpoints → designed only (ipv6 › tunnels: protocol 41 cannot cross the board's double NAT) |
 | 3 | Setup › DDNS | `DDNS.asp` | always | hosting › public-name |
-| 4 | Setup › MAC Address Clone | `WanMAC.asp` | always | uplink › mac-clone (a "Not here" card: not built; clone of the wireless MAC: not planned) |
+| 4 | Setup › MAC Address Clone | `WanMAC.asp` | always | uplink › mac-clone (built, batch 5: `cloned-mac-address` on the cable way; clone of the wireless MAC: not planned) |
 | 5 | Setup › Advanced Routing | `Routing.asp` | always | A place: address-sharing › masquerade (Operating Mode: Gateway), road-map › routes (Routing Tables), road-rules › by-device (Routing Policies). OSPF, BGP, RIP2, Zebra, Dynamic Routing: not planned (road-map › dynamic) |
 | 6 | Setup › Switch Config | `Vlan.asp` | configurable switch | home-network › vlans (VLAN ports on a cable port; DD-WRT shows this item only with a configurable switch, which the board has not got, so there are no switch port groups to set) |
 | 7 | Setup › Networking | `Networking.asp` | `HAVE_VLANTAGGING` | A place: home-network › vlans (VLAN Tagging and Bridging: VLAN ports joined to a network's bridge, batch 5), uplink › kind (Port Setup: WAN Port), address-sharing › masquerade (Masquerade / NAT), guest-network (Net Isolation), name-lookup › forced-dns (Forced DNS Redirection, built in batch 5), address-pool (Multiple DHCP Servers: a pool on every home network, batch 5). Wired 802.1X, Bonding, IP Virtual Server (extra-servers): not planned |
 | 8 | Setup › Tunnels | `eop-tunnel.asp` | `HAVE_EOP_TUNNEL` | A place: tunnel › wireguard (WireGuard), road-rules › by-device (Source Routing; the kill switch is road rules' "else block"), name-lookup › forwards (Split DNS: per-domain servers, batch 5), health-checks › checks (Watchdog), load-balancing › uplinks (Failover Member). EoIP, VXLAN: not planned (tunnel › other) |
-| 9 | Wireless › Basic Settings | `Wireless_Basic.asp` | wireless present | A place: wireless-network › radio (on or off, name, band, channel, width, hidden, AP isolation), uplink › wifi (Client mode), guest-network (unbridged interface with isolation), schedules › wifi-off (Radio Time Restrictions; placement unverified). Virtual interfaces (a second name on the radio): not built. Repeater Bridge, WDS, Ad-Hoc, Mesh: not planned (wireless-network › wds, mesh) |
+| 9 | Wireless › Basic Settings | `Wireless_Basic.asp` | wireless present | A place: wireless-network › radio (on or off, name, band, channel, width, hidden, AP isolation), uplink › wifi (Client mode), guest-network (unbridged interface with isolation), schedules › wifi-off (Radio Time Restrictions; placement unverified). Virtual interfaces (a second name on the radio): wireless-network › guest (built, batch 5). Repeater Bridge, WDS, Ad-Hoc, Mesh: not planned (wireless-network › wds, mesh: the radio lists only managed and AP) |
 | 10 | Wireless › SuperChannel | `SuperChannel.asp` | `HAVE_SUPERCHANNEL` | not planned: unlocks channels outside the country rules (networking §2) |
 | 11 | Wireless › WiMAX | `WiMAX.asp` | `HAVE_WAVESAT` | not planned: no hardware |
 | 12 | Wireless › RADIUS | `Wireless_radauth.asp` | Broadcom only | not planned (wireless-network › enterprise); hidden on mac80211 |
 | 13 | Wireless › Wireless Security | `WL_WPATable.asp` | wireless present | wireless-network › network (security); Enterprise, 802.1X → not planned; WEP → not planned (G-01) |
-| 14 | Wireless › Roaming | `Roaming.asp` | mac80211 + usteer | wireless-network › roaming (a "Not here" card: not built; the board has one access point) |
+| 14 | Wireless › Roaming | `Roaming.asp` | mac80211 + usteer | wireless-network › roaming (built, batch 5: 802.11k, 802.11v, 802.11r as FT-PSK, off by default) |
 | 15 | Wireless › MAC Filter | `Wireless_MAC.asp` | wireless present | wireless-network › who-may-join (a "Not here" card: not offered; a MAC address is easy to copy, K-04) |
 | 16 | Wireless › Advanced Settings | `Wireless_Advanced-wlN.asp` | Broadcom only | A place: wireless-network › advanced, schedules › wifi-off (Radio Time Restrictions). Hidden on mac80211 builds |
 | 17 | Wireless › WDS | `Wireless_WDS-wlanN.asp` | wireless, not client-only | not planned (wireless-network › wds); use uplink › wifi |
-| 18 | Services › Services | `Services.asp` | always | A place: address-pool › fixed (DHCP Server: static leases), uplink › kind (DHCP Client), name-lookup › upstream (Dnsmasq), ipv6 (Dnsmasq IPv6), admin-access › ssh (Secure Shell), usage › history (WAN Traffic Counter, Bandwidth Monitoring: not built). Every module: the table below |
+| 18 | Services › Services | `Services.asp` | always | A place: address-pool › fixed (DHCP Server: static leases), uplink › kind (DHCP Client), name-lookup › upstream (Dnsmasq), ipv6 (Dnsmasq IPv6), admin-access › ssh (Secure Shell), usage › history (WAN Traffic Counter, Bandwidth Monitoring: built, batch 5). Every module: the table below |
 | 19 | Services › FreeRADIUS | `FreeRadius.asp` | `HAVE_FREERADIUS` | not planned (wireless-network › enterprise) |
 | 20 | Services › PPPoE Server | `PPPoE_Server.asp` | `HAVE_PPPOESERVER` | not planned (dial-in-server) |
 | 21 | Services › VPN | `PPTP.asp` | always | tunnel › openvpn (a "Not here" card: OpenVPN is not planned as a way; WireGuard and Tailscale do the job). PPTP Server and Client: not planned (broken encryption); SoftEther: not planned |
@@ -902,29 +902,29 @@ settings sit in Basic Settings) and Roaming does.
 | 26 | Services › Milkfish | `Milkfish.asp` | `HAVE_MILKFISH` | not planned (extra-servers) |
 | 27 | Services › Ad Blocking | `Privoxy.asp` | `HAVE_PRIVOXY` | not planned (blocklist › proxy); DNS blocking is blocklist |
 | 28 | Services › SpeedChecker | `Speedchecker.asp` | `HAVE_SPEEDCHECKER` | diagnostics › speed (a "Not here" card: a speed test is not built; the vendor service: not planned) |
-| 29 | Security › Firewall | `Firewall.asp` | always | gatekeeper › policy (SPI firewall). On the same page: ARP spoofing, invalid packets, Block WAN requests, Impede WAN DoS → gatekeeper › shields, rules. Log → gatekeeper › log. Country lists → gatekeeper › ip-sets (downloaded from a source the owner names). Filters for proxy, cookies, Java, ActiveX: not planned (blind to HTTPS). Connection Warning Notifier → health-checks › notify (later) |
+| 29 | Security › Firewall | `Firewall.asp` | always | gatekeeper › policy (SPI firewall). On the same page: ARP spoofing, invalid packets, Block WAN requests, Impede WAN DoS → gatekeeper › shields, rules. Log → gatekeeper › log. Country lists → gatekeeper › ip-sets (downloaded from a source the owner names). Filters for proxy, cookies, Java, ActiveX: not planned (blind to HTTPS). Connection Warning Notifier → health-checks › notify (later). Logged drops → gatekeeper › log (built, batch 5) |
 | 30 | Security › VPN Passthrough | `VPN.asp` | always | address-sharing › helpers (no helper is needed for IPsec or WireGuard; PPTP's is not planned) |
-| 31 | Access Restrictions › WAN Access | `Filters.asp` | always | A place: access-rules › block-device (Access Policy and clients; each rule carries its days and hours), schedules › device-bedtime (Days and Times), blocklist › block (Website Blocking by URL, for every device). Blocked services: not built. Websites for one device → access-rules › sites (built, batch 5). Keyword: not planned. Country → gatekeeper › ip-sets |
+| 31 | Access Restrictions › WAN Access | `Filters.asp` | always | A place: access-rules › block-device (Access Policy and clients; each rule carries its days and hours), schedules › device-bedtime (Days and Times), blocklist › block (Website Blocking by URL, for every device). Blocked services (by port): gatekeeper › rules (forward rules, batch 5). Websites for one device → access-rules › sites (built, batch 5). Keyword: not planned. Country → gatekeeper › ip-sets |
 | 32 | NAT / QoS › Port Forwarding | `ForwardSpec.asp` | always | door-forwarding › forwards |
 | 33 | NAT / QoS › Port Range Forwarding | `Forward.asp` | always | door-forwarding › forwards |
 | 34 | NAT / QoS › IP Forwarding | `ForwardIP.asp` | always | address-sharing › one-to-one (built, wick-table way) |
 | 35 | NAT / QoS › Port Triggering | `Triggering.asp` | always | not planned (door-forwarding › triggering) |
 | 36 | NAT / QoS › UPnP | `UPnP.asp` | always | door-forwarding › auto (its card: not planned, A-07: any home device could open a door to itself unasked) |
 | 37 | NAT / QoS › DMZ | `DMZ.asp` | always | door-forwarding › dmz |
-| 38 | NAT / QoS › QoS | `QoS.asp` | always | traffic-shaping › line (the line's speeds and the smart queue). Priorities by service, interface, netmask, MAC or port → traffic-shaping › priorities, Default Bandwidth Level → traffic-shaping › per-device: both "Not here" cards, not built |
+| 38 | NAT / QoS › QoS | `QoS.asp` | always | traffic-shaping › line (the line's speeds and the smart queue). Priorities by service, interface, netmask, MAC or port → traffic-shaping › priorities (priority rules, CAKE's classes), Default Bandwidth Level → traffic-shaping › per-device (device limits): both built, batch 5 |
 | 39 | NAT / QoS › P2P | `P2P.asp` | `HAVE_CTORRENT` | not planned (media-and-downloads) |
 | 40 | Administration › Management | `Management.asp` | always | A place: admin-access › password (Router Password), schedules › timetable (Cron), system › look (Language and Styles: layouts and colours; language later). Web Access → admin-access › https, sessions (info page without login: not planned, A-09); Remote Access → admin-access › remote; Network Stack Tuning → the gatekeeper's kernel switches. POE Switch, Boot Time Recovery, Reset Button, Bootfail, JFFS2, MMC/SD, CIFS automount, Overclocking, Grub, Display New Features: not planned |
-| 41 | Administration › Keep Alive | `Alive.asp` | always | A place: schedules › reboot (Schedule Reboot), health-checks › recovery (Connection Watchdog: recovery is not built). Proxy Watchdog → health-checks › checks |
+| 41 | Administration › Keep Alive | `Alive.asp` | always | A place: schedules › reboot (Schedule Reboot), health-checks › recovery (Connection Watchdog: watching built, acting without the owner designed only, waits for O19). Proxy Watchdog → health-checks › checks |
 | 42 | Administration › Sysctl | `Sysctl.asp` | `HAVE_SYSCTL_EDIT` | not planned (kernel-knobs) |
 | 43 | Administration › Commands | `Diagnostics.asp` | always | diagnostics › ping (the point-and-click tools: ping, tracepath, lookup). A shell is not planned (custom-commands, P-01) |
-| 44 | Administration › WOL | `Wol.asp` | `HAVE_WOL` | devices › wake (a "Not here" card: later) |
-| 45 | Administration › Factory Defaults | `Factory_Defaults.asp` | always | backup › factory-reset (its card: not built yet) |
+| 44 | Administration › WOL | `Wol.asp` | `HAVE_WOL` | devices › wake (built, batch 5: wickd sends the magic packet) |
+| 45 | Administration › Factory Defaults | `Factory_Defaults.asp` | always | backup › factory-reset (built, batch 5: every job's defaults as proposals, never a wipe) |
 | 46 | Administration › Firmware Upgrade | `Upgrade.asp` | always | software › updates (signed packages; image flashing not planned) |
 | 47 | Administration › Backup | `config.asp` | always | backup › save (on the same page: restore as proposals, A50; download and upload, A66) |
 | 48 | Status › Router | `Status_Router.asp` | always | system › status |
-| 49 | Status › WAN | `Status_Internet.asp` | always | A place (each job's state): uplink › status (Connection status), usage › history (Traffic by Month: not built), diagnostics › speed (Speedtest: not built) |
+| 49 | Status › WAN | `Status_Internet.asp` | always | A place (each job's state): uplink › status (Connection status), usage › history (Traffic by Month: built, batch 5), diagnostics › speed (Speedtest: not built) |
 | 50 | Status › LAN | `Status_Lan.asp` | always | A place (state): devices › list (DHCP Clients), home-network (LAN Status) |
-| 51 | Status › Wireless | `Status_Wireless.asp` | wireless present | A place (state): devices › details (Wireless Nodes), wireless-network › radio (Wireless Status). Site survey → wireless-network › scan (not built) |
+| 51 | Status › Wireless | `Status_Wireless.asp` | wireless present | A place (state): devices › details (Wireless Nodes), wireless-network › radio (Wireless Status). Site survey → wireless-network › scan (built, batch 5: `iw scan ap-force` on request) |
 | 52 | Status › Sputnik | `Status_SputnikAPD.asp` | Sputnik on | not planned (extra-servers) |
 | 53 | Status › OpenVPN | `Status_OpenVPN.asp` | OpenVPN on | tunnel › status |
 | 54 | Status › Bandwidth | `Status_Bandwidth.asp` | always | usage › now |
@@ -945,18 +945,18 @@ parts named there; the other modules are on its "Not in wick-router" list or say
 | DHCP Client | uplink › kind |
 | DHCP Server Setup (static leases) | address-pool › fixed |
 | SmartDNS Resolver | not planned (another resolver; name-lookup covers the job) |
-| Dnsmasq Infrastructure | name-lookup › upstream (cache size is a parameter; rebinding protection is a setting there; DNSSEC not built) |
+| Dnsmasq Infrastructure | name-lookup › upstream (cache size is a parameter; rebinding protection is a setting there; DNSSEC built, batch 5) |
 | Dnsmasq IPv6 | ipv6 (router advertisements on the home side) |
 | mDNS / Avahi | not planned (neighbour-discovery) |
-| Secure Shell (SSH) + Key Handling | admin-access › ssh (who can reach it is shown; its settings and keys are not built) |
+| Secure Shell (SSH) + Key Handling | admin-access › ssh (who can reach it is shown; its login rules and keys built, batch 5) |
 | Telnet | not planned (cleartext admin) |
-| System Log (remote syslog) | system › logs (remote syslog later) |
-| WAN Traffic Counter (ttraff) | usage › history (not built) |
-| Bandwidth Monitoring (rstats) | usage › history (not built) |
+| System Log (remote syslog) | system › logs (remote syslog built, batch 5) |
+| WAN Traffic Counter (ttraff) | usage › history (built, batch 5) |
+| Bandwidth Monitoring (rstats) | usage › history (built, batch 5) |
 | RFlow / MACupd | not planned (metrics-export) |
 | SNMP | not planned (metrics-export) |
 | Zabbix | not planned (metrics-export) |
-| Chronyd NTP Server | system › clock (serve time; later) |
+| Chronyd NTP Server | system › clock; time-server (serving the time, built, batch 5) |
 | The Onion Router (Tor) | not planned (anonymity-proxies) |
 | SMCRouted multicast router | not planned (group-tv) |
 | PPPoE Relay | not planned (dial-in-server) |
@@ -994,19 +994,19 @@ install ([l-collections]); everything else is an add-on package.
 | Status › System Log › Kernel Log | …/logs/dmesg | core | system › logs |
 | Status › Babeld | …/babeld | luci-app-babeld | not planned (road-map › dynamic) |
 | Status › Processes | …/processes | core | system › processes (its card: later; sending signals not planned) |
-| Status › Channel Analysis | …/channel_analysis | core | wireless-network › scan (a "Not here" card: not built) |
+| Status › Channel Analysis | …/channel_analysis | core | wireless-network › scan (built, batch 5) |
 | Status › xDSL (Stats, Spectrum) | …/dsl | luci-mod-dsl | not planned (no DSL hardware) |
 | Status › Realtime Graphs | …/realtime | a heading of the menu, not an item |
 | Status › Realtime Graphs › Load | …/realtime/load | core | system › status |
 | Status › Realtime Graphs › Bandwidth | …/realtime/bandwidth | core | usage › now |
 | Status › Realtime Graphs › Wireless | …/realtime/wireless | core | devices › details |
-| Status › Realtime Graphs › Connections | …/realtime/connections | core | not planned now: LuCI's live list of tracked connections (conntrack) is not built; the Usage page counts traffic, and the Gatekeeper page shows its rules as they run |
+| Status › Realtime Graphs › Connections | …/realtime/connections | core | usage › conntrack (the connection list, off until the owner turns it on; built, batch 5) |
 | Status › Realtime Graphs › Rate | …/realtime/rate | luci-app-nft-qos | usage › per-device |
 | Status › VRRP | …/keepalived | luci-app-keepalived | not planned (spare-router) |
-| Status › DAWN (Network Overview, Hearing Map) | …/dawn | luci-app-dawn | wireless-network › roaming (not built); DAWN itself not planned |
+| Status › DAWN (Network Overview, Hearing Map) | …/dawn | luci-app-dawn | wireless-network › roaming (802.11k/v built, batch 5); DAWN itself not planned |
 | Status › strongSwan IPsec | …/strongswan | luci-app-strongswan-swanctl | not planned now (tunnel › ipsec) |
-| Status › Traffic Monitor | …/vnstat2 | luci-app-vnstat2 | usage › history (not built) |
-| Status › Traffic Monitor › Graphs | …/vnstat2/graphs | luci-app-vnstat2 | usage › history (not built) |
+| Status › Traffic Monitor | …/vnstat2 | luci-app-vnstat2 | usage › history (built, batch 5) |
+| Status › Traffic Monitor › Graphs | …/vnstat2/graphs | luci-app-vnstat2 | usage › history (built, batch 5); live graphs → wickd's /graphs |
 | Status › Traffic Monitor › Configuration | …/vnstat2/config | luci-app-vnstat2 | usage › settings |
 | Status › WireGuard | …/wireguard | luci-proto-wireguard | tunnel › status |
 | Status › SoftEther Status | …/softether | luci-app-softether | not planned (tunnel › softether) |
@@ -1023,7 +1023,7 @@ install ([l-collections]); everything else is an add-on package.
 | System › Administration › SSH-Keys | …/admin/sshkeys | core | admin-access › ssh |
 | System › Administration › HTTP(S) Access | …/admin/uhttpd | core | admin-access › https |
 | System › Administration › Repo Public Keys | …/admin/repokeys | core | software › repo-keys |
-| System › ACL Settings | …/acl | luci-app-acl | admin-access › users (later: one owner account today) |
+| System › ACL Settings | …/acl | luci-app-acl | admin-access › users (designed only: one owner account; the reason is in the guide) |
 | System › Software | …/package-manager | core (`luci`) | software › missing (updates on the same page) |
 | System › Startup | …/startup | core | not planned (custom-commands: starting arbitrary services and local scripts); system › status lists the services wick's ways use |
 | System › Scheduled Tasks | …/crontab | core | schedules › timetable (no raw crontab) |
@@ -1032,7 +1032,7 @@ install ([l-collections]); everything else is an add-on package.
 | System › Attended Sysupgrade › Overview | …/attendedsysupgrade/overview | luci-app-attendedsysupgrade | software › updates |
 | System › Attended Sysupgrade › Configuration | …/attendedsysupgrade/configuration | luci-app-attendedsysupgrade | software › settings |
 | System › LED Configuration | …/leds | core | not planned (lights-and-pins) |
-| System › Backup / Flash Firmware | …/flash | core | backup › save (restore, download and upload on the same page; factory reset later); flash image and mtdblock save → not planned |
+| System › Backup / Flash Firmware | …/flash | core | backup › save (restore, download and upload on the same page; factory reset built, batch 5); flash image and mtdblock save → not planned |
 | System › Custom Commands (Dashboard, Configure) | …/commands | luci-app-commands | not planned (custom-commands) |
 | System › File Browser | …/filebrowser | luci-app-filebrowser | not planned (file-sharing) |
 | System › File Manager | …/filemanager | luci-app-filemanager | not planned (file-sharing) |
@@ -1041,7 +1041,7 @@ install ([l-collections]); everything else is an add-on package.
 | **Services** | admin/services | a heading of the menu, not an item |
 | Services › VRRP (Globals, IP Address, Route, URLs, Scripts, Interfaces, Peers, Instance, Servers, Sync Group, Notification) | …/keepalived | luci-app-keepalived | not planned (spare-router) |
 | Services › Aria2 (Configuration, Files, Log) | …/aria2 | luci-app-aria2 | not planned (media-and-downloads) |
-| Services › Chrony | …/chrony | luci-app-chrony | system › clock (serving time to the home is later) |
+| Services › Chrony | …/chrony | luci-app-chrony | system › clock; time-server (serving time to the home built, batch 5) |
 | Services › ACME certificates | …/acme | luci-app-acme | hosting › certificates (later) |
 | Services › Dynamic DNS | …/ddns | luci-app-ddns | hosting › public-name |
 | Services › Privoxy WEB proxy | …/privoxy | luci-app-privoxy | not planned (blocklist › proxy) |
@@ -1052,10 +1052,10 @@ install ([l-collections]); everything else is an add-on package.
 | Services › Adblock › Custom Feed Editor | …/adblock/feeds | luci-app-adblock | blocklist › lists |
 | Services › Adblock › DNS Report | …/adblock/dnsreport | luci-app-adblock | blocklist › report (the home name server's state; a report of what was blocked is not built) |
 | Services › Adblock › Log View | …/adblock/logread | luci-app-adblock | system › logs |
-| Services › banIP (Overview, Edit Allowlist, Edit Blocklist, Custom Feed Editor, Set Reporting, Firewall Log, Processing Log) | …/banip | luci-app-banip | blocklist › ip-sets (a "Not here" card: not built) |
+| Services › banIP (Overview, Edit Allowlist, Edit Blocklist, Custom Feed Editor, Set Reporting, Firewall Log, Processing Log) | …/banip | luci-app-banip | gatekeeper › ip-sets (address lists, typed or downloaded from an HTTPS source the owner names; built, batch 5) |
 | Services › HDD Idle | …/hd_idle | luci-app-hd-idle | not planned (file-sharing) |
 | Services › NextDNS (Overview, Logs) | …/nextdns | luci-app-nextdns | name-lookup › upstream (an encrypted upstream; the vendor client is not planned) |
-| Services › QoS over Nftables | …/nft-qos | luci-app-nft-qos | traffic-shaping › per-device (a "Not here" card: not built) |
+| Services › QoS over Nftables | …/nft-qos | luci-app-nft-qos | traffic-shaping › per-device (device limits, built, batch 5) |
 | Services › p910nd - Printer server | …/p910nd | luci-app-p910nd | not planned (printer-sharing) |
 | Services › Tor onion router (Tor Onion Services, Tor Onion router) | …/tor | luci-app-tor | not planned (anonymity-proxies) |
 | Services › Travelmate | …/travelmate | luci-app-travelmate | uplink › wifi (the internet check through the uplink, for sign-in pages, is on the same page) |
@@ -1067,10 +1067,10 @@ install ([l-collections]); everything else is an add-on package.
 | Services › Bandwidth Monitor › Display | …/nlbw/display | luci-app-nlbwmon | usage › per-device |
 | Services › Bandwidth Monitor › Configuration | …/nlbw/config | luci-app-nlbwmon | usage › settings |
 | Services › Bandwidth Monitor › Backup | …/nlbw/backup | luci-app-nlbwmon | backup › save (usage is in the settings folder's data) |
-| Services › HTTPS DNS Proxy | …/https-dns-proxy | luci-app-https-dns-proxy | name-lookup › upstream (the DNS over TLS way; DNS over HTTPS not built) |
+| Services › HTTPS DNS Proxy | …/https-dns-proxy | luci-app-https-dns-proxy | name-lookup › doh (DNS over HTTPS designed only, with the reason; DNS over TLS built, batch 5) |
 | Services › Policy Routing | …/pbr | luci-app-pbr | road-rules › by-device; rules by port or protocol → gatekeeper › marks (DNS policies not built) |
-| Services › Watchcat | …/watchcat | luci-app-watchcat | A place: health-checks › recovery (Watchcat: recovery not built), schedules › reboot (Periodic reboot) |
-| Services › Wake on LAN | …/wol | luci-app-wol | devices › wake (a "Not here" card: later) |
+| Services › Watchcat | …/watchcat | luci-app-watchcat | A place: health-checks › recovery (Watchcat: acting without the owner designed only, waits for O19), schedules › reboot (Periodic reboot) |
+| Services › Wake on LAN | …/wol | luci-app-wol | devices › wake (built, batch 5: wickd sends the magic packet) |
 | Services › AdBlock Fast | …/adblock-fast | luci-app-adblock-fast | blocklist › lists |
 | Services › CoovaChilli | …/coovachilli | luci-app-coovachilli | not planned now (guest-network › portal) |
 | Services › frp Client | …/frpc | luci-app-frpc | not planned (the Hosting page covers reaching a home service) |
@@ -1094,11 +1094,11 @@ install ([l-collections]); everything else is an add-on package.
 | Services › wifischedule | …/wifischedule | luci-app-wifischedule | schedules › wifi-off |
 | Services › Reverse proxy | …/xfrpc | luci-app-xfrpc | hosting › reverse-proxy (later; xfrpc itself not planned) |
 | **Network** | admin/network | a heading of the menu, not an item |
-| Network › Interfaces | …/network | core | A place: home-network (Interface lan: address, STP), uplink › kind (Interface wan: protocol), ipv6 › uplink-v6 (wan6 and lan IPv6), address-pool (lan DHCP Server), gatekeeper › zones (Firewall Settings). Devices → home-network (members shown; adding ports and VLANs not built); ULA prefix → ipv6 (made once and kept); packet steering → not planned (kernel-knobs) |
-| Network › Wireless | …/wireless | core | A place: wireless-network (Wireless Overview), uplink › wifi (Scan and Join Network), guest-network (a second network). MAC-Filter → wireless-network › who-may-join (not offered); WLAN roaming → wireless-network › roaming (not built); WPS → not planned |
+| Network › Interfaces | …/network | core | A place: home-network (Interface lan: address, STP), uplink › kind (Interface wan: protocol), ipv6 › uplink-v6 (wan6 and lan IPv6), address-pool (lan DHCP Server), gatekeeper › zones (Firewall Settings). Devices → home-network (members shown; VLAN ports and other networks built, batch 5; joining a plain cable port not built); ULA prefix → ipv6 (made once and kept); packet steering → not planned (kernel-knobs) |
+| Network › Wireless | …/wireless | core | A place: wireless-network (Wireless Overview), uplink › wifi (Scan and Join Network), guest-network (a second network). MAC-Filter → wireless-network › who-may-join (not offered); WLAN roaming → wireless-network › roaming (built, batch 5); WPS → not planned (PIN brute force, VU#723755) |
 | Network › Switch | …/switch | core (swconfig devices only) | home-network › vlans (VLAN ports on a cable port; no swconfig switch on the board) |
 | Network › Routing | …/routes | core | A place: road-map › routes (Static Routes), road-rules › by-device (IPv4 and IPv6 Rules) |
-| Network › DHCP and DNS | …/dhcp (24.10; split in 25.12, below) | core | A place: name-lookup › upstream (General Settings, Forwards, Cache), address-pool › fixed (Static Leases), address-pool (lan DHCP range). Hostnames → name-lookup's local names; DNSSEC, Filter, Limits, Log, Resolv and Hosts Files, other records (SRV, MX, CNAME, DNS-RR): not built; IP Sets → access-rules › sites (built, batch 5); Relay, PXE/TFTP → not planned |
+| Network › DHCP and DNS | …/dhcp (24.10; split in 25.12, below) | core | A place: name-lookup › upstream (General Settings, Forwards, Cache), address-pool › fixed (Static Leases), address-pool (lan DHCP range). Hostnames → name-lookup's local names; DNSSEC → name-lookup (built, batch 5); Filter, Limits, Log, Resolv and Hosts Files, other records (SRV, MX, CNAME, DNS-RR): not built; IP Sets → access-rules › sites (built, batch 5); PXE/TFTP → address-pool › options (`boot`, `tftp-server`, batch 5); Relay → not planned |
 | Network › Diagnostics | …/diagnostics | core | diagnostics › ping (tracepath and lookup are tools on the same card); Arp-scan → not planned |
 | Network › SQM QoS | …/sqm | luci-app-sqm | traffic-shaping › line (the line's speeds and the smart queue) |
 | Network › DAWN | …/dawn | luci-app-dawn | not planned (wireless-network › roaming covers 802.11k/v) |
@@ -1110,7 +1110,7 @@ install ([l-collections]); everything else is an add-on package.
 | Network › Firewall › IP Sets | …/firewall/ipsets | core | gatekeeper › ip-sets (address lists, typed or downloaded) |
 | Network › Firewall › BCP38 | …/firewall/bcp38 | luci-app-bcp38 | gatekeeper › shields (BCP 38 for home and guest, IPv4 and IPv6) |
 | Network › Firewall › Custom Rules | …/firewall/custom | core | not planned (raw rule text, P-03) |
-| Network › Usteer | …/usteer | luci-app-usteer | wireless-network › roaming (not built; usteer itself not planned) |
+| Network › Usteer | …/usteer | luci-app-usteer | wireless-network › roaming (built, batch 5; usteer itself not planned) |
 | Network › MultiWAN Manager | …/mwan3 | luci-app-mwan3 | load-balancing |
 | Network › MultiWAN Manager › Globals | …/mwan3/globals | luci-app-mwan3 | load-balancing › policy |
 | Network › MultiWAN Manager › Interface | …/mwan3/interface | luci-app-mwan3 | A place: load-balancing › uplinks (Interfaces), health-checks › checks (Tracking) |
@@ -1119,14 +1119,14 @@ install ([l-collections]); everything else is an add-on package.
 | Network › MultiWAN Manager › Rule | …/mwan3/rule | luci-app-mwan3 | load-balancing › rules (how traffic is spread; per kind of traffic: gatekeeper › marks plus a road rule into the uplink's table) |
 | Network › MultiWAN Manager › Notify | …/mwan3/notify | luci-app-mwan3 | health-checks › notify (later; no user scripts) |
 | Network › EoIP tunnel | …/eoip | luci-app-eoip | not planned (tunnel › other) |
-| Network › QoS | …/qos | luci-app-qos | traffic-shaping › priorities (a "Not here" card: not built) |
+| Network › QoS | …/qos | luci-app-qos | traffic-shaping › priorities (built, batch 5) |
 | **VPN** | admin/vpn | a heading of the menu, not an item |
 | VPN › Cloudflare Zero Trust Tunnel (Configuration, Tunnels, Log) | …/cloudflared | luci-app-cloudflared | not planned now (the Hosting page compares it with a door and a tunnel) |
 | VPN › Libreswan IPSec (Overview, IPSec Globals, IPSec Proposals, IPSec Tunnels) | …/libreswan | luci-app-libreswan | not planned now (tunnel › ipsec) |
 | VPN › strongSwan IPsec | …/strongswan-swanctl | luci-app-strongswan-swanctl | not planned now (tunnel › ipsec) |
 | VPN › OpenVPN | …/openvpn | luci-app-openvpn | tunnel › openvpn (its card: not planned as a way) |
 | **Statistics** | admin/statistics | a heading of the menu, not an item |
-| Statistics › Graphs | …/statistics/graphs | luci-app-statistics | A place (state): usage › history (Traffic: not built), system › status (System load) |
+| Statistics › Graphs | …/statistics/graphs | luci-app-statistics | A place (state): usage › history (Traffic: built, batch 5), system › status (System load) |
 | Statistics › Setup | …/statistics/collectd | luci-app-statistics | not planned (metrics-export) |
 | Log out | admin/logout | core | not a menu item in the layout: the header's "Log out" ends the session (admin-access › sessions) |
 
@@ -1155,9 +1155,9 @@ blocklist; Station History → devices (history not built).
 | Protocol package | Job › section |
 |---|---|
 | static, DHCP client, none (built in) | uplink › kind; home-network |
-| ppp (PPPoE) | uplink › kind (PPPoE not built) |
+| ppp (PPPoE) | uplink › kind (the PPPoE way, batch 5) |
 | ppp (PPPoA, L2TP, PPTP) | not planned (uplink › pptp/l2tp/pppoa) |
-| ipv6 (DHCPv6 client) | ipv6 › uplink-v6 (what the uplink offers is read; prefix delegation not built) |
+| ipv6 (DHCPv6 client) | ipv6 › uplink-v6 (what the uplink offers is read; prefix delegation built, batch 5) |
 | ipv6 (6in4, 6rd, 6to4, DS-Lite, MAP) | not planned (ipv6 › tunnels) |
 | wireguard | tunnel › wireguard |
 | 3g, qmi, mbim, ncm, modemmanager | not planned (uplink › modem; no modem) |
@@ -1172,54 +1172,57 @@ blocklist; Station History → devices (history not built).
 
 ### 3.1 Counts
 
-Jobs in the catalogue (27) by tier and status, on 2026-12-01 after the round-2 fixes. Every job is
-served by `wickd` and tested. "Partly built" means a main part of the job's own issue is missing
-(legend); a built job may still lack a part, which its Status line and its page say.
+Jobs in the catalogue (28) by tier and status, on 2026-12-01 after batch 5 (parity) was joined.
+Every job is served by `wickd` and tested. "Partly built" means a main part of the job's own issue
+is missing (legend); a built job may still lack a part, which its Status line and its page say.
 
 | Tier | Built | Partly built | Planned | Total |
 |---|---|---|---|---|
 | T1 | 7 | 0 | 0 | 7 |
-| T2 | 11 | 3 (usage: history; access-rules: sites; guest-network: its own network and Wi-Fi name) | 0 | 14 |
+| T2 | 15 | 0 | 0 | 15 |
 | T3 | 6 | 0 | 0 | 6 |
-| **All** | **24** | **3** | **0** | **27** |
+| **All** | **28** | **0** | **0** | **28** |
+
+Round 2 had 24 built and 3 partly built of 27; batch 5 finished the three (usage's monthly
+history, access rules' sites for one device, the guest network's own bridge, pool and Wi-Fi name)
+and added the time server.
 
 Every section a layout links to (`#section-<id>`) is drawn on its job's page: the test
-`layout.rs` `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` checks all 168 of
-them (68 in `tabs.json`, 100 in `sidebar.json`; `simple.json` opens whole pages). Where a part is
+`layout.rs` `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` checks all 189 of
+them (79 in `tabs.json`, 110 in `sidebar.json`; `simple.json` opens whole pages). Where a part is
 not built, the link lands on a "Not here" card that says why.
 
 Not planned as jobs: 13 (1.28), of which 1 is T2 (file-sharing) and 12 are T3.
-Cross-map concepts (84, table 1.29): 38 built, 5 partly built, 2 shown only (VPN pass-through,
-SSH), 1 mixed (other VPNs: Tailscale built, the rest not planned), 14 not built yet, 24 not
-planned or not offered.
+Cross-map concepts (84, table 1.29) were counted before batch 5 (38 built, 5 partly built, 2
+shown only, 1 mixed, 14 not built yet, 24 not planned or not offered) and are not recounted here:
+the expert checklist (3.3) is the measure batch 5 moved.
 
-Old-UI coverage, counted from the layout files (each item once, in the menu's order; words as in
-part 2: "to a job" includes places):
+Old-UI coverage, counted from the layout files after batch 5 (each item once, in the menu's
+order; words as in part 2: "to a job" includes places):
 
 | Tree | Items | To a job | of which places | Not planned |
 |---|---|---|---|---|
-| DD-WRT sub-tabs (2.1, `tabs.json`) | 61 | 40 | 13 | 21 |
-| LuCI 24.10 items (2.2, `sidebar.json`) | 135 | 91 | 11 | 44 |
+| DD-WRT sub-tabs (2.1, `tabs.json`) | 68 | 48 | 15 | 20 |
+| LuCI 24.10 items (2.2, `sidebar.json`) | 144 | 101 | 12 | 43 |
 | DD-WRT Services › Services modules (2.1, one place) | 28 | 10 | (in row 18's place: 6) | 18 |
 
 How the layout rows were counted: a script read each layout file's `sections[].pages[]`, counted
 an item with `not_planned` as not planned, an item with a `job` and a non-empty `also` as a place,
-and every other item with a `job` as to a job. The LuCI tree in 2.2 has 145 rows: the 135 layout
-items, six top-level headings, two pure containers (Realtime Graphs, Administration), and
-Dashboard and Log out, which the layout does not hold (an add-on page, and the header's button).
-The two "Network Shares" packages (ksmbd, samba4) are one item. Earlier counts (138 and 94; 61,
-39 and 22) were taken before the round-2 layouts: those moved Administration › Commands to
-diagnostics, Realtime Graphs › Connections to not planned, merged the two Network Shares, and made
-old pages that held several jobs into places (UI-01, UI-02).
+and every other item with a `job` as to a job. Batch 5 added items an old-UI user looks for
+(DD-WRT: Virtual Interfaces, WPS, Site Survey, MTU, VLAN Tagging, 6in4, Log Management, Website
+Blocking for one device; LuCI: wan Advanced Settings, Devices VLAN, ModemManager, IPv6-in-IPv4,
+IPv6 Masquerading, Traffic Rules for IPv6 pinholes, Logged drops, Rules by port or protocol,
+Traffic Monitor › Configuration and others) and moved Realtime Graphs › Connections from not
+planned to usage › conntrack and banIP to gatekeeper › ip-sets. Earlier counts (round 2: 61, 40,
+13, 21 and 135, 91, 11, 44) are in git history. The Services modules row was not recounted.
 
-Ways: in the code (`packages/router/src/jobs/*/mod.rs`, `concept()`), the 27 jobs have 37 built
-ways: ten jobs have two (address pool, address sharing, backup, name lookup, schedules, traffic
-shaping, tunnel, uplink, usage, wireless network), the rest one. One way does a job at a time;
-switching is not offered (architecture A31). The "Ways" tables in part 1 list 89 ways, built or
-not: 50 have what they need on the board today; 6 need a program installed first (unbound,
-miniupnpd, wireguard-tools, openvpn, caddy or nginx, chrony); 8 are not planned; 25 are
-unverified, "likely", later, or waiting on a condition (a cable, IPv6 upstream). Those 89 were
-counted from the tables before the build and are not recounted here.
+Ways: in the code (`packages/router/src/jobs/*/mod.rs`, `concept()`), the 28 jobs have 39 built
+ways: the uplink has three (cable, Wi-Fi client, PPPoE); nine jobs have two (address pool,
+address sharing, backup, name lookup, schedules, traffic shaping, tunnel, usage, wireless
+network); the rest one. One way does a job at a time; three jobs hand over between their two
+ways in one plan (name lookup, tunnel, address pool: architecture A67, which amends A31); the
+others' ways still do not switch. The "Ways" tables in part 1 list 89 ways, built or not, counted
+before the build and not recounted here.
 
 ### 3.2 The ten most important gaps
 
@@ -1285,106 +1288,159 @@ Over all 109 rows: 42 built, 12 partial, 16 designed only, 29 missing, 10 not pl
 the 10 not planned on purpose, the judge gives 47 % against DD-WRT and 49 % against OpenWrt, and
 calls the honest overall number "about 45 %".
 
-Since the judge's run, three rows would read "built" on the code (our re-count, not the judge's):
-#38 anti-spoofing (BCP 38 for home and guest, IPv4 and IPv6: NW-05, WB2-12), #101 HTTPS admin
-(A25), and #108 per-device internet hours (windows for the kernel's clocks: NW-03, A34). With
-them the same sums give 44 % against DD-WRT and 47 % against OpenWrt. Other rows moved inside
-their mark: #30 radar channels (now asks the radio and writes `ieee80211h=1`; capability flags
-still fixed, O21), #54 WireGuard (the page now says why home devices are out of reach; no
-pre-shared key), #61 DNS over TLS (time servers by address, NW-14; still cannot be chosen while
-the plain way runs, A31), #78 multi-WAN (every road out is zoned and shared, NW-02, and each
-uplink has its own road back, NW-09; a dead upstream still waits for the owner, O19). None of
-this was run on the board.
+#### After batch 5 (2026-12-01; the integration's re-count on the code, not a judge's)
 
-Batch 5, uplink builder (2026-12-01, `dev/parity-3`; our re-count, not the judge's; nothing run
-on the board):
+Batch 5 (parity) built the missing and partial rows: six builders, then the integration
+(`docs/judging/batch5-*.md`, `batch5-integration.md`). The same 109 rows, the same scoring
+(built 1, partial 0.5, the rest 0), the same "does the firmware offer it" flags as the judge's:
 
-| # | Feature | Round 2 | Now | Where |
+| Category | Rows | vs DD-WRT, round 2 → now | vs OpenWrt, round 2 → now | Now: built / partial / designed only / missing / not planned |
 |---|---|---|---|---|
-| 3 | PPPoE | designed only | built | uplink › kind, `jobs/uplink/pppoe.rs` (adopted where a PPPoE profile runs, A31) |
-| 5 | LTE modem / USB tethering | missing | partial | USB tethering built (uplink › tether, the cable way); a modem designed only (uplink › modem) |
-| 6 | MAC clone | designed only | built | uplink › mac-clone, cable way field `cable_mac` |
-| 7 | WAN MTU | missing | built | uplink › mtu, cable and PPPoE way parameter `mtu` |
-| 8 | 802.1Q-tagged WAN | missing | built | uplink › vlan, way parameter `vlan_id`, profile `wick-uplink-vlan` |
-| 9 | IPv6 on WAN (DHCPv6 and PD client) | designed only | built | NM `ipv6.method auto` on every uplink way, shown on uplink › status; PD asked by ipv6 (to confirm on a line with IPv6) |
-| 49 | DHCPv6 server | missing | built | ipv6 field `dhcpv6` (`ra-stateless`, `slaac` with a range) |
-| 50 | Prefix delegation downstream | designed only | built | ipv6 field `delegated` (`ipv6.method shared`, guarded) |
-| 51 | IPv6 pinholes | designed only | built | door-forwarding › pinholes (needs the gatekeeper's mark rule) |
-| 52 | NPTv6, NAT66 | missing | designed only | ipv6 › nptv6 (RFC 6296 Experimental; conflicts with the ULA boundary) |
-| 53 | 6in4, 6rd | missing | designed only | ipv6 › tunnels (protocol 41 cannot cross the board's double NAT; NM has no 6rd) |
+| WAN | 10 | 33 % (9) → 94 % (9) | 40 % (10) → 95 % (10) | 9 / 1 / 0 / 0 / 0 |
+| LAN/DHCP | 7 | 71 % (7) → 100 % (7) | 71 % (7) → 100 % (7) | 7 / 0 / 0 / 0 / 0 |
+| Wi-Fi | 13 | 35 % (13) → 77 % (13) | 35 % (13) → 77 % (13) | 10 / 0 / 0 / 0 / 3 |
+| Firewall | 8 | 57 % (7) → 100 % (7) | 56 % (8) → 100 % (8) | 8 / 0 / 0 / 0 / 0 |
+| NAT | 8 | 62 % (8) → 75 % (8) | 67 % (6) → 83 % (6) | 6 / 0 / 0 / 0 / 2 |
+| IPv6 | 7 | 25 % (4) → 75 % (4) | 29 % (7) → 71 % (7) | 5 / 0 / 2 / 0 / 0 |
+| VPN | 6 | 25 % (4) → 75 % (4) | 20 % (5) → 60 % (5) | 4 / 0 / 0 / 0 / 2 |
+| DNS | 9 | 50 % (9) → 89 % (9) | 56 % (8) → 88 % (8) | 8 / 0 / 1 / 0 / 0 |
+| QoS | 3 | 33 % (3) → 100 % (3) | 33 % (3) → 100 % (3) | 3 / 0 / 0 / 0 / 0 |
+| VLAN/bridge | 3 | 17 % (3) → 67 % (3) | 25 % (2) → 100 % (2) | 2 / 0 / 0 / 0 / 1 |
+| Routing | 6 | 50 % (4) → 75 % (4) | 58 % (6) → 75 % (6) | 4 / 1 / 0 / 0 / 1 |
+| Services | 8 | 36 % (7) → 64 % (7) | 31 % (8) → 56 % (8) | 4 / 1 / 1 / 0 / 2 |
+| Monitoring | 8 | 29 % (7) → 86 % (7) | 38 % (8) → 88 % (8) | 7 / 0 / 0 / 0 / 1 |
+| Admin | 9 | 50 % (7) → 93 % (7) | 50 % (9) → 83 % (9) | 7 / 1 / 1 / 0 / 0 |
+| Diagnostics | 2 | 0 % (1) → 0 % (1) | 100 % (1) → 100 % (1) | 1 / 0 / 0 / 0 / 1 |
+| Access | 2 | 25 % (2) → 100 % (2) | 50 % (1) → 100 % (1) | 2 / 0 / 0 / 0 / 0 |
+| **All** | **109** | **42 % (95) → 84 % (95)** | **45 % (102) → 83 % (102)** | **87 / 4 / 5 / 0 / 13** |
 
-Batch 5, firewall builder (`dev/parity-4`; our count, not a judge's; nothing run on the board):
-#33 forward rules by host, port and protocol missing → built; #35 logging of drops missing →
-built (rate-limited, the page reads the journal); #36 IP sets and country blocking designed only →
-built (address lists typed, or downloaded from an HTTPS source the owner names, checked line by
-line); #38 anti-spoofing → built for every inside zone, the owner's own zones too; #44 1:1 NAT and
-SNAT designed only → built (wick-table way); #55 VPN client with policy routing and kill switch
-partial → built on wick's side (road marks, a road rule with else block, and the gatekeeper's
-"only wg0" drop; the WireGuard client itself is the tunnel job's); #77 routing by port or protocol
-designed only → built (O17); #78 multi-WAN failover stays partial: everything up to the owner's
-decision O19 (a dead upstream taken out without the owner) is there; #108 per-device internet
-hours → built (the DST drift is now said and its plan ready); #109 per-device website blocking
-designed only → built (O18, with its limits on the page).
+Over all 109 rows: 87 built (round 2: 42), 4 partial (12), 5 designed only (16), none missing
+(29), 13 not planned (10). Leaving out the not planned rows, as the judge also did: 96 % against
+DD-WRT (83 rows) and 92 % against OpenWrt (92 rows).
+
+**How honest these numbers are.** They count code, tests and pages, not a router in a home:
+none of the 50 rows batch 5 moved was run on the board (the rule: nothing runs there yet), and
+several wait for a board check before they can be trusted (O22: PPPoE on NetworkManager 1.46,
+`ipv6.method shared` receiving a prefix, dnsmasq's DNSSEC and nftset, the gatekeeper's marks and
+logs on nft 1.0.9, the pool's handover with two dnsmasq on port 67). Two rows need a program the
+board does not have yet, which their page says how to install (#84 chrony; #12 the pool's
+dnsmasq unit). A judge, not the builders, should re-score: the round-2 judge's 42 % and 45 %
+stand as the last independent measure. Against both firmwares, what wick still lacks is mostly
+what it decided not to do (13 rows, each with a reason below) and five designs.
+
+Partial (4): #5 LTE modem (USB tethering built; a modem needs ModemManager and a SIM's PIN
+guard, never tried: a wrong PIN plan undone and tried again could lock the SIM); #78 multi-WAN
+failover (everything up to taking a dead uplink out without the owner, which is the owner's
+decision O19); #88 connection watchdog (watching built; acting alone waits for O19); #99
+firmware upgrade (packages built; wickd's own update refused until releases are signed with a
+pinned key).
+
+Designed only (5), each with the reason on its page: #52 NPTv6/NAT66 (RFC 6296 is
+Experimental; with prefix delegation every device has its own address; masquerading ULA out
+would cross the gatekeeper's ULA boundary: the owner's decision D-5); #53 6in4 and 6rd (protocol
+41 cannot cross the board's double NAT, and NetworkManager has no 6rd); #62 DNS over HTTPS
+(neither dnsmasq nor systemd-resolved speaks it; a dnscrypt-proxy way is designed; DNS over TLS
+gives the same protection on the path); #82 ACME certificates (later, in hosting); #102 several
+admin users (wickd's login, not a job; a home router has one person who answers for it).
+
+Not planned (13), each with the reason on its page: #23 mesh, WDS, repeater bridge (the radio
+lists only managed and AP; one radio halves the speed; the routed Wi-Fi uplink is the
+repeater); #25 Wi-Fi MAC allow list (a MAC address is easy to copy, K-04); #28 WPS (the PIN is
+checked in two halves, about 11,000 guesses, US-CERT VU#723755; push-button lets in whoever
+presses first); #43 UPnP IGD, NAT-PMP, PCP (any device could open doors; door forwarding is
+explicit); #45 port triggering (door forwarding covers it without guessing from outbound
+traffic); #56 OpenVPN and #57 IPsec (WireGuard and Tailscale cover the VPN uses with far less
+attack surface); #74 bonding (one built-in and one USB cable port: a bond takes both and needs
+an LACP switch, IEEE 802.1AX); #80 dynamic routing (a home router has one road out per uplink);
+#85 USB storage, Samba (file sharing is not a router's job here); #87 captive portal for guests
+(the guest network is walled; a portal adds a web login without adding safety); #95 SNMP,
+collectd (the pages, the journal and remote syslog cover a home's monitoring); #107 speed test
+(it needs a third party's servers; the network doctor and the usage page cover the home's
+question).
+
+**The 53 rows whose mark changed since the judge's run** (judge's mark → now; where; the builder's record has the tests). Three of them, #38, #101 and #108, were already built in round 2's re-count; batch 5 moved the other 50 and finished #38 and #108:
+
+| # | Feature | Round 2 → now | Where (job › section) | Record |
+|---|---|---|---|---|
+| 3 | PPPoE | designed only → built | uplink › kind (the PPPoE way, `jobs/uplink/pppoe.rs`) | uplink |
+| 5 | LTE modem / USB tethering | missing → partial | uplink › tether (built), uplink › modem (designed) | uplink |
+| 6 | MAC clone | designed only → built | uplink › mac-clone | uplink |
+| 7 | WAN MTU | missing → built | uplink › mtu | uplink |
+| 8 | 802.1Q-tagged WAN | missing → built | uplink › vlan (`wick-uplink-vlan`) | uplink |
+| 9 | IPv6 on WAN (DHCPv6, PD client) | designed only → built | uplink › status; ipv6 | uplink |
+| 12 | DHCP range and lease time | partial → built | address-pool › Way (the handover to dnsmasq of its own) | lan, integration |
+| 14 | Custom DHCP options | missing → built | address-pool › options (and option 42 while the time server runs) | lan, integration |
+| 15 | Several LAN subnets with DHCP | partial → built | home-network › networks; address-pool | lan |
+| 20 | Several SSIDs (guest SSID) | designed only → built | wireless-network › guest | wifi |
+| 22 | 802.11r/k/v | missing → built | wireless-network › roaming | wifi |
+| 23 | Mesh, WDS, repeater | missing → not planned | wireless-network › mesh, wds | wifi |
+| 26 | Transmit power | missing → built | wireless-network › power | wifi |
+| 27 | Site survey | missing → built | wireless-network › scan | wifi |
+| 28 | WPS | missing → not planned | wireless-network › wps | wifi |
+| 29 | WPA-Enterprise, RADIUS | missing → built | wireless-network › enterprise | wifi |
+| 30 | DFS-aware channel choice | partial → built | wireless-network › radio (flags from `iw phy`, O21) | wifi |
+| 33 | Forward rules | missing → built | gatekeeper › rules | firewall |
+| 35 | Logging of drops | missing → built | gatekeeper › log | firewall |
+| 36 | IP sets, country blocking | designed only → built | gatekeeper › ip-sets | firewall |
+| 38 | Anti-spoofing (BCP 38) | partial → built | gatekeeper (every inside zone) | firewall |
+| 44 | 1:1 NAT, SNAT | designed only → built | address-sharing › one-to-one, snat | firewall |
+| 49 | DHCPv6 server | missing → built | ipv6 › dhcpv6 | uplink |
+| 50 | Prefix delegation downstream | designed only → built | ipv6 › delegated (the router named as the only name server) | uplink, integration |
+| 51 | IPv6 pinholes | designed only → built | door-forwarding › pinholes; the gatekeeper accepts the mark | uplink, firewall, integration |
+| 52 | NPTv6, NAT66 | missing → designed only | ipv6 › nptv6 | uplink |
+| 53 | 6in4, 6rd | missing → designed only | ipv6 › tunnels | uplink |
+| 54 | WireGuard server for phones | partial → built | tunnel (pre-shared keys; WireGuard by handover, Tailscale untouched) | names, integration |
+| 55 | VPN client, policy routing, kill switch | partial → built | gatekeeper › marks; road-rules | firewall |
+| 58 | Peer config, QR, pre-shared key | missing → built | tunnel › new end | names |
+| 61 | DNS over TLS | partial → built | name-lookup › Way (handover) | names |
+| 62 | DNS over HTTPS | missing → designed only | name-lookup › doh | names |
+| 66 | DNSSEC validation | missing → built | name-lookup | names |
+| 67 | Forced DNS redirect | missing → built | name-lookup › forced-dns | names |
+| 68 | Per-domain servers | missing → built | name-lookup › forwards | names |
+| 70 | Per-device speed limits | missing → built | traffic-shaping › per-device | services |
+| 71 | Priority classes, DSCP | missing → built | traffic-shaping › priorities | services |
+| 72 | 802.1Q VLAN interfaces | missing → built | home-network › vlans | lan |
+| 73 | Several bridges | partial → built | home-network › networks (each zoned by name, isolated by default) | lan, integration |
+| 74 | Bonding | missing → not planned | home-network › bonding | lan |
+| 77 | Routing by port or protocol | designed only → built | gatekeeper › marks; road-rules (O17) | firewall |
+| 84 | NTP server for the LAN | missing → built | time-server (new job; needs chrony) | services, integration |
+| 86 | Wake-on-LAN | designed only → built | devices › wake | services |
+| 91 | Traffic history (monthly) | designed only → built | usage › history | services |
+| 92 | Connection list | designed only → built | usage › conntrack | services |
+| 94 | Remote syslog | missing → built | system › logs | services |
+| 96 | Realtime graphs | missing → built | wickd's `/graphs` | services |
+| 98 | Factory reset | designed only → built | backup › factory-reset (proposals, never a wipe) | services |
+| 100 | SSH server and keys | missing → built | admin-access › ssh | services |
+| 101 | HTTPS admin | designed only → built | admin-access › https (round 2, A25) | round 2 |
+| 102 | Several admin users | missing → designed only | admin-access › users | services |
+| 108 | Per-device internet hours | partial → built | access-rules (round 2; the daylight-saving note, batch 5) | firewall |
+| 109 | Per-device website blocking | designed only → built | access-rules › sites (O18) | firewall |
+
+(Rows 78, 88 and 99 changed inside their mark: see "Partial" above.)
 
 The judge's ten gaps an expert would miss most
-([Top 10 gaps](judging/round2-networking.md#top-10-gaps-an-expert-would-miss-most)), each with
-what round 2 changed:
+([Top 10 gaps](judging/round2-networking.md#top-10-gaps-an-expert-would-miss-most)), after
+batch 5:
 
-1. **A second network and Wi-Fi name for guests.** Unchanged in round 2: the guest wall exists, the bridge, pool and name do not. Batch 5: the home network page makes the guest network (`guest 10.78.0.1/24`: bridge `br-guest` in shared mode, with its own pool); the Wi-Fi name is the wireless page's.
-2. **Uplink types: PPPoE, MTU, MAC clone, a provider's VLAN.** Unchanged.
-3. **IPv6 from the provider (prefix delegation, DHCPv6, pinholes).** Not built. The judge's "do NW-05 first" is done: the gatekeeper now guards IPv6 (NW-05), and public IPv6 at home is refused until its table runs (WB2-01).
-4. **VLANs on the home side (802.1Q).** Unchanged in round 2. Batch 5: built (home network › vlans); each network's bridge is zoned by name in the gatekeeper (Other zones).
-5. **Forward rules by host and port, with drop logging.** Built in batch 5 (gatekeeper › rules and › log).
-6. **DNSSEC, forced DNS, DNS over HTTPS; DNS over TLS usable on the board.** Partly: DNS over TLS no longer depends on DNS to set the clock (NW-14); it still cannot be chosen while the plain way runs (A31, O6); the rest is not built.
-7. **WireGuard that reaches home, with a pre-shared key and a phone config.** Partly: the page and the plan now say why home devices are out of reach while NetworkManager's shared table refuses them (NW-01); the key and the config are not built.
-8. **Routing by port or protocol, and a table per uplink.** Partly: each uplink has its own table and source rule (NW-09); packet marks are built in batch 5 (gatekeeper › marks, road rules `mark road N`, O17).
-9. **History and logs off the box (monthly traffic, connection list, remote syslog).** Unchanged.
-10. **Wi-Fi depth: transmit power, 802.11k/v, site survey.** Unchanged (radar channels improved, NW-07, which is not on this list).
-
-#### Batch 5, names builder (2026-12-01; our record, not a judge's)
-
-`docs/judging/batch5-names.md` has the detail and the tests. Rows of the checklist above:
-
-| # | Feature | Before | After (on the code; nothing run on the board) |
-|---|---|---|---|
-| 54 | WireGuard server for phones | partial (no PSK; WireGuard not choosable while Tailscale runs) | built: pre-shared keys; WireGuard taken over from Tailscale by a handover plan. NW-01 (home devices behind NetworkManager's shared table) is the home network's, unchanged |
-| 58 | Peer config, QR, pre-shared key | missing | built: a new end's keys made on the router, its config shown once after the password, with an SVG QR code, then removed |
-| 61 | DNS over TLS | partial (could not be chosen, O6) | built: chosen on the board by a handover plan |
-| 62 | DNS over HTTPS | missing | designed only, with the reason: neither dnsmasq nor systemd-resolved speaks it; a proxy way (dnscrypt-proxy) is designed in the guide; DNS over TLS gives the same protection on the path |
-| 66 | DNSSEC validation | missing | built: dnsmasq `dnssec` with the root's two trust anchors, or resolved `DNSSEC=yes`; waits for a set clock; the clock's time servers by address |
-| 67 | Forced DNS redirect | missing | built: `table inet wick_names`, IPv4 port 53 to the router, 853 refused on request; DNS over HTTPS cannot be caught (said) |
-| 68 | Per-domain servers | missing | built: `server=/domain/address` in both ways |
-
-**Batch 5, the LAN rows** (`docs/judging/batch5-lan.md`, not yet re-judged or run on the
-board): #12 DHCP range and lease time, partial → built in code (the handover plan from
-NetworkManager's pool to dnsmasq of its own, which chooses both; offered once the concept's
-handover seam calls it, O6); #14 custom DHCP options, missing → built (router, DNS, domain,
-NTP, TFTP server, network boot; with either way, on NetworkManager 1.46 too); #15 several LAN
-subnets with their own DHCP, partial → built (other home networks, each with NetworkManager's
-pool, shown on the address pool page, fixed addresses on any of them); #72 802.1Q VLAN
-interfaces, missing → built; #73 several bridges, partial → built; #74 bonding, missing → not
-planned (one built-in cable port and one USB port; a bond takes both and needs an LACP switch).
-
-### 3.4 Batch 5, services builder (2026-12-01)
-
-What the services builder moved on the judge's checklist (our re-count on the code, not a
-judge's; nothing was run on the board):
-
-| # | Feature | Before | After | Where |
-|---|---|---|---|---|
-| 70 | Per-device speed limits | missing | built | traffic-shaping, `table inet wick_shaping` policers |
-| 71 | Priority classes, DSCP | missing | built | CAKE `diffserv4`; DSCP rules (HTB way refuses them) |
-| 84 | NTP server for the LAN | missing | built (needs chrony installed; option 42 asked of the lan builder) | time-server (new job) |
-| 86 | Wake-on-LAN | designed only | built | devices, `wickd wake` |
-| 88 | Connection watchdog | partial | partial (recovery designed; waits for O19) | health-checks |
-| 91 | Traffic history (monthly) | designed only | built | usage, `wickd usage-snapshot` |
-| 92 | Connection list (conntrack) | designed only | built | usage, `/proc/net/nf_conntrack` |
-| 94 | Remote syslog | missing | built | system, rsyslog drop-in |
-| 96 | Realtime graphs | missing | built | wickd `/graphs` (SVG, reloads itself) |
-| 98 | Factory reset | designed only | built (as proposals, never a wipe) | backup |
-| 99 | Firmware or package upgrade | partial | partial (self-update designed, refused until signed) | software |
-| 100 | SSH server and keys | missing | built | admin-access |
-| 102 | Several admin users | missing | designed only (reason in the guide) | admin-access |
+1. **A second network and Wi-Fi name for guests.** Built: the home network makes `guest`
+   (`br-guest`, its own pool), the wireless page puts the guest Wi-Fi name in it, only behind
+   the guest wall; the gatekeeper's first start zones it.
+2. **Uplink types: PPPoE, MTU, MAC clone, a provider's VLAN.** Built (uplink); traffic shaping's
+   queues come back within a minute when a PPPoE login makes `ppp0` again.
+3. **IPv6 from the provider (prefix delegation, DHCPv6, pinholes).** Built (ipv6, door
+   forwarding, the gatekeeper's mark), to confirm on a line with IPv6.
+4. **VLANs on the home side (802.1Q).** Built (home network › vlans); each network's bridge is a
+   gatekeeper zone by name, isolated until the owner says otherwise.
+5. **Forward rules by host and port, with drop logging.** Built (gatekeeper › rules, › log).
+6. **DNSSEC, forced DNS, DNS over HTTPS; DNS over TLS usable on the board.** Built but DNS over
+   HTTPS, which is designed only with the reason.
+7. **WireGuard that reaches home, with a pre-shared key and a phone config.** Built (pre-shared
+   keys, a new end's config and QR code shown once); home devices behind NetworkManager's shared
+   table is still NW-01, said by the plan and the page.
+8. **Routing by port or protocol, and a table per uplink.** Built (marks, O17; tables, NW-09);
+   IPv6 route costs follow IPv4's.
+9. **History and logs off the box.** Built (monthly history, connection list, remote syslog).
+10. **Wi-Fi depth: transmit power, 802.11k/v, site survey.** Built.
 
 ---
 
