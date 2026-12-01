@@ -17,7 +17,8 @@ instead. That is a kill switch: the TV's traffic never slips out the normal
 way when the tunnel is down.
 
 Other programs keep rules too. The kernel has three of its own (numbers 0,
-32766, 32767), and Tailscale has five on the board (5210 to 5270). This page
+32766, 32767; for IPv6 only 0 and 32766), and Tailscale has four on the board (5210, 5230,
+5250 and 5270), the same for IPv4 and IPv6. This page
 shows them all and never touches them: wick's rules live only in their own
 range of numbers, 10000 to 19999.
 

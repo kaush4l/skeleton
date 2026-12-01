@@ -938,3 +938,22 @@ fn every_rust_block_in_the_course_is_in_its_file() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(checked >= 50, "the course quotes the code; found only {checked} lines");
 }
+
+/// The road rules chapter counts Tailscale's rules as the board's recording
+/// has them (LN-1): the rules Tailscale keeps in its own range, 5200 to 5299.
+#[test]
+fn the_road_rules_chapter_counts_tailscales_rules_on_the_board() {
+    let recording: Value = serde_json::from_str(&read("packages/router/fixtures/board/ip-rule.json")).unwrap_or(Value::Null);
+    let rules = recording
+        .as_array()
+        .map(|r| r.iter().filter(|r| r["priority"].as_u64().is_some_and(|p| (5200..5300).contains(&p))).count())
+        .unwrap_or(0);
+    assert!(rules > 0, "the board's recording has Tailscale's rules");
+    let words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+    let said = words.get(rules).copied().unwrap_or("many");
+    let chapter = read("docs/manual/road-rules.md").replace('\n', " ");
+    assert!(
+        chapter.contains(&format!("Tailscale has {said} on the board")),
+        "docs/manual/road-rules.md says \"Tailscale has {said} on the board\""
+    );
+}

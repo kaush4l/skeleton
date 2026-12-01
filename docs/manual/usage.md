@@ -117,8 +117,8 @@ only, never per device.
 - **Each connection, since it came up**: received and sent, the uplink
   marked, bridge ports shown with their bridge, and a link to **live
   speed** (row 96): wickd's own page `/graphs` draws each connection's
-  speed received and sent over the last three minutes as a picture (SVG),
-  busiest first, and reloads itself every 3 seconds (`<meta
+  speed received and sent over the last minutes as a picture (SVG),
+  busiest first, and reloads itself every 10 seconds (`<meta
   http-equiv="refresh">`, no script). Each reload reads `ip -j -s link`
   once; speed is the difference in bytes x 8 / the seconds between two
   readings. wickd keeps the last 60 readings in memory only while someone
