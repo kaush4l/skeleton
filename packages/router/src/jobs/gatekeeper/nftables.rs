@@ -64,7 +64,7 @@
 //! again, or removes the table if there was none, and sets each switch back.
 //! Every step is high impact.
 
-use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::rules::{self, Decision, Endpoint};
 use super::{
@@ -92,48 +92,82 @@ const FETCH: [&str; 7] = ["--disable", "--proto", "=https", "--tlsv1.2", "--fail
 /// A list's download file: one name in [`rules::DOWNLOADS`].
 const DOWNLOAD: &str = "/var/lib/wick-gatekeeper/*.download";
 
-/// Where the fail-closed table is written at boot before it is loaded. Not
-/// `*.nft`, so nothing loads it by accident.
-pub const FAIL_CLOSED_FILE: &str = "/etc/wick/nftables/wick_gatekeeper.fail-closed";
+/// Where the install puts the first guard (README, "Run it on the
+/// board"): a root-owned file outside every folder wick may write, so
+/// nothing wick runs as can change what the router boots with. Its text is
+/// [`FIRST_GUARD`]; `server/systemd/first-guard.nft` is the same text, and
+/// a test keeps the two equal.
+pub const FIRST_GUARD_FILE: &str = "/usr/lib/wick/first-guard.nft";
 
-/// The fail-closed table: what `wickd apply-kept` loads at boot when the
-/// gatekeeper's kept file is there but will not load (docs/standard.md
-/// B-02: the router ends blocking, not open). It does not know the owner's
-/// zones, so it lets in only what keeps the owner in and the router
+/// The first guard: the firewall every boot starts with (round-3 judging
+/// WB3-01, WB3-02; docs/standard.md B-01, B-02). `wick-first-guard.service`
+/// loads it as root with one `nft -f`, before the network, in every mode,
+/// observe mode included, and without reading anything of wick's (no
+/// settings, no helper), so a typo in `wickd.json`, a missing kept file or
+/// a helper that does not start can never leave the router open.
+/// NetworkManager waits for it, and does not start if it will not load.
+///
+/// It is this table under the same name, so the gatekeeper's own rules,
+/// once the owner keeps them, replace it in one step (at boot,
+/// `wickd apply-kept` loads the kept file over it). It does not know the
+/// owner's zones, so it lets in only what keeps the owner in and the router
 /// working: loopback, the home bridge `br-wick` (wick's own name for it)
 /// and Tailscale (`tailscale0`, and its door on any connection), replies,
 /// the router's own DHCP and DHCPv6 replies, and the ICMP and ICMPv6
-/// messages RFC 4890 says must pass. Home devices keep the internet; nothing
-/// new comes in. It has the same table's name, so the owner's next apply
-/// replaces it in one step.
-pub const FAIL_CLOSED: &str = "\
-# Written by wickd at boot (gatekeeper): the fail-closed table, because the kept gatekeeper file would not load.
-# It lets in only loopback, the home bridge br-wick and Tailscale. Fix the gatekeeper on its page, then apply.
+/// messages RFC 4890 says must pass (pings answered, rate-limited, as the
+/// gatekeeper does by default). Home devices keep the internet; nothing new
+/// comes in from the uplink, so sshd stops answering there (reach the
+/// router from home or Tailscale). Only `"without_wicks_firewall": true` in
+/// `wickd.json` takes it down at boot (`server/src/boot.rs`).
+pub const FIRST_GUARD: &str = "\
+# wick-router's first guard (gatekeeper): the firewall every boot starts with.
+# Loaded as root by wick-first-guard.service before the network; the gatekeeper's kept rules replace it.
+# It lets in only loopback, the home bridge br-wick and Tailscale. Change the gatekeeper on its page, then apply.
 table inet wick_gatekeeper
 delete table inet wick_gatekeeper
 table inet wick_gatekeeper {
 \tchain input {
 \t\ttype filter hook input priority filter; policy drop;
-\t\tiifname \"lo\" accept comment \"the router talking to itself\"
-\t\tct state invalid drop comment \"broken packets that belong to no conversation\"
-\t\tct state { established, related } accept comment \"replies to conversations already allowed\"
-\t\tiifname { \"br-wick\", \"tailscale0\" } accept comment \"fail-closed: only the home bridge and Tailscale may reach the router\"
-\t\tudp sport 67 udp dport 68 accept comment \"DHCP replies that give the router its own address\"
-\t\tip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment \"DHCPv6 replies for the router itself\"
-\t\ticmp type { destination-unreachable, time-exceeded, parameter-problem } limit rate 1000/second accept comment \"error messages IPv4 needs\"
-\t\ticmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } limit rate 1000/second accept comment \"error messages IPv6 needs (RFC 4890)\"
-\t\ticmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept comment \"neighbour discovery, from the link itself only (RFC 4861)\"
-\t\tip6 saddr fe80::/10 icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept comment \"multicast listener discovery on the link\"
-\t\tudp dport 41641 accept comment \"Tailscale's own door\"
+\t\tiifname \"lo\" accept comment \"first guard: the router talking to itself\"
+\t\tct state invalid drop comment \"first guard: broken packets that belong to no conversation\"
+\t\tct state { established, related } accept comment \"first guard: replies to conversations already allowed\"
+\t\tiifname { \"br-wick\", \"tailscale0\" } accept comment \"first guard: only the home bridge and Tailscale may reach the router\"
+\t\tudp sport 67 udp dport 68 accept comment \"first guard: DHCP replies that give the router its own address\"
+\t\tip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment \"first guard: DHCPv6 replies for the router itself\"
+\t\ticmp type { destination-unreachable, time-exceeded, parameter-problem } limit rate 1000/second accept comment \"first guard: error messages IPv4 needs\"
+\t\ticmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } limit rate 1000/second accept comment \"first guard: error messages IPv6 needs (RFC 4890)\"
+\t\ticmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept comment \"first guard: neighbour discovery, from the link itself only (RFC 4861)\"
+\t\tip6 saddr fe80::/10 icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept comment \"first guard: multicast listener discovery on the link\"
+\t\ticmp type echo-request limit rate 1000/second accept comment \"first guard: pings, rate-limited\"
+\t\ticmpv6 type echo-request limit rate 1000/second accept comment \"first guard: IPv6 pings, rate-limited (RFC 4890)\"
+\t\tudp dport 41641 accept comment \"first guard: Tailscale's own door\"
 \t}
 \tchain forward {
 \t\ttype filter hook forward priority filter; policy drop;
-\t\tct state invalid drop comment \"broken packets that belong to no conversation\"
-\t\tct state { established, related } accept comment \"replies to conversations already allowed\"
-\t\tiifname \"br-wick\" accept comment \"fail-closed: home devices keep the internet, nothing new comes in\"
+\t\tct state invalid drop comment \"first guard: broken packets that belong to no conversation\"
+\t\tct state { established, related } accept comment \"first guard: replies to conversations already allowed\"
+\t\tiifname \"br-wick\" accept comment \"first guard: home devices keep the internet, nothing new comes in\"
 \t}
 }
 ";
+
+/// `nft -f /usr/lib/wick/first-guard.nft`: put the first guard back (at
+/// boot when the kept rules cannot be used, and as the undo of the step
+/// that replaces or removes it).
+pub fn load_first_guard() -> Command {
+    Command::program("nft", &["-f", FIRST_GUARD_FILE])
+}
+
+/// Is the running gatekeeper table the first guard, not the gatekeeper's
+/// own rules? Its rules say so, comment for comment (every rule of both
+/// has one).
+pub fn is_first_guard(ruleset: &nft::Ruleset) -> bool {
+    let mut running: Vec<String> = ruleset.rules_of("inet", TABLE.name).filter_map(|r| r.comment.clone()).collect();
+    let mut first = nft::comments_in(FIRST_GUARD);
+    running.sort();
+    first.sort();
+    ruleset.has_table("inet", TABLE.name) && running == first
+}
 
 pub const WAY: WayAbout = WayAbout {
     job: "gatekeeper",
@@ -177,10 +211,9 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "nft", args: &["destroy", "table", "inet", TABLE.name] },
             "removes the gatekeeper: the router's own doors are open to the uplink again",
         ),
-        Change::high(Allow::File { path: FAIL_CLOSED_FILE }, "writes the fail-closed table, used at boot only when the kept rules will not load"),
         Change::high(
-            Allow::Program { program: "nft", args: &["-f", FAIL_CLOSED_FILE] },
-            "loads the fail-closed table at boot: only home and Tailscale reach the router until the owner fixes the gatekeeper",
+            Allow::Program { program: "nft", args: &["-f", FIRST_GUARD_FILE] },
+            "puts the first guard back (at boot when the kept rules cannot be used, or as an undo): only home and Tailscale reach the router",
         ),
         Change::high(Allow::File { path: hardening::DROP_IN }, "keeps the kernel's network safety switches for every boot"),
         Change::high(SYSCTL[0], SYSCTL_DOES),
@@ -252,11 +285,17 @@ impl Way<Gatekeeper> for Nftables {
     }
 
     fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
-        let facts = nft::see_table(&TABLE, answers);
+        let mut facts = first_guard_facts(nft::see_table(&TABLE, answers));
+        if facts.drift.is_none() {
+            if let (Some(ruleset), Some(file)) = (&facts.ruleset, &facts.file) {
+                facts.drift = chains_drift(ruleset, file);
+            }
+        }
         let mut seen = Seen {
             source: "nft -j list ruleset, ip -j addr, ip -j route, ss, and the gatekeeper's own file".into(),
             ruleset: facts.ruleset.clone(),
-            running: facts.running(),
+            running: facts.running() || facts.ruleset.as_ref().is_some_and(is_first_guard),
+            first_guard: facts.ruleset.as_ref().is_some_and(is_first_guard),
             drift: facts.drift.clone(),
             at_boot: facts.at_boot,
             notes: facts.notes.clone(),
@@ -339,8 +378,10 @@ impl Way<Gatekeeper> for Nftables {
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
         if !new.on {
-            let notice = "Only the other programs' tables guard the router now: its own doors (SSH among them) answer the uplink again.";
-            return nft::plan_unload(&TABLE, facts, "Remove the gatekeeper's table and its file", notice);
+            if seen.first_guard {
+                return Plan::new(vec![remove_first_guard()]);
+            }
+            return nft::plan_unload(&TABLE, facts, "Remove the gatekeeper's table and its file", OFF_NOTICE);
         }
         let fetch: Vec<&rules::Feed> = new.feeds.iter().filter(|f| new.fetch_lists || seen.feed(&f.name) == FeedSeen::Missing).collect();
         if !fetch.is_empty() {
@@ -348,11 +389,128 @@ impl Way<Gatekeeper> for Nftables {
         }
         let text = nft::table_text(&TABLE, "Gatekeeper", &body(new, seen));
         let notice = "New knocks are judged by the new rules at once; conversations already going on keep going. If this shuts you out, do nothing: without Keep, the old rules come back by themselves after the keep window.";
-        let mut steps =
-            nft::plan_load(&TABLE, facts, &text, "Load the gatekeeper's rules (one step, IPv4 and IPv6 together)", notice).steps;
+        let says = if seen.first_guard {
+            "Load the gatekeeper's rules in place of the first guard (one step, IPv4 and IPv6 together)"
+        } else {
+            "Load the gatekeeper's rules (one step, IPv4 and IPv6 together)"
+        };
+        let mut steps = nft::plan_load(&TABLE, facts, &text, says, notice).steps;
+        if seen.first_guard {
+            undo_to_the_first_guard(&mut steps);
+        }
         let switches = seen.hardening.as_ref().and_then(|now| hardening::step(now, seen.hardening_file.as_deref()));
         steps.extend(switches);
         Plan::new(steps)
+    }
+}
+
+/// What a person notices when the gatekeeper's table goes: the uplink
+/// reaches the router's doors and, without NetworkManager's IPv6 sharing
+/// guarding them, home devices with public IPv6 addresses (round-3 judging
+/// WB3-14); and at the next restart the first guard comes back.
+const OFF_NOTICE: &str = "Only the other programs' tables guard the router now: its own doors (SSH among them) answer the uplink again, and home devices with public IPv6 addresses can be reached from the internet. At the next restart wick's first guard goes up again, unless wickd.json says \"without_wicks_firewall\": true.";
+
+/// How the running table's chains differ from its file's, beyond the rule
+/// comments the shared check compares: a chain's hook or policy changed
+/// (`policy accept` typed in by hand), a chain added or removed, or a rule
+/// moved to another chain (round-3 judging WB3-13). `None` when they agree.
+/// A rule's body changed under its own comment is still not seen here: that
+/// needs the running rules compared statement by statement
+/// (`programs/nft.rs`, listed in the round-3 fixes record).
+pub fn chains_drift(ruleset: &nft::Ruleset, file: &str) -> Option<String> {
+    let wanted = chains_in(file);
+    let running: Vec<&nft::Chain> = ruleset.chains.iter().filter(|c| c.family == "inet" && c.table == TABLE.name).collect();
+    if running.len() != wanted.len() {
+        return Some(format!(
+            "{} runs {} chains, but its file has {}: someone changed it by hand. Applying again puts the file's chains back.",
+            TABLE.shown(),
+            running.len(),
+            wanted.len()
+        ));
+    }
+    for FileChain { name, hook, policy, comments } in &wanted {
+        let Some(chain) = running.iter().find(|c| &c.name == name) else {
+            return Some(format!("{} has no chain {name}, but its file does. Applying again puts it back.", TABLE.shown()));
+        };
+        if &chain.hook != hook || &chain.policy != policy {
+            return Some(format!(
+                "The chain {name} of {} runs with policy {}, but its file says {}: someone changed it by hand. Applying again puts the file's back.",
+                TABLE.shown(),
+                chain.policy.as_deref().unwrap_or("none"),
+                policy.as_deref().unwrap_or("none")
+            ));
+        }
+        let mut have: Vec<String> =
+            ruleset.rules_of("inet", TABLE.name).filter(|r| &r.chain == name).filter_map(|r| r.comment.clone()).collect();
+        let mut want = comments.clone();
+        have.sort();
+        want.sort();
+        if have != want {
+            return Some(format!(
+                "The chain {name} of {} holds other rules than its file: someone changed it by hand. Applying again puts the file's back.",
+                TABLE.shown()
+            ));
+        }
+    }
+    None
+}
+
+/// One chain as a table file writes it.
+struct FileChain {
+    name: String,
+    hook: Option<String>,
+    policy: Option<String>,
+    /// Its rules' comments, in order.
+    comments: Vec<String>,
+}
+
+/// The chains a table file writes: `chain input {`, its
+/// `type filter hook input priority filter; policy drop;` line, its rules.
+fn chains_in(file: &str) -> Vec<FileChain> {
+    let mut chains: Vec<FileChain> = Vec::new();
+    for line in file.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("chain ").and_then(|rest| rest.strip_suffix(" {")) {
+            chains.push(FileChain { name: name.to_string(), hook: None, policy: None, comments: Vec::new() });
+        } else if let Some(chain) = chains.last_mut() {
+            if let Some(head) = line.strip_prefix("type ") {
+                chain.hook = head.split(" hook ").nth(1).and_then(|h| h.split_whitespace().next()).map(String::from);
+                chain.policy = head.split("policy ").nth(1).map(|p| p.trim_end_matches(';').trim().to_string());
+            } else {
+                chain.comments.extend(nft::comments_in(line));
+            }
+        }
+    }
+    chains
+}
+
+/// The table facts with the first guard taken for what it is: the table
+/// runs, but it is the install's, not the gatekeeper's kept rules, so it
+/// has no file of the gatekeeper's and has not drifted. Without this the
+/// table would read as "loaded without its file" and nothing could be
+/// planned (`nft::cannot_undo`).
+fn first_guard_facts(mut facts: Facts) -> Facts {
+    if facts.ruleset.as_ref().is_some_and(is_first_guard) && facts.file.is_none() {
+        facts.loaded = nft::Loaded::Absent;
+        facts.drift = None;
+    }
+    facts
+}
+
+/// The step that takes the first guard down when the owner turns the
+/// gatekeeper off; undo puts it back.
+fn remove_first_guard() -> wick_core::Step {
+    wick_core::Step::new("Remove wick's first guard (the firewall the router booted with)")
+        .run(Command::program("nft", &["destroy", "table", "inet", TABLE.name]))
+        .undo(load_first_guard())
+        .notice(OFF_NOTICE)
+}
+
+/// When the first guard runs, undoing the load puts the first guard back,
+/// never no table at all.
+fn undo_to_the_first_guard(steps: &mut [wick_core::Step]) {
+    let loads = |c: &Command| matches!(c, Command::Run { program, args, .. } if program == "nft" && *args == ["-f", TABLE.file]);
+    for step in steps.iter_mut().filter(|s| s.commands.iter().any(loads)) {
+        step.undo = vec![load_first_guard()];
     }
 }
 
@@ -439,6 +597,11 @@ struct Machine<'a> {
     wireguard: &'a [WireGuardDoor],
     /// Every connection in a zone but the uplink: where the inside starts.
     inside: Vec<IfName>,
+    /// Where door forwarding may send a knock from the uplink: home, guest
+    /// and the owner's zones; never the tunnel or containers, so another
+    /// program's address rewriting (Docker's published ports) does not open
+    /// a way in (round-3 judging WB3-09).
+    door_targets: Vec<IfName>,
     /// The networks on those connections: traffic for them is never marked
     /// for another road.
     inside_v4: Vec<Cidr>,
@@ -460,15 +623,18 @@ impl<'a> Machine<'a> {
         let built_in = [Zone::Home, Zone::Tunnel, Zone::Guest, Zone::Containers].into_iter().flat_map(|z| z.members(s).iter().cloned());
         let inside: Vec<IfName> = built_in.chain(s.zones.iter().flat_map(|z| z.members.iter().cloned())).collect();
         let inside_names = names(&inside);
+        let door_targets: Vec<IfName> = s.home.iter().chain(&s.guest).chain(s.zones.iter().flat_map(|z| &z.members)).cloned().collect();
+        let tailnet = inside.iter().any(|i| i.as_str().starts_with("tailscale"));
         Machine {
+            door_targets,
             uplink_networks: on(&uplink_names, "inet"),
             home_v4: on(&home_names, "inet"),
             home_v6: on(&home_names, "inet6"),
             uplinks,
             admin_doors: &seen.admin_doors,
             wireguard: &seen.wireguard,
-            inside_v4: on(&inside_names, "inet"),
-            inside_v6: on(&inside_names, "inet6"),
+            inside_v4: with_the_tailnet(on(&inside_names, "inet"), tailnet, TAILNET_V4),
+            inside_v6: with_the_tailnet(on(&inside_names, "inet6"), tailnet, TAILNET_V6),
             inside,
             lists: rules::lists(s, seen),
         }
@@ -480,13 +646,31 @@ impl<'a> Machine<'a> {
     }
 }
 
-/// The inside of `table inet wick_gatekeeper`: the input, forward and
-/// prerouting chains for these settings and what the machine shows now.
+/// Tailscale's whole network (RFC 6598's shared space, and its IPv6
+/// range): behind `tailscale0` are all the owner's tailnet devices, not
+/// only the router's own address (round-3 judging NW3-18).
+const TAILNET_V4: &str = "100.64.0.0/10";
+const TAILNET_V6: &str = "fd7a:115c:a1e0::/48";
+
+/// The inside networks, with Tailscale's whole range in place of the
+/// router's own address in it, when a Tailscale connection is inside.
+fn with_the_tailnet(mut networks: Vec<Cidr>, tailnet: bool, range: &str) -> Vec<Cidr> {
+    let Some(range) = Cidr::parse(range).filter(|_| tailnet) else { return networks };
+    networks.retain(|n| !range.contains(n.address));
+    networks.push(range);
+    networks
+}
+
+/// The inside of `table inet wick_gatekeeper`: the input, forward, output
+/// and prerouting chains for these settings and what the machine shows now.
 pub fn body(s: &Settings, seen: &Seen) -> String {
     let facts = Machine::of(s, seen);
     let mut text = sets(&facts);
     text.push_str(&input(s, &facts).text());
     text.push_str(&forward(s, &facts).text());
+    if let Some(chain) = output(s, &facts) {
+        text.push_str(&chain.text());
+    }
     if let Some(chain) = prerouting(s) {
         text.push_str(&chain.text());
     }
@@ -606,6 +790,22 @@ fn blocked(c: &mut NewChain, s: &Settings, facts: &Machine, uplink: &str, both_w
     }
 }
 
+/// The router's own traffic: nothing it sends goes to a turned-away list
+/// through the uplink (round-3 judging NW3-19), as the lists' help says
+/// ("either way"). Policy accept: only the lists are turned away. `None`
+/// with no list to turn away.
+fn output(s: &Settings, facts: &Machine) -> Option<NewChain> {
+    let uplink = zone_match(s, facts, Zone::Uplink)?;
+    let mut c = NewChain::new("output", "type filter hook output priority filter; policy accept");
+    for list in &s.blocked_lists {
+        for ipv6 in [false, true].into_iter().filter(|v6| facts.has(list, *v6)) {
+            let (ip, set) = (if ipv6 { "ip6" } else { "ip" }, rules::set_name(list, ipv6));
+            c.rule(&format!("oifname {uplink} {ip} daddr @{set} drop"), &format!("the router itself sends nothing to the list {list}"));
+        }
+    }
+    (!c.is_empty()).then_some(c)
+}
+
 /// The road marks: traffic from inside that a road rule names gets its road
 /// in [`ROAD_MARK_MASK`]'s bits, before the routing decision (prerouting,
 /// priority mangle). Traffic for the router's own networks is left alone,
@@ -721,6 +921,16 @@ fn guest_input(c: &mut NewChain, guest: &str, who: &str) {
     }
 }
 
+/// More IPv6 ranges RFC 6092 REC-3 says never come from the internet, on
+/// top of the shared list ([`NEVER_FROM_THE_INTERNET_V6`]) (round-3 judging
+/// NW3-13).
+const ALSO_NEVER_FROM_THE_INTERNET_V6: &[(&str, &str)] = &[
+    ("::/96", "IPv4-compatible addresses, retired (RFC 4291)"),
+    ("2001:db8::/32", "documentation only (RFC 3849)"),
+    ("2001:10::/28", "ORCHID, retired (RFC 4843)"),
+    ("fec0::/10", "site-local, retired (RFC 3879)"),
+];
+
 /// New knocks from the uplink whose source cannot be on the internet
 /// (RFC 6890; RFC 6092 REC-3 and REC-6; docs/standard.md B-09) are dropped,
 /// in input and forward alike. Replies came before (an answer from a
@@ -737,7 +947,8 @@ fn not_from_the_internet(c: &mut NewChain, facts: &Machine, uplink: &str) {
         &format!("iifname {uplink} ip saddr {}{neighbours} meta l4proto != icmp drop", nft_list(bogons)),
         "addresses that cannot come from the internet (RFC 6890), unless from the uplink's own network",
     );
-    let mut never: Vec<String> = NEVER_FROM_THE_INTERNET_V6.iter().map(|(range, _)| range.to_string()).collect();
+    let mut never: Vec<String> =
+        NEVER_FROM_THE_INTERNET_V6.iter().chain(ALSO_NEVER_FROM_THE_INTERNET_V6).map(|(range, _)| range.to_string()).collect();
     let listed: Vec<Cidr> = never.iter().filter_map(|r| Cidr::parse(r)).collect();
     for home in &facts.home_v6 {
         if !listed.iter().any(|range| range.contains(home.address)) {
@@ -875,8 +1086,23 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
     for rule in &s.forward_rules {
         forward_rule(&mut c, s, facts, rule);
     }
-    c.rule("ct status dnat accept", "knocks that door forwarding sent to a home device");
+    if let (Some(uplink), false) = (&uplink, facts.door_targets.is_empty()) {
+        c.rule(
+            &format!("iifname {uplink} oifname {} ct status dnat accept", nft_names(&facts.door_targets)),
+            "knocks from the uplink that door forwarding sent to a device inside",
+        );
+    }
     c.rule(&format!("ct mark & {PINHOLE_MARK:#010x} == {PINHOLE_MARK:#010x} accept"), "IPv6 doors that door forwarding opened (pinholes)");
+    if let (Some(uplink), Some(home), true) = (&uplink, zone_match(s, facts, Zone::Home), s.ipsec_to_home) {
+        c.rule(
+            &format!("iifname {uplink} oifname {home} meta l4proto {{ esp, ah }} meta nfproto ipv6 accept"),
+            "IPsec (ESP and AH) to home devices' IPv6 addresses (RFC 6092 REC-21, REC-22)",
+        );
+        c.rule(
+            &format!("iifname {uplink} oifname {home} meta nfproto ipv6 udp dport {{ 500, 4500 }} accept"),
+            "IPsec key exchange (IKE, UDP 500 and 4500) to home devices' IPv6 addresses (RFC 6092 REC-24)",
+        );
+    }
     if let (Some(uplink), Some(home), true) = (&uplink, zone_match(s, facts, Zone::Home), s.answer_pings) {
         c.rule(
             &format!("iifname {uplink} oifname {home} icmpv6 type echo-request limit rate {}/second accept", s.tuning.get(&ICMP_RATE)),
@@ -974,6 +1200,107 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The board after a boot with the first guard loaded (synthetic: the
+    /// recorded ruleset plus the first guard's table, chains and rules, one
+    /// rule per comment, as `nft -j list ruleset` shows them).
+    fn with_first_guard(way: &WayAbout, look: &Look) -> Answer {
+        let answer = Simulated::new().look(way, look);
+        if look != &nft::ruleset() {
+            return answer;
+        }
+        let Answer::Text(text) = answer else { return answer };
+        let mut root: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) else { return Answer::Text(text) };
+        items.extend(running_items(FIRST_GUARD));
+        Answer::Text(root.to_string())
+    }
+
+    /// The gatekeeper's table as `nft -j list ruleset` shows it once this
+    /// file is loaded (synthetic): the table, each chain with its hook and
+    /// policy, each rule in its chain with its comment.
+    fn running_items(file: &str) -> Vec<serde_json::Value> {
+        let mut items = vec![serde_json::json!({ "table": { "family": "inet", "name": TABLE.name } })];
+        let mut chain = String::new();
+        for line in file.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix("chain ").and_then(|r| r.strip_suffix(" {")) {
+                chain = name.to_string();
+            } else if let Some(head) = line.strip_prefix("type ") {
+                let hook = head.split(" hook ").nth(1).and_then(|h| h.split_whitespace().next()).unwrap_or_default();
+                let policy = head.split("policy ").nth(1).map(|p| p.trim_end_matches(';').trim()).unwrap_or_default();
+                items.push(serde_json::json!({ "chain": { "family": "inet", "table": TABLE.name, "name": chain, "type": "filter", "hook": hook, "prio": 0, "policy": policy } }));
+            } else if let Some(comment) = nft::comments_in(line).first() {
+                items.push(serde_json::json!({ "rule": { "family": "inet", "table": TABLE.name, "chain": chain, "expr": [], "comment": comment } }));
+            }
+        }
+        items
+    }
+
+    fn adopted_with_first_guard() -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut with_first_guard);
+        concept.look(&mut with_first_guard);
+        concept
+    }
+
+    #[test]
+    fn a_chain_policy_or_a_rule_moved_by_hand_is_drift_even_with_the_same_comments() {
+        let file = "table inet wick_gatekeeper {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"lo\" accept comment \"a\"\n\t}\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t\tct state invalid drop comment \"b\"\n\t}\n}\n";
+        let running = |input_policy: &str, a_in: &str| {
+            let json = serde_json::json!({ "nftables": [
+                { "table": { "family": "inet", "name": TABLE.name } },
+                { "chain": { "family": "inet", "table": TABLE.name, "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": input_policy } },
+                { "chain": { "family": "inet", "table": TABLE.name, "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop" } },
+                { "rule": { "family": "inet", "table": TABLE.name, "chain": a_in, "expr": [], "comment": "a" } },
+                { "rule": { "family": "inet", "table": TABLE.name, "chain": "forward", "expr": [], "comment": "b" } },
+            ]});
+            nft::parse_ruleset(&json.to_string()).unwrap_or_default()
+        };
+        assert_eq!(chains_drift(&running("drop", "input"), file), None, "as kept");
+        assert!(chains_drift(&running("accept", "input"), file).is_some_and(|d| d.contains("policy accept")), "policy typed in by hand");
+        assert!(chains_drift(&running("drop", "forward"), file).is_some(), "a rule moved to another chain");
+        assert_eq!(nft::drift(&running("accept", "input"), &TABLE, Some(file)), None, "the shared check sees comments only");
+    }
+
+    #[test]
+    fn the_first_guard_is_seen_as_wicks_guard_so_the_settings_start_on() {
+        let concept = adopted_with_first_guard();
+        assert!(concept.settings().contains("\"on\": true"), "{}", concept.settings());
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("wick's first guard runs"), "{page}");
+        assert!(!page.contains("changed by hand"), "the first guard is not drift: {page}");
+        let mut ruleset = String::new();
+        if let Answer::Text(text) = with_first_guard(&WAY, &nft::ruleset()) {
+            ruleset = text;
+        }
+        let parsed = nft::parse_ruleset(&ruleset).unwrap_or_default();
+        assert!(is_first_guard(&parsed) && crate::firewall::guards_inbound(&parsed), "the server's guard check counts it");
+    }
+
+    #[test]
+    fn applying_over_the_first_guard_loads_the_gatekeepers_rules_and_undo_brings_the_first_guard_back() {
+        let proposal = propose(&adopted_with_first_guard(), &[]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = &proposal.plan().steps;
+        let load = steps.iter().find(|s| s.says.contains("in place of the first guard")).unwrap_or_else(|| panic!("{steps:#?}"));
+        assert_eq!(load.undo.iter().map(Command::shown).collect::<Vec<_>>(), ["nft -f /usr/lib/wick/first-guard.nft"]);
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn turning_the_gatekeeper_off_takes_the_first_guard_down_and_says_it_comes_back_at_boot() {
+        let proposal = propose(&adopted_with_first_guard(), &[("on", "off")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = &proposal.plan().steps;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].commands[0].shown(), "nft destroy table inet wick_gatekeeper");
+        assert_eq!(steps[0].undo[0].shown(), "nft -f /usr/lib/wick/first-guard.nft");
+        let notice = steps[0].notice.clone().unwrap_or_default();
+        assert!(notice.contains("without_wicks_firewall") && notice.contains("public IPv6"), "{notice}");
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
     #[test]
     fn the_board_adopts_the_gatekeeper_off_with_its_zones() {
         let concept = adopted();
@@ -1026,8 +1353,8 @@ mod tests {
         let new_from_uplink: Vec<&str> =
             text.lines().filter(|l| l.contains("iifname \"wlx020000000a90\" oifname") && l.contains(" accept ")).collect();
         assert!(
-            new_from_uplink.iter().all(|l| l.contains("icmpv6 type echo-request limit rate")),
-            "only IPv6 pings pass: {new_from_uplink:?}"
+            new_from_uplink.iter().all(|l| l.contains("icmpv6 type echo-request limit rate") || allowed_in_from_the_uplink(l)),
+            "only IPv6 pings, IPsec to home IPv6 and doors door forwarding opened pass: {new_from_uplink:?}"
         );
         assert!(nft::comments_in(&text).len() == text.matches(" comment \"").count(), "every rule says why");
     }
@@ -1051,7 +1378,48 @@ mod tests {
         let forward = text.split("chain forward").nth(1).unwrap_or_default();
         let new_in: Vec<&str> =
             forward.lines().filter(|l| l.contains("iifname \"wlx020000000a90\" oifname") && l.contains(" accept ")).collect();
-        assert!(new_in.iter().all(|l| l.contains("icmpv6 type echo-request")), "nothing new but IPv6 pings is forwarded: {new_in:?}");
+        assert!(
+            new_in.iter().all(|l| l.contains("icmpv6 type echo-request") || allowed_in_from_the_uplink(l)),
+            "nothing new but IPv6 pings, IPsec to home IPv6 and forwarded doors: {new_in:?}"
+        );
+    }
+
+    /// What may come in new from the uplink and pass through besides pings:
+    /// a door door forwarding opened (address rewritten, to the inside
+    /// only), and IPsec to home devices' IPv6 addresses (RFC 6092).
+    fn allowed_in_from_the_uplink(line: &str) -> bool {
+        line.contains("oifname \"br-wick\" ct status dnat accept")
+            || (line.contains("meta nfproto ipv6") && (line.contains("{ esp, ah }") || line.contains("udp dport { 500, 4500 }")))
+    }
+
+    #[test]
+    fn only_door_forwarding_from_the_uplink_to_the_inside_passes_as_rewritten() {
+        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let dnat: Vec<&str> = text.lines().filter(|l| l.contains("ct status dnat")).collect();
+        assert_eq!(dnat.len(), 1, "{dnat:?}");
+        assert!(dnat[0].contains("iifname \"wlx020000000a90\" oifname \"br-wick\" ct status dnat accept"), "{dnat:?}");
+        assert!(
+            !dnat[0].contains("docker0") && !dnat[0].contains("tailscale0"),
+            "not containers' published doors, not the tunnel (WB3-09)"
+        );
+    }
+
+    #[test]
+    fn ipsec_reaches_home_ipv6_by_default_and_the_owner_can_turn_it_off() {
+        let on = file_of(&propose(&adopted(), &[("on", "on")]));
+        assert!(on.contains("meta l4proto { esp, ah } meta nfproto ipv6 accept") && on.contains("udp dport { 500, 4500 } accept"), "{on}");
+        let off = file_of(&propose(&adopted(), &[("on", "on"), ("ipsec_to_home", "off")]));
+        assert!(!off.contains("esp, ah") && !off.contains("500, 4500"), "{off}");
+    }
+
+    #[test]
+    fn a_turned_away_list_also_stops_what_the_router_itself_sends() {
+        let text = file_of(&propose(&adopted(), &[("on", "on"), ("address_lists", "bad 203.0.113.0/24"), ("blocked_lists", "bad")]));
+        let output = text.split("chain output").nth(1).unwrap_or_default();
+        assert!(output.contains("policy accept;"), "{text}");
+        assert!(output.contains("oifname \"wlx020000000a90\" ip daddr @list_bad_v4 drop"), "{text}");
+        let none = file_of(&propose(&adopted(), &[("on", "on")]));
+        assert!(!none.contains("chain output"), "no list, no output chain");
     }
 
     /// The tunnel job's WireGuard profile, as NetworkManager lists it
@@ -1155,7 +1523,9 @@ mod tests {
         assert!(text.contains(
             "iifname \"wlx020000000a90\" ip saddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } ip saddr != 192.168.8.0/22 meta l4proto != icmp drop"
         ), "{text}");
-        assert!(text.contains("iifname \"wlx020000000a90\" ip6 saddr { ::1/128, ::ffff:0:0/96, fc00::/7, ff00::/8 } drop"));
+        assert!(text.contains(
+            "iifname \"wlx020000000a90\" ip6 saddr { ::1/128, ::ffff:0:0/96, fc00::/7, ff00::/8, ::/96, 2001:db8::/32, 2001:10::/28, fec0::/10 } drop"
+        ), "RFC 6092 REC-3 in full (NW3-13): {text}");
         let replies = text.find("ct state { established, related } accept").unwrap_or(usize::MAX);
         assert!(replies < text.find("ip saddr { 0.0.0.0/8").unwrap_or(0), "a reply from a private name server is still a reply");
     }
@@ -1244,14 +1614,18 @@ mod tests {
     }
 
     #[test]
-    fn the_fail_closed_table_keeps_home_and_tailscale_in_and_everyone_else_out() {
-        assert!(FAIL_CLOSED.contains("table inet wick_gatekeeper\ndelete table inet wick_gatekeeper\ntable inet wick_gatekeeper {"));
-        assert_eq!(FAIL_CLOSED.matches("policy drop;").count(), 2, "input and forward drop what no rule takes");
-        assert!(FAIL_CLOSED.contains("iifname { \"br-wick\", \"tailscale0\" } accept"));
-        assert!(FAIL_CLOSED.contains("udp sport 67 udp dport 68 accept") && FAIL_CLOSED.contains("packet-too-big"));
-        let rules = FAIL_CLOSED.lines().filter(|l| l.starts_with("\t\t") && !l.contains("type filter")).count();
-        assert_eq!(nft::comments_in(FAIL_CLOSED).len(), rules, "every rule says why");
-        assert!(!FAIL_CLOSED.contains("oifname"), "nothing new is forwarded to anyone but from home");
+    fn the_first_guard_keeps_home_and_tailscale_in_and_everyone_else_out() {
+        assert!(FIRST_GUARD.contains("table inet wick_gatekeeper\ndelete table inet wick_gatekeeper\ntable inet wick_gatekeeper {"));
+        assert_eq!(FIRST_GUARD.matches("policy drop;").count(), 2, "input and forward drop what no rule takes");
+        assert!(FIRST_GUARD.contains("iifname { \"br-wick\", \"tailscale0\" } accept"));
+        assert!(FIRST_GUARD.contains("udp sport 67 udp dport 68 accept") && FIRST_GUARD.contains("packet-too-big"));
+        assert!(FIRST_GUARD.contains("udp dport 41641 accept"), "Tailscale's own door, so the tunnel still reaches the router");
+        let rules = FIRST_GUARD.lines().filter(|l| l.starts_with("\t\t") && !l.contains("type filter")).count();
+        let comments = nft::comments_in(FIRST_GUARD);
+        assert_eq!(comments.len(), rules, "every rule says why");
+        assert!(comments.iter().all(|c| c.starts_with("first guard: ") && c.len() <= nft::LONGEST_COMMENT), "{comments:#?}");
+        assert!(!FIRST_GUARD.contains("oifname"), "nothing new is forwarded to anyone but from home");
+        assert!(!FIRST_GUARD.contains("tcp dport"), "no door is open to the uplink, SSH's included");
     }
 
     /// The board with Ubuntu's old advice in its boot file (synthetic).
@@ -1271,11 +1645,9 @@ mod tests {
         concept.look(&mut with_flushing_boot_file);
         let page = concept.page().labels().join("\n");
         assert!(page.contains("a reload of nftables.service later wipes NetworkManager's sharing table"), "{page}");
-        assert!(adopted()
-            .page()
-            .labels()
-            .join("\n")
-            .contains("wick-apply-kept.service loads this table from its kept file before the network"));
+        assert!(adopted().page().labels().join("\n").contains(
+            "wick-first-guard.service loads wick's first guard, then wick-apply-kept.service loads this table from its kept file"
+        ));
     }
 
     #[test]
@@ -1318,17 +1690,12 @@ mod tests {
                 return Answer::Text(file.to_string());
             }
             if look == &nft::ruleset() {
-                let rules: Vec<String> = nft::comments_in(file)
-                    .iter()
-                    .map(|c| format!(r#"{{"rule": {{"family": "inet", "table": "wick_gatekeeper", "chain": "input", "expr": [{{"accept": null}}], "comment": "{c}"}}}}"#))
-                    .collect();
-                let board = include_str!("../../../fixtures/board/nft-ruleset.json").trim_end().trim_end_matches("]}");
-                let mut text = format!("{board},\n{{\"table\": {{\"family\": \"inet\", \"name\": \"wick_gatekeeper\"}}}}");
-                for rule in rules {
-                    text.push_str(",\n");
-                    text.push_str(&rule);
+                let mut root: serde_json::Value =
+                    serde_json::from_str(include_str!("../../../fixtures/board/nft-ruleset.json")).unwrap_or_default();
+                if let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) {
+                    items.extend(running_items(file));
                 }
-                return Answer::Text(text + "\n]}\n");
+                return Answer::Text(root.to_string());
             }
             Simulated::new().look(way, look)
         }
@@ -1417,11 +1784,14 @@ mod tests {
             &[("on", "on"), ("mark_rules", "games home udp 3074-3076 road 2\ntv 10.77.0.50 any - road 1 only wg0")],
         ));
         let marks = text.split("chain marks").nth(1).unwrap_or_default();
-        let inside = "{ 100.64.0.10/32, 172.17.0.0/16, 172.19.0.0/16, 172.18.0.0/16, 10.77.0.0/24 }";
+        let inside = "{ 172.17.0.0/16, 172.19.0.0/16, 172.18.0.0/16, 10.77.0.0/24, 100.64.0.0/10 }";
         assert!(marks.contains(&format!(
             "iifname \"br-wick\" ip daddr != {inside} udp dport 3074-3076 meta mark set meta mark & 0xf8ffffff | 0x02000000 comment \"road 2 for games: udp 3074-3076\""
         )), "the router's own networks (home, tunnel, containers) are never marked away: {marks}");
-        assert!(marks.contains("iifname \"br-wick\" ip6 daddr != fd7a:115c:a1e0::10/128 udp dport 3074-3076 meta mark set"), "{marks}");
+        assert!(
+            marks.contains("iifname \"br-wick\" ip6 daddr != fd7a:115c:a1e0::/48 udp dport 3074-3076 meta mark set"),
+            "the whole tailnet, not the router's own address (NW3-18): {marks}"
+        );
         assert!(
             marks.contains(&format!("ip saddr 10.77.0.50 ip daddr != {inside} meta mark set meta mark & 0xf8ffffff | 0x01000000")),
             "{marks}"

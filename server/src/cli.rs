@@ -9,7 +9,7 @@
 //! wickd apply-kept [--stage before-network|after-network] [--settings DIR]
 //!       [--machine linux|simulated] [--mode observe|apply] [--helper SOCKET]
 //!                                     put back, once at boot, what the owner kept
-//! wickd helper [--settings DIR] [--socket PATH] [--group NAME] [--state DIR]
+//! wickd helper [--socket PATH] [--group NAME] [--state DIR] [--set KEY=VALUE]...
 //!                                     the root helper: runs what the ways declared,
 //!                                     for wickd, over a Unix socket (helper.rs)
 //! wickd wake MAC BROADCAST            send one Wake-on-LAN packet (a plan's step)
@@ -51,6 +51,12 @@ pub enum Command {
     ApplyKept(Serve, Stage),
     /// Serve as the root helper (`helper.rs`).
     Helper(crate::helper::Options),
+    /// Erase wick's own stores, after the owner types the word
+    /// (`reset.rs`): the next start is a first start.
+    Reset {
+        settings: Option<PathBuf>,
+        state: Option<PathBuf>,
+    },
     /// Send one Wake-on-LAN packet: the devices job's plan step
     /// (`wick_router::programs::wickd::send_wake`).
     Wake {
@@ -118,12 +124,25 @@ wickd: router software you can read.
               planned again from kept settings (wick-apply-kept-network.service)
       Without --stage: both, firewall first (a run by hand).
 
-  wickd helper [--settings DIR] [--socket PATH] [--group NAME] [--state DIR]
+  wickd helper [--socket PATH] [--group NAME] [--state DIR] [--set KEY=VALUE]...
       The root helper (run as root, by wick-helper.service): listen on PATH
       (default /run/wick/helper.sock, mode 0660, group NAME, default wick)
       and run, for wickd, only the programs and files the ways declare,
-      journaled in DIR (default /var/lib/wick-helper). wickd uses it when
-      wickd.json says \"helper\": \"/run/wick/helper.sock\".
+      journaled in DIR (default /var/lib/wick-helper). It reads no file of
+      wick's: --set changes one of its own limits (command_time_limit_seconds,
+      answer_limit_kib, request_timeout_seconds, helper_requests_at_once,
+      journal_most_kib, journal_files_kept, journal_keep_days). wickd uses
+      it when wickd.json says \"helper\": \"/run/wick/helper.sock\".
+
+  wickd reset [--settings DIR] [--state DIR]
+      The factory reset that erases (reset.rs): asks you to type \"erase\",
+      then removes wick's own stores: wickd.json (the admin password, the
+      agents' tokens), every job's settings, the kept firewall tables, the
+      journal and its key, the backups, the usage history, the TLS key.
+      The next start is a first start. Stop wickd first; run it as root
+      (sudo), since some of these files were written by the root helper.
+      Defaults: /etc/wick and the state folder wickd.json names, else
+      /var/lib/wick.
 
   wickd wake MAC BROADCAST
       Send one Wake-on-LAN packet for the device MAC to the home network's
@@ -152,6 +171,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("--version") | Some("-V") | Some("version") if args.len() == 1 => return Ok(Command::Version),
         Some("wake") => return wake(&args[1..]),
         Some("usage-snapshot") => return usage_snapshot(&args[1..]),
+        Some("reset") => return reset(&args[1..]),
         _ => None,
     };
     let mut serve = Serve { settings: None, listen: Vec::new(), machine: MachineKind::Linux, mode: None, helper: None, dev: false };
@@ -223,6 +243,21 @@ fn usage_snapshot(words: &[String]) -> Result<Command, String> {
     }
 }
 
+/// `wickd reset [--settings DIR] [--state DIR]`.
+fn reset(words: &[String]) -> Result<Command, String> {
+    let (mut settings, mut state) = (None, None);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let mut value = |name: &str| words.next().map(PathBuf::from).ok_or_else(|| format!("{name} needs a value after it."));
+        match word.as_str() {
+            "--settings" => settings = Some(value("--settings")?),
+            "--state" => state = Some(value("--state")?),
+            other => return Err(format!("I do not know \"{other}\" for wickd reset. Try wickd --help.")),
+        }
+    }
+    Ok(Command::Reset { settings, state })
+}
+
 /// `wickd helper`'s flags.
 fn helper(words: Vec<String>) -> Result<Command, String> {
     let mut options = crate::helper::Options::default();
@@ -230,8 +265,8 @@ fn helper(words: Vec<String>) -> Result<Command, String> {
     while let Some(word) = words.next() {
         let mut value = |name: &str| words.next().ok_or_else(|| format!("{name} needs a value after it."));
         match word.as_str() {
-            "--settings" => options.settings = PathBuf::from(value("--settings")?),
             "--socket" => options.socket = PathBuf::from(value("--socket")?),
+            "--set" => options.set(&value("--set")?)?,
             "--group" => options.group = value("--group")?,
             "--state" => options.state = PathBuf::from(value("--state")?),
             other => return Err(format!("I do not know \"{other}\" for wickd helper. Try wickd --help.")),
@@ -284,6 +319,15 @@ mod tests {
         let Ok(Command::Helper(options)) = parsed else { panic!("{parsed:?}") };
         assert_eq!((options.socket.to_str(), options.group.as_str()), (Some("/run/wick/h.sock"), "wick"));
         assert!(parse(&words("helper --listen 127.0.0.1:1")).is_err(), "it serves no pages");
+        assert!(parse(&words("helper --settings /etc/wick")).is_err(), "it reads no settings folder");
+        assert_eq!(
+            parse(&words("reset --settings /etc/wick --state /var/lib/wick")),
+            Ok(Command::Reset { settings: Some("/etc/wick".into()), state: Some("/var/lib/wick".into()) })
+        );
+        assert!(parse(&words("reset --yes")).is_err(), "no way round typing the word");
+        let parsed = parse(&words("helper --set helper_requests_at_once=4"));
+        assert!(matches!(&parsed, Ok(Command::Helper(o)) if o.tuning.get(&crate::helper::AT_ONCE) == 4), "{parsed:?}");
+        assert!(parse(&words("helper --set helper_requests_at_once=1000")).is_err(), "out of range");
     }
 
     #[test]

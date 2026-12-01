@@ -1,0 +1,64 @@
+# wick's first guard: the firewall every boot starts with (round-3 judging
+# WB3-01, WB3-02; docs/standard.md B-01, B-02). One nft -f, as root, of a
+# root-owned file the install put in /usr/lib/wick (the same text as the
+# gatekeeper's FIRST_GUARD, packages/router/src/jobs/gatekeeper/nftables.rs;
+# a test keeps first-guard.nft equal to it). It reads nothing of wick's: no
+# wickd.json, no settings, no helper. So a typo in wickd.json, a missing or
+# broken kept file, observe mode or a root helper that will not start can
+# never leave the router open: nothing new comes in from the uplink, and
+# only loopback, the home bridge br-wick and Tailscale reach the router.
+#
+# Then wick-apply-kept.service loads the gatekeeper's kept rules over it
+# (same table, one step), or leaves it when there are none; only
+# "without_wicks_firewall": true in wickd.json takes it down
+# (server/src/boot.rs).
+#
+# NetworkManager requires this unit (the drop-in
+# NetworkManager.service.d/wick-first-guard.conf): if the first guard will
+# not load, the network does not come up at all, and the console is the
+# way back in. Install (once, as root; README, "Run it on the board"):
+#   install -d -m 0755 /usr/lib/wick
+#   install -m 0644 first-guard.nft /usr/lib/wick/first-guard.nft
+#   install -D -m 0644 NetworkManager.service.d/wick-first-guard.conf /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf
+#   cp wick-first-guard.service /etc/systemd/system/ && systemctl enable wick-first-guard.service
+# Not yet tried on the board (rule: nothing here runs there yet).
+[Unit]
+Description=wick-router: the first guard, the firewall every boot starts with
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target wick-apply-kept.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+# Stays "active" once loaded, so a later start of NetworkManager (which
+# requires this unit) does not load it again over the owner's kept rules.
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/lib/wick/first-guard.nft
+# Loading one small file takes a moment; a stuck nft must not hold the
+# boot (NetworkManager then does not start: closed, not open).
+TimeoutStartSec=30
+# Root, but only the power to change firewall tables (netlink).
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=sysinit.target

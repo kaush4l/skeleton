@@ -153,7 +153,9 @@ devices behind it. Expert: the `iifname`/`oifname` of the counting rules.
 
 On: the page lists every conversation passing the router now, which device
 talks to which address and door. Personal, so off by default; nothing is
-stored, and showing it runs nothing.
+stored, and showing it runs nothing. It is an advanced setting, so changing
+it is high impact: an agent may propose it, but it waits for your approval
+(round-3 judging WB3-08), and only then does an agent's look see the list.
 
 ### Add the counters to the history now
 

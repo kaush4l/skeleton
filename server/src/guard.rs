@@ -1477,6 +1477,19 @@ mod tests {
         assert_eq!(g.admit(&Method::GET, "/login", "", &h, None, [10, 77, 0, 5].into()), Err(FOREIGN_HOST));
     }
 
+    /// Round-3 judging BB3-01: `localhost` is a name only for a wickd that
+    /// listens on loopback; one that listens only on a home address
+    /// refuses it, even from this machine.
+    #[test]
+    fn localhost_is_refused_when_wickd_listens_only_beyond_loopback() {
+        let home: Vec<SocketAddr> = vec![SocketAddr::from(([10, 77, 0, 1], 8088))];
+        let g = Guard::new(&home, &[], None, Vec::new(), false, limits()).unwrap_or_else(|e| panic!("{e}"));
+        let local = headers(&[("host", "localhost:8088")]);
+        assert_eq!(g.admit(&Method::GET, "/login", "", &local, None, HERE), Err(FOREIGN_HOST));
+        let own = headers(&[("host", "10.77.0.1:8088")]);
+        assert!(g.admit(&Method::GET, "/login", "", &own, None, [10, 77, 0, 5].into()).is_ok());
+    }
+
     #[test]
     fn a_known_token_still_works_from_an_address_paused_by_wrong_ones() {
         let g = guard(false);

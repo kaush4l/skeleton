@@ -112,11 +112,19 @@ rules (`docs/standard.md` A-05).
   some of them (Linux resets some per-connection values when forwarding
   changes) is to be verified on the board.
 - **Door forwarding.** Forwarded doors are DNAT rules in another table
-  (`wick_doors`). The gatekeeper accepts `ct status dnat` in forward, so those
-  knocks pass; so do ports Docker publishes with its own DNAT. Nothing else
-  new from the uplink passes, except IPv6 pings to home devices when pings
-  are answered (rate-limited; RFC 4890 §4.3.1 says transit echo requests must
-  not be dropped).
+  (`wick_doors`). The gatekeeper accepts `ct status dnat` in forward only
+  from the uplink to home, guest and your own zones
+  (`iifname <uplink> oifname <those> ct status dnat accept`), so those
+  knocks pass, while another program's address rewriting (ports Docker
+  publishes, a tunnel's) does not open a way in from the uplink or between
+  zones (round-3 judging WB3-09). Nothing else new from the uplink passes,
+  except IPv6 pings to home devices when pings are answered (rate-limited;
+  RFC 4890 §4.3.1 says transit echo requests must not be dropped) and IPsec
+  to home devices' IPv6 addresses unless you turn it off (below).
+- **REC-3 in full.** Besides loopback, IPv4-mapped, unique local and
+  multicast addresses, IPv6 sources from the uplink in `::/96`,
+  `2001:db8::/32` (documentation), `2001:10::/28` (ORCHID) and `fec0::/10`
+  (site-local) are dropped too (round-3 judging NW3-13).
 - **Other tables.** Every base chain on a hook runs. An `accept` in one table
   does not stop a `drop` in another: a packet must get past all of them.
   NetworkManager's shared mode, Docker and Tailscale keep tables of their own
@@ -143,7 +151,10 @@ door), so no typed word can become a rule of its own:
   `mangle` (-150, before the routing decision), sets a road mark 1 to 7 in
   the bits `0x07000000` (`meta mark set meta mark & 0xf8ffffff | 0x02000000`
   for road 2), leaving every other bit (Tailscale's `0x00ff0000`) alone.
-  Traffic for the router's own networks is never marked. On the Road rules
+  Traffic for the router's own networks is never marked; with Tailscale
+  inside, that is the whole tailnet (`100.64.0.0/10`,
+  `fd7a:115c:a1e0::/48`), not only the router's own address in it (round-3
+  judging NW3-18). On the Road rules
   page, `mark road 2` picks the road map (architecture O17). `only wg0` adds
   a kill switch in `forward`, before replies:
   `meta mark & 0x07000000 == 0x02000000 oifname != "wg0" drop`.
@@ -195,8 +206,10 @@ root.
   drop-in.
 - Writes: `/etc/wick/nftables/wick_gatekeeper.check` (a scratch copy),
   `/etc/wick/nftables/wick_gatekeeper.nft`, and
-  `/etc/sysctl.d/90-wick-gatekeeper.conf`; at boot, only when the kept file
-  will not load, `/etc/wick/nftables/wick_gatekeeper.fail-closed`.
+  `/etc/sysctl.d/90-wick-gatekeeper.conf`. It never writes the first guard
+  (`/usr/lib/wick/first-guard.nft`, root's, put there at install): it only
+  loads it again (`nft -f`), at boot when the kept rules cannot be used and
+  as the undo of a step that replaced or removed it.
 - Also reads: `journalctl -k -o json --no-pager -n 200` (the kernel's
   lines, for the logged drops; it needs the `systemd-journal` or `adm`
   group) and each downloaded list's file.
@@ -209,38 +222,59 @@ root.
 ### At boot
 
 The kernel forgets every table at a restart, so wick puts its own back
-before anything can reach the router. Four units start in this order
+before anything can reach the router. Five units start in this order
 (README, "Run it on the board"; `server/systemd/`):
 
-1. `wick-helper.service`: the root helper (`wickd helper`), the only part of
+1. `wick-first-guard.service`: **wick's first guard**, the firewall every
+   boot starts with. As root, one `nft -f /usr/lib/wick/first-guard.nft`,
+   before the network, in every mode (observe mode too), reading nothing of
+   wick's: no `wickd.json`, no settings, no helper. NetworkManager requires
+   it (`NetworkManager.service.d/wick-first-guard.conf`): no first guard, no
+   network.
+2. `wick-helper.service`: the root helper (`wickd helper`), the only part of
    wick-router with root's powers. It starts before the network
    (`Before=network-pre.target`, no default dependencies) and tells systemd
    it is ready once its socket `/run/wick/helper.sock` listens
    (`Type=notify`).
-2. `wick-apply-kept.service`:
+3. `wick-apply-kept.service`:
    `wickd apply-kept --stage before-network --helper /run/wick/helper.sock`,
    as the user `wick`, before the network comes up
-   (`Before=network-pre.target`, `Wants=network-pre.target`). In apply mode
-   it loads this table first, from the file you kept, then every other wick
-   table, each from its own kept file with one `nft -f`, never planned
-   again. One table that will not load does not stop the others.
-3. `wick-apply-kept-network.service`: `--stage after-network`, once the
+   (`Before=network-pre.target`, `Wants=network-pre.target`). It loads this
+   table first, from the file you kept, over the first guard (one step, the
+   same table), in every mode; then, in apply mode, every other wick table,
+   each from its own kept file with one `nft -f`, never planned again. One
+   table that will not load does not stop the others.
+4. `wick-apply-kept-network.service`: `--stage after-network`, once the
    network is up, puts back the rest the kernel forgot (roads, road rules,
-   queues, the access point), planned from the settings you kept.
-4. `wickd.service`: the pages, the API and MCP, as `wick`.
+   queues, the access point), planned from the settings you kept, in apply
+   mode.
+5. `wickd.service`: the pages, the API and MCP, as `wick`.
 
-NetworkManager, and so forwarding and every connection, starts only after
-step 2, so the router is never up without its firewall (B-02). If this
-table's kept file is there but will not load, or the gatekeeper's own
-settings file (`/etc/wick/gatekeeper.json`) cannot be read, a **fail-closed
-table** is loaded in its place, under the same name: only loopback, the home
-bridge `br-wick` and Tailscale (`tailscale0`, and its door) reach the
-router, the router still gets its own DHCP and DHCPv6 replies and the ICMP
-and ICMPv6 messages it needs, home devices keep the internet, and nothing
-new comes in. The journal says why. Fix the gatekeeper on this page and
-apply: the fail-closed table is replaced in one step. A gatekeeper that was
-never turned on is said plainly in the journal, and nothing is loaded for
-it.
+**The first guard** is this table under its own name, `table inet
+wick_gatekeeper`, with input and forward dropping what no rule lets in:
+only loopback, the home bridge `br-wick` and Tailscale (`tailscale0`, and
+its door 41641 on any connection) reach the router; the router still gets
+its own DHCP and DHCPv6 replies, the ICMP and ICMPv6 messages RFC 4890 says
+must pass, and pings (rate-limited, as this page's default); home devices
+keep the internet; nothing new comes in from the uplink, so **sshd stops
+answering there**. It knows none of your zones: guests, other home
+networks and open doors get nothing until you apply this page.
+
+It stays (and is loaded again, to be sure) when this table has no kept file,
+its kept file will not load, or the gatekeeper's own settings file
+(`/etc/wick/gatekeeper.json`) cannot be read; the journal says why. A typo
+in `wickd.json`, or a helper that does not start, stops step 3 before it
+runs anything: the first guard is already up. Only `"without_wicks_firewall":
+true` in `wickd.json`, with no kept file for this table, takes the first
+guard down at boot.
+
+On this page the first guard shows as "wick's first guard runs", the
+gatekeeper's settings start on, and the plan "Load the gatekeeper's rules
+in place of the first guard" loads your rules; its undo puts the first
+guard back, never no table at all. Apply and keep it, and your rules come
+back at every boot instead. Turning the gatekeeper off removes whichever
+table runs, until the next boot, when the first guard goes up again (unless
+`without_wicks_firewall`).
 
 **Apply mode waits for this table.** In apply mode, a high-impact plan of
 any other job (and of an agent, a schedule or the boot stage alike) waits
@@ -306,8 +340,11 @@ planned.
 
 ### Gatekeeper on
 
-On loads `table inet wick_gatekeeper`; off removes it. Off is how the job
-starts on a router where it was never on, so the first start changes nothing.
+On loads `table inet wick_gatekeeper`; off removes it (the first guard
+too, until the next boot). On a router installed with the first guard, on
+is how the job starts: the first guard runs under this table's name, and
+the first plan loads this page's rules in its place. Without the first
+guard installed, nothing of wick's runs, and the job starts off.
 
 ### Home connections
 
@@ -357,8 +394,9 @@ may go on to the uplink only. Expert: zone guest (A-06).
 
 Docker's networks: `docker0` and its `br-` bridges. Containers may reach the
 internet and each other, never the router or the home. Docker's own tables
-decide the rest; doors Docker publishes pass as `ct status dnat`. The first
-start puts here the connections Docker's tables name.
+decide the rest; doors Docker publishes do not pass from the uplink (open a
+door with door forwarding instead). The first start puts here the
+connections Docker's tables name.
 
 ### Doors open to the internet
 
@@ -373,6 +411,16 @@ are refused. Expert: input accept on the uplink zone.
 On: the router answers echo requests (ping) on the uplink, rate-limited. It
 helps tell whether the line works and costs nothing. Expert: ICMP and ICMPv6
 echo-request accept.
+
+### Let IPsec reach home devices over IPv6
+
+On (the default): a home device with its own IPv6 address can take an IPsec
+VPN connection from outside: ESP and AH, and the key exchange (IKE, UDP 500
+and 4500), pass from the uplink to the home zone over IPv6, as RFC 6092 asks
+of a home router (REC-21 to REC-24; OpenWrt ships the same rules). Off: only
+the doors you open pass. IPv4 needs a forwarded door, as always. Expert:
+`iifname <uplink> oifname <home> meta l4proto { esp, ah } meta nfproto ipv6
+accept`, and `udp dport { 500, 4500 }`.
 
 ### Tunnel devices may reach home devices
 
@@ -490,9 +538,11 @@ At most 64.
 ### Lists to turn away
 
 Names of address lists, separated by spaces: their addresses are dropped
-through the uplink both ways. A list that holds one of the router's own
-networks, or the address of someone talking to an admin door now, is
-refused.
+through the uplink both ways, for devices passing through and for the
+router itself (an `output` chain, policy accept, that drops only what goes
+to these lists; round-3 judging NW3-19). A list that holds one of the
+router's own networks, or the address of someone talking to an admin door
+now, is refused.
 
 ### Log what is turned away
 
@@ -585,7 +635,7 @@ after the keep window the old rules come back by themselves.
   user `wick` with no capabilities, and the root helper reads them for it.
   If they cannot be read, the page says so and nothing is planned.
 - **Before the network.** At boot this table is loaded before any
-  connection comes up, or the fail-closed table in its place (see "At
+  connection comes up, or the first guard stays in its place (see "At
   boot").
 - **Lists cannot cut the router off.** A list to turn away that holds one
   of the router's own networks, or someone talking to an admin door now, is

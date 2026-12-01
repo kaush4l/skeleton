@@ -23,6 +23,12 @@ rust-version = "1.100.0"
 wick-core = { path = "core" }
 wick-router = { path = "packages/router" }
 
+# The C library's constants (O_NOFOLLOW, O_NONBLOCK) for the root helper's
+# file opens (server/src/helper_files.rs, round-3 judging WB3-06): their
+# values differ by processor, so they come from here, not from numbers
+# typed by hand. Only constants are used, no function (no unsafe code). It
+# is pure Rust bindings and was already in the build (tokio, mio, rustls).
+libc = { version = "=0.2.191", default-features = false }
 # Turns our Rust values into JSON and back (settings files, layouts, the API).
 serde = { version = "=1.0.229", features = ["derive"] }
 # serde's own JSON crate: reads `ip -j` output and writes settings files.

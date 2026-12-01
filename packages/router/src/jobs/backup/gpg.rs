@@ -76,7 +76,7 @@ pub const WAY: WayAbout = WayAbout {
             Allow::File { path: PLAIN_COPY },
             "holds the copy being sealed in the private staging folder, owner-only; removed in the same step",
         ),
-        Change::low(
+        Change::high(
             Allow::Program {
                 program: "gpg",
                 args: &[
@@ -95,7 +95,7 @@ pub const WAY: WayAbout = WayAbout {
                     PLAIN_COPY,
                 ],
             },
-            "seals a copy of the settings with the passphrase into the backups folder, as text; nothing the router uses reads it",
+            "seals every secret (Wi-Fi passwords, the PPPoE login, tokens) into a copy with the passphrase given: whoever knows it reads them all, so the owner approves it (round-3 judging WB3-04)",
         ),
         Change::low(
             Allow::Program {
@@ -211,8 +211,8 @@ impl Way<Backup> for Gpg {
         WAY
     }
 
-    fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, _facts: &()) -> Vec<Look> {
-        super::looks(settings, seen)
+    fn looks(&self, _settings: &Settings, _own: &Own, _seen: &Seen, _facts: &()) -> Vec<Look> {
+        super::looks()
     }
 
     fn see(&self, settings: &Settings, _own: &Own, answers: &Answers) -> (Seen, ()) {
@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn making_a_backup_seals_it_as_text_with_the_passphrase_from_a_file_and_is_low_impact() {
+    fn making_a_backup_seals_it_as_text_with_the_passphrase_from_a_file_and_waits_for_the_owner() {
         let proposal = save(&looked(&board()));
         let step = &proposal.plan().steps[0];
         assert_eq!(step.says, "Seal a copy of the settings of 2 jobs as 2026-12-01.json.asc");
@@ -418,8 +418,8 @@ mod tests {
                 "remove /var/lib/wick/backup-staging/settings.json"
             ]
         );
-        assert_eq!(step.impact(), Impact::Low);
-        assert_eq!(proposal.impact(), Impact::Low);
+        assert_eq!(step.impact(), Impact::High, "every secret, sealed with a passphrase the proposer chose (WB3-04)");
+        assert_eq!(proposal.impact(), Impact::High, "so an agent's sealed backup waits for the owner's approval");
     }
 
     #[test]
@@ -629,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_backup_is_shown_as_text_to_save_it_off_the_router() {
+    fn a_kept_backup_is_pointed_to_by_the_owners_download_link_and_its_text_is_never_on_the_page() {
         let board = board();
         let armoured = "-----BEGIN PGP MESSAGE-----\n\njA0ECQMC\n-----END PGP MESSAGE-----\n";
         let _ = board.run(&WICKD, &Command::write_file("/var/lib/wick/backups/nightly.json.asc", armoured));
@@ -641,6 +641,7 @@ mod tests {
         assert!(concept.load(chosen.settings()).is_ok());
         concept.look(&mut |way, look| board.look(way, look));
         let text = concept.page().labels().join("\n");
-        assert!(text.contains("Copy all of it into a file called nightly.json.asc") && text.contains("jA0ECQMC"), "{text}");
+        assert!(text.contains("nightly.json.asc downloads as a file") && text.contains("(/backups/nightly)"), "{text}");
+        assert!(!text.contains("jA0ECQMC") && !text.contains("BEGIN PGP"), "an agent's look reads this page: {text}");
     }
 }

@@ -45,6 +45,8 @@ mod guard;
 mod handler_tests;
 mod health;
 mod helper;
+mod helper_content;
+mod helper_files;
 mod html;
 mod lifecycle;
 mod listen;
@@ -52,6 +54,7 @@ mod mcp;
 mod new_end;
 mod pages;
 mod places;
+mod reset;
 mod schedule;
 mod secrets;
 mod text;
@@ -251,6 +254,7 @@ fn main() {
         Ok(Command::Serve(serve)) => serve_forever(serve),
         Ok(Command::ApplyKept(serve, stage)) => apply_kept_once(serve, stage),
         Ok(Command::Helper(options)) => helper::serve(&options),
+        Ok(Command::Reset { settings, state }) => reset_everything(settings, state),
         Ok(Command::Version) => {
             println!("wickd {}", wickd_program::version());
             Ok(())
@@ -288,6 +292,30 @@ fn set_password(folder: &Path) -> Result<(), String> {
     }
     let path = config::set_key(folder, "admin_password_hash", serde_json::Value::String(secrets::hash(&password)?))?;
     println!("The admin password's hash is saved in {}. Restart wickd to use it.", path.display());
+    Ok(())
+}
+
+/// `wickd reset`: say what will be erased, ask for the word, erase
+/// (`reset.rs`, round-3 judging WB3-12).
+fn reset_everything(settings: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), String> {
+    let settings = settings_folder(settings, MachineKind::Linux);
+    let state = state.or_else(|| Config::load(&settings).ok().and_then(|c| c.state)).unwrap_or_else(|| PathBuf::from(STATE_FOLDER));
+    eprintln!(
+        "This erases wick's own stores in {} and {}: the admin password, the agents' tokens, every job's settings, the kept firewall tables, the journal and its key, the backups, the usage history and the TLS key. Stop wickd first.\n{}",
+        settings.display(),
+        state.display(),
+        reset::STAYS
+    );
+    eprint!("Type {} to go on: ", reset::SAY_YES);
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(|e| format!("Could not read the answer: {e}."))?;
+    if answer.trim() != reset::SAY_YES {
+        return Err("Nothing was erased.".into());
+    }
+    for line in reset::erase(&settings, &state)? {
+        println!("{line}");
+    }
+    println!("Done. The next start of wickd is a first start: set the password again with wickd password.");
     Ok(())
 }
 
@@ -481,7 +509,7 @@ fn simulated_machine() -> Result<Box<dyn Machine>, String> {
 fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
     let kept = boot::kept_jobs(&settings_folder(serve.settings.clone(), serve.machine));
     let mut started = start(&serve, For::Boot)?;
-    let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage)?;
+    let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage);
     for line in &said {
         println!("{line}");
     }

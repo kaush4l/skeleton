@@ -62,9 +62,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use wick_core::screen::{job_screen, not_built_screen, proposal_screen};
+use wick_core::screen::{file_changes_hiding, job_screen, not_built_screen, proposal_screen, FileChange};
 use wick_core::{
-    Action, AfterKeep, Answer, Answers, AtRestart, Event, Impact, KeepState, Keeper, Node, Offer, Order, Proposal, Stage, UndoReason,
+    Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
+    UndoReason,
 };
 use wick_router::applier::{self, Applied, Pending, Recovery};
 use wick_router::files::{read_own, write_private};
@@ -184,6 +185,10 @@ pub struct Planned {
     /// For a schedules plan: what each timetable line would run, which
     /// Keep turns into the lines' approvals.
     pub approvals: Vec<Approval>,
+    /// The job's secret values before and after this plan, read from its
+    /// settings files when it was made: "What changes" hides every one of
+    /// them, on both sides ([`Lifecycle::file_changes`]). Never shown.
+    hidden: Vec<String>,
     made: Duration,
 }
 
@@ -476,6 +481,13 @@ impl Lifecycle {
         self.rules.mode
     }
 
+    /// `wickd.json`'s `without_wicks_firewall`: the owner says another
+    /// firewall guards this router. Only then does boot take wick's first
+    /// guard down (`boot.rs`).
+    pub fn without_wicks_firewall(&self) -> bool {
+        self.rules.without_wicks_firewall
+    }
+
     pub fn machine_name(&self) -> &'static str {
         self.machine.name()
     }
@@ -666,7 +678,17 @@ impl Lifecycle {
         } else {
             Vec::new()
         };
-        self.plans.push(Planned { id: plan_id.clone(), job: id.to_string(), proposal, by, waiting_for_owner: false, approvals, made: now });
+        let hidden = self.concept(id).map(|c| secret_values(c, &proposal)).unwrap_or_default();
+        self.plans.push(Planned {
+            id: plan_id.clone(),
+            job: id.to_string(),
+            proposal,
+            by,
+            waiting_for_owner: false,
+            approvals,
+            hidden,
+            made: now,
+        });
         let most = self.rules.most_plans.max(1);
         if self.plans.len() > most {
             let extra = self.plans.len() - most;
@@ -677,6 +699,17 @@ impl Lifecycle {
 
     pub fn plan(&self, plan_id: &str) -> Option<&Planned> {
         self.plans.iter().find(|p| p.id == plan_id)
+    }
+
+    /// "What changes" in each file a plan writes, every secret hidden on
+    /// both sides: what its commands mark secret, every value of the job's
+    /// secret settings before and after the plan, and every setting named
+    /// like a secret (round-3 judging WB3-03; `screen::file_changes_hiding`).
+    /// `answers` is the job's look (the files as they are now). Pages and
+    /// MCP both show this, never their own diff.
+    pub fn file_changes(&self, plan_id: &str, answers: &Answers) -> Vec<FileChange> {
+        let Some(planned) = self.plan(plan_id) else { return Vec::new() };
+        file_changes_hiding(planned.proposal.plan(), &|path| answers.text(&Look::file(path)).map(str::to_string), &planned.hidden)
     }
 
     /// The page for a plan, with Apply (or the reason it is off, or the
@@ -1086,10 +1119,45 @@ impl Lifecycle {
     }
 }
 
+/// The job's secret values in its settings file before this plan (the
+/// concept's) and after it (the proposal's): every text value under a key
+/// that is one of the job's secret fields (`FieldKind::Secret`) or is named
+/// like a secret (`wpa_passphrase`, `psk`, `token`, `radius_secret`). Read
+/// from the settings files' JSON, never shown.
+fn secret_values(concept: &Concept, proposal: &Proposal) -> Vec<String> {
+    let secret_fields: Vec<String> = concept.fields().into_iter().filter(Field::is_secret).map(|f| f.key).collect();
+    let mut found = Vec::new();
+    for text in [concept.settings(), proposal.settings().to_string()] {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            collect_secrets(&json, false, &secret_fields, &mut found);
+        }
+    }
+    found.retain(|s| !s.is_empty());
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Walk a settings file's JSON: every text under a secret key (at any
+/// depth) is a secret.
+fn collect_secrets(json: &serde_json::Value, under_a_secret: bool, secret_fields: &[String], found: &mut Vec<String>) {
+    match json {
+        serde_json::Value::String(text) if under_a_secret => found.push(text.clone()),
+        serde_json::Value::Array(items) => items.iter().for_each(|i| collect_secrets(i, under_a_secret, secret_fields, found)),
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                let secret = under_a_secret || secret_fields.contains(key) || wick_core::plan::is_secret_setting(key);
+                collect_secrets(value, secret, secret_fields, found);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::{Answer, Command, Look, Thing, WayAbout};
+    use wick_core::{Answer, Command, FieldKind, Look, Thing, WayAbout};
     use wick_router::jobs::address_pool::dnsmasq;
     use wick_router::simulated::Simulated;
 
@@ -1107,6 +1175,108 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.folder);
         }
+    }
+
+    /// Every text a person or an agent sees about a plan: "What changes",
+    /// each step's commands and undo, the plan page, the journal.
+    fn everything_shown(life: &mut Lifecycle, id: &str, plan: &str, now: Duration) -> String {
+        let answers = life.look(id, now).unwrap_or_default();
+        let mut shown = format!("{:?}", life.file_changes(plan, &answers));
+        if let Some(planned) = life.plan(plan) {
+            for step in &planned.proposal.plan().steps {
+                shown.extend(step.commands.iter().chain(&step.undo).map(|c| c.shown()));
+            }
+        }
+        shown.push_str(&life.plan_screen(plan, now).map(|n| n.labels().join("\n")).unwrap_or_default());
+        shown.push_str(&life.recent(400).join("\n"));
+        shown
+    }
+
+    /// The changes to try on a job, one at a time: every other option of
+    /// each choice, each switch the other way, and a new value for each
+    /// secret.
+    fn every_change(fields: &[Field], round: usize) -> Vec<Vec<(String, String)>> {
+        let mut changes = Vec::new();
+        for (n, field) in fields.iter().enumerate() {
+            match &field.kind {
+                FieldKind::Choice { options } => {
+                    changes.extend(options.iter().filter(|o| o.value != field.value).map(|o| vec![(field.key.clone(), o.value.clone())]));
+                }
+                FieldKind::Toggle => changes.push(vec![(field.key.clone(), if field.value == "on" { "off" } else { "on" }.to_string())]),
+                FieldKind::Secret { .. } => changes.push(vec![(field.key.clone(), canary(n, round))]),
+                _ => {}
+            }
+        }
+        changes
+    }
+
+    /// A secret nobody would type, different for each field and round.
+    fn canary(field: usize, round: usize) -> String {
+        format!("Canary{field}r{round}SecretXyzzy42")
+    }
+
+    /// Round-3 judging WB3-03 and NW3-02 (docs/standard.md D-10, E-02,
+    /// F-06): with each job's secrets set and kept on the simulated board,
+    /// no plan any job makes next, whatever it changes, shows one of them,
+    /// old or new: not in "What changes", not in a step's commands or undo,
+    /// not on the plan page, not in the journal.
+    #[test]
+    fn no_plan_of_any_job_ever_shows_a_secret_old_or_new() {
+        let mut test = start_with("secret-walk", rules(Mode::Apply), Box::new(Simulated::new()));
+        let life = &mut test.life;
+        let ids: Vec<String> = life.concepts().iter().map(|c| c.about().id.to_string()).collect();
+        let (mut tick, mut planned, mut kept, mut enterprise) = (1u64, 0usize, 0usize, false);
+        let mut now = || {
+            tick += 1;
+            Duration::from_secs(tick)
+        };
+        for id in &ids {
+            let fields = life.concept(id).map(|c| c.fields()).unwrap_or_default();
+            if !fields.iter().any(Field::is_secret) {
+                continue;
+            }
+            let mut secrets: Vec<String> = Vec::new();
+            // Set every secret the job has at once, then keep it, so the
+            // board's files hold them; one job at a time.
+            let first: Vec<(String, String)> =
+                fields.iter().enumerate().filter(|(_, f)| f.is_secret()).map(|(n, f)| (f.key.clone(), canary(n, 0))).collect();
+            secrets.extend(first.iter().map(|(_, v)| v.clone()));
+            let at = now();
+            let plan = life.propose(id, &first, Actor::Owner, at).unwrap_or_default();
+            let shown = everything_shown(life, id, &plan, at);
+            assert!(!secrets.iter().any(|s| shown.contains(s.as_str())), "{id}: a new secret shows:\n{shown}");
+            let ready = life.plan(&plan).is_some_and(|p| p.proposal.is_ready());
+            match if ready { life.apply(&plan, Actor::Owner, now()) } else { Err(String::new()) } {
+                Ok(Outcome::Applied { .. }) if life.keep(Actor::Owner, now()).is_ok() => kept += 1,
+                Ok(Outcome::Saved) => kept += 1,
+                _ => {}
+            }
+            for mut change in every_change(&fields, 1) {
+                secrets.extend(change.iter().filter(|(_, v)| v.contains("SecretXyzzy")).map(|(_, v)| v.clone()));
+                let at = now();
+                let Ok(mut plan) = life.propose(id, &change, Actor::Owner, at) else { continue };
+                // A choice that needs an empty text setting filled (Enterprise
+                // Wi-Fi needs its RADIUS server): fill it with an address and
+                // plan again, so the switch itself is walked.
+                let missing: Vec<String> =
+                    life.plan(&plan).map(|p| p.proposal.problems().iter().filter_map(|p| p.setting.clone()).collect()).unwrap_or_default();
+                let empty_text =
+                    |key: &String| fields.iter().any(|f| f.key == *key && f.value.is_empty() && matches!(f.kind, FieldKind::Text { .. }));
+                if !missing.is_empty() && missing.iter().all(empty_text) {
+                    change.extend(missing.into_iter().map(|key| (key, "10.77.0.5".to_string())));
+                    plan = life.propose(id, &change, Actor::Owner, at).unwrap_or_default();
+                }
+                planned += 1;
+                let ready = life.plan(&plan).is_some_and(|p| p.proposal.is_ready());
+                enterprise |= ready && change.iter().any(|(k, v)| k == "security" && v == "enterprise");
+                let shown = everything_shown(life, id, &plan, at);
+                let leaked: Vec<&String> = secrets.iter().filter(|s| shown.contains(s.as_str())).collect();
+                assert!(leaked.is_empty(), "{id}, changing {change:?}: {leaked:?} shows:\n{shown}");
+            }
+        }
+        assert!(kept >= 4, "the Wi-Fi's, the uplink's, the hosting's and the backup's secrets were kept ({kept})");
+        assert!(planned > 50, "every job's changes were walked ({planned})");
+        assert!(enterprise, "the switch to Enterprise Wi-Fi was walked with the old passphrase on the board (NW3-02)");
     }
 
     fn rules(mode: Mode) -> Rules {

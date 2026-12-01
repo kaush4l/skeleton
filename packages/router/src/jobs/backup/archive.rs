@@ -79,13 +79,6 @@ impl fmt::Debug for PrivateText {
     }
 }
 
-/// A plain copy's text with every secret shown as "(hidden)": a copy made
-/// here has none, but a pasted one may hold anything, and a page never
-/// shows a secret.
-pub(super) fn without_secrets(text: &str) -> String {
-    secrets_in_copy(text).iter().fold(text.to_string(), |shown, secret| shown.replace(secret.as_str(), wick_core::plan::HIDDEN))
-}
-
 /// Every secret value in a plain copy's settings files, by the same rule
 /// that leaves secrets out of plain copies.
 pub(super) fn secrets_in_copy(text: &str) -> Vec<String> {

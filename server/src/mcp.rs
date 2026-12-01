@@ -42,8 +42,8 @@ use actix_web::http::StatusCode;
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use wick_core::screen::{changed_fields, file_changes, Changed, FileChange, MOST_CHANGED_LINES};
-use wick_core::{Answer, Command, Look};
+use wick_core::screen::{changed_fields, Changed, FileChange, MOST_CHANGED_LINES};
+use wick_core::Answer;
 
 use crate::config::Scope;
 use crate::guard::Visitor;
@@ -490,17 +490,17 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
             .iter()
             .map(|s| {
                 json!({
-                    "says": s.says,
+                    "says": clean(&s.says),
                     "impact": s.impact(),
-                    "notice": s.notice,
-                    "commands": s.commands.iter().map(Command::shown).collect::<Vec<_>>(),
-                    "undo": s.undo.iter().map(Command::shown).collect::<Vec<_>>(),
+                    "notice": s.notice.as_deref().map(clean),
+                    "commands": s.commands.iter().map(|c| clean_lines(&c.shown())).collect::<Vec<_>>(),
+                    "undo": s.undo.iter().map(|c| clean_lines(&c.shown())).collect::<Vec<_>>(),
                 })
             })
             .collect();
         let impact = proposal.impact();
         let (changed, files) = if proposal.is_ready() {
-            what_changes(&mut life, &planned_job, proposal, now)
+            what_changes(&mut life, &planned_job, &plan_id, proposal, now)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -521,9 +521,10 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
                 proposal.problems().iter().map(|p| format!("- {}", clean(&p.says))).collect::<Vec<_>>().join("\n")
             )
         };
+        let cleaned = |lines: &[String]| lines.iter().map(|l| clean(l)).collect::<Vec<_>>();
         let changes = json!({
-            "settings": changed.iter().map(|c| json!({ "setting": c.label, "before": c.before, "after": c.after })).collect::<Vec<_>>(),
-            "files": files.iter().map(|f| json!({ "path": f.path, "read_before": f.known, "lines_taken_out": f.gone, "lines_added": f.added })).collect::<Vec<_>>(),
+            "settings": changed.iter().map(|c| json!({ "setting": clean(&c.label), "before": clean(&c.before), "after": clean(&c.after) })).collect::<Vec<_>>(),
+            "files": files.iter().map(|f| json!({ "path": clean(&f.path), "read_before": f.known, "lines_taken_out": cleaned(&f.gone), "lines_added": cleaned(&f.added) })).collect::<Vec<_>>(),
         });
         result(
             text,
@@ -535,19 +536,27 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
     made.unwrap_or_else(|_| refused("wickd could not finish the proposal."))
 }
 
+/// A text of many lines (a command that writes a file), each line made
+/// safe as [`clean`] makes one: an agent's structured answer is fenced
+/// like its text (round-3 judging WB3-16, docs/standard.md D-09).
+fn clean_lines(text: &str) -> String {
+    text.lines().map(clean).collect::<Vec<_>>().join("\n")
+}
+
 /// What a ready plan changes, as the plan page's "What changes" shows it
 /// to the owner (docs/judging UI-05): each setting old to new, and each
 /// written file's lines taken out and added, secrets hidden on both sides.
 fn what_changes(
     life: &mut crate::lifecycle::Lifecycle,
     job: &str,
+    plan_id: &str,
     proposal: &wick_core::Proposal,
     now: std::time::Duration,
 ) -> (Vec<Changed>, Vec<FileChange>) {
     let before = life.concept(job).map(|c| c.fields()).unwrap_or_default();
     let after = crate::pages::fields_after(job, proposal.settings()).unwrap_or_else(|| before.clone());
     let answers = life.look(job, now).unwrap_or_default();
-    let files = file_changes(proposal.plan(), &|path| answers.text(&Look::file(path)).map(str::to_string));
+    let files = life.file_changes(plan_id, &answers);
     (changed_fields(&before, &after), files)
 }
 
@@ -664,13 +673,19 @@ mod tests {
         let typed = vec![("channel".to_string(), "36".to_string())];
         let plan = life.propose("wireless-network", &typed, Actor::Owner, now).unwrap_or_default();
         let proposal = life.plan(&plan).map(|p| p.proposal.clone()).unwrap_or_else(|| panic!("a plan"));
-        let (changed, files) = what_changes(&mut life, "wireless-network", &proposal, now);
+        let (changed, files) = what_changes(&mut life, "wireless-network", &plan, &proposal, now);
         let text = what_changes_text(&changed, &files).join("\n");
         assert!(text.starts_with("What changes:"), "{text}");
         assert!(text.contains("-> 36"), "the setting, old to new: {text}");
         assert!(text.contains("- channel=") && text.contains("+ channel=36"), "the file's lines: {text}");
         assert!(!text.contains("wpa_passphrase=") || text.contains("(hidden)"), "no secret: {text}");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_agents_structured_answer_is_fenced_like_its_text() {
+        let written = "write /etc/x.conf:\nname=a\u{202E}evil\u{0007}\nchannel=36";
+        assert_eq!(clean_lines(written), "write /etc/x.conf:\nname=aevil\nchannel=36", "hidden and control characters go, lines stay");
     }
 
     #[test]

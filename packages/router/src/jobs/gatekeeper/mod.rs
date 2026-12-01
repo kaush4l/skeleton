@@ -107,8 +107,8 @@ pub const ABOUT: wick_core::About = wick_core::About {
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::Guard {
             table_file: nftables::TABLE.file,
-            fail_closed_file: nftables::FAIL_CLOSED_FILE,
-            fail_closed: nftables::FAIL_CLOSED,
+            fail_closed_file: nftables::FIRST_GUARD_FILE,
+            fail_closed: nftables::FIRST_GUARD,
         },
         ..wick_core::FromWickd::NOTHING
     },
@@ -240,6 +240,11 @@ pub struct Settings {
     /// Doors on the router itself opened to the internet.
     pub open_doors: Vec<OpenDoor>,
     pub answer_pings: bool,
+    /// Let IPsec (ESP, AH, IKE) from the internet reach home devices' IPv6
+    /// addresses, as RFC 6092 asks of a home router by default (REC-21 to
+    /// REC-24). On unless the owner turns it off.
+    #[serde(default = "ipsec_by_default")]
+    pub ipsec_to_home: bool,
     pub tunnel_to_home: bool,
     pub tunnel_to_uplink: bool,
     /// What the router does with a knock from the uplink it does not let in.
@@ -271,6 +276,12 @@ pub struct Settings {
     /// A request, not a setting: download the lists again in this plan.
     #[serde(skip)]
     pub fetch_lists: bool,
+}
+
+/// RFC 6092 REC-21 to REC-24: a home router lets IPsec through to its
+/// IPv6 devices unless told not to.
+fn ipsec_by_default() -> bool {
+    true
 }
 
 /// A door on the router opened to the internet: `tcp 443`.
@@ -445,8 +456,13 @@ pub struct Seen {
     pub admin_doors: Vec<u16>,
     /// The whole running ruleset, if `nft` could be read.
     pub ruleset: Option<Ruleset>,
-    /// The gatekeeper's own table is loaded.
+    /// The gatekeeper's own table is loaded (or the first guard, under the
+    /// same name).
     pub running: bool,
+    /// The table that runs is wick's first guard, the firewall every boot
+    /// starts with, not the gatekeeper's kept rules
+    /// ([`nftables::FIRST_GUARD`]).
+    pub first_guard: bool,
     /// How the running table differs from its file, if it does.
     pub drift: Option<String>,
     /// The boot file loads wick's tables.
@@ -608,6 +624,14 @@ impl Job for Gatekeeper {
                 on_off(s.answer_pings),
             ),
             Field::new(
+                "ipsec_to_home",
+                "Let IPsec reach home devices over IPv6",
+                "accept ESP, AH and IKE (UDP 500, 4500) from the uplink to home IPv6 addresses (RFC 6092 REC-21 to REC-24)",
+                "On: a home device with its own IPv6 address can take a VPN (IPsec) connection from outside, as RFC 6092 asks of a home router. Off: only the doors you open below get through.",
+                FieldKind::Toggle,
+                on_off(s.ipsec_to_home),
+            ),
+            Field::new(
                 "tunnel_to_home",
                 "Tunnel devices may reach home devices",
                 "forward tunnel -> home",
@@ -713,7 +737,13 @@ impl Job for Gatekeeper {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        for (key, slot) in [("on", &mut s.on), ("answer_pings", &mut s.answer_pings), ("tunnel_to_home", &mut s.tunnel_to_home)] {
+        let switches = [
+            ("on", &mut s.on),
+            ("answer_pings", &mut s.answer_pings),
+            ("ipsec_to_home", &mut s.ipsec_to_home),
+            ("tunnel_to_home", &mut s.tunnel_to_home),
+        ];
+        for (key, slot) in switches {
             if let Some(value) = changes.get(key) {
                 *slot = value == "on";
             }
@@ -930,9 +960,12 @@ fn check_lock_out(s: &Settings, seen: &Seen) -> Vec<Problem> {
 /// shares (another home network, `br-<name>`) is an isolated zone of its
 /// own, named after it, until the owner says otherwise; containers are the
 /// connections Docker's own tables name. Tunnel devices reach the router,
-/// not the home, until the owner says so (J-03). The gatekeeper starts off
-/// when nothing of wick's runs: turning it on is the owner's choice, and
-/// the page says plainly that wick has no firewall of its own until then.
+/// not the home, until the owner says so (J-03). The gatekeeper starts on
+/// when a table of wick's runs: on a router installed with the first guard
+/// (`nftables::FIRST_GUARD`) that is every boot, so its settings start on
+/// and a plan loads its own rules in the first guard's place. With nothing
+/// of wick's running (no first guard installed) it starts off, and the page
+/// says plainly that wick has no firewall of its own.
 pub fn first_settings(seen: &Seen, running: bool) -> Settings {
     let exists = |name: &str| seen.interfaces.iter().any(|i| i.ifname == name && i.master.is_none() && name != "lo");
     let take = |names: Vec<String>| -> Vec<IfName> {
@@ -986,6 +1019,7 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
         containers,
         open_doors: Vec::new(),
         answer_pings: true,
+        ipsec_to_home: true,
         tunnel_to_home: false,
         tunnel_to_uplink: false,
         knocks: Knock::Reject,
@@ -1076,6 +1110,7 @@ fn log_card(s: &Settings, seen: &Seen) -> Node<Action> {
 fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("policy"), Node::heading("Is the gatekeeper on?")];
     let (word, status) = match (s.on, seen.running) {
+        _ if seen.first_guard => ("wick's first guard runs: the firewall the router booted with", Status::Warning),
         (true, true) => ("on, and its rules are loaded", Status::Ok),
         (true, false) => ("on in the settings, but its rules are not loaded", Status::Warning),
         (false, true) => ("off in the settings, but its rules are still loaded", Status::Warning),
@@ -1085,6 +1120,11 @@ fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
         (false, false) => ("off: wick guards nothing of its own", Status::Problem),
     };
     card.push(Node::row(vec![Node::badge(word, status), Node::muted("table inet wick_gatekeeper")]));
+    if seen.first_guard {
+        card.push(Node::body(
+            "Every boot starts with wick's first guard: nothing new comes in from the uplink, and only loopback, the home bridge br-wick and Tailscale reach the router. It knows none of your zones, so guests, other networks and open doors get nothing yet. Apply the settings below to load the gatekeeper's own rules in its place; keep them, and they come back at every boot instead.",
+        ));
+    }
     if !s.on && !seen.running && seen.ruleset.is_some() {
         card.push(Node::body(
             "wick has no firewall of its own yet. Turn the gatekeeper on before anything else: its settings below are safe to start from (nothing new comes in from the uplink, the admin doors answer only home, Tailscale and the router itself, and the lock-out check keeps you in).",
@@ -1132,7 +1172,7 @@ fn boot_row(seen: &Seen) -> Node<Action> {
     }
     Node::row(vec![
         Node::badge("put back at boot", Status::Neutral),
-        Node::body("wick-apply-kept.service loads this table from its kept file before the network comes up (README, \"Run it on the board\"); if the file will not load, a fail-closed table is loaded instead."),
+        Node::body("Before the network comes up, wick-first-guard.service loads wick's first guard, then wick-apply-kept.service loads this table from its kept file in its place (README, \"Run it on the board\"); if there is no kept file, or it will not load, the first guard stays. Only \"without_wicks_firewall\": true in wickd.json takes the first guard down."),
     ])
 }
 

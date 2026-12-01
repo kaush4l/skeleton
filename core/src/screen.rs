@@ -38,7 +38,7 @@ use crate::job::{About, Answer, Answers, Proposal, WayAbout, WayStatus};
 use crate::keep::Stage;
 use crate::node::{ColumnName, Node, Status};
 use crate::parameter::Parameter;
-use crate::plan::{Command, Impact, Plan, Step, HIDDEN};
+use crate::plan::{hide_secret_settings, setting_name, setting_of, Command, Impact, Plan, Step, HIDDEN};
 use crate::reach::{Allow, Change};
 
 /// This file, for the lifecycle view.
@@ -280,42 +280,64 @@ pub const MOST_CHANGED_LINES: usize = 60;
 
 /// Each file the plan writes, compared with the file as it is now
 /// (`before` gives the text this page read, or `None`). Lines are compared
-/// as a list, not in order: a line that moved is not a change.
-///
-/// Secrets: every secret the command hides is hidden on both sides, and a
-/// line whose setting ("wpa_passphrase=") holds a hidden secret in the new
-/// file is hidden in the old file too, so an old password never shows.
+/// as a list, not in order: a line that moved is not a change. The same as
+/// [`file_changes_hiding`] with no secret values beyond the plan's own.
 pub fn file_changes(plan: &Plan, before: &dyn Fn(&str) -> Option<String>) -> Vec<FileChange> {
+    file_changes_hiding(plan, before, &[])
+}
+
+/// Each file the plan writes, compared with the file as it is now, with
+/// every secret hidden on both sides, the old as well as the new (round-3
+/// judging WB3-03, NW3-02; docs/standard.md E-02, F-06). A secret is
+/// hidden when it is:
+///
+/// 1. any value the plan's commands mark secret (in any command, not only
+///    this file's), or one of `also_hidden` (the job's secret settings,
+///    old and new, which the server reads from its settings files);
+/// 2. the value of a setting named like a secret, whatever the file
+///    (`wpa_passphrase=`, `psk=`, `PrivateKey = `:
+///    [`crate::plan::hide_secret_settings`]);
+/// 3. in a file that holds a secret, the old value of a setting the new
+///    file hides, or of a setting the new file no longer has (a removed
+///    password line, or a waiting end's key).
+///
+/// When a hidden value changed, the setting shows as taken out and added
+/// with "(hidden)", so the change itself is still seen.
+pub fn file_changes_hiding(plan: &Plan, before: &dyn Fn(&str) -> Option<String>, also_hidden: &[String]) -> Vec<FileChange> {
+    let secrets = secrets_of(plan, also_hidden);
+    let hide = |text: &str| hide_secret_settings(&secrets.iter().fold(text.to_string(), |t, secret| t.replace(secret.as_str(), HIDDEN)));
     let mut files = Vec::new();
     for command in plan.steps.iter().flat_map(|s| &s.commands) {
-        let Command::WriteFile { path, content, secrets } = command else { continue };
-        let hide =
-            |text: &str| secrets.iter().filter(|s| !s.is_empty()).fold(text.to_string(), |t, secret| t.replace(secret.as_str(), HIDDEN));
-        let new = hide(content);
-        let hidden_keys: Vec<String> = new.lines().filter(|l| l.contains(HIDDEN)).map(setting_of).filter(|k| !k.is_empty()).collect();
+        let Command::WriteFile { path, content, secrets: marked } = command else { continue };
         let Some(old) = before(path) else {
             files.push(FileChange { path: path.clone(), known: false, gone: Vec::new(), added: Vec::new() });
             continue;
         };
+        let new = hide(content);
+        let holds_a_secret = !marked.is_empty() || secrets.iter().any(|s| old.contains(s.as_str())) || new.contains(HIDDEN);
+        let names = |text: &str, only_hidden: bool| -> Vec<String> {
+            text.lines().filter(|l| !only_hidden || l.contains(HIDDEN)).filter_map(setting_of).map(setting_name).collect()
+        };
+        let (hidden_names, new_names) = (names(&new, true), names(&new, false));
         let old_shown: Vec<String> = old
             .lines()
-            .map(|line| {
-                let key = setting_of(line);
-                if !key.is_empty() && hidden_keys.contains(&key) {
-                    format!("{key}{HIDDEN}")
-                } else {
-                    hide(line)
-                }
+            .map(|line| match setting_of(line) {
+                Some(setting) if hidden_names.contains(&setting_name(setting)) => format!("{setting}{HIDDEN}"),
+                Some(setting) if holds_a_secret && !new_names.contains(&setting_name(setting)) => format!("{setting}{HIDDEN}"),
+                _ => hide(line),
             })
             .collect();
         let (mut gone, mut added) = lines_changed(&old_shown.join("\n"), &new);
         // A hidden value looks the same on both sides; say when it changed.
-        for key in &hidden_keys {
-            let raw = |text: &str| text.lines().filter(|l| setting_of(l) == *key).map(str::to_string).collect::<Vec<_>>();
+        for name in &hidden_names {
+            let raw = |text: &str| {
+                text.lines().filter(|l| setting_of(l).is_some_and(|s| setting_name(s) == *name)).map(str::to_string).collect::<Vec<_>>()
+            };
             let (was, will) = (raw(&old), raw(content));
             if !was.is_empty() && was != will {
-                gone.push(format!("{key}{HIDDEN}"));
-                added.push(format!("{key}{HIDDEN} (new)"));
+                let setting = was.first().and_then(|l| setting_of(l)).unwrap_or_default();
+                gone.push(format!("{setting}{HIDDEN}"));
+                added.push(format!("{setting}{HIDDEN} (new)"));
             }
         }
         files.push(FileChange { path: path.clone(), known: true, gone, added });
@@ -323,14 +345,18 @@ pub fn file_changes(plan: &Plan, before: &dyn Fn(&str) -> Option<String>) -> Vec
     files
 }
 
-/// The setting a line of a settings file is about: everything up to and
-/// including its first `=` or `:` (`wpa_passphrase=`), or nothing.
-fn setting_of(line: &str) -> String {
-    let line = line.trim_start();
-    match line.find(['=', ':']) {
-        Some(at) if at > 0 && !line[..at].contains(char::is_whitespace) => line[..=at].to_string(),
-        _ => String::new(),
-    }
+/// Every secret value to hide: what any command of the plan marks secret,
+/// and `also_hidden`; longest first, so a secret that holds another is
+/// hidden whole.
+fn secrets_of(plan: &Plan, also_hidden: &[String]) -> Vec<String> {
+    let marked = plan.steps.iter().flat_map(|s| s.commands.iter().chain(&s.undo)).flat_map(|c| match c {
+        Command::Run { secrets, .. } | Command::WriteFile { secrets, .. } => secrets.clone(),
+        Command::RemoveFile { .. } => Vec::new(),
+    });
+    let mut secrets: Vec<String> = marked.chain(also_hidden.iter().cloned()).filter(|s| !s.is_empty()).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.dedup();
+    secrets
 }
 
 /// The lines `old` has and `new` lacks, and the other way round, each in
@@ -794,6 +820,43 @@ mod tests {
         let same = Command::write_file("/etc/x.conf", "wpa_passphrase=kept-secret\n").hiding("kept-secret");
         let unchanged = file_changes(&Plan::new(vec![Step::new("Write").run(same)]), &|_| Some("wpa_passphrase=kept-secret\n".to_string()));
         assert!(unchanged[0].gone.is_empty() && unchanged[0].added.is_empty());
+    }
+
+    /// Every way a secret could reach "What changes" (round-3 judging
+    /// WB3-03, NW3-02): none of the secrets below may show, on either side.
+    #[test]
+    fn no_old_or_new_secret_ever_shows_in_a_file_change() {
+        let shown = |plan: &Plan, old: &str, also: &[String]| format!("{:?}", file_changes_hiding(plan, &|_| Some(old.to_string()), also));
+        let write =
+            |path: &str, text: &str, secret: &str| Plan::new(vec![Step::new("Write").run(Command::write_file(path, text).hiding(secret))]);
+        // Wi-Fi to Enterprise: the passphrase line goes away, a RADIUS secret comes.
+        let enterprise =
+            write("/etc/hostapd/wlp3s0.conf", "ssid=Home\nauth_server_shared_secret=radius-secret-16chars\n", "radius-secret-16chars");
+        let seen = shown(&enterprise, "ssid=Home\nwpa_passphrase=old-wifi-password\n", &[]);
+        assert!(!seen.contains("old-wifi-password") && !seen.contains("radius-secret"), "{seen}");
+        assert!(seen.contains("wpa_passphrase=(hidden)"), "the removed setting still shows as removed: {seen}");
+        // A waiting tunnel end: wg-quick's "Key = value", keys made on the machine.
+        let end =
+            write("/run/wick-tunnel/new-end.conf", "PrivateKey = bmV3LWtleQ\nPresharedKey = bmV3LXBzaw\nPublicKey = cHVi\n", "bmV3LWtleQ");
+        let seen = shown(&end, "PrivateKey = b2xkLWtleQ\nPresharedKey = b2xkLXBzaw\nPublicKey = cHVi\n", &[]);
+        assert!(!seen.contains("b2xkLWtleQ") && !seen.contains("b2xkLXBzaw") && !seen.contains("bmV3"), "{seen}");
+        // A dynamic DNS address carrying its token, taken out of a file that holds a secret.
+        let ddns = write("/etc/wick/hosting/ddns.conf", "user = \"me\"\npassword = \"new-token\"\n", "new-token");
+        let seen = shown(&ddns, "url = \"https://dyn.example/update?token=old-ddns-token\"\n", &[]);
+        assert!(!seen.contains("old-ddns-token"), "{seen}");
+        // An open Wi-Fi uplink after a protected one: the new file holds no secret at all.
+        let open =
+            Plan::new(vec![Step::new("Write")
+                .run(Command::write_file("/etc/NetworkManager/system-connections/up.nmconnection", "[wifi]\nssid=Cafe\n"))]);
+        let seen = shown(&open, "[wifi]\nssid=Cafe\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=old-cafe-password\n", &[]);
+        assert!(!seen.contains("old-cafe-password"), "{seen}");
+        // A secret the job keeps in its settings, in a line named like nothing secret.
+        let plain = Plan::new(vec![Step::new("Write").run(Command::write_file("/etc/x.conf", "login=me\n"))]);
+        let seen = shown(&plain, "login=me\nextra=settings-held-secret\n", &["settings-held-secret".to_string()]);
+        assert!(!seen.contains("settings-held-secret"), "{seen}");
+        // What is not secret still shows plainly.
+        let channel = Plan::new(vec![Step::new("Write").run(Command::write_file("/etc/x.conf", "channel=36\n"))]);
+        assert!(shown(&channel, "channel=149\n", &[]).contains("channel=149"));
     }
 
     #[test]

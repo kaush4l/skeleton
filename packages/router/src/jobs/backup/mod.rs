@@ -46,7 +46,10 @@
 //! What Apply does, one action at a time (the action, the copy's name, a
 //! pasted copy and the passphrase are never stored):
 //!
-//! - **Make a backup** (low impact): write a new copy. Undo removes it.
+//! - **Make a backup**: write a new copy. Undo removes it. Sealed (the gpg
+//!   way) it is high impact: it holds every secret, readable by whoever
+//!   knows the passphrase given, so an agent's waits for the owner (round-3
+//!   judging WB3-04). Plain (no secrets), low impact.
 //! - **Add a pasted backup** (low impact): write the pasted copy into the
 //!   backups folder. Undo removes it.
 //! - **Open a backup** (low impact): unseal or copy it into the private
@@ -86,7 +89,7 @@ use wick_core::{
 
 use crate::concept::Concept;
 use crate::programs::date;
-use archive::{check_opened, leaves_out, secrets_in_copy, without_secrets, Opened, Restoring};
+use archive::{check_opened, leaves_out, secrets_in_copy, Opened, Restoring};
 use carry::{Pasted, PASTED_LINES_MOST};
 use restored::{Comparison, Difference};
 
@@ -448,12 +451,16 @@ pub struct Waiting {
     pub comparison: Result<Comparison, String>,
 }
 
-/// A kept copy as the page shows it.
+/// A kept copy the page points to. Its text is never on the page: the
+/// page is also what an agent's look reads, and a copy sealed with a
+/// passphrase the agent chose would hand it every secret (round-3 judging
+/// WB3-04). The logged-in owner takes it off the router as a file from
+/// wickd's own download link (`/backups/<name>`), which no token reaches.
 #[derive(Debug)]
 pub struct Shown {
     pub copy: Kept,
-    /// Its text, or why it cannot be shown.
-    pub text: Result<String, String>,
+    /// Why it cannot be downloaded as text, if it cannot.
+    pub problem: Option<String>,
 }
 
 impl Job for Backup {
@@ -498,9 +505,9 @@ impl Job for Backup {
             ),
             Field::new(
                 "shown",
-                "Show this backup as text",
+                "Point to this backup",
                 "export (stored)",
-                "The name of a kept copy to show at the bottom of this page, to copy into a file on your own computer. Leave it empty to show none.",
+                "The name of a kept copy to point to at the bottom of this page, with the link that downloads it as a file to your own computer (only you, logged in, can follow it). Leave it empty to point to none.",
                 FieldKind::Text { max_len: NAME_MOST },
                 name_text(s.shown.as_ref()),
             ),
@@ -755,17 +762,12 @@ pub fn list_backups() -> Look {
 }
 
 /// What both ways read: every known job's settings file and restored
-/// settings, the list of copies, the clock, an opened copy, and (once the
-/// list says what kind it is) the copy the page shows.
-fn looks(settings: &Settings, seen: &Seen) -> Vec<Look> {
+/// settings, the list of copies, the clock and an opened copy. Never a
+/// kept copy's text (WB3-04).
+fn looks() -> Vec<Look> {
     let known = Known::now();
     let mut looks: Vec<Look> = known.ids().flat_map(|id| [Look::file(&settings_path(id)), Look::file(&restored_path(id))]).collect();
     looks.extend([list_backups(), date::utc_now(), Look::file(OPENED)]);
-    if let Some(copy) = settings.shown.as_ref().and_then(|name| find_kept(seen, name)) {
-        if copy.kind != Kind::Sealed {
-            looks.push(Look::file(&copy.path()));
-        }
-    }
     looks
 }
 
@@ -806,7 +808,7 @@ fn see_files(settings: &Settings, answers: &Answers) -> Seen {
         _ => {}
     }
     seen.waiting = see_waiting(answers, &seen.files, &known, &mut seen.notes);
-    seen.shown = see_shown(settings, &seen, answers);
+    seen.shown = see_shown(settings, &seen);
     seen
 }
 
@@ -832,18 +834,11 @@ fn see_waiting(answers: &Answers, kept: &[(String, Private)], known: &Known, not
     waiting
 }
 
-/// The copy the page shows, with its text once it was read.
-fn see_shown(settings: &Settings, seen: &Seen, answers: &Answers) -> Option<Shown> {
+/// The copy the page points to. Its text is never read here.
+fn see_shown(settings: &Settings, seen: &Seen) -> Option<Shown> {
     let copy = find_kept(seen, settings.shown.as_ref()?)?.clone();
-    let text = match answers.get(&Look::file(&copy.path())) {
-        _ if copy.kind == Kind::Sealed => Err("it was sealed as raw bytes, before copies were written as text".to_string()),
-        Some(Answer::Text(text)) if text.len() > largest(settings) => Err("it is larger than \"Largest backup\"".to_string()),
-        Some(Answer::Text(text)) if copy.kind == Kind::Plain => Ok(without_secrets(text)),
-        Some(Answer::Text(text)) => Ok(text.clone()),
-        Some(Answer::Failed(why)) => Err(format!("it could not be read: {why}")),
-        Some(Answer::NoSuchFile) | None => Err("it is not there any more".to_string()),
-    };
-    Some(Shown { copy, text })
+    let problem = (copy.kind == Kind::Sealed).then(|| "it was sealed as raw bytes, before copies were written as text".to_string());
+    Some(Shown { copy, problem })
 }
 
 /// `ls -1` of the backups folder: copies this page made, and how many
@@ -1190,19 +1185,20 @@ fn plan_form(title: &str, id: &str, comparison: &Comparison) -> Node<Action> {
 }
 
 fn shown_card(seen: &Seen) -> Node<Action> {
-    let mut card = vec![Node::anchor("export"), Node::heading("A backup as text, to keep off the router")];
+    let mut card = vec![Node::anchor("export"), Node::heading("A backup to keep off the router")];
     match &seen.shown {
-        None => card.push(Node::muted("None shown. Put a kept backup's name in \"Show this backup as text\" to see it here.")),
-        Some(Shown { copy, text: Ok(text) }) => {
+        None => card.push(Node::muted("None chosen. Put a kept backup's name in \"Point to this backup\" to get its link here.")),
+        Some(Shown { copy, problem: None }) => {
             let what = if copy.kind.sealed() {
                 "It is sealed: nobody can read it without its passphrase."
             } else {
                 "It is plain: every secret was left out of it."
             };
-            card.push(Node::body(format!("Copy all of it into a file called {} on your own computer. {what}", copy.file())));
-            card.push(Node::code(text.clone()));
+            card.push(Node::body(format!("{} downloads as a file to your own computer. {what}", copy.file())));
+            card.push(Node::Markdown { text: format!("[Download {}](/backups/{})", copy.file(), copy.name) });
+            card.push(Node::muted("The copy's text is never shown on this page, which is also what an agent's look reads; the link works only for you, logged in."));
         }
-        Some(Shown { copy, text: Err(why) }) => card.push(Node::body(format!("{} cannot be shown: {why}.", copy.file()))),
+        Some(Shown { copy, problem: Some(why) }) => card.push(Node::body(format!("{} cannot be downloaded as text: {why}.", copy.file()))),
     }
     Node::card(card)
 }
@@ -1221,7 +1217,7 @@ fn reset_card(seen: &Seen) -> Node<Action> {
             format!("Jobs whose settings differ from their defaults: {}.", differing.join(", "))
         }),
         Node::muted(
-            "What stays: wickd.json (the admin password, the agents' tokens, where the pages answer), the journal, the backups kept here, the usage history, the TLS certificate, this page's own settings, and Ubuntu with its programs. To give the router away, also stop wickd and remove /etc/wick and /var/lib/wick by hand.",
+            "What stays: wickd.json (the admin password, the agents' tokens, where the pages answer), the journal, the backups kept here, the usage history, the TLS certificate, this page's own settings, and Ubuntu with its programs. To erase those too (to give the router away), stop wickd and run sudo wickd reset on the router: it asks you to type \"erase\", removes all of them, and the next start is a first start.",
         ),
     ])
 }
