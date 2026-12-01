@@ -782,7 +782,7 @@ fn wickds_own_card(
                 .filter(|l| l.contains("schedule"))
                 .map(|l| system::change_line(&l))
                 .collect();
-            let card = schedule::status(life.standing().approvals(), &recent, life.standing().note());
+            let card = schedule::status(life.standing(), &recent);
             if seen {
                 life.standing_mut().clear_note();
             }

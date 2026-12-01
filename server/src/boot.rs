@@ -408,7 +408,7 @@ pub const WATCH_EVERY: Duration = Duration::from_secs(60);
 fn put_back(life: &mut Lifecycle, id: &str, now: Duration) -> (Came, String) {
     match life.apply_and_keep(id, &[], Actor::Boot, now, &|_| Ok(())) {
         ByItself::NotPlanned(why) => (Came::Failed, format!("{id}: could not be planned: {why}")),
-        ByItself::NotRun(why) => (Came::Failed, format!("{id}: not put back: {why}")),
+        ByItself::NotRun(why) | ByItself::Told(why) => (Came::Failed, format!("{id}: not put back: {why}")),
         ByItself::AlreadySo | ByItself::Saved => (Came::Back, format!("{id}: already as kept")),
         ByItself::Kept { steps, .. } => (Came::Back, format!("{id}: put back as kept ({steps} step(s))")),
         ByItself::Undone(why) => (Came::Failed, format!("{id}: applied, but could not be kept, so it was undone: {why}")),

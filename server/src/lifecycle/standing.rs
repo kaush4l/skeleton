@@ -53,7 +53,9 @@ pub type LinesOf = fn(&str) -> Vec<Line>;
 pub struct Standing {
     approvals: Vec<Approval>,
     path: Option<PathBuf>,
-    note: Option<String>,
+    /// The newest word for the owner, and whether it is news (a check
+    /// told something) rather than an order that did not run (W-4).
+    note: Option<(String, bool)>,
     lines: Option<LinesOf>,
 }
 
@@ -91,11 +93,22 @@ impl Standing {
     /// Something a standing order could not do; shown to the owner until
     /// they open its page.
     pub fn tell_owner(&mut self, says: String) {
-        self.note = Some(says);
+        self.note = Some((says, false));
+    }
+
+    /// What a standing order's check told, for the owner: news, not a
+    /// failure (W-4).
+    pub fn tell_news(&mut self, says: String) {
+        self.note = Some((says, true));
     }
 
     pub fn note(&self) -> Option<&str> {
-        self.note.as_deref()
+        self.note.as_ref().map(|(says, _)| says.as_str())
+    }
+
+    /// Is the note news rather than an order that did not run?
+    pub fn note_is_news(&self) -> bool {
+        self.note.as_ref().is_some_and(|(_, news)| *news)
     }
 
     pub fn clear_note(&mut self) {

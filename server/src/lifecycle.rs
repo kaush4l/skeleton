@@ -262,6 +262,9 @@ pub enum ByItself {
     /// Planned, but not run, and why (its problems, the actor's own check,
     /// a refusal).
     NotRun(String),
+    /// Not run because the job's check stopped to tell the owner something,
+    /// and nothing is wrong (W-4): what it tells.
+    Told(String),
     /// The machine and the settings already are as asked: nothing ran.
     AlreadySo,
     /// Nothing needed to run; the settings were saved.
@@ -1430,6 +1433,9 @@ impl Lifecycle {
         let proposal = Arc::clone(&planned.proposal);
         if !proposal.is_ready() {
             let problems: Vec<String> = proposal.problems().iter().map(|p| p.says.clone()).collect();
+            if proposal.problems().iter().all(|p| p.news) {
+                return ByItself::Told(problems.join(" "));
+            }
             return ByItself::NotRun(format!("its plan has problems: {}", problems.join(" ")));
         }
         if proposal.plan().is_empty() && self.concept(id).is_some_and(|c| c.settings() == proposal.settings()) {

@@ -44,8 +44,8 @@ use wick_router::jobs::schedules::{self, systemd_timers, wickd_clock, Edge, Entr
 use wick_router::programs::{date, timedatectl};
 use wick_router::Concept;
 
-use crate::lifecycle::standing::Line;
 pub use crate::lifecycle::standing::{fits, Approval, Shape};
+use crate::lifecycle::standing::{Line, Standing};
 use crate::lifecycle::{Actor, ByItself, Lifecycle};
 
 /// This file, for the lifecycle view.
@@ -125,10 +125,14 @@ fn shape_row(edge: &str, shape: &Shape) -> Node<Action> {
 
 /// The schedules page's card: the approvals in force, and what the
 /// schedules did lately.
-pub fn status(approvals: &[Approval], recent: &[String], note: Option<&str>) -> Node<Action> {
+pub fn status(standing: &Standing, recent: &[String]) -> Node<Action> {
+    let approvals = standing.approvals();
     let mut card = vec![Node::heading("Approved by the owner, and what ran")];
-    if let Some(note) = note {
-        card.push(Node::row(vec![Node::badge("did not run", Status::Warning), Node::body(note.to_string())]));
+    if let Some(note) = standing.note() {
+        // A check's news reads as news, not as a line that failed (W-4).
+        let badge =
+            if standing.note_is_news() { Node::badge("news", Status::Neutral) } else { Node::badge("did not run", Status::Warning) };
+        card.push(Node::row(vec![badge, Node::body(note.to_string())]));
     }
     if approvals.is_empty() {
         card.push(Node::muted("No line is approved yet: a line runs only after you kept the timetable's plan."));
@@ -260,6 +264,11 @@ fn run(life: &mut Lifecycle, entry: &Entry, edge: Edge, now: Duration) {
     let allowed = |proposal: &Proposal| fits(&approval, proposal);
     match life.apply_and_keep(&entry.job, &entry.typed(edge), Actor::Clock, now, &allowed) {
         ByItself::NotPlanned(why) | ByItself::NotRun(why) => refuse(life, why),
+        ByItself::Told(news) => {
+            let says = format!("{name} checked, and its job tells you: {news}");
+            life.note(&says);
+            life.standing_mut().tell_news(says);
+        }
         ByItself::AlreadySo | ByItself::Saved => {
             life.note(&format!("{name} ran: nothing on the machine needed to change; the settings are saved"))
         }
@@ -350,6 +359,18 @@ mod tests {
         empty.start.steps.clear();
         assert!(!empty.usable());
         assert!(approval(&["x"], true).usable());
+    }
+
+    /// W-4: what a line's check tells the owner (a better channel exists)
+    /// reads as news on the schedules page, not as a line that did not run.
+    #[test]
+    fn a_checks_news_reads_as_news_not_as_a_failure() {
+        let mut standing = Standing::default();
+        standing.tell_news("schedule air (start) checked, and its job tells you: A better channel exists.".into());
+        let card = format!("{:?}", status(&standing, &[]));
+        assert!(card.contains("news") && !card.contains("did not run"), "{card}");
+        standing.tell_owner("schedule air (start) did not run: the clock is not synced.".into());
+        assert!(format!("{:?}", status(&standing, &[])).contains("did not run"));
     }
 
     #[test]
