@@ -1081,8 +1081,8 @@ mod tests {
         assert!(written.contains("\nlog-queries\n"), "{written}");
         assert!(step.notice.as_deref().is_some_and(|n| n.contains("which device asked")), "{:?}", step.notice);
         assert_eq!(proposal.impact(), Impact::High);
-        let page = adopted().page().labels().join("\n");
-        assert!(page.contains("not known: counting is off"), "the count is never a zero while off: {page}");
+        let today = adopted().metrics().into_iter().find(|m| m.id == "turned_away_today").map(|m| m.reading.text()).unwrap_or_default();
+        assert!(today.starts_with("not known: counting is off"), "the count is never a zero while off: {today}");
     }
 
     #[test]

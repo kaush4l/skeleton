@@ -428,6 +428,19 @@ is **not known**, never "off"; an unreadable journal is "not known", never
 WireGuard tunnel listed) NetworkManager's list unreadable, nothing is
 planned.
 
+## What this job measures
+
+Numbers (`Job::metrics`), all read by the same look as the page; one that
+could not be read is "not known" with the reason, never a zero.
+
+| Key | Plain name | Expert term | Unit | Read from |
+|---|---|---|---|---|
+| `addresses_turned_away` | Networks turned away through the uplink | elements in the turned-away sets (both ways) | count | the address lists that are turned away (typed, downloaded and known) |
+| `presets_on` | Hardening presets on | enabled hardening presets | count | the settings |
+| `set_size_<list>` | Networks on each downloaded list | set elements (IPv4 and IPv6) | count | its checked download; not known when missing, refused or unreadable |
+| `list_age_<list>` | Age of each downloaded list | seconds since the download (file mtime) | seconds | `stat --format=%Y` of its download and `date -u` |
+| `preset_drops_<id>` | Turned away by each preset | packets matched by the preset's rules since the table loaded (nft counter) | count, or "off" | the running rules' counters (`nft -j list ruleset`, root); not known without root or before Apply |
+
 ## Settings
 
 ### Gatekeeper on
@@ -437,6 +450,8 @@ too, until the next boot). On a router installed with the first guard, on
 is how the job starts: the first guard runs under this table's name, and
 the first plan loads this page's rules in its place. Without the first
 guard installed, nothing of wick's runs, and the job starts off.
+
+Default: off on a router where nothing of wick's runs; where wick's first guard runs at boot, the first start adopts it on.
 
 ### Home connections
 
@@ -504,6 +519,8 @@ On: the router answers echo requests (ping) on the uplink, rate-limited. It
 helps tell whether the line works and costs nothing. Expert: ICMP and ICMPv6
 echo-request accept.
 
+Default: off (a request, never stored, so it is off again after Keep).
+
 ### Let IPsec reach home devices over IPv6
 
 On (the default): a home device with its own IPv6 address can take an IPsec
@@ -525,6 +542,8 @@ table cannot undo a refusal in another, so tunnel devices still reach no
 home device; the page says so in the Zones card while this is on. Sharing
 the home network with wick's own table instead (Address sharing) has no
 such refusal.
+
+Default: off in a fresh settings file; the first start sets it on (firewall4 answers pings too).
 
 ### Tunnel devices may use the uplink
 
@@ -643,9 +662,13 @@ uplink, both ways. Kept by The Spamhaus Project; free for everyone with
 credit; fetched at most once an hour (ask for it once a day). Expert note:
 IP reputation feed, `list_spamhaus_drop_v4`.
 
+Default: off.
+
 ### Turn away Spamhaus DROPv6 (IPv6): stolen and criminal networks
 
 The same for IPv6. Expert note: `list_spamhaus_dropv6_v6`.
+
+Default: off.
 
 ### Log what is turned away
 
@@ -660,6 +683,8 @@ and the known ones. The next Apply uses the new copies. A schedule can drive
 it, like the blocklist's (once a day is what Spamhaus asks). A known list
 downloaded less than its keeper's hours ago is refused.
 
+Default: off (a request, never stored, so it is off again after Keep).
+
 ### Preset: Windows file sharing stays at home
 
 On: home devices may not reach Windows file sharing (SMB, TCP 445) or its
@@ -667,10 +692,14 @@ old NetBIOS doors (TCP 139, UDP 137 and 138) on the internet. Low risk:
 only a file share across the internet without the tunnel breaks. Expert
 note: egress filter, CISA TA17-132A.
 
+Default: off.
+
 ### Preset: No telnet logins to the internet
 
 On: home devices may not open telnet (TCP 23 and 2323) to the internet.
 Low risk. Expert note: RFC 854, US-CERT TA16-288A (Mirai).
+
+Default: off.
 
 ### Preset: Devices do not send mail straight out (door 25)
 
@@ -679,12 +708,16 @@ mail programs use 587 or 465. Medium risk: a mail server at home stops,
 unless a rule lets its address through. Expert note: RFC 6409, M3AAWG port
 25 management.
 
+Default: off.
+
 ### Preset: Nobody on the internet answers the devices' "who is there?"
 
 On: SSDP, NAT-PMP, PCP, mDNS and LLMNR (UDP 1900, 5350, 5351, 5353, 5355)
 and Windows' UPnP host (TCP 2869) from the internet are dropped before any
 door. Low risk. Expert note: ingress filter for discovery protocols,
 TA14-017A, CVE-2020-12695.
+
+Default: off.
 
 ### Preset: Devices ask only the router for names
 
@@ -694,11 +727,15 @@ on, still passes. High risk without name lookup's forced DNS on: a device
 with a fixed server finds no names. DNS over HTTPS is not stopped. Expert
 note: RFC 7858, RFC 9250, CIS Controls v8 9.2.
 
+Default: off.
+
 ### Preset: No IPv6 tunnels around the gate
 
 On: home devices may not open 6to4 or 6in4 (IP protocol 41) or Teredo (UDP
 3544) tunnels to the internet. Medium risk: a tunnel broker and Teredo on
 older Xbox consoles stop. Expert note: RFC 7123.
+
+Default: off.
 
 ### Most logged drops per minute
 

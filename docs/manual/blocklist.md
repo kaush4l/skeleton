@@ -154,12 +154,12 @@ the program: they are fetched when you choose them.
   costs (the size of the files the name server reads, the downloads kept,
   that each download tells the list's site the router's address, that a
   wildcard list's change restarts the home network, and the privacy cost of
-  counting), its numbers (below), the names turned away most (if you asked),
+  counting), the names turned away most (if you asked),
   whether forced DNS runs (read from the running firewall rules), the DoH
   limit said plainly, and the gatekeeper's known address lists and hardening
   presets that run beside it, with links to Name lookup and the Gatekeeper.
-- **Its numbers** (the job's metrics, the same on the concepts page and
-  over MCP): names answered with nothing; lists chosen; questions turned
+- **Numbers now** (the job's metrics, drawn as the page's grid, the same on
+  the concepts page and over MCP): names answered with nothing; lists chosen; questions turned
   away today (or "not known" with why: counting is off, the diary is not on
   yet, the journal could not be read); the space the blocked names take; the
   names you allowed; the devices that skip it; and each chosen list's age
@@ -180,6 +180,22 @@ the program: they are fetched when you choose them.
 - The names the lists held that were kept reachable because the router
   needs them, and how many names are on your own two lists.
 
+## What this job measures
+
+Numbers (`Job::metrics`), all read by the same look as the page and drawn
+in its "Numbers now" grid; one that could not be read is "not known" with
+the reason, never a zero.
+
+| Key | Plain name | Expert term | Unit | Read from |
+|---|---|---|---|---|
+| `names_blocked` | Names answered with nothing | sinkholed domains (hosts entries and local= domains) | count | the blocklist file and its wildcard drop-in; not known when they cannot be read |
+| `lists_in_use` | Lists chosen | enabled blocklist feeds | count | the settings |
+| `turned_away_today` | Questions turned away today | answers from the blocklist since local midnight (dnsmasq log-queries) | count | `journalctl -t dnsmasq --since today` while counting is on; not known (with why) while it is off, before the diary runs, or when the journal cannot be read |
+| `blocklist_bytes` | Space the blocked names take | bytes of the hosts file and the local= drop-in | bytes | the two files |
+| `allowed_names` | Names you allowed | allowlist entries | count | the settings |
+| `exempt_devices` | Devices that skip the blocklist | exempt clients (by MAC) | count | the settings |
+| `list_age_<id>` | Age of each chosen list | seconds since the download (file mtime) | seconds | `stat --format=%Y` of its download and `date -u`; not known before a download or without the clock |
+
 ## Settings
 
 ### Use StevenBlack unified hosts (ads and malware)
@@ -188,17 +204,23 @@ On: fetch this list and block its names. Licence: MIT for the repository;
 some of the lists it merges are for non-commercial use only. Expert note:
 hosts format.
 
+Default: off.
+
 ### Use OISD small
 
 On: fetch this list and block its names, each with every name under it.
 A change to its names restarts the home network. Licence: GPL-3.0. Expert
 note: wildcard domains (`domainswild2`), written as `local=/<name>/`.
 
+Default: off.
+
 ### Use Hagezi Light
 
 On: fetch this list and block its names, each with every name under it.
 A change to its names restarts the home network. Licence: GPL-3.0. Expert
 note: wildcard domains, written as `local=/<name>/`.
+
+Default: off.
 
 ### Use Phishing Army (phishing sites)
 
@@ -208,10 +230,14 @@ blocked names" and wickd's `answer_limit_kib` first. Licence: free to use
 (its "Usage & licensing" page); its sources keep their own terms. Expert
 note: plain domains, written into the hosts file.
 
+Default: off.
+
 ### Use Hagezi Fake (scams and fake shops)
 
 On: fetch this list and block its names, each with every name under it.
 Licence: GPL-3.0. Expert note: wildcard domains, `local=/<name>/`.
+
+Default: off.
 
 ### Use OISD NSFW small (adult sites)
 
@@ -219,10 +245,14 @@ On: fetch this list of adult sites (the most visited ones) and block its
 names, each with every name under it. Licence: GPL-3.0. Expert note:
 wildcard domains, `local=/<name>/`.
 
+Default: off.
+
 ### Use Hagezi Gambling mini
 
 On: fetch this list of gambling sites and block its names, each with every
 name under it. Licence: GPL-3.0. Expert note: wildcard domains.
+
+Default: off.
 
 ### Use Hagezi Encrypted DNS servers (DoH bypass)
 
@@ -232,6 +262,8 @@ does not find it. A device with a server's address built in still gets
 through. Licence: GPL-3.0. Expert note: wildcard domains; pairs with name
 lookup's forced DNS and the gatekeeper's "Devices ask only the router for
 names".
+
+Default: off.
 
 ### Names to allow
 
@@ -273,16 +305,22 @@ starts). Off at first. Expert note: `journalctl -t dnsmasq --since today -o
 cat --no-pager -n <lines>`; answers from the blocklist's hosts file and
 `config <name> is NXDOMAIN` under its wildcard names are counted.
 
+Default: off.
+
 ### Show the names turned away most
 
 On (with counting on): the Shield card lists the ten names turned away most
 today, never which device asked. Expert note: top sinkholed names.
+
+Default: off.
 
 ### Fetch the chosen lists again now
 
 On: this plan downloads every chosen list again. The new copies are used
 with the next Apply, after they were read and checked. It is a request, not
 a setting: it is never stored. Expert note: refresh, download again.
+
+Default: off (a request, never stored, so it is off again after Keep).
 
 ### Use the downloaded lists now
 
@@ -302,6 +340,8 @@ restarts the home network for wildcard names already in place; when a
 wildcard list's names did change, that plan restarts it (high impact), and
 a schedule approved without that restart is not run, and you are told.
 Expert note: rebuild the blocklist from the last download.
+
+Default: off (a request, never stored, so it is off again after Keep).
 
 ### Largest list download
 

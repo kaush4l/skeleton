@@ -854,9 +854,8 @@ fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
         cost.push("counting keeps every device's every question in the system journal".into());
     }
     card.push(Node::body(format!("What it costs: {}.", cost.join("; "))));
-    let columns = vec![ColumnName::new("number", "metric"), ColumnName::new("now", "reading")];
-    let rows = metrics(s, seen).into_iter().map(|m| vec![Node::body(m.plain), Node::body(m.reading.text())]).collect();
-    card.push(Node::Table { columns, rows });
+    // Its numbers are the job's metrics, which the page draws as a grid
+    // beside this card (the concept does, for every job).
     if let (true, Some(Ok(counted))) = (s.top_names, &seen.turned_away) {
         if !counted.top.is_empty() {
             let rows = counted.top.iter().map(|(name, count)| vec![Node::code(name.clone()), Node::body(count.to_string())]).collect();
