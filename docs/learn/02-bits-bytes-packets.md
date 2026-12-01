@@ -92,11 +92,13 @@ Start the lab (see the [course map](README.md)) and open <http://127.0.0.1:8199/
    column shows each device's address as six bytes in hex, joined by colons:
    `02:00:00:00:00:0d` for the phone `pixel-9`, `00:00:5e:00:53:01` for the
    printer. Count them: six pairs of hex digits, six bytes, 48 bits.
+   <!-- lab: devices -->
 2. Open **Usage** (<http://127.0.0.1:8199/c/usage>). "Each connection, since it came
    up" counts the bytes each connection received and sent. The uplink
    `wlx020000000a90` received **750.4 MB** and sent **76.4 MB**: on the uplink,
    received is what the home downloaded. wick counts kB, MB and GB in thousands
    (1 kB = 1000 bytes), as network speeds do.
+   <!-- lab: usage -->
 3. Back on **Devices**, press **Wake** beside the printer (`00:00:5e:00:53:01`). The
    page says "One line was added to 'Wake these devices now' below". That is a
    **suggested line**: nothing has happened yet.
@@ -106,11 +108,13 @@ Start the lab (see the [course map](README.md)) and open <http://127.0.0.1:8199/
    order" is the exact command, `/usr/local/bin/wickd wake 00:00:5e:00:53:01
    10.77.0.255`, and under "Undo, if needed": "(nothing to undo)". At the end it says
    **apply is off**: the lab never sends it.
+   <!-- lab: devices | wake=00:00:5e:00:53:01 -->
 5. Open **Uplink** (<http://127.0.0.1:8199/c/uplink>) and find the card **The port**.
    It says the largest packet (MTU) is a setting of the cable and PPPoE ways; the lab's
    uplink is a Wi-Fi, so this way has no such setting. Under **Settings** in the
    guide (**Learn**), "Largest packet (MTU)" says: 0 leaves it to the port (1500 on
    almost every Ethernet port), otherwise 1280 to 9000; with PPPoE, 1280 to 1492.
+   <!-- lab: uplink -->
 
 ## Look at the code
 

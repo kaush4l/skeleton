@@ -324,7 +324,11 @@ If nothing is asked, nothing runs.
 - **wickd itself** is not updated from this page. Copy the newer wickd to
   the router and run `sudo ./wickd install --apply`: it replaces the
   program and starts wickd and its helper again (`server/src/install.rs`;
-  built, not yet run on Linux or the board).
+  built, not yet run on Linux or the board). An upgrade never turns on a
+  first guard that install held: that takes `--first-guard-on`. `sudo
+  wickd uninstall` shows how wick would be taken off again, and `--apply`
+  takes it off; wick's settings, journal and backups stay unless you add
+  `--erase` (F-87).
 
 ### wickd updating itself (designed; refused until releases are signed)
 

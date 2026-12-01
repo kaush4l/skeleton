@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::link_counters::{home_networks, see_links, SNAPSHOT_CHANGES};
-use super::{DeviceUse, Seen, Settings, Usage, MOST_DEVICES};
+use super::{DeviceUse, Seen, Settings, Usage, IPV6_FORGOTTEN_AFTER, MOST_DEVICES};
 use crate::firewall::nft_names;
 use crate::net::{mac_text, parse_mac};
 use crate::programs::nft::{self, NewChain, OwnTable, Ruleset, TableState};
@@ -48,12 +48,12 @@ pub const TABLE: OwnTable =
 const COUNT_PRIORITY: &str = "filter + 10";
 
 /// The table's sets: (name, address type, counts the source or the
-/// destination).
-const SETS: [(&str, &str, &str); 4] = [
-    ("sent4", "ipv4_addr", "ip saddr"),
-    ("got4", "ipv4_addr", "ip daddr"),
-    ("sent6", "ipv6_addr", "ip6 saddr"),
-    ("got6", "ipv6_addr", "ip6 daddr"),
+/// destination, what it holds in plain words).
+const SETS: [(&str, &str, &str, &str); 4] = [
+    ("sent4", "ipv4_addr", "ip saddr", "addresses that sent (IPv4)"),
+    ("got4", "ipv4_addr", "ip daddr", "addresses that received (IPv4)"),
+    ("sent6", "ipv6_addr", "ip6 saddr", "addresses that sent (IPv6)"),
+    ("got6", "ipv6_addr", "ip6 daddr", "addresses that received (IPv6)"),
 ];
 
 pub const WAY: WayAbout = WayAbout {
@@ -127,6 +127,7 @@ impl Way<Usage> for NftCounters {
         let neighbours = answers.text(&ip::neighbours()).and_then(|t| ip::parse_neighbours(t).ok()).unwrap_or_default();
         if let Some(ruleset) = &facts.ruleset {
             seen.devices = devices(ruleset, &neighbours);
+            seen.full = full_sets(ruleset, settings.tuning.get(&MOST_DEVICES));
         }
         (seen, facts)
     }
@@ -184,16 +185,23 @@ impl Way<Usage> for NftCounters {
     }
 }
 
-/// The inside of `table inet wick_usage`.
+/// The inside of `table inet wick_usage`. The IPv6 sets forget a silent
+/// address (NET-30): nft(8), "Sets": `flags timeout` lets elements expire,
+/// `timeout` is how long one lives, and `update` from the packet path
+/// starts its time again at every packet ("Set statement"). `size` bounds
+/// each set; when one is full, `update` cannot add a new address, so that
+/// address is not counted and the packet goes on (the chain only counts).
 fn body(s: &Settings) -> String {
     let size = s.tuning.get(&MOST_DEVICES);
+    let hours = s.tuning.get(&IPV6_FORGOTTEN_AFTER);
     let mut text = String::new();
-    for (name, kind, _) in SETS {
-        text.push_str(&format!("\tset {name} {{\n\t\ttype {kind}; size {size}; flags dynamic;\n\t}}\n"));
+    for (name, kind, _, _) in SETS {
+        let forget = if kind == "ipv6_addr" { format!(", timeout; timeout {hours}h") } else { String::new() };
+        text.push_str(&format!("\tset {name} {{\n\t\ttype {kind}; size {size}; flags dynamic{forget};\n\t}}\n"));
     }
     let mut count = NewChain::new("count", &format!("type filter hook forward priority {COUNT_PRIORITY}; policy accept"));
     let nets = nft_names(&s.networks);
-    for (name, _, address) in SETS {
+    for (name, _, address, _) in SETS {
         let side = if address.ends_with("saddr") { "iifname" } else { "oifname" };
         let why = if side == "iifname" { "count what each home device sends" } else { "count what each home device receives" };
         count.rule(&format!("{side} {nets} update @{name} {{ {address} counter }}"), why);
@@ -202,11 +210,19 @@ fn body(s: &Settings) -> String {
     text
 }
 
+/// The plain words of each set that holds as many addresses as it may.
+fn full_sets(ruleset: &Ruleset, most: i64) -> Vec<String> {
+    let full = |name: &str| {
+        ruleset.set(nft::FAMILY, TABLE.name, name).is_some_and(|set| i64::try_from(set.elements.len()).unwrap_or(i64::MAX) >= most)
+    };
+    SETS.iter().filter(|(name, ..)| full(name)).map(|(.., words)| (*words).to_string()).collect()
+}
+
 /// Each device's counts: every counted address, joined under its hardware
 /// address when the neighbour table knows it. Busiest first.
 fn devices(ruleset: &Ruleset, neighbours: &[ip::Neighbour]) -> Vec<DeviceUse> {
     let mut by_key: BTreeMap<String, DeviceUse> = BTreeMap::new();
-    for (name, _, address) in SETS {
+    for (name, _, address, _) in SETS {
         let Some(set) = ruleset.set(nft::FAMILY, TABLE.name, name) else { continue };
         for element in &set.elements {
             let mac =
@@ -270,6 +286,33 @@ mod tests {
         assert!(text.contains("oifname \"br-wick\" update @got6 { ip6 daddr counter }"));
         assert_eq!(proposal.impact(), Impact::High, "every firewall load is rated high");
         assert!(proposal.plan().steps[1].notice.as_deref().is_some_and(|n| n.contains("starts again from zero")));
+    }
+
+    /// NET-30: a device makes a new temporary IPv6 address every day
+    /// (RFC 8981), so the IPv6 sets forget an address after a silent day;
+    /// IPv4 addresses, few and lasting, are kept.
+    #[test]
+    fn a_silent_ipv6_address_is_forgotten_so_the_sets_never_fill_with_old_ones() {
+        let text = propose(&adopted(), &[("count_devices", "on")]).plan().steps[0].commands[0].shown();
+        for name in ["sent6", "got6"] {
+            assert!(
+                text.contains(&format!("set {name} {{\n\t\ttype ipv6_addr; size 1024; flags dynamic, timeout; timeout 24h;")),
+                "{text}"
+            );
+        }
+        assert!(text.contains("set got4 {\n\t\ttype ipv4_addr; size 1024; flags dynamic;\n"), "{text}");
+        let sooner = propose(&adopted(), &[("count_devices", "on"), ("ipv6_forgotten_after_hours", "6")]);
+        assert!(sooner.plan().steps[0].commands[0].shown().contains("timeout 6h;"));
+    }
+
+    /// NET-30: a full set says so on the page: new addresses are not
+    /// counted, and nobody's traffic is stopped.
+    #[test]
+    fn a_full_set_is_said_on_the_page() {
+        let mut seen = Seen { counting: true, ..Seen::default() };
+        seen.full = vec!["addresses that sent (IPv4)".into()];
+        let text = super::super::page(&Settings { count_devices: true, ..Settings::default() }, &seen).labels().join("\n");
+        assert!(text.contains("The table of addresses that sent (IPv4) is full"), "{text}");
     }
 
     #[test]

@@ -5,6 +5,8 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use wick_core::state::{At, Cap, Column, Counted, Held, Row, Shown, Table, Touch};
+
 /// How many readings wickd keeps: 60 x 10 s = ten minutes of graph at the
 /// default pace.
 pub const READINGS_KEPT: usize = 60;
@@ -75,6 +77,37 @@ impl Readings {
 
 pub fn peak(points: &[(f64, f64)]) -> f64 {
     points.iter().map(|(rx, tx)| rx.max(*tx)).fold(0.0, f64::max)
+}
+
+/// The live graphs' readings: the state view's table.
+pub static READINGS: Table = Table {
+    id: "graph-readings",
+    plain: "The live graphs' readings",
+    expert: "link counters, sampled",
+    row: "one reading of every connection's counters",
+    columns: &[
+        Column { key: "at", plain: "Read", expert: "since start", shown: Shown::Open },
+        Column { key: "links", plain: "Connections", expert: "links", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Constant("READINGS_KEPT", READINGS_KEPT as u64),
+    steps: &[Touch { at: At::Request, writes: true, function: "Readings::add" }],
+    source: file!(),
+};
+
+impl Readings {
+    /// The readings table, with at most `rows` rows, oldest first.
+    pub fn state(&self, rows: usize) -> (Counted, Vec<Row>) {
+        let link = std::mem::size_of::<(String, u64, u64)>() + 16;
+        let bytes: usize = self.kept.iter().map(|r| std::mem::size_of::<Reading>() + r.links.len() * link).sum();
+        let counted = Counted::new(&READINGS, self.kept.len(), bytes);
+        let shown = self
+            .kept
+            .iter()
+            .take(rows)
+            .map(|r| Row::new().cell("at", format!("{} s", r.at.as_secs())).cell("links", r.links.len().to_string()));
+        (counted, shown.collect())
+    }
 }
 
 #[cfg(test)]

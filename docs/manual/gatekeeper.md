@@ -87,7 +87,11 @@ rules (`docs/standard.md` A-05).
   counted for each sender on its own in a dynamic set per family
   (`update @syn_senders_v4 { ip saddr limit rate over 25/second burst 50
   packets } drop`), so one sender past the limit is slowed and nobody
-  else; firewall4 counts every sender together. A flood from many senders
+  else; firewall4 counts every sender together. An IPv6 sender is its
+  whole /64 (`ip6 saddr and ffff:ffff:ffff:ffff::`): a host may send from
+  any address of its /64 (an interface identifier is 64 bits, RFC 4291
+  section 2.5.1; temporary addresses, RFC 8981), so keyed on the address
+  each new one would get a fresh count (networking NET-27). A flood from many senders
   meets the kernel's SYN cookies (below; RFC 4987, section 3.6). Each home
   device may hold at most 256 TCP connections to the router itself at once
   (`ct count`, counted per device in a dynamic set); more are reset.
@@ -99,8 +103,16 @@ rules (`docs/standard.md` A-05).
   way with a private address may say "too big"); replies are not touched,
   so a hotel's private name server still answers (RFC 6092 §3.1 REC-3, REC-6;
   B-09). Home devices may send to the internet only from the home
-  network's own addresses (BCP 38, RFC 6092 REC-5); with no IPv6 prefix of
-  its own from the uplink, no IPv6 from home leaves at all. Unique local
+  network's own addresses (BCP 38, RFC 6092 REC-5), or from a network
+  behind a home device that a road you added on the Road map names (a lab
+  router, a second router in router mode: `ip route` with `proto static`
+  in the main table, out through a home connection, no wider than a /8 or
+  an IPv6 /16). Such a network is inside only because you said so: a road
+  DHCP, the kernel or a VPN made never counts, and any other source is
+  still dropped (networking NET-24). With no IPv6 prefix of its own from
+  the uplink and no such road, no IPv6 from home leaves at all. A network
+  behind a home device also counts as inside for the road marks, and the
+  uplink turns its IPv6 away like the home's own prefix. Unique local
   IPv6 (`fc00::/7`) never crosses the uplink, in or out (REC-7). A
   `prerouting` chain drops a packet from a home or guest connection whose
   source address that connection does not route back to
@@ -358,6 +370,18 @@ runs anything: the first guard is already up. Only `"without_wicks_firewall":
 true` in `wickd.json`, with no kept file for this table, takes the first
 guard down at boot.
 
+**A held first guard** is not loaded at boot, by step 1 or by step 3. It is
+held when nothing in systemd starts it: neither its unit's link
+(`sysinit.target.wants/wick-first-guard.service`) nor NetworkManager's
+drop-in is there (`install::GUARD_STARTERS`). Install holds it on a machine
+with no `br-wick`, and `sudo wickd install --apply --first-guard-off` holds
+it again. Step 3 reads the same two places (`boot::first_guard_held`), so it
+never loads a held guard in systemd's place, even when this table has no
+kept file. The journal then says "the first guard is held", that nothing of
+wick's guards the router's own doors at this boot, and the command that
+turns it on. Only root writes those two places, so a wickd that was taken
+over cannot hold the guard.
+
 On this page the first guard shows as "wick's first guard runs", the
 gatekeeper's settings start on, and the plan "Load the gatekeeper's rules
 in place of the first guard" loads your rules; its undo puts the first
@@ -367,8 +391,9 @@ table runs, until the next boot, when the first guard goes up again (unless
 `without_wicks_firewall`).
 
 **A first guard turned on later.** `wickd install` holds the first guard on
-a machine with no `br-wick`. When you turn it on later (`sudo wickd install
---apply`, once `br-wick` exists), install starts it at once, and it loads
+a machine with no `br-wick`, and a later run of install (an upgrade
+included) leaves it held. When you turn it on (`sudo wickd install --apply
+--first-guard-on`), install starts it at once, and it loads
 over this table's kept rules: the same table, replaced in one step. Your
 rules come back at the next boot, when step 3 loads them over the first
 guard, or sooner if you apply and keep this page's plan again.

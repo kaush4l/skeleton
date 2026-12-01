@@ -107,31 +107,38 @@ hotel's router in front lets no stranger's knock through (Lesson 9).
 1. Open **Tunnel** (<http://127.0.0.1:8199/c/tunnel>). **How this job is done** shows
    both ways: "WireGuard through NetworkManager" (available) and "Tailscale (mesh
    VPN)" (in use), each with its trade-off.
+   <!-- lab: tunnel -->
 2. **The tunnel now** says **running Tailscale**: interface `tailscale0`, this end's
    addresses `100.64.0.10, fd7a:115c:a1e0::10`, its name
    `wick-board.example.ts.net`.
+   <!-- lab: tunnel -->
 3. **The other ends** lists `studio`, `100.71.1.33, fd7a:115c:a1e0::4701:121`,
    online, "offers an exit node". **What goes through the tunnel** says "Nothing but
    traffic between the tunnel's own ends": a split tunnel.
+   <!-- lab: tunnel -->
 4. In the form, type `studio` as the **Exit node** and press **Check and show the
    plan**. Refused: "Using studio as the exit node would send all of the
-   router's internet traffic through the tunnel. Turn on 'Allow carrying all internet
-   traffic' if you mean it."
+   router's internet traffic through the tunnel." It asks you to turn on **Allow
+   carrying all internet traffic** if you mean it.
+   <!-- lab: tunnel | ts_exit_node=studio -->
 5. Open **Advanced details**, turn that switch on too, and check again. Now there is a plan: "Send the router's
    internet out through the exit node studio" (high impact), running
    `tailscale set --exit-node 100.71.1.33 --exit-node-allow-lan-access=true ...`, and
    "Press Keep only if the internet works."
+   <!-- lab: tunnel | ts_exit_node=studio | full_tunnel_allowed=on -->
 6. Start again from the page. Under **Advanced details**, choose **Way: WireGuard
-   through NetworkManager**, turn **Tunnel on** (its fields say "Only for WireGuard
-   through NetworkManager"), set **Tunnel address** `10.8.0.1/24`, **Other ends**
+   through NetworkManager**, turn **Tunnel on** (each of its fields says it is only for
+   this way, "used when you choose it under Way"), set **Tunnel address** `10.8.0.1/24`, **Other ends**
    `phone new 10.8.0.2/32`, **Reached at** `myhome.example.org:51820`, and check. Step
    1, the old way: "Tailscale keeps running as it is" (low impact). Step 2, the new way:
    "Write the tunnel's profile (wick-wg0, 1 other ends) and bring the tunnel up" (high
    impact). In the file, `private-key=(hidden)`, `allowed-ips=10.8.0.2/32;` and
    `preshared-key=(hidden)`: secrets are never shown. The notice says the phone's
    config "waits on the Tunnel page: shown once, after your password, then removed".
+   <!-- lab: tunnel | way=wireguard-nm | wg_on=on | wg_address=10.8.0.1/24 | wg_peers=phone new 10.8.0.2/32 | wg_reached_at=myhome.example.org:51820 -->
 7. Open **Hosting** and read **Reach from outside**: "A door open to everyone ...
    cannot work here" (double NAT), "A private tunnel ... running".
+   <!-- lab: hosting -->
 
 ## Look at the code
 

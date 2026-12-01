@@ -85,6 +85,7 @@ use actix_web::http::header::{self, HeaderValue};
 use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse, ResponseError};
+use wick_core::state::{At, Cap, Column, Counted, Held, Row as StateRow, Shown, Table, Touch};
 use wick_core::{Action, ColumnName, History, Metric, Node, Reading, Status, Summary, Tuning};
 use wick_router::journal::{Journal, NO_PLAN};
 use wick_router::machine::bytes_from_kib;
@@ -1131,6 +1132,43 @@ pub fn routes(config: &mut web::ServiceConfig) {
 
 async fn own_numbers(steady: web::Data<Steady>) -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({ "metrics": steady.metrics(), "answer_times_kept": steady.kept }))
+}
+
+// ------------------------------------------------- the state view (ST-4)
+
+/// wickd's own answer times, by kind, and each worker's lateness.
+pub static ANSWER_TIMES: Table = Table {
+    id: "answer-times",
+    plain: "How fast wickd answered",
+    expert: "answer times by route group",
+    row: "one kind of answer, with its newest times",
+    columns: &[
+        Column { key: "kind", plain: "Kind", expert: "route group", shown: Shown::Open },
+        Column { key: "kept", plain: "Times kept", expert: "samples", shown: Shown::Open },
+        Column { key: "usual", plain: "Usual", expert: "p50", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Parameter(&crate::config::ANSWER_TIMES_KEPT),
+    steps: &[Touch { at: At::Request, writes: true, function: "Steady::record" }],
+    source: file!(),
+};
+
+impl Steady {
+    /// The answer-times table, each history counted under its lock, with
+    /// at most `rows` rows.
+    pub fn answer_times_state(&self, rows: usize) -> (Counted, Vec<StateRow>) {
+        let sample = std::mem::size_of::<wick_core::history::Sample>();
+        let held: Vec<(Kind, usize, Summary)> = KINDS.iter().map(|k| (*k, self.history(*k).samples().count(), self.summary(*k))).collect();
+        let samples: usize = held.iter().map(|(_, n, _)| n).sum::<usize>() + lock(&self.waits).samples().count();
+        let mut counted = Counted::new(&ANSWER_TIMES, KINDS.len() + 1, samples * sample);
+        counted.fullest = Some((KINDS.len() + 1) * self.kept * sample);
+        counted.cap_in_use = i64::try_from(self.kept).ok();
+        let shown = held
+            .into_iter()
+            .take(rows)
+            .map(|(k, n, s)| StateRow::new().cell("kind", k.plain()).cell("kept", n.to_string()).cell("usual", ms(s.p50)));
+        (counted, shown.collect())
+    }
 }
 
 #[cfg(test)]

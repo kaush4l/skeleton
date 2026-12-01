@@ -237,6 +237,11 @@ fresh Pi is not. Do these in this order (unverified: not tried on a Pi).
 
    **To turn the guard on again later**, `sudo wickd install --apply --first-guard-on`.
 
+   **To take wick off the Pi**, `sudo wickd uninstall` shows the plan and `sudo wickd
+   uninstall --apply` takes it: the first guard no longer starts at boot, and its files,
+   the units and the drop-in go. wick's settings, journal and backups stay unless you add
+   `--erase`.
+
    **Not tried on a Pi.** These steps are read from `server/src/install.rs`,
    `server/src/boot.rs`, the units in `server/systemd/` and systemd.unit(5), and shown by
    install's tests on the recorder and on the simulated machine.

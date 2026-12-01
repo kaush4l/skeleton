@@ -982,6 +982,74 @@ fn no_current_page_calls_wickd_install_unbuilt() {
     assert!(stale.is_empty(), "`wickd install` is built; these lines say otherwise:\n{}", stale.join("\n"));
 }
 
+/// The pages that tell the owner how to turn a held first guard on and how
+/// to hold it again.
+const FIRST_GUARD_PAGES: &[&str] = &["README.md", "docs/manual/gatekeeper.md", "docs/boards/raspberry-pi.md"];
+
+/// A command `server/src/install.rs` names as `pub const <name>: &str`.
+fn install_command(name: &str) -> String {
+    let code = read("server/src/install.rs");
+    let start = format!("pub const {name}: &str = \"");
+    code.split(&start).nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_string()
+}
+
+/// The first guard is turned on and held again by install's own two
+/// commands (`install::TURN_ON`, `install::TURN_OFF`, K-87): each page that
+/// tells how gives them as they are, and no current page gives round 1's
+/// `--first-guard-anyway`, which `cli.rs` keeps only for old scripts.
+#[test]
+fn the_pages_turn_the_first_guard_on_and_off_with_installs_commands() {
+    let (on, off) = (install_command("TURN_ON"), install_command("TURN_OFF"));
+    assert!(on.contains("--first-guard-on") && off.contains("--first-guard-off"), "install.rs names TURN_ON and TURN_OFF");
+    let mut wrong = Vec::new();
+    for page in FIRST_GUARD_PAGES {
+        let text = squashed(&read(page).replace('`', ""));
+        for command in [&on, &off] {
+            if !text.contains(command.as_str()) {
+                wrong.push(format!("{page} does not give `{command}`"));
+            }
+        }
+    }
+    for (name, text) in current_pages() {
+        if text.contains("--first-guard-anyway") {
+            wrong.push(format!("{name} gives --first-guard-anyway (now `{on}`)"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The board build as a page may give it: the command, and what keeps the
+/// builder's home folder out of the binary, or the script that does.
+const BOARD_BUILD: &str = "cargo build --release";
+const BOARD_TARGET: &str = "aarch64-unknown-linux-musl";
+const KEEPS_HOME_OUT: &[&str] = &["--remap-path-prefix", "scripts/check.sh"];
+
+/// No current page gives the board build without what keeps the builder's
+/// home folder out of it (SEC-17): a published binary must not name whoever
+/// built it, and the gate counts the strings that do. Each board build a
+/// page gives has `--remap-path-prefix`, or points at `scripts/check.sh`,
+/// within the next few lines. A size cited as "measured: <command>" records
+/// how a past build was made, and is left as it was.
+#[test]
+fn every_board_build_a_page_gives_keeps_the_home_folder_out() {
+    assert!(read("scripts/check.sh").contains("--remap-path-prefix"), "the gate's board build remaps the home folder");
+    let mut bare = Vec::new();
+    for (name, text) in current_pages() {
+        let text = squashed(&text.replace('`', ""));
+        for (at, _) in text.match_indices(BOARD_BUILD) {
+            if text[..at].ends_with("measured: ") {
+                continue;
+            }
+            let after: String = text[at..].chars().take(400).collect();
+            let near: String = after.chars().take(120).collect();
+            if near.contains(BOARD_TARGET) && !KEEPS_HOME_OUT.iter().any(|k| after.contains(k)) {
+                bare.push(format!("{name}: {near}"));
+            }
+        }
+    }
+    assert!(bare.is_empty(), "the board build given without --remap-path-prefix or scripts/check.sh:\n{}", bare.join("\n"));
+}
+
 /// Lines of current pages that report a measurement with the count of its
 /// day, and say so.
 const COUNTED_THEN: &[&str] = &[
@@ -1255,16 +1323,31 @@ fn the_road_rules_chapter_counts_tailscales_rules_on_the_board() {
 /// A lab step the course checks (K-39) is marked at its end with
 /// `<!-- lab: <job> | key=value | key=value -->`: the job's page on the
 /// showcase board, and what the step types into its form (nothing, for a
-/// step that only reads the page).
+/// step that only reads the page). `\n` in a value starts a new line.
 const LAB_MARK: &str = "<!-- lab: ";
 
 /// Words a lab step may quote that the server's page adds around a job's
-/// own text, so a job's page and plan cannot hold them.
-const SERVER_WORDS: &[&str] = &["you will notice"];
+/// own text, so a job's page and plan cannot hold them. Each must still be
+/// drawn by core or the server: found in a file under `core/src` or
+/// `server/src` outside its tests, wherever a move put it.
+const SERVER_WORDS: &[&str] = &[
+    "you will notice",
+    "Runs, in this order",
+    "Undo, if needed",
+    "(nothing to undo)",
+    "nothing to run",
+    "Nothing on the machine needs to change. Applying only saves these settings",
+    "apply is off",
+    "do nothing until it runs",
+    "Problems: nothing was planned",
+];
 
-/// The fewest marked lab steps: the steps DOC-3 and DOC-23 broke and the
-/// steps around them. The count can only grow.
-const LAB_STEPS_CHECKED_LEAST: usize = 19;
+/// The fewest marked lab steps. The course has 137 numbered lab steps;
+/// the 13 left unmarked show the server's own pages (the status page, the
+/// layouts, the live graph, the lifecycle page, MCP), a suggested line, or
+/// development mode, which a job's page cannot show (`docs/judging/b5-docs.md`).
+/// The count can only grow.
+const LAB_STEPS_CHECKED_LEAST: usize = 124;
 
 /// Every text a JSON value holds, one after another.
 fn strings_in(value: &Value, out: &mut String) {
@@ -1286,7 +1369,8 @@ fn squashed(text: &str) -> String {
 }
 
 /// What a reader sees of one job in the lab, as text: its page on the
-/// showcase board (the board `wickd --machine simulated` serves), its form's
+/// showcase board (the board `wickd --machine simulated` serves), its title
+/// and summary, each way's title and trade-off, its form's
 /// labels and help, and the answer to what the step typed (each problem, and
 /// each step of the plan with its commands).
 fn lab_answer(job: &str, typed: &[(String, String)]) -> Option<String> {
@@ -1297,7 +1381,16 @@ fn lab_answer(job: &str, typed: &[(String, String)]) -> Option<String> {
     concept.adopt(&mut |way, look| board.look(way, look));
     concept.look(&mut |way, look| board.look(way, look));
     let mut text = String::new();
-    strings_in(&serde_json::to_value(concept.page()).ok()?, &mut text);
+    let about = concept.about();
+    text.push_str(&format!(" {} {} {} ", about.title, about.expert, about.summary));
+    for way in concept.ways() {
+        text.push_str(&format!(" {} {} ", way.about.title, way.about.trade_off));
+    }
+    // What a person reads, in the page's order; then every string the page
+    // holds (a number's value is not among its labels).
+    let page = concept.page();
+    text.push_str(&format!(" {} ", page.labels().join(" ")));
+    strings_in(&serde_json::to_value(&page).ok()?, &mut text);
     for field in concept.fields() {
         text.push_str(&format!(" {} {} ", field.label, field.help));
     }
@@ -1325,7 +1418,9 @@ fn quotes_in(step: &str) -> Vec<String> {
 /// typing. DOC-3 (a lesson quoting a channel the board no longer chose) and
 /// DOC-23 (a lesson quoting "could not tell" after the lab learned
 /// `modinfo`) both fail it. It checks the job's own words only: the
-/// server's labels, banners and other pages are not in it.
+/// server's labels, banners and other pages are not in it. A step that
+/// tries several things carries one mark for each try, one under another,
+/// and its quotes are looked for in all their answers; it counts once.
 #[test]
 fn every_marked_lab_step_quotes_what_the_lab_says() {
     let mut checked = 0;
@@ -1340,6 +1435,8 @@ fn every_marked_lab_step_quotes_what_the_lab_says() {
     lessons.sort();
     for lesson in lessons {
         let text = read(&format!("docs/learn/{lesson}"));
+        // Each marked step: its text (up to its first mark) and its tries' answers.
+        let mut steps: Vec<(usize, String, String)> = Vec::new();
         let mut step_start = 0;
         let mut at = 0;
         for line in text.split_inclusive('\n') {
@@ -1353,22 +1450,29 @@ fn every_marked_lab_step_quotes_what_the_lab_says() {
                 let mut parts = mark.split('|').map(str::trim);
                 let job = parts.next().unwrap_or_default();
                 let typed: Vec<(String, String)> =
-                    parts.filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
-                let step = &text[step_start..at];
+                    parts.filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().replace("\\n", "\n"))).collect();
                 let Some(answer) = lab_answer(job, &typed) else {
                     wrong.push(format!("{lesson}: no job `{job}`"));
                     continue;
                 };
-                checked += 1;
-                for quote in quotes_in(step) {
-                    let quote = quote.trim_end_matches(['.', ',', ':', ';']).trim_end_matches('…').trim();
-                    if !SERVER_WORDS.contains(&quote) && !answer.contains(quote) {
-                        let first = step.lines().next().unwrap_or_default();
-                        wrong.push(format!("{lesson}, step \"{first}\": the lab does not say \"{quote}\""));
-                    }
+                match steps.last_mut() {
+                    Some((start, _, answers)) if *start == step_start => answers.push_str(&format!(" {answer}")),
+                    _ => steps.push((step_start, text[step_start..at].to_string(), answer)),
                 }
             }
             at += line.len();
+        }
+        for (_, step, answers) in steps {
+            checked += 1;
+            for quote in quotes_in(&step) {
+                let quote = quote.trim_end_matches(['.', ',', ':', ';']).trim_end_matches('…').trim();
+                // A quote cut short with "..." holds each of its pieces.
+                let pieces = quote.split("...").map(str::trim).filter(|p| !p.is_empty());
+                if !SERVER_WORDS.contains(&quote) && !pieces.into_iter().all(|piece| answers.contains(piece)) {
+                    let first = step.lines().next().unwrap_or_default();
+                    wrong.push(format!("{lesson}, step \"{first}\": the lab does not say \"{quote}\""));
+                }
+            }
         }
     }
     assert!(
@@ -1376,5 +1480,12 @@ fn every_marked_lab_step_quotes_what_the_lab_says() {
         "lab steps the lab no longer bears out (try them on the simulated machine, then mend the lesson):\n{}",
         wrong.join("\n")
     );
+    let mut drawers = Vec::new();
+    for folder in ["core/src", "server/src"] {
+        rust_files(&Path::new(ROOT).join(folder), &mut drawers);
+    }
+    let drawn: String = drawers.iter().filter(|(name, _)| !name.ends_with("tests.rs")).map(|(_, code)| outside_tests(code)).collect();
+    let gone: Vec<&&str> = SERVER_WORDS.iter().filter(|w| !drawn.contains(**w)).collect();
+    assert!(gone.is_empty(), "the server no longer draws {gone:?}: mend the lessons that quote them");
     assert!(checked >= LAB_STEPS_CHECKED_LEAST, "{checked} lab steps are marked; at least {LAB_STEPS_CHECKED_LEAST} were");
 }

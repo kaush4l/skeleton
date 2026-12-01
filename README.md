@@ -93,12 +93,13 @@ today's size), with every job, TLS and the root helper included, at `opt-level =
 simulated machine and `--dev` are left out of this build. The binary has a **budget**: `scripts/check.sh`
 refuses one larger than 12,000,000 bytes (`BOARD_BINARY_MOST`; it says so above
 10,000,000, `BOARD_BINARY_AIM`; A153), so growing it is a decision someone writes
-down, not an accident:
+down, not an accident. Build it as `scripts/check.sh` does (its step 4): the script adds
+three `--remap-path-prefix` entries to the board target's rustflags, because a published
+binary must not name whoever built it, and the gate counts the strings that do (SEC-17).
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl \
-  --config "target.aarch64-unknown-linux-musl.rustflags = ['--remap-path-prefix=$HOME=~']"
+scripts/check.sh      # every gate; step 4 builds the board binary
 scp target/aarch64-unknown-linux-musl/release/wickd board:   # then wickd install, below
 ```
 

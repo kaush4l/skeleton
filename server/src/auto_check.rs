@@ -32,6 +32,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use wick_core::state::{At, Cap, Column, Counted, Held, Row, Shown, Table, Touch};
 use wick_router::monitoring::Report;
 
 /// How many reports wickd keeps in memory for the Status page (the journal
@@ -129,6 +130,36 @@ impl<'a> Turn<'a> {
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.reports.lock().unwrap_or_else(|p| p.into_inner()).finish(self.report.take());
+    }
+}
+
+/// The auto check's newest reports: the state view's table.
+pub static REPORTS: Table = Table {
+    id: "auto-check-reports",
+    plain: "The auto check's newest reports",
+    expert: "diagnostic reports",
+    row: "one run of the auto check",
+    columns: &[
+        Column { key: "at", plain: "Ran at", expert: "UTC", shown: Shown::Open },
+        Column { key: "why", plain: "Why", expert: "trigger", shown: Shown::Open },
+        Column { key: "found", plain: "Found", expert: "summary", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Constant("REPORTS_KEPT", REPORTS_KEPT as u64),
+    steps: &[Touch { at: At::Request, writes: true, function: "Reports::finish" }],
+    source: file!(),
+};
+
+impl Reports {
+    /// The reports table, with at most `rows` rows, newest first.
+    pub fn state(&self, rows: usize) -> (Counted, Vec<Row>) {
+        let bytes: usize = self.kept.iter().map(|r| std::mem::size_of::<Report>() + r.at.len() + r.why.len()).sum();
+        let counted = Counted::new(&REPORTS, self.kept.len(), bytes);
+        let shown = self
+            .newest_first()
+            .take(rows)
+            .map(|r| Row::new().cell("at", r.at.clone()).cell("why", r.why.clone()).cell("found", r.summary()));
+        (counted, shown.collect())
     }
 }
 
