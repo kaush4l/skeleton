@@ -232,7 +232,7 @@ so a file there that allows unsigned ones cannot turn the check off.
 Low impact: it downloads lists and installs nothing. There is nothing to
 undo. Reload the page after a minute to see what is waiting.
 
-### Security fixes install by themselves
+### The switch for security fixes
 
 One step, "Switch on (or off) security fixes that install by themselves",
 when the wanted state differs from what the router does:
