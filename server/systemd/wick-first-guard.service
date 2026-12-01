@@ -22,15 +22,13 @@
 # Requires=): if even the fallback will not load, the network still comes
 # up, so the owner can reach the board over Tailscale and fix it instead
 # of needing its console. The unit then shows as failed (the last line
-# below finds no table). Before enabling it, check both files on the board
-# (nft 1.0.9): nft -c -f /usr/lib/wick/first-guard-fallback.nft and
-# nft -c -f /usr/lib/wick/first-guard.nft. Install (once, as root; README,
-# "Run it on the board"):
-#   install -d -m 0755 /usr/lib/wick
-#   install -m 0644 first-guard.nft first-guard-fallback.nft /usr/lib/wick/
-#   install -D -m 0644 NetworkManager.service.d/wick-first-guard.conf /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf
-#   cp wick-first-guard.service /etc/systemd/system/ && systemctl enable wick-first-guard.service
-# Not yet tried on the board (rule: nothing here runs there yet).
+# below finds no table). Installed by `wickd install` (server/src/install.rs),
+# which checks both files with nft -c -f before it enables this unit, and
+# holds it on a machine with no br-wick: then neither this unit's link nor
+# the drop-in is there, and wick-apply-kept.service does not load the first
+# guard either. `wickd install --apply --first-guard-on` / `--first-guard-off`
+# turn it on and hold it. Not yet tried on the board (rule: nothing here
+# runs there yet).
 [Unit]
 Description=wick-router: the first guard, the firewall every boot starts with
 DefaultDependencies=no

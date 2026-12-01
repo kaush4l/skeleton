@@ -15,7 +15,7 @@
 #
 # It runs as the user wick, like wickd, and asks the root helper for each
 # command: as root it would save settings files wickd could not read at
-# its next start. Install with the other units (see wick-helper.service).
+# its next start. Installed by `wickd install` (server/src/install.rs).
 # wick's tables need neither nftables.service nor an include line in
 # /etc/nftables.conf.
 [Unit]
