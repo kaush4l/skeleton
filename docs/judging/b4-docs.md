@@ -125,4 +125,8 @@ of about 123 steps are marked. Marking the rest is the next round's work; the co
 
 ## The gate
 
-See the next commit's line for `scripts/check.sh`.
+`scripts/check.sh` exit 0 on `9534164` (the record's first commit, after the
+`88cfc0a` merge). Formatting, `clippy -D warnings`, 2,032 tests passed, 0 failed, 1 ignored.
+The board binary is 8,307,288 bytes (budget 12,000,000, aim 10,000,000). The "before" binary was not
+built: disk is short and this lane changes no code but comments and embedded pages. Supply
+chain not checked (cargo-deny and cargo-audit are not installed).
