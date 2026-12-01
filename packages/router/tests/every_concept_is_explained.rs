@@ -855,6 +855,52 @@ fn the_pi_pages_safe_order_matches_the_first_guard() {
     }
 }
 
+/// The Pi page's way back from a lock-out (DOC-22) undoes everything that
+/// loads the first guard at a boot, not only the guard's own unit:
+/// - the unit's `[Install]` link (`systemctl disable`);
+/// - every drop-in in `server/systemd/` that `Wants=` the unit, since a
+///   disabled unit is still started by another unit's `Wants=`;
+/// - the guard's files, while `wick-apply-kept.service` loads the first
+///   guard itself when the gatekeeper has no kept rules (`server/src/boot.rs`,
+///   `put_back_guard`).
+#[test]
+fn the_pi_pages_way_back_undoes_everything_that_loads_the_guard_at_boot() {
+    const GUARD_UNIT: &str = "wick-first-guard.service";
+    let page = read("docs/boards/raspberry-pi.md");
+    let Some(order) = part_of(&page, "## 4a.") else { panic!("docs/boards/raspberry-pi.md needs its section \"## 4a.\" (the safe order)") };
+    let Some((_, way_back)) = order.split_once("If you are locked out") else {
+        panic!("the safe order needs its step \"If you are locked out\"")
+    };
+    let unit = read(&format!("server/systemd/{GUARD_UNIT}"));
+    let mut needed = Vec::new();
+    if unit.lines().any(|l| l.starts_with("WantedBy=")) {
+        needed.push(format!("systemctl disable {GUARD_UNIT}"));
+    }
+    let systemd = Path::new(ROOT).join("server/systemd");
+    for folder in std::fs::read_dir(&systemd).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        for drop_in in std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()) {
+            let text = std::fs::read_to_string(&drop_in).unwrap_or_default();
+            if text.lines().any(|l| l.starts_with("Wants=") && l.contains(GUARD_UNIT)) {
+                let name = drop_in.strip_prefix(&systemd).map(|p| p.display().to_string()).unwrap_or_default();
+                needed.push(format!("rm /etc/systemd/system/{name}"));
+            }
+        }
+    }
+    needed.push("systemctl daemon-reload".to_string());
+    if read("server/src/boot.rs").contains("load(first_guard_file)") {
+        for file in
+            unit.lines().filter(|l| l.starts_with("ExecStart=")).filter_map(|l| l.split_once("nft -f ").map(|(_, file)| file.trim()))
+        {
+            needed.push(format!("mv {file} {file}.off"));
+        }
+    }
+    assert!(needed.len() >= 4, "the guard's unit, its drop-in and its files were found: {needed:?}");
+    for command in needed {
+        assert!(way_back.contains(&command), "the Pi page's way back must run `{command}`, or the next boot loads the first guard again");
+    }
+    assert!(way_back.contains("restart"), "the way back says how to check after a restart");
+}
+
 /// Pages that keep history: a number in them was true the day it was
 /// written, so it stays (the judging records, the board, the research, the
 /// lead's plan and decisions, the changelog).
