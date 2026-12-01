@@ -2354,6 +2354,20 @@ mod tests {
         }
     }
 
+    /// UX-25: with a finger, everything that stands alone answers within
+    /// 44 px (a card's name, a link on its own line, the brand, a switch, a
+    /// segment, "Type the lines instead"); the links move nothing for it.
+    #[test]
+    fn a_finger_reaches_everything_that_stands_alone() {
+        let alone = rules_for(".card > .row:not(:has(> a ~ a ~ a)) > a:not(.button)").replace(' ', "");
+        assert!(alone.contains("padding-block:10px") && alone.contains("margin-block:-10px"), "{alone}");
+        assert!(rules_for(".brand").replace(' ', "").contains("min-height:44px;margin-block:-4px"));
+        let switch = rules_for("input.switch::after").replace(' ', "");
+        assert!(switch.contains("position:absolute") && switch.contains("inset:-7px0"), "{switch}");
+        assert!(rules_for(".segmented label").contains("min-height: 44px"));
+        assert!(rules_for("details.lines > summary").contains("min-height: 44px"));
+    }
+
     /// UX-5: the bar floats with the same gap all round, its ends on the
     /// cards' edges, and never cuts a tool: where room is short a mode badge
     /// is one word, its sentence kept for screen readers and in its title.
