@@ -392,7 +392,9 @@ fn ports_card(board: &Board) -> Node<Action> {
         let most = ethernet.most_mbit.map_or_else(String::new, |most| format!(", carrying at most about {most} Mbit/s"));
         card.push(Node::body(format!("The board's own port talks at up to {} Mbit/s{most}: {}.", ethernet.link_mbit, ethernet.how)));
     }
-    card.push(Node::muted("\"Speed now\" is what both ends agreed; \"top speed\" is the fastest link mode the port supports, as ethtool lists it."));
+    card.push(Node::muted(
+        "\"Speed now\" is what both ends agreed; \"top speed\" is the fastest link mode the port supports, as ethtool lists it.",
+    ));
     card.push(Node::muted("Read from: ip -j link, each device's files in /sys/class/net, and ethtool <port>."));
     Node::card(card)
 }
