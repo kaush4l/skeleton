@@ -28,6 +28,9 @@
 //! - [`clock`]: a time of day and days of the week, for every timed job.
 //! - [`address_plan`]: which address blocks the router already uses, and
 //!   the one overlap check every job calls before it claims another.
+//! - [`board`]: what machine this is and the parts it was built with
+//!   (radios and antennas, cable ports, lights, heat sensors), for every
+//!   page and plan that must know the board's limits.
 //! - [`dropin`]: reads a DD-WRT router's settings into each job's form, for
 //!   plans the owner reviews (architecture A146).
 //!
@@ -36,6 +39,7 @@
 
 pub mod address_plan;
 pub mod applier;
+pub mod board;
 pub mod clock;
 pub mod concept;
 pub mod dropin;

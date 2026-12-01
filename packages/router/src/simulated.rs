@@ -177,6 +177,12 @@ const SHOWCASE_FILES: &[(&str, &str)] = &[(
     "# synthetic: one fixed address for the showcase board (the printer in the lease file)\ndhcp-host=00:00:5e:00:53:01,10.77.0.150,printer\n",
 )];
 
+/// Folders of the kernel's own the board's recordings never listed (the
+/// board's lights and heat sensors): listing one says it was not
+/// recorded, instead of "no such folder", which would claim the board has
+/// none.
+const NOT_RECORDED_FOLDERS: &[&str] = &["/sys/class/leds", "/sys/class/thermal"];
+
 /// The round trip the showcase's ping reports, in milliseconds (made up).
 const SHOWCASE_PING_MS: &str = "12.4";
 
@@ -249,6 +255,9 @@ impl Simulated {
         let [one, dashes, folder] = args else { return None };
         if program != "ls" || one != "-1" || dashes != "--" {
             return None;
+        }
+        if NOT_RECORDED_FOLDERS.contains(&folder.as_str()) {
+            return Some(Answer::Failed(format!("The simulated board has no recording of `ls -1 -- {folder}`.")));
         }
         let inside = format!("{}/", folder.trim_end_matches('/'));
         let files = lock(&self.files);
