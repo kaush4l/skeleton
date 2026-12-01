@@ -37,6 +37,7 @@
 
 use std::collections::BTreeSet;
 
+use wick_core::theme::{self, Sizes};
 use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, Theme, ThemeName};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
@@ -222,9 +223,23 @@ fn csrf_field(csrf: &str) -> String {
     format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", escape(csrf))
 }
 
+/// Does pressing this undo or take something away? Then it is drawn red,
+/// so it is never mistaken for the way forward.
+fn destructive(action: &Action) -> bool {
+    match action {
+        Action::Undo | Action::Decline { .. } => true,
+        Action::Admin { act } => matches!(act.as_str(), "revoke" | "sign-out-everywhere"),
+        _ => false,
+    }
+}
+
 fn button(label: &str, action: &Action, primary: bool, csrf: &str, out: &mut String) {
     let (method, path) = target(action);
-    let class = if primary { "primary" } else { "secondary" };
+    let class = match (primary, destructive(action)) {
+        (true, _) => "primary",
+        (false, true) => "secondary destructive",
+        (false, false) => "secondary",
+    };
     if method == "GET" {
         out.push_str(&format!("<a class=\"button {class}\" href=\"{}\">{}</a>", escape(&path), escape(label)));
     } else {
@@ -238,23 +253,66 @@ fn button(label: &str, action: &Action, primary: bool, csrf: &str, out: &mut Str
 }
 
 fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out: &mut String) {
-    out.push_str("<div class=\"table-wrap\"><table><thead><tr>");
-    for column in columns {
-        out.push_str(&format!("<th scope=\"col\">{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
+    // How each column is drawn: numbers right-aligned, digit under digit;
+    // a plan's "now" and "after Apply" tinted as what goes and what comes.
+    let looks: Vec<&str> = (0..columns.len())
+        .map(|index| match columns[index].expert.as_str() {
+            "old value" => "was",
+            "new value" => "will",
+            _ if index > 0 && numeric_column(rows, index) => "num",
+            _ => "",
+        })
+        .collect();
+    let class = if looks.contains(&"was") && looks.contains(&"will") { " class=\"diff\"" } else { "" };
+    out.push_str(&format!("<div class=\"table-wrap\"><table{class}><thead><tr>"));
+    for (column, look) in columns.iter().zip(&looks) {
+        let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+        out.push_str(&format!("<th scope=\"col\"{class}>{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
     }
     out.push_str("</tr></thead><tbody>");
     for row in rows {
         out.push_str("<tr>");
         for (index, cell) in row.iter().enumerate() {
             // The first cell names the row: a header for screen readers.
-            let (open, close) = if index == 0 { ("<th scope=\"row\">", "</th>") } else { ("<td>", "</td>") };
-            out.push_str(open);
-            draw(cell, pen, out);
-            out.push_str(close);
+            let look = looks.get(index).copied().unwrap_or("");
+            let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+            if index == 0 {
+                out.push_str("<th scope=\"row\">");
+                draw(cell, pen, out);
+                out.push_str("</th>");
+            } else {
+                out.push_str(&format!("<td{class}>"));
+                draw(cell, pen, out);
+                out.push_str("</td>");
+            }
         }
         out.push_str("</tr>");
     }
     out.push_str("</tbody></table></div>");
+}
+
+/// Is every filled cell of this column one number, maybe with a short
+/// unit ("15 dBm", "-63", "8.0 Mbit/s")? Addresses, ranges and words are not.
+fn numeric_column(rows: &[Vec<Node<Action>>], index: usize) -> bool {
+    let texts: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| match row.get(index) {
+            Some(Node::Text { text, .. } | Node::Code { text }) => Some(text.trim()),
+            _ => None,
+        })
+        .collect();
+    // An empty cell, or a dash for "none", is no word against the column.
+    let filled: Vec<&str> = texts.iter().copied().filter(|text| !matches!(*text, "" | "-" | "\u{2013}" | "\u{2014}")).collect();
+    !filled.is_empty() && texts.len() == rows.len() && filled.iter().all(|text| numeric(text))
+}
+
+fn numeric(text: &str) -> bool {
+    let body = text.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(text);
+    let end = body.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(body.len());
+    let (number, unit) = body.split_at(end);
+    let unit_ok = unit.is_empty()
+        || (unit.starts_with(' ') && unit.len() <= 10 && !unit.contains(|c: char| c.is_ascii_digit() || "()[]:".contains(c)));
+    number.contains(|c: char| c.is_ascii_digit()) && number.matches('.').count() <= 1 && unit_ok
 }
 
 fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mut String) {
@@ -274,7 +332,8 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
         }
         out.push_str("</details>");
     }
-    out.push_str(&format!("<button class=\"primary\" type=\"submit\">{}</button></form>", escape(submit)));
+    let class = if destructive(action) { "primary destructive" } else { "primary" };
+    out.push_str(&format!("<button class=\"{class}\" type=\"submit\">{}</button></form>", escape(submit)));
 }
 
 /// One field: its label (with the old product's name or the expert term
@@ -316,9 +375,18 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         extra.push_str(" aria-invalid=\"true\"");
     }
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
-    let class = if f.problem.is_some() { "field has-problem" } else { "field" };
-    out.push_str(&format!("<div class=\"{class}\">"));
-    if as_rows {
+    let as_segments = segmented(f);
+    // A group of rows or of segments has no single input to label: its
+    // name names the group (`aria-labelledby`).
+    let named = as_rows || as_segments;
+    let kind = match f.kind {
+        FieldKind::Toggle => " is-toggle",
+        _ if as_segments => " is-choice",
+        _ => "",
+    };
+    let problem = if f.problem.is_some() { " has-problem" } else { "" };
+    out.push_str(&format!("<div class=\"field{kind}{problem}\">"));
+    if named {
         out.push_str(&format!("<span class=\"field-name\" id=\"{id}-name\">{}", escape(&f.label)));
     } else {
         out.push_str(&format!("<label for=\"{id}\">{}", escape(&f.label)));
@@ -326,10 +394,10 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
     if let Some(beside) = &f.beside {
         out.push_str(&format!(" <small class=\"beside\">{}</small>", escape(beside)));
     }
-    out.push_str(if as_rows { "</span>" } else { "</label>" });
+    out.push_str(if named { "</span>" } else { "</label>" });
     let guide_link = if f.in_guide { format!("<a href=\"#{}\">More in the guide</a>", slug(&f.label)) } else { String::new() };
     out.push_str(&format!(
-        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><p>{}</p><p class=\"muted\">{}</p>{guide_link}</details>",
+        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><div class=\"help-body\"><p>{}</p><p class=\"muted\">{}</p>{guide_link}</div></details>",
         escape(&f.label),
         escape(&f.help),
         escape(&f.expert),
@@ -349,10 +417,22 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         )),
         FieldKind::Number { min, max, unit } => {
             out.push_str(&format!(
-                "<span class=\"number\"><input type=\"number\" id=\"{id}\" name=\"{name}\" value=\"{}\" min=\"{min}\" max=\"{max}\"{extra}> {}</span>",
+                "<span class=\"number\"><input type=\"number\" id=\"{id}\" name=\"{name}\" value=\"{}\" min=\"{min}\" max=\"{max}\" inputmode=\"numeric\"{extra}> <span class=\"unit\">{}</span></span>",
                 escape(&f.value),
                 escape(unit)
             ));
+        }
+        FieldKind::Choice { options } if as_segments => {
+            out.push_str(&format!("<div class=\"segmented\" role=\"radiogroup\" id=\"{id}\" aria-labelledby=\"{id}-name\"{extra}>"));
+            for option in options {
+                let checked = if option.value == f.value { " checked" } else { "" };
+                out.push_str(&format!(
+                    "<label><input type=\"radio\" name=\"{name}\" value=\"{}\"{checked}><span>{}</span></label>",
+                    escape(&option.value),
+                    escape(&option.label)
+                ));
+            }
+            out.push_str("</div>");
         }
         FieldKind::Choice { options } => {
             out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}>"));
@@ -365,7 +445,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         FieldKind::Toggle => {
             let checked = if f.value == "on" { " checked" } else { "" };
             out.push_str(&format!(
-                "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\" id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
+                "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\" class=\"switch\" role=\"switch\" id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
             ));
         }
         FieldKind::Lines { max_lines, .. } if as_rows => {
@@ -392,6 +472,25 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         ));
     }
     out.push_str("</div>");
+}
+
+/// The most options, and the longest option, drawn as a row of segments
+/// (radio buttons side by side) instead of a drop-down list.
+const MOST_SEGMENTS: usize = 4;
+const LONGEST_SEGMENT: usize = 16;
+
+/// Is this choice short enough to show every option at once, as segments?
+/// Only when one option is chosen now: a drop-down list always sends an
+/// answer, and a row of segments must too.
+fn segmented(f: &Field) -> bool {
+    match &f.kind {
+        FieldKind::Choice { options } => {
+            (2..=MOST_SEGMENTS).contains(&options.len())
+                && options.iter().all(|o| o.label.chars().count() <= LONGEST_SEGMENT)
+                && options.iter().any(|o| o.value == f.value)
+        }
+        _ => false,
+    }
 }
 
 /// How many blank rows a list drawn as rows offers for new lines.
@@ -766,8 +865,10 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
         _ => String::new(),
     };
+    // `data-layout` is the hook a layout's skin hangs its look on.
     out.push_str(&format!(
-        "<!doctype html><html lang=\"en\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
+        "<!doctype html><html lang=\"en\" data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
+        shape_class(frame.layout.frame),
         escape(title)
     ));
     if frame.countdown {
@@ -806,16 +907,29 @@ fn shape_class(shape: Shape) -> &'static str {
     }
 }
 
+/// The links in the top bar, always there.
+const TOOLS: [(&str, &str); 4] = [("/", "Status"), ("/guide", "Guide"), ("/concepts", "Concepts"), ("/lifecycle", "How a change happens")];
+
+/// The top bar: the name, the mode the machine is in, the tools, and (when
+/// logged in) the layout and theme picker, folded under one button, and
+/// Log out.
 fn header(frame: &Frame, out: &mut String) {
     let mode = match frame.mode {
         Mode::Observe => "<span class=\"badge neutral\">observe mode: nothing on the machine is changed</span>",
         Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
     };
     let machine = if frame.machine == "simulated" { "<span class=\"badge warning\">simulated machine</span>" } else { "" };
-    out.push_str(&format!("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\"><a href=\"/\">Status</a><a href=\"/guide\">Guide</a><a href=\"/lifecycle\">How a change happens</a>"));
+    out.push_str(&format!(
+        "<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span>wick-router</a><div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"
+    ));
+    for (path, label) in TOOLS {
+        let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+    }
+    out.push_str("</nav>");
     if frame.logged_in {
         out.push_str(&format!(
-            "<form method=\"post\" action=\"/prefs\" class=\"inline prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
+            "<div class=\"account\"><details class=\"display\"><summary><span>Layout and theme</span></summary><form method=\"post\" action=\"/prefs\" class=\"prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
             csrf_field(frame.csrf),
             escape(frame.path)
         ));
@@ -823,18 +937,18 @@ fn header(frame: &Frame, out: &mut String) {
             let selected = if layout.id == frame.layout.id { " selected" } else { "" };
             out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&layout.id), escape(&layout.title)));
         }
-        out.push_str("</select></label><label>Theme <select name=\"theme\">");
+        out.push_str("</select></label><fieldset class=\"choice\"><legend>Theme</legend><div class=\"segmented\">");
         for theme in ["auto", "light", "dark"] {
-            let selected = if theme == frame.theme { " selected" } else { "" };
-            out.push_str(&format!("<option value=\"{theme}\"{selected}>{theme}</option>"));
+            let checked = if theme == frame.theme { " checked" } else { "" };
+            out.push_str(&format!("<label><input type=\"radio\" name=\"theme\" value=\"{theme}\"{checked}><span>{theme}</span></label>"));
         }
-        out.push_str("</select></label><button type=\"submit\" class=\"secondary\">Use</button></form>");
+        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form></details>");
         out.push_str(&format!(
-            "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form>",
+            "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
             csrf_field(frame.csrf)
         ));
     }
-    out.push_str("</nav></header>");
+    out.push_str("</header>");
 }
 
 /// Where a menu item goes: an old page that held several jobs opens its
@@ -969,97 +1083,176 @@ fn not_here_link(frame: &Frame, current: bool, out: &mut String) {
     out.push_str(&format!("<li{class}><a href=\"/old/{}\"{aria}>Not in wick-router ({count})</a></li>", path_part(&frame.layout.id)));
 }
 
-/// The stylesheet: theme tokens as CSS variables (light, dark, and the
-/// system's choice), then plain rules that read only those variables.
+/// The stylesheet: the theme tokens as CSS custom properties (light, dark,
+/// and the system's choice), then `style.css`, whose rules read only those
+/// properties. Built once when wickd starts; comments and runs of spaces
+/// are taken out, so a phone downloads less.
 pub fn stylesheet() -> String {
-    let vars = |t: &Theme| {
-        format!(
-            "--background:{};--surface:{};--text:{};--muted:{};--accent:{};--on-accent:{};--border:{};--control:{};--ok:{};--warning:{};--problem:{};--received:{};--sent:{};",
-            t.background.hex(),
-            t.surface.hex(),
-            t.text.hex(),
-            t.muted.hex(),
-            t.accent.hex(),
-            t.on_accent.hex(),
-            t.border.hex(),
-            t.control.hex(),
-            t.ok.hex(),
-            t.warning.hex(),
-            t.problem.hex(),
-            t.received.hex(),
-            t.sent.hex()
-        )
-    };
     let light = ThemeName::Light.tokens();
     let dark = ThemeName::Dark.tokens();
-    let s = &light.size;
     format!(
-        ":root{{{}--radius:{}px;--gap-sm:{}px;--gap-md:{}px;--padding:{}px;--card:{}px;--content:{}px;--title:{}px;--heading:{}px;--body:{}px;--small:{}px;color-scheme:light}}\n\
+        ":root{{{}{}color-scheme:light}}\n\
 @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
 :root[data-theme=dark]{{{}color-scheme:dark}}\n{}",
-        vars(light),
-        s.radius,
-        s.gap_sm,
-        s.gap_md,
-        s.padding,
-        s.card_width,
-        s.content_width,
-        s.title,
-        s.heading,
-        s.body,
-        s.small,
-        vars(dark),
-        vars(dark),
-        RULES
+        shared_tokens(&light.size),
+        colour_tokens(light),
+        colour_tokens(dark),
+        colour_tokens(dark),
+        minify(STYLE)
     )
 }
 
-const RULES: &str = "\
-*{box-sizing:border-box}\
-body{margin:0;background:var(--background);color:var(--text);font:var(--body)/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}\
-a{color:var(--accent)}\
-h1{font-size:var(--title);margin:0 0 4px}h2{font-size:var(--heading);margin:0 0 8px}\
-h3,h4,h5{margin:16px 0 6px}p{margin:4px 0}.muted,small{color:var(--muted);font-size:var(--small)}\
-h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:anywhere}\
-th small{display:block;font-weight:normal}\
-header.top{display:flex;flex-wrap:wrap;gap:var(--gap-sm);align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--surface)}\
-.brand{font-weight:700;text-decoration:none;color:var(--text);margin-right:8px}\
-nav.tools{display:flex;flex-wrap:wrap;gap:var(--gap-sm);align-items:center;margin-left:auto}\
-.frame{max-width:var(--content);margin:0 auto;padding:16px;display:grid;gap:var(--gap-md)}\
-.frame.sidebar{grid-template-columns:240px minmax(0,1fr)}\
-main{display:grid;gap:var(--gap-md);min-width:0}\
-.column{display:flex;flex-direction:column}.row{display:flex;flex-wrap:wrap;align-items:center}\
-.gap-sm{gap:var(--gap-sm)}.gap-md{gap:var(--gap-md)}\
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:var(--padding);display:flex;flex-direction:column;gap:var(--gap-sm);min-width:0}\
-.badge{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid currentColor;font-size:var(--small);white-space:nowrap}\
-.badge.ok{color:var(--ok)}.badge.warning{color:var(--warning)}.badge.problem{color:var(--problem)}.badge.neutral{color:var(--muted)}\
-pre{margin:0;padding:10px;border:1px solid var(--border);border-radius:8px;overflow-x:auto;font-size:var(--small);white-space:pre-wrap;word-break:break-word}\
-.table-wrap{overflow-x:auto;max-width:100%}table{border-collapse:collapse;width:100%}\
-th,td{text-align:left;vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--border)}\
-button,.button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--control);cursor:pointer;text-decoration:none;display:inline-block}\
-.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}.secondary{background:var(--surface);color:var(--text)}\
-form.inline{display:inline}form.prefs{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}\
-form.settings{display:flex;flex-direction:column;gap:var(--gap-md)}\
-.field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:start}\
-.field label,.field .field-name{font-weight:600}.field input,.field select,.field textarea,.field .number,.field>p{grid-column:1/-1}\
-input,select,textarea{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--control);background:var(--background);color:var(--text);max-width:100%}\
-textarea{width:100%;font-family:ui-monospace,monospace}\
-details.help summary{cursor:pointer;width:24px;height:24px;border-radius:50%;border:1px solid var(--control);text-align:center;list-style:none}\
-details.help[open]{grid-column:1/-1}details.advanced summary{cursor:pointer;font-weight:600}\
-nav.menu ul{list-style:none;margin:0;padding:0}nav.menu a{text-decoration:none}\
-nav.menu li.current>a{font-weight:700;color:var(--text)}nav.menu ul.parts{margin:2px 0 4px 12px;font-size:var(--small)}\
-.tabs ul.parts{display:flex;flex-wrap:wrap;gap:4px 14px;padding:6px 0;margin:0;border-top:1px solid var(--border)}\
-.skip{position:absolute;left:-9999px;top:0}.skip:focus{left:8px;top:8px;z-index:9;background:var(--surface);padding:6px 10px}\
-.field small.beside{font-weight:normal}.field .problem{color:var(--problem);grid-column:1/-1}.field.has-problem input,.field.has-problem textarea,.field.has-problem select{border-color:var(--problem)}\
-aside.banners{display:grid;gap:var(--gap-md)}\
-.field .table-wrap,.field details.lines{grid-column:1/-1}table.rows input[type=text]{width:100%;min-width:6em}details.lines summary{cursor:pointer}\
-.tabbar,.subtabs{display:flex;flex-wrap:wrap;gap:4px 14px;padding:6px 0}.subtabs{border-top:1px solid var(--border)}\
-nav.sidebar details,nav.simple details{margin-bottom:8px}nav.sidebar li{padding:2px 0 2px 10px}\
-nav.simple{display:flex;flex-wrap:wrap;gap:var(--gap-md)}nav.simple li{display:inline-block;margin-right:10px}\
-.guide h3{font-size:var(--heading)}.guide table{font-size:var(--small)}\
-svg.graph{display:block;max-width:100%}svg.graph .frame-line{stroke:var(--control)}svg.graph .received{stroke:var(--received)}svg.graph .sent{stroke:var(--sent)}\
-@media (max-width:720px){.frame.sidebar{grid-template-columns:minmax(0,1fr)}header.top{padding:10px}nav.tools{margin-left:0}.frame{padding:12px}}\
-";
+/// The rules, written to be read: `server/src/style.css`.
+const STYLE: &str = include_str!("style.css");
+
+/// One palette's colours. Each colour once as `#rrggbb` (`--text`), and the
+/// ones drawn at many strengths also as channels (`--text-rgb: 14 17 22`),
+/// for `rgb(var(--text-rgb) / 12%)`.
+fn colour_tokens(t: &Theme) -> String {
+    let mut css = String::new();
+    for (name, colour) in [
+        ("background", t.background),
+        ("surface", t.surface),
+        ("text", t.text),
+        ("muted", t.muted),
+        ("accent", t.accent),
+        ("primary", t.primary),
+        ("primary-top", t.primary_top),
+        ("on-accent", t.on_accent),
+        ("border", t.border),
+        ("control", t.control),
+        ("on", t.on),
+        ("ok", t.ok),
+        ("warning", t.warning),
+        ("problem", t.problem),
+        ("received", t.received),
+        ("sent", t.sent),
+    ] {
+        css.push_str(&format!("--{name}:{};", colour.hex()));
+    }
+    for (name, colour) in [
+        ("text", t.text),
+        ("muted", t.muted),
+        ("accent", t.accent),
+        ("ok", t.ok),
+        ("warning", t.warning),
+        ("problem", t.problem),
+        ("rim", t.rim),
+        ("shadow", t.shadow),
+        ("glow-1", t.glows[0]),
+        ("glow-2", t.glows[1]),
+        ("glow-3", t.glows[2]),
+    ] {
+        let name = if name == "shadow" { "shadow".to_string() } else { format!("{name}-rgb") };
+        css.push_str(&format!("--{name}:{};", colour.channels()));
+    }
+    for (name, m) in [("card", t.card), ("well", t.well), ("bar", t.bar), ("lens", t.lens)] {
+        css.push_str(&format!(
+            "--{name}-tint:rgb({} / {});--{name}-blur:{}px;--{name}-saturate:{}%;",
+            m.tint.channels(),
+            m.alpha,
+            m.blur,
+            (m.saturate * 100.0).round()
+        ));
+    }
+    css.push_str(&format!(
+        "--glow:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
+        t.glow,
+        (theme::BADGE_TINT * 100.0).round(),
+        t.rim_alpha,
+        t.hairline_alpha
+    ));
+    css
+}
+
+/// Sizes, type, shadows and motion: the same in both palettes.
+fn shared_tokens(s: &Sizes) -> String {
+    let mut css = format!(
+        "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;\
+--gap-xs:{}px;--gap-sm:{}px;--gap-md:{}px;--gap-lg:{}px;--padding:{};--card:{}px;--content:{}px;--measure:{}ch;--touch:{}px;--sidebar:{}px;\
+--font:{};--font-rounded:{};--font-mono:{};",
+        s.radius.card,
+        s.radius.control,
+        s.radius.card,
+        s.radius.bar,
+        s.gap_xs,
+        s.gap_sm,
+        s.gap_md,
+        s.gap_lg,
+        s.padding.clamp(),
+        s.card_width,
+        s.content_width,
+        s.measure,
+        s.touch,
+        s.sidebar,
+        theme::FONT,
+        theme::FONT_ROUNDED,
+        theme::FONT_MONO,
+    );
+    let text = &s.text;
+    for (name, step) in [
+        ("title", text.large_title),
+        ("heading-lg", text.title),
+        ("heading", text.headline),
+        ("body", text.body),
+        ("small", text.footnote),
+        ("caption", text.caption),
+    ] {
+        css.push_str(&format!(
+            "--{name}:{};--{name}-leading:{};--{name}-tracking:{}em;--{name}-weight:{};",
+            step.size.clamp(),
+            step.leading,
+            step.tracking,
+            step.weight
+        ));
+    }
+    let shadows = |list: &[theme::Shadow; 2]| list.iter().map(theme::Shadow::css).collect::<Vec<_>>().join(",");
+    let e = &theme::ELEVATION;
+    css.push_str(&format!("--shadow-card:{};--shadow-bar:{};--shadow-float:{};", shadows(&e.card), shadows(&e.bar), shadows(&e.float)));
+    let d = &theme::DURATIONS;
+    css.push_str(&format!(
+        "--spring:{};--spring-ms:{}ms;--spring-bounce:{};--spring-bounce-ms:{}ms;--ease-out:{};--press-ms:{}ms;--hover-ms:{}ms;--exit-ms:{}ms;",
+        theme::SPRING.css_linear(SPRING_POINTS),
+        theme::SPRING.settle_ms(),
+        theme::SPRING_BOUNCE.css_linear(SPRING_POINTS),
+        theme::SPRING_BOUNCE.settle_ms(),
+        theme::EASE_OUT,
+        d.press,
+        d.hover,
+        d.exit
+    ));
+    css
+}
+
+/// How many points a spring's CSS curve has: enough that the eye cannot
+/// see the corners, few enough to stay small.
+const SPRING_POINTS: usize = 28;
+
+/// Take out comments and runs of white space. Strings in the stylesheet
+/// hold no `/*` and no run of spaces that matters.
+fn minify(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        rest = rest[start + 2..].find("*/").map_or("", |end| &rest[start + 2 + end + 2..]);
+    }
+    out.push_str(rest);
+    let mut tight = String::with_capacity(out.len());
+    let mut space = false;
+    for c in out.chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !tight.is_empty() && !"{};,>".contains(c) && !tight.ends_with(['{', '}', ';', ',', '>']) {
+            tight.push(' ');
+        }
+        space = false;
+        tight.push(c);
+    }
+    tight
+}
 
 /// The countdown on the keep banner. Without it the page still shows the
 /// seconds left when it was drawn; with it, the number counts down and the
@@ -1349,5 +1542,127 @@ mod tests {
         assert!(css.contains(&format!("--background:{}", ThemeName::Dark.tokens().background.hex())));
         assert!(css.contains("prefers-color-scheme: dark"));
         assert!(css.contains(&format!("--sent:{}", ThemeName::Light.tokens().sent.hex())), "the graph lines come from the tokens");
+    }
+
+    #[test]
+    fn the_stylesheet_is_small_and_asks_for_nothing_from_elsewhere() {
+        let css = stylesheet();
+        assert!(!css.contains("/*"), "comments are taken out");
+        assert!(!css.contains("  "), "runs of spaces are taken out");
+        assert!(!css.contains("url(") && !css.contains("@import") && !css.contains("@font-face"), "no picture, font or sheet is fetched");
+        assert!(css.len() < 64 * 1024, "{} bytes", css.len());
+        assert_eq!(css.matches('{').count(), css.matches('}').count(), "every rule is closed");
+    }
+
+    #[test]
+    fn the_stylesheet_honours_what_the_reader_asks_for() {
+        let css = stylesheet();
+        for asked in
+            ["prefers-reduced-motion: reduce", "prefers-reduced-transparency: reduce", "prefers-contrast: more", "forced-colors: active"]
+        {
+            assert!(css.contains(asked), "{asked}");
+        }
+        assert!(css.contains("@view-transition{navigation: auto}"), "pages change smoothly");
+        assert!(css.contains(&format!("--spring:{}", theme::SPRING.css_linear(SPRING_POINTS))), "springs come from the tokens");
+    }
+
+    #[test]
+    fn minify_keeps_the_rules_and_drops_the_rest() {
+        assert_eq!(minify("/* note */\na  b {\n  color: red;\n}\n\n.c > d, e { x: 1 }"), "a b{color: red;}.c>d,e{x: 1}");
+    }
+
+    #[test]
+    fn a_page_names_its_layout_for_a_skin_to_hang_on() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        for layout in &layouts {
+            let frame = Frame {
+                layout,
+                layouts: &layouts,
+                current: None,
+                machine: "simulated",
+                mode: Mode::Observe,
+                csrf: "t",
+                logged_in: true,
+                theme: "dark",
+                banners: Vec::new(),
+                countdown: false,
+                path: "/guide",
+            };
+            let out = page("Guide", &frame, &Node::column(vec![Node::title("Guide")]));
+            assert!(
+                out.contains(&format!("<html lang=\"en\" data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame))),
+                "{out}"
+            );
+            assert!(out.contains("<a href=\"/guide\" aria-current=\"page\">Guide</a>"), "the tool in use is marked");
+            assert!(out.contains("<input type=\"radio\" name=\"theme\" value=\"dark\" checked>"), "the theme in use is chosen");
+        }
+    }
+
+    #[test]
+    fn a_short_choice_is_drawn_as_segments_and_a_long_one_as_a_list() {
+        use wick_core::Choice;
+        let band = Field::new(
+            "band",
+            "Band",
+            "",
+            "help",
+            FieldKind::Choice { options: vec![Choice::new("5", "5 GHz"), Choice::new("2.4", "2.4 GHz")] },
+            "5",
+        );
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![band.clone()], submit: "Go".into() });
+        assert!(out.contains("<div class=\"segmented\" role=\"radiogroup\" id=\"f-band\" aria-labelledby=\"f-band-name\">"), "{out}");
+        assert!(out.contains("<input type=\"radio\" name=\"band\" value=\"5\" checked>"));
+        assert!(!out.contains("<select"));
+        let mut unknown = band.clone();
+        unknown.value = "6".into();
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![unknown], submit: "Go".into() });
+        assert!(out.contains("<select id=\"f-band\""), "a value no segment holds stays a list, which always sends an answer");
+        let long: Vec<Choice> = (1..=6).map(|n| Choice::new(&n.to_string(), &format!("option {n}"))).collect();
+        let out = draw(&Node::Form {
+            on_submit: Action::Keep,
+            fields: vec![Field::new("many", "Many", "", "help", FieldKind::Choice { options: long }, "1")],
+            submit: "Go".into(),
+        });
+        assert!(out.contains("<select id=\"f-many\""));
+    }
+
+    #[test]
+    fn a_toggle_is_a_switch_and_an_undo_is_red() {
+        let on = Field::new("on", "Wi-Fi on", "", "help", FieldKind::Toggle, "on");
+        let out = draw(&Node::column(vec![
+            Node::Form { on_submit: Action::Keep, fields: vec![on], submit: "Go".into() },
+            Node::button("Undo now", Action::Undo, false),
+            Node::button("Keep", Action::Keep, true),
+        ]));
+        assert!(
+            out.contains("<input type=\"checkbox\" class=\"switch\" role=\"switch\" id=\"f-on\" name=\"on\" value=\"on\" checked>"),
+            "{out}"
+        );
+        assert!(out.contains("<div class=\"field is-toggle\">"));
+        assert!(out.contains("<button class=\"secondary destructive\" type=\"submit\">Undo now</button>"));
+        assert!(out.contains("<button class=\"primary\" type=\"submit\">Keep</button>"));
+    }
+
+    #[test]
+    fn numbers_line_up_and_a_plans_changes_are_marked() {
+        let num = |rows: Vec<Vec<&str>>| {
+            let rows: Vec<Vec<Node<Action>>> = rows.into_iter().map(|r| r.into_iter().map(Node::body).collect()).collect();
+            draw(&Node::Table { columns: vec![ColumnName::new("name", "n"), ColumnName::new("signal", "RSSI")], rows })
+        };
+        assert!(num(vec![vec!["tv", "-63 dBm"], vec!["phone", "-"]]).contains("<td class=\"num\">"), "a dash is no word against a number");
+        assert!(!num(vec![vec!["tv", "10.77.0.150"]]).contains("class=\"num\""), "an address is not a number");
+        assert!(!num(vec![vec!["tv", "149 (5745 MHz)"]]).contains("class=\"num\""));
+        let plan = draw(&Node::Table {
+            columns: vec![
+                ColumnName::new("setting", "field"),
+                ColumnName::new("now", "old value"),
+                ColumnName::new("after Apply", "new value"),
+            ],
+            rows: vec![vec![Node::body("Serve"), Node::code("off"), Node::code("on")]],
+        });
+        assert!(
+            plan.contains("<table class=\"diff\">") && plan.contains("<td class=\"was\">") && plan.contains("<td class=\"will\">"),
+            "{plan}"
+        );
     }
 }
