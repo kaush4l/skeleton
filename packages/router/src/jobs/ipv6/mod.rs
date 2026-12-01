@@ -385,7 +385,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("why", "detail"),
     ];
     checklist.push(Node::Table { columns, rows });
-    checklist.push(Node::muted("Inbound IPv6 from the internet must be refused before any device gets a public IPv6 address: that is the gatekeeper's job (not built yet). With local addresses only, nothing from the internet can reach them."));
+    checklist.push(Node::muted("Inbound IPv6 from the internet must be refused before any device gets a public IPv6 address: the gatekeeper does it, for IPv4 and IPv6 in one table, once it is on. With local addresses only, nothing from the internet can reach them."));
     Node::column(vec![
         Node::card(home),
         Node::card(upstream),

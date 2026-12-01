@@ -9,6 +9,27 @@ keep window (90 seconds unless changed) to press Keep; without it, everything is
 undone. An AI agent can drive it too, through MCP, with the same plans and one more
 rule: anything that could cut someone off waits for the owner's approval.
 
+## What it does
+
+27 jobs, each a page with its settings form, plan, keep window and guide, in three
+layouts (DD-WRT's tabs, OpenWrt's side menu, a simple one):
+
+- **The links**: uplink (a cable, or someone else's Wi-Fi), home network, wireless
+  network (with an on/off switch), guest network (its wall; the second network and Wi-Fi
+  name are not built yet), next-generation addresses (IPv6), tunnel (WireGuard,
+  Tailscale).
+- **Addresses and names**: address pool, name lookup (plain or DNS over TLS), blocklist,
+  hosting (local names, a public name).
+- **Roads and queues**: road map, road rules, load balancing (taking out an uplink its
+  health checks find dead), traffic shaping (CAKE or HTB with fq_codel).
+- **The firewall family**, each with its own nftables table: gatekeeper, door
+  forwarding, address sharing, access rules.
+- **Watching**: devices, usage, diagnostics (with a network doctor), health checks.
+- **Housekeeping**: system, software and updates, backup, schedules, admin access.
+
+Every old menu item of DD-WRT and OpenWrt lands on the part of a page it means; a part
+that is not built says so there ("Not here"), with why. `docs/parity.md` maps every item.
+
 ## Try it on a laptop
 
 The simulated machine answers from outputs recorded on the real router board, so the
@@ -58,8 +79,8 @@ temporary folder (`wickd-simulated`); delete it to start afresh.
 ## Run it on the board
 
 The board is an arm64 Linux machine with no Rust toolchain. One command makes a
-static, stripped binary for it (2,454,232 bytes when last measured), linked with
-`rust-lld` (see `.cargo/config.toml`):
+static, stripped binary for it (4,572,368 bytes when last measured, all 27 jobs), linked
+with `rust-lld` (see `.cargo/config.toml`):
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
@@ -90,27 +111,33 @@ mode still runs, and apply mode refuses to start.
 
 wickd needs to change network settings. Either give it a fixed privilege prefix in
 `wickd.json` (`"privilege": ["sudo", "-n"]`, with a sudoers rule for exactly the
-programs the ways declare), or run it as a service with only the powers it needs.
-This unit is **a starting point, not yet tested on the board**:
+programs the ways declare), or run it as a service (architecture O2). Two units are in
+`server/systemd/`, **a starting point, not yet tested on the board**:
+
+- `wickd.service`: the pages, the JSON API and MCP.
+- `wick-apply-kept.service`: once at boot, before wickd, `wickd apply-kept` puts back
+  what the kernel forgot at the restart (firewall tables, queues, road rules, the shared
+  road, the access point), from the settings you kept, only in apply mode, journaled
+  (architecture A29). Run it by hand to see what it would do:
+  `sudo wickd apply-kept --settings /etc/wick`.
+
+```sh
+sudo cp server/systemd/*.service /etc/systemd/system/
+sudo systemctl enable wick-apply-kept.service
+sudo systemctl enable --now wickd.service
+```
+
+For less power than root, start from this in `wickd.service` (paths the ways write
+must stay writable):
 
 ```ini
-[Unit]
-Description=wick-router
-After=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/wickd --settings /etc/wick --listen 10.77.0.1:8088
-Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/wick /var/lib/wick /etc/hostapd /etc/NetworkManager/dnsmasq-shared.d /etc/wick-dnsmasq
+ReadWritePaths=/etc/wick /var/lib/wick /etc/hostapd /etc/NetworkManager /etc/wick-dnsmasq /var/lib/wick-blocklist /var/lib/wick-ipv6
 ProtectHome=yes
 PrivateTmp=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-
-[Install]
-WantedBy=multi-user.target
 ```
 
 ### wickd.json
@@ -206,11 +233,14 @@ says whether the chain is whole and shows its newest hash. wickd also keeps
 core/                 wick-core: the shapes and rules every job follows (serde only)
 packages/router/      wick-router: the router package
   src/jobs/             one folder per job: the job in mod.rs, one file per way
-  src/programs/         readers for what ip, iw, nmcli, hostapd_cli and dnsmasq print
+  src/programs/         one reader per program (ip, iw, nmcli, nft, ss, tc, dnsmasq, systemctl...)
+  src/net.rs, address_plan.rs, clock.rs, firewall.rs
+                        the checked words every job shares (names, doors, address blocks, days)
   layouts/              tabs.json (DD-WRT), sidebar.json (OpenWrt LuCI), simple.json
   fixtures/             outputs recorded on the router board (and a few marked synthetic)
   examples/             using the package without the server
 server/               wickd: the program (guard, pages, JSON API, MCP, lifecycle, places, renderers)
+  systemd/              wickd.service and wick-apply-kept.service
 docs/
   architecture.md       how the program runs; what is decided and what is open
   lifecycle.md          every stage of a change, and the code that does it
@@ -224,30 +254,33 @@ GLOSSARY.md           the words, plain first and expert beside them
 
 ## What is verified, and what is not
 
-Verified on macOS (Apple Silicon), 2026-11-30, after the round 1 fixes
-(`docs/judging/`):
+Verified on macOS (Apple Silicon), 2026-11-30, after the four build batches were joined:
 
-- `cargo test`: 321 tests, all green (parsers against the board's recordings, the
-  apply-keep-undo paths with the simulated machine, crash and panic recovery, impact
-  from declarations, HTML escaping, the listen rule against the board's own address
-  list, login and token limits, CSRF, Host and Origin checks, the MCP tools and
-  headers, the lifecycle view against the code and `docs/lifecycle.md`).
+- `cargo test`: 889 tests, all green (core 71, router package 710, wickd 108): parsers
+  against the board's recordings, every job's checks, plans, exact undo and impact,
+  RFC 7748's X25519 vectors, every layout link against an anchor its page draws, the
+  apply-keep-undo paths with the simulated machine, crash and panic recovery, putting
+  back kept settings at boot, observe mode, HTML escaping, the listen rule, login and
+  token limits, CSRF, Host and Origin checks, the MCP tools and headers, and the
+  lifecycle view against the code and `docs/lifecycle.md`.
 - `cargo clippy --all-targets -- -D warnings`: clean. `cargo fmt`: applied.
 - `cargo build --release -p wickd --target aarch64-unknown-linux-musl`: a static,
-  stripped binary of 2,454,232 bytes.
-- Running with the simulated machine: the pages, the JSON API and MCP answer (the
-  `curl` examples above); idle memory about 4.4 MB (release build).
+  stripped binary of 4,572,368 bytes. Crates (`cargo tree -e normal`): wick-core 8,
+  wick-router 18, wickd 120, all pure Rust.
+- Running with the simulated machine (release build): every job page in every layout
+  answers 200 (87 requests), all 125 layout links find their anchor in the HTML; idle
+  memory about 8.9 MB after start and 11.9 MB after drawing every page.
 
 Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)):
 
-- It has run on the real board in observe mode only (round 1); apply mode is not
-  yet tried there, and the address pool's dnsmasq way has not run on a machine.
+- It has run on the real board in observe mode only (round 1); apply mode, the boot
+  unit and the shared dnsmasq folders (A24) are not yet tried there.
 - Privilege separation (a small root executor behind an unprivileged front end).
 - Switching a job from one way to another (handover plans).
-- A hash-chained journal; TLS on the home network; re-authentication before
-  high-impact actions on the page; a password-change page and token revocation.
-- 23 of the 27 jobs are planned, not built; their pages say so, and where DD-WRT
-  and OpenWrt keep the same thing.
+- TLS on the home network; a second factor; token expiry.
+- Parts of jobs, each said on its page: a second network and Wi-Fi name for guests,
+  IPv6 doors, websites blocked for one device, packet marks for road rules, usage
+  history, recovery actions for health checks, factory reset.
 
 ## Licence
 

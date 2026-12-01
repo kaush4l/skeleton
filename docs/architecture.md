@@ -65,13 +65,20 @@ packages/router/   wick-router   The router package. jobs/: one folder per job, 
                                  mod.rs and one file per way. concept.rs: Concept, a job held with
                                  its ways (each with its own settings and facts), settings and
                                  latest look (the one door the server uses).
-                                 registry.rs: the closed list of 27 jobs, built and planned.
+                                 registry.rs: the closed list of 27 jobs, all built.
                                  machine.rs with linux.rs and simulated.rs: the machine seam and its
                                  two adapters. applier.rs: runs plans, keeps file copies and the
-                                 pending-apply record, undoes. journal.rs. programs/: readers for
-                                 what ip, iw, nmcli, hostapd_cli and dnsmasq print. layout.rs and
-                                 layouts/*.json. fixtures/: outputs recorded on the board.
-                                 Depends on serde and serde_json.
+                                 pending-apply record, undoes. journal.rs. programs/: one reader
+                                 per program (ip, iw, nmcli, hostapd_cli, dnsmasq, nft, ss, tc,
+                                 iputils, systemctl, timedatectl, date...), each holding the
+                                 allowance, the question and the parser. The shared checked words:
+                                 net.rs (interface and domain names, MACs, door numbers),
+                                 address_plan.rs (address blocks, the one overlap check, private
+                                 and shared ranges), clock.rs (days and times), firewall.rs
+                                 (nftables words). probe.rs: the machine's own TCP, HTTP and DNS
+                                 probes. layout.rs and layouts/*.json. fixtures/: outputs
+                                 recorded on the board. Depends on serde, serde_json and
+                                 x25519-dalek (A27).
 server/            wickd         The program that runs. guard.rs: Host, Origin, login, token,
                                  headers, sessions, CSRF, and how often (connection slots, login
                                  and token limits). pages.rs, api.rs, mcp.rs: the three ways in.
@@ -79,8 +86,12 @@ server/            wickd         The program that runs. guard.rs: Host, Origin, 
                                  impact and approval, the agent's rules, keep timer, saving
                                  settings, recovery). places.rs: where each stage happens, for the
                                  lifecycle page and docs/lifecycle.md. html.rs and text.rs: the
-                                 two renderers of the view tree. config.rs, cli.rs, listen.rs,
-                                 secrets.rs. Adds actix-web and argon2.
+                                 two renderers of the view tree. account.rs: the owner's
+                                 password, tokens and logins. health.rs and schedule.rs: the
+                                 health tick and the timetable runner. boot.rs: `wickd
+                                 apply-kept`, once at boot (A29). config.rs, cli.rs, listen.rs,
+                                 secrets.rs. systemd/: the two units. Adds actix-web, argon2,
+                                 blake2 and subtle.
 docs/manual/                     The networking manual: one chapter per job, built into the program.
 docs/research/                   Sources behind the manual and the parity list.
 docs/parity.md                   Every DD-WRT and OpenWrt menu item, mapped to our job pages.
@@ -115,6 +126,10 @@ server and the same layouts without touching core.
 - Picks the **machine**: `linux` on the router, `simulated` on a laptop or in tests.
 - If a plan was applied and never kept before wickd last stopped, it is undone now
   (the pending-apply record, step 6), and the journal says so.
+- At boot, before wickd starts, `wickd apply-kept` (run by `wick-apply-kept.service`)
+  puts back what the kernel forgot at the restart (firewall tables, queues, road
+  rules, the shared road, the access point), from kept settings only, in apply mode
+  only, journaled (A29).
 - Probes what each way **needs** (is `hostapd` installed?). A way with a need missing
   cannot be active; its job's page says what to install instead of breaking.
 - Default mode is `observe`: pages, plans and MCP all work, but Apply is switched
@@ -167,8 +182,10 @@ Layouts ship as JSON files in `packages/router/layouts/`:
   Network, VPN, Statistics), 136 items.
 - `simple.json`: the few pages most people need.
 
-Every old menu item lands on our job page, or (when we do not plan that job) on an
-honest page that says why. Switching layout changes nothing but the frame. A new
+Every old menu item lands on our job page, at the anchor of the part it means
+(`#section-<id>`, which a test checks the page draws), or on a "Not here" card on that
+page when the part is not built, or (when we do not plan that item) on an honest page
+that says why. Switching layout changes nothing but the frame. A new
 layout is a new JSON file (built in, or in `<settings>/layouts/`), no Rust.
 
 ### 5. Change
@@ -203,12 +220,13 @@ file, never on a command line.
 
 A background tick runs each armed **health check** (TCP connect, HTTP status and DNS
 question done by the machine itself as **probes**; `ping`, bound to an uplink with
-`-I`; `systemctl is-active` for local services) when it is due, and sleeps in between.
+`-I`; `systemctl show -p ActiveState` for local services) when it is due, and sleeps in between.
 The rule that turns results into up/down is pure core code: "down after 3 failures in a
 row, up after 2 successes" (the same idea as OpenWrt's mwan3 and watchcat), with the
 thresholds as parameters. The results go to `/var/lib/wick/health/state.json` through
-the machine, where load balancing reads them (A23). The checks only watch; recovery
-actions are later.
+the machine, where load balancing reads them (A23): an uplink whose bound checks all
+say down is put after the uplinks that work, and left out of a shared road, in the next
+plan. The checks only watch; recovery actions are later.
 
 ### 8. MCP
 
@@ -259,14 +277,14 @@ flood cannot use up the agent's calls.
 | A10 | Machine seam with two adapters: Linux and simulated (fixtures recorded from the board) | testability; two adapters make the seam real |
 | A11 | Code reads like a book: each file opens with what it does in plain words; plain names with the expert term beside them | owner 2026-11-30, "even a 10 year old reading the code should be able to make out what the file is doing" |
 | A12 | Pure-Rust dependencies only, so one `cargo build --target aarch64-unknown-linux-musl` makes a static binary for the board, under the dependency rule of A13 | the board has no Rust toolchain; owner 2026-11-30 |
-| A13 | "0 dependencies apart from serde": core depends on serde alone; the router package adds serde_json (serde's own JSON crate, to read `ip -j`); the server adds actix-web (every default feature off: no C code, no TLS, no macros) and argon2 (and names blake2, argon2's own hash, for the journal chain, O7: no new crate). Reputable community crates are allowed when each is justified. Settings, layouts and `wickd.json` are JSON, so no TOML crate. Measured with `cargo tree -e normal`: wick-core 8 crates, wick-router 13, wickd 116 | owner 2026-11-30, "This project I think will be 0 dependencies apart from serde, giving the ability to be the lightest and fastest"; then "they are the core ... there are reputable ones" |
+| A13 | "0 dependencies apart from serde": core depends on serde alone; the router package adds serde_json (serde's own JSON crate, to read `ip -j`); the server adds actix-web (every default feature off: no C code, no TLS, no macros) argon2, and names blake2 (argon2's own hash, for the journal chain: no new crate) and subtle (constant-time comparison, already in the build). The router package also adds x25519-dalek for WireGuard public keys (A27). Reputable community crates are allowed when each is justified. Settings, layouts and `wickd.json` are JSON, so no TOML crate. Measured with `cargo tree -e normal` (2026-11-30, after integration): wick-core 8 crates, wick-router 18, wickd 120, the same for the board's target | owner 2026-11-30, "This project I think will be 0 dependencies apart from serde, giving the ability to be the lightest and fastest"; then "they are the core ... there are reputable ones" |
 | A14 | Job vs way: a job (settings, checks, page, guide) is written once; each way (needs, allowances, look, plan) is one file, with its own settings and facts in its own types (`Way::Own`, `Way::Facts`), so the job's types never name a way and a new way is a new file plus one `.way(...)`. The wireless network and the address pool have two ways each, so the seam is real | owner 2026-11-30, "features are the jobs, are to solve an issue. And the solution also have alternative implementations"; round 1 judging (CD-01) |
 | A15 | No magic numbers: every tunable is a named parameter with plain help, unit, default and range, shown under "Advanced details" and changed through the lifecycle (job parameters) or `wickd.json` (server parameters) | owner 2026-11-30, "code is a trust machine. So everyone should be able to read it. And we make it customizable" |
 | A16 | Each way declares, as data, the programs (with the exact shape of their arguments) and files it may read and change, and what it needs installed. Core and both machines refuse anything undeclared; needs are probed at start; each page prints the declaration | owner 2026-11-30 |
 | A17 | Every change a way may make is rated in its declaration (`Change::high` / `Change::low`); a step's impact is the highest of its commands', a plan's the highest of its steps', and a change to an advanced setting is high. An agent's high-impact plan waits for the owner's approval on the page; the token's default autonomy is low-impact only (`mcp_autonomy`), its default scope `read`; agents apply one change at a time with a pause between, and keep or undo only low-impact changes they applied | docs/standard.md D-04, D-07; round 1 judging (WB-01, BB-14-1) |
 | A18 | Crash-safe undo: the applier writes `pending-apply.json` (owner-only) before each command; the next start undoes any applied-but-not-kept plan and journals it | networking research (docs/research/networking-sources.md); docs/standard.md E-05 |
 | A19 | The guide is built into the program and shown on each job's page ("Learn"), rendered from a safe Markdown subset; a lifecycle view (`/lifecycle`, `docs/lifecycle.md`) shows every stage and the code that does it, both made from one list (`server/src/places.rs`) that tests check against the code and the doc | owner 2026-11-30, "documentation and guide baked into the GUI ... Maintain a lifecycle view to help every developer follow the complete code"; round 1 judging (CD-02) |
-| A20 | Resource budget for small routers: one worker by default, looks reused for 2 s, one keep tick a second and nothing else in the background, every command time-limited (20 s) and size-limited (4 MiB), idle memory under 20 MB (measured about 4.4 MB release, simulated machine), release profile `opt-level = "s"`, `lto`, `codegen-units = 1`, `strip`. `panic` stays "unwind", so one bad request cannot take down the keep timer (docs/standard.md L-06); the pending record covers a real crash. The board binary measured 2,454,232 bytes; idle connections are capped per address (`connections_per_address`), and each must send a whole request within `request_timeout_seconds` | owner 2026-11-30, "firmware runs on very efficient hardware ... let's focus on router, and services" |
+| A20 | Resource budget for small routers: one worker by default, looks reused for 2 s, one keep tick a second and nothing else in the background, every command time-limited (20 s) and size-limited (4 MiB), idle memory under 20 MB (measured on macOS, release, simulated machine, all 27 jobs: about 8.9 MB after start, 11.9 MB idle after every job page was drawn in every layout), release profile `opt-level = "s"`, `lto`, `codegen-units = 1`, `strip`. `panic` stays "unwind", so one bad request cannot take down the keep timer (docs/standard.md L-06); the pending record covers a real crash. The board binary measured 4,572,368 bytes with all 27 jobs (2,454,232 with four); idle connections are capped per address (`connections_per_address`), and each must send a whole request within `request_timeout_seconds` | owner 2026-11-30, "firmware runs on very efficient hardware ... let's focus on router, and services" |
 | A21 | Admin surface: the Host header must name the router (DNS-rebinding defence); a foreign or `null` Origin is refused for pages and MCP; every form carries a CSRF token; the session cookie is HttpOnly and SameSite=Strict; the content security policy allows no inline script; the MCP token is only accepted in the `Authorization` header | docs/standard.md C-02, C-08, C-09, D-01, D-02 |
 | A22 | **One nftables table per job**, `table inet wick_<job>` (for example `wick_gatekeeper`, `wick_doors`). A job's plan writes its whole table to one file and loads it with `nft -c -f` (check) then `nft -f` (one atomic transaction that deletes and re-creates only that table). A drop in any table wins, so the gatekeeper accepts `ct status dnat` to let door forwarding through. Tables wick does not own (NetworkManager's `nm-shared-*`, Docker's, Tailscale's) are read, shown and never changed | parity.md 4.1 question 1; docs/standard.md B-02, B-11 |
 | A23 | **A job never reads another job's settings.** Jobs meet on the machine: a job looks at what another job left there (an interface, a table, a file) and names it by convention. When the job it depends on is not built or not in use, the dependent part shows "needs <job>" instead of guessing | parity.md 4.1 question 2; keeps each job its own module |
@@ -287,16 +305,18 @@ flood cannot use up the agent's calls.
 | O4 | Bandwidth per device: nft counters vs conntrack accounting | nft counters per address (no new package) |
 | O5 | Final look and interaction | after parity, a design pass using Google's web design guidance (owner 2026-11-30) |
 | O6 | Switching a job from one way to another | refused today with a plain problem; needs handover plans (stop one program, start the other) |
-| O7 | Tamper evidence for the journal | Built in batch 4: every line ends with a BLAKE2b-256 hash chaining it to the one before (`journal.rs` takes the hash function; the server supplies it from `blake2`, which argon2 already brings in, so no new crate); the System page checks the chain over every kept file and shows its head. Open: anchoring the head off the box (a chain cannot show lines cut off the end) |
+| O7 | Tamper evidence for the journal | Built: every line ends with a BLAKE2b-256 hash chaining it to the one before (`journal.rs` takes the hash function; the server supplies it from `blake2`, which argon2 already brings in, so no new crate); the System page checks the chain over every kept file and shows its head. Open: anchoring the head off the box (a chain cannot show lines cut off the end) |
 | O8 | TLS for the admin page on the home network | docs/standard.md C-11; today plain HTTP on private addresses only |
-| O9 | Re-authentication before high-impact actions on the page | Built in batch 4: Apply or Approve of a high-impact plan from a page asks for the password again unless the login is within `reauth_window_minutes` (5); a new password and a new token always ask. A second factor is open |
-| O10 | A password-change page, and listing and revoking MCP tokens | Built in batch 4 (Admin access): password change with the current password, named tokens with a scope each, listed and revocable at once, sign-out-everywhere. Token expiry is open: it would trust a clock the board only has after NTP sync |
+| O9 | Re-authentication before high-impact actions on the page | Built: Apply or Approve of a high-impact plan from a page asks for the password again unless the login is within `reauth_window_minutes` (5); a new password and a new token always ask. A second factor is open |
+| O10 | A password-change page, and listing and revoking MCP tokens | Built (Admin access): password change with the current password, named tokens with a scope each, listed and revocable at once, sign-out-everywhere. Token expiry is open: it would trust a clock the board only has after NTP sync |
 | O11 | ~~A settings file that cannot be saved after Keep~~ | Decided (round 1, CD-08): Keep undoes the change instead, and the old settings stay |
-| O12 | Firewall input rules for the admin ports | docs/standard.md A-01; today the only guard is the listen address (A7), until the gatekeeper job exists |
+| O12 | ~~Firewall input rules for the admin ports~~ | Closed by the gatekeeper: its table drops the admin doors (SSH, and every door sshd and wickd listen on) from the uplink before anything else opens, for IPv4 and IPv6; the listen rule (A7) stays as the second guard. Open only in that the table must be on (it starts off, adopted as found) |
 | O13 | Ideas from the owner's reference `bidhata/untangled` (ideas only; its GPL code is not copied) | a "network doctor" check page, and a network map |
 | O14 | The first run on the real board | round 1 ran the release binary on the board in observe mode (docs/judging/round1-board.md); its four bugs are fixed; apply mode is not yet tried there |
 | O15 | Privilege separation: an unprivileged front end and a small root executor that accepts only typed plan steps | docs/judging/round1-security-whitebox.md WB-08; the machine seam is where a third adapter (talking to the executor) would go |
-| O16 | A per-source connection limit before the web server accepts (nftables `ct count`) | today each address gets a few connection slots and over-limit connections are closed as they open; a flood of new connections still costs an accept each, until the gatekeeper job |
+| O16 | A per-source connection limit before the web server accepts (nftables `ct count`) | today each address gets a few connection slots and over-limit connections are closed as they open; a flood of new connections still costs an accept each. The gatekeeper limits new connections from the uplink (a SYN-flood limit) and drops admin doors there; a per-source `ct count` limit on the home side is not written |
+| O17 | Packet marks for road rules (send traffic by port or protocol down another road) | Not written: road rules match a mark (`mark <value/mask>`), but no job sets one. Design: a list of mark rules (protocol, door, mark) in the gatekeeper's own table, in a `prerouting` chain at `mangle` priority, using only bits of a wick-reserved mask (Tailscale uses `0xff0000`), each rule with its why-comment; the road rules page then names the mark it matches |
+| O18 | Blocking websites for one device (access rules › sites) | Not written. Design: name lookup's dnsmasq (2.87 or later, `nftset=`) puts the addresses a listed site answers with into a set in `wick_access`, and a rule drops that device's traffic to the set. Limits, said on the page: a device's own encrypted DNS is never seen, shared CDN addresses catch other sites, and a site's addresses are known only once looked up. Needs `dnsmasq --version` to list nftset on the board first |
 
 ## Deviations from the first draft of this page
 

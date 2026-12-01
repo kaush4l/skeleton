@@ -49,7 +49,7 @@ E-09). The approval, the comparison and the run are wickd's own part
 it). This board has **no battery clock** (its hardware clock reads 1970 at
 start): its time is only right after it synced with internet time (NTP).
 So wickd asks whether the clock is synced
-(`timedatectl show -p NTPSynchronized --value`) before it runs a line, and
+(`timedatectl show`, its `NTPSynchronized` line) before it runs a line, and
 runs nothing while it is not (docs/standard.md L-08). Daylight saving makes
 some local times special: on the night the clocks go forward, a time between
 about 01:00 and 02:59 may not happen at all, and on the night they go back it
@@ -131,10 +131,11 @@ Monday, and the time) and runs the lines that are due.
   how their last runs went.
 - **Wi-Fi at night**, **Restart on a timetable** and **A device off the
   internet at bedtime**: the old menus' places for timed Wi-Fi, scheduled
-  reboots and bedtimes, each with the lines that touch that page. Switching
-  the Wi-Fi radio fully off needs an on/off setting on the Wireless network
-  page, which it does not have yet; hiding the network works today. A
-  device's bedtime belongs to the access rules job (not built yet).
+  reboots and bedtimes, each with the lines that touch that page. Wi-Fi off
+  at night is a window on the Wireless network page's own switch
+  (`wireless-network on=off/on`); hiding the name is `hidden=on/off`. A
+  device's bedtime belongs to the access rules job: a rule with a time
+  window, which the kernel follows by itself.
 - The settings form, what the active way may read and change on the machine,
   and what was read just now.
 
@@ -296,6 +297,6 @@ this page.
   [systemd.time](https://www.freedesktop.org/software/systemd/man/255/systemd.time.html).
 - date(1) (GNU coreutils): `%u` is the day of the week, 1 = Monday (ISO
   8601).
-- timedatectl(1), systemd 255: `show -p NTPSynchronized --value`.
+- timedatectl(1), systemd 255: `show` (`NTPSynchronized=yes`).
 - OpenWrt wifischedule and watchcat, DD-WRT Cron and Keep Alive: the old
   menus this page replaces (docs/parity.md, schedules).

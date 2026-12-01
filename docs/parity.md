@@ -76,13 +76,13 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 
 | # | Job | Plain title | Expert term | Tier | Status | Impact | Batch |
 |---|---|---|---|---|---|---|---|
-| 1 | [wireless-network](#wireless-network) | Wireless network | Wi-Fi access point (hostapd) | T1 | in progress | high | 0 |
+| 1 | [wireless-network](#wireless-network) | Wireless network | Wi-Fi access point (hostapd) | T1 | built | high | 0 |
 | 2 | [home-network](#home-network) | Home network | LAN, Linux bridge | T2 | built | high | 2 |
 | 3 | [uplink](#uplink) | Uplink | WAN | T1 | built | high | 2 |
-| 4 | [address-pool](#address-pool) | Address pool | DHCP server, static leases | T2 | in progress | high | 0 |
+| 4 | [address-pool](#address-pool) | Address pool | DHCP server, static leases | T2 | built | high | 0 |
 | 5 | [name-lookup](#name-lookup) | Name lookup | DNS forwarder/cache | T2 | built | high | 3 |
 | 6 | [blocklist](#blocklist) | Blocklist | DNS sinkhole | T2 | built | low | 3 |
-| 7 | [road-map](#road-map) | Road map | routing table, static routes | T3 | in progress | high | 0 |
+| 7 | [road-map](#road-map) | Road map | routing table, static routes | T3 | built | high | 0 |
 | 8 | [road-rules](#road-rules) | Road rules | policy routing | T3 | built | high | 2 |
 | 9 | [gatekeeper](#gatekeeper) | Gatekeeper | zone firewall (nftables) | T3 (T2 "is it on") | built | high | 1 |
 | 10 | [address-sharing](#address-sharing) | Address sharing | NAT, masquerade | T3 | built | high | 1 |
@@ -92,7 +92,7 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 14 | [load-balancing](#load-balancing) | Load balancing | multi-WAN (mwan3 model) | T3 | built | high | 2 |
 | 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | built | high | 4 |
 | 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | built | high | 3 |
-| 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | in progress | low | 0 |
+| 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | built | low | 0 |
 | 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | partly built | low | 1 |
 | 19 | [schedules](#schedules) | Schedules | timed actions | T2/T3 | built | high | 4 |
 | 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | partly built | high | 1 |
@@ -128,7 +128,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** `most_devices` 32; `beacon_interval` 100 TU; `dtim_period` 2; `sae_pwe` 2 (all from `concepts/wireless_network.rs`); 40 MHz on 2.4 GHz off (networking §2).
 - **Impact.** High: changing name, security, channel or width disconnects every device on that radio, the admin's too.
 - **Security.** G-01, G-02, G-03, G-04 (no configuration injection into the hostapd file), G-05, G-06 (WPS off), G-08, F-04, F-06 (password file owner-only, shown "(hidden)"), C-07 and D-09 (SSIDs from scans are network-sourced), K-04 (MAC lists are bypassable), E-07. On a self-managed `phy#0`, a `country_code` line may not change what the radio allows (unverified).
-- **Status.** In progress: `packages/router/src/concepts/wireless_network.rs` has settings, check, plan and tests against board fixtures; not served yet (`server/src/main.rs` is `fn main() {}`). Sections networks, who-may-join, scan, advanced, roaming are planned.
+- **Status.** Built: two ways in `packages/router/src/jobs/wireless_network/`, hostapd (adopted on the board) and NetworkManager's hotspot, with sections radio, network, advanced and a "Wi-Fi on" switch schedules can drive; who-may-join (MAC filter), roaming and scan land on a "Not here" card that says why.
 
 ### home-network
 
@@ -150,7 +150,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** STP off (kernel default, unverified); `forward_delay` 15 s (about 30 s link-up delay when STP is on, networking §3); MTU 1500 (the bridge follows its smallest member).
 - **Impact.** High: a new router address or moving the admin's port cuts the admin off; devices keep old addresses until their leases end.
 - **Security.** N-01, N-02, N-04 (must not overlap the uplink 192.168.8.0/22, Docker 172.17–19.0.0/16, Tailscale 100.64.0.0/10, other networks), B-10, E-07. Never bridge the uplink into the home network (networking §3).
-- **Status.** Built (batch 2): one way, NetworkManager bridge in shared mode (`packages/router/src/jobs/home_network/`), sections address (router address and size, with lock-out notice, E-07), members (shown), stp. The shared overlap check (N-04) is `packages/router/src/address_plan.rs`; a new address that strands the address pool's fixed addresses is refused. Not yet: adding or removing ports, vlans, the manual-addressing way.
+- **Status.** Built: one way, NetworkManager bridge in shared mode (`packages/router/src/jobs/home_network/`), sections address (router address and size, with lock-out notice, E-07), members (shown), stp. The shared overlap check (N-04) is `packages/router/src/address_plan.rs`; a new address that strands the address pool's fixed addresses is refused. Not yet: adding or removing ports, vlans, the manual-addressing way.
 
 ### uplink
 
@@ -176,7 +176,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** DHCP timeout 45 s (NM default, unverified); MTU 1500, PPPoE 1492 (RFC 2516); probe every 300 s (proposed); route metric per way (NM defaults, unverified).
 - **Impact.** High: switching uplinks drops the internet and any remote admin over a tunnel.
 - **Security.** A-05, A-08, B-07, F-04, F-06, F-07 (Wi-Fi and PPPoE passwords go into a 0600 keyfile, never onto an `nmcli` command line), I-03 (`accept_ra=2` on the uplink only), K-03 (probe URL and DHCP identifiers disclosed), E-07, L-09. Ignore DHCP option 121 routes unless needed (TunnelVision, networking §4). The board's uplink address is private and behind the hotel's NAT, so door-forwarding must say inbound cannot work.
-- **Status.** Built (batch 2): two ways in `packages/router/src/jobs/uplink/`: cable (NM Ethernet profile, `nmcli connection modify`) and someone else's Wi-Fi (whole NM keyfile, mode 0600, password never on a command line, F-07; `guest-a9000` adopted). Sections kind, wifi (join), captive-portal (internet check through the uplink, off until the owner turns it on, K-03), status (signal, double NAT, DHCP option 121 warning, make-before-break notice). Not yet: PPPoE, mac-clone, MTU, scanning for networks.
+- **Status.** Built: two ways in `packages/router/src/jobs/uplink/`: cable (NM Ethernet profile, `nmcli connection modify`) and someone else's Wi-Fi (whole NM keyfile, mode 0600, password never on a command line, F-07; `guest-a9000` adopted). Sections kind, wifi (join), captive-portal (internet check through the uplink, off until the owner turns it on, K-03), status (signal, double NAT, DHCP option 121 warning, make-before-break notice). Not yet: PPPoE, mac-clone, MTU, scanning for networks.
 
 ### address-pool
 
@@ -199,7 +199,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** lease 3600 s (dnsmasq default; NM's `shared-dhcp-lease-time 0` means its own default, unverified); pool range defaults to NM's (unverified).
 - **Impact.** High: a bad pool stops new devices joining; re-activating the network bounces everyone.
 - **Security.** H-07, H-08, A-08, N-01, N-02, N-04, K-04 (warn on randomised MACs), C-07 and D-09 (hostnames are attacker-controlled).
-- **Status.** In progress: readers `programs/nmcli.rs` (pool fields) and `programs/dnsmasq.rs` (lease file) plus fixtures exist; the concept file is not in `concepts/` yet.
+- **Status.** Built: two ways in `packages/router/src/jobs/address_pool/`, NetworkManager shared mode (adopted on the board; fixed addresses through the shared dnsmasq folders, A24) and a dnsmasq of its own; section fixed.
 
 ### name-lookup
 
@@ -222,7 +222,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** cache 150 names (dnsmasq default); local domain `home.arpa` (RFC 8375); DNSSEC only after NTP sync (networking §6); query-log retention 24 h when on (proposed).
 - **Impact.** High: the standard counts DNS upstreams and rebinding protection as high-impact; a wrong upstream breaks every lookup.
 - **Security.** H-01, H-02, H-03, H-04, H-05, H-09, A-08 (the board already binds 10.77.0.1:53 only), K-02, L-08, L-09, C-09.
-- **Status.** Built (batch 3): `jobs/name_lookup/` with two ways, `upstream` (NM's dnsmasq, `server=`/`no-resolv` in its own drop-in `wick-name-lookup.conf`, checked with `dnsmasq --test`, high impact) and `resolved-dot` (resolved drop-in `DNSOverTLS=yes`, `Domains=~.`, refused until the clock is synced). Local names are one low-impact file in the shared hosts folder (A24). Sections built: upstream, local-names, cache, rebind; not yet: dnssec, forced-dns, records, log, per-domain servers. Not run on the board.
+- **Status.** Built: `jobs/name_lookup/` with two ways, `upstream` (NM's dnsmasq, `server=`/`no-resolv` in its own drop-in `wick-name-lookup.conf`, checked with `dnsmasq --test`, high impact) and `resolved-dot` (resolved drop-in `DNSOverTLS=yes`, `Domains=~.`, refused until the clock is synced). Local names are one low-impact file in the shared hosts folder (A24). Sections built: upstream, local-names, cache, rebind; not yet: dnssec, forced-dns, records, log, per-domain servers. Not run on the board.
 
 ### blocklist
 
@@ -244,7 +244,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** update every 24 h (proposed); answer = null address (networking §7, StevenBlack's reason); largest download 50 MB and 1,000,000 names (proposed; measure memory on the board); fetch timeout 60 s (proposed).
 - **Impact.** Low: the router's own needs (NTP, update source, portal probes, list sources, DoT upstream, local names) are never blocked, and the allowlist wins.
 - **Security.** H-06, D-11 (HTTPS only, no private or loopback targets, size and time caps), K-02, K-03, C-07 and D-09 (list entries are network-sourced). Lists are fetched at runtime, never bundled: StevenBlack mixes non-commercial sources, Hagezi is GPL-3.0, OISD's terms are unclear (networking §7).
-- **Status.** Built (batch 3): `jobs/blocklist/`, one way `dnsmasq-hosts` (a hosts file in the shared folder, A24). Catalogue: StevenBlack, OISD small, Hagezi Light, each fetched by a fully declared `curl` command (HTTPS only, size cap, time limit), read with the strict domain grammar, the IP column ignored, allowlist and router needs taken out; answers `0.0.0.0` and `::`. Sections built: lists, allow, block; refresh shows "needs schedules"; not yet: pause, report, ip-sets. Default cap about 85,000 names (the server's 4 MiB file limit). Not run on the board.
+- **Status.** Built: `jobs/blocklist/`, one way `dnsmasq-hosts` (a hosts file in the shared folder, A24). Catalogue: StevenBlack, OISD small, Hagezi Light, each fetched by a fully declared `curl` command (HTTPS only, size cap, time limit), read with the strict domain grammar, the IP column ignored, allowlist and router needs taken out; answers `0.0.0.0` and `::`. Sections built: lists, allow, block; refresh shows "needs schedules"; not yet: pause, report, ip-sets. Default cap about 85,000 names (the server's 4 MiB file limit). Not run on the board.
 
 ### road-map
 
@@ -265,7 +265,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** default metric 100 (proposed).
 - **Impact.** High: replacing the default route cuts remote admin.
 - **Security.** I-04, N-01, N-02, N-03, N-04 (gateway on-link; no routes for the router's own addresses; warn when a route is more specific than a connected home route), E-07. IPv4 and IPv6 changed together.
-- **Status.** In progress: `programs/ip.rs` parses v4 and v6 routes; fixtures exist; the concept file is not written.
+- **Status.** Built: one way, iproute2 (`packages/router/src/jobs/road_map/`): every table read per family, the owner's roads (static routes) planned with exact undo; sections table and routes.
 
 ### road-rules
 
@@ -286,7 +286,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** wick rule priorities 10000–19999 (proposed: clear of Tailscale's 5210–5270 and the defaults 32766/32767 in `ip-rule.json`); `rp_filter` 2 (loose) while rules exist (networking §8).
 - **Impact.** High.
 - **Security.** I-05, J-05, O-03, E-07. Foreign rules (Tailscale) are shown and never changed. Policy routing with marks is the TunnelVision defence (networking §11).
-- **Status.** Built (batch 2): one way, `ip rule` (`packages/router/src/jobs/road_rules/`), wick's range 10000 to 19999 (parameters), sections rules, by-device (`from`, `in`), kill-switch ("else block": `unreachable` at the next number). Foreign rules (kernel, Tailscale) shown, never changed; marks sharing bits with another program's are refused (I-05). Not yet: rules in NM profiles (kept across restarts), marks set by nftables (gatekeeper), dns-policy.
+- **Status.** Built: one way, `ip rule` (`packages/router/src/jobs/road_rules/`), wick's range 10000 to 19999 (parameters), sections rules, by-device (`from`, `in`), kill-switch ("else block": `unreachable` at the next number). Foreign rules (kernel, Tailscale) shown, never changed; marks sharing bits with another program's are refused (I-05). Not yet: rules in NM profiles (kept across restarts), marks set by nftables (gatekeeper), dns-policy.
 
 ### gatekeeper
 
@@ -308,7 +308,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** uplink input drop, forward drop; home input accept (firewall4 defaults, networking §9); log at most 10 per minute (proposed); SYN-flood limit on (firewall4 `syn_flood 1`; rate unverified); `nf_conntrack_tcp_timeout_established` 432000 s and `nf_conntrack_max` (kernel; read and watched, not set).
 - **Impact.** High: the main lock-out risk (networking §9).
 - **Security.** A-01, A-03, A-05, A-08, B-01, B-02, B-03, B-07, B-08, B-09, B-10, B-11, E-07. On the board today `sshd` answers on every address, so the hotel side reaches port 22 unless something drops it.
-- **Status.** Built (batch 1): one way, wick's own table `table inet wick_gatekeeper` (`jobs/gatekeeper/`), with sections zones, policy, rules (doors open to the internet), shields (invalid drop, SYN-flood limit, ICMP/ICMPv6 per RFC 4890), live, and the lock-out check (E-07). Shared machinery: `programs/nft.rs` (reader, check-then-load step, drift), `programs/ss.rs`. Missing: log (rate-limited drops), ip-sets, offload, BCP 38 shields on the home side, a boot-time drop ruleset before `nftables.service` (B-02); the boot include line is the owner's step (the guide says how).
+- **Status.** Built: one way, wick's own table `table inet wick_gatekeeper` (`jobs/gatekeeper/`), with sections zones, policy, rules (doors open to the internet), shields (invalid drop, SYN-flood limit, ICMP/ICMPv6 per RFC 4890), live, and the lock-out check (E-07). Shared machinery: `programs/nft.rs` (reader, check-then-load step, drift), `programs/ss.rs`. Missing: log (rate-limited drops), ip-sets, offload, BCP 38 shields on the home side, a boot-time drop ruleset before `nftables.service` (B-02); the boot include line is the owner's step (the guide says how).
 
 ### address-sharing
 
@@ -329,7 +329,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** hairpin off (proposed; local names preferred, networking §10); MSS clamp on for the uplink (B-07); UDP mappings ≥ 120 s and TCP established ≥ 2 h 4 min (RFC 4787 REQ-5, RFC 5382; checked against kernel values, not set).
 - **Impact.** High: turning sharing off cuts the internet for the whole home.
 - **Security.** B-06, B-07, B-09, O-03 (source NAT matches the uplink traffic leaves by). IPsec ESP/IKE pass by default (RFC 6092 REC-21..24, networking §9); a PPTP helper is not planned (broken crypto).
-- **Status.** Built (batch 1): two ways, `nm-shared` (adopts and shows NetworkManager's masquerade; any change is refused with "NetworkManager does this") and `wick-table` (`table inet wick_nat`: masquerade per network, MSS clamping); masquerade section and the RFC 4787/5382 timer check. Missing: snat (NAT rules), one-to-one, helpers (none loaded; PPTP not planned), a handover between the two ways (O6).
+- **Status.** Built: two ways, `nm-shared` (adopts and shows NetworkManager's masquerade; any change is refused with "NetworkManager does this") and `wick-table` (`table inet wick_nat`: masquerade per network, MSS clamping); masquerade section and the RFC 4787/5382 timer check. Missing: snat (NAT rules), one-to-one, helpers (none loaded; PPTP not planned), a handover between the two ways (O6).
 
 ### door-forwarding
 
@@ -352,7 +352,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** auto doors off (A-07); allowed ports 1024–65535 (miniupnpd sample, networking §10); mapping lease at most 3600 s (proposed); 16 mappings per device (proposed; RFC 6887 §17.2 asks for a quota).
 - **Impact.** High: every forward widens exposure.
 - **Security.** A-05, A-07, B-04, B-05, E-07. Refuse forwards to the router's admin page, MCP and SSH; warn on 22, 80, 443; require address-pool › fixed. On the board the uplink is behind the hotel's NAT, so the page must say inbound cannot work and point to tunnel or hosting (networking §1, §10).
-- **Status.** Built (batch 1): one way, `table inet wick_doors` with forwards (single and ranges), dmz (minus the router's own doors) and hairpin; double NAT is said plainly and points at the tunnel; targets must be fixed addresses read from the address pool's files (A23); NetworkManager's shared table refusing new connections into `br-wick` is a problem on the board. auto (UPnP IGD, NAT-PMP, PCP) is now **not planned** (A-07: any home device could open a door to itself unasked). Missing: pinholes (IPv6; needs ipv6), allowed sources per door.
+- **Status.** Built: one way, `table inet wick_doors` with forwards (single and ranges), dmz (minus the router's own doors) and hairpin; double NAT is said plainly and points at the tunnel; targets must be fixed addresses read from the address pool's files (A23); NetworkManager's shared table refusing new connections into `br-wick` is a problem on the board. auto (UPnP IGD, NAT-PMP, PCP) is now **not planned** (A-07: any home device could open a door to itself unasked). Missing: pinholes (IPv6; needs ipv6), allowed sources per door.
 
 ### tunnel
 
@@ -376,7 +376,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** MTU 1420 (wg-quick: route MTU − 80); listen port 51820 (convention; no protocol default); keepalive 25 s behind NAT (proposed).
 - **Impact.** High: a full tunnel on the router can cut remote admin and DNS.
 - **Security.** J-01, J-02, J-03, J-04, J-05, F-04, F-06, F-07, N-04 (allowed addresses and remote subnets must not overlap each other, the home network or 100.64.0.0/10), B-10, A-05, K-03.
-- **Status.** Built (batch 2): two ways in `packages/router/src/jobs/tunnel/`: WireGuard through NetworkManager (one keyfile, mode 0600; private key from the kernel's random bytes via `od`, never shown; public key by X25519 in `keys.rs`, tested against RFC 7748) and Tailscale (`tailscale set`: exit node with LAN access, accept routes, routes offered). Full tunnel behind its own switch; peers' ranges checked for overlap (J-02, N-04). Not yet: pre-shared keys, a peer's config or QR shown once, handshake times (needs `wg`), openvpn.
+- **Status.** Built: two ways in `packages/router/src/jobs/tunnel/`: WireGuard through NetworkManager (one keyfile, mode 0600; private key from the kernel's random bytes via `od`, never shown; public key by X25519 in `keys.rs`, tested against RFC 7748) and Tailscale (`tailscale set`: exit node with LAN access, accept routes, routes offered). Full tunnel behind its own switch; peers' ranges checked for overlap (J-02, N-04). Not yet: pre-shared keys, a peer's config or QR shown once, handshake times (needs `wg`), openvpn.
 
 ### traffic-shaping
 
@@ -398,7 +398,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** rates: no default (must be below the measured line rate; margin unverified, networking §12); overhead per link type, 0 for plain Ethernet; `wash` on ingress; `ack-filter` off (proposed); CoDel target 5 ms, interval 100 ms (RFC 8289).
 - **Impact.** Low: a too-low rate slows everything but cuts nobody off.
 - **Security.** O-06 (validate rates; refuse rather than apply half when a module is missing), M-08, L-09. Re-apply when the uplink device is re-created (PPPoE). The board's uplink is Wi-Fi with a varying rate.
-- **Status.** Built (batch 3): `jobs/traffic_shaping/`, ways `cake` and `htb-fq-codel`, adopted by whether `modinfo` finds `sch_cake`; ingress through `wick-ifb`. Impact raised to high: the declaration rates every `tc` command high (a redirect or a rate that went wrong would stop the internet for every device). Sections built: line, queue; not yet: per-device, priorities. Queues do not survive a restart: re-applying at start needs a start-up hook. The board's modules were not recorded, so the simulated board plans nothing.
+- **Status.** Built: `jobs/traffic_shaping/`, ways `cake` and `htb-fq-codel`, adopted by whether `modinfo` finds `sch_cake`; ingress through `wick-ifb`. Impact raised to high: the declaration rates every `tc` command high (a redirect or a rate that went wrong would stop the internet for every device). Sections built: line, queue; not yet: per-device, priorities. Queues do not survive a restart: re-applying at start needs a start-up hook. The board's modules were not recorded, so the simulated board plans nothing.
 
 ### load-balancing
 
@@ -420,7 +420,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** sticky timeout 600 s and last resort `unreachable` (mwan3 defaults, networking §13); IPv6 failover only (proposed, networking §13); metered links never shared by default.
 - **Impact.** High.
 - **Security.** O-02, O-03, I-05 (`rp_filter` loose), K-03. The board has four possible uplinks (hotel Wi-Fi up; `end0` and `enx…` without cable; a Tailscale exit node), one up today.
-- **Status.** Built (batch 2): one way, route costs through NetworkManager (`packages/router/src/jobs/load_balancing/`): failover by metric, per-flow sharing (weighted multipath, layer-4 hash) as an advanced switch, never per packet; its own internet check per uplink (off until turned on). Needs health-checks (batch 4) to take an uplink with a dead upstream out (A23); until then it is shown, not acted on. Not yet: rules (which traffic uses which policy), sticky timeouts, IPv6.
+- **Status.** Built: one way, route costs through NetworkManager (`packages/router/src/jobs/load_balancing/`): failover by metric, per-flow sharing (weighted multipath, layer-4 hash) as an advanced switch, never per packet; its own internet check per uplink (off until turned on). Needs health-checks (batch 4) to take an uplink with a dead upstream out (A23); until then it is shown, not acted on. Not yet: rules (which traffic uses which policy), sticky timeouts, IPv6.
 
 ### health-checks
 
@@ -441,7 +441,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** interval 10 s, timeout 4 s (mwan3track); down after 3 failures, up after 2 successes (`DOWN_AFTER`, `UP_AFTER` in `core/src/health.rs`); at most 2 recovery actions per hour with exponential back-off (proposed); never reboot because the upstream is down (networking §14); ±10 % jitter (proposed).
 - **Impact.** High with recovery actions; low when only watching.
 - **Security.** O-01, L-03, L-04, K-03 (probe targets are third parties and configurable), D-07 (an agent cannot switch on reboot-recovery without a human).
-- **Status.** Built (batch 4). One way, native probes: TCP, HTTP and DNS probes done by the machine itself (`Look::Probe`, `packages/router/src/probe.rs`), `ping [-I <uplink>]` and `systemctl is-active`; core's up/down rule with every threshold a parameter; a server health tick that only sleeps between rounds; a history ring per check; the results file `/var/lib/wick/health/state.json` for load balancing (A23). Recovery actions and notices are later; TCP/HTTP/DNS probes are not bound to an uplink (no `SO_BINDTODEVICE` without `unsafe`); no HTTPS probe (no TLS library).
+- **Status.** Built. One way, native probes: TCP, HTTP and DNS probes done by the machine itself (`Look::Probe`, `packages/router/src/probe.rs`), `ping [-I <uplink>]` and `systemctl show -p ActiveState`; core's up/down rule with every threshold a parameter; a server health tick that only sleeps between rounds; a history ring per check; the results file `/var/lib/wick/health/state.json` for load balancing (A23). Recovery actions and notices are later; TCP/HTTP/DNS probes are not bound to an uplink (no `SO_BINDTODEVICE` without `unsafe`); no HTTPS probe (no TLS library).
 
 ### hosting
 
@@ -465,7 +465,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** check the address every 300 s (proposed); update only on change, with back-off (O-07); forced refresh 72 h (ddns-scripts default, unverified).
 - **Impact.** High: publishing a service widens exposure.
 - **Security.** O-07, O-08, A-01 (never publish admin or MCP), F-04, F-06, F-07, K-03. Public certificates publish names to Certificate Transparency logs (networking §15).
-- **Status.** Built (batch 3): `jobs/hosting/`, one way `nm-dnsmasq-curl`. Service names in the shared hosts folder (A24, low impact); public name over HTTPS (DuckDNS, deSEC) with the token only in a 0600 curl config (`curl --disable --config`), high impact. Reach-from-outside compares door forwarding and tunnel ("needs door-forwarding", "needs tunnel", A23) and detects double NAT and Tailscale. Automatic updates show "needs schedules". Not yet: certificates, reverse-proxy, RFC 2136 updates. Not run on the board.
+- **Status.** Built: `jobs/hosting/`, one way `nm-dnsmasq-curl`. Service names in the shared hosts folder (A24, low impact); public name over HTTPS (DuckDNS, deSEC) with the token only in a 0600 curl config (`curl --disable --config`), high impact. Reach-from-outside compares door forwarding and tunnel ("needs door-forwarding", "needs tunnel", A23) and detects double NAT and Tailscale. Automatic updates show "needs schedules". Not yet: certificates, reverse-proxy, RFC 2136 updates. Not run on the board.
 
 ### devices
 
@@ -488,7 +488,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** weak below −70 dBm, poor below −80 dBm (proposed); gone after 300 s inactive (proposed).
 - **Impact.** Low: a kicked device rejoins; blocking lives in wireless-network › who-may-join and access-rules.
 - **Security.** C-07, D-09, D-10 (the device list is personal data in MCP output), K-01, K-04, H-07. No active address sweeps (networking §16).
-- **Status.** In progress: readers in `programs/ip.rs` (neighbours), `programs/dnsmasq.rs` (leases), `programs/iw.rs` (stations) and fixtures exist; the concept file is not written.
+- **Status.** Built: one way (`packages/router/src/jobs/devices/`): neighbour table, Wi-Fi stations and leases joined per device; sections list and details; wake (Wake-on-LAN) lands on a "Not here" card.
 
 ### usage
 
@@ -510,7 +510,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** refresh 30 s; write to disk every 24 h; keep 10 periods; monthly periods (nlbwmon defaults, networking §17).
 - **Impact.** Low.
 - **Security.** K-01, K-02, K-04, K-05, D-10 (consent before MCP returns usage), L-05.
-- **Status.** Partly built (batch 1): two ways, `nft-counters` (connection counters plus per-device counters in `table inet wick_usage`, joined by MAC through the neighbour table) and `link-counters` (`ip -j -s link` only). Sections now and per-device. Missing: history (per day and month, period start, retention; needs schedules and on-disk data), connections, consent before MCP returns per-device usage (D-10).
+- **Status.** Partly built: two ways, `nft-counters` (connection counters plus per-device counters in `table inet wick_usage`, joined by MAC through the neighbour table) and `link-counters` (`ip -j -s link` only). Sections now and per-device. Missing: history (per day and month, period start, retention; needs schedules and on-disk data), connections, consent before MCP returns per-device usage (D-10).
 
 ### schedules
 
@@ -532,7 +532,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** nothing runs while the clock is unsynced (proposed; the board has no RTC).
 - **Impact.** High: Wi-Fi off and reboot cut access.
 - **Security.** N-08 (daylight-saving and time arithmetic), L-08, O-09, D-07 (a timed high-impact action is approved by a human when made), P-01 (no raw crontab lines).
-- **Status.** Built (batch 4), two ways: systemd timers (`wick-schedule-<name>.timer`, a due note wickd picks up) and wickd's own clock. Each line's plan is approved when the owner keeps the timetable; at its time wickd proposes it through the same lifecycle and runs it only within the approved commands and impact, with the clock synced, then keeps it; otherwise nothing runs and the owner is told (`server/src/schedule.rs`). "Wi-Fi off" needs an on/off setting in wireless-network (not there yet); the kernel time-match way is not built.
+- **Status.** Built, two ways: systemd timers (`wick-schedule-<name>.timer`, a due note wickd picks up) and wickd's own clock. Each line's plan is approved when the owner keeps the timetable; at its time wickd proposes it through the same lifecycle and runs it only within the approved commands and impact, with the clock synced, then keeps it; otherwise nothing runs and the owner is told (`server/src/schedule.rs`). "Wi-Fi off" needs an on/off setting in wireless-network (not there yet); the kernel time-match way is not built.
 
 ### access-rules
 
@@ -554,7 +554,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** time zone from system.
 - **Impact.** High: a rule can cut off the admin's own device (the plan checks the admin's address, E-07).
 - **Security.** O-09, K-04, N-08, A-05, E-07. The page states the bypasses (MAC change, the device's own DNS, another SSID).
-- **Status.** Partly built (batch 1): one way, `table inet wick_access`: block-device and hours (`ether saddr` with `meta day`/`meta hour`, windows across midnight split; waits for a set clock; the plan names the owner's own device). Missing: sites (needs name-lookup, A23), services (ports), pause.
+- **Status.** Partly built: one way, `table inet wick_access`: block-device and hours (`ether saddr` with `meta day`/`meta hour`, windows across midnight split; waits for a set clock; the plan names the owner's own device). Missing: sites (needs name-lookup, A23), services (ports), pause.
 
 ### diagnostics
 
@@ -577,7 +577,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** at most 10 pings, 30 hops, 30 s per run, one run at a time per session (L-04; values proposed).
 - **Impact.** Low.
 - **Security.** L-04, P-01, P-02 (a target like `-f` never becomes a flag), D-11 (no broadcast or multicast targets), C-07, K-03.
-- **Status.** Built (batch 3): `jobs/diagnostics/`, one way `tools` that declares no change. Network doctor (access point, default route, double NAT, resolver and one lookup, NetworkManager's connectivity check incl. portal) and ping, tracepath, lookup as declared looks with the target after `--`. Sections built: ping, trace, lookup, doctor; not yet: speed. Choosing a tool saves settings, which needs apply mode (observe mode saves nothing); the doctor runs in both.
+- **Status.** Built: `jobs/diagnostics/`, one way `tools` that declares no change. Network doctor (access point, default route, double NAT, resolver and one lookup, NetworkManager's connectivity check incl. portal) and ping, tracepath, lookup as declared looks with the target after `--`. Sections built: ping, trace, lookup, doctor; not yet: speed. Choosing a tool saves settings, which needs apply mode (observe mode saves nothing); the doctor runs in both.
 
 ### system
 
@@ -599,7 +599,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** status refresh 5 s (proposed); 500 log lines per view (proposed).
 - **Impact.** High for reboot and clock changes (a clock jump breaks DNSSEC, TLS and schedules); low for the rest.
 - **Security.** O-04, O-05, A-09 (nothing before login: DD-WRT's "Sys Info" page is not reproduced), L-08, K-01, D-07.
-- **Status.** Built (batch 4), way `systemd`: status, name, clock with the no-battery-clock warning, time zone and NTP, system log (tail only), wickd's journal with the chain check (E-10), restart (a transient field, high impact). Processes, temperature, chrony and remote syslog are later.
+- **Status.** Built, way `systemd`: status, name, clock with the no-battery-clock warning, time zone and NTP, system log (tail only), wickd's journal with the chain check (E-10), restart (a transient field, high impact). Processes, temperature, chrony and remote syslog are later.
 
 ### guest-network
 
@@ -621,7 +621,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** subnet 10.78.0.0/24 (proposed, overlap-checked); lease 1 h (proposed; guests come and go, networking §5).
 - **Impact.** High: wrong isolation exposes the home.
 - **Security.** A-06, G-07, A-01, A-08, B-10, K-04; H-10 only if a portal is ever built.
-- **Status.** Partly built (batch 1): the isolation part, `table inet wick_guest` (input DHCP/DHCPv6/DNS/ICMP only; forward to the uplink only, never to private, shared, link-local or ULA destinations; BCP 38 on the guest range), with the guest range checked against every other network. The page shows "needs home-network" for the `br-guest` bridge and its pool, "needs wireless-network" for the guest SSID with `ap_isolate`, and "needs gatekeeper" when its table does not know `br-guest`. Missing: limits (traffic-shaping), the parts other jobs own (A26).
+- **Status.** Partly built: the isolation part, `table inet wick_guest` (input DHCP/DHCPv6/DNS/ICMP only; forward to the uplink only, never to private, shared, link-local or ULA destinations; BCP 38 on the guest range), with the guest range checked against every other network. The page shows "needs home-network" for the `br-guest` bridge and its pool, "needs wireless-network" for the guest SSID with `ap_isolate`, and "needs gatekeeper" when its table does not know `br-guest`. Missing: limits (traffic-shaping), the parts other jobs own (A26).
 
 ### ipv6
 
@@ -644,7 +644,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** announced preferred lifetime ≤ 2700 s, valid ≤ 5400 s (RFC 9096); ask for a /56 (proposed; RFC 7084 WPD-2 "one /64 per network"); `accept_ra=2` on the uplink only (I-03).
 - **Impact.** High: every home device can get a global address; inbound IPv6 must already be denied (B-08).
 - **Security.** A-05, B-07, B-08, I-01, I-02, I-03, H-09. With no global IPv6 on the board's uplink, announcements must not offer a default router (RFC 7084 G-4, L-4).
-- **Status.** Built (batch 2): one way, NM address plus NM's dnsmasq announcements (`packages/router/src/jobs/ipv6/`): a ULA /48 made once from random bits and kept, router lifetime 0 (G-4, L-4), lifetimes capped at 2700 s (RFC 9096), the drop-in checked with `dnsmasq --test` first; the page marks each RFC 7084 item met or not. The board's uplink offers no IPv6 prefix. Not yet: prefix delegation (WPD-1), deprecating an old prefix (L-13), pinholes.
+- **Status.** Built: one way, NM address plus NM's dnsmasq announcements (`packages/router/src/jobs/ipv6/`): a ULA /48 made once from random bits and kept, router lifetime 0 (G-4, L-4), lifetimes capped at 2700 s (RFC 9096), the drop-in checked with `dnsmasq --test` first; the page marks each RFC 7084 item met or not. The board's uplink offers no IPv6 prefix. Not yet: prefix delegation (WPD-1), deprecating an old prefix (L-13), pinholes.
 
 ### software
 
@@ -666,7 +666,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** check every 24 h (proposed).
 - **Impact.** High: installing updates is a high-impact change in the standard.
 - **Security.** M-01, M-02, M-05, M-06, M-07, M-08, D-07, K-03 (update checks are disclosed outbound traffic), L-07.
-- **Status.** Built (batch 4), way `apt`: upgradable packages (`apt list --upgradable`), security-update status, package servers and their signing, each way's needs, wickd's version; an upgrade is a high-impact plan run as a background unit (`systemd-run`), never automatic, with no undo. wickd self-update is later (needs a release signing key, M-05).
+- **Status.** Built, way `apt`: upgradable packages (`apt list --upgradable`), security-update status, package servers and their signing, each way's needs, wickd's version; an upgrade is a high-impact plan run as a background unit (`systemd-run`), never automatic, with no undo. wickd self-update is later (needs a release signing key, M-05).
 
 ### backup
 
@@ -687,7 +687,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** 10 snapshots (proposed); archive ≤ 10 MB (proposed; L-01 upload cap).
 - **Impact.** High: restore and reset.
 - **Security.** F-08, F-10, E-08, C-14 (no path traversal or links inside archives), L-01, D-07, K-05.
-- **Status.** Built (batch 4), two ways: `gpg` (sealed with the owner's passphrase, `gpg --symmetric --cipher-algo AES256 --passphrase-file`) and `plain` (secrets left out, and said so); restore is high impact, and after Keep every restored job's settings are loaded (each checked first; one that cannot load undoes the restore). Never `wickd.json`. Download/upload through the page and factory reset are later.
+- **Status.** Built, two ways: `gpg` (sealed with the owner's passphrase, `gpg --symmetric --cipher-algo AES256 --passphrase-file`) and `plain` (secrets left out, and said so); restore is high impact, and after Keep every restored job's settings are loaded (each checked first; one that cannot load undoes the restore). Never `wickd.json`. Download/upload through the page and factory reset are later.
 
 ### admin-access
 
@@ -710,7 +710,7 @@ Batch 0 = the writer already on these files (part 4).
 - **Parameters.** password at least 15 characters, 64 or more allowed (F-02); idle timeout 15 min, absolute 12 h (proposed; C-05 asks for both); login delay doubles per failure (proposed; C-06); tokens ≥ 128 bits (D-03).
 - **Impact.** High.
 - **Security.** C-01 to C-15, D-01 to D-14, F-01, F-02, F-03, F-09, A-01, A-02, A-09, A-10, E-09, E-10. C-11 asks for TLS on any non-LAN admin path; admin over Tailscale counts.
-- **Status.** Built (batch 4), way `wickd`: the listen rule shown for every address (one rule, shared with `server/src/listen.rs`), SSH exposure (blocking it is the gatekeeper's), what listens; the owner's cards: password change (current password required), named MCP tokens listed with scope and time and revocable (D-03), logins with sign-out-everywhere, recent logins; re-authentication before a high-impact Apply from a page (C-12, `reauth_window_minutes`). HTTPS (O8) and more users are later.
+- **Status.** Built, way `wickd`: the listen rule shown for every address (one rule, shared with `server/src/listen.rs`), SSH exposure (blocking it is the gatekeeper's), what listens; the owner's cards: password change (current password required), named MCP tokens listed with scope and time and revocable (D-03), logins with sign-out-everywhere, recent logins; re-authentication before a high-impact Apply from a page (C-12, `reauth_window_minutes`). HTTPS (O8) and more users are later.
 
 ---
 
@@ -741,20 +741,20 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 
 | # | Concept | Job › section | Status |
 |---|---|---|---|
-| 1 | Wireless network | wireless-network › network | in progress |
-| 2 | Wi-Fi radio tuning | wireless-network › radio, advanced | in progress / planned |
+| 1 | Wireless network | wireless-network › network | built |
+| 2 | Wi-Fi radio tuning | wireless-network › radio, advanced | built (radio, advanced) |
 | 3 | Wi-Fi neighbourhood scan | wireless-network › scan | planned |
 | 4 | Home network | home-network › address | planned |
 | 5 | Uplink | uplink › kind | planned |
 | 6 | Mobile data and DSL uplink | uplink › modem, dsl | not planned (no hardware) |
 | 7 | Borrowed MAC | uplink › mac-clone | planned |
-| 8 | Address pool | address-pool › pool | in progress |
-| 9 | Fixed addresses | address-pool › fixed | in progress |
+| 8 | Address pool | address-pool › pool | built |
+| 9 | Fixed addresses | address-pool › fixed | built |
 | 10 | Name lookup | name-lookup › upstream, local-names | planned |
 | 11 | Private name lookup | name-lookup › upstream (DoT), dnssec | planned |
 | 12 | Blocklist | blocklist › lists | planned |
 | 13 | Bad-address blocklist | blocklist › ip-sets | planned (later) |
-| 14 | Road map | road-map › routes | in progress |
+| 14 | Road map | road-map › routes | built |
 | 15 | Rules for roads | road-rules › rules | planned |
 | 16 | Road-map sharing | road-map › dynamic | not planned |
 | 17 | Gatekeeper | gatekeeper › zones, policy, rules | built |
@@ -778,7 +778,7 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 35 | Padlock certificate | hosting › certificates | planned (later) |
 | 36 | Hosting | hosting › reverse-proxy, reach-from-outside | planned |
 | 37 | Router web page access | admin-access › listen, https, remote | planned |
-| 38 | Devices | devices › list | in progress |
+| 38 | Devices | devices › list | built |
 | 39 | Usage | usage › per-device | built |
 | 40 | Traffic history | usage › history | planned |
 | 41 | Long-term monitoring | metrics-export | not planned |
@@ -1143,15 +1143,20 @@ Tailscale → tunnel › mesh-vpn; AdGuard Home → blocklist; Station History �
 
 ### 3.1 Counts
 
-Jobs in the catalogue (27) by tier and status. Nothing is **built** yet: no job is served,
-because `server/src/main.rs` is a stub.
+Jobs in the catalogue (27) by tier and status, after the four build batches were joined
+(2026-11-30). Every job is served by `wickd` and tested; "partly" means a section the old
+menus point at is not built, and the page says so where the menu item lands.
 
-| Tier | Built | In progress | Planned | Total |
+| Tier | Built | Partly built | Planned | Total |
 |---|---|---|---|---|
-| T1 | 0 | 2 (wireless-network, devices) | 5 | 7 |
-| T2 | 0 | 1 (address-pool) | 13 | 14 |
-| T3 | 0 | 1 (road-map) | 5 | 6 |
-| **All** | **0** | **4** | **23** | **27** |
+| T1 | 7 | 0 | 0 | 7 |
+| T2 | 11 | 3 (usage: history; access-rules: sites; guest-network: its own network and Wi-Fi name) | 0 | 14 |
+| T3 | 6 | 0 | 0 | 6 |
+| **All** | **24** | **3** | **0** | **27** |
+
+Every section a layout links to (`#section-<id>`) is drawn on its job's page: a test
+(`layout.rs`) and the simulated run check all 125 links of the three layouts. Where a
+section is not built, the link lands on a "Not here" card that says why.
 
 Not planned as jobs: 13 (1.28), of which 1 is T2 (file-sharing) and 12 are T3.
 Cross-map concepts (84): 62 land in a job section that is in progress or planned (row 27 only
@@ -1172,6 +1177,10 @@ planned; 25 are unverified, "likely", later, or waiting on a condition (a cable,
 These counts were taken from the tables in this file; recount after editing them.
 
 ### 3.2 The ten most important gaps
+
+Written before the build, kept as the plan was made. All ten jobs below are now built; what
+each still lacks is on its page ("Not here") and in the Open table of
+[architecture.md](architecture.md).
 
 Ranked by tier, then by the standard's severity of what is missing.
 

@@ -669,7 +669,7 @@ fn check_peers(s: &Settings, own: &Own, facts: &Facts) -> Vec<Problem> {
 fn notice(own: &Own) -> String {
     let mut says = if own.on {
         format!(
-            "The tunnel {} comes up. Other ends can reach it once UDP port {} is open on the uplink (the gatekeeper's job, not built yet), or when the router calls them.",
+            "The tunnel {} comes up. Other ends can reach it once UDP port {} is open on the uplink (the gatekeeper opens a WireGuard tunnel's port when it is on), or when the router calls them.",
             own.interface(),
             own.port()
         )

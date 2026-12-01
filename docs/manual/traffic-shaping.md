@@ -94,8 +94,9 @@ plans nothing.
 - **What the kernel has**: each module, present, missing or "could not
   tell".
 - "not in place: Apply puts it back": queues do not survive a restart of the
-  router or of the uplink. Putting them back by themselves needs a start-up
-  hook, which is not built yet.
+  router or of the uplink. After a restart of the router, `wickd apply-kept`
+  (run once at boot by `wick-apply-kept.service`) puts them back from the
+  settings you kept; after the uplink restarts on its own, Apply here does.
 
 ## Settings
 

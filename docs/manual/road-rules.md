@@ -59,8 +59,9 @@ the rules when the router restarts.
 - A rule in wick's range that uses something this page does not write
   (`uidrange`, `ipproto`, `not`, `suppress_prefixlength`...) is refused,
   never changed or removed.
-- Not yet: matching by port or protocol (that needs a firewall mark from the
-  gatekeeper), and keeping rules across a restart.
+- Not yet: matching by port or protocol (that needs a firewall mark, which no
+  job sets yet; architecture O17 holds the design). Rules are put back after a
+  restart of the router by `wickd apply-kept` (architecture A29).
 
 ## What this page shows
 

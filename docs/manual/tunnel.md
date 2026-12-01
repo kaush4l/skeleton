@@ -138,8 +138,9 @@ address.
 ### Listen port
 
 WireGuard: the UDP port other ends knock on, 51820 unless you choose another.
-Opening it on the uplink is the gatekeeper's job (not built yet). Expert
-note: `ListenPort`.
+Opening it on the uplink is the gatekeeper's job: when it is on, it reads
+this profile's port from NetworkManager and opens it, and puts every `wg*`
+interface in its tunnel zone. Expert note: `ListenPort`.
 
 ### Other ends
 

@@ -92,8 +92,10 @@ with the same checks and plans. It may apply low-impact plans itself. A plan
 with any high-impact step waits on the page until you approve it, and then
 gets the usual keep window to keep or undo.
 
-## Jobs that are not built yet
+## What is not built yet
 
-Some pages say **not built yet**. They tell you where DD-WRT and OpenWrt
-keep the same job, so you know what is coming and where you would have
-looked before.
+All 27 jobs have a page. Some old menu items lead to a part of a job that
+is not built (a second Wi-Fi name, OpenVPN, Wake-on-LAN, IPv6 doors): the
+link lands on a **Not here** card on that job's page that says so, and why,
+instead of nowhere. A part that waits for another job says what it waits
+for ("needs a second network").

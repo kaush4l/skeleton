@@ -28,7 +28,7 @@ learners can look it up.
 | **keeper** | Core's apply-keep-undo rules, a small state machine with the keep window's deadline (`Keeper`, `core/src/keep.rs`). |
 | **pending record** | `pending-apply.json` in the state folder: how to undo the change in flight, written before each command, so a crash is undone at the next start. One that cannot be used is moved to `pending-apply.unrecovered.json`, and applying stays off until the owner has looked. |
 | **in flight** | The one change applied and not yet kept or undone. |
-| **actor** | Who asked: the owner (logged in on the pages) or the agent (MCP token). |
+| **actor** | Who asked: the owner (logged in on the pages), the agent (MCP token), a schedule the owner approved (the clock), or wickd at boot putting back what the owner kept. |
 | **notice** | What people will notice while a step runs ("Wi-Fi devices drop for about 5 s"). |
 | **trade-off** | One line per way saying why to pick it over another, cost included. |
 | **seen** | What the machine is doing right now, read fresh on every look (reused for a couple of seconds at most). Never stored. |
@@ -74,6 +74,10 @@ learners can look it up.
 | **lock-out check** | Before a gatekeeper plan: who is talking to an admin door right now (`ss`), and through which connection. A plan that would turn away their next knock is refused (standard E-07). |
 | **drift** | A wick table that runs differently from its file (a rule added or removed by hand). Shown on the page; applying again puts the file's rules back. |
 | **home interfaces** | The interfaces of the home network (`home_interfaces` in `wickd.json`, `br-wick` by default). wickd listens only on loopback, their private addresses and Tailscale's. |
+| **section** | A part of a job's page an old menu item points at (`/c/<job>#section-<id>`): the page draws `Node::Anchor` there, and a test checks every layout link lands on one. |
+| **not here** | A card on a job's page for parts the old menus have and this page does not do (yet), each with its anchor and one sentence saying why, so a menu link never lands nowhere. |
+| **put back at boot** | `wickd apply-kept`, run once at boot before wickd: for each job whose work a restart wipes (firewall tables, queues, road rules), plan from the kept settings and apply what differs, as "wickd at boot" (architecture A29). |
+| **request** | A form switch that asks for one action in this plan and is never stored (fetch the lists now, send an update now, restart): a kept settings file never holds one, so nothing repeats it by itself. |
 
 ## Networking concepts
 

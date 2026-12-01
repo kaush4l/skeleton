@@ -6,7 +6,7 @@
 //! (the default road) usually leads to the internet. If two roads fit, the
 //! more exact one wins; if they are equally exact, the one with the lower
 //! cost wins. There can be several road maps (tables); the road rules
-//! (policy routing, not built yet) choose which map a packet uses.
+//! (policy routing, its own job) choose which map a packet uses.
 //!
 //! This file is the **job**: settings (the roads the owner added), form,
 //! checks and page (every table, with plain column names and the expert

@@ -134,8 +134,14 @@ pub const SHORTEST_LEASE: Parameter = Parameter {
   (one device's own: not group, not zero), an `Ipv4Addr` and an optional `HostName` (RFC 952/1123,
   not a reserved name such as `wpad`); the wireless job holds an `Ssid` (at most 32 bytes, no
   control characters) and a `Passphrase` (8 to 63 printable ASCII, `{:?}` shows "(hidden)"). Then
-  a renderer cannot write a bad value, and a hand-edited file with one does not load. Shared
-  network types live in `packages/router/src/net.rs`.
+  a renderer cannot write a bad value, and a hand-edited file with one does not load. **One
+  checked type per idea, used by every job; never write a second one:** `net.rs` (`IfName`,
+  `Mac`, `HostName`, `DomainName`, `parse_port`), `address_plan.rs` (`Prefix`, the one overlap
+  check, private and shared ranges, `is_behind_another_nat`), `clock.rs` (`Days`, `TimeOfDay`),
+  `firewall.rs` (`Ports`, `Protocol`, `Label`). A job-specific type builds on them (the guest
+  network's address is a `Prefix` with its own rules on top). The same goes for readers: one
+  file in `programs/` per program, one question per fact (a unit's state is always
+  `systemctl::active_state`, the uplink always `ip::uplinks`).
 - `Seen`: what the machine is doing, as the job sees it. Every way fills the same facts from its
   own source. Add a `source: String` ("Read from: ...") and `notes: Vec<String>` (what could not be
   read) and show both on the page. Seen state is never stored.
@@ -512,7 +518,10 @@ the functions the lifecycle view points at.
    readers go in `programs/`; new recordings in the simulated machine's `RECORDED`.
 4. Layouts: every layout already lists all 27 job ids (`packages/router/layouts/*.json`); check
    your id lands on the right menu items and add a `section` where the old menus point at one.
-   A layout that misses or invents a job is refused at start.
+   A layout that misses or invents a job is refused at start. Every `section` must be drawn on
+   your page as `Node::anchor("<section>")` at the card it means; a part you do not do yet gets
+   its anchor on a `Node::not_here(&[("<section>", "why")])` card. The test
+   `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` (`layout.rs`) checks it.
 5. If the job is new to `GLOSSARY.md`, add its row (plain word, expert term, one line).
 
 Nothing else: the pages, the JSON API, MCP (its `look` and `propose` tools take any built job's
@@ -535,12 +544,15 @@ meanwhile.
    (`list.conf` and `list.conf.new`): the plan replaces the good copy only after the new one
    passed its checker, so a failed fetch leaves the old list working (last-known-good).
 3. **A refresh on a timer.** Built as the schedules job: a timetable line names a job and the
-   `key=value` pairs its form takes ("refresh-lists daily 04:00 blocklist refresh=on"). When the
+   `key=value` pairs its form takes ("wifi-off daily 23:00-07:00 wireless-network on=off/on"). When the
    owner keeps the timetable's plan, each line's plan is approved; at its time wickd proposes the
    same pairs to your job through the same lifecycle, and runs the plan only if it uses the
    approved commands at no higher impact (`server/src/schedule.rs`). So give your job a field the
    clock can set (a transient one, never stored, like the system job's `reboot`, works), and do
    not add a timer inside a job. Four jobs can never be scheduled (`schedules::NOT_SCHEDULABLE`).
+   A plan must have the same shape every time it runs (the same commands; a written file counts
+   by its path). When what to write is only known after a download, split it into two requests
+   and two lines: the blocklist's `fetch_now` then `use_downloaded`.
 4. **Large generated files.** Every file a way writes or reads back is capped by the
    `answer_limit_kib` parameter, and the undo record keeps old files (it may hold
    `RECORD_ANSWERS` = 4 full-size files; a step that would make it bigger fails before it runs).
