@@ -346,6 +346,17 @@ pub const ANSWERS_HELD_MOST: Parameter = Parameter {
     max: 512,
 };
 
+/// How many rows a table's page of the state view shows (P-T1).
+pub const STATE_ROWS_SHOWN: Parameter = Parameter {
+    key: "state_rows_shown",
+    label: "Rows shown of a state table",
+    help: "The page /state/<table> shows at most this many rows of a table, and copies no more out of the part that holds it; a line under them says how many there are. The list of tables copies none.",
+    unit: "rows",
+    default: 200,
+    min: 10,
+    max: 5000,
+};
+
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
 /// The web server's own hard ceilings (actix-http: 96 header lines, a
@@ -468,6 +479,7 @@ pub const PARAMETERS: &[Parameter] = &[
     ANSWER_SEND,
     ANSWER_SEND_CROWDED,
     ANSWERS_HELD_MOST,
+    STATE_ROWS_SHOWN,
 ];
 
 /// Where a tuning value is set, as a page tells the owner: the key under

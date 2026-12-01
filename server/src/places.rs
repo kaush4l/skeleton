@@ -139,6 +139,7 @@ pub const PLACES: &[Spot] = &[
     ),
     spot(Stage::Look, Part::Core, &["reach::check_look"], "a question the way did not declare is never asked", CORE_REACH),
     spot(Stage::Look, Part::Way, &["Way::looks", "Way::see"], "what to read; what the answers mean for the job, and for the way alone", ""),
+    spot(Stage::Look, Part::Server, &["table_screen", "list_screen"], "the state view (/state): every table wick keeps or reads; the list asks the machine nothing, a machine table asks its question as an active way that declared it, or takes what a look read lately", crate::state::page::SOURCE),
     spot(
         Stage::Look,
         Part::Router,

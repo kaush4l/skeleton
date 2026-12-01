@@ -20,28 +20,29 @@ use std::path::{Path, PathBuf};
 
 use wick_core::state::{At, Cap, Column, Counted, Held, Row, Shown, Table, Touch};
 use wick_core::{Allow, Stage};
-use wick_router::applier::Pending;
+use wick_router::applier::{self, Pending};
+use wick_router::journal;
 use wick_router::machine::ANSWER_LIMIT;
 
 use crate::wick::Wick;
 use crate::{config, schedule, tls};
 
 /// Every table wick keeps on disk, in the order the view draws them, each
-/// counted by its owner, with at most `rows` rows copied out (0 for the
-/// list, which reads no line of any file).
-#[cfg_attr(not(test), expect(dead_code, reason = "the state page (ST-6) draws it"))]
-pub fn disk(wick: &Wick, rows: usize) -> Vec<(Counted, Vec<Row>)> {
+/// counted by its owner, with at most `rows_of(id)` rows copied out of the
+/// table `id` (0 for the list, which reads no line of any file).
+pub fn disk(wick: &Wick, rows_of: &dyn Fn(&str) -> usize) -> Vec<(Counted, Vec<Row>)> {
     let state = state_folder(wick);
-    let mut tables = wick.journal.state(rows);
+    let rows = |table: &Table| rows_of(table.id);
+    let mut tables = wick.journal.state(rows(&journal::LINES).max(rows(&journal::KEY)));
     let answer_limit = usize::try_from(wick.parameter(&ANSWER_LIMIT).saturating_mul(1024)).unwrap_or(usize::MAX);
     let pending = state.as_ref().map_or_else(Pending::nowhere, |s| Pending::in_file(s.join("pending-apply.json"), answer_limit));
-    tables.push(pending.state(rows));
-    tables.push(config::settings_state(&wick.settings, &wick.tuning, rows));
-    tables.push(tls::state(state.as_deref(), rows));
+    tables.push(pending.state(rows(&applier::UNDO_RECORD)));
+    tables.push(config::settings_state(&wick.settings, &wick.tuning, rows(&config::SERVER_SETTINGS)));
+    tables.push(tls::state(state.as_deref(), rows(&tls::TLS_FILES)));
     let approvals = state.as_ref().map(|s| s.join("schedule-approvals.json"));
-    tables.push(schedule::approvals_state(wick.life().standing(), approvals.as_deref(), rows));
-    tables.push(settings_files(wick, rows));
-    tables.push(written_files(wick, rows));
+    tables.push(schedule::approvals_state(wick.life().standing(), approvals.as_deref(), rows(&schedule::APPROVALS_FILE)));
+    tables.push(settings_files(wick, rows(&SETTINGS_FILES)));
+    tables.push(written_files(wick, rows(&WRITTEN_FILES)));
     tables
 }
 

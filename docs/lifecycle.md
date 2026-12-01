@@ -142,6 +142,7 @@ Read what the machine is doing now, through the active way. Only the questions t
 | server | `health::round`: the health tick: ask the armed checks' probes through the machine when due, count them with the up/down rule, write the results file | `server/src/health.rs` |
 | core | `reach::check_look`: a question the way did not declare is never asked | `core/src/reach.rs` |
 | each way | `Way::looks`, `Way::see`: what to read; what the answers mean for the job, and for the way alone | the way's file |
+| server | `table_screen`, `list_screen`: the state view (/state): every table wick keeps or reads; the list asks the machine nothing, a machine table asks its question as an active way that declared it, or takes what a look read lately | `server/src/state/page.rs` |
 | router | `Machine::look`, `machine::admit_look`: the declaration checked again, then Linux runs the program or reads the file (simulated: the recordings) | `packages/router/src/machine.rs` |
 | server | `backups::download`: GET /backups/{name}: a kept backup as a file, read through the backup job's own way; the owner's only | `server/src/backups.rs` |
 | core | `screen::job_screen`: ways, facts, form, declaration with each change's impact, what was read, guide | `core/src/screen.rs` |

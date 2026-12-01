@@ -505,3 +505,10 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 |---|---|---|
 | **lab mark** | doc test annotation | The hidden line `<!-- lab: job \| setting=value -->` at the end of a lab step: a test builds that job on the pretend router, types the values, and looks for each quoted phrase of the step in the job's page and plan. A step that tries two things has two marks (K-39). |
 | **what the machine said** | shared read cache, one entry per question | The answers wickd keeps once per question, with when each was read and which jobs asked it, so twenty jobs that ask for the addresses read them once (`Said`, `server/src/lifecycle/said.rs`). Held under `answers_kept_most_kib`, let go by the tick, forgotten after any change. |
+
+## Words added by the state view's page (ST-2, ST-5, ST-6, 2026-12-01)
+
+| Word | Expert term | Meaning here |
+|---|---|---|
+| **machine table** | kernel or daemon table, read on demand | A table of the state the machine holds and wick only reads (the road map, the firewall, the devices on the Wi-Fi), declared beside the program's reader with the read a way must declare to ask it (`wick_router::programs::TABLES`). The state view asks its one question only when its page is opened, as an active way that declared it. |
+| **written files** | managed configuration files | The files the ways declare they may write for the programs wick drives (dnsmasq's, hostapd's, NetworkManager's), one row a way and file on `/state/written-files`; their text is never shown. |

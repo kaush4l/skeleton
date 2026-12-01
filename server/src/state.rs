@@ -21,15 +21,18 @@
 //! Expert terms: introspection of in-memory state, per-part accounting.
 
 mod disk;
+mod machine;
+pub mod page;
 
 use wick_core::state::{Counted, Row};
 
 use crate::wick::{lock, Wick};
 
+pub use page::routes;
+
 /// Every table in wickd's memory, in the order the view draws them, each
 /// counted by its own part under its own lock, one lock at a time, with at
 /// most `rows` rows copied out (0 for the list).
-#[cfg_attr(not(test), expect(dead_code, reason = "the state page (ST-6), the API (ST-7) and the agent tool (ST-8) draw it"))]
 pub fn memory(wick: &Wick, rows: usize) -> Vec<(Counted, Vec<Row>)> {
     let now = wick.now();
     let mut tables = crate::lifecycle::said::tables(&wick.life(), now, rows);
@@ -227,7 +230,7 @@ mod tests {
             let _ = std::fs::create_dir_all(path.parent().unwrap_or(&folder));
             assert!(std::fs::write(&path, text).is_ok(), "{}", path.display());
         }
-        let tables = disk::disk(&wick, 200);
+        let tables = disk::disk(&wick, &|_| 200);
         let _ = std::fs::remove_dir_all(&folder);
         let drawn = everything_drawn(&tables);
         assert!(!drawn.contains(MARKER), "a file's text was drawn");
@@ -248,10 +251,10 @@ mod tests {
         let declared: BTreeSet<String> = wick_router::registry::built()
             .iter()
             .flat_map(|c| c.ways())
-            .flat_map(|w| w.about.changes.iter().filter_map(|c| matches!(c.allow, wick_core::Allow::File { .. }).then(|| c.allow.shown())))
+            .flat_map(|w| w.about.changes.iter().filter(|c| matches!(c.allow, wick_core::Allow::File { .. })).map(|c| c.allow.shown()))
             .collect();
-        let tables = disk::disk(&wick, usize::MAX);
-        let listed = disk::disk(&wick, 0);
+        let tables = disk::disk(&wick, &|_| usize::MAX);
+        let listed = disk::disk(&wick, &|_| 0);
         let _ = std::fs::remove_dir_all(&folder);
         let written = tables
             .iter()
