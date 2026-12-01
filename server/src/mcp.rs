@@ -1,5 +1,6 @@
 //! MCP: the endpoint where an AI agent runs the router with the same
-//! lifecycle as a person, through six tools: look, propose, import_dd_wrt (DD-WRT settings as plans), apply, keep,
+//! lifecycle as a person, through seven tools: look, check (the auto
+//! check), propose, import_dd_wrt (DD-WRT settings as plans), apply, keep,
 //! undo.
 //!
 //! Protocol (checked on modelcontextprotocol.io, 2026-11-30): the current

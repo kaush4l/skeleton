@@ -497,7 +497,9 @@ weighed by its `Kind`: talk (agent calls, proposals, checks) is counted and drop
 lines (logins, wrong passwords, tokens) may grow the newest file by half its size; changes
 by a whole size, and past that the oldest file goes early with a line saying so. So a flood
 can never push out what changed, and the journal never grows past twice its files. `Journal::check` (`verify`) walks the chain over every kept file for the
-System page.
+System page; a later check goes on from where the last one ended (only new lines are
+hashed), and walks every file again when one changed shape and at least once a minute
+(`FULL_CHECK_EVERY`, A159).
 
 Lines are written by `applier::apply` (each step and command), `Lifecycle` (proposals,
 keeps, undos, approvals), the guard (pauses), `mcp::call` (every tool call) and the root

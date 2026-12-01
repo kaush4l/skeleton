@@ -72,7 +72,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wick_core::Parameter;
 
@@ -163,6 +163,38 @@ const HASH_HEX: usize = 64;
 #[derive(Clone)]
 pub struct Journal {
     shared: Arc<Mutex<Inner>>,
+    /// Where the last check of the chain ended, so the next one goes on
+    /// from there (RUN-2). Its own lock: a check never makes a writer wait.
+    checked: Arc<Mutex<Checked>>,
+}
+
+/// How often a check walks every file again, whatever the files look like:
+/// an edit to an old line that keeps its file's size is found within this
+/// (architecture A159 promises a minute at worst).
+pub const FULL_CHECK_EVERY: Duration = Duration::from_secs(60);
+
+/// The last check of the chain, kept to go on from.
+struct Checked {
+    full_every: Duration,
+    resume: Option<Resume>,
+}
+
+/// Where a check ended: what the put-aside files looked like, how far into
+/// the current file it walked (whole lines only), and the walk's state there.
+struct Resume {
+    older: Vec<FileLooks>,
+    current: PathBuf,
+    walked_to: u64,
+    walk: WalkState,
+    files_read: usize,
+    full_at: Instant,
+}
+
+/// A file's size and last change, or nothing when it is not there.
+type FileLooks = Option<(u64, Option<SystemTime>)>;
+
+fn looks_of(file: &Path) -> FileLooks {
+    fs::symlink_metadata(file).ok().map(|m| (m.len(), m.modified().ok()))
 }
 
 /// The journal itself, behind the handle's lock.
@@ -244,7 +276,8 @@ impl Journal {
 
     fn new(target: Target) -> Journal {
         let inner = Inner { target, clock: SystemTime::now, chain: None, head: GENESIS.to_string(), dropped: Dropped::default() };
-        Journal { shared: Arc::new(Mutex::new(inner)) }
+        let checked = Checked { full_every: FULL_CHECK_EVERY, resume: None };
+        Journal { shared: Arc::new(Mutex::new(inner)), checked: Arc::new(Mutex::new(checked)) }
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -376,28 +409,71 @@ impl Journal {
     /// (docs/judging/research-quality.md RQ-H1, where a file grown past its
     /// size was skipped and the journal still said every line followed). A
     /// file that is not there (put aside and removed meanwhile) is not read.
+    ///
+    /// A check goes on from where the last one ended (the stability
+    /// department's RUN-2): only lines written since are read and hashed.
+    /// Every file is walked again when a put-aside file changed or the
+    /// current one shrank (a rotation, an edit), when the last walk found a
+    /// break, and at least once every [`FULL_CHECK_EVERY`], so an edit that
+    /// keeps a file's size still shows within a minute (A159).
     pub fn check(&self) -> Option<(Verified, usize)> {
         let chain = self.inner().chain.clone()?;
         let files = self.files();
-        if files.is_empty() {
-            return None;
-        }
-        let mut walk = ChainWalk::new(chain.as_ref());
-        let mut read = 0;
-        for file in &files {
-            match walk_file(file, &mut walk) {
-                Ok(true) => read += 1,
-                Ok(false) => {}
-                Err(why) => {
-                    walk.stop(format!("{} could not be checked, so the lines after it cannot be shown to follow: {why}", file.display()));
-                    read += 1;
+        let (current, older) = files.split_last()?;
+        let older_looks: Vec<FileLooks> = older.iter().map(|f| looks_of(f)).collect();
+        let current_size = looks_of(current).map_or(0, |(size, _)| size);
+        let resume = {
+            let mut checked = lock(&self.checked);
+            let every = checked.full_every;
+            checked
+                .resume
+                .take()
+                .filter(|r| r.full_at.elapsed() < every && r.older == older_looks && r.current == *current && current_size >= r.walked_to)
+        };
+        let (mut walk, mut read, from, full_at) = match resume {
+            Some(r) => (ChainWalk::resumed(chain.as_ref(), r.walk), r.files_read, r.walked_to, r.full_at),
+            None => {
+                let mut walk = ChainWalk::new(chain.as_ref());
+                let mut read = 0;
+                for file in older {
+                    walk_one(file, 0, &mut walk, &mut read);
+                    if walk.found.broken.is_some() {
+                        return Some((walk.found, read));
+                    }
                 }
+                (walk, read, 0, Instant::now())
             }
-            if walk.found.broken.is_some() {
-                break;
+        };
+        let (was_there, walked) = walk_one(current, from, &mut walk, &mut read);
+        if from > 0 && !was_there {
+            // The file went between two checks: count it as read.
+            read += 1;
+        }
+        if walk.found.broken.is_none() {
+            if let Some((walked_to, state)) = walked {
+                lock(&self.checked).resume =
+                    Some(Resume { older: older_looks, current: current.clone(), walked_to, walk: state, files_read: read, full_at });
             }
         }
         Some((walk.found, read))
+    }
+}
+
+/// Walk one file from `from`, counting it in `read` when it was read (or
+/// could not be): whether it was there, and where its whole lines ended
+/// with the walk's state there.
+fn walk_one(file: &Path, from: u64, walk: &mut ChainWalk<'_>, read: &mut usize) -> (bool, Option<(u64, WalkState)>) {
+    match walk_file(file, from, walk) {
+        Ok(Some(ended)) => {
+            *read += 1;
+            (true, Some(ended))
+        }
+        Ok(None) => (false, Some((0, walk.state()))),
+        Err(why) => {
+            walk.stop(format!("{} could not be checked, so the lines after it cannot be shown to follow: {why}", file.display()));
+            *read += 1;
+            (true, None)
+        }
     }
 }
 
@@ -482,9 +558,26 @@ struct ChainWalk<'a> {
     seen: usize,
 }
 
+/// A walk's state between two checks.
+#[derive(Clone)]
+struct WalkState {
+    found: Verified,
+    started: bool,
+    seen: usize,
+}
+
 impl<'a> ChainWalk<'a> {
     fn new(chain: &'a dyn Fn(&str, &str) -> String) -> ChainWalk<'a> {
         ChainWalk { chain, found: Verified { head: GENESIS.to_string(), ..Verified::default() }, started: false, seen: 0 }
+    }
+
+    /// Go on from a state kept by an earlier check.
+    fn resumed(chain: &'a dyn Fn(&str, &str) -> String, state: WalkState) -> ChainWalk<'a> {
+        ChainWalk { chain, found: state.found, started: state.started, seen: state.seen }
+    }
+
+    fn state(&self) -> WalkState {
+        WalkState { found: self.found.clone(), started: self.started, seen: self.seen }
     }
 
     /// Check one more line; `false` once the chain is broken.
@@ -524,30 +617,39 @@ impl<'a> ChainWalk<'a> {
 /// up to four bytes each. A longer line was not written by the journal.
 const MOST_LINE_BYTES: u64 = 4 * LONGEST_LINE as u64;
 
-/// Give every line of one file to the walk, a line at a time, without
-/// following a link someone else made. `Ok(false)`: the file is not there.
-fn walk_file(file: &Path, walk: &mut ChainWalk<'_>) -> Result<bool, String> {
-    let opened = match crate::no_links::open_without_links(file) {
+/// Give every line of one file from byte `from` on to the walk, a line at
+/// a time, without following a link someone else made. `Ok(None)`: the
+/// file is not there. Otherwise where its whole lines end (a line still
+/// being written has no newline yet), and the walk's state there, so a
+/// later check can go on from it.
+fn walk_file(file: &Path, from: u64, walk: &mut ChainWalk<'_>) -> Result<Option<(u64, WalkState)>, String> {
+    let mut opened = match crate::no_links::open_without_links(file) {
         Ok(opened) => opened,
-        Err(crate::no_links::Read::Answer(wick_core::Answer::NoSuchFile)) => return Ok(false),
+        Err(crate::no_links::Read::Answer(wick_core::Answer::NoSuchFile)) => return Ok(None),
         Err(crate::no_links::Read::Answer(wick_core::Answer::Failed(why)) | crate::no_links::Read::NotAllowed(why)) => return Err(why),
         Err(crate::no_links::Read::Answer(wick_core::Answer::Text(_))) => return Err("it could not be opened".into()),
     };
+    opened.seek(SeekFrom::Start(from)).map_err(|e| format!("reading it failed: {e}"))?;
     let mut reader = BufReader::new(opened);
     let mut line = Vec::new();
+    let mut whole = (from, walk.state());
     loop {
         line.clear();
         let got = (&mut reader).take(MOST_LINE_BYTES + 1).read_until(b'\n', &mut line).map_err(|e| format!("reading it failed: {e}"))?;
         if got == 0 {
-            return Ok(true);
+            return Ok(Some(whole));
         }
-        if line.last() == Some(&b'\n') {
+        let ended = line.last() == Some(&b'\n');
+        if ended {
             line.pop();
         } else if u64::try_from(got).unwrap_or(u64::MAX) > MOST_LINE_BYTES {
             return Err("it has a line longer than any line the journal writes".into());
         }
         if !walk.line(&String::from_utf8_lossy(&line)) {
-            return Ok(true);
+            return Ok(Some(whole));
+        }
+        if ended {
+            whole = (whole.0.saturating_add(u64::try_from(got).unwrap_or(u64::MAX)), walk.state());
         }
     }
 }
@@ -644,6 +746,10 @@ fn read_tail(path: &Path) -> String {
         }
     }
     text
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Replace line breaks and other control characters with spaces.
@@ -889,6 +995,8 @@ mod tests {
         assert_eq!(Some(found.head), journal.head(), "the head is the newest line's");
         let text = fs::read_to_string(&path).unwrap_or_default();
         assert!(fs::write(&path, text.replacen("p-25 applied", "p-25 APPLIED", 1)).is_ok());
+        // The next whole walk (at most FULL_CHECK_EVERY away) finds it.
+        lock(&journal.checked).full_every = Duration::ZERO;
         let Some((found, _)) = journal.check() else { panic!("checked again") };
         assert!(found.broken.is_some(), "an edit deep in a grown file is found");
         let _ = fs::remove_dir_all(&folder);
@@ -908,6 +1016,46 @@ mod tests {
         let why = found.broken.map(|(_, why)| why).unwrap_or_default();
         assert!(why.contains("could not be checked") && why.contains("longer than any line"), "{why}");
         assert_eq!(files, 1, "it stops at the file it could not check");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// The stability department's RUN-2: any new line made the next check
+    /// walk every file again, so the System page slowed down with every
+    /// minute of a busy router. A check now goes on from where the last
+    /// one ended, and walks everything again only once [`FULL_CHECK_EVERY`]
+    /// has passed (A159), or when a file shrank or an older one changed.
+    #[test]
+    fn a_check_goes_on_from_where_the_last_one_ended() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let folder = std::env::temp_dir().join(format!("wick-journal-resume-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let hashed = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&hashed);
+        let chain: Chain = Arc::new(move |previous: &str, text: &str| {
+            counting.fetch_add(1, Ordering::SeqCst);
+            toy_chain(previous, text)
+        });
+        let journal = Journal::in_file(path.clone(), 4 << 20, 2).with_clock(board_time).with_chain(chain);
+        for n in 0..30_000 {
+            assert!(journal.note(&format!("p-{n}"), "applied a change to the wireless network").is_ok());
+        }
+        assert!(fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > 3 << 20, "a journal of a few MB");
+        let Some((first, _)) = journal.check() else { panic!("checked") };
+        assert_eq!((first.checked, first.broken.clone()), (30_000, None));
+        assert!(journal.note(NO_PLAN, "the owner logged in from 10.77.0.2").is_ok());
+        hashed.store(0, Ordering::SeqCst);
+        let Some((second, _)) = journal.check() else { panic!("checked again") };
+        assert_eq!((second.checked, second.broken.clone(), Some(second.head.clone())), (30_001, None, journal.head()));
+        assert!(hashed.load(Ordering::SeqCst) <= 2, "only the new line was hashed: {}", hashed.load(Ordering::SeqCst));
+
+        // An edit to an old line of the same length is found by the next
+        // whole walk, which A159 promises within a minute.
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        assert!(fs::write(&path, text.replacen("p-150 applied", "p-150 APPLIED", 1)).is_ok());
+        lock(&journal.checked).full_every = Duration::ZERO;
+        let Some((third, _)) = journal.check() else { panic!("checked a third time") };
+        assert!(third.broken.is_some(), "the edit is found by the whole walk");
         let _ = fs::remove_dir_all(&folder);
     }
 
