@@ -321,12 +321,20 @@ third:
 | one library call that answers the same question (`getifaddrs()`) | **0.033 ms** | 0.034 ms |
 
 Across the three runs the plain start of `true` ranged 1.0 to 2.1 ms (median) and wick's way
-12.7 to 12.8 ms every time. So:
+12.7 to 12.8 ms every time. A fourth run (1,000 starts, while other work shared the Mac, so
+every row was slower) added the smallest possible fix: the same loop, sleeping 0.5 ms first and
+doubling up to 10 ms. Medians: `true` 2.1 ms with it against 13.0 ms with wick's loop;
+`ifconfig -a` 4.7 ms against 13.0 ms. A fifth run of the bench exactly as the record shows it
+(500 starts, a busy Mac) kept the shape for `true` (waiter 1.1 ms, growing sleep 2.1 ms, wick's
+loop 12.8 ms) but showed the growing sleep's weakness: a program that ends just after a wake
+waits for the next, longer sleep (`ifconfig -a` 10.5 ms with it, 6.6 ms with the waiter). So:
 
 1. **Today the biggest cost is the flow, not the program**: about 10 ms of every program wick
-   runs is the fixed poll in `wait_within`. Waiting in a thread (or on the child's exit) instead
-   removes it, in safe Rust, with no new crate. This is the first thing to do (proposed in the
-   record; `linux.rs` is not this member's file).
+   runs is the fixed poll in `wait_within`. A waiter thread that blocks in `wait()` while the
+   caller waits on a channel with the time limit (keeping the pid for the kill) removes it
+   exactly, in safe Rust with no new crate; a growing sleep is a smaller change that removes
+   most of it. This is the first thing to do (proposed in the record; `linux.rs` is not this
+   member's file).
 2. After that, a program start costs about 1 to 3 ms on this Mac and a library call about 0.03
    ms: roughly a hundred times less, per question. On the board both are slower; the ratio is
    to measure there (W1).
