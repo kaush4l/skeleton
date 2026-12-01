@@ -254,6 +254,7 @@ pub const WAY: WayAbout = WayAbout {
         nmcli::READ_WIREGUARD,
         hardening::READ,
         hardening::READ_ONE_RP_FILTER,
+        hardening::READ_ONE_SEND_REDIRECTS,
         nft::READ_DROP_LOG,
         Allow::File { path: DOWNLOAD },
         Allow::Program { program: "stat", args: &["--format=%Y", DOWNLOAD] },
@@ -287,6 +288,8 @@ pub const WAY: WayAbout = WayAbout {
             "puts the first guard back (at boot when the kept rules cannot be used, or as an undo): only home and Tailscale reach the router",
         ),
         Change::high(Allow::File { path: hardening::DROP_IN }, "keeps the kernel's network safety switches for every boot"),
+        Change::high(hardening::WRITE_ONE_SEND_REDIRECTS[0], SYSCTL_DOES),
+        Change::high(hardening::WRITE_ONE_SEND_REDIRECTS[1], SYSCTL_DOES),
         Change::high(SYSCTL[0], SYSCTL_DOES),
         Change::high(SYSCTL[1], SYSCTL_DOES),
         Change::high(SYSCTL[2], SYSCTL_DOES),
@@ -350,6 +353,10 @@ impl Way<Gatekeeper> for Nftables {
         // and each road out's own reverse-path value.
         looks.extend(seen.wireguard.iter().map(|w| nmcli::show(nmcli::WIREGUARD_FIELDS, &w.profile)));
         looks.extend(seen.uplinks_now.iter().map(|u| hardening::read_rp_filter(u)));
+        // And each connection's own send_redirects (NET-10).
+        looks.extend(
+            seen.interfaces.iter().filter(|i| crate::net::is_interface_name(&i.ifname)).map(|i| hardening::read_send_redirects(&i.ifname)),
+        );
         looks.push(nft::drop_log(log_lines(settings)));
         looks.push(date::utc_now());
         let feeds = settings.all_feeds();
@@ -437,6 +444,14 @@ impl Way<Gatekeeper> for Nftables {
             .iter()
             .filter_map(|u| Some((u.clone(), answers.text(&hardening::read_rp_filter(u))?.trim().parse().ok()?)))
             .collect();
+        seen.send_redirects = seen
+            .interfaces
+            .iter()
+            .filter_map(|i| {
+                let value = answers.text(&hardening::read_send_redirects(&i.ifname))?.trim();
+                (!value.is_empty() && value.chars().all(|c| c.is_ascii_digit())).then(|| (i.ifname.clone(), value.to_string()))
+            })
+            .collect();
         seen.hardening_file = answers.text(&Look::file(hardening::DROP_IN)).map(String::from);
         seen.boot_file = answers.text(&Look::file(nft::BOOT_FILE)).map(String::from);
         (seen, facts)
@@ -481,7 +496,7 @@ impl Way<Gatekeeper> for Nftables {
         if seen.first_guard {
             undo_to_the_first_guard(&mut steps);
         }
-        let switches = seen.hardening.as_ref().and_then(|now| hardening::step(now, seen.hardening_file.as_deref()));
+        let switches = seen.hardening.as_ref().and_then(|now| hardening::step(now, seen.hardening_file.as_deref(), &seen.send_redirects));
         steps.extend(switches);
         Plan::new(steps)
     }
@@ -1506,14 +1521,6 @@ mod tests {
     }
 
     #[test]
-    fn the_board_adopts_the_gatekeeper_off_with_its_zones() {
-        let concept = adopted();
-        let settings = concept.settings();
-        assert!(settings.contains("\"on\": false"), "{settings}");
-        assert!(settings.contains("\"wlx020000000a90\"") && settings.contains("\"tailscale0\""));
-    }
-
-    #[test]
     fn the_syn_flood_limit_counts_each_sender_on_its_own() {
         // NET-11: one shared count let one sender at 26 new connections a
         // second turn away every other new connection from the uplink.
@@ -1553,6 +1560,14 @@ mod tests {
         }
         let fewer = file_of(&propose(&adopted(), &[("on", "on"), ("most_connections_per_home_device", "64")]));
         assert!(fewer.contains("ct count over 64 }"), "the limit is the owner's parameter");
+    }
+
+    #[test]
+    fn the_board_adopts_the_gatekeeper_off_with_its_zones() {
+        let concept = adopted();
+        let settings = concept.settings();
+        assert!(settings.contains("\"on\": false"), "{settings}");
+        assert!(settings.contains("\"wlx020000000a90\"") && settings.contains("\"tailscale0\""));
     }
 
     #[test]
@@ -1816,6 +1831,9 @@ mod tests {
         if look == &hardening::read() {
             return Answer::Text("1\n1\n1\n1\n1\n1\n0\n1\n0\n1\n2\n2\n".into());
         }
+        if look == &hardening::read_send_redirects("br-wick") {
+            return Answer::Text("1\n".into());
+        }
         Simulated::new().look(way, look)
     }
 
@@ -1834,8 +1852,10 @@ mod tests {
         assert!(shown.contains(&"sysctl -w net.ipv4.conf.all.accept_redirects=0".to_string()), "{shown:?}");
         assert!(shown.contains(&"sysctl -w net.ipv4.conf.default.accept_source_route=0".to_string()));
         assert!(!shown.iter().any(|c| c.contains("rp_filter")), "already loose: left alone");
+        assert!(shown.contains(&"sysctl -w net/ipv4/conf/br-wick/send_redirects=0".to_string()), "all=0 alone leaves it on (NET-10)");
         let undo: Vec<String> = step.undo.iter().map(Command::short).collect();
         assert!(undo.contains(&"sysctl -w net.ipv4.conf.all.accept_redirects=1".to_string()), "{undo:?}");
+        assert!(undo.contains(&"sysctl -w net/ipv4/conf/br-wick/send_redirects=1".to_string()), "{undo:?}");
         assert_eq!(step.impact(), Impact::High);
         for command in proposal.plan().steps.iter().flat_map(|s| s.commands.iter().chain(&s.undo)) {
             assert!(board.run(&WAY, command).is_ok(), "declared: {}", command.short());

@@ -826,7 +826,13 @@ Turning it on, or changing any setting, is two or three steps:
 
 3. When the kernel's safety switches differ (or their drop-in does): write
    `/etc/sysctl.d/90-wick-gatekeeper.conf` and run `sysctl -w key=value` for
-   each switch that differs. High impact (it includes the reverse-path
+   each switch that differs. The kernel sends a redirect on a connection
+   when `all` or the connection's own `send_redirects` is on, so `all=0`
+   alone stops nothing on connections that already exist: each existing
+   connection whose own value is still on gets
+   `sysctl -w net/ipv4/conf/<name>/send_redirects=0` too (the `/` form keeps a
+   name with a dot, such as `eth0.100`, whole; connections made later take
+   `default`). High impact (it includes the reverse-path
    check). Undo sets each one back to the value read before, and the applier
    puts the old drop-in back.
 

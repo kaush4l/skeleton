@@ -573,6 +573,9 @@ pub struct Seen {
     /// Each road out's own reverse-path value (`conf/<uplink>/rp_filter`),
     /// where it could be read.
     pub uplink_rp_filter: Vec<(String, u8)>,
+    /// Each connection's own `send_redirects` (`conf/<name>/send_redirects`),
+    /// where it could be read (networking NET-10).
+    pub send_redirects: Vec<(String, String)>,
     /// `/etc/nftables.conf`, if there is one: does it load wick's files, and
     /// does it flush every table first (NW-15)?
     pub boot_file: Option<String>,
