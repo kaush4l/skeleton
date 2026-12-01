@@ -212,7 +212,8 @@ kept in a 0600 file, never on a command line).
 ### Send an update now
 
 On: this plan tells the provider your home's address. It is a request, not a
-setting: it is never stored. A Schedules line can repeat it. Default: off.
+setting: it is never stored. The update server's name is looked up first,
+so a provider set just now is updated at the next Apply. A Schedules line can repeat it. Default: off.
 Expert note:
 dynamic DNS update (one request; a schedule can repeat it).
 
@@ -255,11 +256,27 @@ A public name is one high-impact step per record:
 
 ```
 write /etc/wick-hosting/ddns.curl      (mode 0600: it holds the token)
-curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
+curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --resolve <server>:443:<address> --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
 ```
 
 and, with an IPv6 record, the same with `/etc/wick-hosting/ddns6.curl`,
 `--ipv6`, `/var/lib/wick-hosting/ddns6-answer.txt` and `ddns6-status.txt`.
+
+`--resolve` pins the update server (`www.duckdns.org`, `update.dedyn.io`,
+your dyndns2 server or your own address's) to the address its name had
+when the router looked (`resolvectl query`), so the token goes there and
+nowhere else, however the name answers a moment later (round-6 K-85). A
+name can point anywhere (`127.0.0.1.nip.io` points at the router itself),
+so the update is refused, at the field, when any answer is the router's
+own, on a network the router is on (a home network, or the uplink's, where
+the modem is), the home's own public address (what the public name points
+at now), or not on the internet. A server set just now is looked up at the
+look after you save it, so its first update is sent at the next Apply;
+nothing is written or sent before. A name with no answer gets no update,
+and the page says so. Your own update address's server must be written in
+small letters: the pin names it as written. What the router cannot know: a
+public address of another router in front that forwards to a device at
+home, unless it is the address your public name points at.
 
 `--write-out` keeps the answer's HTTP status in a file of its own (curl 8.3
 or newer; Ubuntu 24.04 has 8.5). A provider that refuses by status alone,
