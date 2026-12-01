@@ -133,11 +133,13 @@ pub struct Pen<'a> {
     /// its stylesheet was written for (a list, not segments; a checkbox,
     /// not a switch).
     plain_controls: bool,
+    /// Drawing inside a table cell: a number keeps its unit on its line.
+    in_cell: bool,
 }
 
 impl<'a> Pen<'a> {
     pub fn new(csrf: &'a str) -> Pen<'a> {
-        Pen { csrf, ids: BTreeSet::new(), plain_controls: false }
+        Pen { csrf, ids: BTreeSet::new(), plain_controls: false, in_cell: false }
     }
 
     /// An id not yet written on this page: `wanted` itself, or `wanted-2`,
@@ -188,7 +190,11 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
                 TextRole::Muted => ("<p class=\"muted\">", "</p>"),
             };
             out.push_str(open);
-            out.push_str(&escape(text));
+            if pen.in_cell {
+                out.push_str(&escape(&keep_together(text)));
+            } else {
+                out.push_str(&escape(text));
+            }
             out.push_str(close);
         }
         Node::Button { label, on_press, primary } => button(label, on_press, *primary, pen.csrf, out),
@@ -302,6 +308,7 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
             "old value" => "was",
             "new value" => "will",
             _ if index > 0 && numeric_column(rows, index) => "num",
+            _ if index > 0 && column_all(rows, index, timestamp) => "time",
             _ => "",
         })
         .collect();
@@ -312,6 +319,7 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
         out.push_str(&format!("<th scope=\"col\"{class}>{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
     }
     out.push_str("</tr></thead><tbody>");
+    let was_in_cell = std::mem::replace(&mut pen.in_cell, true);
     for row in rows {
         out.push_str("<tr>");
         for (index, cell) in row.iter().enumerate() {
@@ -330,7 +338,47 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
         }
         out.push_str("</tr>");
     }
+    pen.in_cell = was_in_cell;
     out.push_str("</tbody></table></div>");
+}
+
+/// Is every filled cell of this column a moment written as ISO 8601
+/// ("2026-12-01T01:03:20Z")? Such a column never breaks a moment in two.
+fn column_all(rows: &[Vec<Node<Action>>], index: usize, test: fn(&str) -> bool) -> bool {
+    let texts: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| match row.get(index) {
+            Some(Node::Text { text, .. } | Node::Code { text }) => Some(text.trim()),
+            _ => None,
+        })
+        .filter(|text| !matches!(*text, "" | "-"))
+        .collect();
+    !texts.is_empty() && texts.iter().all(|text| test(text))
+}
+
+fn timestamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 16 && bytes[..4].iter().all(u8::is_ascii_digit) && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b'T'
+}
+
+/// A number and the short word after it ("-111 dBm", "3600 s", "2 more")
+/// joined by a space that never breaks, so a narrow column cannot leave a
+/// unit on a line of its own.
+fn keep_together(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut previous = ' ';
+    for (index, c) in text.char_indices() {
+        if c == ' ' && previous.is_ascii_digit() {
+            let word: String = text[index + 1..].chars().take_while(|w| !w.is_whitespace()).collect();
+            let word = word.trim_end_matches([',', '.', ';', ':', ')']);
+            let unit = !word.is_empty() && word.chars().count() <= 8 && word.chars().all(|w| w.is_alphabetic() || "%/µ".contains(w));
+            out.push(if unit { '\u{a0}' } else { ' ' });
+        } else {
+            out.push(c);
+        }
+        previous = c;
+    }
+    out
 }
 
 /// Is every filled cell of this column one number, maybe with a short
@@ -931,8 +979,13 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
     header(frame, &mut out);
     let shape = frame.layout.frame;
-    out.push_str(&format!("<div class=\"frame {}\">", shape_class(shape)));
-    if !skin.is_some_and(Skin::menu_on_top) {
+    // Simple's menu is the index of every page; the page comes first and
+    // the menu follows it, in the order it is read and tabbed. On the
+    // status page (`home`) every section of it is open.
+    let menu_after = shape == Shape::Simple;
+    let home = if shape == Shape::Simple && is_home(frame) { " home" } else { "" };
+    out.push_str(&format!("<div class=\"frame {}{home}\">", shape_class(shape)));
+    if !skin.is_some_and(Skin::menu_on_top) && !menu_after {
         menu(frame, &mut out);
     }
     out.push_str("<main id=\"main\">");
@@ -955,8 +1008,38 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     if skin.is_some_and(Skin::has_help_column) {
         crate::look::help_column(body, &mut out);
     }
-    out.push_str("</main></div></body></html>");
+    out.push_str("</main>");
+    if menu_after {
+        menu(frame, &mut out);
+    }
+    out.push_str("</div></body></html>");
     out
+}
+
+/// The theme the visitor chose (`wick_theme`: auto, light or dark), for a
+/// page drawn without the frame.
+pub fn theme_of(req: &actix_web::HttpRequest) -> Option<String> {
+    crate::guard::cookie(req.headers(), "wick_theme")
+}
+
+/// The start of a page drawn without the frame (logging in, a backup to
+/// bring back, the live graphs): the same head as a framed page, in the
+/// visitor's theme and wick's own look, then `<body>`. `extra_head` is
+/// written into the head as it is (our own markup, never a visitor's).
+pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> String {
+    let theme = match theme {
+        Some(chosen @ ("light" | "dark")) => format!(" data-theme=\"{chosen}\""),
+        _ => String::new(),
+    };
+    format!(
+        "<!doctype html><html lang=\"en\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body>",
+        escape(title)
+    )
+}
+
+/// Is this the status page, where Simple's menu is the index?
+fn is_home(frame: &Frame) -> bool {
+    frame.path == "/"
 }
 
 fn shape_class(shape: Shape) -> &'static str {
@@ -1136,7 +1219,10 @@ fn menu(frame: &Frame, out: &mut String) {
                 // A menu drawn in a skin's top bar opens no section by itself
                 // (it would cover the page); each opens when chosen.
                 let on_top = Skin::of(layout).is_some_and(Skin::menu_on_top);
-                let open = if (Some(index) == open_section && !on_top) || layout.frame == Shape::Simple { " open" } else { "" };
+                // Simple opens every section on the status page (it is the
+                // index) and, elsewhere, the one holding the page.
+                let simple_home = layout.frame == Shape::Simple && is_home(frame);
+                let open = if (Some(index) == open_section && !on_top) || simple_home { " open" } else { "" };
                 out.push_str(&format!("<details{open}><summary>{}</summary><ul>", escape(&section.label)));
                 for (number, page) in pages {
                     menu_item(frame, number, page, true, out);
@@ -1868,6 +1954,51 @@ mod tests {
             }
             rest = &rest[close + 1..];
         }
+    }
+
+    /// An element with a view-transition name stops the glass inside it
+    /// from blurring what is behind (it becomes a backdrop root), so names
+    /// go only on leaves: a link, the page's title; the top bar only where
+    /// nothing inside it is glass (720 px and wider).
+    #[test]
+    fn view_transition_names_sit_only_on_leaves() {
+        fn walk(css: &str, media: &str, named: &mut Vec<(String, String)>) {
+            let mut rest = css;
+            while let Some(open) = rest.find('{') {
+                let prelude = rest[..open].trim();
+                let close = closing(rest, open);
+                let body = &rest[open + 1..close];
+                if prelude.starts_with("@media") || prelude.starts_with("@supports") {
+                    walk(body, &format!("{media}{prelude}"), named);
+                } else if !prelude.starts_with('@')
+                    && body.contains("view-transition-name:")
+                    && !body.contains("view-transition-name: none")
+                {
+                    named.extend(top_level(prelude, ',').into_iter().map(|s| (s.trim().to_string(), media.to_string())));
+                }
+                rest = &rest[close + 1..];
+            }
+        }
+        let mut named = Vec::new();
+        walk(&minify(STYLE), "", &mut named);
+        assert!(!named.is_empty());
+        for (selector, media) in named {
+            let last = selector.rsplit([' ', '>']).next().unwrap_or("");
+            let leaf = last.starts_with('a') || last.starts_with("h1");
+            let wide_bar = selector == "header.top" && media.contains("min-width: 720px");
+            assert!(leaf || wide_bar, "a view-transition name on a possible ancestor of glass: {selector} {media}");
+        }
+    }
+
+    #[test]
+    fn a_number_keeps_its_unit_and_a_moment_stays_whole_in_a_table() {
+        assert_eq!(keep_together("-111 dBm, 160 MHz"), "-111\u{a0}dBm, 160\u{a0}MHz");
+        assert_eq!(keep_together("149 (this network)"), "149 (this network)");
+        let out = draw(&Node::Table {
+            columns: vec![ColumnName::new("name", "n"), ColumnName::new("until", "lease expiry")],
+            rows: vec![vec![Node::body("tv 2"), Node::muted("2026-12-01T01:03:20Z")]],
+        });
+        assert!(out.contains("<td class=\"time\">") && !out.contains("tv\u{a0}2"), "{out}");
     }
 
     #[test]

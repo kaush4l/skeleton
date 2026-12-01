@@ -72,7 +72,7 @@ use wick_router::layout::{self, Layout, Offers, Page, Shows};
 use wick_router::{journal, registry};
 
 use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
-use crate::html::{self, escape, Frame};
+use crate::html::{self, escape, theme_of, Frame};
 use crate::lifecycle::{Actor, Lifecycle, Outcome};
 use crate::{account, schedule, secrets, Wick};
 
@@ -1374,12 +1374,13 @@ async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     if matches!(visitor(&req), Visitor::Owner { .. }) {
         return HttpResponse::SeeOther().insert_header((header::LOCATION, "/")).finish();
     }
-    login_form(&wick, None)
+    login_form(&wick, theme_of(&req).as_deref(), None)
 }
 
-fn login_form(wick: &Wick, problem: Option<&str>) -> HttpResponse {
+fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>) -> HttpResponse {
     let Ok(token) = secrets::token() else { return HttpResponse::InternalServerError().body("wickd could not make a security token.") };
-    let mut body = String::from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Log in · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main><section class=\"card\"><h1>wick-router</h1>");
+    let mut body = crate::html::bare_page_start("Log in", theme, "");
+    body.push_str("<div class=\"frame simple login\"><main><section class=\"card\"><span class=\"mark\" aria-hidden=\"true\"></span><h1>wick-router</h1>");
     if !wick.guard.has_password() {
         body.push_str("<p>No admin password is set, so nobody can log in yet. On the router, run <code>wickd password</code>, then start wickd again.</p>");
     } else {
@@ -1404,7 +1405,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let sent = form.iter().rev().find(|(k, _)| k == "csrf").map(|(_, v)| v.clone()).unwrap_or_default();
     let expected = cookie(req.headers(), LOGIN_COOKIE).unwrap_or_default();
     if expected.is_empty() || !secrets::same(expected.as_bytes(), sent.as_bytes()) {
-        return login_form(&wick, Some("The login form had expired. Try again."));
+        return login_form(&wick, theme_of(&req).as_deref(), Some("The login form had expired. Try again."));
     }
     let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
     let shared = wick.clone();
@@ -1413,22 +1414,32 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         Login::Right => {}
         Login::Wrong => {
             wick.wrong_password(source, "");
-            return login_form(&wick, Some("That password is not right."));
+            return login_form(&wick, theme_of(&req).as_deref(), Some("That password is not right."));
         }
         Login::Paused { seconds, tell } => {
             if tell {
                 wick.note(&format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"));
             }
-            return login_form(&wick, Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")));
+            return login_form(
+                &wick,
+                theme_of(&req).as_deref(),
+                Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")),
+            );
         }
         Login::Busy { seconds, tell } => {
             if tell {
                 wick.note("too many login attempts from all addresses this minute; logins wait (further refusals are not written)");
             }
-            return login_form(&wick, Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")));
+            return login_form(
+                &wick,
+                theme_of(&req).as_deref(),
+                Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")),
+            );
         }
     }
-    let Ok(session) = wick.guard.start_session(source) else { return login_form(&wick, Some("wickd could not start a session.")) };
+    let Ok(session) = wick.guard.start_session(source) else {
+        return login_form(&wick, theme_of(&req).as_deref(), Some("wickd could not start a session."));
+    };
     wick.note(&format!("the owner logged in from {source}"));
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, "/"))

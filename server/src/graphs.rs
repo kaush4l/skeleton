@@ -155,10 +155,12 @@ async fn show(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     };
     let speeds = wick.graphs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).speeds();
     let pace = pace_asked(req.query_string(), wick.parameter(&RELOAD));
+    let theme = crate::html::theme_of(&req);
     HttpResponse::Ok().content_type("text/html; charset=utf-8").insert_header(("cache-control", "no-store")).body(page(
         &speeds,
         note.as_deref(),
         pace,
+        theme.as_deref(),
     ))
 }
 
@@ -190,11 +192,10 @@ fn read_counters(wick: &Wick) -> Result<Reading, String> {
 
 /// The whole page: one picture per connection, busiest first. `pace` is
 /// how often it reloads itself, in seconds; `None` when paused.
-pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>) -> String {
+pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>, theme: Option<&str>) -> String {
     let refresh = pace.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
-    let mut out = format!(
-        "<!doctype html><html lang=\"en\" data-layout=\"simple\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{refresh}<title>Live speed · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>"
-    );
+    let mut out = crate::html::bare_page_start("Live speed", theme, &refresh);
+    out.push_str("<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>");
     match pace {
         Some(seconds) => {
             let _ = write!(out, "<p>This page reloads itself every {seconds} s. Each reload reads every connection's counters once; wickd keeps the last {READINGS_KEPT} readings in its memory, only while you watch.</p>");
@@ -216,11 +217,12 @@ pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Opti
         let (rx, tx) = points.last().copied().unwrap_or_default();
         let _ = write!(
             out,
-            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now {} received, {} sent; peak {}</p>{}</section>",
+            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now <span class=\"received-text\">{} received</span>, <span class=\"sent-text\">{} sent</span>; peak {}</p><div class=\"chart\"><span class=\"scale\" aria-hidden=\"true\">{}</span>{}</div></section>",
             escape(name),
             rate(rx),
             rate(tx),
             rate(peak(points)),
+            rate(peak(points).max(1.0)),
             svg(name, points)
         );
     }
@@ -243,8 +245,9 @@ fn paces(pace: Option<i64>, out: &mut String) {
     out.push_str("</nav>");
 }
 
-/// One connection's picture: two lines, scaled to the window's peak, over
-/// faint lines at a quarter, half and three quarters of it; the received
+/// One connection's picture: two lines, scaled to the window's peak (its
+/// value is written at the top left, beside the picture), over faint lines
+/// at a quarter, half and three quarters of it and a base line; the received
 /// line has a soft fill under it. Every
 /// colour comes from `/style.css`, by class. The lines keep their width
 /// however wide the picture is drawn (`non-scaling-stroke`).
@@ -275,7 +278,7 @@ fn svg(name: &str, points: &[(f64, f64)]) -> String {
         .collect();
     let id = format!("area-{}", name.chars().filter(char::is_ascii_alphanumeric).take(32).collect::<String>());
     format!(
-        "<svg class=\"graph\" role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><defs><linearGradient id=\"{id}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" class=\"area-top\"/><stop offset=\"1\" class=\"area-bottom\"/></linearGradient></defs><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\" vector-effect=\"non-scaling-stroke\"/>{grid}<polygon fill=\"url(#{id})\" points=\"{area}\"/><polyline class=\"received\" fill=\"none\" stroke-width=\"2\" vector-effect=\"non-scaling-stroke\" points=\"{received}\"/><polyline class=\"sent\" fill=\"none\" stroke-width=\"2\" stroke-dasharray=\"6 3\" vector-effect=\"non-scaling-stroke\" points=\"{}\"/></svg>",
+        "<svg class=\"graph\" role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><defs><linearGradient id=\"{id}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" class=\"area-top\"/><stop offset=\"1\" class=\"area-bottom\"/></linearGradient></defs><line class=\"base\" x1=\"0\" y1=\"{HEIGHT}\" x2=\"{WIDTH}\" y2=\"{HEIGHT}\" vector-effect=\"non-scaling-stroke\"/>{grid}<polygon fill=\"url(#{id})\" points=\"{area}\"/><polyline class=\"received\" fill=\"none\" stroke-width=\"2\" vector-effect=\"non-scaling-stroke\" points=\"{received}\"/><polyline class=\"sent\" fill=\"none\" stroke-width=\"2\" stroke-dasharray=\"6 3\" vector-effect=\"non-scaling-stroke\" points=\"{}\"/></svg>",
         escape(name),
         line(|p| p.1)
     )
@@ -332,7 +335,7 @@ mod tests {
         let mut readings = Readings::default();
         readings.add(reading(0, 0, 0));
         readings.add(reading(3, 3_000_000, 300_000));
-        let html = page(&readings.speeds(), None, Some(10));
+        let html = page(&readings.speeds(), None, Some(10), None);
         assert!(html.contains("<meta http-equiv=\"refresh\" content=\"10\">"));
         assert!(html.contains("<svg") && html.contains("<polyline class=\"received\""));
         assert!(!html.contains("<script") && !html.contains("style=\""), "the content security policy allows neither");
@@ -341,7 +344,7 @@ mod tests {
 
     #[test]
     fn a_paused_page_does_not_reload_and_offers_to_read_once_more() {
-        let html = page(&[], None, None);
+        let html = page(&[], None, None, None);
         assert!(!html.contains("http-equiv=\"refresh\""));
         assert!(html.contains("Paused: read once more") && html.contains("href=\"/graphs?every=5\""));
     }

@@ -66,7 +66,7 @@
   --float-shadow: var(--shadow-float);
   /* A sheet that opens inside a bar cannot blur the page (the bar is its
      backdrop), so it is nearly solid. */
-  --sheet-fill: color-mix(in srgb, var(--surface) 94%, transparent);
+  --sheet-fill: var(--surface);
 
   /* The raised pill: the current tab, a chosen segment, a plain button. */
   --lens: var(--lens-tint);
@@ -167,7 +167,7 @@ h1 {
   margin: 6px 2px 2px;
 }
 h2 {
-  font-size: var(--heading);
+  font-size: calc(var(--heading) * 1.18);
   line-height: var(--heading-leading);
   letter-spacing: var(--heading-tracking);
   font-weight: var(--heading-weight);
@@ -241,9 +241,10 @@ pre code { padding: 0; background: none; font-size: inherit; border-radius: 0 }
 .card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.simple details::before, details.display > form::before, nav.tools::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: -1px;
   z-index: -1;
   border-radius: inherit;
+  corner-shape: var(--corner);
   padding: 1px;
   background: var(--card-rim);
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
@@ -266,7 +267,6 @@ header.top {
   border: 1px solid var(--bar-edge);
   box-shadow: var(--bar-shadow);
   z-index: 20;
-  view-transition-name: wick-bar;
 }
 header.top::before { background: var(--bar-rim) }
 
@@ -284,7 +284,7 @@ header.top::before { background: var(--bar-rim) }
   justify-self: start;
 }
 /* The mark: a lit dot with two rings of signal, on a small glass tile. */
-.brand .mark {
+:is(.brand, .frame.login) .mark {
   width: 28px;
   height: 28px;
   flex: none;
@@ -335,8 +335,9 @@ details.display > summary::before {
     radial-gradient(circle, currentColor 0 2.2px, transparent 2.6px) 8px 5.5px / 6px 6px no-repeat;
 }
 details.display[open] > summary { background: rgb(var(--accent-rgb) / .14); color: var(--accent) }
-/* On a phone the button is its sign alone; its words stay for screen readers. */
-@media (max-width: 559px) {
+/* Below a laptop's width the button is its sign alone (the tools need the
+   room); its words stay for screen readers. */
+@media (max-width: 1023px) {
   details.display > summary { width: var(--btn-height); padding: 0; justify-content: center }
   details.display > summary > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
@@ -359,6 +360,18 @@ details.display > form {
 }
 @starting-style {
   details.display[open] > form { opacity: 0; scale: .96; translate: 0 -6px }
+}
+/* On a phone it is a sheet over the bottom of the screen, above the tabs. */
+@media (max-width: 559px) {
+  details.display > form {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    top: auto;
+    bottom: calc(76px + env(safe-area-inset-bottom));
+    transform-origin: bottom center;
+  }
 }
 details.display > form::before { background: var(--bar-rim) }
 details.display label, details.display legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
@@ -386,7 +399,6 @@ nav.tools {
   backdrop-filter: var(--bar-filter);
   border: 1px solid var(--bar-edge);
   box-shadow: var(--float-shadow);
-  view-transition-name: wick-tools;
 }
 nav.tools::before { background: var(--bar-rim) }
 nav.tools a, .tabbar a, .subtabs a, .pace a {
@@ -440,11 +452,19 @@ nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent
 main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; align-content: start }
 main:focus { outline: none }
 
+/* Logging in: one small card in the middle of the screen. */
+.frame.login { max-width: calc(420px + 2 * var(--gutter)); min-height: 100vh; min-height: 100dvh; align-content: center }
+.frame.login .card { gap: 14px; text-align: center }
+.frame.login .card > .mark { zoom: 2; align-self: center }
+.frame.login .field > * { grid-column: 1 / -1; grid-row: auto; text-align: left }
+.frame.login .field > input { max-width: none; width: 100% }
+.frame.login form > button { width: 100%; min-height: 48px; margin-top: 8px }
+
 /* The menu */
 
 nav.menu ul { list-style: none; margin: 0; padding: 0 }
 nav.menu a { text-decoration: none }
-nav.menu { view-transition-name: wick-menu; min-width: 0 }
+nav.menu { min-width: 0 }
 
 /* Tabs (the DD-WRT order): a glass segmented bar; the current tab is a
    raised lens that slides to the next tab when the page changes. */
@@ -532,6 +552,10 @@ nav.sidebar ul.after a, nav.simple ul.after a { display: flex; align-items: cent
 
 /* Simple: every section is a small card of chips. */
 nav.menu.simple { columns: 230px 4; column-gap: 10px }
+/* The menu follows the page: more pages. */
+.frame.simple > main + nav.menu.simple { margin-top: 12px; padding-top: 22px; border-top: 1px solid var(--hairline) }
+/* Opening one card must not reflow the columns on every frame. */
+nav.simple details::details-content { transition: none }
 nav.simple details { break-inside: avoid; margin-bottom: 10px }
 nav.simple details {
   padding: 6px 8px 10px;
@@ -545,6 +569,7 @@ nav.simple details {
 }
 nav.simple details > ul { display: grid; gap: 0; padding: 0 2px }
 nav.simple details li > a {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -565,9 +590,10 @@ nav.simple details li > a::after {
   border-top: 1.5px solid var(--muted);
   rotate: 45deg;
 }
-nav.simple details li + li > a { box-shadow: 0 -1px 0 var(--hairline) }
+/* Straight separators, inset like a grouped list's. */
+nav.simple details li + li > a::before { content: ""; position: absolute; left: 10px; right: 0; top: 0; height: 1px; background: var(--hairline) }
+nav.simple li.current > a::before, nav.simple li.current + li > a::before { display: none }
 nav.simple li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--current); font-weight: 650; view-transition-name: wick-side }
-nav.simple li.current + li > a { box-shadow: none }
 nav.simple ul.after { column-span: all; border-top: 0; margin: 0; padding: 0 }
 
 /* A disclosure's chevron, turning as it opens. */
@@ -623,6 +649,10 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
   box-shadow: var(--card-shadow);
 }
 .card > h2 + * { margin-top: 2px }
+/* Reading lines stay readable (tables and forms keep the card's width). */
+.card > p, .card > .row > p { max-width: 75ch }
+/* Commands scroll sideways rather than break a path in two. */
+.card > pre { white-space: pre; word-break: normal }
 .card > .row + h2, .card > span + h2 { margin-top: 6px }
 /* A card that opens with a link to its job: the link is the card's
    heading, with a chevron that says it goes somewhere. */
@@ -648,8 +678,7 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
 }
 .card > .row:first-child > a:first-child:not(.button):hover { text-decoration: underline; text-decoration-color: rgb(var(--text-rgb) / .3) }
 .card > .row:first-child > a:first-child:not(.button):hover::after { translate: 3px 1px }
-.card > .row:first-child:has(> a:first-child:not(.button)) { row-gap: 2px }
-.card > .row:first-child > a:first-child:not(.button) + p { flex-basis: 100% }
+.card > .row:first-child:has(> a:first-child:not(.button) + p) { display: grid; justify-items: start; row-gap: 2px }
 
 /* A card inside a card (an area's jobs): a raised panel, not more glass.
    Several sit side by side when there is room. */
@@ -670,6 +699,7 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
   .card:has(> .card + .card) > :not(.card) { grid-column: 1 / -1 }
 }
 .card > .row:first-child:has(> h2) { row-gap: 2px }
+.card .card h2, .card h3 { font-size: var(--heading) }
 
 /* Folding parts of a card ("All 12 options"). */
 details.fold { border-top: 1px solid var(--hairline); margin-top: 2px }
@@ -680,7 +710,7 @@ details.fold[open] > summary { margin-bottom: 4px }
    print, and the value large; good or bad news colours the value. */
 dl.metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 128px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
   gap: 8px;
   margin: 2px 0;
 }
@@ -711,7 +741,7 @@ dl.metrics .ok dd { color: var(--ok) }
 dl.metrics .problem dd { color: var(--problem) }
 /* A number nobody could read yet: quiet words, an amber edge. */
 dl.metrics .warning dd { color: var(--muted); font-size: var(--small); font-weight: 500; letter-spacing: 0; line-height: 1.35 }
-dl.metrics .metric:is(.ok, .problem, .warning) { box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--m) }
+dl.metrics .metric:is(.ok, .problem, .warning) dt::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }
 dl.metrics .warning { --m: var(--warning) }
@@ -784,6 +814,8 @@ button, .button {
 }
 :is(button, .button, nav.tools a, .tabbar a, .subtabs a, .pace a, nav.simple li > a, details.display > summary):active { transform: scale(.97) }
 form.inline { display: inline }
+/* Something that cannot be used right now. */
+:is(button, .button, input, select, textarea):disabled { opacity: .45; cursor: not-allowed; transform: none }
 
 /* Forms */
 
@@ -809,8 +841,7 @@ form .actions > button { flex: 1 1 100%; min-height: 48px }
 .field > p { margin: 0 }
 .field.is-toggle { grid-template-columns: minmax(0, 1fr) auto auto }
 .field.is-toggle > .switch { grid-row: 1; grid-column: 2 }
-.field.is-toggle > details.help { grid-column: 3 }
-.field.is-toggle > details.help[open] { grid-column: 1 / -1 }
+
 .field .problem { color: var(--problem); display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap }
 
 input:not([type=checkbox], [type=radio], [type=hidden], [type=file]), select, textarea {
@@ -979,14 +1010,14 @@ input[type=checkbox]:not(.switch), input[type=radio] {
   margin: 0;
   cursor: pointer;
 }
-.segmented label:has(input:checked) { background: var(--lens); box-shadow: var(--lens-shadow); font-weight: 650 }
+.segmented label:has(input:checked) { background: light-dark(var(--lens), rgb(255 255 255 / .22)); box-shadow: var(--lens-shadow); font-weight: 650 }
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px }
 .segmented label:active { transform: scale(.97) }
 [aria-invalid=true].segmented { box-shadow: inset 0 0 0 1px var(--problem) }
 
 /* The "?" beside a field: a small round button; its words fold out
    under the field's name. */
-details.help { grid-column: 2; grid-row: 1; justify-self: end }
+details.help { grid-column: -2 / -1; grid-row: 1; justify-self: end }
 details.help > summary {
   position: relative;
   display: grid;
@@ -997,15 +1028,17 @@ details.help > summary {
   border-radius: 50%;
   font: 700 14px/1 var(--font-rounded);
   color: var(--accent);
-  background: rgb(var(--accent-rgb) / .1);
-  box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / .4);
+  background: rgb(var(--accent-rgb) / .09);
   cursor: pointer;
   user-select: none;
   transition: background-color var(--hover-ms) var(--ease-out), color var(--hover-ms) var(--ease-out), transform var(--press-ms) var(--ease-out);
 }
 details.help > summary::after { content: ""; position: absolute; inset: -8px; border-radius: 50% }
 details.help > summary:active { transform: scale(.92) }
-details.help[open] { grid-row: 2; grid-column: 1 / -1; justify-self: stretch }
+/* Open, the "?" stays where it was; its words take the row under the field. */
+details.help[open] { display: contents }
+details.help[open] > summary { grid-column: -2 / -1; grid-row: 1; justify-self: end }
+details.help[open]::details-content, details.help[open] > .help-body { grid-column: 1 / -1; grid-row: 2 }
 details.help[open] > summary { background: var(--accent); color: var(--on-accent) }
 .help-body {
   display: grid;
@@ -1070,8 +1103,17 @@ thead th {
 }
 tbody tr:last-child > * { border-bottom: 0 }
 tbody th { font-weight: 600 }
+/* Three-column tables (what, expert term, now) share one column grid, so
+   tables stacked in a card line up. */
+@media (min-width: 720px) {
+  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) { table-layout: fixed }
+  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) th:first-child { width: 34% }
+  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) th:nth-child(2) { width: 30% }
+}
 th p, td p { margin: 0 }
 .num { text-align: right }
+/* (`text-wrap: pretty` on a paragraph would wrap it again: say it there too.) */
+:is(td.num, th.num, td.time), :is(td.num, td.time) > * { white-space: nowrap }
 td.num, td.num * { font-variant-numeric: tabular-nums }
 
 /* A plan's "What changes": what goes, and what comes. */
@@ -1100,7 +1142,7 @@ aside.banners .badge { background: var(--lens) }
 
 /* A row of three or more links (a page's "On this page") is a row of chips. */
 .row:has(> a ~ a ~ a) { gap: 6px }
-.row:has(> a ~ a ~ a) > a {
+.row:has(> a ~ a ~ a) > a:not(.button) {
   display: inline-flex;
   align-items: center;
   min-height: 32px;
@@ -1113,7 +1155,9 @@ aside.banners .badge { background: var(--lens) }
   font-size: .92em;
   transition: background-color var(--hover-ms) var(--ease-out), transform var(--press-ms) var(--ease-out);
 }
-.row:has(> a ~ a ~ a) > a:active { transform: scale(.97) }
+.row:has(> a ~ a ~ a) > a:not(.button):active { transform: scale(.97) }
+/* A row's own buttons (Wake, Pause) stay on one line in a table. */
+td .row:has(> .button) { flex-wrap: nowrap }
 .row:has(> a ~ a ~ a) > .muted:first-child { margin-right: 2px }
 
 /* The guide: a reading view. */
@@ -1142,7 +1186,10 @@ svg.graph.channel-map .sent { fill: var(--sent); stroke: var(--sent) }
   main:has(> .card svg.graph) { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)) }
   main:has(> .card svg.graph) > :not(:has(svg.graph)) { grid-column: 1 / -1 }
 }
-svg.graph .frame-line { stroke: var(--hairline); fill: none }
+svg.graph .base { stroke: var(--control) }
+/* The value of the top line, written at its left. */
+.chart { position: relative; padding-top: 18px }
+.chart .scale { position: absolute; top: 0; left: 0; font-size: var(--caption); color: var(--muted); font-variant-numeric: tabular-nums }
 svg.graph .grid { stroke: var(--hairline); stroke-dasharray: 2 5 }
 svg.graph .received { stroke: var(--received); stroke-linejoin: round; stroke-linecap: round }
 svg.graph .sent { stroke: var(--sent); stroke-linejoin: round; stroke-linecap: round }
@@ -1151,29 +1198,40 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
 .pace { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--track); width: fit-content; max-width: 100% }
 .pace > .muted { padding: 0 8px 0 10px }
 .pace a { min-height: 34px; padding: 0 12px }
-.readings { display: flex; flex-wrap: wrap; gap: 6px 16px; font-variant-numeric: tabular-nums }
-.readings .received-text { color: var(--received) }
+.readings { font-variant-numeric: tabular-nums }
+.readings .received-text { color: var(--received); font-weight: 600 }
+.readings .sent-text { color: var(--sent); font-weight: 600 }
 
 /* The monitor's pictures (server/src/pictures.rs): a history with its
    p50 (dashed) and bad-tail (dotted: p99, or p1 where higher is better)
    lines, misses on the floor; the drops
    timeline, lane names and time marks in HTML beside it. */
-figure.history { margin: 0 }
-figure.history figcaption { font-size: var(--small); color: var(--muted) }
-svg.history { display: block; width: 100%; overflow: visible }
-svg.history .frame-line, svg.timeline .lane { stroke: var(--hairline); fill: none }
-svg.history .reading { stroke: var(--accent); stroke-linejoin: round; stroke-linecap: round }
-svg.history .p50 { stroke: var(--muted); stroke-dasharray: 6 3 }
+figure.history { margin: 4px 0 0; display: grid; gap: 6px }
+figure.history figcaption { font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; text-wrap: pretty }
+figure.history figcaption strong { color: var(--text); font-weight: 600 }
+svg.history, svg.timeline { display: block; width: 100%; overflow: visible }
+/* The plot is a quiet field, no box; lines keep their width when stretched. */
+svg.history .frame-line { fill: rgb(var(--text-rgb) / .03); stroke: none }
+svg.history :is(line, polyline), svg.timeline .lane { vector-effect: non-scaling-stroke }
+svg.history .reading { stroke: var(--accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round }
+svg.history .p50 { stroke: var(--muted); stroke-dasharray: 6 4 }
 svg.history .tail { stroke: var(--warning); stroke-dasharray: 2 3 }
 svg.history .missed { fill: var(--problem) }
-div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; font-size: var(--small); color: var(--muted) }
+div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; font-size: var(--caption); color: var(--muted) }
 div.timeline ul.lanes { list-style: none; margin: 0; padding: 0 }
 div.timeline li { height: 18px; line-height: 18px; white-space: nowrap }
-div.timeline p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 2px 0 0 }
-svg.timeline { display: block; width: 100% }
+div.timeline p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 4px 0 0; font-variant-numeric: tabular-nums }
+svg.timeline .lane { fill: rgb(var(--text-rgb) / .03); stroke: var(--hairline) }
 svg.timeline .outage { fill: var(--problem) }
 svg.timeline .slowdown { fill: var(--warning) }
 svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--sent) }
+
+/* A badge and its sentence (a drop, a banner): from 560 px the sentence
+   wraps beside its badge; on a phone it takes the full width under it. */
+@media (min-width: 560px) {
+  .row:has(> .badge:first-child + p:last-child) { flex-wrap: nowrap; align-items: baseline }
+  .row:has(> .badge:first-child + p:last-child) > p { flex: 1 1 auto; min-width: 0 }
+}
 
 /* A QR code stays black on white, so a phone can read it. */
 .qr { justify-self: start; padding: 14px; border-radius: 18px; background: #fff; box-shadow: var(--card-shadow) }
@@ -1217,6 +1275,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 
 @media (pointer: coarse) {
   :root { --btn-height: 44px; --field-height: 44px }
+  nav.simple details li > a, nav.simple summary { min-height: 44px }
   .segmented label { min-height: 40px }
 }
 
@@ -1234,8 +1293,14 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     gap: 6px 14px;
     -webkit-backdrop-filter: var(--bar-filter);
     backdrop-filter: var(--bar-filter);
+    /* Named only here: no glass inside it blurs at this width. */
+    view-transition-name: wick-bar;
   }
   .modes .badge { white-space: nowrap }
+  /* Where four tools barely fit, the mark stands for the name (still read out). */
+  @media (max-width: 799px) { .brand { font-size: 0; gap: 0 } }
+  /* Content scrolling up fades out above the floating bar. */
+  header.top ~ .frame::before { content: ""; position: fixed; inset: 0 0 auto; height: 22px; z-index: 19; pointer-events: none; background: linear-gradient(var(--air-color) 40%, transparent) }
   nav.tools {
     grid-area: tools;
     position: static;
@@ -1255,6 +1320,14 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   .frame { padding-top: 18px }
   form .actions > button { flex: 0 0 auto; min-height: var(--btn-height) }
   .table-wrap { margin-inline: 0; padding-inline: 0; max-width: 100% }
+  /* One row per field: its name, its control, its "?", one control edge. */
+  .field, .field.is-toggle { grid-template-columns: minmax(9rem, 15rem) minmax(0, 34rem) auto; column-gap: 20px; align-items: start }
+  .field > :is(label, .field-name) { grid-column: 1; grid-row: 1; padding-top: 9px }
+  .field > :is(input:not(.switch), select, textarea, .number, .segmented), .field.is-toggle > .switch { grid-column: 2; grid-row: 1; justify-self: start }
+  .field > :is(input:not(.switch), select, textarea) { width: 100% }
+  .field.is-toggle > .switch { margin-top: 5px }
+  .field > details.help, details.help[open] > summary { margin-top: 6px }
+  .field > p, .field .problem, details.help[open]::details-content, details.help[open] > .help-body { grid-column: 2 / -1 }
 }
 
 @media (min-width: 960px) {
@@ -1272,7 +1345,8 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 }
 
 @media (min-width: 1440px) {
-  header.top { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "brand modes tools account"; max-width: 1400px }
+  :root { --content: 1240px }
+  header.top { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "brand modes tools account" }
   .modes { flex-wrap: nowrap }
 }
 
@@ -1332,11 +1406,13 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
    changes under them; the current tab's lens slides to the new tab. */
 @view-transition { navigation: auto }
 main h1 { view-transition-name: wick-title }
-::view-transition-group(*) { animation-duration: 300ms; animation-timing-function: var(--spring) }
+::view-transition-group(*) { animation-duration: var(--spring-ms); animation-timing-function: var(--spring) }
 ::view-transition-old(root) { animation: wick-leave var(--exit-ms) var(--ease-out) both }
-::view-transition-new(root) { animation: wick-arrive 300ms var(--spring) both }
+::view-transition-new(root) { animation: wick-arrive 240ms var(--ease-out) both }
+/* A title morphing into another keeps its letters' shape. */
+::view-transition-old(wick-title), ::view-transition-new(wick-title) { height: 100%; width: auto; object-fit: none; object-position: left center }
 @keyframes wick-leave { to { opacity: 0 } }
-@keyframes wick-arrive { from { opacity: 0; translate: 0 10px } }
+@keyframes wick-arrive { from { opacity: 0 } }
 
 /* Hover only where there is a pointer that hovers. */
 @media (hover: hover) and (pointer: fine) {
@@ -1346,9 +1422,9 @@ main h1 { view-transition-name: wick-title }
   nav.tools a:not([aria-current]):hover, .tabbar li:not(.current) > a:hover, .pace a:not([aria-current]):hover { background: rgb(var(--text-rgb) / .06) }
   .subtabs li:not(.current) > a:hover, nav.menu ul.parts a:hover { background: rgb(var(--accent-rgb) / .08) }
   nav.sidebar li:not(.current) > a:hover, nav.sidebar summary:hover, nav.sidebar ul.after a:hover { background: rgb(var(--text-rgb) / .055) }
-  nav.simple li:not(.current) > a:hover { background: rgb(var(--accent-rgb) / .16) }
+  nav.simple li:not(.current) > a:hover { background: rgb(var(--text-rgb) / .05) }
   .segmented label:not(:has(input:checked)):hover { background: rgb(var(--text-rgb) / .06) }
-  details.help > summary:hover { background: rgb(var(--accent-rgb) / .18) }
+  details.help:not([open]) > summary:hover { background: rgb(var(--accent-rgb) / .18) }
   tbody tr:hover > * { background-color: rgb(var(--text-rgb) / .025) }
 }
 
@@ -1414,7 +1490,7 @@ main h1 { view-transition-name: wick-title }
 @media (forced-colors: active) {
   .card, header.top, nav.menu.sidebar, .tabbar, nav.tools, nav.simple details, details.display > form, .badge, .segmented, .number, dl.metrics .metric { border: 1px solid CanvasText }
   .card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.tools::before, nav.simple details::before, details.display > form::before { display: none }
-  button, .button, details.display > summary, details.help > summary, .row:has(> a ~ a ~ a) > a { border: 1px solid ButtonText }
+  button, .button, details.display > summary, details.help > summary, .row:has(> a ~ a ~ a) > a:not(.button) { border: 1px solid ButtonText }
   input.switch { appearance: auto; -webkit-appearance: auto; width: 20px; height: 20px }
   input.switch::before { display: none }
   .segmented label:has(input:checked), nav.tools a[aria-current], .tabbar li.current > a, nav.menu li.current > a {

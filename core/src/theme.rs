@@ -295,7 +295,7 @@ pub const SIZES: Sizes = Sizes {
     touch: 44.0,
     sidebar: 248.0,
     text: TypeScale {
-        large_title: TypeStep { size: Span { phone: 28.0, wide: 34.0 }, leading: 1.12, tracking: -0.022, weight: 700 },
+        large_title: TypeStep { size: Span { phone: 28.0, wide: 34.0 }, leading: 1.12, tracking: -0.01, weight: 700 },
         title: TypeStep { size: Span { phone: 20.0, wide: 22.0 }, leading: 1.25, tracking: -0.016, weight: 650 },
         headline: TypeStep { size: Span { phone: 17.0, wide: 17.0 }, leading: 1.3, tracking: -0.012, weight: 600 },
         body: TypeStep { size: Span { phone: 16.0, wide: 15.0 }, leading: 1.5, tracking: -0.006, weight: 400 },
