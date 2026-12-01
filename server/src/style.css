@@ -286,6 +286,7 @@ header.top::before { background: var(--bar-rim) }
   align-items: center;
   gap: 10px;
   min-height: 36px;
+  border-radius: 10px;
   color: var(--text);
   text-decoration: none;
   font-weight: 600;
@@ -960,6 +961,10 @@ button, .button {
 form.inline { display: inline }
 /* Something that cannot be used right now. */
 :is(button, .button, input, select, textarea):disabled { opacity: .45; cursor: not-allowed; transform: none }
+.primary:disabled { box-shadow: none; filter: none }
+/* A row of segments whose choices are off looks and acts off. */
+.segmented:has(input:disabled) { opacity: .45 }
+.segmented:has(input:disabled) label { cursor: not-allowed; pointer-events: none }
 /* A row's actions are quiet: the accent's words, 28 px tall, no fill,
    their words 12 px apart; a finger still gets 44 px. */
 td :is(button, .button) {
@@ -1070,6 +1075,9 @@ select {
   background-size: 5px 5px;
   background-repeat: no-repeat;
   cursor: pointer;
+  /* Long words end in an ellipsis on one line, never a second. */
+  white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
@@ -1227,11 +1235,15 @@ details.advanced > summary, details.lines > summary, details.fold > summary {
   align-items: center;
   gap: 10px;
   min-height: 48px;
+  border-radius: 10px;
   color: var(--accent);
   font-weight: 600;
   cursor: pointer;
   user-select: none;
 }
+/* In a card a disclosure is as wide as its words, so its focus ring hugs
+   them; the words keep the card's text edge. */
+details.advanced > summary, details.lines > summary, .card details.fold > summary { width: fit-content; padding-inline: 8px; margin-inline: -8px }
 details.lines > summary { min-height: 40px; font-size: var(--small); letter-spacing: var(--small-tracking) }
 details.lines textarea { margin-top: 4px }
 
@@ -1683,7 +1695,7 @@ main h1 { view-transition-name: wick-title }
 
 /* Hover only where there is a pointer that hovers. */
 @media (hover: hover) and (pointer: fine) {
-  .primary:hover { filter: brightness(1.07) saturate(1.05) }
+  .primary:not(:disabled):hover { filter: brightness(1.07) saturate(1.05) }
   .secondary:hover { background: color-mix(in srgb, var(--btn-fill), var(--text) 5%) }
   .destructive:hover { background: rgb(var(--problem-rgb) / .18) }
   td :is(button, .button):hover { background: rgb(var(--accent-rgb) / .08) }

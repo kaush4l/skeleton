@@ -2400,6 +2400,28 @@ mod tests {
         assert!(rules_for("svg.timeline .outage").contains("fill: var(--problem)"));
     }
 
+    /// UX-21: every state of a control is finished: a disabled row of
+    /// segments looks and acts disabled, a disabled primary is flat, a
+    /// disclosure's focus ring hugs its words with round corners (the
+    /// brand's too), and a select keeps to one line.
+    #[test]
+    fn every_state_of_a_control_is_finished() {
+        assert!(rules_for(".segmented:has(input:disabled)").contains("opacity: .45"));
+        let label = rules_for(".segmented:has(input:disabled) label");
+        assert!(label.contains("cursor: not-allowed") && label.contains("pointer-events: none"), "{label}");
+        let primary = rules_for(".primary:disabled");
+        assert!(primary.contains("box-shadow: none") && primary.contains("filter: none"), "{primary}");
+        let disclosure = rules_for("details.advanced > summary");
+        for part in ["border-radius: 10px", "width: fit-content", "padding-inline: 8px", "margin-inline: -8px"] {
+            assert!(disclosure.contains(part), "{part}: {disclosure}");
+        }
+        assert!(rules_for(".brand").contains("border-radius: 10px"));
+        let select = rules_for("select");
+        for part in ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"] {
+            assert!(select.contains(part), "{part}: {select}");
+        }
+    }
+
     /// UX-5: the bar floats with the same gap all round, its ends on the
     /// cards' edges, and never cuts a tool: where room is short a mode badge
     /// is one word, its sentence kept for screen readers and in its title.
