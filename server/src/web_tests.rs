@@ -311,8 +311,24 @@ fn exchange(address: SocketAddr, request: &str) -> (u16, String, usize) {
     (status, head, length)
 }
 
+/// One answer's body, read by its Content-Length.
+fn body_of(address: SocketAddr, request: &str) -> Vec<u8> {
+    let mut stream = connect(address);
+    assert!(stream.write_all(request.as_bytes()).is_ok());
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    let mut body = vec![0u8; length];
+    assert!(stream.read_exact(&mut body).is_ok());
+    body
+}
+
 #[test]
-fn static_files_are_cached_by_their_version_and_pages_never_are() {
+fn static_files_are_cached_by_their_version_gzipped_and_pages_never_cached() {
     let (wick, folder) = test_wick("web-cache");
     let running = start(&wick, limits(), 64);
     let (cookie, _) = owner(&wick);
@@ -320,15 +336,32 @@ fn static_files_are_cached_by_their_version_and_pages_never_are() {
     let get = |path: &str, extra: &str| format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\n{extra}\r\n");
     let (status, head, length) = exchange(running.address, &get(&format!("/style.css?v={version}"), ""));
     assert_eq!(status, 200);
-    assert!(head.contains("cache-control: public, max-age=31536000, immutable") && head.contains(&format!("etag: \"{version}\"")), "{head}");
+    assert!(
+        head.contains("cache-control: public, max-age=31536000, immutable") && head.contains(&format!("etag: \"{version}\"")),
+        "{head}"
+    );
     assert!(length > 1000, "the stylesheet itself");
     let (status, head, _) = exchange(running.address, &get("/style.css", ""));
-    assert!(status == 200 && head.contains("cache-control: no-cache") && head.contains("etag:"), "unversioned: ask again each time: {head}");
+    assert!(
+        status == 200 && head.contains("cache-control: no-cache") && head.contains("etag:"),
+        "unversioned: ask again each time: {head}"
+    );
     let (status, head, _) = exchange(running.address, &get("/keep.js?v=an-old-one", ""));
     assert!(status == 200 && head.contains("cache-control: no-cache"), "an old version is never kept: {head}");
     let (status, head, length) = exchange(running.address, &get("/style.css", &format!("If-None-Match: \"{version}\"\r\n")));
     assert_eq!((status, length), (304, 0), "the browser holds it: no body");
     assert!(head.contains("content-security-policy") && head.contains("x-content-type-options"), "hardened as every answer: {head}");
+    // Gzipped for a browser that accepts it, the same bytes once unpacked.
+    let plain = body_of(running.address, &get("/style.css", ""));
+    let zipped = body_of(running.address, &get(&format!("/style.css?v={version}"), "Accept-Encoding: br, gzip;q=0.9\r\n"));
+    assert!(zipped.len() * 3 < plain.len(), "{} gzipped bytes for {} plain", zipped.len(), plain.len());
+    assert_eq!(zipped.get(..3), Some(&[0x1f, 0x8b, 8][..]), "the gzip header");
+    let unpacked = zipped.get(10..zipped.len().saturating_sub(8)).and_then(|d| miniz_oxide::inflate::decompress_to_vec(d).ok());
+    assert_eq!(unpacked.as_deref(), Some(&plain[..]));
+    let (_, head, _) = exchange(running.address, &get("/style.css", "Accept-Encoding: gzip;q=0\r\n"));
+    assert!(!head.contains("content-encoding"), "q=0 means not gzip: {head}");
+    let (_, head, _) = exchange(running.address, &get("/style.css", "Accept-Encoding: gzip\r\n"));
+    assert!(head.contains("content-encoding: gzip") && head.contains("vary: accept-encoding") && head.contains("-gz\""), "{head}");
     let mut page = connect(running.address);
     assert!(page.write_all(get("/c/system", "").as_bytes()).is_ok());
     let mut text = Vec::new();

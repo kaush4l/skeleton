@@ -75,6 +75,11 @@ graviola = { version = "=0.4.5", default-features = false }
 rcgen = { version = "=0.14.10", default-features = false, features = ["pem"] }
 pem = { version = "4", default-features = false, features = ["std"] }
 actix-tls = { version = "=3.6.1", default-features = false, features = ["accept", "rustls-0_23"] }
+# Deflate (RFC 1951), pure Rust (the Rust port of miniz): the stylesheet and
+# the countdown script are sent gzipped (RFC 1952) to browsers that accept
+# it, compressed once per version (server/src/steady.rs). Only `with-alloc`
+# (compress_to_vec); adler2, zlib's checksum, comes with it.
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
 # Constant-time comparison of secrets (CSRF tokens). Already in the build
 # (x25519-dalek uses it), and written to stop the compiler from turning a
 # careful loop back into an early exit, which a home-made loop cannot

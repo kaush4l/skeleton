@@ -424,7 +424,10 @@ fn path_shown(path: &str) -> String {
 
 /// The middleware, outermost around every route (`main.rs`'s `app`): the
 /// head's limits, the answer's time limit, a panic caught, the time kept.
-pub async fn steady(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<ServiceResponse<EitherBody<impl MessageBody>>, Error> {
+pub async fn steady(
+    req: ServiceRequest,
+    next: Next<impl MessageBody + 'static>,
+) -> Result<ServiceResponse<EitherBody<impl MessageBody>>, Error> {
     let arrived = Instant::now();
     let Some(wick) = req.app_data::<web::Data<Wick>>().cloned() else {
         return next.call(req).await.map(ServiceResponse::map_into_left_body);
@@ -494,50 +497,129 @@ pub fn asset_url(path: &str) -> String {
     format!("{path}?v={}", asset_version())
 }
 
-/// What a request for a static file asked about caching.
+/// What a request for a static file asked about caching and compression.
 #[derive(Clone, Copy)]
 struct AssetAsk {
     /// It named the current version (`?v=`).
     versioned: bool,
     /// The browser holds the current version already (`If-None-Match`).
     holds_it: bool,
+    /// The browser accepts gzip (`Accept-Encoding`).
+    gzip: bool,
 }
 
 impl AssetAsk {
     fn of(req: &ServiceRequest) -> AssetAsk {
         let version = asset_version();
         let versioned = req.query_string().split('&').any(|pair| pair.strip_prefix("v=") == Some(version));
-        let etag = format!("\"{version}\"");
-        let holds_it = req
-            .headers()
-            .get_all(header::IF_NONE_MATCH)
-            .filter_map(|v| v.to_str().ok())
-            .any(|v| v.split(',').any(|tag| tag.trim() == etag || tag.trim() == "*"));
-        AssetAsk { versioned, holds_it }
+        let tags = [format!("\"{version}\""), format!("\"{version}-gz\""), "*".to_string()];
+        let values = |name| req.headers().get_all(name).filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim);
+        let holds_it = values(header::IF_NONE_MATCH).any(|tag| tags.iter().any(|t| t == tag));
+        // "gzip", or "gzip;q=0.8", but not "gzip;q=0".
+        let gzip = values(header::ACCEPT_ENCODING).any(|coding| {
+            let mut parts = coding.split(';').map(str::trim);
+            parts.next() == Some("gzip") && !parts.any(|p| p.replace(' ', "").trim_end_matches('0').trim_end_matches('.') == "q=")
+        });
+        AssetAsk { versioned, holds_it, gzip }
     }
+}
+
+/// A file smaller than this is sent as it is: gzip would save too little.
+const GZIP_FROM_BYTES: usize = 1024;
+
+/// Gzipped copies of the static files, by path, with a hash of the bytes
+/// each was made from: compressed once (about 5 ms for the stylesheet),
+/// then reused, and made again only if the file's bytes change. One entry
+/// per static file, so it stays small (about 12 KB for the stylesheet).
+fn gzipped(path: &str, plain: &[u8]) -> web::Bytes {
+    use std::hash::{Hash, Hasher};
+    static STORE: OnceLock<Mutex<HashMap<String, (u64, web::Bytes)>>> = OnceLock::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    plain.hash(&mut hasher);
+    let made_from = hasher.finish();
+    let store = STORE.get_or_init(Default::default);
+    if let Some((from, kept)) = lock(store).get(path) {
+        if *from == made_from {
+            return kept.clone();
+        }
+    }
+    let made = web::Bytes::from(gzip(plain));
+    lock(store).insert(path.to_string(), (made_from, made.clone()));
+    made
+}
+
+/// `data` in the gzip format (RFC 1952): a 10-byte header, the deflated
+/// bytes (RFC 1951, miniz_oxide at its best compression), the CRC-32 of the
+/// data and its length.
+pub fn gzip(data: &[u8]) -> Vec<u8> {
+    let deflated = miniz_oxide::deflate::compress_to_vec(data, 9);
+    let mut out = Vec::with_capacity(deflated.len() + 18);
+    // Magic number, deflate, no flags, no time, best compression, OS unknown.
+    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255]);
+    out.extend_from_slice(&deflated);
+    out.extend_from_slice(&crc32(data).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(data.len() % (1 << 32)).unwrap_or(0).to_le_bytes());
+    out
+}
+
+/// CRC-32 (IEEE 802.3, the one gzip uses), a bit at a time: it runs once
+/// per static file, so a table would only cost size.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
 }
 
 /// A static file's answer, made cacheable (pages stay `no-store`): its
 /// version as an ETag; kept a year when asked by its versioned address,
-/// else asked again each time (`no-cache`); and 304 with no body when the
-/// browser holds this version already. The guard ran first, as always.
-fn cached<B>(mut response: ServiceResponse<EitherBody<B>>, asked: AssetAsk) -> ServiceResponse<EitherBody<B>> {
-    let etag = HeaderValue::from_str(&format!("\"{}\"", asset_version())).ok();
+/// else asked again each time (`no-cache`); 304 with no body when the
+/// browser holds this version already; gzipped when the browser accepts it
+/// (the 71 KB stylesheet is about 12 KB). The guard ran first, as always.
+fn cached<B: MessageBody + 'static>(mut response: ServiceResponse<EitherBody<B>>, asked: AssetAsk) -> ServiceResponse<EitherBody<B>> {
+    let tag = |suffix: &str| HeaderValue::from_str(&format!("\"{}{suffix}\"", asset_version())).ok();
     let policy = HeaderValue::from_static(if asked.versioned { KEPT_FOR_A_YEAR } else { "no-cache" });
-    let mark = |headers: &mut header::HeaderMap| {
-        if let Some(etag) = etag.clone() {
+    let mark = |headers: &mut header::HeaderMap, etag: Option<HeaderValue>| {
+        if let Some(etag) = etag {
             headers.insert(header::ETAG, etag);
         }
         headers.insert(header::CACHE_CONTROL, policy.clone());
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     };
     if asked.holds_it {
         let mut not_modified = HttpResponse::NotModified().finish();
         crate::guard::harden(not_modified.headers_mut());
-        mark(not_modified.headers_mut());
+        mark(not_modified.headers_mut(), tag(if asked.gzip { "-gz" } else { "" }));
         return response.into_response(not_modified).map_into_right_body();
     }
-    mark(response.headers_mut());
-    response
+    if !asked.gzip {
+        mark(response.headers_mut(), tag(""));
+        return response;
+    }
+    let (request, answer) = response.into_parts();
+    let (head, body) = answer.into_parts();
+    match body.try_into_bytes() {
+        Ok(plain) if plain.len() >= GZIP_FROM_BYTES => {
+            let mut zipped = head.set_body(gzipped(request.path(), &plain)).map_into_boxed_body();
+            zipped.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            mark(zipped.headers_mut(), tag("-gz"));
+            ServiceResponse::new(request, zipped).map_into_right_body()
+        }
+        Ok(plain) => {
+            let mut plain = head.set_body(plain).map_into_boxed_body();
+            mark(plain.headers_mut(), tag(""));
+            ServiceResponse::new(request, plain).map_into_right_body()
+        }
+        Err(body) => {
+            let mut as_it_was = ServiceResponse::new(request, head.set_body(body));
+            mark(as_it_was.headers_mut(), tag(""));
+            as_it_was
+        }
+    }
 }
 
 static HOOK: Once = Once::new();
@@ -777,6 +859,19 @@ pub mod tests {
         }
         s.record(Kind::Pages, Duration::from_millis(3), StatusCode::INTERNAL_SERVER_ERROR, 1);
         assert!(crate::text::render(&card(&s)).contains("look at the journal"));
+    }
+
+    #[test]
+    fn gzip_is_the_standard_format() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926, "the CRC-32 check value");
+        let text = "body { color: red }\n".repeat(200);
+        let zipped = gzip(text.as_bytes());
+        assert_eq!(zipped.get(..4), Some(&[0x1f, 0x8b, 8, 0][..]));
+        let tail = zipped.get(zipped.len() - 8..).unwrap_or_default();
+        assert_eq!(tail.get(..4), Some(&crc32(text.as_bytes()).to_le_bytes()[..]));
+        assert_eq!(tail.get(4..), Some(&u32::try_from(text.len()).unwrap_or(0).to_le_bytes()[..]));
+        let inner = zipped.get(10..zipped.len() - 8).and_then(|d| miniz_oxide::inflate::decompress_to_vec(d).ok());
+        assert_eq!(inner.as_deref(), Some(text.as_bytes()));
     }
 
     #[test]
