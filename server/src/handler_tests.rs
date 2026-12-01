@@ -152,7 +152,7 @@ fn a_page_without_a_login_goes_to_the_login_page_with_every_hardening_header() {
         let app = init_service(app(wick, REQUEST_LIMIT)).await;
         let answer = call_service(&app, get("/c/system").to_request()).await;
         assert_eq!(answer.status(), StatusCode::SEE_OTHER);
-        assert_eq!(answer.headers().get("location").and_then(|v| v.to_str().ok()), Some("/login"));
+        assert_eq!(answer.headers().get("location").and_then(|v| v.to_str().ok()), Some("/login?next=/c/system"));
         for header in ["content-security-policy", "x-frame-options", "x-content-type-options", "cache-control"] {
             assert!(answer.headers().get(header).is_some(), "{header}");
         }

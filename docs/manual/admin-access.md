@@ -80,7 +80,9 @@ the list of your SSH keys, and whether a password still opens it.
   example from `tailscale cert`). Otherwise, at its first start with TLS,
   it makes a P-256 key from the operating system's random source and a
   self-signed certificate for the listen addresses and `hostnames`, kept in
-  `/var/lib/wick/tls/` (`key.pem` readable by wickd's user only). A browser
+  `/var/lib/wick/tls/` (`key.pem` readable by wickd's user only), valid
+  for ten years from that day and for a web server only (not a CA: a
+  copied key cannot sign other certificates). A browser
   warns about a self-signed certificate the first time: compare the
   SHA-256 fingerprint it shows with the one wickd prints at start and
   writes in the journal. Over TLS the Origin must be `https://`, and every
@@ -301,8 +303,11 @@ came from:
   0600), use it at once, and end every other login.
 - **Make a token**: check your password, make 32 random bytes, hash them,
   add `{"name", "id", "hash", "scope", "created"}` to `mcp_tokens` in
-  `wickd.json`, use it at once, and show the token once.
-- **Revoke**: remove that token from `mcp_tokens` and from memory.
+  `wickd.json`, use it at once, and show the token once. When the form says
+  the token may see who is at home (`people` on), its name goes into
+  `people_tokens` too: only such a token is shown the Devices and Usage
+  pages (A99, D-10).
+- **Revoke**: remove that token from `mcp_tokens`, `people_tokens` and memory.
 - **Sign out everywhere**: end every login, this browser's too.
 
 On the router itself, `wickd password` sets the password and

@@ -267,7 +267,8 @@ the default; `"on"` and `"off"` also work). It uses the owner's certificate when
 `tls_certificate` and `tls_key` name PEM files (for example from `tailscale cert`);
 otherwise, at its first start, it makes a P-256 key and a self-signed certificate for
 the listen addresses and `hostnames`, in `/var/lib/wick/tls/` (`key.pem` owner-only),
-and uses them from then on. The browser
+and uses them from then on. The certificate is valid for ten years from that day, for a
+web server only (not a CA). Remove both files to have a new one made. The browser
 warns about a self-signed certificate the first time: compare the SHA-256 fingerprint it
 shows with the one wickd prints at start (and writes in the journal). Over TLS the
 session cookie is `__Host-wick_session` (`Secure`), the Origin must be `https://`, and
@@ -315,6 +316,7 @@ the rest by hand (and keep the file `chmod 600`).
 | `hostnames` | Names browsers may use for the router; any other Host is refused. |
 | `admin_password_hash` | Written by `wickd password`. |
 | `mcp_tokens` | Named agent tokens (the Admin access page lists, makes and revokes them; `wickd token --name` adds one): each its name, first characters, Argon2id hash, scope and when it was made. The scope is what it may do: `read` (look, and the read-only auto check `check`; the default), `plan` (look, propose), `apply` (also apply, keep and undo its own changes). |
+| `people_tokens` | The tokens the owner let see who is at home: only these are shown the Devices and Usage pages (MCP `look`, `/api/jobs/…`); every such read is journaled. Set when a token is made with "may see who is at home", gone when it is revoked. Default: none. |
 | `mcp_token_hash`, `mcp_scope` | The one unnamed token older versions wrote, with its scope; it keeps working, listed as `first-token`, until revoked. |
 | `mcp_autonomy` | Plans the token may apply without the owner: `low` (default: low-impact only) or `none`. |
 | `helper` | The root helper's socket (`/run/wick/helper.sock`): wickd runs unprivileged and asks the helper for everything that needs root. `--helper` (which the units pass) wins over it. Unset: wickd does it itself (a laptop, tests). |
@@ -352,9 +354,9 @@ page:
 | `login_tries` | 5 | 3 to 100 | Wrong passwords from one address before a pause. |
 | `login_pause_seconds` | 60 | 10 to 3600 | First pause; doubles each time, up to the longest pause. |
 | `login_pause_most_seconds` | 3600 | 60 to 86400 | The longest login pause. |
-| `login_attempts_per_minute` | 20 | 3 to 600 | Password checks per minute from all addresses together. |
+| `login_attempts_per_minute` | 20 | 3 to 600 | Password checks per minute from all addresses that guessed wrong together, and as many again from addresses that have not; an address the right password came from is not held. |
 | `plan_lifetime_minutes` | 15 | 1 to 1440 | How long a shown plan may still be applied. |
-| `most_plans` | 32 | 4 to 256 | Shown plans kept for Apply. |
+| `most_plans` | 32 | 4 to 256 | Shown plans kept for Apply, per asker. |
 | `mcp_calls_per_minute` | 60 | 1 to 6000 | Agent requests per minute, for the token and for each address. |
 | `agent_apply_pause_seconds` | 300 | 0 to 86400 | After an agent's change ends, the wait before it may apply another. |
 | `most_connections` | 256 | 8 to 4096 | Connections served at once (per worker). |
@@ -367,11 +369,12 @@ page:
 | `look_cache_seconds` | 2 | 0 to 60 | How long a look is reused. |
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
-| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, lines that record no change are not written when the journal is full. |
+| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking are counted, not written, lines about logins and tokens may use half a file more, and changes a whole file more. |
 | `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the status page. |
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
 | `login_lines_shown` | 10 | 0 to 100 | Login lines on the Admin access page. |
+| `auto_check_spacing_seconds` | 60 | 5 to 3600 | An auto check asked for (button, agent, monitor) this soon after the last one answers with its report; nothing runs again. |
 | `graphs_reload_seconds` | 10 | 2 to 20 | How often the live speed page (`/graphs`) reads again; the page also offers 3, 5, 10, 20 s and a pause. |
 
 The root helper's own limits are not in `wickd.json` (wick could change that file, and a
@@ -388,7 +391,8 @@ start; the ` #<64 hex>` at the end of each line), so a copy edited by someone wh
 read the key does not verify; the System page says whether the chain is whole and shows
 its newest hash. Lines written before the key existed are kept as
 `journal.before-key.log`. A flood of lines that record no change (wrong passwords, agent
-calls) cannot push out what changed: see `journal_keep_days`. wickd also keeps
+calls) cannot push out what changed, and the journal never grows past twice its files: see
+`journal_keep_days`. wickd also keeps
 `schedule-approvals.json` there: what each timetable line was approved to run.
 
 ## The gates

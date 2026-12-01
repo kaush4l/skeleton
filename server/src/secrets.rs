@@ -117,6 +117,31 @@ pub fn keyed_chain(key: [u8; JOURNAL_KEY_BYTES]) -> Chain {
     })
 }
 
+/// How many bytes a [`proof`] and its key hold (256 bits).
+pub const PROOF_BYTES: usize = 32;
+
+/// A fresh random key for [`proof`]s, made at start and never written down.
+pub fn proof_key() -> Result<[u8; PROOF_BYTES], String> {
+    let mut key = [0u8; PROOF_BYTES];
+    key.copy_from_slice(&random_bytes(PROOF_BYTES)?);
+    Ok(key)
+}
+
+/// A proof that a token was checked against its Argon2 hash once
+/// (black-box H1): BLAKE2b-256 in its keyed mode of the token, keyed with
+/// [`proof_key`]. The next call with the same token is checked against the
+/// proof, with no 19 MiB Argon2 run. Someone who reads wickd's memory finds
+/// a keyed hash of 256 random bits: no way back to the token. (Argon2 is
+/// for secrets a person chose, which can be guessed; a token cannot be.)
+pub fn proof(key: &[u8; PROOF_BYTES], token: &str) -> [u8; PROOF_BYTES] {
+    let mut out = [0u8; PROOF_BYTES];
+    if let Ok(mut mac) = Blake2bMac::<U32>::new_from_slice(key) {
+        blake2::digest::Update::update(&mut mac, token.as_bytes());
+        out.copy_from_slice(&mac.finalize_fixed());
+    }
+    out
+}
+
 /// Do two secrets match? Every byte is compared, whatever the first
 /// difference; only the length (which is not secret) can end it early.
 /// The comparison is the `subtle` crate's, not a loop of our own: a

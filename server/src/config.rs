@@ -108,7 +108,7 @@ pub const LOGIN_PAUSE_MOST: Parameter = Parameter {
 pub const LOGIN_ATTEMPTS_ALL: Parameter = Parameter {
     key: "login_attempts_per_minute",
     label: "Login attempts per minute, from everywhere",
-    help: "How many password checks wickd does in a minute, from all addresses together. More wait for the next minute, so a crowd of addresses cannot guess faster than one.",
+    help: "How many password checks wickd does in a minute for all addresses that guessed wrong, together, and as many again for addresses that have not. More wait for the next minute, so a crowd of addresses cannot guess faster than one, and a guesser cannot keep the owner out: an address the right password came from is not held by either.",
     unit: "attempts",
     default: 20,
     min: 3,
@@ -128,7 +128,7 @@ pub const PLAN_LIFETIME: Parameter = Parameter {
 pub const MOST_PLANS: Parameter = Parameter {
     key: "most_plans",
     label: "Most plans kept",
-    help: "How many shown plans are kept for Apply; the oldest is forgotten first.",
+    help: "How many shown plans each asker (the owner, each agent token) keeps for Apply. A newer plan for the same job replaces that asker's older one; past this number the asker's own oldest is forgotten first.",
     unit: "plans",
     default: 32,
     min: 4,
@@ -330,6 +330,17 @@ pub const ANSWER_TIMES_KEPT: Parameter = Parameter {
     max: 10_000,
 };
 
+/// The least time between two auto checks, however started.
+pub const AUTO_CHECK_SPACING: Parameter = Parameter {
+    key: "auto_check_spacing_seconds",
+    label: "Auto checks at least this far apart",
+    help: "An auto check asked for (the Status page's button, an agent's check, the monitor) within this many seconds of the last one's end answers with that one's report: nothing runs again and no journal line is written. Only one runs at a time.",
+    unit: "seconds",
+    default: 60,
+    min: 5,
+    max: 3_600,
+};
+
 /// Every server parameter.
 pub const PARAMETERS: &[Parameter] = &[
     KEEP_WINDOW,
@@ -369,6 +380,7 @@ pub const PARAMETERS: &[Parameter] = &[
     STOP_WAIT,
     BLOCKING_THREADS,
     ANSWER_TIMES_KEPT,
+    AUTO_CHECK_SPACING,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).
@@ -491,6 +503,12 @@ pub struct Config {
     pub mcp_tokens: Vec<TokenEntry>,
     #[serde(default)]
     pub mcp_autonomy: Autonomy,
+    /// The tokens the owner let see who is at home: the device list and
+    /// each device's usage (decision A99, docs/standard.md D-10). Set when
+    /// a token is made, gone when it is revoked; any other token is
+    /// refused those pages.
+    #[serde(default)]
+    pub people_tokens: Vec<String>,
     /// The owner's word that another firewall guards this router, so apply
     /// mode may run high-impact plans while wick's gatekeeper is not
     /// running (docs/judging WB2-01). Owner-only: no agent writes this
@@ -544,6 +562,7 @@ impl Default for Config {
             mcp_scope: Scope::default(),
             mcp_tokens: Vec::new(),
             mcp_autonomy: Autonomy::default(),
+            people_tokens: Vec::new(),
             without_wicks_firewall: false,
             helper: None,
             tls: crate::tls::Tls::default(),
@@ -595,6 +614,12 @@ impl Config {
     pub fn get(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
     }
+}
+
+/// The tokens the owner let see who is at home ([`Config::people_tokens`]),
+/// read from `wickd.json` now; none when it cannot be read.
+pub fn people_tokens(folder: &Path) -> Vec<String> {
+    Config::load(folder).map(|c| c.people_tokens).unwrap_or_default()
 }
 
 /// Set one top-level key of `wickd.json` (creating the file if needed),

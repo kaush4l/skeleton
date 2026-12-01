@@ -158,6 +158,12 @@ way.
   0 (nothing wrong found), 1 (a problem found) or 2 (it could not run).
 - **An agent** runs it with the MCP tool `check` (read scope).
 
+Inside wickd one check runs at a time, and a check asked for within
+`auto_check_spacing_seconds` (60 s; 5 to 3600) of the last one's end, by
+any of the first, second or fourth, answers with that one's report: nothing
+runs again and no journal line is written. So pressing the button 200 times
+runs one check.
+
 It sends one ping to the next router and one name lookup, and changes
 nothing. Inside wickd, what it found goes to the journal (one line: the
 summary and every finding that is not fine) and to the Status page (the

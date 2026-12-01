@@ -1144,17 +1144,6 @@ async fn change_page(wick: &web::Data<Wick>, req: &HttpRequest, plan: &str) -> H
     render_asked(wick, asked, &title, here, body).await
 }
 
-/// The form a job would show once these settings (a plan's settings file)
-/// were kept: a fresh copy of the job, loaded with them. Only for showing
-/// what changes; nothing is saved. The plan page reads
-/// `Lifecycle::setting_changes` instead; only `mcp.rs` still calls this,
-/// and it goes when that does (UI-9, the door lane).
-pub fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
-    let mut fresh = registry::built().into_iter().find(|c| c.about().id == job)?;
-    fresh.load(settings).ok()?;
-    Some(fresh.fields())
-}
-
 async fn apply(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<String>, form: Form) -> HttpResponse {
     act(&req, &wick, &form, Step::Apply(plan.into_inner())).await
 }
