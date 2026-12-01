@@ -78,6 +78,8 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `nmcli-device-wlx020000000a90.txt` | `nmcli -t -f GENERAL.STATE,...,DHCP4 device show wlx020000000a90`, written from the real address, route and DNS fixtures |
 | `nmcli-guest-a9000.txt` | the uplink profile's plain fields (`nmcli -t -f connection.id,...,ipv4.dns connection show guest-a9000`); no secret |
 | `nmcli-guest-a9000-metric.txt` | the uplink profile's route cost (`ipv4.route-metric:-1`, NetworkManager's default) |
+| `iw-phy-de.txt` | `iw phy` for a made-up radio set to Germany (wireless-network tests, NET-14): channels 12 and 13 allowed, 144 and 149 to 165 disabled, radar channels with iw's `DFS state` and `DFS CAC time` lines (60 s, and 600 s on 120 to 128). Not a real radio's values, and not taken from the regulatory database |
+| `iw-reg-de.txt` | `iw reg get` with the kernel set to `DE: DFS-ETSI` (made up in iw's shape; wick reads only the country line) |
 | `nmcli-wick-lan-more.txt` | the home profile with spanning tree and IPv6 fields (`bridge.stp:yes`, `ipv6.method:disabled`) |
 | `od-random.txt` | 32 fixed "random" bytes from `od -A n -t x1 -N 32 /dev/urandom`, so tests can check what is made from them; never for a real machine |
 | `od-random-64.txt` | 64 fixed "random" bytes from `od -A n -t x1 -N 64 /dev/urandom` (a new tunnel end's key and pre-shared key), so tests can check what is made from them; never for a real machine |

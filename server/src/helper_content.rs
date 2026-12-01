@@ -15,12 +15,12 @@
 //! | File | What it may hold |
 //! |---|---|
 //! | systemd units (`/etc/systemd/system/`) | only the keys the schedules way writes; `Unit=` names the timer's own service; the one program leaves a note file the way declared; no `%` |
-//! | dnsmasq files | no option that runs a program, reads more settings, changes dnsmasq's user, writes a log, pid or dump file, or serves files (TFTP); an option that names a file names one in wick's own folders |
+//! | dnsmasq files | no option that runs a program, reads more settings, changes dnsmasq's user, writes a log, pid or dump file, or serves files (TFTP); an option that names a file names one in wick's own dnsmasq folders (whole path parts; never the helper's own) |
 //! | sysctl files | network keys (`net.`) only |
 //! | SSH's drop-in (`/etc/ssh/sshd_config.d/`) | exactly the lines the admin access job writes |
 //! | SSH key files (`/etc/ssh/wick-keys/<name>`) | plain public keys, and only for a person's account: never root or a system account |
 //! | rsyslog files | one forwarding action a line, nothing else |
-//! | hostapd files | no option that names a file, certificate, key or script; its control socket only in `/run/hostapd`, for root's group |
+//! | hostapd files | only the options the wireless way writes (none names a file, certificate, key or script); its control socket only in `/run/hostapd`, for root's group |
 //! | nftables files | no `include` (nft would read, and quote, any file) |
 //!
 //! And for programs ([`command_problem`]): an upgrade (`apt-get install
@@ -222,9 +222,20 @@ const DNSMASQ_NEVER: &[&str] = &[
 const DNSMASQ_FILES: &[&str] =
     &["dhcp-leasefile", "dhcp-hostsfile", "dhcp-hostsdir", "hostsdir", "addn-hosts", "dhcp-optsfile", "dhcp-optsdir", "resolv-file"];
 
-/// Where wick keeps the files dnsmasq reads (`/etc/wick/...`,
-/// `/etc/wick-dnsmasq/...`, `/var/lib/wick-dnsmasq/...`).
-const WICKS_FOLDERS: &[&str] = &["/etc/wick", "/var/lib/wick"];
+/// The folders where wick keeps the files dnsmasq reads and writes, matched
+/// by whole path parts (`/var/lib/wick-helper` is not inside
+/// `/var/lib/wick`). Not `/etc/wick` itself, where wickd's settings are,
+/// and never the helper's own state folder, `/var/lib/wick-helper`
+/// (round-4 SEC-5: a lease file there would overwrite root's journal).
+const WICKS_FOLDERS: &[&str] = &["/etc/wick/dnsmasq", "/etc/wick-dnsmasq", "/var/lib/wick-dnsmasq"];
+
+/// Is `value` a path inside one of [`WICKS_FOLDERS`], part by part, with
+/// no `..` anywhere?
+fn in_wicks_folders(value: &str) -> bool {
+    let path = std::path::Path::new(value);
+    let climbs = path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir));
+    !climbs && WICKS_FOLDERS.iter().any(|folder| path.starts_with(folder) && path != std::path::Path::new(folder))
+}
 
 fn dnsmasq_problem(content: &str) -> Option<String> {
     if continued(content) {
@@ -235,8 +246,7 @@ fn dnsmasq_problem(content: &str) -> Option<String> {
         if DNSMASQ_NEVER.contains(&key.as_str()) || key.starts_with("tftp") {
             return Some(format!("it may not hold \"{}\": dnsmasq would run, read or write something wick never writes.", short(&key)));
         }
-        let in_wicks_folders = WICKS_FOLDERS.iter().any(|f| value.starts_with(f)) && !value.contains("..");
-        if DNSMASQ_FILES.contains(&key.as_str()) && !in_wicks_folders {
+        if DNSMASQ_FILES.contains(&key.as_str()) && !in_wicks_folders(&value) {
             return Some(format!("\"{}\" may name a file in wick's own folders only.", short(&key)));
         }
     }
@@ -294,12 +304,73 @@ fn rsyslog_problem(content: &str) -> Option<String> {
         .map(|_| "an rsyslog file may only forward the log (one omfwd action a line), never load a module or run a program.".into())
 }
 
-/// hostapd options that name a file, certificate, key or script; wick's
-/// own lines never do.
-fn hostapd_names_a_file(key: &str) -> bool {
-    ["_file", "_cert", "_cert2", "_script"].iter().any(|end| key.ends_with(end))
-        || ["private_key", "private_key2", "radius_server_clients", "ca_cert", "server_cert"].contains(&key)
-}
+/// The options the wireless network's hostapd way writes
+/// (`jobs/wireless_network/hostapd.rs`, `hostapd_file`), and nothing else:
+/// hostapd has many options that read a file (`ap_settings`, `extra_cred`,
+/// `ocsp_stapling_response`, `hs20_icon`, `eap_sim_db`, every `*_file`),
+/// so a list of what to refuse keeps missing some (round-4 SEC-6). None of
+/// these names a file, certificate, key or script. A test writes the
+/// way's files and checks each passes.
+const HOSTAPD_KEYS: &[&str] = &[
+    "acct_server_addr",
+    "acct_server_port",
+    "acct_server_shared_secret",
+    "ap_isolate",
+    "auth_algs",
+    "auth_server_addr",
+    "auth_server_port",
+    "auth_server_shared_secret",
+    "beacon_int",
+    "bridge",
+    "bss",
+    "bss_transition",
+    "bssid",
+    "channel",
+    "country_code",
+    "ctrl_interface",
+    "ctrl_interface_group",
+    "driver",
+    "dtim_period",
+    "ft_over_ds",
+    "ft_psk_generate_local",
+    "he_default_pe_duration",
+    "he_oper_centr_freq_seg0_idx",
+    "he_oper_chwidth",
+    "he_rts_threshold",
+    "he_su_beamformee",
+    "he_su_beamformer",
+    "ht_capab",
+    "hw_mode",
+    "ieee80211ac",
+    "ieee80211ax",
+    "ieee80211d",
+    "ieee80211h",
+    "ieee80211n",
+    "ieee80211w",
+    "ieee8021x",
+    "ignore_broadcast_ssid",
+    "interface",
+    "max_num_sta",
+    "mobility_domain",
+    "nas_identifier",
+    "own_ip_addr",
+    "rrm_neighbor_report",
+    "rsn_pairwise",
+    "sae_pwe",
+    "sae_require_mfp",
+    "ssid",
+    "transition_disable",
+    "uapsd_advertisement_enabled",
+    "utf8_ssid",
+    "vht_capab",
+    "vht_oper_centr_freq_seg0_idx",
+    "vht_oper_chwidth",
+    "wmm_enabled",
+    "wpa",
+    "wpa_disable_eapol_key_retries",
+    "wpa_key_mgmt",
+    "wpa_passphrase",
+];
 
 /// Where hostapd's control socket lives, and the group that may use it
 /// (wick writes `/run/hostapd` and root's group 0).
@@ -308,8 +379,8 @@ const HOSTAPD_SOCKETS: (&str, &str) = ("/run/hostapd", "0");
 fn hostapd_problem(content: &str) -> Option<String> {
     for line in lines_of(content, &['#']) {
         let (key, value) = key_and_value(line);
-        if hostapd_names_a_file(&key) {
-            return Some(format!("it may not hold \"{}\": hostapd would read a file wick never writes.", short(&key)));
+        if !HOSTAPD_KEYS.contains(&key.as_str()) {
+            return Some(format!("it may not hold \"{}\": wick never writes that hostapd option.", short(&key)));
         }
         let socket =
             (key == "ctrl_interface" && value != HOSTAPD_SOCKETS.0) || (key == "ctrl_interface_group" && value != HOSTAPD_SOCKETS.1);
@@ -393,6 +464,25 @@ mod tests {
         }
     }
 
+    /// Round-4 SEC-5: a folder is matched by whole path parts, so the
+    /// helper's own state folder and wickd's settings are never "wick's
+    /// folders" for dnsmasq.
+    #[test]
+    fn a_dnsmasq_file_cannot_name_the_helpers_journal_or_wickds_settings() {
+        let file = "/etc/NetworkManager/dnsmasq-shared.d/wick.conf";
+        for bad in [
+            "dhcp-leasefile=/var/lib/wick-helper/journal.log\n",
+            "addn-hosts=/var/lib/wick-helper/journal.key\n",
+            "dhcp-leasefile=/etc/wick/wickd.json\n",
+            "addn-hosts=/var/lib/wick/journal.log\n",
+            "hostsdir=/etc/wick/dnsmasq/./../x\n",
+            "hostsdir=/etc/wick/dnsmasq\n",
+        ] {
+            assert!(refused(file, bad), "{bad:?}");
+        }
+        assert!(!refused(file, "dhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-hostsdir=/etc/wick/dnsmasq/dhcp-hosts.d\n"));
+    }
+
     #[test]
     fn a_sysctl_file_sets_network_keys_only() {
         assert!(!refused("/etc/sysctl.d/90-wick.conf", "net.ipv4.ip_forward=1\n"));
@@ -451,9 +541,47 @@ mod tests {
             "ctrl_interface=/var/lib/wick\n",
             "ctrl_interface_group=wick\n",
             "radius_server_clients=/etc/shadow\n",
+            "ap_settings=/etc/shadow\n",
+            "extra_cred=/etc/shadow\n",
+            "ocsp_stapling_response=/etc/shadow\n",
+            "hs20_icon=32:32:eng:image/png:icon:/etc/shadow\n",
+            "eap_sim_db=unix:/tmp/hlr_auc_gw.sock\n",
         ] {
             assert!(refused(file, bad), "{bad:?}");
         }
+    }
+
+    /// Round-4 SEC-6: the hostapd check is a list of the options the
+    /// wireless way writes, so every file that way writes passes it.
+    #[test]
+    fn every_hostapd_file_the_wireless_way_writes_passes_the_helpers_check() {
+        use wick_router::machine::Machine;
+        let board = wick_router::simulated::Simulated::new();
+        let mut concept = wick_router::jobs::wireless_network::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        let typed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let cases: [&[(&str, &str)]; 5] = [
+            &[("name", "Home")],
+            &[("security", "wpa3")],
+            &[("security", "wpa2-wpa3"), ("channel", "36"), ("fast_roaming", "on")],
+            &[("band", "2.4"), ("channel", "6"), ("width", "20")],
+            &[("guest_on", "on"), ("guest_name", "Wick Guest"), ("guest_password", "visitors-welcome")],
+        ];
+        let mut written = 0;
+        for case in cases {
+            let proposal = concept.propose(&typed(case));
+            for command in proposal.plan().steps.iter().flat_map(|s| &s.commands) {
+                if let Command::WriteFile { path, content, .. } = command {
+                    if path.starts_with("/etc/hostapd/") {
+                        written += 1;
+                        assert_eq!(content_problem(&hostapd::WAY, path, content, &people()), None, "{case:?}");
+                    }
+                }
+            }
+        }
+        assert!(written >= 4, "the cases wrote {written} hostapd files");
     }
 
     #[test]

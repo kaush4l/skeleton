@@ -80,6 +80,73 @@ pub const READ_RADIOS: Allow = Allow::Program { program: "iw", args: &["phy"] };
 pub fn radios() -> Look {
     Look::command("iw", &["phy"])
 }
+
+pub const READ_REGULATORY: Allow = Allow::Program { program: "iw", args: &["reg", "get"] };
+
+/// `iw reg get`: the country whose radio rules the kernel follows, and the
+/// country of each radio that keeps its own (a "self-managed" one).
+pub fn regulatory() -> Look {
+    Look::command("iw", &["reg", "get"])
+}
+
+/// One country line of `iw reg get`: whose rules apply, for every radio
+/// (`phy: None`, the `global` block) or for one radio that keeps its own.
+///
+/// ```text
+/// global
+/// country DE: DFS-ETSI
+///     (2400 - 2483 @ 40), (N/A, 20), (N/A)
+///
+/// phy#0 (self-managed)
+/// country US: DFS-FCC
+/// ```
+///
+/// The ranges under each line are the kernel's regulatory database; wick
+/// does not read them: each radio's own list (`iw phy`) already says, per
+/// channel, what that country allows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Regulatory {
+    /// `None` for the `global` block; `phy0` for a radio's own block.
+    pub phy: Option<String>,
+    /// The radio decides its country itself (its firmware or driver), so
+    /// a country set from outside may not change it.
+    pub self_managed: bool,
+    /// Two letters (ISO 3166-1 alpha-2), or `00` for the world rules.
+    pub country: String,
+    /// The radar rules the country follows (`DFS-FCC`, `DFS-ETSI`,
+    /// `DFS-JP`), if named.
+    pub radar_rules: Option<String>,
+}
+
+/// Read `iw reg get`. Lines it does not know are skipped.
+pub fn parse_regulatory(text: &str) -> Vec<Regulatory> {
+    let mut found = Vec::new();
+    let (mut phy, mut self_managed) = (None, false);
+    for line in text.lines().map(str::trim) {
+        if line == "global" {
+            (phy, self_managed) = (None, false);
+        } else if let Some(rest) = line.strip_prefix("phy#") {
+            let number = rest.split_whitespace().next().unwrap_or_default();
+            (phy, self_managed) = (Some(format!("phy{number}")), rest.contains("self-managed"));
+        } else if let Some(rest) = line.strip_prefix("country ") {
+            let (country, rules) = rest.split_once(':').unwrap_or((rest, ""));
+            let rules = rules.trim();
+            found.push(Regulatory {
+                phy: phy.clone(),
+                self_managed,
+                country: country.trim().to_string(),
+                radar_rules: (!rules.is_empty() && rules != "DFS-UNSET").then(|| rules.to_string()),
+            });
+        }
+    }
+    found
+}
+
+/// The country a radio follows: its own block when it keeps one, else the
+/// global one.
+pub fn country_of<'a>(list: &'a [Regulatory], phy: &str) -> Option<&'a Regulatory> {
+    list.iter().find(|r| r.phy.as_deref() == Some(phy)).or_else(|| list.iter().find(|r| r.phy.is_none()))
+}
 pub const READ_STATIONS: Allow = Allow::Program { program: "iw", args: &["dev", "*", "station", "dump"] };
 
 /// `iw dev`: every Wi-Fi interface.
@@ -265,6 +332,31 @@ pub struct RadioRules {
     /// It can listen to other networks while it is an access point
     /// (`Device supports AP scan.`).
     pub scans_as_access_point: bool,
+    /// hostapd can run WPA3's handshake (SAE) itself: the driver hands it
+    /// the authentication frames (`Device supports SAE with AUTHENTICATE
+    /// command`, nl80211's `NL80211_FEATURE_SAE`).
+    pub sae_by_host: bool,
+    /// The radio's firmware runs SAE for an access point itself
+    /// (`[ SAE_OFFLOAD_AP ]` among its extended features).
+    pub sae_offload_ap: bool,
+    /// iw printed the radio's extended features at all (`Supported
+    /// extended features:`; an older iw does not), so a missing
+    /// `SAE_OFFLOAD_AP` there means the radio lacks it.
+    pub lists_extended_features: bool,
+}
+
+/// Whether WPA3's handshake (SAE) can run on a radio that is an access
+/// point, as `iw phy` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sae {
+    /// hostapd runs it (a radio whose driver hands it the frames).
+    ByHostapd,
+    /// The radio's firmware runs it.
+    ByFirmware,
+    /// Neither: iw lists the radio's features and names neither.
+    No,
+    /// iw does not list the radio's extended features, so nothing says.
+    NotKnown,
 }
 
 /// What a radio can do on one band, as `iw phy` lists it.
@@ -304,6 +396,11 @@ pub struct ChannelRule {
     pub radar: bool,
     /// The most the radio may send with here (`(24.0 dBm)`), in mBm.
     pub most_power_mbm: Option<i32>,
+    /// On a radar channel, how long the radio must listen before it may
+    /// send (`DFS CAC time: 600000 ms` under the channel), in ms, when iw
+    /// prints it. Some countries ask for ten minutes on the weather radar
+    /// channels (ETSI EN 301 893, section 4.2.6).
+    pub radar_wait_ms: Option<u32>,
 }
 
 impl RadioRules {
@@ -318,6 +415,16 @@ impl RadioRules {
     pub fn abilities(&self, five_ghz: bool) -> Option<&BandAbilities> {
         let band = |mhz: u32| if five_ghz { (BAND_5_LOWEST_MHZ..BAND_6_LOWEST_MHZ).contains(&mhz) } else { mhz < BAND_5_LOWEST_MHZ };
         self.bands.iter().find(|b| band(b.lowest_mhz))
+    }
+
+    /// Can WPA3's handshake (SAE) run on it as an access point?
+    pub fn sae(&self) -> Sae {
+        match (self.sae_by_host, self.sae_offload_ap, self.lists_extended_features) {
+            (true, _, _) => Sae::ByHostapd,
+            (false, true, _) => Sae::ByFirmware,
+            (false, false, true) => Sae::No,
+            (false, false, false) => Sae::NotKnown,
+        }
     }
 
     /// Can it be a mesh point (802.11s)?
@@ -383,6 +490,17 @@ pub fn parse_radios(text: &str) -> Vec<RadioRules> {
             }
         } else if line == "Device supports AP scan." {
             radio.scans_as_access_point = true;
+        } else if line == "Device supports SAE with AUTHENTICATE command" {
+            radio.sae_by_host = true;
+        } else if line == "Supported extended features:" {
+            radio.lists_extended_features = true;
+        } else if line.starts_with("* [ SAE_OFFLOAD_AP ]") {
+            radio.sae_offload_ap = true;
+        }
+        if let Some(wait) = line.strip_prefix("DFS CAC time:") {
+            if let Some(channel) = radio.channels.last_mut() {
+                channel.radar_wait_ms = first_number(wait);
+            }
         }
         if let Some(channel) = line.strip_prefix("* ").and_then(read_channel_rule) {
             if let Some(band) = radio.bands.last_mut() {
@@ -431,6 +549,7 @@ fn read_channel_rule(line: &str) -> Option<ChannelRule> {
         no_ir: has("no IR") || has("passive scan"),
         radar: has("radar detection"),
         most_power_mbm,
+        radar_wait_ms: None,
     })
 }
 
@@ -981,6 +1100,40 @@ mod tests {
     use crate::programs::fixture;
 
     #[test]
+    fn the_country_each_radio_follows_comes_from_iw_reg_get() {
+        let board = parse_regulatory(&fixture("iw-reg.txt"));
+        let global = Regulatory { phy: None, self_managed: false, country: "US".into(), radar_rules: Some("DFS-FCC".into()) };
+        let own = Regulatory { phy: Some("phy0".into()), self_managed: true, ..global.clone() };
+        assert_eq!(board, [global.clone(), own.clone()]);
+        assert_eq!(country_of(&board, "phy0"), Some(&own), "a self-managed radio keeps its own");
+        assert_eq!(country_of(&board, "phy1"), Some(&global), "the others follow the kernel's");
+        let germany = parse_regulatory(&fixture("iw-reg-de.txt"));
+        assert_eq!(germany.first().map(|r| (r.country.as_str(), r.radar_rules.as_deref())), Some(("DE", Some("DFS-ETSI"))));
+    }
+
+    #[test]
+    fn whether_hostapd_can_run_wpa3_is_read_from_iw_phy() {
+        let board = parse_radios(&fixture("iw-phy.txt"));
+        let sae = |phy: &str| board.iter().find(|r| r.phy == phy).map(RadioRules::sae);
+        assert_eq!(sae("phy0"), Some(Sae::ByHostapd), "the board's access point radio lists the AUTHENTICATE line");
+        let without = parse_radios(&fixture("iw-phy.txt").replace("\tDevice supports SAE with AUTHENTICATE command\n", ""));
+        assert_eq!(without.iter().find(|r| r.phy == "phy0").map(RadioRules::sae), Some(Sae::No), "the extended features are listed");
+        let old_iw = parse_radios("Wiphy phy0\n\tSupported interface modes:\n\t\t * AP\n");
+        assert_eq!(old_iw.first().map(RadioRules::sae), Some(Sae::NotKnown));
+    }
+
+    #[test]
+    fn a_radar_channels_wait_is_read_where_iw_prints_it() {
+        let germany = parse_radios(&fixture("iw-phy-de.txt"));
+        let radio = germany.first().cloned().unwrap_or_default();
+        let wait = |channel: u32| radio.channel(channel, true).and_then(|c| c.radar_wait_ms);
+        assert_eq!((wait(52), wait(124), wait(36)), (Some(60_000), Some(600_000), None));
+        assert_eq!(radio.channel(13, false).map(|c| c.disabled), Some(false), "13 is allowed in this country");
+        let board = parse_radios(&fixture("iw-phy.txt"));
+        assert!(board.iter().flat_map(|r| &r.channels).all(|c| c.radar_wait_ms.is_none()), "the board's iw prints no wait");
+    }
+
+    #[test]
     fn the_board_has_one_access_point_and_one_uplink_radio() {
         let radios = parse_devices(&fixture("iw-dev.txt"));
         assert_eq!(radios.len(), 2);
@@ -1057,7 +1210,7 @@ mod tests {
     fn older_iw_writes_whole_megahertz_and_passive_scan() {
         let radios = parse_radios("Wiphy phy1\n\t\t\t* 5260 MHz [52] (20.0 dBm) (passive scan, radar detection)\n");
         let expected =
-            ChannelRule { number: 52, frequency_mhz: 5260, disabled: false, no_ir: true, radar: true, most_power_mbm: Some(2000) };
+            ChannelRule { number: 52, frequency_mhz: 5260, no_ir: true, radar: true, most_power_mbm: Some(2000), ..ChannelRule::default() };
         assert_eq!(radios[0].channels, [expected]);
     }
 

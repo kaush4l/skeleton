@@ -442,6 +442,7 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **shared mode** | NetworkManager `ipv4.method shared` | NetworkManager lends addresses on a network and shares the uplink's address with it, with its own firewall table (`nm-shared-<bridge>`). |
 | **flashing** | writing firmware | Replacing the software a router starts from with another, through its upgrade page or its recovery (`docs/learn/flashing.md`). |
 
+<<<<<<< HEAD
 ## Words added by the door builder (wave 1, 2026-12-01)
 
 | Word | Expert term | Meaning |
@@ -450,3 +451,16 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **talk, door, change** (a journal line's kind) | log severity classes | What a journal line records: talk (an agent looked, a plan was proposed, a check ran), the door (logins, wrong passwords, tokens), a change (apply, step, keep, undo). When the journal is full, talk is only counted, the door uses half a file more, changes a whole file more (`journal::Kind`). |
 | **token proof** | keyed hash (BLAKE2b MAC) of a verified secret | What wickd keeps after a token's first right call, so the next one needs no Argon2 run; useless to anyone who reads it, gone when the token is revoked. |
 | **auto check spacing** | rate limit (debounce) | `auto_check_spacing_seconds`: a check asked for this soon after the last one answers with its report; nothing runs again. |
+=======
+## Words added by the wifi builder (wave 1, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **country** (the Wi-Fi's) | regulatory domain, ISO 3166-1 alpha-2 (`country_code`) | The country whose radio rules apply where the router stands: which channels, how loud, where to listen for radar and for how long. wick keeps no list: the radio reports them for the country it follows (`iw phy`, `iw reg get`). |
+| **radar wait** | DFS channel availability check (CAC) | How long a radio listens on a radar channel before it may send: at least 60 s, ten minutes on some channels in some countries; `iw phy` prints it as "DFS CAC time" where it can. |
+| **self-managed radio** | self-managed regulatory (`iw reg get`: `phy#0 (self-managed)`) | A radio whose own firmware or driver decides its country; a country asked from outside may not change it. |
+| **the usual three** (2.4 GHz) | non-overlapping channels 1, 6, 11 | The only three 2.4 GHz channels that do not overlap each other; the planner ranks only these, and a setting on another channel is warned about. |
+| **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
+| **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
+| **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |
+>>>>>>> dev/firmware

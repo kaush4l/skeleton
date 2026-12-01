@@ -74,10 +74,10 @@
 pub mod catalogue;
 pub mod dnsmasq_hosts;
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 pub use catalogue::{
     Kind, List, Matches, CATALOGUE, HAGEZI_DOH_URL, HAGEZI_FAKE_URL, HAGEZI_GAMBLING_MINI_URL, HAGEZI_LIGHT_URL, OISD_NSFW_SMALL_URL,
@@ -97,12 +97,13 @@ pub const ABOUT: wick_core::About = wick_core::About {
     guide: include_str!("../../../../../docs/manual/blocklist.md"),
     source: file!(),
     // The exemptions are a firewall table, which the kernel forgets at a
-    // restart. wickd's boot does not load it again yet (server/src/boot.rs
-    // keeps the blocklist out of what boot puts back; asked of the server
-    // in docs/judging/swarm-shield.md): after a restart the exempt devices
-    // get the lists again (the safe side) until the next Apply, and the
-    // page says the rules are not loaded.
-    wickd: wick_core::FromWickd::NOTHING,
+    // restart: wickd loads it again from its kept file before the network
+    // comes up (round-4 S-2). Only the table file is loaded; the requests
+    // (fetch_now, use_downloaded) are never stored, so boot repeats none.
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::FirewallTable { table_file: dnsmasq_hosts::EXEMPT_TABLE.file },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const LARGEST_DOWNLOAD: Parameter = Parameter {
@@ -118,9 +119,9 @@ pub const LARGEST_DOWNLOAD: Parameter = Parameter {
 pub const MOST_LIST_TEXT: Parameter = Parameter {
     key: "most_list_text_kib",
     label: "Most list text held",
-    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory, and wickd's whole budget is 20 MB. So the default fits OISD small or Hagezi Light with the small lists; StevenBlack (2.4 MB) and Phishing Army (3.1 MB) need it raised, knowing the cost. A list you turn off has its download removed.",
+    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory and StevenBlack about 14 MB, while wickd's whole budget is 20 MB. Raise it for several big lists only knowing that cost. A list you turn off has its download removed.",
     unit: "KiB",
-    default: 2048,
+    default: 4096,
     min: 256,
     max: 65_536,
 };
@@ -138,9 +139,9 @@ pub const FETCH_TIME: Parameter = Parameter {
 pub const MOST_NAMES: Parameter = Parameter {
     key: "most_blocked_names",
     label: "Most blocked names",
-    help: "The most names the blocked list may hold. Each name costs about 47 bytes in the file dnsmasq reads (an IPv4 and an IPv6 answer), and wickd writes at most answer_limit_kib (4096 KiB unless changed) per file, so about 85,000 names fit; raise both together.",
+    help: "The most names the blocked list may hold. Each name costs about 24 bytes in each of the two files dnsmasq reads (one answers IPv4 questions, one IPv6), and wickd writes at most answer_limit_kib (4096 KiB unless changed) per file, so about 150,000 names fit: every list this page offers, on its own. Raise both together.",
     unit: "names",
-    default: 85_000,
+    default: 150_000,
     min: 1_000,
     max: 2_000_000,
 };
@@ -168,6 +169,10 @@ pub const QUERY_LINES: Parameter = Parameter {
 
 /// How many of the names turned away most the page shows.
 pub const TOP_NAMES: usize = 10;
+
+/// How many of the listed names the router keeps reachable the page names;
+/// the rest are counted (a list can hold thousands, round-4 SEC-2).
+pub const KEPT_SHOWN: usize = 20;
 
 /// Names the router itself needs, never blocked, with everything under
 /// them: its time servers and update servers (Ubuntu's), the connectivity
@@ -204,6 +209,10 @@ pub struct Settings {
     /// The name server an exempt device's questions to the router go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exempt_server: Option<Ipv4Addr>,
+    /// The name server an exempt device's IPv6 questions to the router go
+    /// to; without one, its IPv6 questions still get the lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exempt_server_ipv6: Option<Ipv6Addr>,
     /// Count the questions turned away: dnsmasq then writes every question
     /// into the system journal (privacy: the owner's choice, off at first).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -215,6 +224,10 @@ pub struct Settings {
     /// Never stored, so it is off again after Keep.
     #[serde(skip)]
     pub fetch_now: bool,
+    /// A request, not a setting: pause blocking for a few minutes, or end
+    /// a pause now. Never stored: the pause's end lives in the rules.
+    #[serde(skip)]
+    pub pause: Option<Pause>,
     /// A request, not a setting: write the blocked names from the lists
     /// downloaded last, even when the file looks the same. With
     /// `fetch_now`, it makes a refresh that schedules can drive: one line
@@ -225,6 +238,17 @@ pub struct Settings {
     #[serde(default)]
     pub tuning: Tuning,
 }
+
+/// A pause the owner asks for: blocking stops for so many minutes, or
+/// starts again now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pause {
+    For(u32),
+    Resume,
+}
+
+/// How long a pause may be, in minutes: the choices the page offers.
+pub const PAUSE_MINUTES: [u32; 3] = [5, 30, 60];
 
 /// A catalogue id. Only ids in [`CATALOGUE`] read, so a hand-edited file
 /// cannot name a list (or an address) the page does not offer.
@@ -288,8 +312,9 @@ pub struct Seen {
     /// Each catalogue list's download, by id (`None`: not fetched).
     pub fetched: Vec<(&'static str, Option<Fetched>)>,
     /// Names the lists hold that are kept reachable because the router
-    /// needs them.
+    /// needs them: the first [`KEPT_SHOWN`] in order, and how many in all.
     pub kept: Vec<String>,
+    pub kept_count: usize,
     /// The blocklist's own files could be read: only then does "no list is
     /// in use" mean anything (round-2 board, BD-05).
     pub files_read: bool,
@@ -315,6 +340,9 @@ pub struct Seen {
     pub gatekeeper_shields: Vec<String>,
     /// The exemption table is loaded.
     pub exemptions_running: bool,
+    /// When the pause in the exemption table's file ends (seconds since
+    /// 1970), if it holds one.
+    pub paused_until: Option<u64>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -380,23 +408,30 @@ impl Job for Blocklist {
                 "allow",
                 "Names to allow",
                 "allowlist (wins over every list)",
-                "One name per line. It, and every name under it, is never blocked.",
+                "One name per line. It, and every name under it, is never blocked. Changing it is high impact, so an agent's change waits for your approval.",
                 FieldKind::Lines { example: "example.com".into(), max_lines: most },
                 s.allow.iter().map(DomainName::to_string).collect::<Vec<_>>().join("\n"),
-            ),
+            )
+            // An advanced field, so a change is high impact: an agent cannot
+            // let a phishing name through by itself (round-4 SEC-1).
+            .advanced(),
             Field::new(
                 "block",
                 "Names to block",
                 "own blocklist (exact names)",
-                "One name per line, blocked whatever the lists say (unless it is also allowed).",
+                "One name per line, blocked whatever the lists say (unless it is also allowed). Changing it is high impact, so an agent's change waits for your approval.",
                 FieldKind::Lines { example: "ads.example.com".into(), max_lines: most },
                 s.block.iter().map(DomainName::to_string).collect::<Vec<_>>().join("\n"),
-            ),
+            )
+            // Blocking a name (a bank's, an account login's) cuts everyone
+            // at home off it: an agent's change waits for the owner
+            // (round-4 SEC-1).
+            .advanced(),
             Field::new(
                 "exempt",
                 "Devices that skip the blocklist",
-                "per-device exemption: their DNS to the router (UDP and TCP 53, IPv4) is sent on to the server below (dnat, table inet wick_blocklist)",
-                "One device per line, by its hardware address (02:00:00:00:00:0d). Its name questions to the router go to the server below instead, so nothing is blocked for it. Only over IPv4; its local names (printer.home.arpa) then do not answer.",
+                "per-device exemption: their DNS to the router (UDP and TCP 53) is sent on to the servers below (dnat, table inet wick_blocklist)",
+                "One device per line, by its hardware address (02:00:00:00:00:0d). Its name questions to the router go to the servers below instead, so nothing is blocked for it. Its IPv6 questions skip the lists only when an IPv6 server is named too; its local names (printer.home.arpa) then do not answer.",
                 FieldKind::Lines { example: "02:00:00:00:00:0d".into(), max_lines: most },
                 s.exempt.iter().map(Mac::to_string).collect::<Vec<_>>().join("\n"),
             ),
@@ -407,6 +442,14 @@ impl Job for Blocklist {
                 "Where a device that skips the blocklist gets its answers (9.9.9.9 is Quad9). Needed when a device is listed above.",
                 FieldKind::Text { max_len: 15 },
                 s.exempt_server.map(|a| a.to_string()).unwrap_or_default(),
+            ),
+            Field::new(
+                "exempt_server_ipv6",
+                "IPv6 name server for those devices",
+                "IPv6 address their DNS questions over IPv6 are sent to (dnat ip6)",
+                "When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists.",
+                FieldKind::Text { max_len: 39 },
+                s.exempt_server_ipv6.map(|a| a.to_string()).unwrap_or_default(),
             ),
             Field::new(
                 "count_turned_away",
@@ -423,6 +466,19 @@ impl Job for Blocklist {
                 "On (with counting on): the page lists the ten names turned away most today. Never which device asked.",
                 FieldKind::Toggle,
                 if s.top_names { "on" } else { "off" },
+            ),
+            Field::new(
+                "pause",
+                "Pause blocking",
+                "disable blocking for a while (every device's DNS to the router sent on to the server below until a time: nft meta time)",
+                "Lets every name through for a while, for a site the lists break. Every device's name questions go to the name server below instead of the router, so it must be set; local names (printer.home.arpa) do not answer meanwhile. Blocking comes back by itself. Changing it is high impact.",
+                FieldKind::Choice {
+                    options: std::iter::once(Choice::new("keep", "As it is"))
+                        .chain(PAUSE_MINUTES.iter().map(|m| Choice::new(&m.to_string(), &format!("Pause for {m} minutes"))))
+                        .chain([Choice::new("resume", "Block again now")])
+                        .collect(),
+                },
+                "keep",
             ),
             Field::new(
                 "fetch_now",
@@ -477,11 +533,27 @@ impl Job for Blocklist {
             },
             None => {}
         }
+        match changes.get("exempt_server_ipv6").map(str::trim) {
+            Some("") => s.exempt_server_ipv6 = None,
+            Some(text) => match text.parse::<Ipv6Addr>() {
+                Ok(address) => s.exempt_server_ipv6 = Some(address),
+                Err(_) => problems.push(Problem::about(
+                    "exempt_server_ipv6",
+                    format!("\"{}\" is not an IPv6 address like 2620:fe::fe.", wick_core::plan::shown(text, wick_core::plan::ECHO_MOST)),
+                )),
+            },
+            None => {}
+        }
         for (key, slot) in [("count_turned_away", &mut s.count_turned_away), ("top_names", &mut s.top_names)] {
             if let Some(value) = changes.get(key) {
                 *slot = value == "on";
             }
         }
+        s.pause = match changes.get("pause") {
+            Some("resume") => Some(Pause::Resume),
+            Some(minutes) => PAUSE_MINUTES.iter().find(|m| m.to_string() == minutes).map(|m| Pause::For(*m)),
+            None => None,
+        };
         s.fetch_now = changes.get("fetch_now") == Some("on");
         s.use_downloaded = changes.get("use_downloaded") == Some("on");
         s.tuning.apply(changes, ABOUT.parameters);
@@ -539,6 +611,18 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
         )),
         _ => {}
     }
+    if let Some(server) = s.exempt_server_ipv6.filter(|a| !usable_server_ipv6(*a)) {
+        problems.push(Problem::about(
+            "exempt_server_ipv6",
+            format!("{server} cannot answer name questions (it is no one, the router itself, a group or a link's own address)."),
+        ));
+    }
+    if matches!(s.pause, Some(Pause::For(_))) && s.exempt_server.is_none() {
+        problems.push(Problem::about(
+            "pause",
+            "Name a server under \"Name server for those devices\" first (9.9.9.9, say): while paused, every device's questions go there.",
+        ));
+    }
     if s.top_names && !s.count_turned_away {
         problems.push(Problem::about("top_names", "Turn on \"Count what is turned away\" first: the top names come from the same diary."));
     }
@@ -560,7 +644,9 @@ fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
         s.chosen().map(|list| seen.fetched(list.id).map_or(u64::from(list.typical_kib), |f| (f.bytes as u64).div_ceil(1024))).sum();
     let most = s.tuning.get(&MOST_LIST_TEXT);
     if kib as i64 > most {
-        return vec![Problem::general(format!(
+        // Said at the limit's own field, which opens Advanced details
+        // (round-4 UI-1).
+        return vec![Problem::about(MOST_LIST_TEXT.key, format!(
             "The chosen lists come to about {kib} KiB of text, more than wickd may hold while it builds the blocklist ({most} KiB, Most list text held): its whole memory budget is 20 MB. Choose fewer or smaller lists, or raise that limit knowing the cost."
         ))];
     }
@@ -571,6 +657,13 @@ fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
 /// address, loopback, a group (multicast, broadcast) or a link-local one.
 fn usable_server(server: Ipv4Addr) -> bool {
     !(server.is_unspecified() || server.is_loopback() || server.is_multicast() || server.is_broadcast() || server.is_link_local())
+}
+
+/// The same for IPv6: not `::`, `::1`, a group address or a link-local
+/// one (`fe80::/10`).
+fn usable_server_ipv6(server: Ipv6Addr) -> bool {
+    let link_local = (server.segments()[0] & 0xffc0) == 0xfe80;
+    !(server.is_unspecified() || server.is_loopback() || server.is_multicast() || link_local)
 }
 
 /// Is this name one the router itself needs? `also` holds names read from
@@ -634,6 +727,14 @@ pub fn read_list(text: &str) -> Fetched {
             refused += 1;
             continue;
         }
+        // A hosts list's own header maps the machine's names to loopback
+        // and group addresses (hosts(5): `127.0.0.1 localhost.localdomain`):
+        // those names are not on the list (round-4 NET-9), so they are
+        // refused and counted like every other line that is not a name.
+        if address && first.parse::<std::net::IpAddr>().is_ok_and(header_address) {
+            refused += std::iter::once(second).flatten().chain(words).count();
+            continue;
+        }
         // A hosts line's names follow its address; a plain line is its name.
         let candidates = std::iter::once(if address { second } else { Some(first) }).flatten().chain(words);
         for word in candidates {
@@ -658,6 +759,17 @@ pub fn read_list(text: &str) -> Fetched {
         joined.push_str(name);
     }
     Fetched { count: names.len(), names: joined, refused, bytes: text.len() }
+}
+
+/// Is this a hosts file header's address rather than a list entry's?
+/// Loopback (`127.0.0.1`, `::1`), broadcast and group addresses: a list
+/// sends its names to `0.0.0.0` (or any other address, which this job
+/// ignores), never to those.
+fn header_address(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_broadcast() || v4.is_multicast(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_multicast(),
+    }
 }
 
 /// Is this word a name exactly as [`DomainName`] would write it, with at
@@ -793,7 +905,9 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     ));
     lists.push(Node::link("Schedules", Action::open("schedules")));
     if !seen.kept.is_empty() {
-        lists.push(Node::muted(format!("Kept reachable because the router needs them: {}.", seen.kept.join(", "))));
+        let more = seen.kept_count.saturating_sub(seen.kept.len());
+        let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+        lists.push(Node::muted(format!("Kept reachable because the router needs them: {}{more}.", seen.kept.join(", "))));
     }
     lists.push(Node::anchor("allow"));
     lists.push(Node::anchor("block"));
@@ -811,10 +925,26 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
 fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("shield"), Node::heading("Shield")];
     let chosen = !s.lists.is_empty() || !s.block.is_empty();
+    // After the fetch was kept, the next step is the owner's: say it here,
+    // where the page opens (round-4 UI-10).
+    let all_fetched = !s.lists.is_empty() && s.chosen().all(|l| seen.fetched(l.id).is_some());
+    if let (Some(until), true) = (seen.paused_until, seen.paused_until.zip(seen.now).is_none_or(|(until, now)| until > now)) {
+        let day = until % 86_400;
+        card.push(Node::row(vec![
+            Node::badge("paused", Status::Warning),
+            Node::body(format!(
+                "Blocking is paused: every device's name questions go to {} until {:02}:{:02} UTC, unblocked. It comes back by itself; \"Pause blocking\", \"Block again now\" ends it sooner.",
+                s.exempt_server.map_or("the server named below".to_string(), |a| a.to_string()),
+                day / 3600,
+                day % 3600 / 60
+            )),
+        ]));
+    }
     let (badge, status, says) = match (seen.files_read, seen.blocking.unwrap_or(0), chosen) {
         (false, _, _) => ("not known", Status::Neutral, "Whether names are blocked now is not known: the blocklist's files could not be read."),
         (true, 0, false) => ("off", Status::Neutral, "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."),
-        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet: Apply fetches them, and the next Apply uses what was fetched."),
+        (true, 0, true) if all_fetched => ("fetched, not in use yet", Status::Warning, "The chosen lists are downloaded, but nothing is blocked yet. Next: \"Check and show the plan\" once more, then Apply: that plan reads each download, checks every line and starts blocking."),
+        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet. Apply fetches them first; nothing is blocked until a second \"Check and show the plan\" and Apply use what was fetched."),
         (true, _, _) => ("on", Status::Ok, "Names on the chosen lists get \"no such place\", for every device on every home network wick made, guests included (each network's name server reads the same lists)."),
     };
     card.push(Node::row(vec![Node::badge(badge, status), Node::body(says)]));
@@ -915,10 +1045,15 @@ fn exempt_card(s: &Settings, seen: &Seen) -> Node<Action> {
         card.push(Node::muted(if seen.exemptions_running {
             "The rules that send them on are loaded (table inet wick_blocklist)."
         } else {
-            "The rules that send them on are not loaded: Apply loads them. After a restart they wait for the next Apply, so until then these devices get the lists like everyone else."
+            "The rules that send them on are not loaded: Apply loads them, and wickd loads them again after a restart. Until then these devices get the lists like everyone else."
         }));
     }
-    card.push(Node::muted("Only questions over IPv4 are sent on; their local names (printer.home.arpa) do not answer while they skip it. With the gatekeeper's preset \"Devices ask only the router for names\" on, these questions still pass: they were asked of the router."));
+    card.push(Node::muted(match s.exempt_server_ipv6 {
+        Some(server) => format!("Their IPv6 questions to the router go to {server}."),
+        None => "Only their IPv4 questions are sent on: with no IPv6 server named, a question they ask over IPv6 still gets the lists."
+            .to_string(),
+    }));
+    card.push(Node::muted("Their local names (printer.home.arpa) do not answer while they skip it. With the gatekeeper's preset \"Devices ask only the router for names\" on, these questions still pass: they were asked of the router."));
     Node::card(card)
 }
 
@@ -943,6 +1078,16 @@ mod tests {
         let fetched = read_list(text);
         assert_eq!(fetched.names, "ad-assets.futurecdn.net\nads.example.com\nbank.example.com");
         assert_eq!(fetched.refused, 5, "localhost twice, broadcasthost, the scoped address line and 0.0.0.0 as a name");
+    }
+
+    /// Round-4 NET-9: StevenBlack's usual header (synthetic, in its shape)
+    /// gives no name to block: `localhost.localdomain` keeps answering.
+    #[test]
+    fn a_hosts_lists_own_header_blocks_nothing() {
+        let header = "127.0.0.1 localhost\n127.0.0.1 localhost.localdomain\n127.0.0.1 local\n255.255.255.255 broadcasthost\n::1 localhost\n::1 ip6-localhost\n::1 ip6-loopback\nfe80::1%lo0 localhost\nff00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\nff02::3 ip6-allhosts\n0.0.0.0 0.0.0.0\n";
+        let fetched = read_list(header);
+        assert_eq!((fetched.count, fetched.names.as_str()), (0, ""), "refused: {}", fetched.refused);
+        assert_eq!(read_list("127.0.0.2 ads.example.com\n0.0.0.0 ads.example.net\n").names, "ads.example.net");
     }
 
     #[test]
@@ -1045,14 +1190,14 @@ mod tests {
     fn the_chosen_lists_text_must_fit_what_wickd_may_hold() {
         let choose = |ids: &[&str]| Settings { lists: ids.iter().map(|id| ListChoice(id.to_string())).collect(), ..Settings::default() };
         let seen = Seen::default();
-        assert!(check_text_held(&choose(&["hagezi-light", "hagezi-fake", "hagezi-doh"]), &seen).is_empty(), "about 1,854 KiB fits 2,048");
-        let big = check_text_held(&choose(&["stevenblack"]), &seen);
-        assert!(big.iter().any(|p| p.says.contains("about 2403 KiB")), "{big:?}");
-        let mut raised = choose(&["stevenblack"]);
-        raised.tuning.apply(&changes(&[("most_list_text_kib", "4096")]), ABOUT.parameters);
+        assert!(check_text_held(&choose(&["hagezi-light", "hagezi-fake", "hagezi-doh"]), &seen).is_empty(), "about 1,854 KiB fits 4,096");
+        let big = check_text_held(&choose(&["stevenblack", "phishing-army"]), &seen);
+        assert!(big.iter().any(|p| p.says.contains("about 5526 KiB") && p.setting.as_deref() == Some("most_list_text_kib")), "{big:?}");
+        let mut raised = choose(&["stevenblack", "phishing-army"]);
+        raised.tuning.apply(&changes(&[("most_list_text_kib", "8192")]), ABOUT.parameters);
         assert!(check_text_held(&raised, &seen).is_empty(), "the owner may raise it, knowing the cost");
         let fetched = Seen { fetched: vec![("stevenblack", Some(Fetched { bytes: 10 * 1024, ..Fetched::default() }))], ..Seen::default() };
-        assert!(check_text_held(&choose(&["stevenblack", "hagezi-light"]), &fetched).is_empty(), "a download counts at its real size");
+        assert!(check_text_held(&choose(&["stevenblack", "phishing-army"]), &fetched).is_empty(), "a download counts at its real size");
     }
 
     fn changes(typed: &[(&str, &str)]) -> Changes {
@@ -1106,6 +1251,9 @@ mod tests {
             waiting.contains("chosen, not in use yet") && waiting.contains("What is on: scams and fake shops (Hagezi Fake)."),
             "{waiting}"
         );
+        let fetched = Seen { files_read: true, fetched: vec![("hagezi-fake", Some(Fetched::default()))], ..Seen::default() };
+        let next = text(&chosen, &fetched);
+        assert!(next.contains("fetched, not in use yet") && next.contains("once more, then Apply"), "round-4 UI-10: {next}");
         let on = text(&chosen, &Seen { files_read: true, blocking: Some(10_717), ..Seen::default() });
         assert!(on.contains("for every device on every home network wick made, guests included"), "{on}");
     }

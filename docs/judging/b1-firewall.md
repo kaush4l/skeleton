@@ -110,3 +110,22 @@ macOS `heap`, `malloc_history -callTree -invert`, `footprint` on `wickd --machin
 - `scripts/check.sh`: exit 0 (fmt, clippy, every test, the board binary; supply chain NOT CHECKED: cargo-deny and cargo-audit are not installed, OW-4).
 - Tests: core 116, router 1,375 (1 ignored), concepts 5, server 299: 1,795 (8 new).
 - Board binary: before (`044ec8c`) 7,821,352 bytes, after 7,830,288 bytes (+8,936; budget 12,000,000, 65 %).
+
+## Follow-up (after the merge at `9989354`)
+
+The documents builder's needs (`b1-docs.md`, Needs from others), done:
+
+- `gatekeeper.md`: "Answer pings from the internet" and "Let IPsec reach home devices over IPv6"
+  say "Default: off (a fresh settings file)" and "First start: on" (b1-docs P-1). The DOC-1 test,
+  now `the_chapter_says_each_switchs_default_and_what_the_first_start_stores`, reads "Default:"
+  against `Settings::default()` and "First start:" against `first_settings`, so it and the concept
+  test agree. It fails on the chapter as merged. DOC-13: the expert key is `known_spamhaus_dropv6`.
+- `address-sharing.md`: "First start: on (adopted from what runs)".
+- `door-forwarding.md`, `address-sharing.md`, `access-rules.md`: "What this job measures" holds the
+  paragraph and the numbers markers `usage.md` has; "Beside them, the page shows these facts".
+  `gatekeeper.md` gained the markers too: the test asks for every `preset_drops_<id>` key, which its
+  hand table named only as a pattern; the hand table stays, as where each kind is read from.
+- The tables between the markers written by `WICK_WRITE_DOCS=1`; `gatekeeper`, `address-sharing`,
+  `door-forwarding` and `access-rules` taken out of `FIRST_START_BY_OTHERS_NOW` and
+  `NUMBERS_BY_OTHERS_NOW`, so the concept test checks these four chapters key by key.
+- Gate after the follow-up: `scripts/check.sh` exit 0; 1,801 tests; board binary 7854096 bytes (budget 12,000,000).

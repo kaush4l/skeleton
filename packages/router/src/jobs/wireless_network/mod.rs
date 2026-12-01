@@ -56,6 +56,7 @@ pub mod channel_map;
 pub mod channel_plan;
 pub mod hostapd;
 pub mod nm_hotspot;
+pub mod pictures;
 
 use std::fmt;
 use std::net::IpAddr;
@@ -64,7 +65,7 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Problem, Reading, Status, Tuning};
 
 use crate::net::is_interface_name;
-use crate::programs::iw::{ChannelLoad, Neighbour, RadioRules};
+use crate::programs::iw::{ChannelLoad, Neighbour, RadioRules, Regulatory};
 use crate::programs::wpa::Passphrase;
 use channel_plan::{Advice, Goal, Ranking};
 
@@ -88,19 +89,31 @@ pub const ABOUT: wick_core::About = wick_core::About {
     },
 };
 
-/// The countries whose channel rules this file knows. Only the US for now
-/// (the board's `iw reg get` says `country US: DFS-FCC`).
-pub const COUNTRIES: &[&str] = &["US"];
+// Which channels a country allows is not written here: the radio's own
+// list (`iw phy`) says it per channel for the country the kernel follows
+// (`iw reg get`), with its power, radar and radar wait (NET-14). The lists
+// below are the band plan: the channels that exist, which the form offers
+// and the radio's rules then narrow.
 
-/// 2.4 GHz channels allowed in the US.
-pub const CHANNELS_2_4: std::ops::RangeInclusive<u32> = 1..=11;
+/// The 2.4 GHz channels wick offers (IEEE 802.11-2020 Annex E: 5 MHz
+/// apart from 2412 MHz). Channel 14 (2484 MHz, Japan, 802.11b only) is
+/// not offered.
+pub const CHANNELS_2_4: std::ops::RangeInclusive<u32> = 1..=13;
 
-/// 5 GHz channels allowed in the US.
+/// The 2.4 GHz channels wick allows when the radio's rules cannot be read:
+/// 1 to 11 are allowed in every country; 12 and 13 are not (the US and
+/// Canada, for one, refuse them).
+pub const CHANNELS_2_4_EVERYWHERE: std::ops::RangeInclusive<u32> = 1..=11;
+
+/// The 5 GHz channels wick offers, 20 MHz apart (IEEE 802.11-2020 Annex
+/// E). Each country allows some of them; the radio's list says which.
 pub const CHANNELS_5: &[u32] =
     &[36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
 
-/// 5 GHz channels shared with radar (DFS): 5250-5330 and 5490-5730 MHz, as
-/// `iw reg get` on the board lists them.
+/// The 5 GHz channels that may be shared with radar (DFS), 5250-5350 and
+/// 5470-5730 MHz: used only when the radio's own list (which marks each
+/// radar channel) cannot be read, so a radio that may need to listen first
+/// is never taken to be free of it.
 pub const RADAR_CHANNELS: std::ops::RangeInclusive<u32> = 52..=144;
 
 /// The longest network name, in bytes (`net.rs`).
@@ -113,7 +126,9 @@ pub const WIDTHS_MHZ: [u32; 3] = [20, 40, 80];
 pub const LONE_CHANNEL: u32 = 165;
 
 /// How long a radio listens on a radar channel before sending (DFS channel
-/// availability check, at least 60 s in ETSI EN 301 893 and FCC rules).
+/// availability check, at least 60 s in ETSI EN 301 893 and FCC rules),
+/// when its list does not say (`DFS CAC time`). Some countries ask for
+/// ten minutes on some channels; the radio's list says so where it does.
 pub const RADAR_LISTEN_SECONDS: u32 = 60;
 
 /// The first channel of each 80 MHz block of four 20 MHz channels (US).
@@ -137,6 +152,68 @@ pub struct WirelessNetwork;
 /// A network name (SSID): the one SSID type, in `net.rs` (round-3 CD3-13).
 pub use crate::net::Ssid;
 
+/// A country, as two capital letters (ISO 3166-1 alpha-2): `US`, `DE`,
+/// `JP`. Its only constructor refuses anything else, so the hostapd file
+/// can never get another line through it. Which channels the country
+/// allows is not known here: the radio reports it once it follows the
+/// country (`iw phy`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Country(String);
+
+impl Country {
+    /// Two letters, either case; kept in capitals. The codes ISO 3166-1
+    /// leaves for private use (AA, QM to QZ, XA to XZ, ZZ) name no country.
+    pub fn parse(text: &str) -> Result<Country, String> {
+        let code = text.trim().to_ascii_uppercase();
+        let says = || {
+            format!(
+                "\"{}\" is not a country code: give the two letters of the country the router is in, like US, DE or JP (ISO 3166-1).",
+                wick_core::plan::shown(text, wick_core::plan::ECHO_MOST)
+            )
+        };
+        let &[first, second] = code.as_bytes() else { return Err(says()) };
+        if !first.is_ascii_uppercase() || !second.is_ascii_uppercase() {
+            return Err(says());
+        }
+        let private = matches!((first, second), (b'A', b'A') | (b'Q', b'M'..=b'Z') | (b'X', _) | (b'Z', b'Z'));
+        if private {
+            return Err(says());
+        }
+        Ok(Country(code))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The US, as the board was recorded (`iw reg get`: `country US: DFS-FCC`).
+impl Default for Country {
+    fn default() -> Self {
+        Country("US".into())
+    }
+}
+
+impl TryFrom<String> for Country {
+    type Error = String;
+    fn try_from(text: String) -> Result<Country, String> {
+        Country::parse(&text)
+    }
+}
+
+impl From<Country> for String {
+    fn from(country: Country) -> String {
+        country.0
+    }
+}
+
+impl fmt::Display for Country {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// What the owner wants. Stored as `wireless-network.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,7 +227,9 @@ pub struct Settings {
     /// settings file, not the page (moving an access point to another radio
     /// is a bigger job than one plan).
     pub interface: String,
-    pub country: String,
+    /// The country whose radio rules apply where the router stands
+    /// (hostapd's `country_code`, which sets the kernel's).
+    pub country: Country,
     /// The network name (SSID).
     pub name: Ssid,
     /// The password (WPA passphrase). Never shown, never logged. Empty when
@@ -372,7 +451,7 @@ impl Default for Settings {
         Settings {
             on: true,
             interface: String::new(),
-            country: "US".into(),
+            country: Country::default(),
             name: Ssid::default(),
             password: Passphrase::default(),
             band: Band::Five,
@@ -431,6 +510,13 @@ pub struct Seen {
     pub channel_load: Option<Vec<ChannelLoad>>,
     /// The strongest signal of a joined device, as the radio hears it.
     pub best_signal_dbm: Option<i32>,
+    /// The country whose rules the radio follows now (`iw reg get`): its
+    /// own when it keeps one, else the kernel's. `None` when not read.
+    pub regulatory: Option<Regulatory>,
+    /// The radio's hardware, as the board facts read it from the same
+    /// `iw phy` and `iw dev` (whether it can serve, how many access points,
+    /// its antennas); `None` when not read.
+    pub hardware: Option<crate::board::Radio>,
 }
 
 /// What a radio in access-point mode is sending.
@@ -466,7 +552,7 @@ impl Job for WirelessNetwork {
     fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
         let mut problems = check(settings);
         if problems.is_empty() && settings.on {
-            problems.extend(check_radio(settings, seen.radio.as_ref()));
+            problems.extend(check_radio(settings, seen.radio.as_ref(), seen.regulatory.as_ref()));
             problems.extend(check_radio_more(settings, seen.radio.as_ref()));
         }
         if problems.is_empty() && settings.channel_check {
@@ -500,6 +586,45 @@ pub fn radio_rules(settings: &Settings, seen: &Seen, devices: Option<&str>, radi
     let interface = interface(settings, seen)?;
     let phy = crate::programs::iw::parse_devices(devices?).into_iter().find(|r| r.interface == interface)?.phy;
     crate::programs::iw::parse_radios(radios?).into_iter().find(|r| r.phy == phy)
+}
+
+/// The country the radio follows now, from `iw reg get` ([`iw::regulatory`],
+/// which both ways ask): its own when it keeps one, else the kernel's.
+/// Call it after [`Seen::radio`] is filled.
+///
+/// [`iw::regulatory`]: crate::programs::iw::regulatory
+pub fn see_country(seen: &mut Seen, answers: &wick_core::Answers) {
+    use crate::programs::iw;
+    let Some(text) = answers.text(&iw::regulatory()) else { return };
+    let list = iw::parse_regulatory(text);
+    seen.regulatory = match &seen.radio {
+        Some(radio) => iw::country_of(&list, &radio.phy).cloned(),
+        None => list.into_iter().find(|r| r.phy.is_none()),
+    };
+}
+
+/// The radio's hardware facts for [`Seen::hardware`], from the board facts
+/// (`board::radios`), which read the `iw phy` and `iw dev` both ways ask
+/// already. Call it after [`Seen::radio`] is filled.
+pub fn see_hardware(seen: &mut Seen, answers: &wick_core::Answers) {
+    let Some(phy) = seen.radio.as_ref().map(|r| r.phy.clone()) else { return };
+    seen.hardware = crate::board::radios::read(answers).ok().and_then(|radios| radios.into_iter().find(|r| r.phy == phy));
+}
+
+/// A new country is a change of its own: the radio's list says what the
+/// country it follows now allows, and the new country's rules are known
+/// only once the radio follows it. So the band, the channel and the width
+/// stay as they are while the country changes; the page then shows the
+/// new country's channels.
+pub fn check_country_change(old: &Settings, new: &Settings) -> Vec<Problem> {
+    if old.country == new.country || (old.band, old.channel, old.width) == (new.band, new.channel, new.width) {
+        return Vec::new();
+    }
+    let says = format!(
+        "Change the country first, on its own, and keep it: the radio knows {}'s channels only once it follows {}'s rules. Then choose the channel.",
+        new.country, new.country
+    );
+    vec![Problem::about("country", says)]
 }
 
 /// What every way reads about the air with the same `iw` questions
@@ -607,8 +732,8 @@ fn fields(s: &Settings) -> Vec<Field> {
         Field::new(
             "channel",
             "Channel",
-            "802.11 channel number (US rules)",
-            "Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait a minute before sending.",
+            "802.11 channel number (the country's rules, as the radio reports them)",
+            "Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait at least a minute before sending. The country decides which channels may be used; one it does not allow is refused, saying why.",
             FieldKind::Choice { options: channel_choices() },
             s.channel.to_string(),
         ),
@@ -678,9 +803,20 @@ fn fields(s: &Settings) -> Vec<Field> {
     fields.extend(radius_fields(&s.radius));
     fields.push(
         Field::new(
+            "country",
+            "Country",
+            "regulatory domain: ISO 3166-1 alpha-2 (hostapd country_code, ieee80211d)",
+            "The two letters of the country the router is in (US, DE, JP). Each country allows its own channels, power and radar waits. Change it on its own: the radio learns the new country's channels when the Wi-Fi restarts, and this page then offers them.",
+            FieldKind::Text { max_len: COUNTRY_LETTERS },
+            s.country.as_str(),
+        )
+        .advanced(),
+    );
+    fields.push(
+        Field::new(
             "transmit_power",
             "Transmit power",
-            "tx power cap: iw dev <radio> set txpower limit <mBm> (or auto)",
+            "tx power cap: iw phy <phy> set txpower limit <mBm> (or auto)",
             "How loud the radio may send. As the radio decides is the most its legal limit allows on this channel. Lower reaches less far: fewer neighbours hear it, and devices at the far end may lose the Wi-Fi.",
             FieldKind::Choice { options: power_choices() },
             s.most_power_dbm.map_or("auto".to_string(), |dbm| dbm.to_string()),
@@ -825,6 +961,9 @@ fn radius_fields(r: &Radius) -> Vec<Field> {
     ]
 }
 
+/// A country code's length on the form: two letters.
+const COUNTRY_LETTERS: usize = 2;
+
 /// The longest text of a server address the form takes (an IPv6 address).
 const RADIUS_ADDRESS_MOST: usize = 45;
 
@@ -931,6 +1070,12 @@ fn take_changes(s: &mut Settings, changes: &Changes) -> Vec<Problem> {
     if let Some(power) = changes.get("transmit_power") {
         s.most_power_dbm = power.parse().ok();
     }
+    if let Some(country) = changes.get("country") {
+        match Country::parse(country) {
+            Ok(country) => s.country = country,
+            Err(why) => problems.push(Problem::about("country", why)),
+        }
+    }
     problems.extend(take_guest(&mut s.guest, changes));
     problems.extend(take_radius(&mut s.radius, changes));
     problems
@@ -1016,10 +1161,6 @@ fn check(s: &Settings) -> Vec<Problem> {
     }
     if !is_interface_name(&s.interface) {
         problems.push(Problem::general("The radio's name in wireless-network.json must be an interface name like wlp3s0."));
-    }
-    if !COUNTRIES.contains(&s.country.as_str()) {
-        let says = format!("The channel rules for country \"{}\" are not written yet; only {} is known.", s.country, COUNTRIES.join(", "));
-        problems.push(Problem::general(says));
     }
     problems.extend(check_channel(s.band, s.channel, s.width));
     problems.extend(check_guest(s));
@@ -1127,19 +1268,54 @@ fn check_enterprise(s: &Settings) -> Vec<Problem> {
     problems
 }
 
-/// Is this channel shared with radar (DFS)? On 5 GHz, 52 to 144; every 40
-/// and 80 MHz block there is all radar or all not, so the first channel
-/// says it for the whole block.
-pub fn is_radar(band: Band, channel: u32) -> bool {
-    band == Band::Five && RADAR_CHANNELS.contains(&channel)
+/// Is this block shared with radar (DFS)? The radio's list marks each
+/// radar channel for the country it follows; any part of a 40 or 80 MHz
+/// block makes the whole block wait. Without the list, 52 to 144 on 5 GHz
+/// ([`RADAR_CHANNELS`]), where some country may ask for it.
+pub fn is_radar(radio: Option<&RadioRules>, band: Band, channel: u32, width: u32) -> bool {
+    if band != Band::Five {
+        return false;
+    }
+    let parts = channel_plan::Block { band, channel, width }.parts().unwrap_or_else(|| vec![channel]);
+    match radio {
+        Some(radio) => parts.iter().any(|&part| radio.channel(part, true).is_some_and(|rule| rule.radar)),
+        None => parts.iter().any(|part| RADAR_CHANNELS.contains(part)),
+    }
 }
 
-/// What the radio itself allows (`iw phy`): a channel it lists as disabled
-/// or "no IR" cannot carry a network it starts; a radar channel needs a
-/// radio that can listen for radar as an access point at this width.
-fn check_radio(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
+/// How long the radio listens before it sends on this block, in seconds:
+/// the longest `DFS CAC time` its list gives for a part of the block, else
+/// [`RADAR_LISTEN_SECONDS`]. Only for a block [`is_radar`] says is radar.
+pub fn radar_wait_seconds(radio: Option<&RadioRules>, band: Band, channel: u32, width: u32) -> u32 {
+    let parts = channel_plan::Block { band, channel, width }.parts().unwrap_or_else(|| vec![channel]);
+    let listed = radio.into_iter().flat_map(|radio| parts.iter().filter_map(|&part| radio.channel(part, true)?.radar_wait_ms)).max();
+    listed.map_or(RADAR_LISTEN_SECONDS, |ms| ms / 1000)
+}
+
+/// A radar wait in words: "60 s", "10 minutes (600 s)".
+pub fn wait_words(seconds: u32) -> String {
+    const MINUTE: u32 = 60;
+    if seconds > MINUTE && seconds.is_multiple_of(MINUTE) {
+        format!("{} minutes ({seconds} s)", seconds / MINUTE)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+/// Whose rules the radio follows, for a sentence: "DE's rules", or "the
+/// country's rules" when `iw reg get` could not be read.
+fn whose_rules(country: Option<&Regulatory>) -> String {
+    country.map_or("the country's rules".to_string(), |c| format!("{}'s rules", c.country))
+}
+
+/// What the radio itself allows (`iw phy`, for the country it follows): a
+/// channel it lists as disabled or "no IR" cannot carry a network it
+/// starts; a radar channel needs a radio that can listen for radar as an
+/// access point at this width. Without the list, only what every country
+/// allows.
+fn check_radio(s: &Settings, radio: Option<&RadioRules>, country: Option<&Regulatory>) -> Vec<Problem> {
     let problem = |says: String| vec![Problem::about("channel", says)];
-    let radar = is_radar(s.band, s.channel);
+    let radar = is_radar(radio, s.band, s.channel, s.width);
     let Some(radio) = radio else {
         if radar {
             return problem(format!(
@@ -1148,27 +1324,38 @@ fn check_radio(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
                 RADAR_CHANNELS.end()
             ));
         }
+        if s.band == Band::TwoPointFour && !CHANNELS_2_4_EVERYWHERE.contains(&s.channel) {
+            return problem(format!(
+                "The radio's channel rules (iw phy) could not be read, and channel {} is not allowed in every country. Pick {} to {}.",
+                s.channel,
+                CHANNELS_2_4_EVERYWHERE.start(),
+                CHANNELS_2_4_EVERYWHERE.end()
+            ));
+        }
         return Vec::new();
     };
-    let Some(rule) = radio.channel(s.channel, s.band == Band::Five) else {
-        return problem(format!("The radio ({}) does not list channel {} at all.", radio.phy, s.channel));
-    };
-    if rule.disabled {
-        return problem(format!("The radio ({}) may not use channel {} here.", radio.phy, s.channel));
+    let rules = whose_rules(country);
+    let five = s.band == Band::Five;
+    let parts = channel_plan::Block { band: s.band, channel: s.channel, width: s.width }.parts().unwrap_or_else(|| vec![s.channel]);
+    for part in parts {
+        let Some(rule) = radio.channel(part, five) else {
+            return problem(format!("The radio ({}) does not list channel {part} at all.", radio.phy));
+        };
+        if rule.disabled {
+            let block =
+                if part == s.channel { String::new() } else { format!(", part of the {} MHz block of channel {}", s.width, s.channel) };
+            return problem(format!("Channel {part}{block} is not allowed under {rules} (the radio's list, iw phy)."));
+        }
     }
     if radar && !radio.radar_widths_mhz.contains(&s.width) {
         return problem(format!(
-            "Channel {} is shared with radar, and this radio ({}) cannot listen for radar as an access point at {} MHz. Pick a channel outside {} to {}.",
-            s.channel,
-            radio.phy,
-            s.width,
-            RADAR_CHANNELS.start(),
-            RADAR_CHANNELS.end()
+            "Channel {} is shared with radar under {rules}, and this radio ({}) cannot listen for radar as an access point at {} MHz. Pick a channel without radar.",
+            s.channel, radio.phy, s.width
         ));
     }
-    if rule.no_ir && !radar {
+    if radio.channel(s.channel, five).is_some_and(|rule| rule.no_ir) && !radar {
         return problem(format!(
-            "The radio ({}) may not start a network on channel {} (no initiating radiation there).",
+            "The radio ({}) may not start a network on channel {} under {rules} (no initiating radiation there).",
             radio.phy, s.channel
         ));
     }
@@ -1193,11 +1380,12 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
     };
     let five = s.band == Band::Five;
     if let Some(abilities) = radio.abilities(five) {
-        let forty = abilities.ht.is_some_and(|ht| ht & HT_40_MHZ != 0);
-        if s.width >= 40 && !forty {
+        // The one width rule (K-5): `iw::BandAbilities::widths_mhz`.
+        let widths = abilities.widths_mhz();
+        if s.width >= 40 && !widths.contains(&40) {
             problems
                 .push(Problem::about("width", format!("This radio ({}) cannot use 40 MHz on this band (iw phy); use 20 MHz.", radio.phy)));
-        } else if s.width == 80 && abilities.vht.is_none() {
+        } else if s.width == 80 && !widths.contains(&80) {
             problems.push(Problem::about(
                 "width",
                 format!("This radio ({}) has no 802.11ac (VHT) on 5 GHz, so it cannot use 80 MHz (iw phy).", radio.phy),
@@ -1220,6 +1408,21 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
             format!("This radio ({}) does not list two access points at once among its interface combinations (iw phy), so it cannot send a second network name.", radio.phy),
         ));
     }
+    if !radio.modes.iter().any(|mode| mode == "AP") {
+        problems.push(Problem::about(
+            "on",
+            format!("This radio ({}) cannot be an access point: iw phy lists no \"AP\" among the kinds of interface it can be.", radio.phy),
+        ));
+    }
+    let wpa3_asked = matches!(s.security, Security::Wpa2Wpa3 | Security::Wpa3)
+        || (s.guest.on && matches!(s.guest.security, GuestSecurity::Wpa2Wpa3 | GuestSecurity::Wpa3));
+    if wpa3_asked && radio.sae() == crate::programs::iw::Sae::No {
+        let key = if matches!(s.security, Security::Wpa2Wpa3 | Security::Wpa3) { "security" } else { "guest_security" };
+        problems.push(Problem::about(
+            key,
+            format!("This radio ({}) cannot run WPA3's handshake (SAE) as an access point: iw phy lists neither \"SAE with AUTHENTICATE command\" (hostapd runs it) nor SAE_OFFLOAD_AP (the firmware runs it). Choose WPA2 only.", radio.phy),
+        ));
+    }
     if s.survey && !radio.scans_as_access_point {
         problems.push(Problem::about(
             "survey",
@@ -1228,11 +1431,6 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
     }
     problems
 }
-
-/// The bit of the HT capability field that says the radio can use 40 MHz
-/// ("Supported Channel Width Set", bit 1 of the HT Capability Information
-/// field, IEEE 802.11-2020).
-pub const HT_40_MHZ: u16 = 0x0002;
 
 fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
     let problem = |says: String| vec![Problem::about("channel", says)];
@@ -1260,8 +1458,9 @@ fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
     Vec::new()
 }
 
-/// What the owner will notice while the radio restarts, for any way.
-pub fn notice(old: &Settings, new: &Settings) -> String {
+/// What the owner will notice while the radio restarts, for any way. The
+/// radio's rules (`iw phy`) say how long a radar channel waits.
+pub fn notice(old: &Settings, new: &Settings, radio: Option<&RadioRules>) -> String {
     let mut says = vec!["Wi-Fi devices drop for about 5 s while the access point restarts.".to_string()];
     if (old.band, old.channel, old.width) != (new.band, new.channel, new.width) {
         says.push(format!(
@@ -1279,10 +1478,23 @@ pub fn notice(old: &Settings, new: &Settings) -> String {
     if (new.band, new.width) == (Band::TwoPointFour, 40) && (old.band, old.width) != (new.band, new.width) {
         says.push(format!("Check this: {}. Best channel suggests 20 MHz there.", channel_plan::TWO_FOUR_WIDE));
     }
-    if is_radar(new.band, new.channel) {
+    if (old.band, old.channel) != (new.band, new.channel) {
+        if let Some(warning) = channel_plan::off_the_three_warning(new) {
+            says.push(format!("Check this: {warning}"));
+        }
+    }
+    if is_radar(radio, new.band, new.channel, new.width) {
+        let wait = radar_wait_seconds(radio, new.band, new.channel, new.width);
         says.push(format!(
-            "Channel {} is shared with radar: the radio listens for at least {RADAR_LISTEN_SECONDS} s before it sends, so Wi-Fi is off for over a minute.",
-            new.channel
+            "Channel {} is shared with radar: the radio listens for {} before it sends, so the Wi-Fi is off for that long.",
+            new.channel,
+            wait_words(wait)
+        ));
+    }
+    if old.country != new.country {
+        says.push(format!(
+            "The radio follows {}'s rules after the restart. If channel {} is not allowed there, the access point does not start: without Keep, {} comes back.",
+            new.country, new.channel, old.country
         ));
     }
     match (old.guest.on, new.guest.on) {
@@ -1342,6 +1554,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Some(radio) => format!("The radio's rules and abilities: read from iw phy ({}).", radio.phy),
         None => "The radio's rules and abilities could not be read (iw phy): radar channels, a second network and a survey are refused, and the capability lines stay the board's template.".into(),
     }));
+    if let Some(radio) = &seen.radio {
+        card.push(Node::muted(format!("WPA3 (SAE) on this radio: {}.", sae_words(radio.sae()))));
+    }
     card.push(Node::muted(format!("Read from: {}.", seen.source)));
     for note in &seen.notes {
         card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
@@ -1353,46 +1568,103 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(card),
         Node::card(settings_card(s, seen)),
         Node::card(guest_card(s)),
+        Node::card(join_card(s)),
         Node::card(planner_card(s, seen)),
         Node::card(survey_card(s, seen)),
         not_here(seen.radio.as_ref()),
     ])
 }
 
+/// What the radio can do, from the board facts (K-6): whether it can be an
+/// access point, how many at once, and its antennas.
+fn hardware_table(seen: &Seen) -> Node<Action> {
+    let Some(radio) = &seen.hardware else {
+        return Node::muted("What the radio can do (access point, how many, antennas) could not be read (iw phy).");
+    };
+    let not_said = "not said by its driver".to_string();
+    let antennas = match (radio.antennas, radio.antennas_in_use) {
+        (Some(has), Some(uses)) => format!("{has} (uses {uses})"),
+        (Some(has), None) => has.to_string(),
+        _ => not_said.clone(),
+    };
+    facts_table(&[
+        ("Can be an access point", "AP in supported interface modes", yes_no(radio.can_serve)),
+        (
+            "Access points at once",
+            "#{ AP } in valid interface combinations",
+            radio.most_access_points.map_or(not_said, |n| format!("at most {n}")),
+        ),
+        ("Antennas", "available (configured) antenna masks", antennas),
+    ])
+}
+
+/// Whether WPA3's handshake can run on the radio, in words.
+fn sae_words(sae: crate::programs::iw::Sae) -> &'static str {
+    use crate::programs::iw::Sae;
+    match sae {
+        Sae::ByHostapd => "yes, hostapd runs it (iw phy: \"SAE with AUTHENTICATE command\")",
+        Sae::ByFirmware => "yes, the radio's firmware runs it (iw phy: SAE_OFFLOAD_AP)",
+        Sae::No => "no (iw phy lists neither way to run it): WPA2 only",
+        Sae::NotKnown => "not known (this iw lists no extended features); if WPA3 devices cannot join, choose WPA2",
+    }
+}
+
 fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
-    let mut card = vec![Node::anchor("network"), Node::anchor("advanced"), Node::anchor("enterprise"), Node::heading("Settings")];
+    // Three parts, each with its own heading, so "On this page" names
+    // each once (UI-13); the anchors are the ones the layouts link to.
+    let mut card = vec![Node::anchor("network"), Node::heading("The network")];
     let mut rows =
         vec![("Network name", "SSID", s.name.as_str().to_string()), ("Security", "key management", security_label(s.security).into())];
-    if s.security == Security::Enterprise {
-        let server = s.radius.server.map_or("not set".into(), |a| format!("{a}, port {}", s.radius.port));
-        rows.push(("RADIUS server", "auth_server_addr", server));
-        rows.push(("Second RADIUS server", "failover", s.radius.backup.map_or("none".into(), |a| a.to_string())));
-        rows.push((
-            "Who joined, told to the servers",
-            "accounting",
-            if s.radius.accounting { format!("on, port {RADIUS_ACCOUNTING_PORT}") } else { "off".into() },
-        ));
-        rows.push((
-            "RADIUS secret",
-            "auth_server_shared_secret",
-            if s.radius.secret.is_empty() { "not set".into() } else { "set (never shown)".into() },
-        ));
-    } else {
+    if s.security != Security::Enterprise {
         rows.push(("Password", "passphrase", if s.password.is_empty() { "not known to wickd".into() } else { "set (never shown)".into() }));
     }
     rows.extend([
-        ("Band and channel", "hw_mode / channel", format!("{} GHz, channel {}, {} MHz", band_label(s.band), s.channel, s.width)),
-        ("Transmit power", "txpower", s.most_power_dbm.map_or("as the radio decides".into(), |dbm| format!("at most {dbm} dBm"))),
         ("Wi-Fi on", "access point enabled", yes_no(s.on)),
         ("Name hidden", "ignore_broadcast_ssid", yes_no(s.hidden)),
         ("Devices kept apart", "ap_isolate", yes_no(s.isolation)),
     ]);
     card.push(facts_table(&rows));
-    if is_radar(s.band, s.channel) {
+    card.extend([Node::anchor("enterprise"), Node::heading("Each person's own login")]);
+    if s.security == Security::Enterprise {
+        let server = s.radius.server.map_or("not set".into(), |a| format!("{a}, port {}", s.radius.port));
+        card.push(facts_table(&[
+            ("RADIUS server", "auth_server_addr", server),
+            ("Second RADIUS server", "failover", s.radius.backup.map_or("none".into(), |a| a.to_string())),
+            (
+                "Who joined, told to the servers",
+                "accounting",
+                if s.radius.accounting { format!("on, port {RADIUS_ACCOUNTING_PORT}") } else { "off".into() },
+            ),
+            (
+                "RADIUS secret",
+                "auth_server_shared_secret",
+                if s.radius.secret.is_empty() { "not set".into() } else { "set (never shown)".into() },
+            ),
+        ]));
+    } else {
+        card.push(Node::muted(
+            "Off: everyone joins with the one password. With Enterprise security, each person logs in with their own name and password, checked by a RADIUS server.",
+        ));
+    }
+    card.extend([Node::anchor("advanced"), Node::heading("The radio")]);
+    card.push(facts_table(&[
+        ("Country", "country_code (regulatory domain)", country_text(s, seen)),
+        ("Band and channel", "hw_mode / channel", format!("{} GHz, channel {}, {} MHz", band_label(s.band), s.channel, s.width)),
+        ("Transmit power", "txpower", s.most_power_dbm.map_or("as the radio decides".into(), |dbm| format!("at most {dbm} dBm"))),
+    ]));
+    card.push(hardware_table(seen));
+    if is_radar(seen.radio.as_ref(), s.band, s.channel, s.width) {
+        let wait = radar_wait_seconds(seen.radio.as_ref(), s.band, s.channel, s.width);
         card.push(Node::row(vec![
             Node::badge("radar channel", Status::Warning),
-            Node::body("This channel is shared with radar: after a restart the radio waits at least a minute before sending."),
+            Node::body(format!("This channel is shared with radar: after a restart the radio waits {} before sending.", wait_words(wait))),
         ]));
+    }
+    if let Some(warning) = country_warning(s, seen) {
+        card.push(Node::row(vec![Node::badge("country", Status::Warning), Node::body(warning)]));
+    }
+    if let Some(warning) = channel_plan::off_the_three_warning(s) {
+        card.push(Node::row(vec![Node::badge("overlaps the neighbours", Status::Warning), Node::body(warning)]));
     }
     if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(s, seen).as_ref(), s) {
         card.push(Node::row(vec![Node::badge("slows the neighbours", Status::Warning), Node::body(warning)]));
@@ -1407,6 +1679,35 @@ fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
     ]));
     card.push(Node::muted("The board has one access point: 802.11k and 802.11v help phones decide sooner, and 802.11r only matters once a second access point sends the same name and password."));
     card
+}
+
+/// The country row: the one chosen, and whose rules the radio follows.
+fn country_text(s: &Settings, seen: &Seen) -> String {
+    match &seen.regulatory {
+        Some(r) => {
+            let radar = r.radar_rules.as_deref().map_or(String::new(), |rules| format!(", radar rules {rules}"));
+            format!("{} (the radio follows {}{radar}; iw reg get)", s.country, r.country)
+        }
+        None => format!("{} (whose rules the radio follows could not be read: iw reg get)", s.country),
+    }
+}
+
+/// When the radio follows another country's rules than the one chosen,
+/// why, and what it means for the channels this page offers.
+fn country_warning(s: &Settings, seen: &Seen) -> Option<String> {
+    let followed = seen.regulatory.as_ref().filter(|r| r.country != s.country.as_str())?;
+    let why = if followed.self_managed {
+        format!(
+            "this radio ({}) chooses its country itself (\"self-managed\" in iw reg get), whatever hostapd asks",
+            followed.phy.as_deref().unwrap_or("its radio")
+        )
+    } else {
+        "the access point has not restarted with the new country yet, or the kernel did not take it".to_string()
+    };
+    Some(format!(
+        "The country chosen is {}, but the radio follows {}'s rules: {why}. Channels are checked against {}'s rules, the ones the radio sends by.",
+        s.country, followed.country, followed.country
+    ))
 }
 
 fn guest_card(s: &Settings) -> Vec<Node<Action>> {
@@ -1439,7 +1740,8 @@ fn guest_card(s: &Settings) -> Vec<Node<Action>> {
 }
 
 fn survey_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
-    let mut card = vec![Node::anchor("scan"), Node::heading("The air around")];
+    // wickd draws the channel map here, after the page (A151, W-1).
+    let mut card = vec![Node::anchor("scan"), Node::heading("The air around"), Node::anchor(&format!("picture-{}", pictures::CHANNEL_MAP))];
     let heard = seen.survey.as_deref().unwrap_or_default();
     if heard.is_empty() {
         let can = seen.radio.as_ref().map(|r| r.scans_as_access_point);
@@ -1457,6 +1759,31 @@ fn survey_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
             )));
         }
     }
+    card
+}
+
+/// The join code's card (F-12): words only. The code holds the password,
+/// so it is never in this tree; wickd draws it after the marks, in the
+/// logged-in owner's page alone ([`pictures`]).
+fn join_card(s: &Settings) -> Vec<Node<Action>> {
+    let mut card = vec![Node::anchor("join"), Node::heading("Join with a code")];
+    if pictures::join_text(s).is_none() {
+        card.push(Node::body(match (s.on, s.security) {
+            (false, _) => "The Wi-Fi is off, so there is nothing to join.",
+            (_, Security::Enterprise) => {
+                "With Enterprise security each person logs in with their own name, so there is no one code to share."
+            }
+            _ => "wickd does not know the password (set it on this page once), so it cannot draw the code.",
+        }));
+        return card;
+    }
+    card.push(Node::body("Point a phone's camera at the code to join without typing the password."));
+    card.push(Node::anchor(&format!("picture-{}", pictures::JOIN_CODE)));
+    if pictures::guest_join_text(s).is_some() {
+        card.push(Node::body(format!("For visitors, the guest network \"{}\":", s.guest.name.as_str())));
+        card.push(Node::anchor(&format!("picture-{}", pictures::GUEST_JOIN_CODE)));
+    }
+    card.push(Node::muted("The code holds the password: anyone who sees it or photographs it can join. It is drawn only on this page, for the logged-in owner; never in a plan, the journal or an answer to an agent."));
     card
 }
 
@@ -1479,7 +1806,7 @@ fn planner_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
         Advice::Move { to, .. } => {
             card.push(Node::row(vec![Node::badge("a better channel exists", Status::Warning), Node::body(ranking.says())]));
             card.push(move_form(s, &to.block));
-            card.push(Node::muted("Nothing moves until you apply that plan. The access point restarts on the new channel and every device joins again (a few seconds; a radar channel first listens for a minute). Press Keep once you are back on the Wi-Fi; without Keep, or with Undo, the old channel comes back."));
+            card.push(Node::muted("Nothing moves until you apply that plan. The access point restarts on the new channel and every device joins again (a few seconds; a radar channel first listens for a minute or more, as the table says). Press Keep once you are back on the Wi-Fi; without Keep, or with Undo, the old channel comes back."));
         }
     }
     card.push(Node::body(match ranking.place() {
@@ -1536,7 +1863,7 @@ fn ranking_table(ranking: &Ranking, list: &[channel_plan::Candidate], with_curre
                 Node::body(c.overlapping.len().to_string()),
                 Node::body(channel_plan::share(c.busy_per_mille)),
                 Node::body(channel_plan::dbm(c.noise_dbm)),
-                Node::body(if c.radar { "yes: 60 s check" } else { "no" }),
+                Node::body(if c.radar { format!("yes: {} check", wait_words(c.radar_wait_seconds)) } else { "no".into() }),
                 Node::body(channel_plan::whole(c.points.total()).to_string()),
                 Node::body(channel_plan::expect(c)),
             ]
@@ -1852,15 +2179,43 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_country_is_refused_rather_than_guessed() {
-        let s = Settings { country: "BO".into(), ..settings() };
-        assert!(check(&s).iter().any(|p| p.says.contains("country \"BO\"")));
+    fn any_country_is_taken_and_its_rules_come_from_the_radio_not_a_list() {
+        let s = Settings { country: Country::parse("BO").unwrap_or_default(), ..settings() };
+        assert!(check(&s).is_empty(), "no list of countries in the job: {:?}", check(&s));
+        assert_eq!(Country::parse("de").map(String::from), Ok("DE".into()), "kept in capitals");
+        for wrong in ["", "D", "DEU", "D1", "XA", "ZZ", "QM", "AA", "D\n"] {
+            assert!(Country::parse(wrong).is_err(), "{wrong:?}");
+        }
+        let file = r#"{"interface":"wlp3s0","country":"US\ninterface=evil","name":"Wick","password":"","band":"5","channel":36,"width":80,"security":"wpa2","hidden":false,"isolation":false}"#;
+        assert!(serde_json::from_str::<Settings>(file).is_err(), "a hand-edited country cannot carry a second line");
+    }
+
+    #[test]
+    fn without_the_radios_list_only_what_every_country_allows_is_taken() {
+        let s = Settings { band: Band::TwoPointFour, channel: 13, width: 20, ..settings() };
+        let says = check_radio(&s, None, None);
+        assert!(says.iter().any(|p| p.says.contains("channel 13 is not allowed in every country")), "{says:?}");
+        assert!(check_radio(&Settings { channel: 11, ..s }, None, None).is_empty());
+    }
+
+    #[test]
+    fn the_country_the_radio_follows_is_its_own_when_it_keeps_one() {
+        use crate::programs::{fixture, iw};
+        let mut answers = wick_core::Answers::new();
+        answers.insert(iw::regulatory(), wick_core::Answer::Text(fixture("iw-reg.txt")));
+        let (_, mut seen) = board_air();
+        see_country(&mut seen, &answers);
+        let followed = seen.regulatory.clone().unwrap_or_default();
+        assert_eq!((followed.phy.as_deref(), followed.self_managed, followed.country.as_str()), (Some("phy0"), true, "US"));
+        let s = Settings { country: Country::parse("DE").unwrap_or_default(), ..board_air().0 };
+        let warning = country_warning(&s, &seen).unwrap_or_default();
+        assert!(warning.contains("chooses its country itself") && warning.contains("checked against US's rules"), "{warning}");
     }
 
     #[test]
     fn a_radar_channel_warns_about_the_wait() {
         let new = Settings { channel: 100, ..settings() };
-        assert!(notice(&settings(), &new).contains("shared with radar"));
+        assert!(notice(&settings(), &new, None).contains("shared with radar"));
     }
 
     #[test]

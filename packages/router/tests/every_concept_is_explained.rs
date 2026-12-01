@@ -80,8 +80,7 @@ const NUMBERS_END: &str = "<!-- end of the numbers -->";
 /// access rules say "Nothing yet"); the three others already do and are
 /// checked the same way once they leave this list. Listed in `docs/judging/b1-docs.md` under "Needs from others";
 /// this list can only shrink.
-const NUMBERS_BY_OTHERS_NOW: &[&str] =
-    &["blocklist", "gatekeeper", "door-forwarding", "address-sharing", "access-rules", "wireless-network"];
+const NUMBERS_BY_OTHERS_NOW: &[&str] = &[];
 
 /// How many choices of a choice field the index names before it says how
 /// many there are in all.
@@ -99,8 +98,7 @@ const CHANGED_BY_OTHERS_NOW: &[&str] = &[];
 /// Chapters whose "first start: ..." sentences another lane writes this
 /// wave (DOC-5): their gaps are listed under "Needs from others" in
 /// `docs/judging/b1-docs.md`. This list can only shrink.
-const FIRST_START_BY_OTHERS_NOW: &[&str] =
-    &["blocklist", "gatekeeper", "door-forwarding", "address-sharing", "access-rules", "wireless-network"];
+const FIRST_START_BY_OTHERS_NOW: &[&str] = &[];
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(Path::new(ROOT).join(path)).unwrap_or_default()

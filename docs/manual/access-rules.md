@@ -117,9 +117,24 @@ tell whether a rule names your own device.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: the router's offset from UTC that the time windows were written for, and the offset now (after a daylight-saving change).
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `rules_table` | Rules table | nftables table inet wick_access | a state, in words |
+| `access_rules` | Rules | per-device access schedules | count |
+| `sites_kept` | Sites kept from a device | per-device domain blocks | count |
+| `devices_heard` | Devices heard from | neighbour entries (ip neigh) | count |
+| `at_an_admin_door` | Devices at an admin door now | established sockets to admin ports | count |
+| `clock_for_rules` | The clock the times use | system clock synchronised (NTP) | a state, in words |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: the router's offset from UTC that the time windows were written for, and the offset now (after a daylight-saving change).
 
 ## Settings
 
