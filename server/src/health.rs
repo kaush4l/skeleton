@@ -36,6 +36,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use actix_web::web;
+use wick_core::state::{At, Cap, Column, Counted, Held, Row, Shown, Table, Touch};
 use wick_core::{Answer, Command, Look};
 use wick_router::jobs::health_checks::{self, native, read_armed, Monitor, ARMED, STATE};
 use wick_router::journal::{Journal, Kind, NO_PLAN};
@@ -211,6 +212,41 @@ pub fn pretend_bad_stretch(wick: &Wick) {
             monitor.record_numbers(&rules, 0, at, drops::WATCHED[0].job, &numbers);
         }
     }
+}
+
+/// The monitor's histories: the state view's table.
+pub static HISTORIES: Table = Table {
+    id: "monitor-histories",
+    plain: "How the network has been, kept",
+    expert: "health histories (ring buffers)",
+    row: "one history: a check's answer times, or a watched number",
+    columns: &[
+        Column { key: "what", plain: "History of", expert: "series", shown: Shown::Open },
+        Column { key: "readings", plain: "Readings kept", expert: "samples", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Parameter(&drops::DAY_HOURS),
+    steps: &[Touch { at: At::Tick, writes: true, function: "round" }],
+    source: file!(),
+};
+
+/// The monitor's histories, counted under its own lock, with at most
+/// `rows` rows.
+pub fn histories_state(monitor: &Monitor, rows: usize) -> (Counted, Vec<Row>) {
+    let mut kept: Vec<(String, usize)> = Vec::new();
+    for (name, times) in monitor.answer_times() {
+        kept.push((format!("{name}, every answer time"), times.detail.samples().count()));
+        kept.push((format!("{name}, each step's p99"), times.day.samples().count()));
+    }
+    for number in monitor.numbers() {
+        kept.push((format!("{} ({})", number.plain, number.job), number.history.samples().count()));
+    }
+    let readings: usize = kept.iter().map(|(_, n)| n).sum();
+    let mut counted = Counted::new(&HISTORIES, kept.len(), readings * std::mem::size_of::<wick_core::history::Sample>());
+    counted.fullest = Some(monitor.bytes_at_fullest());
+    counted.cap_in_use = i64::try_from(monitor.rules().get(&drops::DAY_HOURS)).ok();
+    let shown = kept.into_iter().take(rows).map(|(what, n)| Row::new().cell("what", what).cell("readings", n.to_string()));
+    (counted, shown.collect())
 }
 
 #[cfg(test)]

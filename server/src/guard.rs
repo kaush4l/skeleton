@@ -1150,6 +1150,42 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+// ------------------------------------------------- the state view (ST-4)
+
+/// The owner's logins, kept in memory: the state view's sessions table.
+pub static SESSIONS: wick_core::state::Table = wick_core::state::Table {
+    id: "sessions",
+    plain: "The owner's logins",
+    expert: "sessions",
+    row: "one login, from one browser",
+    columns: &[
+        wick_core::state::Column { key: "from", plain: "From", expert: "source address", shown: wick_core::state::Shown::Personal },
+        wick_core::state::Column { key: "age", plain: "Logged in", expert: "age", shown: wick_core::state::Shown::Open },
+        wick_core::state::Column { key: "idle", plain: "Last seen", expert: "idle", shown: wick_core::state::Shown::Open },
+    ],
+    held: wick_core::state::Held::Memory,
+    cap: wick_core::state::Cap::Parameter(&crate::config::MOST_SESSIONS),
+    steps: &[wick_core::state::Touch { at: wick_core::state::At::Request, writes: true, function: "Guard::start_session" }],
+    source: file!(),
+};
+
+impl Guard {
+    /// The sessions table, counted under its own lock, with at most `rows`
+    /// rows copied out (never a session's id or its form token).
+    pub fn sessions_state(&self, rows: usize) -> (wick_core::state::Counted, Vec<wick_core::state::Row>) {
+        let sessions = lock(&self.sessions);
+        let each = std::mem::size_of::<Session>() + 2 * LONGEST_TOKEN;
+        let mut counted = wick_core::state::Counted::new(&SESSIONS, sessions.len(), sessions.len() * each);
+        counted.fullest = Some(self.limits.most_sessions * each);
+        counted.cap_in_use = i64::try_from(self.limits.most_sessions).ok();
+        let seconds = |at: Instant| format!("{} s ago", at.elapsed().as_secs());
+        let shown = sessions.values().take(rows).map(|s| {
+            wick_core::state::Row::new().cell("from", s.source.to_string()).cell("age", seconds(s.created)).cell("idle", seconds(s.last))
+        });
+        (counted, shown.collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
