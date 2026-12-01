@@ -453,8 +453,14 @@ impl Lifecycle {
 
     /// Could this plan run now at all (mode, a blocking problem, its age,
     /// another change in flight)?
+    ///
+    /// Observe mode refuses every plan that would run something. A plan
+    /// with no steps changes nothing on the machine: keeping it only saves
+    /// the job's settings (choosing a diagnostics tool, a page's own
+    /// limits), so observe mode lets it through, journaled like any save
+    /// (architecture A28).
     fn may_run(&self, planned: &Planned, now: Duration) -> Result<(), String> {
-        if self.rules.mode == Mode::Observe {
+        if self.rules.mode == Mode::Observe && !planned.proposal.plan().is_empty() {
             return Err(OBSERVE.into());
         }
         if let Some(why) = &self.blocked {
@@ -906,6 +912,23 @@ mod tests {
         let plan = propose_channel(&mut t, Actor::Owner);
         assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready()));
         assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_err_and(|e| e.contains("observe mode")));
+    }
+
+    #[test]
+    fn observe_mode_saves_a_change_with_no_steps_and_journals_it() {
+        let mut t = start("observe-save", Mode::Observe, Simulated::new());
+        let typed = typed(&[("tool", "ping"), ("target", "9.9.9.9")]);
+        let plan = t.life.propose("diagnostics", &typed, Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready() && p.proposal.plan().is_empty()), "choosing a tool runs nothing");
+        assert_eq!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Saved));
+        let saved = std::fs::read_to_string(t.folder.join("settings/diagnostics.json")).unwrap_or_default();
+        assert!(saved.contains("9.9.9.9"), "{saved}");
+        assert!(t.life.recent(5).iter().any(|line| line.contains("saved settings for diagnostics; nothing on the machine changed")));
+        let steps = propose_channel(&mut t, Actor::Owner);
+        assert!(
+            t.life.apply(&steps, Actor::Owner, secs(3)).is_err_and(|e| e.contains("observe mode")),
+            "a plan with steps is still refused"
+        );
     }
 
     #[test]
