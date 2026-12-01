@@ -438,7 +438,25 @@ planned.
 ## What this job measures
 
 Numbers (`Job::metrics`), all read by the same look as the page; one that
-could not be read is "not known" with the reason, never a zero.
+could not be read is "not known" with the reason, never a zero. Every key
+on the recorded board, made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`):
+
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `addresses_turned_away` | Networks turned away through the uplink | elements in the turned-away sets (both ways) | count |
+| `presets_on` | Hardening presets on | enabled hardening presets | count |
+| `preset_drops_smb_stays_home` | Turned away by "Windows file sharing stays at home" | packets matched by the preset's rules since the table loaded (nft counter) | a state, in words |
+| `preset_drops_no_telnet_out` | Turned away by "No telnet logins to the internet" | packets matched by the preset's rules since the table loaded (nft counter) | a state, in words |
+| `preset_drops_no_mail_from_devices` | Turned away by "Devices do not send mail straight out (door 25)" | packets matched by the preset's rules since the table loaded (nft counter) | a state, in words |
+| `preset_drops_discovery_stays_home` | Turned away by "Nobody on the internet answers the devices' "who is there?"" | packets matched by the preset's rules since the table loaded (nft counter) | a state, in words |
+| `preset_drops_names_only_through_router` | Turned away by "Devices ask only the router for names" | packets matched by the preset's rules since the table loaded (nft counter) | a state, in words |
+| `preset_drops_no_ipv6_tunnels_out` | Turned away by "No IPv6 tunnels around the gate" | packets matched by the preset's rules since the table loaded (nft counter) | a state, in words |
+<!-- end of the numbers -->
+
+Where each kind is read from (`<list>` and `<id>` stand for a list's or a
+preset's name):
 
 | Key | Plain name | Expert term | Unit | Read from |
 |---|---|---|---|---|
@@ -526,9 +544,10 @@ On: the router answers echo requests (ping) on the uplink, rate-limited. It
 helps tell whether the line works and costs nothing. Expert: ICMP and ICMPv6
 echo-request accept.
 
-Default: on at the first start, as firewall4 does; it is stored, so it
-stays as you set it. (A fresh settings file, before the first start, has
-it off; the first start turns it on.)
+Default: off (a fresh settings file).
+
+First start: on, as firewall4 does; it is stored, so it stays as you set
+it.
 
 ### Let IPsec reach home devices over IPv6
 
@@ -540,7 +559,9 @@ the doors you open pass. IPv4 needs a forwarded door, as always. Expert:
 `iifname <uplink> oifname <home> meta l4proto { esp, ah } meta nfproto ipv6
 accept`, and `udp dport { 500, 4500 }`.
 
-Default: on.
+Default: off (a fresh settings file).
+
+First start: on.
 
 ### Tunnel devices may reach home devices
 
@@ -709,7 +730,7 @@ Default: off.
 
 ### Turn away Spamhaus DROPv6 (IPv6): stolen and criminal networks
 
-The same for IPv6. Expert note: `list_spamhaus_dropv6_v6`.
+The same for IPv6. Expert note: `known_spamhaus_dropv6`.
 
 Default: off.
 
