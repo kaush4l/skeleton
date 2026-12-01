@@ -54,6 +54,11 @@ const DBM_LINES: [i32; 4] = [-40, -60, -80, -100];
 const NAME_DRAWN: usize = 16;
 /// How many MHz a bar takes to rise at each edge.
 const EDGE_MHZ: u32 = 2;
+/// About how wide one letter of a network's name is drawn (10 px type),
+/// to keep names apart (K-54).
+const LETTER_PX: u32 = 6;
+/// One line of a name: a name that would meet another moves down by this.
+const LINE_PX: u32 = 12;
 
 /// One network heard, as the map and its table show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +213,32 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+/// Where each bar's name is drawn (its text, the middle and the line), in
+/// the bars' order (loudest first): over its bar, inside the chart, and
+/// moved down a line at a time while it would meet a louder one's name,
+/// so two networks on the same channels stay readable (K-54).
+fn name_places(map: &Map) -> Vec<(String, u32, u32)> {
+    let right = WIDTH - RIGHT;
+    let mut placed: Vec<(u32, u32, u32)> = Vec::new();
+    let mut places = Vec::new();
+    for bar in &map.bars {
+        let name: String = bar.name.chars().take(NAME_DRAWN).collect();
+        let half = u32::try_from(name.chars().count()).unwrap_or(0) * LETTER_PX / 2;
+        let middle = (map.x(bar.low_mhz) + map.x(bar.high_mhz)) / 2;
+        let x = middle.clamp(LEFT + half, right.saturating_sub(half).max(LEFT + half));
+        let mut at = y(bar.signal_dbm.unwrap_or(LOUDEST_DBM)).saturating_sub(4).max(TOP + 10);
+        let meets = |at: u32, placed: &[(u32, u32, u32)]| {
+            placed.iter().any(|&(other_x, other_at, other_half)| x.abs_diff(other_x) < half + other_half && at.abs_diff(other_at) < LINE_PX)
+        };
+        while meets(at, &placed) && at + LINE_PX < FLOOR {
+            at += LINE_PX;
+        }
+        placed.push((x, at, half));
+        places.push((name, x, at));
+    }
+    places
+}
+
 /// The picture: an `<svg>` element to put inside a page.
 pub fn svg(map: &Map) -> String {
     let mut out = format!(
@@ -251,26 +282,24 @@ pub fn svg(map: &Map) -> String {
             TOP - 6
         );
     }
+    let places = name_places(map);
     // Quietest first, so the loudest bars are drawn on top.
-    for bar in map.bars.iter().rev() {
+    for (bar, (name, x, at)) in map.bars.iter().zip(places).rev() {
         let top = y(bar.signal_dbm.unwrap_or(LOUDEST_DBM));
         let (x1, x2) = (map.x(bar.low_mhz), map.x(bar.high_mhz));
         let edge = map.x(bar.low_mhz + EDGE_MHZ) - x1;
-        let name: String = bar.name.chars().take(NAME_DRAWN).collect();
         let _ = write!(
             out,
-            "<path d=\"M{x1} {FLOOR} L{} {top} L{} {top} L{x2} {FLOOR}\" fill=\"currentColor\" fill-opacity=\"0.12\" class=\"received\" stroke-width=\"1.5\"/><text x=\"{}\" y=\"{}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"middle\">{}</text>",
+            "<path d=\"M{x1} {FLOOR} L{} {top} L{} {top} L{x2} {FLOOR}\" fill=\"currentColor\" fill-opacity=\"0.12\" class=\"received\" stroke-width=\"1.5\"/><text x=\"{x}\" y=\"{at}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"middle\">{}</text>",
             x1 + edge,
             x2.saturating_sub(edge),
-            (x1 + x2) / 2,
-            top.saturating_sub(4).max(TOP + 10),
             escape(&name)
         );
     }
     if map.bars.is_empty() {
         let _ = write!(
             out,
-            "<text x=\"{}\" y=\"{}\" font-size=\"12\" fill=\"currentColor\" text-anchor=\"middle\">No networks heard: survey the air on the Wireless network page, then look within 30 s.</text>",
+            "<text x=\"{}\" y=\"{}\" font-size=\"12\" fill=\"currentColor\" text-anchor=\"middle\">No networks heard: survey the air on the Wireless network page.</text>",
             (LEFT + right) / 2,
             (TOP + FLOOR) / 2
         );
@@ -440,5 +469,36 @@ mod tests {
         assert!(picture.contains("Hotel-Staff") && rows.len() == 5);
         assert!(says.contains("This network: channel 149 at 80 MHz"), "{says}");
         assert_eq!(from_look("not json", &answers), None);
+    }
+
+    /// K-54: two loud names on the same channels are drawn apart, not on
+    /// top of each other. Each name's box is its width at about 6 px a
+    /// letter and one line of 10 px type; no two boxes may meet.
+    #[test]
+    fn no_two_names_on_the_map_are_drawn_on_top_of_each_other() {
+        let (s, seen) = board_air();
+        let picture = svg(&Map::of(&s, &seen));
+        let names = ["Hotel-Guest", "Hotel-Staff", "(hidden)", "Cafe"];
+        let mut boxes: Vec<(String, i64, i64, i64)> = Vec::new();
+        for text in picture.split("<text ").skip(1) {
+            let Some((attributes, rest)) = text.split_once('>') else { continue };
+            let label = rest.split('<').next().unwrap_or_default();
+            if !names.contains(&label) {
+                continue;
+            }
+            let number = |key: &str| -> i64 {
+                attributes.split(&format!("{key}=\"")).nth(1).and_then(|v| v.split('"').next()).and_then(|v| v.parse().ok()).unwrap_or(-1)
+            };
+            let width = i64::try_from(label.chars().count()).unwrap_or(0) * 6;
+            boxes.push((label.to_string(), number("x") - width / 2, number("y"), width));
+        }
+        assert_eq!(boxes.len(), 5, "{boxes:?}");
+        for (i, a) in boxes.iter().enumerate() {
+            for b in &boxes[i + 1..] {
+                let apart_across = a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1;
+                let apart_up = (a.2 - b.2).abs() >= 12;
+                assert!(apart_across || apart_up, "{} and {} meet: {boxes:?}", a.0, b.0);
+            }
+        }
     }
 }
