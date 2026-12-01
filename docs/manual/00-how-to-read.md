@@ -51,6 +51,15 @@ Every chapter follows the same order, so you always know where to look.
   page prints under "What this page may read and change on the machine").
   So where a chapter says a read "needs root", the helper does it.
 - A **setting** is something you choose: a network name, a channel.
+- A setting's **default** is the value wick uses when nothing on the machine
+  says otherwise: the value in a fresh settings file. It is the same on every
+  machine, and it is what the "Default" column of the concept index shows.
+  **At the first start** (no settings file yet), wick first looks at what
+  the machine already runs and adopts it, so a setting may start with
+  another value on your router. Where the first start sets a setting
+  differently from its default, the chapter says so under the setting's
+  heading ("first start: ..."), and the concept index shows the value the
+  first start gives on the recorded board beside the default.
 - A **metric** is a number a job measures right now: how many devices
   joined, how many bytes went out, how loud the radio next door is. Each has
   a plain name, an expert term and a unit. A number the job could not read

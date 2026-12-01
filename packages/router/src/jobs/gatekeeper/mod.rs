@@ -116,7 +116,20 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Gatekeeper",
     expert: "Stateful zone firewall (nftables, inet family; RFC 6092, RFC 4890)",
     summary: "Decides which traffic may come in, go out, or pass through.",
-    parameters: &[TUNNEL_PORT, ICMP_RATE, SYN_RATE, SYN_BURST, LOG_RATE, LOG_LINES, MOST_LIST_ADDRESSES, LIST_KIB, LIST_SECONDS],
+    parameters: &[
+        TUNNEL_PORT,
+        ICMP_RATE,
+        SYN_RATE,
+        SYN_BURST,
+        SYN_SENDERS,
+        SYN_SENDER_SECONDS,
+        HOME_CONNECTIONS,
+        LOG_RATE,
+        LOG_LINES,
+        MOST_LIST_ADDRESSES,
+        LIST_KIB,
+        LIST_SECONDS,
+    ],
     guide: include_str!("../../../../../docs/manual/gatekeeper.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
@@ -167,6 +180,36 @@ pub const SYN_BURST: Parameter = Parameter {
     default: 50,
     min: 1,
     max: 100_000,
+};
+
+pub const SYN_SENDERS: Parameter = Parameter {
+    key: "senders_counted",
+    label: "Most senders counted at once",
+    help: "The new-connection limit from the uplink, and the open-connection limit for home devices, count each sender on its own, so one sender cannot use up everyone's share. This is how many senders each keeps count of at once; a sender past this many is let through uncounted.",
+    unit: "senders",
+    default: 65_535,
+    min: 1_024,
+    max: 1_000_000,
+};
+
+pub const HOME_CONNECTIONS: Parameter = Parameter {
+    key: "most_connections_per_home_device",
+    label: "Most connections one home device may hold to the router",
+    help: "How many TCP connections one home device may have open to the router itself at once (its pages, names over TCP). More are refused at once, so one device cannot use up the router's room for everyone. A browser opens about six; traffic to the internet is not counted.",
+    unit: "connections",
+    default: 256,
+    min: 16,
+    max: 65_535,
+};
+
+pub const SYN_SENDER_SECONDS: Parameter = Parameter {
+    key: "flood_sender_forgotten_after",
+    label: "Seconds before a quiet sender is forgotten",
+    help: "A sender that opens no new connection for this long leaves the list of senders being counted, so the list never fills with old ones.",
+    unit: "seconds",
+    default: 60,
+    min: 1,
+    max: 3_600,
 };
 
 pub const LOG_RATE: Parameter = Parameter {
@@ -530,6 +573,9 @@ pub struct Seen {
     /// Each road out's own reverse-path value (`conf/<uplink>/rp_filter`),
     /// where it could be read.
     pub uplink_rp_filter: Vec<(String, u8)>,
+    /// Each connection's own `send_redirects` (`conf/<name>/send_redirects`),
+    /// where it could be read (networking NET-10).
+    pub send_redirects: Vec<(String, String)>,
     /// `/etc/nftables.conf`, if there is one: does it load wick's files, and
     /// does it flush every table first (NW-15)?
     pub boot_file: Option<String>,
@@ -1934,6 +1980,42 @@ mod tests {
             "{text}"
         );
         assert!(!page(&on(), &seen()).labels().join("\n").contains("tunnel to home blocked"), "said only when the switch is on");
+    }
+
+    /// The words under `### <label>` in the chapter, up to the next heading.
+    fn chapter_section(label: &str) -> String {
+        let heading = format!("### {label}\n");
+        let guide = ABOUT.guide;
+        let Some(start) = guide.find(&heading) else { return String::new() };
+        let rest = &guide[start + heading.len()..];
+        let end = rest.find("\n#").unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn the_chapter_says_each_switchs_default_and_what_the_first_start_stores() {
+        // DOC-1: the chapter had the pings default and the tunnel-to-home
+        // default swapped. "Default:" is a fresh settings file's value and
+        // "First start:" what the first start stores (b1-docs P-1); each
+        // switch's chapter section says each once, as the code has it.
+        let first = Gatekeeper.fields(&first_settings(&seen(), false));
+        let fresh = Gatekeeper.fields(&Settings::default());
+        for key in ["answer_pings", "ipsec_to_home", "tunnel_to_home", "tunnel_to_uplink"] {
+            let value = |fields: &[Field]| fields.iter().find(|f| f.key == key).map(|f| (f.label.clone(), f.value.clone()));
+            let (Some((label, first)), Some((_, fresh))) = (value(&first), value(&fresh)) else { panic!("no field {key}") };
+            let section = chapter_section(&label);
+            for (word, value) in [("Default: ", fresh), ("First start: ", first.clone())] {
+                let said: Vec<&str> = section.match_indices(word).map(|(at, _)| &section[at + word.len()..]).collect();
+                if word == "First start: " && said.is_empty() && first == value {
+                    continue;
+                }
+                assert_eq!(said.len(), 1, "### {label} says \"{word}\" once: {section}");
+                assert!(
+                    said.iter().all(|rest| rest.strip_prefix(value.as_str()).is_some_and(|after| after.starts_with([' ', '.', ',']))),
+                    "### {label} must say \"{word}{value}\": {section}"
+                );
+            }
+        }
     }
 
     #[test]
