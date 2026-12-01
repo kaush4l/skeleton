@@ -298,7 +298,7 @@ impl Job for Hosting {
                 "update_now",
                 "Send an update now",
                 "dynamic DNS update (one request; a schedule can repeat it)",
-                "Tells the provider your home's address in this plan.",
+                "Tells the provider your home's address in this plan. The update server's name is looked up first, so a provider set just now is updated at the next Apply.",
                 FieldKind::Toggle,
                 "off",
             ),

@@ -102,7 +102,7 @@ use crate::net::Cidr;
 use crate::networks::{self, OtherNetwork};
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::nft::{self, Loaded, NewChain, OwnTable, TableState};
-use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, resolvectl, stat, wickd};
+use crate::programs::{date, dnsmasq_log, fetch_pin, hostapd, ip, iw, nmcli, resolvectl, stat, wickd};
 
 /// The tables of other jobs this way looks for in the running rules (read
 /// only, never changed): name lookup's forced DNS and the gatekeeper's.
@@ -371,6 +371,9 @@ pub struct Facts {
     pub own_sites: Vec<(String, Vec<std::net::IpAddr>)>,
     /// Every address on the router's own interfaces.
     pub router_addresses: Vec<std::net::IpAddr>,
+    /// Every network the router is on: the inside networks, and the
+    /// uplink's own (where the modem is), so no list comes from there.
+    pub near_networks: Vec<Cidr>,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -466,9 +469,14 @@ impl Way<Blocklist> for DnsmasqHosts {
         seen.turned_away = settings.count_turned_away.then(|| turned_away(settings, answers, wildcard_text));
         facts.inside_networks = inside_networks(&facts, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
-        facts.router_addresses = interfaces.iter().flat_map(|i| &i.addr_info).filter_map(|a| a.local.parse().ok()).collect();
+        facts.router_addresses = fetch_pin::addresses_of(&interfaces);
+        facts.near_networks = facts.inside_networks.iter().copied().chain(fetch_pin::networks_of(&interfaces)).collect();
         for host in settings.own_lists.iter().map(OwnList::host) {
             let found = answers.text(&resolvectl::query(host)).map(resolvectl::parse_query).unwrap_or_default();
+            if found.is_empty() {
+                seen.notes
+                    .push(format!("{host} has no address the router could find, so your list there is not fetched until it has one."));
+            }
             facts.own_sites.push((host.to_string(), found));
         }
         facts.exempt_table = nft::see_table(&EXEMPT_TABLE, answers);
@@ -647,7 +655,7 @@ impl Way<Blocklist> for DnsmasqHosts {
 /// name had at the last look; why not, when it has none or a wrong one.
 fn own_site(facts: &Facts, list: &OwnList) -> Result<String, String> {
     let found = facts.own_sites.iter().find(|(host, _)| host == list.host()).map(|(_, a)| a.as_slice()).unwrap_or_default();
-    list.pinned(found, &facts.router_addresses, &facts.inside_networks)
+    list.pinned(found, &fetch_pin::Near { router: &facts.router_addresses, networks: &facts.near_networks, public: &[] })
 }
 
 /// What the build is asked for: the chosen downloads with the fingerprints
@@ -1242,6 +1250,29 @@ mod tests {
             let at_field = refused.problems().iter().any(|p| p.setting.as_deref() == Some("own_lists") && p.says.contains(name));
             assert!(at_field && !refused.is_ready(), "{name}: {:?}", refused.problems());
         }
+    }
+
+    /// Round-6, SEC-15's rest: a name that points at the uplink's own
+    /// network (where the modem is) is refused as that, and a name with no
+    /// answer is said on the page and not fetched.
+    #[test]
+    fn a_list_on_the_uplinks_network_is_refused_and_a_name_with_no_answer_is_said() {
+        const ANSWERS: &[(&str, &str)] = &[("modem.example.net", "192.168.10.1")];
+        let files = files(&[]);
+        let looked = |address: &str| {
+            let mut concept = resolving(&files, ANSWERS);
+            let saved = propose(&concept, &[("own_lists", address)]);
+            assert!(concept.load(saved.settings()).is_ok(), "{:?}", saved.problems());
+            board_over_into(&mut concept, &files, &|way, look| resolved(way, look, ANSWERS));
+            concept
+        };
+        let modem = propose(&looked("https://modem.example.net/x"), &[]);
+        let says: Vec<&str> = modem.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().any(|s| s.contains("192.168.10.1 (on a network the router is on, 192.168.10.")), "{says:?}");
+        let silent = looked("https://silent.example.org/x");
+        assert!(silent.page().labels().join("\n").contains("silent.example.org has no address the router could find"));
+        let shown: Vec<String> = propose(&silent, &[]).plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(!shown.iter().any(|c| c.starts_with("curl ")), "{shown:?}");
     }
 
     #[test]
