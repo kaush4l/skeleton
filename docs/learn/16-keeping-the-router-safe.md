@@ -57,9 +57,12 @@ kept somewhere safe (backups).
   arrive whole within `body_timeout_seconds` (5 seconds by default), so a sender that
   trickles its body slowly cannot hold the door open.
 - **MCP** (Model Context Protocol) is where an AI agent uses the same lifecycle as
-  you, through five tools: look, propose, apply, keep, undo. An **agent token** is
-  the agent's key: 256 random bits, shown once, stored only as a hash, with a name
-  and a **scope** (`read`, `plan` or `apply`).
+  you, through seven tools: look, check, propose, import_dd_wrt, apply, keep, undo.
+  An **agent token** is the agent's key: 256 random bits, shown once, stored only as
+  a hash, with a name and a **scope**. A `read` token may look and run the auto check
+  (which sends a ping and a name lookup, and changes nothing); a `plan` token may
+  also propose plans and bring DD-WRT settings across as plans; an `apply` token may
+  also apply, keep and undo. The glossary's **MCP** row has the exact list.
 - **Approval**: an agent's high-impact plan does not run; it waits until the owner
   approves it on the page. **Turn it down** (expert: **decline**) is the owner's no:
   the plan is dropped, journaled, and nothing runs.

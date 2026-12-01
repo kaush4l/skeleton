@@ -185,9 +185,22 @@ roles are not built.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: how many keys wick's SSH rules hold, and how long each open login has been idle.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `doors_listening` | Doors the router listens on | listening sockets | count |
+| `doors_on_uplink_side` | Of them, reachable from the uplink side | sockets on any address or a WAN address | count |
+| `remote_shell` | Remote shell | openssh-server | a state, in words |
+| `pages_over_https` | Pages over HTTPS | wickd.json tls (auto, on, off) | a state, in words |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: how many keys wick's SSH rules hold, and how long each open login has been idle.
 
 ## Settings
 

@@ -121,7 +121,8 @@ Signals that arrive are tiny, so they are negative numbers: -40 dBm is 0.0001 mW
 noise in the air is far weaker still, often around -90 dBm or lower: a survey
 recorded on the board on 2026-12-01 heard -111 dBm of noise on channel 149. A phone
 heard at -60 dBm with noise at -95 dBm has an SNR of 35 dB; the bigger that gap, the
-faster and steadier the link. wick shows signal; it does not read the noise yet.
+faster and steadier the link. wick shows both: the signal of each network it hears,
+and the noise and how busy the air is on each channel (the radio's own survey).
 
 **Transmit power.** The board's radio sends at 15 dBm (about 32 mW). The law sets a
 limit per channel, and the radio knows it: on this radio 24 dBm on channels 36 to
@@ -156,12 +157,17 @@ Open <http://127.0.0.1:8199/c/wireless-network>.
 1. **On the air now** shows: network name `Wick`, channel `149 (5745 MHz)`, width
    `80 MHz`, devices joined `1`, radio `wlp3s0`, sending power `15 dBm`. Check the
    formula: 5000 + 5 x 149 = 5745.
-2. **The air around** shows what the radio heard in its last survey: channel 36, one
-   network at -81 dBm; channel 40, two networks, the strongest at -63 dBm; channel
-   52, one at -85 dBm; channel 149 (this network's), one at -78 dBm. Then:
-   "Quietest channel this radio may use at 80 MHz: 100 (radar check ...)". Why 100?
-   The 36-48 block has neighbours on 36 and 40, the 52-64 block has one on 52, and
-   the 100-112 block is empty.
+2. **The air around** lists what the radio heard in its last survey: `Hotel-Guest`
+   on 36 to 40 at -63 dBm, `Hotel-Staff` on 40 at -64 dBm, a hidden network on 36
+   at -81 dBm, `Cafe` on 52 at -85 dBm, and `Hotel-Guest` again on 149, this
+   network's own channel, at -78 dBm. Now read the **Best channel** card just above
+   it: "Stay on channel 149 at 80 MHz: it is the best this radio may use for a
+   balance of speed and stability." Its table gives every channel points against
+   it; fewer is better. Why does 149 win, when another network shares it? Read its
+   row: that neighbour is faint (-78 dBm), the air is busy only 2.6 % of the time,
+   the noise is -111 dBm, and there is no radar check. The 36-48 block has two loud
+   neighbours (-63 and -64 dBm), and channels 52 to 144 are radar channels: the
+   radar column says the radio must listen for 60 s before it sends.
 3. In the form, set **Survey the air now** to on and press **Check and show the
    plan**. The plan runs `iw dev wlp3s0 scan ap-force`, and "you will notice" warns
    that devices may pause while the radio leaves its channel to listen.
@@ -264,9 +270,8 @@ signal at or above the strong cut-off (-60 unless changed) is strong. `<` means
 - It knows only the US channel rules, because the board's radio is set to the US
   (`iw reg get` says `country US: DFS-FCC`).
 - It offers 20, 40 and 80 MHz, not 160 MHz, and only 2.4 and 5 GHz, not 6 GHz.
-- It does not read the noise or how busy each channel is, only the signals it hears.
-- It allows 40 MHz on 2.4 GHz without warning that this covers two of the three
-  clean channels.
+- For every channel but its own, the noise and how busy the air is come from the
+  last time the radio listened there, not from this moment.
 - With NetworkManager's hotspot (the other way of running the radio) it cannot set
   the width, mix WPA2 with WPA3, run a guest Wi-Fi or a survey.
 

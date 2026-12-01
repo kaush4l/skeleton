@@ -11,7 +11,8 @@ rule: anything that could cut someone off waits for the owner's approval.
 
 ## What it does
 
-28 jobs, each a page with its settings form, plan, keep window and guide, in three
+Every job (the count is in [concepts.md](docs/engineering/concepts.md), made from the code)
+is a page with its settings form, plan, keep window and guide, in three
 layouts (DD-WRT's tabs, OpenWrt's side menu, a simple one):
 
 - **The links**: uplink (a cable, PPPoE, or someone else's Wi-Fi; a provider's VLAN, MTU,
@@ -75,8 +76,9 @@ curl -s -X POST http://127.0.0.1:8199/mcp -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"look","arguments":{"job":"address-pool"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}'
 ```
 
-A token sees only the tools its scope allows (`read`: look; `plan`: look and propose;
-`apply`: all five). Older clients that open with `initialize` (revision 2025-11-25)
+A token sees only the tools its scope allows: `read` sees `look` and `check` (the auto
+check); `plan` also `propose` and `import_dd_wrt`; `apply` all seven, with `apply`,
+`keep` and `undo` (GLOSSARY, **MCP**). Older clients that open with `initialize` (revision 2025-11-25)
 send none of these headers and work too.
 
 The settings and the journal of a simulated run go to a folder in the system's
@@ -86,9 +88,9 @@ temporary folder (`wickd-simulated`); delete it to start afresh.
 
 The board is an arm64 Linux machine with no Rust toolchain. One command makes a
 static, stripped binary for it, linked with `rust-lld` (see `.cargo/config.toml`). It
-was 6,647,752 bytes when last measured (2026-12-01, the batch-5 integration: all 28
-jobs, TLS and the root helper included, `opt-level = "z"`; the simulated machine and
-`--dev` are left out of this build). The binary has a **budget**: `scripts/check.sh`
+was 7,841,400 bytes when last measured (2026-12-01, `dev/b1-docs`; the gate prints
+today's size), with every job, TLS and the root helper included, at `opt-level = "z"`; the
+simulated machine and `--dev` are left out of this build. The binary has a **budget**: `scripts/check.sh`
 refuses one larger than 12,000,000 bytes (`BOARD_BINARY_MOST`; it says so above
 10,000,000, `BOARD_BINARY_AIM`; A153), so growing it is a decision someone writes
 down, not an accident:
@@ -101,8 +103,9 @@ scp target/aarch64-unknown-linux-musl/release/wickd board:/usr/local/bin/wickd
 
 ### Who runs as what
 
-Two services, one binary (docs/judging WB2-04, architecture O15), and one firewall
-file loaded before either:
+One binary and five services (`server/systemd/`; docs/judging WB2-04, architecture O15): the
+first guard, loaded before the others; the root helper; wickd; and the two boot stages that
+put back what the owner kept (`wick-apply-kept` and `wick-apply-kept-network`, below):
 
 - **`wick-first-guard.service`** loads **wick's first guard** as root, before the
   network, at every boot, in observe mode too (round-3 judging WB3-01, WB3-02): first
@@ -464,36 +467,37 @@ GLOSSARY.md           the words, plain first and expert beside them
 
 ## What is verified, and what is not
 
-Verified on macOS (Apple Silicon), 2026-12-01, after the six batch-5 (parity) branches
-and their cross items were joined (`docs/judging/batch5-integration.md`):
+These numbers go stale at every merge. The true ones are always the gate's own output:
+run `scripts/check.sh` (it counts the tests and measures the board binary), and the
+concept index's coverage line ([docs/engineering/concepts.md](docs/engineering/concepts.md))
+counts the jobs, ways and options from the code.
 
-- `scripts/check.sh`, whole: exit 0. Tests: 1,337, all green (core 83, router package
-  1,052, wickd 202): parsers against the board's recordings, every job's checks, plans,
-  exact undo and impact, handover plans through the concept (and a test that fails if a
-  handover stops, changes or logs out Tailscale), both firewall tables of the IPv6 door
-  contract, RFC 7748's X25519 vectors, every layout link against an anchor its page
-  draws, the apply-keep-undo paths with the simulated machine, crash and panic recovery,
-  the first guard and the two boot stages (a missing, broken or unreadable kept file, observe
-  mode, a typo in `wickd.json`, `without_wicks_firewall`), the watched put-back, the root
-  helper's refusals (content read the way each program reads it, links, its journal) and its
-  unit's folders, TLS, the peer check, observe mode, HTML escaping, the
-  listen rule, login and token limits, CSRF, Host and Origin checks, the MCP tools and
-  headers, fixtures free of private values, and the lifecycle view against the code and
-  `docs/lifecycle.md` (its tables and its prose).
+Last measured on macOS (Apple Silicon), 2026-12-01, on the documents builder's branch
+(`dev/b1-docs`, from `dev/firmware` `044ec8c`):
+
+- `scripts/check.sh`, whole: exit 0. Tests: 1,794, all green (core 116, router
+  package 1,368, the concept and docs tests 11, wickd 299):
+  parsers against the board's recordings, every job's checks, plans, exact undo and impact,
+  handover plans, both firewall tables of the IPv6 door contract, RFC 7748's X25519
+  vectors, every layout link against an anchor its page draws, the apply-keep-undo paths
+  with the simulated machine, crash and panic recovery, the first guard and the two boot
+  stages, the root helper's refusals, TLS, the peer check, observe mode, HTML escaping,
+  the listen rule, login and token limits, CSRF, Host and Origin checks, the MCP tools and
+  headers, fixtures free of private values, the lifecycle view against the code and
+  `docs/lifecycle.md`, and the docs' counts and names against the code.
 - Formatting and `clippy -D warnings`: clean.
-- The board binary: static and stripped, 6,647,752 bytes at `opt-level = "z"` (the six
-  branches joined measured 7,714,168 at "s"; 6,734,376 before batch 5), within its
-  budget (8,000,000 bytes then, 12,000,000 since A153), with no simulated-machine fixture inside. Crates (`cargo tree -e
-  normal`): wickd 135 on the board's target (batch 5 added `qrcode`), all pure Rust.
-- Running with the simulated machine (release build, a fresh settings folder, port
-  8260): all 28 job pages, the status page, the guide, the glossary, the lifecycle page,
-  the "Not in wick-router" list and `/graphs` in all three layouts (102 pages) and every
-  old menu item's page (68 DD-WRT, 144 LuCI, 28 simple) answer 200, no panic; the first
-  answer 0.3 s after start (the first start adopts the jobs after it listens); idle
-  memory 12.0 MB after start and 14.9 MB after that walk (budget 20 MB).
-- Feature parity, the round-2 judge's 109-row checklist re-counted on the code after
-  batch 5 (ours, not a judge's): 84 % against DD-WRT, 83 % against OpenWrt (the judge:
-  42 % and 45 %); `docs/parity.md` 3.3 says how honest that is.
+- The board binary: static and stripped, 7,841,400 bytes at `opt-level = "z"`, within
+  its budget (under 12,000,000, with a note above 10,000,000: A153). It holds the manual
+  and the glossary, so a docs change moves it by a few bytes.
+- Earlier, at the batch-5 integration (28 jobs then; `docs/judging/batch5-integration.md`):
+  every job page, the status page, the guide, the glossary, the lifecycle page, the "Not in
+  wick-router" list and `/graphs` in all three layouts (102 pages) and every old menu
+  item's page answered 200 with no panic, and idle memory was 12.0 MB after start and
+  14.9 MB after that walk (budget 20 MB).
+- Feature parity: one statement, with its row set, in `docs/parity.md` 3.3. After round 3
+  the integration counts 80 % against DD-WRT (95 rows) and 80 % against OpenWrt (102 rows)
+  of the 109-row checklist; the round-3 judge counted 77 % and 78 % on the same rows, and
+  73 % and 72 % on the judge's own 145 rows.
 - **Not checked here:** `cargo deny` and `cargo audit` are not installed on the machine
   that ran the gates, so no advisory check has run yet (CI requires both).
 

@@ -83,9 +83,23 @@ Providers:
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these as facts: each service's door (port), the provider's last answer, and the doors door forwarding has open.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `services_named` | Services named at home | local DNS records for home services | count |
+| `names_taken` | Names already given | local DNS names (name lookup's file) | count |
+| `doors_open` | Doors open from the internet | port forwards (door forwarding's table) | count |
+| `behind_another_router` | Another router in front | double NAT | a state, in words |
+| `private_roads_in` | Private roads in | mesh VPN and WireGuard interfaces with an address | count |
+<!-- end of the numbers -->
+
+Beside them, the page shows these as facts: each service's door (port), the provider's last answer, and the doors door forwarding has open.
 
 ## Settings
 

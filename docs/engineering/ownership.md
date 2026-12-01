@@ -45,7 +45,7 @@ Contents:
   to share what is not safe to share.
 - **Trait objects.** `Box<dyn Trait>` or `&dyn Trait` hold "some type that implements this
   trait", chosen at run time; calls go through a small table of function pointers. That is
-  how one `Vec<Concept>` holds 28 jobs whose settings types all differ.
+  how one `Vec<Concept>` holds every job, though their settings types all differ.
 - **`'static`.** As a bound (`T: 'static`) it means "holds no borrowed reference that could
   expire", so the value may be stored anywhere for as long as needed. As a lifetime
   (`&'static str`) it means "lives for the whole run": text compiled into the binary.
@@ -64,7 +64,7 @@ serve_forever (stack frame, lives until wickd stops)
       ├─ life: Mutex<Lifecycle>         THE lock: every job, every plan, the change in flight
       │  └─ Lifecycle (server/src/lifecycle.rs)
       │     ├─ machine: Arc<dyn Machine>             Linux or Simulated, shared with looks
-      │     ├─ concepts: Vec<Concept>                28, made once by registry::built
+      │     ├─ concepts: Vec<Concept>                one per job, made once by registry::built
       │     │  └─ Concept { held: Box<dyn Held> }    = Holding<J> for one job J
       │     │     ├─ job: J                          the job (a unit struct: no data)
       │     │     ├─ settings: J::Settings           what the owner kept
@@ -183,7 +183,7 @@ convention, guarantees that a change in flight is kept or undone once.
 | `wick.clone()` | every handler before `web::block` | the closure must own an `Arc` to `Wick` on the blocking pool | one counter increment |
 | `Arc::clone(&self.machine)` | `Lifecycle::order_look`, `Lifecycle::machine` | the look's copy and the health tick use the machine with no lifecycle lock | one counter increment |
 | `self.journal.clone()` | `Lifecycle::journal`, the guard | lines written without the lifecycle lock | one counter increment |
-| a fresh `Concept` | `Lifecycle::order_look` | the look outside the lock needs its own job to write `Seen` into | builds all 28 concepts (`registry::built`) and keeps one: small, but wasteful (see section 8) |
+| a fresh `Concept` | `Lifecycle::order_look` | the look outside the lock needs its own job to write `Seen` into | builds every job's concept (`registry::built`) and keeps one: small, but wasteful (see section 8) |
 | `cached.answers.clone()` | `Lifecycle::look` | the caller gets owned `Answers` while the cache keeps its own | a copy of all the job's answers on every page view, freed when the page is drawn (see section 8) |
 | `concept.settings()` | `Lifecycle::take_look`, `Lifecycle::save` | serialises the settings to compare or keep them | a few KB of JSON per call |
 | `to_string()` of the settings text | `Lifecycle::run` | `InFlight` must own it after the `Planned` is dropped | one settings file |
@@ -281,7 +281,7 @@ deadlock).
 ## 6. Traits, trait objects, `Send`, `Sync` and `'static`
 
 **Why there are two hidden traits.** Each job has its own settings type (`Settings` of the
-uplink is not `Settings` of the address pool), but the server keeps all 28 jobs in one
+uplink is not `Settings` of the address pool), but the server keeps every job in one
 `Vec`. A `Vec` holds one type. So `Concept` (`packages/router/src/concept.rs`) hides the job
 behind a private trait object:
 
@@ -362,7 +362,8 @@ A **lifetime** is the stretch of code during which a borrow is valid. Most are e
 ## 8. The memory budget, measured
 
 The budget is idle RSS (resident set size: the memory pages a process holds in RAM) at most
-20 MB on the board (architecture A20). Measured on 2026-12-01, this branch, on the
+20 MB on the board (architecture A20). Measured on 2026-12-01, when there were 28 jobs (the
+table keeps the numbers as measured), on the
 development Mac (macOS 27.2, arm64), with the release build (`opt-level = "z"`, stripped),
 `--machine simulated --dev`, observe mode, one worker thread, on 127.0.0.1. RSS with
 `ps -o rss=`; the live heap with `heap` (the bytes malloc holds for live allocations);
@@ -394,7 +395,7 @@ once:
 
 | Holder | Live heap | Share |
 |---|---|---|
-| the nftables ruleset as JSON trees: `programs::nft::parse_ruleset` keeps each rule's statements as `serde_json::Value` (`Rule::expr: Vec<Value>`), and every job whose look reads `nft -j list ruleset` keeps its own parsed copy in its `Seen` (10 job files call it) | 3.8 MB | 59 % |
+| the nftables ruleset as JSON trees: `programs::nft::parse_ruleset` keeps each rule's statements as `serde_json::Value` (`Rule::expr: Vec<Value>`), and every job whose look reads `nft -j list ruleset` keeps its own parsed copy in its `Seen` (11 job files call it, at 2026-12-01) | 3.8 MB | 59 % |
 | the look cache's answers (`Lifecycle::looked`), one copy per job looked at | 0.87 MB | 14 % |
 | other JSON parsing (settings files, `ip -j` outputs) | 0.67 MB | 10 % |
 | the web server and the async runtime | 0.16 MB | 3 % |
@@ -415,7 +416,7 @@ not show in the idle numbers, but they raise the peak):
 
 - `Lifecycle::look` returns `cached.answers.clone()`: every page view copies all of its job's
   answers. Keeping `Cached::answers` as `Arc<Answers>` would make it a counter increment.
-- `Lifecycle::order_look` builds all 28 concepts (`registry::built()`) to keep one.
+- `Lifecycle::order_look` builds every job's concept (`registry::built()`) to keep one.
   A registry function that builds one job by id would avoid it.
 
 **The other memory in the budget:**
@@ -433,8 +434,10 @@ not show in the idle numbers, but they raise the peak):
   `most_tokens` (8). Live graph readings: a ring (`graphs.rs`, `READINGS_KEPT`), cleared
   after a gap. Health results: `history_kept` per check. Request bodies: `request_limit_kib`
   (64 KiB). Every input has a bound (`core/src/field.rs`, `LONGEST_VALUE`).
-- **The binary.** The board binary is about 6.95 MB; the manual chapters, layouts and CSS are
-  in it as `&'static str` (code pages, read from flash when used), not on the heap.
+- **The binary.** The board binary's size is measured by the gate (`scripts/check.sh`, under
+  12,000,000 bytes, A153; the last measured size is in the README, "Run it on the board"); the
+  manual chapters, layouts and CSS are in it as `&'static str` (code pages, read from flash
+  when used), not on the heap.
 
 ## 9. What a contributor must not do
 

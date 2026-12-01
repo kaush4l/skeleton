@@ -64,7 +64,7 @@ learners can look it up.
 | **help column** | In the `blue-tabs` skin, each basic setting's help beside the form, in the page's order, instead of under a "?". |
 | **theme** | Colour and size tokens; the renderer reads them and nothing else for style. |
 | **health check** | A repeated test (ping, TCP connect, HTTP status, DNS lookup) of a link or any local service, with an up/down rule ("down after 3 failures in a row, up after 2 successes"). |
-| **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle through five tools (look, propose, apply, keep, undo), with an **agent token**; the autonomy is set in `wickd.json`. |
+| **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle as a person, with an **agent token**; the autonomy is set in `wickd.json`. Seven tools, each allowed from one scope up: `read` may call `look` and `check` (the **auto check**: read-only, but it sends one ping and one name lookup, and writes the journal); `plan` also `propose` and `import_dd_wrt` (DD-WRT settings as plans, nothing run); `apply` also `apply`, `keep` and `undo`. The one list is `scope_needed` in `server/src/mcp.rs`; a test keeps this row equal to it. |
 | **agent token** | A bearer token for MCP: 256 random bits, shown once, stored only as an Argon2id hash with its name, first characters (to tell tokens apart), **scope** (`read` by default, `plan`, `apply`) and when it was made (`mcp_tokens` in `wickd.json`). Listed, made and revoked on the Admin access page. |
 | **re-authentication** | The password asked again: always for a new password or a new token, and before a high-impact Apply or Approve from a page unless the login is **fresh** (given within `reauth_window_minutes`). Counted like a login attempt. |
 | **listen rule** | Where the admin pages and MCP may answer: loopback, a private address on a home interface, Tailscale's range on `tailscale0`; never an uplink (architecture A7). One function, used at start and shown on Admin access. |
@@ -160,6 +160,8 @@ learners can look it up.
 | **phone over USB** | USB tethering (`rndis_host`, `ipheth`) | A phone sharing its internet over USB; it is one more Ethernet port. |
 | **public prefix from the uplink** | DHCPv6 prefix delegation (IA_PD) via NM `ipv6.method shared` | The router asks the provider for a block of public IPv6 addresses and hands a piece to the home; its announcements name the router as the only name server. |
 | **IPv6 door** | pinhole (RFC 6092 section 2) | New connections from the internet to one device's own IPv6 address and door may come in; nothing is rewritten. |
+| **door for chosen senders** | source-restricted port forward (`ip saddr` before `dnat`) | A door that passes knocks from one address or network only; anyone else's knock is not passed on. |
+| **counted per sender** | dynamic set with a per-element `limit` or `ct count` (nft(8), "Set statement") | A limit kept for each sender on its own, so one sender over it is slowed and nobody else. |
 | **door mark** | `ct mark` bit `PINHOLE_MARK` (`0x08000000`) | The bit door forwarding puts on a connection it lets in, which the gatekeeper accepts. |
 | **road mark** | firewall mark (`meta mark`, `ip rule fwmark`) in wick's bits `0x07000000` | A road number 1 to 7 the gatekeeper puts on traffic by its kind; a road rule picks its road map. |
 | **roads by port or protocol** | fwmark-based policy routing (pbr, mwan3 rules) | The gatekeeper's list that marks traffic for a road, with an optional kill switch. |
@@ -396,3 +398,46 @@ The basic networking words the course for young learners uses, each explained in
 | **heat sensor** | thermal zone (`/sys/class/thermal/thermal_zone*`) | A sensor that says how warm a part of the board is, in thousandths of a degree Celsius. |
 | **little light** | LED class device (`/sys/class/leds`) | A board's small lamp (power, activity), with what makes it light up (its trigger). |
 | **temperature** (a reading) | `Reading::MilliCelsius` | A number's unit when it is a temperature: thousandths of a degree Celsius, as Linux counts, shown as "48.3 °C". |
+
+## Words of the engineer's manual (`docs/engineering/`, 2026-12-01)
+
+The Rust words `docs/engineering/ownership.md` is built on, and two of MCP's.
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **owner** (of a value) | ownership (Rust) | The one variable or field that holds a value; when the owner goes away, the value is dropped. Every value has exactly one owner at a time. Not the router's owner, the person. |
+| **borrow** | reference, `&T` / `&mut T` | Using a value without owning it. Many may read at once (`&T`), or one may change it (`&mut T`), never both; the compiler checks this. |
+| **move** | move semantics | Handing a value to a new owner; the old name may not use it any more. Nothing is copied. |
+| **drop** | `Drop`, end of scope | What happens when a value's owner goes away: its memory is given back, and a lock or file it held is released. |
+| **temporary** | temporary value | A value made in the middle of an expression with no name; it is dropped at the end of the statement, so a borrow of it may not outlive that line. |
+| **lifetime** | lifetime (`'a`) | How long a borrow may be used: never longer than its owner lives. The compiler proves it before the program runs. |
+| **shared owner** | `Arc<T>` (atomically reference counted) | A value with several owners, across threads; it is dropped when the last one goes. |
+| **lock** | `Mutex<T>` (mutual exclusion) | A value only one thread may use at a time; the others wait. wickd keeps its lifecycle behind one. |
+| **monomorphised** | monomorphisation | Generic code (`Concept` over each job's own types) copied by the compiler once per type it is used with, so each copy runs at full speed. |
+| **scope** (of an agent token) | authorization scope | What an MCP token may call: `read`, `plan` or `apply` (the **MCP** row lists the tools of each). |
+| **autonomy** | `mcp_autonomy` | Which plans an agent may apply without the owner: `low` (low-impact only, the default) or `none`. |
+
+## Words added by the documents builder (wave 1, 2026-12-01)
+
+Rows the ux, compare and web members proposed (board K-8), and words the docs use now.
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **the air** (of a page) | backdrop | The lit background every page floats over, in wick's own look. |
+| **glass** | material, `backdrop-filter` | A see-through layer that blurs what is behind it. |
+| **lens** | selected state indicator | The raised pill that marks what is chosen. |
+| **style hook** | CSS custom property | A named style a skin may change (`--bar-filter`). Not a firewall hook. |
+| **hook** (firewall) | netfilter hook (`prerouting`, `input`, `forward`, `output`, `postrouting`) | A moment in a packet's trip through the router where a chain of rules runs. |
+| **program start** | process spawn (fork/exec or `posix_spawn`, then wait) | Running one program for one look or command. What A144 weighs a library call against. |
+| **revision build** | a DD-WRT beta named by its Subversion revision (r66850) | How DD-WRT publishes firmware; it has no newer "stable" release than 2008. |
+| **head-to-head** | same-machine benchmark | wick and another firmware run on the same machine shape with the same workload (`docs/comparison/dd-wrt.md` 6). |
+| **answer time** | server-side latency | From a request reaching wickd to its answer ready; the network's time is not in it. Shown as **p50, p95, p99**. |
+| **a bug caught** | panic caught (unwound) | A page's bug answered with 500 while wickd goes on (`catch_unwind`). |
+| **slow client** | Slowloris | A sender of a request one byte at a time, cut off at `request_timeout_seconds`. |
+| **soak** | soak test | Hours of steady load, watching memory for growth. |
+| **kept for a year** | `Cache-Control: immutable` | A static file at a versioned address, never asked for again (`server/src/steady.rs`). |
+| **default** (of a setting) | default value | The value in a fresh settings file, the same on every machine. The concept index's Default column (`docs/manual/00-how-to-read.md`). |
+| **first start** | adoption | wickd's first start with no settings file: each job looks at the machine and adopts the way that runs, with its settings, which may differ from the defaults. |
+| **drop-in file** | drop-in (configuration fragment) | A small extra settings file put in a folder a program reads (`/etc/NetworkManager/dnsmasq-shared.d`), so nobody edits the program's main file. Not a **drop-in** router. |
+| **shared mode** | NetworkManager `ipv4.method shared` | NetworkManager lends addresses on a network and shares the uplink's address with it, with its own firewall table (`nm-shared-<bridge>`). |
+| **flashing** | writing firmware | Replacing the software a router starts from with another, through its upgrade page or its recovery (`docs/learn/flashing.md`). |

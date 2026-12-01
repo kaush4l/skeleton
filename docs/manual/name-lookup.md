@@ -258,8 +258,9 @@ Expert note: local A and AAAA records (a hosts file).
 On: answers from the internet that point at a private address (10.x,
 172.16 to 172.31, 192.168.x, 100.64/10, 127.x, link-local, unique-local
 IPv6) are dropped, so a web page cannot use a name of its own to reach the
-router, the printer or a camera at home. **On by default**: a router whose
-name lookup wick has never written starts with it on, and with the domains
+router, the printer or a camera at home. Default: off in a fresh settings
+file, but **the first start sets it on**: a router whose name lookup wick has
+never written starts with it on, and with the domains
 the router's own resolver sends to servers of their own (Tailscale's
 `ts.net`) already let through; nothing changes until you apply a plan, and
 the first plan carries it. The local domain (`home.arpa`) is always let

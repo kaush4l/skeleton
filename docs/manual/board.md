@@ -95,7 +95,7 @@ which is not a job: any job may use the same facts the same way.
 
 ## The ways
 
-### The kernel's own files, iw and ip (`kernel-files`)
+### The kernel's own files, iw and ip
 
 The only way. It asks in two rounds: first the machine's name, `iw phy`,
 `iw dev`, `ip -j link`, the folders of lights and heat sensors (`ls -1`)

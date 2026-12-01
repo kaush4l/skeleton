@@ -29,7 +29,8 @@ Three things have to be true for that:
 What is true today, said plainly (the owner's "we have all features" is not yet true):
 
 - wick does about **80 %** of what a networking expert looks for in DD-WRT (the integration's
-  count on 109 checklist rows; the last independent judge said 77 %), and **20** of DD-WRT's 68
+  count on 95 of the 109 checklist rows, the ones DD-WRT offers; the last independent judge said
+  77 % on the same rows, and 73 % on the judge's own 145 rows), and **20** of DD-WRT's 68
   menu items are not planned, each with a reason ([parity.md](../parity.md) 3.1 and 3.3).
 - wick today runs on one board, which runs Ubuntu with NetworkManager and systemd. That is a
   computer that acts as a router, not a router image: no DD-WRT router can run it as it is.
@@ -47,12 +48,12 @@ are as read on 2026-12-01.
 | Promise | What it means | Today |
 |---|---|---|
 | Flash | One image per router model, written by a way that model already has: DD-WRT's own upgrade page, or the bootloader's recovery (TFTP), with no soldering | not built (section 7) |
-| Keep working | After the first start, the home network, the Wi-Fi, the internet connection, the address pool, name lookup and the doors work as DD-WRT had them | the jobs exist (28 built); they drive NetworkManager and systemd, which a router image does not have (section 5) |
+| Keep working | After the first start, the home network, the Wi-Fi, the internet connection, the address pool, name lookup and the doors work as DD-WRT had them | the jobs exist (all built: the count is in `docs/engineering/concepts.md`); they drive NetworkManager and systemd, which a router image does not have (section 5) |
 | Settings come across | DD-WRT's settings are read into wick's jobs' forms and shown as plans the owner reads, one by one, before anything changes. Never applied unseen | **built**: `/import/dd-wrt` and the MCP tool `import_dd_wrt` (section 10) |
 | A way back | The owner can put DD-WRT back, with the image DD-WRT publishes for that model | per device (section 9) |
 
 Out of scope on purpose: a drop-in never copies DD-WRT's code or look (A145: written from
-scratch, nothing copied), and never imports DD-WRT's admin password (it keeps only a hash).
+scratch, nothing copied), and never imports DD-WRT's admin password (section 10 says why).
 
 ---
 
@@ -65,7 +66,7 @@ binary and service. It should work out of the box on raspberry as well."*
 
 | Part | What | Where |
 |---|---|---|
-| One program | `wickd`, one static binary: the pages, the API, MCP, the root helper (`wickd helper`), the boot stages (`wickd apply-kept`), the admin tools (`wickd password`, `token`, `reset`) | `target/aarch64-unknown-linux-musl/release/wickd`, **6,949,472 bytes** at `640be66` [measured: `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, `ls -l`]; **2,685,264 bytes** compressed with `xz -9e` [measured], which is about what it costs inside a squashfs image [estimated] |
+| One program | `wickd`, one static binary: the pages, the API, MCP, the root helper (`wickd helper`), the boot stages (`wickd apply-kept`), the admin tools (`wickd password`, `token`, `reset`) | `target/aarch64-unknown-linux-musl/release/wickd`, **6,949,472 bytes** at `640be66` (the README gives the last size) [measured: `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, `ls -l`]; **2,685,264 bytes** compressed with `xz -9e` [measured], which is about what it costs inside a squashfs image [estimated] |
 | Five services | `wick-first-guard` (the firewall before the network), `wick-helper` (root, a Unix socket), `wick-apply-kept` and `wick-apply-kept-network` (what the owner kept, at boot), `wickd` (user `wick`, sandboxed) | `server/systemd/*.service` |
 | Two firewall files and one drop-in | `first-guard.nft`, `first-guard-fallback.nft` in `/usr/lib/wick`; NetworkManager waits for the first guard | `server/systemd/` |
 | An account and folders | user and group `wick`; `/etc/wick` and `/var/lib/wick`, mode 0700 | README |
@@ -92,9 +93,13 @@ releases are signed. One more piece (c) needs and (a) does not: OpenWrt starts s
 **On a Raspberry Pi.** Raspberry Pi OS (Bookworm) uses NetworkManager as its default network
 controller [published: S36, "is now the default network controller for Bookworm, replacing the
 previous system, dhcpcd"], and systemd, like the board. So route (a) or (b) is how wick would
-"work out of the box" on a Pi with the ways it has today [estimated: not tried on a Pi]. The Pi
-is a target next to the DD-WRT routers in section 6; its own facts (model, radio, antennas,
-ports) belong to the board member's page, `docs/boards/raspberry-pi.md`.
+come nearest to "work out of the box" on a Pi with the ways it has today [estimated: not tried
+on a Pi]. Two things stand between today and that promise [published, this repo]: wick's first
+guard closes SSH on a fresh Pi, which has no home bridge `br-wick` (the Pi page's section 4a
+gives the safe order); and a **Pi 4**, 400, CM4, 3B+ or Zero 2 W cannot serve the pages over
+HTTPS (open item O30), so there they are reached only on loopback or over Tailscale. Only the
+**Pi 5** and CM5 serve HTTPS. The Pi is a target next to the DD-WRT routers in section 6; its
+own facts (model, radio, antennas, ports) are on `docs/boards/raspberry-pi.md`.
 
 ---
 
@@ -102,8 +107,8 @@ ports) belong to the board member's page, `docs/boards/raspberry-pi.md`.
 
 | Fact | Source |
 |---|---|
-| 28 jobs, all built; 40 ways | parity.md 3.1 [published, this repo] |
-| 80 % of 95 checklist rows DD-WRT offers (integration's count, after round 3); the round-3 judge: 77 % | parity.md 3.3 [published, this repo] |
+| Every job built, each with one or more ways (the counts, made from the code: `docs/engineering/concepts.md`) | concepts.md [published, this repo] |
+| 80 % of 95 checklist rows DD-WRT offers (integration's count, after round 3); the round-3 judge: 77 % on the same rows (73 % on the judge's own 145) | parity.md 3.3 [published, this repo] |
 | 68 DD-WRT menu items: 48 reach a job (15 of them as a place holding several jobs), 20 not planned | parity.md 3.1, `layouts/tabs.json` [published, this repo] |
 | The board: Ubuntu 24.04 arm64, NetworkManager 1.46, hostapd 2.10, nftables 1.0.9, dnsmasq; no switch chip; one built-in radio that lists only `managed` and `AP` | parity.md part 0 [published, this repo] |
 | Six checklist rows wait for the "way out of NetworkManager's shared mode" (doors, DMZ, hairpin, 1:1 NAT, WireGuard for phones, forward rules) | parity.md 3.3 [published, this repo] |
@@ -210,7 +215,7 @@ stable compiler (1.100.0), so a MIPS build would be outside them [measured: `rus
 
 ### 6.2 Common DD-WRT routers
 
-Flash and RAM against wick: the binary is 6.95 MB (2.69 MB with xz) and the idle memory budget
+Flash and RAM against wick: the binary was 6,949,472 bytes at `640be66` (2.69 MB with xz; the README gives the last size) and the idle memory budget
 is 20 MB [measured, section 2]; OpenWrt's own image is 6 to 13 MB on these models [published:
 S7].
 
@@ -222,7 +227,7 @@ S7].
 | Linksys EA8500 | IPQ8064, 2× Krait 1.4 GHz: ARMv7 tier 2 | 128 MiB NAND / 512 MiB | 2× QCA9980: ath10k | ipq806x/generic; DD-WRT yes | yes [estimated] | not looked up |
 | Linksys WRT3200ACM | Armada 385, 2× Cortex-A9 1.8 GHz: ARMv7 tier 2 | 256 MiB NAND / 512 MiB | 88W8964: **mwlwifi** (open, unmaintained [estimated]) | mvebu/cortexa9; DD-WRT yes | flash and RAM yes; the radio is the risk | not looked up |
 | Linksys E8450 / Belkin RT3200 | MT7622, 2× Cortex-A53: aarch64 tier 2 | 128 MiB SPI-NAND / 512 MiB | MT7622 + MT7915: **mt76** | mediatek/mt7622; **no DD-WRT folder** in build r66850 | yes, but not a DD-WRT router [published: S17] | not looked up |
-| TP-Link Archer C7 v2 / v5 | QCA9558 / QCA9563, MIPS 74Kc: **tier 3** | 16 MiB NOR (15,360 KiB for the image) / 128 MiB | SoC radio ath9k + QCA9880 ath10k | ath79/generic; DD-WRT yes | flash: about 8 MB left after OpenWrt's 7.2 MB (15,360 KiB for the image), so wick's 2.7 MB fits [estimated]; RAM yes; the CPU tier is the problem | TFTP: PC at 192.168.0.66, file `ArcherC7v5_tp_recovery.bin`, hold reset ~15 s [published: S26] |
+| TP-Link Archer C7 v2 / v5 | QCA9558 / QCA9563, MIPS 74Kc: **tier 3** | 16 MiB NOR (15,360 KiB for the image) / 128 MiB | SoC radio ath9k + QCA9880 ath10k | ath79/generic; DD-WRT yes | flash: about 8 MB left after OpenWrt's 7.2 MB (15,360 KiB for the image), so wick fits at its size of `640be66` (2.7 MB with xz, section 2) [estimated; a bigger binary changes this sum]; RAM yes; the CPU tier is the problem | TFTP: PC at 192.168.0.66, file `ArcherC7v5_tp_recovery.bin` for a **v5**; for a **v2** the file's name was not found in a source read [unverified: look it up for your hardware version before you flash], hold reset ~15 s [published: S26] |
 | Netgear R6220 / R6350 | MT7621, MIPS 1004Kc: **tier 3** | 128 MiB NAND / 128 MiB | MT7603 + MT7612/MT7615: mt76 | ramips/mt7621; DD-WRT yes | flash and RAM yes; the CPU tier is the problem | not looked up |
 | PC Engines APU2 | AMD GX-412TC, x86_64: tier 2 | mSATA, SD / 2 or 4 GB | none built in; mini-PCIe ath9k/ath10k cards [estimated driver] | x86/64 generic; DD-WRT x86-64 builds | yes | serial 115200 8N1, boot from USB or SD [published: S29]; the SoC is end of life [published: S29] |
 | Netgear R7000, Asus RT-AC68U | BCM4709/BCM4708, Cortex-A9: ARMv7 tier 2 | 128 MiB / 256 MiB | 2× BCM4360: **no working open driver** | bcm53xx: no Wi-Fi; DD-WRT yes (closed `wl`) | no Wi-Fi | — |
@@ -262,8 +267,10 @@ CPU are [published] unless marked.
    adapter is at hand (its recovery needs one).
 
 **Raspberry Pi**, next to these, at plan level: a Pi 4 or 5 is aarch64 (the Rust target already
-installed), runs Raspberry Pi OS with NetworkManager and systemd [published: S36], so it takes
-wick as a service with today's ways (section 2, routes (a) or (b)); OpenWrt also has Pi 4 and 5
+installed) and runs Raspberry Pi OS with NetworkManager and systemd [published: S36]. A **Pi 5**
+(or CM5) takes wick as a service with today's ways (section 2, routes (a) or (b)), in the safe
+order of the Pi page's section 4a. A **Pi 4** takes it only with its pages on loopback or
+Tailscale: wickd refuses HTTPS on its chip (O30) [published, this repo]. OpenWrt also has Pi 4 and 5
 targets (`bcm27xx/bcm2711`, `bcm2712`) [published: S37] for an image like the routers'. Its radio,
 ports and antennas: the board member's `docs/boards/raspberry-pi.md`.
 
@@ -298,14 +305,15 @@ column is the work list for (a2) [estimated, each to be built and tested].
 | system | systemd | `hostnamectl`, `timedatectl`, `journalctl`, `systemctl`, `rsyslogd` | **new** `busybox-system`: hostname in `/proc/sys/kernel/hostname`, zone in `/etc/TZ`, `logread`, remote log through `logd` [estimated] |
 | time-server | chrony | `systemctl` | adapt: `chrony` package under procd |
 | software | apt | `apt-get`, `systemd-run` | **new** `apk` (25.12 uses apk [published: S6/S8]) and **new** image upgrade (`sysupgrade -T` then `sysupgrade`) |
+| board | kernel-files | none: it reads `/proc`, `/sys`, `config.txt`, `iw phy` and `ip -j link`, and changes nothing | as is, with `iw` and `ip-full` in the image [estimated] |
 | backup | gpg, plain | `gpg`, `install` | `gnupg2` package or plain; BusyBox `install` [estimated] |
 | schedules | systemd-timers; wickd-clock | `systemctl`, `timedatectl` | wickd-clock as is (needs only `date`); a `crond` way optional |
 | admin-access | wickd | `sshd` (OpenSSH) | **new** dropbear way (OpenWrt's SSH server), or the `openssh-server` package |
 | wickd itself | systemd units, root helper | systemd | procd init scripts for the helper, the two boot stages and wickd; the helper's `ReadWritePaths` sandbox becomes procd's jail options [estimated] |
 
-**Count:** of 28 jobs, about 9 need a new way, about 14 need an adapted way (a path, a service
-seam), and 5 work as they are (road-map, road-rules, traffic-shaping, usage's link counters,
-schedules' own clock) [estimated from the table]. The one piece many jobs share is a
+**Count:** of the 29 jobs in this table, about 9 need a new way, about 14 need an adapted way (a
+path, a service seam), and 6 work as they are (road-map, road-rules, traffic-shaping, usage's
+link counters, schedules' own clock, board) [estimated from the table]. The one piece many jobs share is a
 **service-manager seam**: today ways call `systemctl` directly; on procd they need
 `/etc/init.d/<name> start|stop|restart`. That seam belongs in `programs/` (A33), one file.
 
@@ -408,7 +416,7 @@ class on the recommended base.
 | Model | How [published unless marked] | File (DD-WRT build r66850, S17) |
 |---|---|---|
 | Netgear R7800 | The bootloader's TFTP recovery with DD-WRT's factory image (as for wick) [estimated: the same recovery, with DD-WRT's file] | `netgear-r7800/factory-to-ddwrt.img`, 30,007,425 bytes |
-| TP-Link Archer C7 | `mtd write /tmp/factory-to-ddwrt.bin firmware` from the shell [published: S23], or TFTP with the file renamed `ArcherC7v5_tp_recovery.bin` [estimated] | `tplink-archer-c7-v5/factory-to-ddwrt.bin`, 14,555,790 bytes |
+| TP-Link Archer C7 | `mtd write /tmp/factory-to-ddwrt.bin firmware` from the shell [published: S23], or TFTP with the file renamed `ArcherC7v5_tp_recovery.bin` on a v5 (a v2's name: not found, see 6.2) [estimated] | `tplink-archer-c7-v5/factory-to-ddwrt.bin`, 14,555,790 bytes |
 | Dynalink DL-WRX36 | `ubiformat` DD-WRT's UBI image onto both slots, as the OpenWrt install does in reverse [estimated; one user reports "the same procedure", S27] | `dynalink-dl-wrx36/factory-to-ddwrt.ubi`, 62,259,200 bytes |
 | x86-64 | Write DD-WRT's x86-64 image to the disk | `x86-64/` folder |
 
@@ -469,8 +477,11 @@ them off in two forms, and wick reads both (`packages/router/src/dropin/nvram.rs
 **Secrets.** The Wi-Fi and guest passwords, a RADIUS secret and a PPPoE password are carried as
 secrets into the plans and shown as "(hidden)" on the import page, on every plan page and to an
 agent; `{:?}` of every importer type hides them; a handler test checks that no page shows them.
-The admin login (`http_username`, `http_passwd`) is never read: DD-WRT keeps only an MD5-crypt
-hash [published: N1], and the owner sets wick's password on its first start.
+The admin login (`http_username`, `http_passwd`) is never read, and the owner sets wick's
+password on its first start. DD-WRT's own source stores an MD5-crypt hash [published: N1], but
+some builds have kept administrative credentials in clear text in nvram (CVE-2025-56565, in
+`docs/comparison/dd-wrt.md`) [published]: so wick never reads either, and an exported nvram
+text should be handled as a secret.
 
 ### 10.3 The table, name by name
 
