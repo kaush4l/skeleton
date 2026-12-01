@@ -2251,6 +2251,35 @@ mod tests {
                 read(white, on, token);
             }
         }
+        // UI-23: what a banner asks a decision with: its links on the pale
+        // note, "Undo now" on its light button, Keep's white on its green.
+        for (night, link) in values(side, "db-note-link").into_iter().enumerate() {
+            for ground in ["db-note-top", "db-note-bottom"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(link, *on, &format!("a banner's link on {ground} ({night})"));
+                }
+            }
+        }
+        for (night, undo) in values(side, "db-undo").into_iter().enumerate() {
+            for ground in ["db-page", "db-panel"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(undo, *on, &format!("Undo now on {ground} ({night})"));
+                }
+            }
+        }
+        for token in ["db-keep-top", "db-keep-low", "db-note-link", "db-undo"] {
+            assert_eq!(values(side, token).len(), 3, "{token} by day and by night");
+        }
+        for on in values(side, "db-keep-top").into_iter().chain(values(side, "db-keep-low")) {
+            read(white, on, "Keep");
+        }
+        for rule in [
+            "aside.banners .card a:not(.button) { color: var(--db-note-link)",
+            "form[action=\"/keep\"] button { background: linear-gradient(var(--db-keep-top), var(--db-keep-low))",
+            "form[action=\"/undo\"] button { border-color: var(--db-undo); color: var(--db-undo)",
+        ] {
+            assert!(side.contains(rule), "the side menu skin has {rule}");
+        }
         for badge in [".badge.ok { background: var(--db-green-low)", ".badge.problem { background: var(--db-red-low)"] {
             assert_eq!(side.matches(badge).count(), 2, "{badge}, in the bar and on the page");
         }
