@@ -1936,6 +1936,37 @@ mod tests {
         assert!(!page(&on(), &seen()).labels().join("\n").contains("tunnel to home blocked"), "said only when the switch is on");
     }
 
+    /// The words under `### <label>` in the chapter, up to the next heading.
+    fn chapter_section(label: &str) -> String {
+        let heading = format!("### {label}\n");
+        let guide = ABOUT.guide;
+        let Some(start) = guide.find(&heading) else { return String::new() };
+        let rest = &guide[start + heading.len()..];
+        let end = rest.find("\n#").unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn the_chapter_says_each_switch_the_first_start_stores_as_it_stores_it() {
+        // DOC-1: the chapter had the pings default and the tunnel-to-home
+        // default swapped. The first start is the truth, so each switch's
+        // "Default:" sentence must start with the value the first start stores.
+        let first = first_settings(&seen(), false);
+        let fields = Gatekeeper.fields(&first);
+        for key in ["answer_pings", "ipsec_to_home", "tunnel_to_home", "tunnel_to_uplink"] {
+            let Some(field) = fields.iter().find(|f| f.key == key) else { panic!("no field {key}") };
+            let section = chapter_section(&field.label);
+            let said: Vec<&str> = section.match_indices("Default: ").map(|(at, _)| &section[at + "Default: ".len()..]).collect();
+            assert_eq!(said.len(), 1, "### {} says its default once: {section}", field.label);
+            assert!(
+                said.iter().all(|rest| rest.starts_with(&format!("{} ", field.value)) || rest.starts_with(&format!("{}.", field.value))),
+                "### {} must say \"Default: {}\": {section}",
+                field.label,
+                field.value
+            );
+        }
+    }
+
     #[test]
     fn a_road_out_through_a_connection_in_no_list_is_followed_as_an_uplink() {
         let mut spare = seen();

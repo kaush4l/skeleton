@@ -519,7 +519,9 @@ On: the router answers echo requests (ping) on the uplink, rate-limited. It
 helps tell whether the line works and costs nothing. Expert: ICMP and ICMPv6
 echo-request accept.
 
-Default: off (a request, never stored, so it is off again after Keep).
+Default: on at the first start, as firewall4 does; it is stored, so it
+stays as you set it. (A fresh settings file, before the first start, has
+it off; the first start turns it on.)
 
 ### Let IPsec reach home devices over IPv6
 
@@ -530,6 +532,8 @@ of a home router (REC-21 to REC-24; OpenWrt ships the same rules). Off: only
 the doors you open pass. IPv4 needs a forwarded door, as always. Expert:
 `iifname <uplink> oifname <home> meta l4proto { esp, ah } meta nfproto ipv6
 accept`, and `udp dport { 500, 4500 }`.
+
+Default: on.
 
 ### Tunnel devices may reach home devices
 
@@ -543,12 +547,14 @@ home device; the page says so in the Zones card while this is on. Sharing
 the home network with wick's own table instead (Address sharing) has no
 such refusal.
 
-Default: off in a fresh settings file; the first start sets it on (firewall4 answers pings too).
+Default: off.
 
 ### Tunnel devices may use the uplink
 
 On: a tunnel device may send its internet traffic out through this router
-(a Tailscale exit node). Off by default. Expert: forward tunnel to uplink.
+(a Tailscale exit node). Expert: forward tunnel to uplink.
+
+Default: off.
 
 ### Strangers' knocks
 
