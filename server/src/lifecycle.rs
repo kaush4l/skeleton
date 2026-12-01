@@ -73,6 +73,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use wick_core::plan::HIDDEN;
 use wick_core::screen::{changed_fields, file_changes_hiding, job_screen, not_built_screen, proposal_screen, Changed, FileChange};
 use wick_core::{
     About, Action, AfterKeep, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
@@ -115,6 +116,14 @@ const PLAN_ID_HEX: usize = 32;
 
 /// How much of an unknown job id a refusal repeats.
 const LONGEST_ECHO: usize = 40;
+
+/// The row of "What changes" that says why a file's line shows "(hidden)"
+/// (K-11): what is hidden, and that it is never shown.
+const HIDDEN_WHY: (&str, &str, &str) = (
+    "Why a line says (hidden)",
+    "a secret, or an old value in a file that holds a secret (a dropped line might have been one)",
+    "never shown: not here, not in the steps, not in the journal",
+);
 
 /// An agent token's name, kept in a small fixed box so an [`Actor`] stays a
 /// plain value that is copied, never shared. Token names are at most
@@ -845,6 +854,14 @@ impl Lifecycle {
         let after = fields_after(&planned.job, planned.proposal.settings()).unwrap_or_else(|| before.clone());
         let mut changed = changed_fields(&before, &after);
         changed.extend(secrets_changed(&concept.settings(), planned.proposal.settings(), &after));
+        // A line of a file shown as "(hidden)" is not always a password: in
+        // a file that holds one, every old value it drops is hidden too.
+        // Say so once, under the rows (K-11).
+        let files = self.looked.get(&planned.job).map(|c| self.file_changes(plan_id, &c.answers)).unwrap_or_default();
+        if files.iter().flat_map(|f| f.gone.iter().chain(&f.added)).any(|line| line.contains(HIDDEN)) {
+            let (label, before, after) = HIDDEN_WHY;
+            changed.push(Changed { label: label.into(), before: before.into(), after: after.into() });
+        }
         changed
     }
 
@@ -2439,10 +2456,28 @@ mod tests {
         let password = "Canary0SecretXyzzy42";
         let plan = t.life.propose("wireless-network", &typed(&[("password", password)]), Actor::Owner, secs(1)).unwrap_or_default();
         assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready()), "the new password plans");
-        let rows = t.life.setting_changes(&plan);
+        let rows: Vec<Changed> = t.life.setting_changes(&plan).into_iter().filter(|r| r.label != HIDDEN_WHY.0).collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows.first().map(|r| (r.before.as_str(), r.after.as_str())), Some(("(hidden)", "changed (hidden)")));
         assert!(!format!("{rows:?}").contains(password), "the value never shows");
+    }
+
+    /// K-11: when a line of "What changes" shows "(hidden)", the change
+    /// list says why, once; a plan that hides nothing says nothing of it.
+    #[test]
+    fn a_plan_that_hides_a_line_says_why_once() {
+        let mut t = start("hidden-why", Mode::Observe, Simulated::new());
+        let plan =
+            t.life.propose("wireless-network", &typed(&[("password", "Canary0SecretXyzzy42")]), Actor::Owner, secs(1)).unwrap_or_default();
+        let answers = t.life.look("wireless-network", secs(1)).unwrap_or_default();
+        let files = format!("{:?}", t.life.file_changes(&plan, &answers));
+        assert!(files.contains(HIDDEN), "the passphrase's line is hidden in the file: {files}");
+        let why: Vec<Changed> = t.life.setting_changes(&plan).into_iter().filter(|r| r.label == HIDDEN_WHY.0).collect();
+        assert_eq!(why.len(), 1, "one row says why");
+        assert!(why[0].before.contains("secret") && why[0].after.contains("never shown"), "{why:?}");
+        let plan = propose_channel(&mut t, Actor::Owner);
+        let rows = t.life.setting_changes(&plan);
+        assert!(!rows.iter().any(|r| r.label == HIDDEN_WHY.0), "nothing hidden, nothing to explain: {rows:?}");
     }
 
     /// RUN-1 (the lifecycle's line): a proposal changes nothing, so it is
