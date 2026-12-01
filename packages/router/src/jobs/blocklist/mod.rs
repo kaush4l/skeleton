@@ -71,6 +71,7 @@
 //! this job's metrics ([`Job::metrics`]), so the page, the concepts list
 //! and MCP say the same.
 
+pub mod build;
 pub mod catalogue;
 pub mod dnsmasq_hosts;
 
@@ -109,7 +110,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const LARGEST_DOWNLOAD: Parameter = Parameter {
     key: "largest_download_kib",
     label: "Largest list download",
-    help: "A list bigger than this is not downloaded (curl stops at this size). wickd also reads at most answer_limit_kib (4096 KiB unless changed) of a download back.",
+    help: "A list bigger than this is not downloaded (curl stops at this size).",
     unit: "KiB",
     default: 4096,
     min: 64,
@@ -119,7 +120,7 @@ pub const LARGEST_DOWNLOAD: Parameter = Parameter {
 pub const MOST_LIST_TEXT: Parameter = Parameter {
     key: "most_list_text_kib",
     label: "Most list text held",
-    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory and StevenBlack about 14 MB, while wickd's whole budget is 20 MB. Raise it for several big lists only knowing that cost. A list you turn off has its download removed.",
+    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd itself never holds the lists: a short summary and the build read them, each in a process of its own that ends when it is done, and this limit bounds what those read at once. A list you turn off has its download removed.",
     unit: "KiB",
     default: 4096,
     min: 256,
@@ -139,7 +140,7 @@ pub const FETCH_TIME: Parameter = Parameter {
 pub const MOST_NAMES: Parameter = Parameter {
     key: "most_blocked_names",
     label: "Most blocked names",
-    help: "The most names the blocked list may hold. Each name costs about 24 bytes in each of the two files dnsmasq reads (one answers IPv4 questions, one IPv6), and wickd writes at most answer_limit_kib (4096 KiB unless changed) per file, so about 150,000 names fit: every list this page offers, on its own. Raise both together.",
+    help: "The most names the blocklist may hold. dnsmasq keeps every name in its own memory (each about 24 bytes in each of the two files it reads, one for IPv4 answers and one for IPv6); about 150,000 names fit every list this page offers on its own.",
     unit: "names",
     default: 150_000,
     min: 1_000,
@@ -290,12 +291,24 @@ impl Settings {
     }
 }
 
-/// One list's download, as read and checked.
+/// One list's download, as the summary describes it (never its text:
+/// round-4 S-1).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fetched {
-    /// The names it blocks, sorted, each once, one per line (kept as one
-    /// text rather than many small strings: a list of 80,000 names then
-    /// costs about 2 MB, not 5).
+    pub count: usize,
+    /// Lines that were neither a comment nor a name, and were refused.
+    pub refused: usize,
+    pub bytes: usize,
+    /// Its fingerprint, which the plan's recipe carries so the build uses
+    /// exactly what was shown ([`build::fingerprint`]).
+    pub hash: u64,
+}
+
+/// One list's text as read, in the build or the summary's own process
+/// ([`build`]): never in wickd.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListText {
+    /// The names it blocks, sorted, each once, one per line.
     pub names: String,
     pub count: usize,
     /// Lines that were neither a comment nor a name, and were refused.
@@ -379,9 +392,7 @@ impl Job for Blocklist {
             .iter()
             .map(|list| {
                 let too_big = if i64::from(list.typical_names) > most_names {
-                    format!(
-                        " That is more than Most blocked names allows now ({most_names}): raise it, and wickd's answer_limit_kib, first."
-                    )
+                    format!(" That is more than Most blocked names allows now ({most_names}): raise it first.")
                 } else {
                     String::new()
                 };
@@ -647,7 +658,7 @@ fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
         // Said at the limit's own field, which opens Advanced details
         // (round-4 UI-1).
         return vec![Problem::about(MOST_LIST_TEXT.key, format!(
-            "The chosen lists come to about {kib} KiB of text, more than wickd may hold while it builds the blocklist ({most} KiB, Most list text held): its whole memory budget is 20 MB. Choose fewer or smaller lists, or raise that limit knowing the cost."
+            "The chosen lists come to about {kib} KiB of text, more than the summary and the build may read at once ({most} KiB, Most list text held). Choose fewer or smaller lists, or raise that limit."
         ))];
     }
     Vec::new()
@@ -706,7 +717,7 @@ pub fn within(name: &str, parent: &str) -> bool {
 /// plain name. A name counts only if it is a [`DomainName`] with at least
 /// two labels; `localhost`, `*.example.com`, `example.com/path` and every
 /// other shape are refused and counted.
-pub fn read_list(text: &str) -> Fetched {
+pub fn read_list(text: &str) -> ListText {
     // Each name is checked through DomainName, but kept as a slice of the
     // download when it is already written the way DomainName writes it (the
     // usual case): no small string is kept per name (round-4 research
@@ -758,7 +769,7 @@ pub fn read_list(text: &str) -> Fetched {
         }
         joined.push_str(name);
     }
-    Fetched { count: names.len(), names: joined, refused, bytes: text.len() }
+    ListText { count: names.len(), names: joined, refused, bytes: text.len() }
 }
 
 /// Is this a hosts file header's address rather than a list entry's?

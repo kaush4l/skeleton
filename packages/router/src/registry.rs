@@ -98,6 +98,27 @@ pub fn one(id: &str) -> Option<Concept> {
 /// term beside it (the same words as `GLOSSARY.md`).
 pub const PLANNED: &[About] = &[];
 
+/// A small command a job gives wickd: `wickd <name> <words>...`, run as a
+/// look or a plan step in a process of its own, so what it reads never
+/// sits in wickd's memory. The server knows none by name (round-3 CD3-11);
+/// it runs whichever this table lists.
+pub type JobCommand = fn(&[String]) -> Result<String, String>;
+
+/// Every job's commands, by name.
+pub const JOB_COMMANDS: &[(&str, JobCommand)] = &[
+    // The blocklist's look and its build (round-4 S-1).
+    ("blocklist-summary", crate::jobs::blocklist::build::summary_command),
+    ("blocklist-build", crate::jobs::blocklist::build::build_command),
+];
+
+/// Run one of [`JOB_COMMANDS`]: `words` is its name, then its words. What it
+/// did, to print.
+pub fn run_job_command(words: &[String]) -> Result<String, String> {
+    let (name, rest) = words.split_first().ok_or("No command was named.")?;
+    let (_, run) = JOB_COMMANDS.iter().find(|(known, _)| known == name).ok_or_else(|| format!("wickd has no command \"{name}\"."))?;
+    run(rest)
+}
+
 /// What a group of jobs looks after, for the concepts page (`/concepts`):
 /// a place on that page, a plain name, one sentence on what the area is
 /// for, and its jobs by id, in the order a person meets them. Every built

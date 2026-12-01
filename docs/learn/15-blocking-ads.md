@@ -168,10 +168,12 @@ How each line of a downloaded list is read, in `read_list` in the same file:
   refused (`refused += 1`) and skipped (`continue`), never guessed at.
 
 And how the file dnsmasq reads is written, in
-[`packages/router/src/jobs/blocklist/dnsmasq_hosts.rs`](../../packages/router/src/jobs/blocklist/dnsmasq_hosts.rs):
+[`packages/router/src/jobs/blocklist/build.rs`](../../packages/router/src/jobs/blocklist/build.rs)
+(a small program of its own, `wickd blocklist-build`, so the big lists never sit in
+wickd's memory):
 
 ```rust
-const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
+pub const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
     for chunk in names.chunks(NAMES_PER_LINE) {
         text.push_str(address);
 ```

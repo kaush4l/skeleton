@@ -1,0 +1,626 @@
+//! Building the blocklist outside wickd's memory (round-4 S-1).
+//!
+//! In plain words: a list of ads can hold 150,000 names, three megabytes
+//! of text. wickd itself (the program that draws the pages and keeps the
+//! plans) never reads that text. Two small commands of the same program do
+//! the reading, each in a process of its own that ends when it is done, so
+//! whatever they read is given back at once:
+//!
+//! - `wickd blocklist-summary` ([`summary`]) is a look: for each list's
+//!   download, its size, how many names it holds, how many lines were
+//!   refused and a fingerprint; for each file dnsmasq reads, the recipe it
+//!   was built from and how many names it holds; and the names the lists
+//!   hold that the router needs. A few hundred bytes, whatever the lists
+//!   hold.
+//! - `wickd blocklist-build exact` and `wickd blocklist-build wildcard`
+//!   ([`build`]) are plan steps: they read the recipe the plan wrote
+//!   ([`RECIPE_FILE`]: which downloads, with the fingerprint the plan saw,
+//!   the allowed and blocked names, the router's needs), read each download
+//!   line by line with the same strict rules as before ([`read_list`]), and
+//!   write the files dnsmasq reads. A download that changed after the plan
+//!   was shown is refused: what runs is what the owner saw. Each build keeps
+//!   the files it replaces, and `restore-exact` or `restore-wildcard` puts
+//!   them back (the step's undo).
+//!
+//! What these commands may touch is fixed here, never taken from the
+//! recipe: the downloads are named by catalogue id, the files written are
+//! [`HOSTS_FILES`] and [`WILDCARD_FILE`]. Every name written came through
+//! [`crate::net::DomainName`], so a line can hold nothing else.
+//!
+//! Expert terms: dnsmasq hosts files (`--hostsdir`) and `local=/<name>/`
+//! lines; FNV-1a fingerprints (not a security check: the downloads are
+//! root's files).
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::{needed_names, read_list, within, Matches, CATALOGUE, KEPT_SHOWN};
+use crate::net::DomainName;
+
+/// The file of names blocked exactly, answered `0.0.0.0`.
+pub const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/blocklist";
+
+/// The same names answered `::`, in a file of their own.
+pub const HOSTS6_FILE: &str = "/etc/wick/dnsmasq/hosts.d/blocklist-ipv6";
+
+/// Both hosts files with the address each answers.
+pub const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
+
+/// The drop-in of names blocked with everything under them.
+pub const WILDCARD_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf";
+
+/// Name lookup's DNS-over-TLS file (another job's; read only, A23): the
+/// names of its servers are never blocked.
+pub const RESOLVED_FILE: &str = "/etc/systemd/resolved.conf.d/wick.conf";
+
+/// The folder of the downloads, the recipe and the files a build replaced.
+pub const DOWNLOADS: &str = "/var/lib/wick-blocklist";
+
+/// What a plan asks the build for.
+pub const RECIPE_FILE: &str = "/var/lib/wick-blocklist/recipe.json";
+
+/// Where a build keeps the files it replaced, for its undo.
+const PREVIOUS: &str = "/var/lib/wick-blocklist/previous";
+
+/// How many names follow one address on a hosts line, or one `local=/`.
+/// hosts(5) allows several; eight keeps the files small and lines short.
+pub const NAMES_PER_LINE: usize = 8;
+
+/// The most a download may be when the build reads it: the largest
+/// download the page allows (`largest_download_kib`'s range).
+const MOST_READ: usize = 64 * 1024 * 1024;
+
+/// What a header says before the recipe's fingerprint.
+const FROM_RECIPE: &str = "from recipe ";
+
+/// One download a build reads: its list's id and its fingerprint as the
+/// plan saw it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub id: String,
+    pub hash: u64,
+}
+
+/// One kind of file a build writes: the exact names, or the names with
+/// everything under them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub lists: Vec<Source>,
+    /// Never blocked, with everything under them.
+    pub allow: Vec<String>,
+    /// The owner's own names, blocked exactly (the exact part only).
+    pub block: Vec<String>,
+    /// The router's needs, never blocked.
+    pub needed: Vec<String>,
+    /// The most names the files may hold.
+    pub most_names: u64,
+    /// dnsmasq's diary switch (the wildcard part only).
+    pub counting: bool,
+}
+
+/// What a plan writes for the build to read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    pub exact: Part,
+    pub wildcard: Part,
+}
+
+/// Which files a build writes, or puts back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Exact,
+    Wildcard,
+}
+
+impl Mode {
+    /// The word after `blocklist-build`, and after `restore-`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::Exact => "exact",
+            Mode::Wildcard => "wildcard",
+        }
+    }
+
+    fn outputs(self) -> &'static [&'static str] {
+        match self {
+            Mode::Exact => &[HOSTS_FILE, HOSTS6_FILE],
+            Mode::Wildcard => &[WILDCARD_FILE],
+        }
+    }
+}
+
+/// The recipe's fingerprint for one part: what the files written from it
+/// carry in their first line, so a summary can tell whether they are
+/// what this recipe would write.
+pub fn stamp(part: &Part) -> u64 {
+    fingerprint(&serde_json::to_string(part).unwrap_or_default()).1
+}
+
+/// The size and a 64-bit FNV-1a hash of a text: enough to tell whether a
+/// file changed, without keeping it. Not a security check.
+pub fn fingerprint(text: &str) -> (usize, u64) {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let hash = text.bytes().fold(OFFSET, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(PRIME));
+    (text.len(), hash)
+}
+
+/// The download of a list, by its id: only the catalogue's.
+pub fn download_path(id: &str) -> Option<String> {
+    CATALOGUE.iter().find(|l| l.id == id).map(|l| l.download.to_string())
+}
+
+/// Does a list's name stand for everything under it too?
+fn below(id: &str) -> bool {
+    CATALOGUE.iter().any(|l| l.id == id && l.matches == Matches::AndBelow)
+}
+
+/// The files the summary and the build read and write: the disk, or a
+/// test's own map.
+pub trait Files {
+    /// `Ok(None)`: no such file.
+    fn read(&self, path: &str) -> Result<Option<String>, String>;
+    fn write(&self, path: &str, text: &str) -> Result<(), String>;
+    fn remove(&self, path: &str) -> Result<(), String>;
+}
+
+/// The disk, never through a link someone else could have made.
+pub struct Disk;
+
+impl Files for Disk {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        match crate::no_links::read_without_links(Path::new(path), MOST_READ) {
+            crate::no_links::Read::Answer(wick_core::Answer::Text(text)) => Ok(Some(text)),
+            crate::no_links::Read::Answer(wick_core::Answer::NoSuchFile) => Ok(None),
+            crate::no_links::Read::Answer(wick_core::Answer::Failed(why)) | crate::no_links::Read::NotAllowed(why) => Err(why),
+        }
+    }
+
+    fn write(&self, path: &str, text: &str) -> Result<(), String> {
+        crate::no_links::write_without_links(Path::new(path), text.as_bytes(), 0o644)
+    }
+
+    fn remove(&self, path: &str) -> Result<(), String> {
+        crate::no_links::remove_without_links(Path::new(path))
+    }
+}
+
+// ---- The summary ----------------------------------------------------------
+
+/// What the summary says of one download.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Download {
+    pub id: String,
+    pub bytes: usize,
+    pub count: usize,
+    pub refused: usize,
+    pub hash: u64,
+}
+
+/// What the summary says of one file dnsmasq reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Built {
+    /// Not there.
+    #[default]
+    Absent,
+    /// There, but it could not be read (why).
+    Unreadable(String),
+    /// There: the recipe it was written from (`None`: written before
+    /// recipes, or by hand), how many names, its size, and (the drop-in)
+    /// whether it holds the diary switch.
+    Present { stamp: Option<u64>, names: usize, bytes: usize, counting: bool },
+}
+
+impl Built {
+    pub fn stamp(&self) -> Option<u64> {
+        match self {
+            Built::Present { stamp, .. } => *stamp,
+            _ => None,
+        }
+    }
+
+    pub fn names(&self) -> usize {
+        match self {
+            Built::Present { names, .. } => *names,
+            _ => 0,
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        match self {
+            Built::Present { bytes, .. } => *bytes,
+            _ => 0,
+        }
+    }
+
+    pub fn is_present(&self) -> bool {
+        !matches!(self, Built::Absent)
+    }
+}
+
+/// The summary, read back by the way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub downloads: Vec<Download>,
+    /// Downloads that are there but could not be read: id and why.
+    pub unreadable: Vec<(String, String)>,
+    /// [`HOSTS_FILE`], [`HOSTS6_FILE`] and [`WILDCARD_FILE`].
+    pub exact: Built,
+    pub exact6: Built,
+    pub wildcard: Built,
+    /// How many listed names the router keeps reachable, and the first
+    /// [`KEPT_SHOWN`] of them.
+    pub kept_count: usize,
+    pub kept: Vec<String>,
+}
+
+impl Summary {
+    pub fn download(&self, id: &str) -> Option<&Download> {
+        self.downloads.iter().find(|d| d.id == id)
+    }
+}
+
+/// `wickd blocklist-summary`: one line per download, per file written and
+/// for the kept names. Lines, so the answer stays a few hundred bytes:
+///
+/// ```text
+/// download stevenblack 2460123 80616 5 9f3c2a7e11b04d55
+/// unreadable phishing-army Permission denied
+/// built exact 1c0ffee000000000 80616 1960000 0
+/// built exact6 1c0ffee000000000 80616 1650000 0
+/// built wildcard - 0 0 0
+/// kept 2 ntp.ubuntu.com tailscale.com
+/// ```
+pub fn summary(files: &dyn Files) -> String {
+    let mut out = String::new();
+    let dot_names: Vec<DomainName> = files.read(RESOLVED_FILE).ok().flatten().map(|t| dot_names(&t)).unwrap_or_default();
+    let needed = needed_names(&dot_names);
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+    for list in CATALOGUE {
+        match files.read(list.download) {
+            Ok(Some(text)) => {
+                let read = read_list(&text);
+                let (bytes, hash) = fingerprint(&text);
+                out.push_str(&format!("download {} {bytes} {} {} {hash:016x}\n", list.id, read.count, read.refused));
+                let wide = below(list.id);
+                for name in read.names.lines() {
+                    if needed.iter().any(|n| within(name, n) || (wide && within(n, name))) {
+                        kept.insert(name.to_string());
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(why) => out.push_str(&format!("unreadable {} {}\n", list.id, one_line(&why))),
+        }
+    }
+    for (word, path) in [("exact", HOSTS_FILE), ("exact6", HOSTS6_FILE), ("wildcard", WILDCARD_FILE)] {
+        match files.read(path) {
+            Ok(Some(text)) => {
+                let stamp = text.lines().next().and_then(stamp_in).map_or("-".to_string(), |s| format!("{s:016x}"));
+                let names = if path == WILDCARD_FILE { wildcard_names(&text) } else { hosts_names(&text) };
+                let counting = text.lines().any(|l| l.trim() == crate::programs::dnsmasq_log::LOG_QUERIES);
+                out.push_str(&format!("built {word} {stamp} {names} {} {}\n", text.len(), u8::from(counting)));
+            }
+            Ok(None) => out.push_str(&format!("built {word} none\n")),
+            Err(why) => out.push_str(&format!("built {word} unreadable {}\n", one_line(&why))),
+        }
+    }
+    out.push_str(&format!("kept {}", kept.len()));
+    for name in kept.iter().take(KEPT_SHOWN) {
+        out.push(' ');
+        out.push_str(name);
+    }
+    out.push('\n');
+    out
+}
+
+/// Read [`summary`]'s lines back. A line it does not know is left out.
+pub fn parse_summary(text: &str) -> Summary {
+    let mut summary = Summary::default();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["download", id, bytes, count, refused, hash] => summary.downloads.push(Download {
+                id: id.to_string(),
+                bytes: bytes.parse().unwrap_or(0),
+                count: count.parse().unwrap_or(0),
+                refused: refused.parse().unwrap_or(0),
+                hash: u64::from_str_radix(hash, 16).unwrap_or(0),
+            }),
+            ["unreadable", id, why @ ..] => summary.unreadable.push((id.to_string(), why.join(" "))),
+            ["built", which, rest @ ..] => {
+                let built = match rest {
+                    ["none"] => Built::Absent,
+                    ["unreadable", why @ ..] => Built::Unreadable(why.join(" ")),
+                    [stamp, names, bytes, counting] => Built::Present {
+                        stamp: u64::from_str_radix(stamp, 16).ok(),
+                        names: names.parse().unwrap_or(0),
+                        bytes: bytes.parse().unwrap_or(0),
+                        counting: *counting == "1",
+                    },
+                    _ => continue,
+                };
+                match *which {
+                    "exact" => summary.exact = built,
+                    "exact6" => summary.exact6 = built,
+                    "wildcard" => summary.wildcard = built,
+                    _ => {}
+                }
+            }
+            ["kept", count, names @ ..] => {
+                summary.kept_count = count.parse().unwrap_or(0);
+                summary.kept = names.iter().map(|n| n.to_string()).collect();
+            }
+            _ => {}
+        }
+    }
+    summary
+}
+
+/// The DNS-over-TLS server names in name lookup's file (`DNS=9.9.9.9#dns.quad9.net`).
+pub fn dot_names(text: &str) -> Vec<DomainName> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("DNS="))
+        .flat_map(str::split_whitespace)
+        .filter_map(|word| word.split_once('#').and_then(|(_, name)| DomainName::parse(name).ok()))
+        .collect()
+}
+
+/// The recipe fingerprint in a written file's first line.
+fn stamp_in(first: &str) -> Option<u64> {
+    let after = first.split(FROM_RECIPE).nth(1)?;
+    u64::from_str_radix(after.get(..16)?, 16).ok()
+}
+
+/// How many names a hosts file answers (the words after each address).
+fn hosts_names(text: &str) -> usize {
+    text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split_whitespace().count().saturating_sub(1)).sum()
+}
+
+/// How many names a drop-in's `local=/a/b/` lines hold.
+fn wildcard_names(text: &str) -> usize {
+    crate::programs::dnsmasq_log::local_names(text).len()
+}
+
+fn one_line(why: &str) -> String {
+    why.lines().next().unwrap_or_default().to_string()
+}
+
+// ---- The two commands ------------------------------------------------------
+
+/// `wickd blocklist-summary`, on the disk.
+pub fn summary_command(words: &[String]) -> Result<String, String> {
+    match words {
+        [] => Ok(summary(&Disk)),
+        _ => Err("wickd blocklist-summary takes no words.".into()),
+    }
+}
+
+/// `wickd blocklist-build exact|wildcard|restore-exact|restore-wildcard`,
+/// on the disk.
+pub fn build_command(words: &[String]) -> Result<String, String> {
+    let said = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["exact"] => build(Mode::Exact, &Disk),
+        ["wildcard"] => build(Mode::Wildcard, &Disk),
+        ["restore-exact"] => restore(Mode::Exact, &Disk),
+        ["restore-wildcard"] => restore(Mode::Wildcard, &Disk),
+        _ => return Err("wickd blocklist-build takes one word: exact, wildcard, restore-exact or restore-wildcard.".into()),
+    }?;
+    Ok(format!("{said}\n"))
+}
+
+// ---- The build ------------------------------------------------------------
+
+/// `wickd blocklist-build <exact|wildcard>`: write one kind of file from
+/// the recipe, keeping the files it replaces. What it did, in a sentence.
+pub fn build(mode: Mode, files: &dyn Files) -> Result<String, String> {
+    let text = files.read(RECIPE_FILE)?.ok_or_else(|| format!("{RECIPE_FILE} is not there: plan again."))?;
+    let recipe: Recipe = serde_json::from_str(&text).map_err(|e| format!("{RECIPE_FILE} could not be read: {e}"))?;
+    let part = match mode {
+        Mode::Exact => &recipe.exact,
+        Mode::Wildcard => &recipe.wildcard,
+    };
+    let wide = mode == Mode::Wildcard;
+    let checked = |names: &[String]| -> Result<Vec<String>, String> {
+        names.iter().map(|n| DomainName::parse(n).map(String::from).map_err(|e| format!("{RECIPE_FILE}: {e}"))).collect()
+    };
+    let (allow, block, needed) = (checked(&part.allow)?, checked(&part.block)?, checked(&part.needed)?);
+    let mut names: Vec<String> = if wide { Vec::new() } else { block };
+    for source in &part.lists {
+        if below(&source.id) != wide {
+            return Err(format!("{RECIPE_FILE}: {} is not a list of this kind.", source.id));
+        }
+        let path = download_path(&source.id).ok_or_else(|| format!("{RECIPE_FILE}: {} is not a list this page offers.", source.id))?;
+        let download = files.read(&path)?.ok_or_else(|| format!("The download of {} is gone: plan again.", source.id))?;
+        if fingerprint(&download).1 != source.hash {
+            return Err(format!("The download of {} changed after the plan was shown: plan again.", source.id));
+        }
+        names.extend(read_list(&download).names.lines().map(String::from));
+    }
+    names.sort_unstable();
+    names.dedup();
+    names.retain(|name| {
+        let near = |other: &str| within(name, other) || (wide && within(other, name));
+        !allow.iter().any(|a| near(a)) && !needed.iter().any(|n| near(n))
+    });
+    if names.len() as u64 > part.most_names {
+        return Err(format!("The lists come to {} names, more than {} (Most blocked names).", names.len(), part.most_names));
+    }
+    let header = format!("{FROM_RECIPE}{:016x}", stamp(part));
+    let written: Vec<(&str, String)> = match mode {
+        Mode::Exact => HOSTS_FILES.iter().map(|(path, address)| (*path, hosts_text(&names, address, &header))).collect(),
+        Mode::Wildcard => vec![(WILDCARD_FILE, wildcard_text(&names, part.counting, &header))],
+    };
+    keep_previous(mode, files)?;
+    for (path, text) in &written {
+        files.write(path, text)?;
+    }
+    Ok(format!("{} names written ({}).", names.len(), mode.word()))
+}
+
+/// Keep each file a build is about to replace; forget the copy of one that
+/// is not there, so putting back removes it.
+fn keep_previous(mode: Mode, files: &dyn Files) -> Result<(), String> {
+    for path in mode.outputs() {
+        let copy = previous_of(path);
+        match files.read(path)? {
+            Some(text) => files.write(&copy, &text)?,
+            None => files.remove(&copy)?,
+        }
+    }
+    Ok(())
+}
+
+/// `wickd blocklist-build restore-<exact|wildcard>`: put back what the last
+/// build of that kind replaced (the step's undo).
+pub fn restore(mode: Mode, files: &dyn Files) -> Result<String, String> {
+    for path in mode.outputs() {
+        match files.read(&previous_of(path))? {
+            Some(text) => files.write(path, &text)?,
+            None => files.remove(path)?,
+        }
+    }
+    Ok(format!("The {} files are as they were before the last build.", mode.word()))
+}
+
+fn previous_of(path: &str) -> String {
+    format!("{PREVIOUS}/{}", path.rsplit('/').next().unwrap_or(path))
+}
+
+/// One hosts file: a header, then lines of `address` (`0.0.0.0` or `::`)
+/// with [`NAMES_PER_LINE`] names each.
+pub fn hosts_text(names: &[String], address: &str, header: &str) -> String {
+    let mut text = format!(
+        "# Written by wick-router (blocklist) {header}. Each name is answered with nothing; change the lists on the Blocklist page.\n"
+    );
+    for chunk in names.chunks(NAMES_PER_LINE) {
+        text.push_str(address);
+        for name in chunk {
+            text.push(' ');
+            text.push_str(name);
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// The wildcard drop-in: a header, `log-queries` while the owner counts,
+/// then `local=/<name>/<name>.../` lines with [`NAMES_PER_LINE`] names each
+/// (dnsmasq(8): `--local` takes several domains, each covering every name
+/// under it).
+pub fn wildcard_text(names: &[String], counting: bool, header: &str) -> String {
+    let mut text = format!(
+        "# Written by wick-router (blocklist) {header}. Each name and every name under it gets no answer; change the lists on the Blocklist page.\n"
+    );
+    if counting {
+        text.push_str("# The owner counts what is turned away: dnsmasq writes every question to the system journal.\n");
+        text.push_str(crate::programs::dnsmasq_log::LOG_QUERIES);
+        text.push('\n');
+    }
+    for chunk in names.chunks(NAMES_PER_LINE) {
+        text.push_str("local=/");
+        for name in chunk {
+            text.push_str(name);
+            text.push('/');
+        }
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    /// Files in memory, for tests.
+    #[derive(Default)]
+    pub struct Memory(pub RefCell<BTreeMap<String, String>>);
+
+    impl Memory {
+        pub fn with(files: &[(&str, &str)]) -> Memory {
+            Memory(RefCell::new(files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect()))
+        }
+
+        pub fn get(&self, path: &str) -> Option<String> {
+            self.0.borrow().get(path).cloned()
+        }
+    }
+
+    impl Files for Memory {
+        fn read(&self, path: &str) -> Result<Option<String>, String> {
+            Ok(self.0.borrow().get(path).cloned())
+        }
+        fn write(&self, path: &str, text: &str) -> Result<(), String> {
+            self.0.borrow_mut().insert(path.to_string(), text.to_string());
+            Ok(())
+        }
+        fn remove(&self, path: &str) -> Result<(), String> {
+            self.0.borrow_mut().remove(path);
+            Ok(())
+        }
+    }
+
+    const SB: &str = "/var/lib/wick-blocklist/stevenblack.download";
+    const LIST: &str = "# x\n0.0.0.0 ads.example.com\n0.0.0.0 ntp.ubuntu.com\n0.0.0.0 tracker.example.net\n";
+
+    fn recipe(files: &Memory, block: &[&str], allow: &[&str]) {
+        let hash = fingerprint(&files.get(SB).unwrap_or_default()).1;
+        let exact = Part {
+            lists: vec![Source { id: "stevenblack".into(), hash }],
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            block: block.iter().map(|s| s.to_string()).collect(),
+            needed: needed_names(&[]),
+            most_names: 1000,
+            counting: false,
+        };
+        let text = serde_json::to_string(&Recipe { exact, wildcard: Part::default() }).unwrap_or_default();
+        files.0.borrow_mut().insert(RECIPE_FILE.into(), text);
+    }
+
+    #[test]
+    fn the_build_writes_both_files_from_the_recipe_and_its_undo_puts_back_what_was_there() {
+        let files = Memory::with(&[(SB, LIST), (HOSTS_FILE, "# old\n0.0.0.0 old.example\n")]);
+        recipe(&files, &["mine.example.com"], &["tracker.example.net"]);
+        assert_eq!(build(Mode::Exact, &files), Ok("2 names written (exact).".into()));
+        let four = files.get(HOSTS_FILE).unwrap_or_default();
+        assert!(four.ends_with("\n0.0.0.0 ads.example.com mine.example.com\n"), "{four}");
+        assert!(files.get(HOSTS6_FILE).is_some_and(|t| t.ends_with("\n:: ads.example.com mine.example.com\n")));
+        let said = parse_summary(&summary(&files));
+        let wanted = serde_json::from_str::<Recipe>(&files.get(RECIPE_FILE).unwrap_or_default()).map(|r| stamp(&r.exact)).ok();
+        assert_eq!(said.exact.stamp(), wanted, "the summary reads back which recipe wrote the file");
+        assert_eq!((said.exact.names(), said.kept_count, said.kept.as_slice()), (2, 1, ["ntp.ubuntu.com".to_string()].as_slice()));
+        assert!(restore(Mode::Exact, &files).is_ok());
+        assert_eq!(files.get(HOSTS_FILE).as_deref(), Some("# old\n0.0.0.0 old.example\n"));
+        assert_eq!(files.get(HOSTS6_FILE), None, "it was not there before");
+    }
+
+    #[test]
+    fn a_download_changed_after_the_plan_or_a_bad_name_in_the_recipe_is_refused() {
+        let files = Memory::with(&[(SB, LIST)]);
+        recipe(&files, &[], &[]);
+        files.0.borrow_mut().insert(SB.into(), format!("{LIST}0.0.0.0 new.example.com\n"));
+        assert!(build(Mode::Exact, &files).is_err_and(|e| e.contains("changed after the plan")));
+        assert_eq!(files.get(HOSTS_FILE), None, "nothing written");
+        recipe(&files, &["bad name\n0.0.0.0 x"], &[]);
+        assert!(build(Mode::Exact, &files).is_err());
+        let wrong = r#"{"exact":{"lists":[{"id":"../../etc/shadow","hash":0}],"allow":[],"block":[],"needed":[],"most_names":9,"counting":false},"wildcard":{"lists":[],"allow":[],"block":[],"needed":[],"most_names":9,"counting":false}}"#;
+        files.0.borrow_mut().insert(RECIPE_FILE.into(), wrong.into());
+        assert!(build(Mode::Exact, &files).is_err_and(|e| e.contains("not a list this page offers")));
+    }
+
+    #[test]
+    fn the_summary_stays_small_whatever_the_lists_hold() {
+        let big: String = (0..100_000).map(|i| format!("0.0.0.0 n{i}.example.com\n")).collect();
+        let files = Memory::with(&[(SB, &big)]);
+        let said = summary(&files);
+        assert!(said.len() < 1024, "{} bytes", said.len());
+        assert_eq!(parse_summary(&said).download("stevenblack").map(|d| d.count), Some(100_000));
+    }
+}

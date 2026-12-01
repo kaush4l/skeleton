@@ -227,6 +227,7 @@ fn server_problem(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::concept::Concept;
+    use crate::jobs::blocklist::build::{self, tests::Memory, Files, Mode};
     use crate::machine::Machine;
     use crate::programs::dnsmasq;
     use crate::simulated::Simulated;
@@ -303,15 +304,42 @@ mod tests {
     /// wildcard list and StevenBlack's hosts list.
     fn board(with_guest: bool) -> impl FnMut(&WayAbout, &Look) -> Answer + Clone {
         move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == "/var/lib/wick-blocklist/oisd-small.download" => {
-                Answer::Text("# Title: oisd small\ntracker.example\nads.example.org\n".into())
-            }
-            Look::File { path } if path == "/var/lib/wick-blocklist/stevenblack.download" => {
-                Answer::Text("# Title: StevenBlack\n0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n".into())
-            }
+            // The blocklist reads its downloads only through the summary
+            // (round-4 S-1).
+            _ if look == &crate::jobs::blocklist::dnsmasq_hosts::summary_look() => Answer::Text(build::summary(&downloads())),
             _ if with_guest => dnsmasq::with_guest_network(way, look),
             _ => Simulated::new().look(way, look),
         }
+    }
+
+    /// Two lists downloaded for the blocklist (synthetic): OISD's wildcard
+    /// list and StevenBlack's hosts list.
+    fn downloads() -> Memory {
+        Memory::with(&[
+            ("/var/lib/wick-blocklist/oisd-small.download", "# Title: oisd small\ntracker.example\nads.example.org\n"),
+            (
+                "/var/lib/wick-blocklist/stevenblack.download",
+                "# Title: StevenBlack\n0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n",
+            ),
+        ])
+    }
+
+    /// The files the blocklist's plan leaves under `folder`, its build run
+    /// on the downloads as the root helper would run it.
+    fn built(proposal: &Proposal, folder: &str) -> Vec<(String, String)> {
+        let files = downloads();
+        for command in proposal.plan().steps.iter().flat_map(|s| &s.commands) {
+            let _ = match command {
+                Command::WriteFile { path, content, .. } => files.write(path, content),
+                Command::Run { args, .. } if args.first().is_some_and(|a| a == "blocklist-build") => {
+                    let mode = if args.get(1).is_some_and(|a| a == "wildcard") { Mode::Wildcard } else { Mode::Exact };
+                    build::build(mode, &files).map(|_| ())
+                }
+                _ => Ok(()),
+            };
+        }
+        let all = files.0.borrow().clone();
+        all.into_iter().filter(|(path, _)| path.starts_with(folder)).collect()
     }
 
     /// Every file name lookup, the blocklist and access rules write into
@@ -327,9 +355,10 @@ mod tests {
         let access = concept_on(crate::jobs::access_rules::concept(), &mut answer);
         let access = propose(&access, &[("sites", "homework 02:00:00:00:00:0d video.example")]);
         let mut files = vec![(dnsmasq::DROP_IN.to_string(), dnsmasq::drop_in())];
-        for proposal in [&names, &blocklist, &access] {
+        for proposal in [&names, &access] {
             files.extend(written(proposal, SHARED).into_iter().filter(|(path, _)| path != dnsmasq::DROP_IN));
         }
+        files.extend(built(&blocklist, SHARED));
         files
     }
 
@@ -376,7 +405,7 @@ mod tests {
         let mut answer = board(false);
         let blocklist = concept_on(crate::jobs::blocklist::concept(), &mut answer);
         let counting = propose(&blocklist, &[("list_oisd_small", "on"), ("count_turned_away", "on")]);
-        let files = written(&counting, SHARED);
+        let files = built(&counting, SHARED);
         assert!(files.iter().any(|(_, text)| text.lines().any(|l| l == "log-queries")), "{files:?}");
         assert_eq!(network_problems(&home(), &as_refs(&files)), Vec::<String>::new());
     }
@@ -388,7 +417,7 @@ mod tests {
         let names = propose(&concept_on(crate::jobs::name_lookup::concept(), &mut answer), &[("local_names", "printer 10.77.0.50")]);
         let blocklist = concept_on(crate::jobs::blocklist::concept(), &mut answer);
         let blocklist = propose(&blocklist, &[("list_stevenblack", "on")]);
-        for (path, text) in written(&names, dnsmasq::HOSTS_DIR).into_iter().chain(written(&blocklist, dnsmasq::HOSTS_DIR)) {
+        for (path, text) in written(&names, dnsmasq::HOSTS_DIR).into_iter().chain(built(&blocklist, dnsmasq::HOSTS_DIR)) {
             let lines = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count();
             assert_eq!(dnsmasq::parse_hosts(&text).len(), lines, "{path}: every line reads back");
         }
