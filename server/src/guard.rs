@@ -264,12 +264,43 @@ impl Refusal {
         let mut response = match (self, path) {
             (Refusal::Plain(status, says), "/mcp") => HttpResponse::build(*status)
                 .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}})),
+            (Refusal::ToLogin, asked) => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(asked))).finish(),
             _ => self.response(),
         };
         if self.status() == StatusCode::TOO_MANY_REQUESTS {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         }
         response
+    }
+}
+
+/// The query word that carries the page asked for to the login page
+/// (UI-11); the login handler goes there after a good login, after
+/// checking it with [`own_page`] again.
+pub const NEXT: &str = "next";
+
+/// Is this one of wickd's own pages to go back to after logging in: a
+/// path that starts with one `/`, made only of letters, digits and
+/// `/ - _ .`, with no `..`, and not the login page itself? Anything else
+/// (another site, `//evil`, `/\evil`, an encoded character) is refused,
+/// so the login page can never send the browser elsewhere.
+pub fn own_page(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && path != "/"
+        && path.len() <= LONGEST_TOKEN
+        && !path.contains("..")
+        && path != "/login"
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+}
+
+/// Where a logged-out request for `asked` is sent: the login page, with
+/// the page asked for when it is one of wickd's own.
+pub fn login_then(asked: &str) -> String {
+    if own_page(asked) {
+        format!("/login?{NEXT}={asked}")
+    } else {
+        "/login".to_string()
     }
 }
 
@@ -1314,6 +1345,20 @@ mod tests {
             "no Origin, no Referer: curl"
         );
         assert_eq!(status(decide(&g, &Method::GET, "/", "", &with("http://evil.example/x"), None)), 200, "a link from elsewhere");
+    }
+
+    /// UI-11: the page asked for while logged out goes along to the login
+    /// page, and only when it is one of wickd's own.
+    #[test]
+    fn the_login_redirect_carries_only_wickds_own_page() {
+        let location = |path: &str| {
+            Refusal::ToLogin.response_to(path).headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string)
+        };
+        assert_eq!(location("/c/wireless-network").as_deref(), Some("/login?next=/c/wireless-network"));
+        for elsewhere in ["/", "//evil.example", "/\\evil", "/c/%2e%2e", "/c/../x", "/login", "https://evil.example", "/c/a?b=c"] {
+            assert_eq!(location(elsewhere).as_deref(), Some("/login"), "{elsewhere}");
+        }
+        assert!(!own_page(&format!("/{}", "a".repeat(200))), "a long path is not carried");
     }
 
     #[test]
