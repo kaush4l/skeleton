@@ -470,6 +470,39 @@ pub const SET_POWER_AUTO: Change = Change::high(
     "lets the radio send as loud as its own rules allow",
 );
 
+/// Capping how loud the whole radio sends, every network it serves
+/// included: `iw phy <phy> set txpower limit <mBm>`. mac80211 keeps a cap
+/// set on the radio for each of its interfaces, and gives it to an
+/// interface made later: the guest network's, which hostapd makes again at
+/// every restart (round-3 judging NW3-16: a cap on `wlp3s0` alone left
+/// `wlp3s0-guest` at full power).
+pub const SET_RADIO_POWER_LIMIT: Change = Change::high(
+    Allow::Program { program: "iw", args: &["phy", "*", "set", "txpower", "limit", "?"] },
+    "caps how loud the radio sends on every network it serves: devices far away may lose the Wi-Fi",
+);
+
+/// Lifting the radio's cap: `iw phy <phy> set txpower auto`.
+pub const SET_RADIO_POWER_AUTO: Change = Change::high(
+    Allow::Program { program: "iw", args: &["phy", "*", "set", "txpower", "auto"] },
+    "lets the radio send as loud as its own rules allow, on every network it serves",
+);
+
+/// Is this a radio's name as `iw` prints it (`phy0`)?
+pub fn is_phy_name(name: &str) -> bool {
+    name.strip_prefix("phy").is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The radio-wide command for "at most this many dBm" (`Some`) or "as the
+/// radio decides" (`None`).
+pub fn set_radio_power(phy: &str, most_dbm: Option<u32>) -> Command {
+    let mut args: Vec<String> = vec!["phy".into(), phy.into(), "set".into(), "txpower".into()];
+    match most_dbm {
+        Some(dbm) => args.extend(["limit".into(), (dbm * 100).to_string()]),
+        None => args.push("auto".into()),
+    }
+    Command::program_with("iw", args)
+}
+
 /// The command for "at most this many dBm" (`Some`) or "as the radio
 /// decides" (`None`).
 pub fn set_power(interface: &str, most_dbm: Option<u32>) -> Command {

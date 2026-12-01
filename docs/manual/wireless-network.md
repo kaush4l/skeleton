@@ -95,7 +95,10 @@ are called stations.
   is set with `iw dev <radio> set txpower limit <mBm>` (mBm is hundredths
   of a dBm); the kernel takes whole dBm only and never goes above the legal
   limit. The kernel reports how loud the radio sends now, not whether a cap
-  was set.
+  was set. wick sets the cap on the radio (`iw phy <phy> set txpower limit
+  <mBm>`), not on one interface: the kernel then holds every interface of
+  that radio to it, the guest network's too, including the one hostapd
+  makes again at each restart.
 - **Listening to the neighbours (site survey).** To hear the other
   networks, an access point must leave its own channel for a moment on each
   channel it listens to. The kernel refuses that on an access point unless
@@ -394,7 +397,9 @@ Under "Advanced details". How loud the radio may send: as the radio decides
 (the most its legal limit allows on the channel), or at most 1 to 30 dBm.
 A cap above the channel's limit is refused, with the limit. Lower reaches
 less far: fewer neighbours hear it, and devices at the far end may lose
-the Wi-Fi. Expert note: `iw dev <radio> set txpower limit <mBm>` or `auto`.
+the Wi-Fi. The cap covers the guest network too (same radio). Expert note:
+`iw phy <phy> set txpower limit <mBm>` or `auto` (the access point's
+interface, `iw dev`, only when the radio's name could not be read).
 
 ### Resist key reinstallation
 
@@ -486,12 +491,13 @@ auth_server_shared_secret=(hidden)
 Undo: put back the old `/etc/hostapd/wlp3s0.conf`, then
 `systemctl restart hostapd@wlp3s0.service`.
 
-A transmit power cap is a step of its own, after the file:
-`iw dev wlp3s0 set txpower limit 1700` (17 dBm) or
-`iw dev wlp3s0 set txpower auto`. Undo sets the old choice again. When a
-cap is kept, the step runs again only when the radio sends louder than the
-cap (after a restart of the router the kernel has forgotten it) or the
-access point was just restarted.
+A transmit power cap is a step of its own, after the file, on the whole
+radio so the guest network's interface is covered too:
+`iw phy phy0 set txpower limit 1700` (17 dBm) or
+`iw phy phy0 set txpower auto`. Undo sets the old choice again. When a cap
+is kept, the step runs again only when the radio sends louder than the cap
+on any of its networks (after a restart of the router the kernel has
+forgotten it) or the access point was just restarted.
 
 A survey is a step of its own with no undo: `iw dev wlp3s0 scan ap-force`.
 

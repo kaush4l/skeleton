@@ -117,6 +117,8 @@ pub const WAY: WayAbout = WayAbout {
         cli::START,
         iw::SET_POWER_LIMIT,
         iw::SET_POWER_AUTO,
+        iw::SET_RADIO_POWER_LIMIT,
+        iw::SET_RADIO_POWER_AUTO,
         iw::SURVEY,
     ],
     needs: &[
@@ -240,6 +242,12 @@ pub struct Facts {
     pub radio_address: Option<[u8; 6]>,
     /// The radio's address mask (sysfs); `None`: not read.
     pub address_mask: Option<[u8; 6]>,
+    /// The radio the access point is on (`phy0`, from `iw dev`), where a
+    /// power cap covers every network it serves.
+    pub radio_phy: Option<String>,
+    /// How loud the other access points on the same radio send now (the
+    /// guest network's), in mBm.
+    pub others_power_mbm: Vec<i32>,
 }
 
 /// What the hostapd file needs to know about the radio.
@@ -317,6 +325,9 @@ impl Way<WirelessNetwork> for Hostapd {
         let mine = radios.iter().find(|r| r.interface == interface);
         seen.power_mbm = mine.and_then(|r| r.power_mbm);
         facts.radio_address = mine.and_then(|r| r.address.as_deref()).and_then(parse_mac);
+        facts.radio_phy = mine.map(|r| r.phy.clone()).filter(|phy| iw::is_phy_name(phy));
+        let same_radio = |r: &&iw::Radio| r.is_access_point() && r.interface != interface && Some(&r.phy) == mine.map(|m| &m.phy);
+        facts.others_power_mbm = radios.iter().filter(same_radio).filter_map(|r| r.power_mbm).collect();
         if let Some(radio) = &seen.radio {
             let mask = answers.text(&Look::file(&ADDRESS_MASKS.replace('*', &radio.phy)));
             facts.address_mask = mask.and_then(|m| parse_mac(m.trim()));
@@ -479,7 +490,7 @@ impl Way<WirelessNetwork> for Hostapd {
                     .notice("The access point starts sending; devices join again by themselves."),
             );
         }
-        steps.extend(power_step(old, new, seen, !steps.is_empty()));
+        steps.extend(power_step(old, new, seen, facts, !steps.is_empty()));
         if new.survey {
             steps.push(Step::new(format!("Survey the air around the router ({})", new.interface)).run(iw::survey_now(&new.interface)).notice(
                 "The radio leaves its channel for a moment on each channel it listens to: devices on the Wi-Fi may pause, and a few drivers drop them. A survey has nothing to undo.",
@@ -545,29 +556,52 @@ fn check_guest_parts(new: &Settings, own: &Own, facts: &Facts) -> Vec<Problem> {
 }
 
 /// A transmit power step, when one is needed: the owner changed the
-/// choice; or a cap is chosen and the radio sends louder than it now (after
-/// a restart of the router, the kernel has forgotten it), or the access
-/// point was just restarted. Undo sets the old choice again: the kernel
-/// reports how loud the radio sends, never whether a cap was set.
-fn power_step(old: &Settings, new: &Settings, seen: &Seen, restarting: bool) -> Option<Step> {
+/// choice; or a cap is chosen and the radio sends louder than it on any of
+/// its networks now (after a restart of the router, the kernel has
+/// forgotten it), or the access point was just restarted. Undo sets the
+/// old choice again: the kernel reports how loud the radio sends, never
+/// whether a cap was set.
+///
+/// The cap is set on the radio (`iw phy`), so it covers the guest
+/// network's interface too, now and each time hostapd makes it again
+/// (round-3 judging NW3-16); only when the radio's name could not be read
+/// is it set on the access point's interface alone.
+fn power_step(old: &Settings, new: &Settings, seen: &Seen, facts: &Facts, restarting: bool) -> Option<Step> {
     let changed = old.most_power_dbm != new.most_power_dbm;
+    let louder = |dbm: u32| {
+        let cap = i64::from(dbm) * 100;
+        seen.power_mbm.is_none_or(|now| i64::from(now) > cap) || facts.others_power_mbm.iter().any(|now| i64::from(*now) > cap)
+    };
     let needed = match new.most_power_dbm {
         None => changed,
-        Some(dbm) => changed || restarting || seen.power_mbm.is_none_or(|now| i64::from(now) > i64::from(dbm) * 100),
+        Some(dbm) => changed || restarting || louder(dbm),
     };
     if !needed {
         return None;
     }
+    let on = match &facts.radio_phy {
+        Some(phy) => format!("{phy}, every network it serves"),
+        None => new.interface.clone(),
+    };
     let says = match new.most_power_dbm {
-        Some(dbm) => format!("Cap the radio's sending power at {dbm} dBm ({})", new.interface),
-        None => format!("Let the radio send as loud as its rules allow ({})", new.interface),
+        Some(dbm) => format!("Cap the radio's sending power at {dbm} dBm ({on})"),
+        None => format!("Let the radio send as loud as its rules allow ({on})"),
     };
     Some(
         Step::new(says)
-            .run(iw::set_power(&new.interface, new.most_power_dbm))
-            .undo(iw::set_power(&new.interface, old.most_power_dbm))
-            .notice("A lower power reaches less far: devices at the far end may lose the Wi-Fi. If yours does, come closer and press Keep, or everything goes back."),
+            .run(power_command(facts, &new.interface, new.most_power_dbm))
+            .undo(power_command(facts, &new.interface, old.most_power_dbm))
+            .notice("A lower power reaches less far, on the guest network too: devices at the far end may lose the Wi-Fi. If yours does, come closer and press Keep, or everything goes back."),
     )
+}
+
+/// The command that sets the cap (`Some`) or lifts it (`None`): on the
+/// radio when its name is known, else on the access point's interface.
+fn power_command(facts: &Facts, interface: &str, most_dbm: Option<u32>) -> Command {
+    match &facts.radio_phy {
+        Some(phy) => iw::set_radio_power(phy, most_dbm),
+        None => iw::set_power(interface, most_dbm),
+    }
 }
 
 /// hostapd's version from `hostapd_cli -v`, and what the page should say
@@ -1443,11 +1477,36 @@ mod tests {
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 1, "the hostapd file does not change");
-        assert_eq!(steps[0].commands.iter().map(Command::shown).collect::<Vec<_>>(), ["iw dev wlp3s0 set txpower limit 1700"]);
-        assert_eq!(steps[0].undo.iter().map(Command::shown).collect::<Vec<_>>(), ["iw dev wlp3s0 set txpower auto"]);
+        assert_eq!(steps[0].commands.iter().map(Command::shown).collect::<Vec<_>>(), ["iw phy phy0 set txpower limit 1700"]);
+        assert_eq!(steps[0].undo.iter().map(Command::shown).collect::<Vec<_>>(), ["iw phy phy0 set txpower auto"]);
         assert_eq!(steps[0].impact(), wick_core::Impact::High);
         let too_loud = propose(&adopted(), &[("transmit_power", "25"), ("channel", "36")]);
         assert!(too_loud.problems().iter().any(|p| p.says.contains("at most 24 dBm")), "{:?}", too_loud.problems());
+    }
+
+    /// NW3-16: the cap is set on the radio, so the guest network's
+    /// interface is covered too; a guest interface sending louder than the
+    /// cap is set again.
+    #[test]
+    fn a_power_cap_covers_the_guest_network_on_the_same_radio() {
+        let guest_loud = |way: &WayAbout, look: &Look| {
+            if look == &iw::devices() {
+                // phy#0 is the recording's last radio: the guest's interface goes after wlp3s0.
+                let guest = "\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n\t\ttxpower 20.00 dBm\n";
+                return Answer::Text(crate::programs::fixture("iw-dev.txt") + guest);
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { guest_loud });
+        concept.look(&mut { guest_loud });
+        let capped = concept.settings().replace("\"most_power_dbm\": null", "\"most_power_dbm\": 17");
+        assert!(concept.load(&capped).is_ok());
+        let again = propose(&concept, &[]);
+        let shown: Vec<String> = again.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert_eq!(shown, ["iw phy phy0 set txpower limit 1700"], "wlp3s0 sends 15 dBm, but the guest's 20");
+        assert!(again.plan().steps[0].says.contains("phy0, every network it serves"));
     }
 
     #[test]

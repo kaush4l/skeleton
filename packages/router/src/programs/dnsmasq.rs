@@ -671,9 +671,10 @@ pub fn with_guest_network(way: &wick_core::WayAbout, look: &Look) -> Answer {
         return Answer::Text(fixture("ip-addr.json").replacen('[', &format!("[{added}"), 1));
     }
     if look == &iw::devices() {
+        // phy#0 is the recording's last radio: the guest's interface goes after wlp3s0.
         let guest =
-            "phy#0\n\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\twdev 0x2\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n";
-        return Answer::Text(fixture("iw-dev.txt").replacen("phy#0\n", guest, 1));
+            "\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\twdev 0x2\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n";
+        return Answer::Text(fixture("iw-dev.txt") + guest);
     }
     crate::simulated::Simulated::new().look(way, look)
 }
