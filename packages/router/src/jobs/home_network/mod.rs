@@ -138,10 +138,10 @@ pub struct HomeNetwork;
 /// [`NETWORK_NAME_MOST`] long; `home` is the main network's word and is
 /// refused. A checked type: a hand-edited file with a bad one does not load.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct NetworkName(String);
+pub struct HomeNetworkName(String);
 
-impl NetworkName {
-    pub fn parse(text: &str) -> Result<NetworkName, String> {
+impl HomeNetworkName {
+    pub fn parse(text: &str) -> Result<HomeNetworkName, String> {
         let shown: String = text.chars().filter(|c| !c.is_control()).take(40).collect();
         let fits = (1..=NETWORK_NAME_MOST).contains(&text.len())
             && text.starts_with(|c: char| c.is_ascii_lowercase())
@@ -155,7 +155,7 @@ impl NetworkName {
         if text == MAIN {
             return Err(format!("\"{MAIN}\" is the main home network's word; give this network another name."));
         }
-        Ok(NetworkName(text.to_string()))
+        Ok(HomeNetworkName(text.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -173,7 +173,7 @@ impl NetworkName {
     }
 }
 
-impl fmt::Display for NetworkName {
+impl fmt::Display for HomeNetworkName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -185,7 +185,7 @@ impl fmt::Display for NetworkName {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Network {
-    pub name: NetworkName,
+    pub name: HomeNetworkName,
     pub address: Prefix,
 }
 
@@ -213,7 +213,7 @@ impl From<Network> for String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Joins {
     Main,
-    Other(NetworkName),
+    Other(HomeNetworkName),
 }
 
 impl Joins {
@@ -221,7 +221,7 @@ impl Joins {
         if text == MAIN {
             Ok(Joins::Main)
         } else {
-            NetworkName::parse(text).map(Joins::Other)
+            HomeNetworkName::parse(text).map(Joins::Other)
         }
     }
 }
@@ -512,7 +512,7 @@ fn parse_network(line: &str) -> Result<Network, String> {
     let [name, address] = words.as_slice() else {
         return Err("write a name and the router's address with its size, like guest 10.78.0.1/24.".into());
     };
-    Ok(Network { name: NetworkName::parse(name)?, address: Prefix::parse(address)? })
+    Ok(Network { name: HomeNetworkName::parse(name)?, address: Prefix::parse(address)? })
 }
 
 /// `20 end0 cameras`: a VLAN id, a cable port and a network.
@@ -1078,9 +1078,15 @@ mod tests {
         assert!(says_for(&s).contains("br-wick already exists"), "the main bridge's name is taken");
         s.networks.clear();
         assert!(
-            NetworkName::parse("home").is_err() && NetworkName::parse("Guest").is_err() && NetworkName::parse("abcdefghijklm").is_err()
+            HomeNetworkName::parse("home").is_err()
+                && HomeNetworkName::parse("Guest").is_err()
+                && HomeNetworkName::parse("abcdefghijklm").is_err()
         );
-        assert!(NetworkName::parse("abcdefghijkl").is_ok() && NetworkName::parse("iot-2").is_ok() && NetworkName::parse("2iot").is_err());
+        assert!(
+            HomeNetworkName::parse("abcdefghijkl").is_ok()
+                && HomeNetworkName::parse("iot-2").is_ok()
+                && HomeNetworkName::parse("2iot").is_err()
+        );
     }
 
     #[test]

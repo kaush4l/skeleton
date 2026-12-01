@@ -64,7 +64,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use wick_core::{Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{CablePort, HomeNetwork, Joins, Member, Network, NetworkName, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
+use super::{CablePort, HomeNetwork, HomeNetworkName, Joins, Member, Network, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
 use crate::address_plan::{self, Prefix};
 use crate::net::IfName;
 use crate::programs::nmcli::Profile;
@@ -302,8 +302,11 @@ impl Way<HomeNetwork> for NmBridge {
     }
 
     fn adopt(&self, seen: &Seen, _facts: &Facts) -> (Settings, Own) {
-        let networks: Vec<Network> =
-            seen.networks.iter().filter_map(|n| Some(Network { name: NetworkName::parse(&n.name).ok()?, address: n.address? })).collect();
+        let networks: Vec<Network> = seen
+            .networks
+            .iter()
+            .filter_map(|n| Some(Network { name: HomeNetworkName::parse(&n.name).ok()?, address: n.address? }))
+            .collect();
         let joins = |bridge: &str| -> Option<Joins> {
             if seen.bridge.as_deref() == Some(bridge) {
                 return Some(Joins::Main);
