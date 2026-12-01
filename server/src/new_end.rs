@@ -29,9 +29,9 @@
 
 use std::net::IpAddr;
 
-use actix_web::http::header;
+use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::{Answer, Command, Look, Node};
+use wick_core::{Answer, Command, Look, Node, Status};
 use wick_router::jobs::tunnel::{self, new_end, wireguard_nm};
 
 use crate::guard::{Guard, Login, Visitor};
@@ -53,8 +53,19 @@ fn owner(req: &HttpRequest) -> Option<Visitor> {
     req.extensions().get::<Visitor>().cloned().filter(|v| matches!(v, Visitor::Owner { .. }))
 }
 
-fn refused(says: &'static str) -> HttpResponse {
-    HttpResponse::Forbidden().content_type("text/plain; charset=utf-8").body(says)
+/// Said to anyone but the logged-in owner.
+const OWNER_ONLY: &str = "Only the logged-in owner may see a new end's config.";
+
+/// A refusal (403) in the shape its asker reads (black-box L4): JSON for an
+/// agent, as every answer to it is; a page that says why for a person.
+async fn refused(wick: &web::Data<Wick>, req: &HttpRequest, says: &str) -> HttpResponse {
+    if matches!(req.extensions().get::<Visitor>(), Some(Visitor::Agent { .. })) {
+        return HttpResponse::Forbidden().json(serde_json::json!({ "error": says }));
+    }
+    let body = Node::column(vec![wick_core::screen::message_screen("Refused", says, Status::Problem)]);
+    let mut response = crate::pages::show(wick, req, "Refused", None, body).await;
+    *response.status_mut() = StatusCode::FORBIDDEN;
+    response
 }
 
 /// The card on the Tunnel page (`About::wickd.card`): whose config waits,
@@ -98,17 +109,17 @@ fn form_html(csrf: &str, ask_password: bool, problem: Option<&str>) -> String {
 
 async fn form_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let Some(Visitor::Owner { session, csrf }) = owner(&req) else {
-        return refused("Only the logged-in owner may see a new end's config.");
+        return refused(&wick, &req, OWNER_ONLY).await;
     };
     page(&req, "A new end's config", &form_html(&csrf, !wick.guard.fresh(&session), None))
 }
 
 async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
-    let Some(visitor) = owner(&req) else { return refused("Only the logged-in owner may see a new end's config.") };
+    let Some(visitor) = owner(&req) else { return refused(&wick, &req, OWNER_ONLY).await };
     if !Guard::csrf_ok(&visitor, &form) {
-        return refused("The form was missing its security token. Reload the page and try again.");
+        return refused(&wick, &req, crate::pages::FORGED).await;
     }
-    let Visitor::Owner { session, csrf } = visitor else { return refused("Only the logged-in owner may see a new end's config.") };
+    let Visitor::Owner { session, csrf } = visitor else { return refused(&wick, &req, OWNER_ONLY).await };
     if !wick.guard.fresh(&session) {
         let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
         let source = req.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
@@ -193,6 +204,52 @@ mod tests {
         let answer = page(&req.to_http_request(), "A new end's config", "<p>body</p>");
         let body = actix_web::rt::System::new().block_on(actix_web::body::to_bytes(answer.into_body()));
         body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+    }
+
+    /// The body and status of an answer, as text.
+    fn read(answer: HttpResponse) -> (u16, String) {
+        let code = answer.status().as_u16();
+        let body = actix_web::rt::System::new().block_on(actix_web::body::to_bytes(answer.into_body()));
+        (code, body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
+    }
+
+    /// Black-box L4 and L7 (the rest lane's needs): a person who may not
+    /// see the config is answered with a page that says why, in words.
+    #[test]
+    fn a_person_who_may_not_see_it_gets_a_page_that_says_why() {
+        let (wick, folder) = crate::handler_tests::wick("new-end-person");
+        let req = TestRequest::get().uri(PATH).to_http_request();
+        let (code, body) = read(actix_web::rt::System::new().block_on(form_page(req, wick)));
+        assert_eq!(code, 403);
+        assert!(body.starts_with("<!doctype html>") && body.contains("Only the logged-in owner may see a new end&#39;s config."), "{body}");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A form without this login's token is told so in the words every
+    /// other form uses (`pages::FORGED`), on a page.
+    #[test]
+    fn a_form_without_its_token_gets_the_forged_page() {
+        let (wick, folder) = crate::handler_tests::wick("new-end-forged");
+        let req = TestRequest::post().uri(PATH).to_http_request();
+        req.extensions_mut().insert(Visitor::Owner { session: "s".into(), csrf: "right".into() });
+        let form = web::Form(vec![("csrf".to_string(), "wrong".to_string())]);
+        let (code, body) = read(actix_web::rt::System::new().block_on(show_once(req, wick, form)));
+        assert_eq!(code, 403);
+        assert!(body.starts_with("<!doctype html>") && body.contains(&escape(crate::pages::FORGED)), "{body}");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// An agent is answered in JSON, the shape every answer to it has.
+    #[test]
+    fn an_agent_gets_its_refusal_as_json() {
+        let (wick, folder) = crate::handler_tests::wick("new-end-agent");
+        let req = TestRequest::get().uri(PATH).to_http_request();
+        req.extensions_mut().insert(Visitor::Agent { token: "reader".into(), scope: crate::config::Scope::Read });
+        let (code, body) = read(actix_web::rt::System::new().block_on(form_page(req, wick)));
+        assert_eq!(code, 403);
+        let said: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        assert_eq!(said["error"], "Only the logged-in owner may see a new end's config.", "{body}");
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// The ux record's open list (K-20): the login page and the other pages
