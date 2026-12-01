@@ -497,7 +497,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `syslogd_enable`, `syslogd_rem_ip` | system › log_server | when on [N1] |
 | `lan_ipaddr`, `lan_netmask` | home-network › address | `a.b.c.d/nn`; a mask whose ones do not come first is refused [N1] |
 | `lan_stp` | home-network › spanning_tree | [N3] |
-| `dhcp_start`, `dhcp_num` | address-pool › first, last | `dhcp_start` is the last number (`100`) in older builds and a whole address in newer ones; both are read [N1, N2, N3]; a range that runs past the last address of DD-WRT's own home network (`lan_ipaddr`, `lan_netmask`) is left out, with why |
+| `dhcp_start`, `dhcp_num` | address-pool › first, last | `dhcp_start` is the last number (`100`) in older builds and a whole address in newer ones; both are read [N1, N2, N3]; the range is checked against DD-WRT's own home network (`lan_ipaddr`, `lan_netmask`): one that starts before its first host, runs past its last host or holds the router's own address is left out, with why. When the import also brings the home network, the pool's plan comes **after** the Home network plan: while that plan changes the router's home network, the pool and fixed addresses are listed as "ready after the Home network plan" (this router checks a pool against the home network it has), and bringing the file again once it is kept proposes them |
 | `dhcp_lease` | address-pool › lease_seconds | minutes × 60; 0 is left out (its meaning is not described) [N3, K1] |
 | `static_leases` | address-pool › fixed | entries separated by spaces, `MAC=name=address[=minutes]`; a name that is not a host name is dropped, per-address lease times are left out [K1] |
 | `lan_proto` | (address pool) | `static` means DD-WRT's DHCP server was off: left out, wick's pool has no off switch [N1, K10] |
@@ -513,6 +513,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `…_radius_ipaddr`, `_radius_port`, `_radius_key` | radius_server, radius_port, radius_secret (secret) | Enterprise only [inferred from Broadcom names] |
 | `…_closed`, `…_ap_isolate` | hidden, isolation | [N3, K10] |
 | `…_bcn`, `…_dtim`, `…_maxassoc` | beacon_interval, dtim_period, most_devices | advanced: changing them is high impact [inferred] |
+| `wlan0_regdomain` | country | DD-WRT's mac80211 builds keep one country for every radio, by name in capitals with `_` (`UNITED_STATES`, `GERMANY`), and write its two letters into hostapd's file [D2]; read through a table made from the time zone database's `iso3166.tab` (public domain) plus the eleven DD-WRT spellings that differ (`KOREA_REPUBLIC`, `UNITED_KINGDOM`…) [D2]. A name that is no country (`EUROPE`, test and band entries, `CONGO` for two) is left out. A new country is proposed **in a plan of its own**, as the Wireless network page asks; the rest of the Wi-Fi settings wait for it, in one line, until the file is brought again. Another radio's `…_regdomain` is not used by DD-WRT; Broadcom's `wl_regdomain` is left out (its form was not found in a source read) |
 | `…_txpwrdbm` | transmit_power | 1–30 dBm; Broadcom's `…_txpwr` (milliwatts) is left out [N3, N1] |
 | `wlanN.1_*` | guest_name, guest_security, guest_password (secret), guest_isolation | "Guest Wi-Fi on" is left to the owner: it goes on the air only once the guest network exists [K7] |
 | `wan_proto` | uplink › way, addressing | `dhcp` → cable, automatic; `static` → cable, fixed; `pppoe` → the PPPoE way; PPTP, L2TP, 3G, Heartbeat, PPPoE dual and DHCP with a login are left out (not planned) [N1, N2] |
@@ -520,7 +521,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `ppp_username` or `pppoe_username`, `ppp_passwd` or `pppoe_passwd` | uplink › pppoe_user, pppoe_password (secret) | both spellings appear in public dumps [N1, K11] |
 | `mtu_enable`, `wan_mtu` | uplink › mtu | only when DD-WRT's MTU was set by hand [N1] |
 | `mac_clone_enable`, `def_hwaddr` | uplink › cable_mac | cable only [N3] |
-| `forward_spec` | door-forwarding › doors | `name:on:tcp:8080>192.168.1.50:80`; switched-off entries skipped; an entry with a `<senders` suffix is **left out**, because wick cannot limit a door to some senders yet and would otherwise widen it [K2] |
+| `forward_spec` | door-forwarding › doors | `name:on:tcp:8080>192.168.1.50:80`; switched-off entries skipped; a `<senders` suffix is the source DD-WRT gives the firewall for that door (one address or network) [K2, D1], and comes across as the door's "only from" column (`cam tcp 554 10.77.0.52 198.51.100.0/24`); `0.0.0.0/0` is everyone; senders written another way (host bits set, IPv6, a word) leave the door out rather than open it to everyone |
 | `forward_port` | door-forwarding › doors | `name:on:both:6000:6010>192.168.1.50` [K3] |
 | `dmz_enable`, `dmz_ipaddr` | door-forwarding › dmz | the last number or a whole address [K4] |
 | `wshaper_enable`, `wshaper_downlink`, `wshaper_uplink` | traffic-shaping › download_kbit, upload_kbit | kbit/s [K5] |
@@ -530,7 +531,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `sshd_enable`, `sshd_authorized_keys`, `sshd_passwd_auth` | admin-access › ssh_keys, ssh_passwords | keys take effect once "Let wick keep SSH's login rules" is on, which is left to the owner [N1] |
 | `schedule_enable`, `schedule_hour_time`, `schedule_hours`, `schedule_minutes`, `schedule_weekdays` | schedules › entries | only "every day at HH:MM" (`*`) becomes `dd-wrt-restart daily HH:MM system reboot=on`; other days are left out, their numbers are not described well enough [K9] |
 
-**Coverage, counted from the code** (`dd_wrt.rs`): 47 DD-WRT names, plus about 23 names per
+**Coverage, counted from the code** (`dd_wrt.rs`): 48 DD-WRT names, plus about 23 names per
 radio and about 10 for its guest network, fill 54 fields of 13 jobs. About 60 more names are
 read and listed with a reason each, left out (UPnP, port triggering, Telnet,
 cron and startup scripts, `dnsmasq_options`, OpenVPN, PPTP, file sharing, proxies, SNMP,
@@ -642,7 +643,13 @@ DD-WRT settings: N1 https://gist.github.com/zid/a585ce1f0a79732dc4edf9fe7fbb9b36
 show` dump, 2019) · N2 https://lists.infradead.org/pipermail/openwrt-devel/2014-October/002834.html
 (a 2013 build's dump) · N3 https://forum.dd-wrt.com/phpBB2/viewtopic.php?p=1236557 (a 2021
 mac80211 build) · N4 https://gist.github.com/hectorm/10b0279e7c3c446c55055e49f9381019 (key names
-by page, MIT) · N5 https://forum.dd-wrt.com/phpBB2/viewtopic.php?t=164161,
+by page, MIT) · D1 DD-WRT's `src/router/services/networking/generic/firewall.c`
+(`parse_spec_forward`, `create_spec_forward`: the seventh field of a `forward_spec` entry is the
+firewall's source match), read on the `mirror/dd-wrt` copy on GitHub, 2026-12-01, for behaviour
+only, nothing copied · D2 the same tree's `services/networking/wifi/mac80211.c` and `madwifi.c`
+(every radio's country from `wlan0_regdomain`, default `UNITED_STATES`) and
+`libutils/libwireless/country.c` (the name-to-letters lookup), same day, for the facts only;
+the table wick uses is made from the time zone database's `iso3166.tab` (public domain) · N5 https://forum.dd-wrt.com/phpBB2/viewtopic.php?t=164161,
 https://forum.dd-wrt.com/phpBB2/viewtopic.php?p=1097456 · N6
 https://forum.dd-wrt.com/phpBB2/viewtopic.php?t=325657 · B1
 https://forum.dd-wrt.com/phpBB2/viewtopic.php?p=894018 · B2
