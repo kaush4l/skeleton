@@ -147,6 +147,10 @@ const RECORDED: &[(&[&str], &str)] = &[
         include_str!("../fixtures/board/systemctl-activestate-inactive.txt"),
     ),
     (&["stat", "--format=%Y", "/var/lib/apt/lists"], include_str!("../fixtures/board/stat-apt-lists.txt")),
+    (
+        &["dpkg-query", "--show", "--showformat=${db:Status-Abbrev}", "unattended-upgrades"],
+        include_str!("../fixtures/board/dpkg-query-unattended-upgrades.txt"),
+    ),
     (&["timedatectl", "list-timezones"], include_str!("../fixtures/board/timedatectl-list-timezones.txt")),
     (&["journalctl", "-o", "json", "--no-pager", "-n", "200"], include_str!("../fixtures/board/journalctl-json.txt")),
     (&["date", "+%u %H:%M"], include_str!("../fixtures/board/date-weekday-time.txt")),

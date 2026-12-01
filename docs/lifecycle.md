@@ -257,7 +257,7 @@ ways (`WICK_WRITE_DOCS=1 cargo test -p wickd` writes it afresh).
 | road-map | `iproute2` | in place, in place | `check` | `page` | nothing |
 | road-rules | `iproute2_rules` | in place, in place | `check` | `page` | nothing |
 | schedules | `systemd_timers`, `wickd_clock` | in place, in place | in place | `draw_page` | the page is `draw_page` |
-| software | `apt` | in place, in place | `check_requests` | `draw_page` | the page is `draw_page`; the check is `check_requests` |
+| software | `apt` | in place, in place | in place | `draw_page` | the page is `draw_page` |
 | system | `systemd` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |
 | time-server | `chrony` | in place, in place | in place | `page` | nothing |
 | traffic-shaping | `cake`, `htb_fq_codel` | in place, in place | `check_settings` | `draw_page` | the page is `draw_page`; the check is `check_settings` |

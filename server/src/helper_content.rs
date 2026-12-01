@@ -22,6 +22,7 @@
 //! | rsyslog files | one forwarding action a line, nothing else |
 //! | hostapd files | only the options the wireless way writes (none names a file, certificate, key or script); its control socket only in `/run/hostapd`, for root's group |
 //! | nftables files | no `include` (nft would read, and quote, any file) |
+//! | apt files (`/etc/apt/`) | only `APT::Periodic::<name> "<number>";` lines and `//` comments (the software job's switch, F-35): never `DPkg::Pre-Invoke` or another hook that runs a program, never `#include` |
 //!
 //! And for programs ([`command_problem`]): an upgrade (`apt-get install
 //! --only-upgrade`) names packages only, never a file such as a local
@@ -96,6 +97,8 @@ pub fn content_problem(about: &WayAbout, path: &str, content: &str, accounts: &A
         hostapd_problem(content)
     } else if path.contains("/nftables/") || path.ends_with(".nft") {
         nft_problem(content)
+    } else if path.starts_with("/etc/apt/") {
+        apt_problem(content)
     } else {
         None
     };
@@ -258,6 +261,21 @@ fn dnsmasq_problem(content: &str) -> Option<String> {
 fn sysctl_problem(content: &str) -> Option<String> {
     let other = lines_of(content, &['#', ';']).find(|l| !l.starts_with("net."))?;
     Some(format!("it may set network keys (net.) only, not \"{}\".", short(&key_and_value(other).0)))
+}
+
+/// apt reads its settings as root before every update and upgrade, and a
+/// hook such as `DPkg::Pre-Invoke` runs any program, so an apt file may
+/// hold only the periodic switches the software job writes, one a line
+/// (`APT::Periodic::Unattended-Upgrade "1";`), and `//` comments. `#` is
+/// refused: apt reads `#include` and `#clear` as directives.
+fn apt_problem(content: &str) -> Option<String> {
+    let periodic = |line: &str| {
+        let Some((name, value)) = line.split_once(' ') else { return false };
+        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix("\";"));
+        value.is_some_and(|v| wick_router::programs::apt::is_periodic(name, v))
+    };
+    let other = content.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//") && !periodic(l))?;
+    Some(format!("an apt file may hold only APT::Periodic switches with a number, not \"{}\".", short(other)))
 }
 
 /// The lines the admin access job writes in SSH's drop-in
@@ -481,6 +499,23 @@ mod tests {
             assert!(refused(file, bad), "{bad:?}");
         }
         assert!(!refused(file, "dhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-hostsdir=/etc/wick/dnsmasq/dhcp-hosts.d\n"));
+    }
+
+    /// F-35: the software job's switch file, and nothing that runs a program.
+    #[test]
+    fn an_apt_file_holds_only_periodic_switches() {
+        let file = "/etc/apt/apt.conf.d/20auto-upgrades";
+        assert!(!refused(file, &wick_router::programs::apt::auto_upgrades_text(None, true)));
+        for bad in [
+            "DPkg::Pre-Invoke {\"/bin/sh -c id\";};\n",
+            "APT::Update::Pre-Invoke \"x\";\n",
+            "#include /tmp/x\n",
+            "APT::Periodic::Unattended-Upgrade \"1\"; DPkg::Post-Invoke {\"x\";};\n",
+            "APT::Periodic::Unattended-Upgrade \"1; x\";\n",
+            "/* */ DPkg::Pre-Invoke \"x\";\n",
+        ] {
+            assert!(refused(file, bad), "{bad:?}");
+        }
     }
 
     #[test]
