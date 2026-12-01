@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/dioxus-ui",
+    "crates/gpui-ui",
+    "crates/tui",
+    "apps/skeleton",
+]
+# `cargo check` / `cargo test` with no `-p` touch only core and the terminal:
+# the light, every-host crates. The GUI crates build when named or pulled in
+# by an app feature.
+default-members = ["crates/core", "crates/tui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Exact pins (checked on crates.io 2026-11-18). Cargo.lock pins the rest.
+[workspace.dependencies]
+skeleton-core = { path = "crates/core" }
+skeleton-dioxus = { path = "crates/dioxus-ui" }
+skeleton-gpui = { path = "crates/gpui-ui" }
+skeleton-tui = { path = "crates/tui" }
+
+# Latest stable 0.7 (0.8 is alpha).
+dioxus = { version = "=0.7.10" }
+# Latest 0.30; it re-exports crossterm 0.29 as `ratatui::crossterm`.
+ratatui = { version = "=0.30.2" }
+# 0.3.12, not the latest 0.3.13: it is the exact version gpui-component
+# 0.10.0 pins, so adding that component library later does not skew types,
+# and it is the build dry runs on this Mac. The window entry point
+# (`application()`) lives in the separate platform crate.
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit"] }
+# runtime_shaders: compile Metal shaders at startup, so the build needs no
+# Metal toolchain in Xcode. Both features only touch the macOS/iOS backends.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "runtime_shaders"] }
+
+# GPUI's text and Metal code is slow unoptimised; deps at opt-level 1 keep
+# debug runs usable. Our own crates stay at 0 for fast rebuilds.
+[profile.dev.package."*"]
+opt-level = 1

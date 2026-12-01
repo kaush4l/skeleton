@@ -1,0 +1,11 @@
+[package]
+name = "skeleton-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Renders the core's view tree with GPUI (macOS; Windows and Linux backends exist upstream)."
+
+[dependencies]
+skeleton-core = { workspace = true }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }

@@ -1,0 +1,10 @@
+[package]
+name = "skeleton-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Renders the core's view tree in the terminal with ratatui."
+
+[dependencies]
+skeleton-core = { workspace = true }
+ratatui = { workspace = true }

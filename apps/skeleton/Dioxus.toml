@@ -1,0 +1,8 @@
+# Only what `dx bundle` cannot infer: macOS and iOS bundles refuse to build
+# without an identifier. Rename both for your app.
+[application]
+name = "skeleton"
+
+[bundle]
+identifier = "dev.skeleton.app"
+publisher = "skeleton"
