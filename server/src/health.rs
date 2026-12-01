@@ -102,7 +102,12 @@ pub fn round(wick: &Wick) -> Round {
         if !due.is_empty() {
             let state = monitor(wick).state(armed, &health_checks::utc_now());
             let text = serde_json::to_string_pretty(&state).unwrap_or_default() + "\n";
-            if let Err(why) = machine.run(&native::WAY, &Command::write_file(STATE, text)) {
+            if let Err(why) = crate::lifecycle::outside_a_plan(
+                &*machine,
+                crate::lifecycle::OutsideAPlan::HealthResults,
+                &native::WAY,
+                &Command::write_file(STATE, text),
+            ) {
                 talk(&wick.journal, &format!("the health results could not be written: {why}"));
             }
         }

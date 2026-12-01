@@ -1376,7 +1376,7 @@ mod tests {
         let journal = wick_router::journal::Journal::in_memory();
         let started = Lifecycle::start_at_boot(Box::new(board), folder.join("settings"), journal, pending, layouts, rules);
         let mut life = started.unwrap_or_else(|why| panic!("{why}"));
-        let said = crate::boot::apply_kept(&mut life, &[], Duration::ZERO, crate::boot::Stage::BeforeNetwork);
+        let said = crate::boot::apply_kept(&mut life, &[], Duration::ZERO, crate::boot::Stage::BeforeNetwork).lines();
         let journal = life.recent(400).join("\n");
         let _ = std::fs::remove_dir_all(&folder);
         (said, journal)

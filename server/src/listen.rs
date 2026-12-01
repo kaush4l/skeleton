@@ -76,7 +76,13 @@ pub fn publish_names(machine: &dyn Machine, hostnames: &[String]) -> Result<(), 
         text.push_str(name.trim());
         text.push('\n');
     }
-    machine.run(&PUBLISH, &Command::write_file(wick_router::net::ADMIN_NAMES_FILE, text)).map(|_| ())
+    crate::lifecycle::outside_a_plan(
+        machine,
+        crate::lifecycle::OutsideAPlan::AdminNames,
+        &PUBLISH,
+        &Command::write_file(wick_router::net::ADMIN_NAMES_FILE, text),
+    )
+    .map(|_| ())
 }
 
 /// Ask the machine, through wickd's own declaration: the addresses by

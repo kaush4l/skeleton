@@ -510,7 +510,7 @@ pub static DARK: Theme = Theme {
     scrim: 0.5,
     ok: Rgb(0x4a, 0xde, 0x80),
     warning: Rgb(0xfb, 0xbf, 0x24),
-    problem: Rgb(0xff, 0x8a, 0x80),
+    problem: Rgb(0xff, 0xa8, 0xa0),
     received: Rgb(0x78, 0xb6, 0xff),
     sent: Rgb(0xfb, 0x92, 0x3c),
     size: SIZES,
@@ -835,6 +835,12 @@ mod tests {
                 let ratio = colour.contrast(fill);
                 assert!(ratio >= TEXT_CONTRAST, "{} {name} on the banner {}: {ratio:.2}", theme.name.label(), fill.hex());
             }
+            // UI-23: what a banner asks a decision with reads too: "Undo now"
+            // (the problem colour on a button's lens over the banner) and a
+            // problem badge ("no firewall of wick's") on its pill there.
+            let grounds = [fill, theme.lens.over(fill), theme.problem.over(BADGE_TINT, fill)];
+            let (ratio, ground) = worst(theme.problem, &grounds);
+            assert!(ratio >= TEXT_CONTRAST, "{} problem words in the banner on {}: {ratio:.2}", theme.name.label(), ground.hex());
         }
     }
 

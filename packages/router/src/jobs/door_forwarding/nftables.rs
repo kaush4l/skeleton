@@ -705,7 +705,7 @@ mod tests {
     fn an_ipv6_door_line_reads_back_as_written() {
         let line = "games udp 3074-3076 2001:db8:77::51";
         assert_eq!(super::super::parse_pinhole(line).map(|p| p.line()), Ok(line.to_string()));
-        assert!(super::super::parse_pinhole("nas tcp 443 10.77.0.50").is_err_and(|e| e.contains("not an IPv6 address")));
+        assert!(super::super::parse_pinhole("nas tcp 443 10.77.0.50").is_err_and(|(_, e)| e.contains("not an IPv6 address")));
     }
 
     #[test]
