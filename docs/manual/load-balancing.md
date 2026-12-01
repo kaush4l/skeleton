@@ -90,9 +90,22 @@ and two cable ports waiting without a cable (`end0`, `enx020000000e70`).
   internet now (next router and cost), and the internet check's answer. Then
   which road carries the traffic now.
 - **How traffic is spread**: failover, or sharing with each uplink's weight;
-  whether ports count when spreading; and what the kernel does not do.
+  whether ports count when spreading; and what the kernel does not do. With
+  an uplink the health checks find dead, the plan that takes it out is
+  ready: you apply it. Taking it out without you would need a standing
+  approval only the owner can give (architecture O19, left open on
+  purpose).
+- **Traffic by its kind on one uplink** (two or more uplinks): each uplink's
+  table (201, 202...), so a Road rules line `mark road 2 use 202` sends the
+  Gatekeeper's road 2 (games, say) out through the second uplink.
 - The settings form, what this way may read and change, what was read, and
   this guide.
+
+Nothing is concluded from what could not be read (round-2 board run,
+BD-05): an unread device list stops every plan with uplinks listed (it does
+not say "none"); unread routes stop sharing and the roads back, and the page
+does not say "no road"; an unreadable health results file says "not known",
+never "no check bound to it" (a missing file is a fact: no check runs).
 
 ## Settings
 

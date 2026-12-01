@@ -276,6 +276,12 @@ pub struct SharedRoad {
 pub struct Seen {
     /// Every interface that could be an uplink (a cable port, a Wi-Fi client).
     pub uplinks: Vec<UplinkNow>,
+    /// NetworkManager's device list, the routes and the health checks'
+    /// results could be read: only then is "none", "no road" or "no check
+    /// bound" a fact (round-2 board, BD-05).
+    pub devices_read: bool,
+    pub routes_read: bool,
+    pub health_read: bool,
     /// The shared road this page made, if it is there: its next routers.
     pub shared: Option<SharedRoad>,
     /// `net.ipv4.fib_multipath_hash_policy`: 0 by addresses, 1 also by ports.
@@ -376,6 +382,12 @@ impl Job for LoadBalancing {
     }
 }
 
+/// The routing table of the uplink at this place in the list (its road
+/// back's table).
+pub fn uplink_table(s: &Settings, place: usize) -> i64 {
+    s.tuning.get(&FIRST_TABLE) + i64::try_from(place).unwrap_or(0)
+}
+
 /// The cost the uplink at this place in the list gets.
 pub fn cost(s: &Settings, place: usize) -> i64 {
     s.tuning.get(&FIRST_COST) + i64::try_from(place).unwrap_or(0) * s.tuning.get(&COST_STEP)
@@ -385,6 +397,18 @@ pub fn cost(s: &Settings, place: usize) -> i64 {
 /// work now; the shared road must cost less than every uplink's own.
 fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let mut problems = Vec::new();
+    if !s.uplinks.is_empty() && !seen.devices_read {
+        return vec![Problem::about(
+            "uplinks",
+            "NetworkManager's device list could not be read (nmcli), so which uplinks exist is not known. Nothing can be planned until it can.",
+        )];
+    }
+    if (s.share || s.uplinks.len() >= 2) && !seen.routes_read {
+        problems.push(Problem::about(
+            "uplinks",
+            "The routes could not be read (ip -j route), so each uplink's next router, the shared road and the roads back are not known. Nothing can be planned until they can.",
+        ));
+    }
     for (index, member) in s.uplinks.iter().enumerate() {
         if s.uplinks[..index].iter().any(|m| m.interface == member.interface) {
             problems.push(Problem::about("uplinks", format!("{} is listed twice.", member.interface)));
@@ -444,6 +468,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
                 match &u.upstream {
                     Some(up) if up.is_dead() => Node::badge(up.says(), Status::Problem),
                     Some(up) => Node::body(up.says()),
+                    None if !seen.health_read => Node::muted("not known (the results could not be read)"),
                     None => Node::muted("no check bound to it"),
                 },
             ]
@@ -488,7 +513,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         how.push(Node::row(vec![
             Node::badge("taken out", Status::Warning),
             Node::body(format!(
-                "{}'s internet is dead by its health checks ({}): plans put it after the uplinks that work, and leave it out of a shared road. Apply the plan to make it so.",
+                "{}'s internet is dead by its health checks ({}): plans put it after the uplinks that work, and leave it out of a shared road. The plan that does it is ready below: apply it to make it so. Taking it out without you is not done: that is a standing approval only the owner can give (architecture O19).",
                 u.interface,
                 u.upstream.as_ref().map(|up| up.checks.join(", ")).unwrap_or_default()
             )),
@@ -501,6 +526,15 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         how.push(Node::muted("Roads back: none. With two or more uplinks listed, each gets a table and a rule of its own, so replies from its address leave through it."));
     } else {
         how.push(Node::body(format!("Roads back (replies from each uplink's address leave through it): {}.", seen.roads_back.join("; "))));
+    }
+    let tables: Vec<String> =
+        s.uplinks.iter().enumerate().map(|(i, m)| format!("{} uses table {}", m.interface, uplink_table(s, i))).collect();
+    if s.uplinks.len() >= 2 {
+        how.push(Node::body(format!(
+            "Traffic by its kind on one uplink (games on line 2): the Gatekeeper's \"Roads by port or protocol\" marks it (road 2), and a Road rules line sends that road to the uplink's own table (10030 mark road 2 use <table>). Tables: {}.",
+            tables.join(", ")
+        )));
+        how.push(Node::link("Road rules", Action::open("road-rules")));
     }
     how.push(Node::link("Health checks", Action::open("health-checks")));
     Node::column(vec![
@@ -527,7 +561,13 @@ mod tests {
             gateway: gateway.map(String::from),
             ..UplinkNow::default()
         };
-        Seen { uplinks: vec![uplink("wlx020000000a90", "Wi-Fi", Some("192.168.8.1")), uplink("end0", "cable", None)], ..Seen::default() }
+        Seen {
+            uplinks: vec![uplink("wlx020000000a90", "Wi-Fi", Some("192.168.8.1")), uplink("end0", "cable", None)],
+            devices_read: true,
+            routes_read: true,
+            health_read: true,
+            ..Seen::default()
+        }
     }
 
     fn settings(lines: &str, share: bool) -> Settings {
@@ -563,6 +603,18 @@ mod tests {
     #[test]
     fn sharing_needs_two_uplinks_that_work_now() {
         assert!(says(&settings("wlx020000000a90\nend0", true)).contains("at least two uplinks"));
+    }
+
+    #[test]
+    fn unread_device_lists_routes_and_health_results_are_not_known_never_none() {
+        let unread = Seen { uplinks: seen().uplinks, ..Seen::default() };
+        assert!(says(&settings("wlx020000000a90", false)).is_empty());
+        let s = settings("wlx020000000a90\nend0", false);
+        let said = check(&s, &unread).iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ");
+        assert!(said.contains("device list could not be read") && !said.contains("the ones it knows: none"), "{said}");
+        let text = page(&s, &unread).labels().join("\n");
+        assert!(text.contains("not known (the results could not be read)") && !text.contains("no check bound to it"), "{text}");
+        assert!(text.contains("end0 uses table 202"), "each uplink's table is named for road rules: {text}");
     }
 
     #[test]
