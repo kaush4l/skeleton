@@ -1367,11 +1367,12 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
     };
     let five = s.band == Band::Five;
     if let Some(abilities) = radio.abilities(five) {
-        let forty = abilities.ht.is_some_and(|ht| ht & HT_40_MHZ != 0);
-        if s.width >= 40 && !forty {
+        // The one width rule (K-5): `iw::BandAbilities::widths_mhz`.
+        let widths = abilities.widths_mhz();
+        if s.width >= 40 && !widths.contains(&40) {
             problems
                 .push(Problem::about("width", format!("This radio ({}) cannot use 40 MHz on this band (iw phy); use 20 MHz.", radio.phy)));
-        } else if s.width == 80 && abilities.vht.is_none() {
+        } else if s.width == 80 && !widths.contains(&80) {
             problems.push(Problem::about(
                 "width",
                 format!("This radio ({}) has no 802.11ac (VHT) on 5 GHz, so it cannot use 80 MHz (iw phy).", radio.phy),
@@ -1411,11 +1412,6 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
     }
     problems
 }
-
-/// The bit of the HT capability field that says the radio can use 40 MHz
-/// ("Supported Channel Width Set", bit 1 of the HT Capability Information
-/// field, IEEE 802.11-2020).
-pub const HT_40_MHZ: u16 = 0x0002;
 
 fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
     let problem = |says: String| vec![Problem::about("channel", says)];

@@ -59,7 +59,7 @@
 use serde::{Deserialize, Serialize};
 use wick_core::{Parameter, Tuning};
 
-use super::{check_channel, check_radio, radar_wait_seconds, Band, Settings, BLOCKS_80, CHANNELS_5, HT_40_MHZ};
+use super::{check_channel, check_radio, radar_wait_seconds, Band, Settings, BLOCKS_80, CHANNELS_5};
 use crate::programs::iw::{channel_frequency, ChannelLoad, Neighbour, RadioRules, CHANNEL_MHZ};
 
 // ---------------------------------------------------------------------------
@@ -574,19 +574,13 @@ impl Air<'_> {
         job_allows && radio_allows && every_part && self.wide_enough(block)
     }
 
-    /// Can the radio send this wide on this band (`iw phy`'s HT and VHT
-    /// capability fields)? A radio that lists no abilities is taken at
-    /// its word for 20 to 80 MHz, as the job's own checks do.
+    /// Can the radio send this wide on this band? The one width rule,
+    /// [`crate::programs::iw::BandAbilities::widths_mhz`] (K-5). A radio that lists no
+    /// abilities is taken at its word for 20 to 80 MHz, as the job's own
+    /// checks do.
     fn wide_enough(&self, block: Block) -> bool {
         let Some(abilities) = self.radio.abilities(block.band == Band::Five) else { return block.width <= WIDEST_SETTABLE_MHZ };
-        let forty = abilities.ht.is_some_and(|ht| ht & HT_40_MHZ != 0);
-        match block.width {
-            20 => true,
-            40 => forty,
-            80 => forty && abilities.vht.is_some(),
-            160 => forty && abilities.vht.is_some_and(|vht| vht & VHT_160_MHZ != 0),
-            _ => false,
-        }
+        abilities.widths_mhz().contains(&block.width)
     }
 
     /// Every block this radio may start a network on, on both bands.
@@ -596,11 +590,6 @@ impl Air<'_> {
         two.chain(five).filter(|&b| self.allows(b)).collect()
     }
 }
-
-/// The VHT capability bits that say the radio can send 160 MHz wide
-/// ("Supported Channel Width Set", bits 2 and 3 of the VHT Capabilities
-/// Information field, IEEE 802.11-2020: 1 is 160, 2 is 160 and 80+80).
-pub const VHT_160_MHZ: u32 = 0b1100;
 
 /// The three 2.4 GHz channels that do not overlap each other: a 22 MHz
 /// wide DSSS signal on a 5 MHz raster (IEEE 802.11-2020 clause 15) needs
@@ -937,6 +926,27 @@ mod tests {
         list.iter().map(|h| h.name.as_str()).collect()
     }
 
+    #[test]
+    fn the_planner_and_the_jobs_check_use_the_one_width_rule() {
+        for (ht, vht) in [(0x19ef, Some(0x3380_01b2)), (0x19ed, Some(0x3380_01b2)), (0x19ef, None), (0x19ef, Some(0x3390_71f6))] {
+            let mut radio = board_radio();
+            for band in &mut radio.bands {
+                (band.ht, band.vht) = (Some(ht), vht);
+            }
+            let air = Air { radio: &radio, heard: &[], loads: &[] };
+            let rule = radio.abilities(true).map(iw::BandAbilities::widths_mhz).unwrap_or_default();
+            for width in [20, 40, 80, 160] {
+                let block = Block { band: Band::Five, channel: 36, width };
+                assert_eq!(air.wide_enough(block), rule.contains(&width), "planner, {ht:#x} {vht:?} {width}");
+                if width <= WIDEST_SETTABLE_MHZ {
+                    let s = Settings { channel: 36, width, ..Settings::default() };
+                    let refused = super::super::check_radio_more(&s, Some(&radio)).iter().any(|p| p.setting.as_deref() == Some("width"));
+                    assert_eq!(refused, !rule.contains(&width), "job, {ht:#x} {vht:?} {width}");
+                }
+            }
+        }
+    }
+
     /// NET-7's scene: the board's radio on 2.4 GHz only. Networks at -75
     /// dBm on 1, 6 and 11 (two on 11); the air 70 % busy on 1 and 6 and
     /// 30 % on 3 and 4, as a listen off the centre of a neighbour reads it
@@ -1191,7 +1201,11 @@ mod tests {
             "it cannot listen for radar as an access point"
         );
         let no_160 = RadioRules {
-            bands: radio.bands.iter().map(|b| iw::BandAbilities { vht: b.vht.map(|v| v & !VHT_160_MHZ), ..b.clone() }).collect(),
+            bands: radio
+                .bands
+                .iter()
+                .map(|b| iw::BandAbilities { vht: b.vht.map(|v| v & !iw::VHT_CAN_SEND_160_MHZ), ..b.clone() })
+                .collect(),
             ..radio.clone()
         };
         assert!(Air { radio: &no_160, heard: &[], loads: &[] }.blocks().iter().all(|b| b.width <= 80));
