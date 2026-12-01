@@ -1998,7 +1998,7 @@ mod tests {
             columns: vec![ColumnName::new("name", "n"), ColumnName::new("until", "lease expiry")],
             rows: vec![vec![Node::body("tv 2"), Node::muted("2026-12-01T01:03:20Z")]],
         });
-        assert!(out.contains("<td class=\"time\">") && out.contains("tv\u{a0}2") == false, "{out}");
+        assert!(out.contains("<td class=\"time\">") && !out.contains("tv\u{a0}2"), "{out}");
     }
 
     #[test]
