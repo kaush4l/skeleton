@@ -94,6 +94,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `date-weekday-time.txt` | `date "+%u %H:%M"` (schedules): the local weekday and time at the recording, Tuesday 00:35 UTC |
 | `ping-uplink-router.txt` | `ping -n -c 1 -w 4 -- 192.168.8.1` (health checks): one reply from the uplink's next router, in iputils' form (a ping from the board was not recorded) |
 | `hostapd-cli-v.txt` | `hostapd_cli -v`, which wick asks (it prints to standard output and ends well; `hostapd -v` ends with an error code): the version recorded in `hostapd-v.txt`, as hostapd_cli prints it, since both come from one source package |
+| `iw-wlp3s0-scan-dump.txt` | `iw dev wlp3s0 scan dump` after a survey (`iw dev wlp3s0 scan ap-force` needs root and makes the access point leave its channel, so it was not run on the board): six networks, among them the hotel's from `nmcli-wifi-list.txt`, one hidden (a name of zero bytes), one on 2.4 GHz and one on a radar channel |
 | `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
 
 Recorded, not synthetic: `ip-link-stats.json` (`ip -j -s link`), `timedatectl.txt`

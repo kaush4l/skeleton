@@ -41,13 +41,29 @@
 //! first and leave when it hears radar, which only radios listing "radar
 //! detect widths" can do.
 //!
+//! `iw phy` also lists, per band, the radio's abilities as numbers
+//! (`Capabilities: 0x19e3` is the HT capability field, `VHT Capabilities
+//! (0x33800176)` the VHT one: IEEE 802.11-2020, the HT Capability
+//! Information and VHT Capabilities Information fields),
+//! its HE abilities as an access point (`HE Iftypes: AP`), the interface
+//! kinds it can be, how many access points it can run at once
+//! (`#{ AP } <= 16`), and whether it can listen to other networks while it
+//! is one (`Device supports AP scan.`).
+//!
+//! `iw dev <if> scan dump` lists the networks the radio heard in its last
+//! scan (the kernel keeps them a while); `iw dev <if> scan ap-force` makes
+//! an access point scan, leaving its channel for a moment. `iw dev <if> set
+//! txpower limit <mBm>` caps how loud the radio sends (mBm: hundredths of a
+//! dBm; the radio's own legal limit per channel still applies), `auto`
+//! lifts the cap.
+//!
 //! The iw authors say this output is not meant for scripts and may change;
 //! these readers therefore take only a few well-known lines, ignore the rest,
 //! and are tested against the board's recordings (`iw phy` recorded on the
 //! board on 2026-12-01: phy0 is the access point's radio, which can listen
 //! for radar; phy1 the uplink's USB radio, which cannot).
 
-use wick_core::{Allow, Look};
+use wick_core::{Allow, Change, Command, Look};
 
 pub const READ_DEVICES: Allow = Allow::Program { program: "iw", args: &["dev"] };
 pub const READ_RADIOS: Allow = Allow::Program { program: "iw", args: &["phy"] };
@@ -118,6 +134,11 @@ pub struct Radio {
     pub width_mhz: Option<u32>,
     /// The centre of the whole channel block, for 40/80 MHz.
     pub center_mhz: Option<u32>,
+    /// The interface's own hardware address (`addr`), lower case.
+    pub address: Option<String>,
+    /// How loud it sends now (`txpower 15.00 dBm`), in mBm: hundredths of
+    /// a dBm, as nl80211 counts.
+    pub power_mbm: Option<i32>,
 }
 
 impl Radio {
@@ -164,9 +185,19 @@ pub fn parse_devices(text: &str) -> Vec<Radio> {
             radio.kind = kind.trim().to_string();
         } else if let Some(rest) = line.strip_prefix("channel ") {
             read_channel(radio, rest);
+        } else if let Some(address) = line.strip_prefix("addr ") {
+            radio.address = Some(address.trim().to_lowercase());
+        } else if let Some(power) = line.strip_prefix("txpower ") {
+            radio.power_mbm = read_mbm(power);
         }
     }
     radios
+}
+
+/// `15.00 dBm` -> 1500 (mBm).
+fn read_mbm(text: &str) -> Option<i32> {
+    let dbm: f64 = text.split_whitespace().next()?.parse().ok()?;
+    Some((dbm * 100.0).round() as i32)
 }
 
 /// `153 (5765 MHz), width: 80 MHz, center1: 5775 MHz`
@@ -192,6 +223,40 @@ pub struct RadioRules {
     /// while it is an access point. Empty: it cannot use radar channels as
     /// an access point at all (typical of chips made to be clients).
     pub radar_widths_mhz: Vec<u32>,
+    /// What it can do on each band (`Band 1:`, `Band 2:`...).
+    pub bands: Vec<BandAbilities>,
+    /// The kinds of interface it can be (`managed`, `AP`, `mesh point`),
+    /// from "Supported interface modes".
+    pub modes: Vec<String>,
+    /// The most access points it can run at once, from its valid interface
+    /// combinations (`#{ AP } <= 16`); `None` when none is listed.
+    pub most_access_points: Option<u32>,
+    /// It can listen to other networks while it is an access point
+    /// (`Device supports AP scan.`).
+    pub scans_as_access_point: bool,
+}
+
+/// What a radio can do on one band, as `iw phy` lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BandAbilities {
+    /// The lowest and highest channel frequency listed in this band, MHz.
+    pub lowest_mhz: u32,
+    pub highest_mhz: u32,
+    /// The HT capability field (`Capabilities: 0x19e3`): IEEE 802.11-2020,
+    /// HT Capability Information field.
+    pub ht: Option<u16>,
+    /// The VHT capabilities field (`VHT Capabilities (0x33800176):`): IEEE
+    /// 802.11-2020, VHT Capabilities Information field. Only on 5 GHz.
+    pub vht: Option<u32>,
+    /// Its HE (802.11ax) abilities when it is an access point.
+    pub he_access_point: Option<HeAbilities>,
+}
+
+/// HE abilities `iw phy` lists under `HE Iftypes: AP`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeAbilities {
+    pub su_beamformer: bool,
+    pub su_beamformee: bool,
 }
 
 /// One channel a radio knows, and its limits.
@@ -206,6 +271,8 @@ pub struct ChannelRule {
     pub no_ir: bool,
     /// Shared with radar (DFS).
     pub radar: bool,
+    /// The most the radio may send with here (`(24.0 dBm)`), in mBm.
+    pub most_power_mbm: Option<i32>,
 }
 
 impl RadioRules {
@@ -215,6 +282,17 @@ impl RadioRules {
         let band = |mhz: u32| if five_ghz { (BAND_5_LOWEST_MHZ..BAND_6_LOWEST_MHZ).contains(&mhz) } else { mhz < BAND_5_LOWEST_MHZ };
         self.channels.iter().find(|c| c.number == number && band(c.frequency_mhz))
     }
+
+    /// What it can do on 5 GHz (`five_ghz`) or 2.4 GHz, if it lists that band.
+    pub fn abilities(&self, five_ghz: bool) -> Option<&BandAbilities> {
+        let band = |mhz: u32| if five_ghz { (BAND_5_LOWEST_MHZ..BAND_6_LOWEST_MHZ).contains(&mhz) } else { mhz < BAND_5_LOWEST_MHZ };
+        self.bands.iter().find(|b| band(b.lowest_mhz))
+    }
+
+    /// Can it be a mesh point (802.11s)?
+    pub fn can_mesh(&self) -> bool {
+        self.modes.iter().any(|m| m == "mesh point")
+    }
 }
 
 /// 5 GHz channels start at 5150 MHz; below is 2.4 GHz (and 900 MHz).
@@ -222,24 +300,89 @@ const BAND_5_LOWEST_MHZ: u32 = 5000;
 /// 6 GHz channels start at 5925 MHz (their numbers start again at 1).
 const BAND_6_LOWEST_MHZ: u32 = 5925;
 
-/// Read `iw phy`: per radio, its channels with their flags, and the widths
-/// at which it can listen for radar. Lines it does not know are skipped.
+/// Read `iw phy`: per radio, its channels with their flags, the widths at
+/// which it can listen for radar, its abilities per band, the interface
+/// kinds it can be and how many access points it can run. Lines it does not
+/// know are skipped.
 pub fn parse_radios(text: &str) -> Vec<RadioRules> {
     let mut radios: Vec<RadioRules> = Vec::new();
+    // Where in a radio's block the line is: its list of interface kinds, or
+    // the HE abilities of an access point.
+    let mut in_modes = false;
+    let mut in_access_point_he = false;
     for line in text.lines().map(str::trim) {
         if let Some(name) = line.strip_prefix("Wiphy ") {
             radios.push(RadioRules { phy: name.trim().to_string(), ..RadioRules::default() });
             continue;
         }
         let Some(radio) = radios.last_mut() else { continue };
+        if in_modes {
+            match line.strip_prefix("* ") {
+                Some(mode) => {
+                    radio.modes.push(mode.trim().to_string());
+                    continue;
+                }
+                None => in_modes = false,
+            }
+        }
+        if line == "Supported interface modes:" {
+            in_modes = true;
+        } else if line.starts_with("Band ") {
+            radio.bands.push(BandAbilities::default());
+            in_access_point_he = false;
+        } else if let Some(hex) = line.strip_prefix("Capabilities: 0x") {
+            if let Some(band) = radio.bands.last_mut() {
+                band.ht = u16::from_str_radix(hex.trim(), 16).ok();
+            }
+        } else if let Some(rest) = line.strip_prefix("VHT Capabilities (0x") {
+            if let Some(band) = radio.bands.last_mut() {
+                band.vht = rest.split(')').next().and_then(|hex| u32::from_str_radix(hex, 16).ok());
+            }
+        } else if let Some(kinds) = line.strip_prefix("HE Iftypes:") {
+            in_access_point_he = kinds.split(',').any(|k| k.trim() == "AP");
+            if let (true, Some(band)) = (in_access_point_he, radio.bands.last_mut()) {
+                band.he_access_point = Some(HeAbilities::default());
+            }
+        } else if line.starts_with("Bitrates") || line.starts_with("Frequencies") {
+            in_access_point_he = false;
+        } else if in_access_point_he && (line == "SU Beamformer" || line == "SU Beamformee") {
+            if let Some(he) = radio.bands.last_mut().and_then(|b| b.he_access_point.as_mut()) {
+                he.su_beamformer |= line == "SU Beamformer";
+                he.su_beamformee |= line == "SU Beamformee";
+            }
+        } else if line == "Device supports AP scan." {
+            radio.scans_as_access_point = true;
+        }
         if let Some(channel) = line.strip_prefix("* ").and_then(read_channel_rule) {
+            if let Some(band) = radio.bands.last_mut() {
+                band.lowest_mhz = if band.lowest_mhz == 0 { channel.frequency_mhz } else { band.lowest_mhz.min(channel.frequency_mhz) };
+                band.highest_mhz = band.highest_mhz.max(channel.frequency_mhz);
+            }
             radio.channels.push(channel);
         }
         if let Some((_, widths)) = line.split_once("radar detect widths:") {
             radio.radar_widths_mhz.extend(read_widths(widths));
         }
+        if let Some(most) = read_access_point_limit(line) {
+            radio.most_access_points = Some(radio.most_access_points.map_or(most, |seen| seen.max(most)));
+        }
     }
     radios
+}
+
+/// `* #{ managed } <= 2, #{ AP } <= 16,` -> 16: the limit of the group that
+/// holds access points (`AP`), if the line has one.
+fn read_access_point_limit(line: &str) -> Option<u32> {
+    line.split("#{")
+        .skip(1)
+        .filter_map(|group| {
+            let (kinds, rest) = group.split_once('}')?;
+            if !kinds.split(',').any(|k| k.trim() == "AP") {
+                return None;
+            }
+            first_number(rest.trim_start().strip_prefix("<=")?)
+        })
+        .max()
 }
 
 /// `5260.0 MHz [52] (22.0 dBm) (no IR, radar detection)`; older iw writes
@@ -249,12 +392,14 @@ fn read_channel_rule(line: &str) -> Option<ChannelRule> {
     let frequency_mhz = frequency.split('.').next()?.trim().parse().ok()?;
     let (number, flags) = rest.split_once(']')?;
     let has = |flag: &str| flags.contains(flag);
+    let most_power_mbm = flags.split('(').find_map(|part| part.trim_end().strip_suffix(" dBm)")).and_then(read_mbm);
     Some(ChannelRule {
         number: number.trim().parse().ok()?,
         frequency_mhz,
         disabled: has("(disabled)"),
         no_ir: has("no IR") || has("passive scan"),
         radar: has("radar detection"),
+        most_power_mbm,
     })
 }
 
@@ -288,6 +433,103 @@ pub fn parse_stations(text: &str) -> Vec<Station> {
     stations
 }
 
+/// `iw dev <interface> scan dump`: the networks the radio heard in its
+/// last scan. It needs no root (nl80211 lets anyone ask), and it never
+/// makes the radio listen: only a survey does.
+pub const READ_SURVEY: Allow = Allow::Program { program: "iw", args: &["dev", "*", "scan", "dump"] };
+
+pub fn survey(interface: &str) -> Look {
+    Look::command("iw", &["dev", interface, "scan", "dump"])
+}
+
+/// Making an access point listen to the networks around (a site survey):
+/// `iw dev <interface> scan ap-force`. Without `ap-force` the kernel
+/// refuses a scan on an access point; with it the radio leaves its channel
+/// for a moment on each channel it listens to.
+pub const SURVEY: Change = Change::high(
+    Allow::Program { program: "iw", args: &["dev", "*", "scan", "ap-force"] },
+    "makes the radio leave its channel for a moment to listen: devices on the Wi-Fi may pause, and a few drivers drop them",
+);
+
+/// `iw dev <interface> scan ap-force`
+pub fn survey_now(interface: &str) -> Command {
+    Command::program_with("iw", vec!["dev".into(), interface.into(), "scan".into(), "ap-force".into()])
+}
+
+/// Capping how loud the radio sends: `iw dev <interface> set txpower limit
+/// <mBm>`. The kernel (mac80211) takes whole dBm only and never goes above
+/// the radio's legal limit for the channel.
+pub const SET_POWER_LIMIT: Change = Change::high(
+    Allow::Program { program: "iw", args: &["dev", "*", "set", "txpower", "limit", "?"] },
+    "caps how loud the radio sends: devices far away may lose the Wi-Fi",
+);
+
+/// Lifting the cap: `iw dev <interface> set txpower auto`.
+pub const SET_POWER_AUTO: Change = Change::high(
+    Allow::Program { program: "iw", args: &["dev", "*", "set", "txpower", "auto"] },
+    "lets the radio send as loud as its own rules allow",
+);
+
+/// The command for "at most this many dBm" (`Some`) or "as the radio
+/// decides" (`None`).
+pub fn set_power(interface: &str, most_dbm: Option<u32>) -> Command {
+    let mut args: Vec<String> = vec!["dev".into(), interface.into(), "set".into(), "txpower".into()];
+    match most_dbm {
+        Some(dbm) => args.extend(["limit".into(), (dbm * 100).to_string()]),
+        None => args.push("auto".into()),
+    }
+    Command::program_with("iw", args)
+}
+
+/// One network the radio heard in a survey.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Neighbour {
+    /// Its access point's hardware address (BSSID), lower case.
+    pub bssid: String,
+    /// Its name, cleaned for showing; `None` when it hides its name.
+    pub ssid: Option<String>,
+    pub frequency_mhz: Option<u32>,
+    pub signal_dbm: Option<i32>,
+    /// How long ago it was last heard, in milliseconds.
+    pub heard_ms_ago: Option<u64>,
+}
+
+/// The most characters of a heard network name that are kept (an SSID is
+/// at most 32 bytes; `iw` writes bytes it cannot print as `\xNN`).
+const HEARD_NAME_MOST: usize = 64;
+
+/// Read `iw dev <if> scan dump`: one `BSS <mac>(on <if>)` block per network,
+/// with its `freq:`, `signal:`, `last seen:` and `SSID:` lines.
+pub fn parse_survey(text: &str) -> Vec<Neighbour> {
+    let mut heard: Vec<Neighbour> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("BSS ") {
+            let bssid: String = rest.chars().take_while(|c| c.is_ascii_hexdigit() || *c == ':').collect();
+            heard.push(Neighbour { bssid: bssid.to_lowercase(), ..Neighbour::default() });
+            continue;
+        }
+        let (Some(network), Some((key, value))) = (heard.last_mut(), line.trim().split_once(':')) else { continue };
+        let value = value.trim();
+        match key {
+            "freq" => network.frequency_mhz = value.split('.').next().and_then(|f| f.parse().ok()),
+            "signal" => network.signal_dbm = value.split('.').next().and_then(|s| s.trim().parse().ok()),
+            "last seen" if value.ends_with("ms ago") => network.heard_ms_ago = first_number(value).map(u64::from),
+            "SSID" if network.ssid.is_none() => network.ssid = heard_name(value),
+            _ => {}
+        }
+    }
+    heard
+}
+
+/// A heard name, safe to show: control characters become spaces, it is cut
+/// to [`HEARD_NAME_MOST`] characters, and a name of only zero bytes (how
+/// some hidden networks fill it) counts as no name.
+fn heard_name(text: &str) -> Option<String> {
+    let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(HEARD_NAME_MOST).collect();
+    let hidden = cleaned.trim().is_empty() || cleaned.split("\\x00").all(str::is_empty);
+    (!hidden).then_some(cleaned)
+}
+
 fn first_number(text: &str) -> Option<u32> {
     text.split(|c: char| !c.is_ascii_digit()).find(|part| !part.is_empty())?.parse().ok()
 }
@@ -315,6 +557,8 @@ mod tests {
             frequency_mhz: Some(5745),
             width_mhz: Some(80),
             center_mhz: Some(5775),
+            address: Some("02:00:00:00:00:04".into()),
+            power_mbm: Some(1500),
         };
         assert_eq!(ap, Some(&expected));
         assert!(radios.iter().any(|r| r.kind == "managed" && r.ssid.as_deref() == Some("Hotel-Guest")));
@@ -353,7 +597,8 @@ mod tests {
         assert_eq!(names, ["phy1", "phy0"], "as the board printed them");
         let access_point = &radios[1];
         let rule = |n: u32| access_point.channel(n, true).copied();
-        assert_eq!(rule(36), Some(ChannelRule { number: 36, frequency_mhz: 5180, ..ChannelRule::default() }));
+        assert_eq!(rule(36), Some(ChannelRule { number: 36, frequency_mhz: 5180, most_power_mbm: Some(2400), ..ChannelRule::default() }));
+        assert_eq!(rule(149).and_then(|c| c.most_power_mbm), Some(3000), "30 dBm on 149 to 165, as iw reg get says");
         assert!(rule(100).is_some_and(|c| c.radar && !c.no_ir && !c.disabled));
         assert!(rule(149).is_some_and(|c| !c.radar && !c.disabled));
         assert_eq!(access_point.channel(1, false).map(|c| c.frequency_mhz), Some(2412), "2.4 GHz channel 1, not 6 GHz channel 1");
@@ -371,7 +616,50 @@ mod tests {
     #[test]
     fn older_iw_writes_whole_megahertz_and_passive_scan() {
         let radios = parse_radios("Wiphy phy1\n\t\t\t* 5260 MHz [52] (20.0 dBm) (passive scan, radar detection)\n");
-        assert_eq!(radios[0].channels, [ChannelRule { number: 52, frequency_mhz: 5260, disabled: false, no_ir: true, radar: true }]);
+        let expected =
+            ChannelRule { number: 52, frequency_mhz: 5260, disabled: false, no_ir: true, radar: true, most_power_mbm: Some(2000) };
+        assert_eq!(radios[0].channels, [expected]);
+    }
+
+    #[test]
+    fn the_access_points_radio_lists_its_abilities_per_band() {
+        let radios = parse_radios(&fixture("iw-phy.txt"));
+        let radio = &radios[1];
+        let five = radio.abilities(true);
+        assert_eq!(five.map(|b| (b.lowest_mhz, b.highest_mhz)), Some((5180, 5885)));
+        assert_eq!(five.and_then(|b| b.ht), Some(0x19e3));
+        assert_eq!(five.and_then(|b| b.vht), Some(0x3380_0176));
+        assert_eq!(five.and_then(|b| b.he_access_point), Some(HeAbilities { su_beamformer: true, su_beamformee: true }));
+        let two = radio.abilities(false);
+        assert_eq!(two.and_then(|b| b.ht), Some(0x19e3));
+        assert_eq!(two.and_then(|b| b.vht), None, "no VHT on 2.4 GHz");
+        assert_eq!(radio.modes, ["managed", "AP"], "no mesh point, no AP/VLAN");
+        assert!(!radio.can_mesh());
+        assert_eq!(radio.most_access_points, Some(16));
+        assert!(radio.scans_as_access_point);
+    }
+
+    #[test]
+    fn a_survey_lists_each_network_heard_with_hidden_names_left_out() {
+        let heard = parse_survey(&fixture("iw-wlp3s0-scan-dump.txt"));
+        assert_eq!(heard.len(), 6);
+        let hotel = Neighbour {
+            bssid: "02:00:00:00:00:0f".into(),
+            ssid: Some("Hotel-Guest".into()),
+            frequency_mhz: Some(5200),
+            signal_dbm: Some(-63),
+            heard_ms_ago: Some(410),
+        };
+        assert_eq!(heard[0], hotel);
+        assert_eq!(heard[3].ssid, None, "a name of zero bytes is a hidden network");
+        assert_eq!(parse_survey("BSS 02:00:00:00:00:01(on wlp3s0)\n\tSSID: bad\u{1b}[31mname\n")[0].ssid.as_deref(), Some("bad [31mname"));
+    }
+
+    #[test]
+    fn transmit_power_is_capped_in_whole_dbm_or_left_to_the_radio() {
+        assert_eq!(set_power("wlp3s0", Some(17)).shown(), "iw dev wlp3s0 set txpower limit 1700");
+        assert_eq!(set_power("wlp3s0", None).shown(), "iw dev wlp3s0 set txpower auto");
+        assert_eq!(survey_now("wlp3s0").shown(), "iw dev wlp3s0 scan ap-force");
     }
 
     #[test]
