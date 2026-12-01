@@ -10,7 +10,8 @@
 //! 1. **The air** ([`Theme::background`] and three soft [`Theme::glows`]):
 //!    the lit wall at the back. Nothing is written straight on it except a
 //!    page's title and a few quiet lines.
-//! 2. **Cards** ([`Theme::card`]): the content, on see-through glass.
+//! 2. **Cards** ([`Theme::card`]): the content, on a see-through tint (not
+//!    glass: only what floats over content blurs it).
 //! 3. **Wells** ([`Theme::well`]): inside a card, the calm boxes you type
 //!    in, and code.
 //! 4. **Bars** ([`Theme::bar`]): what floats above the content: the top
@@ -432,9 +433,9 @@ pub static LIGHT: Theme = Theme {
     background: Rgb(0xee, 0xf1, 0xf6),
     glows: [Rgb(0xc4, 0xe2, 0xff), Rgb(0xe4, 0xdc, 0xff), Rgb(0xc6, 0xf2, 0xe3)],
     glow: 0.9,
-    card: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.62, blur: 20.0, saturate: 1.6 },
+    card: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.62, blur: 0.0, saturate: 1.0 },
     well: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.7, blur: 0.0, saturate: 1.0 },
-    bar: Material { tint: Rgb(0xf8, 0xf9, 0xfc), alpha: 0.7, blur: 28.0, saturate: 1.8 },
+    bar: Material { tint: Rgb(0xf8, 0xf9, 0xfc), alpha: 0.58, blur: 28.0, saturate: 1.8 },
     surface: Rgb(0xff, 0xff, 0xff),
     lens: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.92, blur: 0.0, saturate: 1.0 },
     rim: Rgb(0xff, 0xff, 0xff),
@@ -463,7 +464,7 @@ pub static DARK: Theme = Theme {
     background: Rgb(0x06, 0x08, 0x0d),
     glows: [Rgb(0x1d, 0x4f, 0x9c), Rgb(0x4b, 0x2a, 0x99), Rgb(0x0f, 0x5f, 0x57)],
     glow: 0.5,
-    card: Material { tint: Rgb(0x1b, 0x1e, 0x27), alpha: 0.58, blur: 20.0, saturate: 1.6 },
+    card: Material { tint: Rgb(0x1b, 0x1e, 0x27), alpha: 0.58, blur: 0.0, saturate: 1.0 },
     well: Material { tint: Rgb(0xff, 0xff, 0xff), alpha: 0.06, blur: 0.0, saturate: 1.0 },
     bar: Material { tint: Rgb(0x15, 0x17, 0x1e), alpha: 0.7, blur: 28.0, saturate: 1.8 },
     surface: Rgb(0x17, 0x19, 0x20),
@@ -660,12 +661,17 @@ mod tests {
         }
     }
 
+    /// UX-6: glass is the layer that floats over content (the bars, the
+    /// sheets, the menu rail); content is not glass, and glass never sits
+    /// on glass. The bar is thin enough by day to show what it floats over.
     #[test]
-    fn floating_glass_is_thicker_than_cards_and_wells_are_never_blurred() {
+    fn only_what_floats_is_glass() {
         for theme in [&LIGHT, &DARK] {
-            assert!(theme.bar.blur > theme.card.blur && theme.bar.alpha >= theme.card.alpha);
+            assert!(theme.bar.blur > 0.0, "{} bars blur", theme.name.label());
+            assert_eq!(theme.card.blur, 0.0, "{} cards are content, not glass", theme.name.label());
             assert_eq!(theme.well.blur, 0.0, "glass on glass muddies");
         }
+        assert!(LIGHT.bar.alpha <= 0.6, "the day bar shows what is behind it: {}", LIGHT.bar.alpha);
     }
 
     #[test]

@@ -2108,6 +2108,16 @@ mod tests {
         assert!(rules_for("nav.tools").contains("overflow: visible"), "the tools never scroll");
     }
 
+    /// UX-6: no card, menu card or banner blurs what is behind it (there is
+    /// nothing behind them to bend); a banner is glass only while it sticks.
+    #[test]
+    fn content_is_not_glass() {
+        assert!(rules_for(":root").contains("--card-filter: none"), "{}", rules_for(":root"));
+        let banner = rules_for("aside.banners > .card");
+        assert!(!banner.contains("--card-filter: var(--bar-filter)"), "a banner in the flow is not glass: {banner}");
+        assert!(!banner.contains("--card-shadow: var(--float-shadow)"), "nor does it cast a floating shadow: {banner}");
+    }
+
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
     /// a wall of blue pills.
     #[test]
