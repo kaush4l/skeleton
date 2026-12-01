@@ -76,8 +76,8 @@ use std::time::Duration;
 use wick_core::plan::HIDDEN;
 use wick_core::screen::{changed_fields, file_changes_hiding, job_screen, not_built_screen, proposal_screen, Changed, FileChange};
 use wick_core::{
-    About, Action, AfterKeep, Answers, AtRestart, Event, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage, Status,
-    UndoReason,
+    About, Action, AfterKeep, Answers, AtRestart, Command, Event, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
+    Status, UndoReason, WayAbout,
 };
 use wick_router::applier::{self, Applied, Pending, Recovery, UndoReport};
 use wick_router::files::{read_own, write_private};
@@ -350,6 +350,35 @@ enum Loading {
     /// nothing is adopted or written, because before the network the
     /// machine is not yet as it will be.
     AtBoot,
+}
+
+/// The few places wickd writes on the machine outside a plan, each named
+/// with why (P-2): every other change is a plan's step, applied, kept or
+/// undone here. Each place may only write or only remove a file, as its
+/// way declared; the machine checks the declaration again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutsideAPlan {
+    /// The health checks' results file, on every due round: a reading, not
+    /// a setting.
+    HealthResults,
+    /// The names wickd's pages answer to, at start: wickd's own file.
+    AdminNames,
+    /// A new tunnel end's one-time file, once the owner has seen it.
+    ShownTunnelEnd,
+    /// A timetable line's due note, before the line runs, so it runs once.
+    DueNote,
+}
+
+/// Write on the machine outside a plan, for one of the named reasons only.
+pub fn outside_a_plan(machine: &dyn Machine, why: OutsideAPlan, way: &WayAbout, command: &Command) -> Result<String, String> {
+    let fits = match why {
+        OutsideAPlan::HealthResults | OutsideAPlan::AdminNames => matches!(command, Command::WriteFile { .. }),
+        OutsideAPlan::ShownTunnelEnd | OutsideAPlan::DueNote => matches!(command, Command::RemoveFile { .. }),
+    };
+    if !fits {
+        return Err(format!("Refused: `{}` is not what wickd may do outside a plan for {why:?}.", command.short()));
+    }
+    machine.run(way, command)
 }
 
 /// Why a high-impact plan waits while wick's gatekeeper is not running.
@@ -2313,51 +2342,6 @@ mod tests {
             applied.is_ok() || t.life.blocked().is_some(),
             "either the next change runs, or applying is off with the reason: {applied:?}"
         );
-    }
-
-    /// Research RQ-M3, the rule: only a plan changes the machine, through
-    /// this file (apply, undo, recover), and the root helper carries out
-    /// what a plan asks. Every other place in wickd that runs a command or
-    /// writes a file on the machine is named here with why; a new one fails
-    /// this test until it is named, or (better) made a plan. The places
-    /// marked "to move" are owned by other files; their change is in
-    /// docs/judging/b1-lifecycle.md, "Needs from others".
-    #[test]
-    fn only_a_plan_changes_the_machine_except_the_places_named_here() {
-        const NAMED: &[(&str, &str)] = &[
-            ("boot.rs", "to move: puts back a kept firewall table at boot, one command at a time, outside a plan"),
-            ("health.rs", "to move: writes the health checks' results file on every due round, outside a plan"),
-            ("listen.rs", "writes the admin page's own names file at start (wickd's file, not a job's)"),
-            ("new_end.rs", "removes a new tunnel end's one-time file once the owner has seen it"),
-            ("schedule.rs", "removes the timer file of a timetable line that is gone"),
-            ("helper.rs", "the root helper: runs what a plan asked, after checking it against the way's declaration"),
-            ("helper_files.rs", "the root helper's machine, which answers the helper"),
-        ];
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "lifecycle.rs" {
-                continue;
-            }
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            // Tests may change a simulated machine however they like.
-            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
-            let changes = |line: &&str| {
-                let line = line.trim_start();
-                !line.starts_with("//")
-                    && (line.contains("machine.run(")
-                        || line.contains("machine().run(")
-                        || ["applier::apply(", "applier::undo(", "applier::recover("].iter().any(|call| line.contains(call)))
-            };
-            if code.lines().any(|line| changes(&line)) {
-                found.push(name);
-            }
-        }
-        found.sort();
-        let mut named: Vec<String> = NAMED.iter().map(|(file, _)| file.to_string()).collect();
-        named.sort();
-        assert_eq!(found, named, "a file changes the machine outside a plan: make it a plan, or name it here with why");
     }
 
     /// Research RQ-M5: the last undo is a typed value with its cause, so a

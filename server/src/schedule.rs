@@ -318,7 +318,12 @@ pub fn tick(life: &mut Lifecycle, runner: &mut Runner, now: Duration) {
             for edge in edges {
                 let file = systemd_timers::due_file(&entry.name, edge);
                 if matches!(machine.look(&way, &Look::file(&file)), Answer::Text(_)) {
-                    if let Err(why) = machine.run(&way, &Command::remove_file(&file)) {
+                    if let Err(why) = crate::lifecycle::outside_a_plan(
+                        &*machine,
+                        crate::lifecycle::OutsideAPlan::DueNote,
+                        &way,
+                        &Command::remove_file(&file),
+                    ) {
                         life.note(&format!(
                             "schedule {}: the due note {file} could not be removed ({why}); not run, so it cannot run twice",
                             entry.name

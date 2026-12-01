@@ -286,10 +286,6 @@ pub const KNOWN: &[Known] = &[
     known(LayerCrossing, "server/src/schedule.rs", SERVER_JOB, 1, "ARCH-9"),
     // 9. The lifecycle driven from outside it.
     known(RunsACommand, "server/src/boot.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/health.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/listen.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/new_end.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/schedule.rs", RUNS, 1, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/pages.rs", "act", 3, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "propose", 2, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "keep_or_undo", 2, "ARCH-3"),
