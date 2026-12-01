@@ -74,11 +74,13 @@ pub const TEST_EVERY: Parameter = Parameter {
     max: 3_600,
 };
 
-/// How long one test waits for an answer (mwan3track's `timeout`).
+/// How long one whole test may take (mwan3track's `timeout`): one deadline
+/// from the first byte sent to the last byte read, kept by the probes
+/// (`probe.rs`) and by ping's `-w`.
 pub const WAIT_FOR_ANSWER: Parameter = Parameter {
     key: "wait_for_answer_seconds",
     label: "Wait for an answer",
-    help: "How long one test waits before it counts as no answer. It must be shorter than \"Test every\".",
+    help: "How long one whole test may take, from the first byte sent to the last byte read, before it counts as no answer. It must be shorter than \"Test every\".",
     unit: "seconds",
     default: 4,
     min: 1,

@@ -4,8 +4,12 @@
 //! In plain words: to know whether something is working, the router knocks.
 //! It can knock on a door (open a TCP connection and close it again), ask a
 //! web server for a page and read only the first line of its reply, or ask a
-//! name server for one name. Each knock has a time limit, sends a few bytes
-//! and reads at most [`MOST_READ`] bytes back.
+//! name server for one name. Each knock has one time limit for the whole
+//! knock, from the first byte sent to the last byte read (the health
+//! checks' "Wait for an answer"), sends a few bytes and reads at most
+//! [`MOST_READ`] bytes back. A server that answers slowly, a byte at a time,
+//! or a stray packet that is not the answer, can never make a knock last
+//! longer than its limit.
 //!
 //! Expert terms: a TCP connect test (SYN, SYN/ACK, close); an HTTP/1.1 `GET`
 //! whose status line is read (RFC 9110, RFC 9112), plain HTTP only (HTTPS
@@ -43,12 +47,14 @@ pub fn run(probe: &Probe) -> Answer {
     if !probe.well_formed() {
         return Answer::Failed(format!("Refused: `{}` is not a well-formed probe.", probe.shown()));
     }
-    let limit = Duration::from_millis(u64::from(probe.timeout_ms()));
     let started = Instant::now();
+    let deadline = started + Duration::from_millis(u64::from(probe.timeout_ms()));
     let result = match probe {
-        Probe::Tcp { address, .. } => TcpStream::connect_timeout(address, limit).map(|_| String::new()).map_err(|e| e.to_string()),
-        Probe::Http { address, host, path, .. } => http_status(address, host, path, limit),
-        Probe::Dns { server, name, .. } => dns_answer(server, name, limit),
+        Probe::Tcp { address, .. } => {
+            time_left(deadline).and_then(|left| TcpStream::connect_timeout(address, left).map(|_| String::new()).map_err(|e| e.to_string()))
+        }
+        Probe::Http { address, host, path, .. } => http_status(address, host, path, deadline),
+        Probe::Dns { server, name, .. } => dns_answer(server, name, deadline),
     };
     let ms = started.elapsed().as_millis();
     match result {
@@ -79,15 +85,43 @@ pub fn simulated(probe: &Probe) -> Answer {
     }
 }
 
-/// Send one `GET` and return the status code.
-fn http_status(address: &SocketAddr, host: &str, path: &str, limit: Duration) -> Result<String, String> {
-    let mut stream = TcpStream::connect_timeout(address, limit).map_err(|e| e.to_string())?;
-    stream.set_read_timeout(Some(limit)).map_err(|e| e.to_string())?;
-    stream.set_write_timeout(Some(limit)).map_err(|e| e.to_string())?;
+/// The time left before the deadline; an error when there is none, so a
+/// knock never waits past its limit (and never asks the system for a
+/// zero timeout, which means "wait for ever" to some calls).
+fn time_left(deadline: Instant) -> Result<Duration, String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("no whole answer within the time limit".to_string());
+    }
+    Ok(left)
+}
+
+/// A read that ran out of time says so in plain words (the system calls it
+/// "would block" or "timed out", depending on the system).
+fn waited_too_long(error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "no whole answer within the time limit".to_string(),
+        _ => error.to_string(),
+    }
+}
+
+/// Send one `GET` and return the status code. Reads only until the status
+/// line is whole, and never past the deadline.
+fn http_status(address: &SocketAddr, host: &str, path: &str, deadline: Instant) -> Result<String, String> {
+    let mut stream = TcpStream::connect_timeout(address, time_left(deadline)?).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(time_left(deadline)?)).map_err(|e| e.to_string())?;
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut reply = Vec::new();
-    stream.take(MOST_READ as u64).read_to_end(&mut reply).map_err(|e| e.to_string())?;
+    let mut chunk = [0u8; MOST_READ];
+    while reply.len() < MOST_READ && !reply.contains(&b'\n') {
+        stream.set_read_timeout(Some(time_left(deadline)?)).map_err(|e| e.to_string())?;
+        let room = MOST_READ - reply.len();
+        match stream.read(&mut chunk[..room]).map_err(waited_too_long)? {
+            0 => break,
+            read => reply.extend_from_slice(&chunk[..read]),
+        }
+    }
     status_code(&reply).ok_or_else(|| "the reply did not start with an HTTP status line".to_string())
 }
 
@@ -101,17 +135,18 @@ fn status_code(reply: &[u8]) -> Option<String> {
     (version.starts_with("HTTP/1.") && code.len() == 3 && code.chars().all(|c| c.is_ascii_digit())).then(|| code.to_string())
 }
 
-/// Ask for one A record; return `<reply code> <answers>`.
-fn dns_answer(server: &SocketAddr, name: &str, limit: Duration) -> Result<String, String> {
+/// Ask for one A record; return `<reply code> <answers>`. Packets that are
+/// not the answer are skipped, but the deadline holds for all of them.
+fn dns_answer(server: &SocketAddr, name: &str, deadline: Instant) -> Result<String, String> {
     let local: SocketAddr = if server.is_ipv4() { SocketAddr::from(([0, 0, 0, 0], 0)) } else { SocketAddr::from(([0u16; 8], 0)) };
     let socket = UdpSocket::bind(local).map_err(|e| e.to_string())?;
-    socket.set_read_timeout(Some(limit)).map_err(|e| e.to_string())?;
     let id = query_id()?;
     let query = dns_query(id, name).ok_or_else(|| format!("{name} cannot be written as a DNS question"))?;
     socket.send_to(&query, server).map_err(|e| e.to_string())?;
     let mut reply = [0u8; MOST_READ];
     loop {
-        let (length, from) = socket.recv_from(&mut reply).map_err(|e| e.to_string())?;
+        socket.set_read_timeout(Some(time_left(deadline)?)).map_err(|e| e.to_string())?;
+        let (length, from) = socket.recv_from(&mut reply).map_err(waited_too_long)?;
         // Only the server asked may answer, and only to this question.
         if from == *server {
             if let Some(said) = read_reply(&reply[..length], id) {
@@ -226,6 +261,55 @@ mod tests {
         let answer = run(&Probe::Http { address, host: "router.lan".into(), path: "/".into(), timeout_ms: 2000 });
         let _ = server.join();
         assert!(matches!(answer, Answer::Text(said) if said.starts_with("503 ")));
+    }
+
+    /// How long a test allows past the limit before calling it a hang (the
+    /// machine running the tests may be busy).
+    const SLACK: Duration = Duration::from_millis(700);
+
+    #[test]
+    fn a_web_server_that_answers_a_byte_at_a_time_cannot_stretch_the_time_limit() {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else { return };
+        let Ok(address) = listener.local_addr() else { return };
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 512];
+                let _ = stream.read(&mut request);
+                for byte in b"HTTP/1.1 200 OK but very slowly" {
+                    if stream.write_all(&[*byte]).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }
+        });
+        let started = Instant::now();
+        let answer = run(&Probe::Http { address, host: "router.lan".into(), path: "/".into(), timeout_ms: 300 });
+        let took = started.elapsed();
+        let _ = server.join();
+        assert!(matches!(&answer, Answer::Failed(why) if why.contains("time limit")), "{answer:?}");
+        assert!(took < Duration::from_millis(300) + SLACK, "took {took:?}");
+    }
+
+    #[test]
+    fn stray_packets_cannot_stretch_a_name_servers_time_limit() {
+        let Ok(stray) = UdpSocket::bind("127.0.0.1:0") else { return };
+        let Ok(server) = stray.local_addr() else { return };
+        let sender = std::thread::spawn(move || {
+            let mut question = [0u8; 512];
+            let Ok((_, asker)) = stray.recv_from(&mut question) else { return };
+            for _ in 0..20 {
+                // Not an answer: a reply to another question id.
+                let _ = stray.send_to(&[0, 0, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0], asker);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let started = Instant::now();
+        let answer = run(&Probe::Dns { server, name: "example.com".into(), timeout_ms: 300 });
+        let took = started.elapsed();
+        let _ = sender.join();
+        assert!(matches!(&answer, Answer::Failed(why) if why.contains("time limit")), "{answer:?}");
+        assert!(took < Duration::from_millis(300) + SLACK, "took {took:?}");
     }
 
     #[test]
