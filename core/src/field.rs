@@ -359,8 +359,9 @@ pub struct Changes {
 impl Changes {
     /// Check typed pairs against the fields. Unknown keys and badly shaped
     /// values are problems. When a key comes twice the last one wins (that is
-    /// how an HTML checkbox says "on" after its hidden "off"). An empty
-    /// secret means "keep the current one" and is left out.
+    /// how an HTML checkbox says "on" after its hidden "off"), except a list
+    /// given two different ways, which is a problem. An empty secret means
+    /// "keep the current one" and is left out.
     pub fn check(typed: &[(String, String)], fields: &[Field]) -> Result<Changes, Vec<Problem>> {
         let mut values = BTreeMap::new();
         let mut problems = Vec::new();
@@ -374,6 +375,14 @@ impl Changes {
                 continue;
             }
             match field.accept(value) {
+                // A list given twice, two different ways (its rows and its
+                // typed lines), is not settled by whichever came last (BB-L8).
+                Ok(tidy) if matches!(field.kind, FieldKind::Lines { .. }) && values.get(key).is_some_and(|first| *first != tidy) => {
+                    problems.push(Problem::about(
+                        key,
+                        format!("{} was changed two ways at once, in its rows and in its typed lines. Change it one way.", field.label),
+                    ));
+                }
                 Ok(tidy) => {
                     values.insert(key.clone(), tidy);
                 }
@@ -462,6 +471,19 @@ mod tests {
         assert!(lines.accept("ok\nab\u{2066}c").is_err_and(|p| p.says.contains("U+2066")));
         assert!(text.accept("Café ☕ 家").is_ok(), "letters of every language are welcome");
         assert!(is_invisible('\u{202E}') && !is_invisible('é'));
+    }
+
+    /// BB-L8: a list given two different ways in one change (its rows and
+    /// its typed lines, both changed) is refused, not settled silently by
+    /// whichever came last.
+    #[test]
+    fn a_list_given_two_ways_is_refused() {
+        let fields = [field(FieldKind::Lines { example: String::new(), max_lines: 9 })];
+        let two = [("k".to_string(), "a\nb".to_string()), ("k".to_string(), "a\nc".to_string())];
+        let says: Vec<String> = Changes::check(&two, &fields).err().unwrap_or_default().into_iter().map(|p| p.says).collect();
+        assert_eq!(says, ["Thing was changed two ways at once, in its rows and in its typed lines. Change it one way."]);
+        let same = [("k".to_string(), "a\nb".to_string()), ("k".to_string(), "a\r\nb\n".to_string())];
+        assert!(Changes::check(&same, &fields).is_ok(), "the same lines twice are one change");
     }
 
     #[test]
