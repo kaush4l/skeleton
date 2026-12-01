@@ -455,6 +455,10 @@ pub struct WayStatus {
     pub active: bool,
     /// The way takes part in handovers ([`Way::HANDOVER`]).
     pub hands_over: bool,
+    /// The active way can hand the job to this one now: it is a choice
+    /// under Way on the job's form. An available way that is not offered
+    /// is badged "not offered here" (round-3 UI3-02).
+    pub offered: bool,
 }
 
 /// One read-only question for the machine.

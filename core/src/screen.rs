@@ -614,13 +614,14 @@ fn ways_card(ways: &[WayStatus]) -> Node<Action> {
     let mut card = vec![Node::anchor("page-ways"), Node::heading("How this job is done")];
     if ways.len() > 1 {
         card.push(Node::muted(
-            "One way does this job at a time: the one found running at first start (or the first that can run here). Where two ways can hand the job over, Way (under Advanced details) moves it in one plan; other ways are not offered.",
+            "One way does this job at a time: the one found running at first start (or the first that can run here). A way marked available is chosen under Way (Advanced details) and the job moves to it in one plan; a way marked not offered here is named below with why.",
         ));
     }
     for way in ways {
         let badge = match (way.active && way.missing.is_empty(), way.missing.is_empty()) {
             (true, _) => Node::badge("in use", Status::Ok),
-            (false, true) => Node::badge("available", Status::Neutral),
+            (false, true) if way.offered => Node::badge("available", Status::Neutral),
+            (false, true) => Node::badge("not offered here", Status::Neutral),
             (false, false) => Node::badge("not installed here", Status::Warning),
         };
         card.push(Node::row(vec![Node::body(way.about.title), badge]));
@@ -833,8 +834,14 @@ mod tests {
     fn the_ways_card_says_what_is_in_use_and_what_is_missing() {
         let need = Need { thing: Thing::Program("hostapd"), why: "runs the radio", install: "apt install hostapd" };
         let ways = vec![
-            WayStatus { about: WAY, missing: vec![], active: true, hands_over: false },
-            WayStatus { about: WayAbout { id: "second", title: "Second", ..WAY }, missing: vec![need], active: false, hands_over: false },
+            WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false },
+            WayStatus {
+                about: WayAbout { id: "second", title: "Second", ..WAY },
+                missing: vec![need],
+                active: false,
+                hands_over: false,
+                offered: false,
+            },
         ];
         let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
         assert!(shown.contains("in use") && shown.contains("fast but fragile"));
@@ -842,10 +849,26 @@ mod tests {
         assert!(shown.contains("systemctl restart *  (high impact: restarts a service)"), "the declaration shows each change's impact");
     }
 
+    /// UI3-02: an installed way the active one cannot hand the job to is
+    /// not "available" (it cannot be chosen): it is "not offered here".
+    #[test]
+    fn a_way_that_cannot_be_chosen_is_badged_not_offered_here() {
+        let third = WayAbout { id: "third", title: "Third", ..WAY };
+        let second = WayAbout { id: "second", title: "Second", ..WAY };
+        let ways = vec![
+            WayStatus { about: WAY, missing: vec![], active: true, hands_over: true, offered: false },
+            WayStatus { about: second, missing: vec![], active: false, hands_over: true, offered: true },
+            WayStatus { about: third, missing: vec![], active: false, hands_over: false, offered: false },
+        ];
+        let Node::Card { children } = ways_card(&ways) else { panic!("not a card") };
+        let rows: Vec<String> = children.iter().filter(|c| matches!(c, Node::Row { .. })).map(|r| r.labels().join(" | ")).collect();
+        assert_eq!(rows[1..], ["Second | available".to_string(), "Third | not offered here".to_string()], "{rows:?}");
+    }
+
     #[test]
     fn with_no_way_available_the_page_says_so_instead_of_breaking() {
         let need = Need { thing: Thing::Program("iw"), why: "reads the radio", install: "apt install iw" };
-        let ways = vec![WayStatus { about: WAY, missing: vec![need], active: true, hands_over: false }];
+        let ways = vec![WayStatus { about: WAY, missing: vec![need], active: true, hands_over: false, offered: false }];
         let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
         assert!(shown.contains("needs something") && !shown.contains("facts"));
     }
@@ -1019,7 +1042,7 @@ mod tests {
     #[test]
     fn a_job_page_links_to_each_of_its_parts_and_its_guide_has_an_anchor() {
         let about = About { guide: "# Test\n\nA story.", ..ABOUT };
-        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false }];
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
         let facts = Node::card(vec![Node::anchor("status"), Node::heading("Now")]);
         let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
         let screen = job_screen(&about, &ways, facts, fields, &Answers::new());

@@ -751,12 +751,14 @@ impl<J: Job> Held for Holding<J> {
     }
 
     fn ways(&self) -> Vec<WayStatus> {
+        let targets = self.handover_targets();
         let ways = self.ways.iter().enumerate();
         ways.map(|(i, w)| WayStatus {
             about: w.about(),
             missing: self.missing.get(i).cloned().unwrap_or_default(),
             active: i == self.active,
             hands_over: w.hands_over(),
+            offered: targets.contains(&i),
         })
         .collect()
     }
