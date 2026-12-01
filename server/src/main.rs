@@ -329,8 +329,9 @@ fn start(serve: &Serve, purpose: For) -> Result<Started, String> {
         MachineKind::Linux => PathBuf::from(STATE_FOLDER),
         MachineKind::Simulated => settings.join("state"),
     });
-    if let Some(problem) = folders_problem(serve.machine, &settings, &state) {
-        return Err(problem);
+    let only_looking = matches!(purpose, For::Serving) && mode == Mode::Observe;
+    if let Some(notice) = folders_problem(serve.machine, only_looking, &settings, &state)? {
+        eprintln!("wickd: {notice}");
     }
     if let Some(warning) = state_folder_problem(mode, &state)? {
         eprintln!("wickd: {warning}");
@@ -610,19 +611,29 @@ fn tokens(config: &Config) -> Vec<Token> {
 /// keep their files in (`machine::SETTINGS_FOLDER`, `STATE_FOLDER`):
 /// backups copy the settings folder, the health results and the timetable
 /// live in the state folder. Moving either would split wickd's state in two
-/// (docs/judging CD-02), so on the real machine it is refused, with why.
+/// (docs/judging CD-02), so on the real machine apply mode and the boot
+/// put-back refuse it, with why. Observe mode only looks and writes no job
+/// file, so a test folder is allowed there (a read-only try-out as a normal
+/// user); the returned sentence says the jobs still read their own folders.
 /// The simulated machine keeps its files in memory, so any folder works.
-fn folders_problem(machine: MachineKind, settings: &Path, state: &Path) -> Option<String> {
+fn folders_problem(machine: MachineKind, only_looking: bool, settings: &Path, state: &Path) -> Result<Option<String>, String> {
     if machine == MachineKind::Simulated {
-        return None;
+        return Ok(None);
     }
     let moved = [(settings, SETTINGS_FOLDER, "settings"), (state, STATE_FOLDER, "state")];
-    moved.iter().find(|(given, wanted, _)| *given != Path::new(wanted)).map(|(given, wanted, which)| {
-        format!(
-            "On the router the {which} folder is {wanted}, not {}: the jobs keep their files there (backups, health results, the timetable), so moving it would split wickd's state. Use {wanted}, or the simulated machine.",
+    let Some((given, wanted, which)) = moved.iter().find(|(given, wanted, _)| *given != Path::new(wanted)) else {
+        return Ok(None);
+    };
+    if only_looking {
+        return Ok(Some(format!(
+            "Observe mode with the {which} folder at {}: nothing is applied, and the jobs still read their own files in {SETTINGS_FOLDER} and {STATE_FOLDER}. Apply mode would be refused with this folder.",
             given.display()
-        )
-    })
+        )));
+    }
+    Err(format!(
+        "On the router the {which} folder is {wanted}, not {}: the jobs keep their files there (backups, health results, the timetable), so moving it would split wickd's state. Use {wanted}, observe mode, or the simulated machine.",
+        given.display()
+    ))
 }
 
 /// Can wickd write its journal and undo record in `state`? Apply mode needs
@@ -708,11 +719,19 @@ mod tests {
     #[test]
     fn on_the_router_the_settings_and_state_folders_cannot_move() {
         let (etc, var) = (Path::new(SETTINGS_FOLDER), Path::new(STATE_FOLDER));
-        assert_eq!(folders_problem(MachineKind::Linux, etc, var), None);
-        let moved = folders_problem(MachineKind::Linux, Path::new("/srv/wick"), var);
-        assert!(moved.is_some_and(|why| why.contains("settings folder is /etc/wick") && why.contains("split")));
-        assert!(folders_problem(MachineKind::Linux, etc, Path::new("/srv/state")).is_some());
-        assert_eq!(folders_problem(MachineKind::Simulated, Path::new("/tmp/x"), Path::new("/tmp/y")), None);
+        assert_eq!(folders_problem(MachineKind::Linux, false, etc, var), Ok(None));
+        let moved = folders_problem(MachineKind::Linux, false, Path::new("/srv/wick"), var);
+        assert!(moved.is_err_and(|why| why.contains("settings folder is /etc/wick") && why.contains("split")));
+        assert!(folders_problem(MachineKind::Linux, false, etc, Path::new("/srv/state")).is_err());
+        assert_eq!(folders_problem(MachineKind::Simulated, false, Path::new("/tmp/x"), Path::new("/tmp/y")), Ok(None));
+    }
+
+    #[test]
+    fn observe_mode_on_the_router_may_use_a_test_folder_and_says_what_that_means() {
+        let var = Path::new(STATE_FOLDER);
+        let notice = folders_problem(MachineKind::Linux, true, Path::new("/home/someone/wick-test"), var);
+        assert!(notice.is_ok_and(|n| n.is_some_and(|n| n.contains("nothing is applied") && n.contains("Apply mode would be refused"))));
+        assert_eq!(folders_problem(MachineKind::Linux, true, Path::new(SETTINGS_FOLDER), var), Ok(None));
     }
 
     #[test]
