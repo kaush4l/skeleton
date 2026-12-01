@@ -202,6 +202,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
 | install | `wickd install`: the README's dozen commands as one plan, taken with `--apply` (F-55) | `install::plan`, `install::run`, `install::look` | `server/src/install.rs` |
 | uninstall | `wickd uninstall`: install backwards, as one plan taken with `--apply`; keeps wick's stores unless `--erase` and a typed word (F-87) | `uninstall::plan`, `uninstall::main` | `server/src/install/uninstall.rs` |
+| links at install's places | a link where install puts a file: a mask (`systemctl mask`) is the owner's word and is left as it is, with its unit held; any other link is said to differ and the text it points at is kept as `.wick-old` (SEC-18) | `links::unit_step`, `links::link_at` | `server/src/install/links.rs` |
 | load generator (tests only) | many clients, and slow ones, against wickd's own web server | `load::hammer`, `load::trickle` | `server/src/load.rs` |
 | structure test (tests only) | "no spaghetti" as numbers the gate holds (F-85) | `LONGEST_FUNCTION`, `LONGEST_FILE`, `DEEPEST_NESTING` | `server/src/structure.rs` |
 | boot runs | `wickd apply-kept`: the guard and firewall tables before the network, the rest after | `boot::apply_kept`, `boot::Stage`, `boot::guard_on_machine`, `boot::put_back_watched` | `server/src/boot.rs` |
@@ -417,7 +418,7 @@ chapter says what each option does in full.
 | `password` | Password | secret, up to 63 bytes, never shown | (none) | (none) | basic | job | What people type to join. Leave empty to keep the current one. At least 8 characters; longer is safer. |
 | `security` | Security | choice: `wpa2-wpa3`, `wpa3`, `wpa2`, `enterprise` | `wpa2-wpa3` | as default | basic | job | How joining is protected. WPA2 + WPA3 lets new devices use the stronger WPA3 while old ones still join, but an attacker nearby can make a device fall back to WPA2 and try passwords against it. WPA3 only closes that door and tells devices never to fall back for this network again; choose it once every device has WPA3. |
 | `band` | Band | choice: `5`, `2.4` | `5` | as default | basic | job | 5 GHz is faster but reaches less far through walls. 2.4 GHz reaches further but is slower and busier. |
-| `channel` | Channel | choice: `36`, `40`, `44`, `48`, `52`, `56`, ... (38 in all) | `36` | `149` | basic | job | Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait at least a minute before sending. The country decides which channels may be used; one it does not allow is refused, saying why. |
+| `channel` | Channel | choice: `auto`, `36`, `40`, `44`, `48`, `52`, ... (39 in all) | `36` | `149` | basic | job | Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait at least a minute before sending. The country decides which channels may be used; one it does not allow is refused, saying why. "Chosen at start" lets the radio listen to every channel without radar each time it starts and take the quietest (hostapd's automatic channel selection, channel=acs_survey). |
 | `width` | Channel width | choice: `80`, `40`, `20` | `80` | as default | basic | job | Wider is faster, but uses more of the air and needs a 5 GHz channel inside one block. |
 | `hidden` | Hide the network name | on or off | `off` | as default | basic | job | Devices must type the name to join. This hides nothing from anyone who looks, and some devices struggle with it. |
 | `isolation` | Keep devices apart | on or off | `off` | as default | basic | job | Devices on this Wi-Fi can reach the internet but not each other. Good for guests; breaks casting to a TV. |
@@ -646,7 +647,7 @@ chapter says what each option does in full.
 | `update_address` | Update address | text, up to 200 bytes | (empty) | as default | basic | job | Only for your own update address: https://, then the provider's address with {name} where the public name goes. Never a secret in it: the token is sent as the password. |
 | `ipv6_record` | IPv6 record | on or off | `off` | as default | basic | job | Also point the name at the router's own IPv6 address: a second request goes over IPv6, and the provider takes the address it came from. Only for a service the router itself runs, behind a door you opened on the gatekeeper: home devices are reached through IPv4 doors. |
 | `token` | Provider token | secret, up to 128 bytes, never shown | (none) | (none) | basic | job | The token the provider gave you. Leave empty to keep the one saved. |
-| `update_now` | Send an update now | on or off | `off` | as default | basic | job | Tells the provider your home's address in this plan. |
+| `update_now` | Send an update now | on or off | `off` | as default | basic | job | Tells the provider your home's address in this plan. The update server's name is looked up first, so a provider set just now is updated at the next Apply. |
 | `most_services` | Most services | number, from 1 to 1024 services | `64` | as default | advanced | job | How many named services the list may hold. |
 | `update_seconds` | Longest an update may take | number, from 5 to 120 seconds | `15` | as default | advanced | job | A public-name update still running after this long is stopped. wickd's own command time limit (20 s unless changed) also applies. |
 | `wait_after_trouble_seconds` | Wait after the provider's trouble | number, from 600 to 86400 seconds | `1800` | as default | advanced | job | After the provider answers that it has trouble of its own (911, dnserr), no update is sent until this long has passed. No-IP asks for 30 minutes, Dynu for 10. |
@@ -930,7 +931,7 @@ chapter says what each option does in full.
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| Native probes | `native-probes` | TCP, HTTP and DNS tests need no helper program and have exact time limits; they follow the main routing table and HTTPS is not tested (no TLS library). Ping and service checks start a small program each time. | no | `packages/router/src/jobs/health_checks/native.rs` |
+| Native probes | `native-probes` | TCP, HTTP and DNS tests need no helper program and have exact time limits; they follow the main routing table. HTTPS, ping and service checks start a small program each time (curl, ping, systemctl): the build carries no TLS library. | no | `packages/router/src/jobs/health_checks/native.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|

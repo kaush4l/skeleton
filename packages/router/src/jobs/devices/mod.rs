@@ -17,10 +17,13 @@
 //! so nothing wakes again by itself; a timetable line on the Schedules page
 //! may ask for it at a time (DD-WRT's scheduled WOL).
 //!
-//! Each device has two buttons that lead to other pages, with the device
+//! Each device has four buttons that lead to other pages, with the device
 //! already written in: "Pause" opens Access rules with a line that keeps
-//! it off the internet, "Fixed address" opens the Address pool with a line
-//! that keeps its address. Nothing changes until the owner checks the plan
+//! it off the internet, "Skip ad block" opens the Blocklist with its
+//! hardware address among the devices that skip it, "Fixed address" opens
+//! the Address pool with a line that keeps its address, and "Open a door"
+//! opens Door forwarding with a door to its address whose outside number
+//! the owner still chooses. Nothing changes until the owner checks the plan
 //! there and applies it: this job never changes another job's settings.
 //!
 //! Expert terms: the neighbour table (ARP for IPv4, NDP for IPv6; RFC 826,
@@ -89,6 +92,17 @@ const PAUSE_JOB: (&str, &str) = ("access-rules", "rules");
 
 /// Where "Fixed address" leads: the Address pool, its fixed addresses.
 const FIXED_JOB: (&str, &str) = ("address-pool", "fixed");
+
+/// Where "Skip ad block" leads: the Blocklist, its devices that skip it.
+const SKIP_BLOCK_JOB: (&str, &str) = ("blocklist", "exempt");
+
+/// Where "Open a door" leads: Door forwarding, its doors.
+const DOOR_JOB: (&str, &str) = ("door-forwarding", "doors");
+
+/// The outside door number in a suggested door's line. Which door to open
+/// is the owner's choice, never a guess: the door page refuses this word
+/// until a number replaces it.
+const DOOR_NUMBER_TO_CHOOSE: &str = "?";
 
 pub struct Devices;
 
@@ -336,19 +350,21 @@ fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {
     vec![Node::body(name), Node::body(d.addresses.join(", ")), Node::body(how), signal, Node::row(mac), Node::muted(lease), actions(d)]
 }
 
-/// "Wake" writes the device into this page's wake box; "Pause" and "Fixed
-/// address" open the other job's page with this device's line suggested in
-/// its form. Nothing runs until the owner applies the plan.
+/// "Wake" writes the device into this page's wake box; "Pause", "Skip ad
+/// block", "Fixed address" and "Open a door" open the other job's page
+/// with this device's line suggested in its form. Nothing runs until the
+/// owner applies the plan.
 fn actions(d: &Device) -> Node<Action> {
     let name = suggested_name(d);
-    let (pause_job, pause_key) = PAUSE_JOB;
+    let suggest = |(job, key): (&str, &str), line: String| Action::suggest(job, key, &line);
     let mut buttons = vec![
         Node::button("Wake", Action::suggest(ABOUT.id, "wake", &d.mac), false),
-        Node::button("Pause", Action::suggest(pause_job, pause_key, &format!("{name} {} always", d.mac)), false),
+        Node::button("Pause", suggest(PAUSE_JOB, format!("{name} {} always", d.mac)), false),
+        Node::button("Skip ad block", suggest(SKIP_BLOCK_JOB, d.mac.clone()), false),
     ];
     if let Some(v4) = d.addresses.iter().find(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) {
-        let (fixed_job, fixed_key) = FIXED_JOB;
-        buttons.push(Node::button("Fixed address", Action::suggest(fixed_job, fixed_key, &format!("{} {v4} {name}", d.mac)), false));
+        buttons.push(Node::button("Fixed address", suggest(FIXED_JOB, format!("{} {v4} {name}", d.mac)), false));
+        buttons.push(Node::button("Open a door", suggest(DOOR_JOB, format!("{name} tcp {DOOR_NUMBER_TO_CHOOSE} {v4}")), false));
     }
     Node::row(buttons)
 }
@@ -414,21 +430,76 @@ mod tests {
         assert_eq!(Devices.check(&s, &Seen::default()).len(), 1);
     }
 
-    #[test]
-    fn each_device_offers_wake_pause_and_a_fixed_address_with_its_line_written_in() {
-        let d = Device {
+    fn living_room_tv() -> Device {
+        Device {
             mac: "02:00:00:00:00:0d".into(),
             name: Some("Living Room TV!".into()),
             addresses: vec!["fe80::1".into(), "10.77.0.50".into()],
             ..Device::default()
-        };
-        let Node::Row { children, .. } = actions(&d) else { panic!("not a row") };
-        assert!(matches!(&children[0], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
-            if job == "devices" && key == "wake" && line == "02:00:00:00:00:0d"));
-        assert!(matches!(&children[1], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
-            if job == "access-rules" && key == "rules" && line == "living-room-tv 02:00:00:00:00:0d always"));
-        assert!(matches!(&children[2], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
-            if job == "address-pool" && key == "fixed" && line == "02:00:00:00:00:0d 10.77.0.50 living-room-tv"));
+        }
+    }
+
+    /// Each button of a device's row: its words, and the page, list and
+    /// line it suggests.
+    fn suggestions(d: &Device) -> Vec<(String, String, String, String)> {
+        let Node::Row { children, .. } = actions(d) else { panic!("not a row") };
+        children
+            .iter()
+            .filter_map(|button| match button {
+                Node::Button { label, on_press: Action::Suggest { job, key, line }, .. } => {
+                    Some((label.clone(), job.clone(), key.clone(), line.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn offered(d: &Device, label: &str) -> Option<(String, String, String)> {
+        suggestions(d).into_iter().find(|(l, ..)| l == label).map(|(_, job, key, line)| (job, key, line))
+    }
+
+    #[test]
+    fn each_device_offers_wake_pause_and_a_fixed_address_with_its_line_written_in() {
+        let d = living_room_tv();
+        let line = |job: &str, key: &str, line: &str| Some((job.to_string(), key.to_string(), line.to_string()));
+        assert_eq!(offered(&d, "Wake"), line("devices", "wake", "02:00:00:00:00:0d"));
+        assert_eq!(offered(&d, "Pause"), line("access-rules", "rules", "living-room-tv 02:00:00:00:00:0d always"));
+        assert_eq!(offered(&d, "Fixed address"), line("address-pool", "fixed", "02:00:00:00:00:0d 10.77.0.50 living-room-tv"));
+    }
+
+    /// UI-17, F-82: letting a device skip the ad block, or opening a door
+    /// to it, starts from its row with its hardware address or its address
+    /// written in, as Pause and Fixed address do.
+    #[test]
+    fn each_device_offers_to_skip_the_ad_block_and_a_door_with_its_line_written_in() {
+        let d = living_room_tv();
+        let line = |job: &str, key: &str, line: &str| Some((job.to_string(), key.to_string(), line.to_string()));
+        assert_eq!(offered(&d, "Skip ad block"), line("blocklist", "exempt", "02:00:00:00:00:0d"));
+        assert_eq!(offered(&d, "Open a door"), line("door-forwarding", "doors", "living-room-tv tcp ? 10.77.0.50"));
+        let no_ipv4 = Device { addresses: vec!["fe80::1".into()], ..living_room_tv() };
+        assert!(offered(&no_ipv4, "Skip ad block").is_some(), "a hardware address is enough to skip the ad block");
+        assert_eq!(offered(&no_ipv4, "Open a door"), None, "a door needs an IPv4 address to point at");
+    }
+
+    /// Every line a row suggests lands in a list the other page has, and
+    /// that page reads it: the door's line lacks only the outside door
+    /// number, which the owner chooses (wick never opens a door by guess).
+    #[test]
+    fn every_line_a_device_suggests_is_one_the_other_page_reads() {
+        let d = living_room_tv();
+        for (label, job, key, _) in suggestions(&d) {
+            let concept = crate::registry::one(&job).unwrap_or_else(|| panic!("{label}: no job {job}"));
+            let lists = concept.fields().into_iter().any(|f| f.key == key && matches!(f.kind, wick_core::FieldKind::Lines { .. }));
+            assert!(lists, "{label}: {job} has no list \"{key}\"");
+        }
+        let (_, _, exempt) = offered(&d, "Skip ad block").unwrap_or_default();
+        assert!(Mac::parse(&exempt).is_ok(), "{exempt}");
+        let (_, _, door) = offered(&d, "Open a door").unwrap_or_default();
+        match crate::jobs::door_forwarding::parse_door(&door) {
+            Err((Some(2), why)) => assert!(why.contains("not a door number"), "{why}"),
+            other => panic!("only the outside door is left to choose: {other:?}"),
+        }
+        assert!(crate::jobs::door_forwarding::parse_door(&door.replace(" ? ", " 8080 ")).is_ok());
     }
 
     #[test]

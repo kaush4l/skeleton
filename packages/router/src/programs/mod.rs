@@ -41,6 +41,8 @@
 //! - [`tailscale`]: the mesh VPN's status and preferences. JSON.
 //! - [`curl`]: the internet check through one uplink (the one look that
 //!   leaves the machine, asked only when the owner turns it on).
+//! - [`fetch_pin`]: not a reader: where a fetch the router makes may go,
+//!   the address a site's name had at the look, checked and pinned.
 //! - [`internet_check`]: not a reader: the check address setting the uplink
 //!   and load balancing both take from their page.
 //! - [`od`]: random bytes from the kernel, for keys and prefixes made once.
@@ -66,6 +68,7 @@ pub mod dnsmasq;
 pub mod dnsmasq_build;
 pub mod dnsmasq_conf;
 pub mod dnsmasq_log;
+pub mod fetch_pin;
 pub mod hostapd;
 pub mod hostname;
 pub mod internet_check;

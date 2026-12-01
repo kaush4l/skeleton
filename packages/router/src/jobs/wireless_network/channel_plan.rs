@@ -56,6 +56,9 @@
 //! 893); power spectral density (the same power over twice the bandwidth is
 //! 3 dB less per MHz).
 
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 use wick_core::{Parameter, Tuning};
 
@@ -668,8 +671,17 @@ pub enum Advice {
     Move { to: Candidate, gain: i64 },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many rankings this thread made: what RUN-14's test counts, so a
+    /// page that ranks the same air twice is seen without a clock.
+    pub static RANKINGS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Rank every block the radio may use, for the settings' goal.
 pub fn rank(s: &Settings, air: &Air) -> Ranking {
+    #[cfg(test)]
+    RANKINGS_MADE.with(|made| made.set(made.get() + 1));
     let w = Weights::of(&s.planner);
     let current_block = Block { band: s.band, channel: s.channel, width: s.width };
     // 40 MHz on 2.4 GHz only when the survey heard the air and nobody is
@@ -883,11 +895,35 @@ pub fn power(mbm: Option<i32>) -> String {
 
 /// The ranking for these settings from what the job's way saw, or `None`
 /// when the radio's rules could not be read (then nothing says which
-/// channels it may use).
-pub fn rank_seen(s: &Settings, seen: &super::Seen) -> Option<Ranking> {
+/// channels it may use). It is made once a look (RUN-14): the page's
+/// cards and its numbers all ask, and the first answer is kept in `seen`
+/// with the settings it was made for; settings changed since the look get
+/// a ranking of their own, not kept.
+pub fn rank_seen<'a>(s: &Settings, seen: &'a super::Seen) -> Option<Cow<'a, Ranking>> {
+    let (made_for, ranking) = seen.ranked.0.get_or_init(|| (s.clone(), rank_now(s, seen)));
+    if made_for == s {
+        ranking.as_ref().map(Cow::Borrowed)
+    } else {
+        rank_now(s, seen).map(Cow::Owned)
+    }
+}
+
+fn rank_now(s: &Settings, seen: &super::Seen) -> Option<Ranking> {
     let radio = seen.radio.as_ref()?;
     let air = Air { radio, heard: seen.survey.as_deref().unwrap_or_default(), loads: seen.channel_load.as_deref().unwrap_or_default() };
     Some(rank(s, &air))
+}
+
+/// One look's ranking, kept beside what it was made from ([`rank_seen`]).
+/// A new look brings a new, empty one. Two are always equal: it is worked
+/// out from the rest of what was seen, so it never makes two looks differ.
+#[derive(Clone, Debug, Default)]
+pub struct RankedOnce(OnceLock<(Settings, Option<Ranking>)>);
+
+impl PartialEq for RankedOnce {
+    fn eq(&self, _: &RankedOnce) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

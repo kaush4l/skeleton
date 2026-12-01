@@ -258,8 +258,6 @@ pub const KNOWN: &[Known] = &[
     known(WayOrder, "packages/router/src/jobs/usage/nft_counters.rs", "impl Way", 1, "ARCH-18"),
     known(WayOrder, "packages/router/src/jobs/wireless_network/hostapd.rs", "impl Way", 1, "ARCH-18"),
     // 8. Lines that name a layer above their own.
-    known(LayerCrossing, "packages/router/src/jobs/wireless_network/pictures.rs", JOB_IO, 1, "none yet: new since c16fc7f (b5681ee), for the architect"),
-    known(LayerCrossing, "packages/router/src/jobs/wireless_network/pictures.rs", JOB_MACHINE, 1, "none yet: new since c16fc7f (b5681ee), for the architect"),
     known(LayerCrossing, "packages/router/src/jobs/health_checks/mod.rs", JOB_CLOCK, 1, "none yet: counted by F-85, for the architect"),
     known(LayerCrossing, "packages/router/src/jobs/backup/mod.rs", JOB_MACHINE, 1, "pinned: one constant, the settings folder"),
     known(LayerCrossing, "packages/router/src/jobs/backup/mod.rs", JOB_REGISTRY, 3, "pinned: O26"),

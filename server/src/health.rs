@@ -266,7 +266,9 @@ mod tests {
         }
         talk(&journal, "health check internet: down (no answer)");
         let everything: String = journal.files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
-        assert!(!everything.contains("health check internet"), "with the journal full of talk, a health line is counted, not written");
+        assert!(!everything.contains("health check internet"), "a health line goes to the talk share, not into the chained files");
+        let talk_share = std::fs::read_to_string(folder.join("journal.log.talk")).unwrap_or_default();
+        assert!(talk_share.contains("health check internet"), "and it is written there (RUN-13): {talk_share}");
         let code = SOURCE_TEXT.split("#[cfg(test)]").next().unwrap_or_default();
         assert!(!code.contains("wick.note("), "every journal line of the health tick goes through talk()");
         let _ = std::fs::remove_dir_all(&folder);

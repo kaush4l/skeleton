@@ -893,3 +893,161 @@ fn the_dd_wrt_import_box_keeps_its_text_for_back() {
     assert!(textarea.contains("id=\"pasted\""), "{page}");
     assert!(!textarea.contains("autocomplete=\"off\""), "Back keeps the pasted text: {textarea}");
 }
+
+/// The real web server on 127.0.0.1 and on [::1] at the same port, with
+/// `slots` (the places per address and those kept for newcomers): two
+/// addresses on one machine (K-40).
+fn start_on_both(wick: &web::Data<Wick>, limits: WebLimits, slots: std::sync::Arc<Slots>) -> Option<(Running, SocketAddr)> {
+    let four = TcpListener::bind("127.0.0.1:0").ok()?;
+    let address = four.local_addr().ok()?;
+    let six = TcpListener::bind(SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, address.port()))).ok()?;
+    let other = six.local_addr().ok()?;
+    let (tell, told) = std::sync::mpsc::channel();
+    let shared = wick.clone();
+    let thread = std::thread::spawn(move || {
+        actix_web::rt::System::new().block_on(async move {
+            match web_server(shared, &limits, slots, vec![(address, four), (other, six)], None) {
+                Ok(server) => {
+                    let _ = tell.send(Some(server.handle()));
+                    let _ = server.await;
+                }
+                Err(_) => {
+                    let _ = tell.send(None);
+                }
+            }
+        });
+    });
+    let handle = told.recv().ok().flatten()?;
+    Some((Running { handle, address, thread }, other))
+}
+
+/// K-40 (and BB's round 5): with the connections held by each slow shape
+/// from one address (answers never read; never-readers that reopen as each
+/// is cut; chunked bodies that never end), a client from another address
+/// is answered.
+#[test]
+fn with_each_slow_shape_holding_the_connections_another_address_is_answered() {
+    let crowd = 8;
+    for shape in ["never reading", "reopening", "unfinished chunked bodies"] {
+        let mut layer = Steady::new(&wick_core::Tuning::default());
+        layer.answer_send_crowded = Duration::from_secs(1);
+        layer.crowded_at = crowd - 2;
+        let (wick, folder) = wick_with(&format!("web-shapes-{}", shape.len()), layer);
+        let slots = Slots::keeping_free(64, Peers::new(Vec::new(), false), crowd, 2);
+        let Some((running, other)) = start_on_both(&wick, WebLimits { most_connections: crowd, ..limits() }, slots) else {
+            eprintln!("no [::1] on this machine: the shapes are held from one address only by the other tests");
+            let _ = std::fs::remove_dir_all(folder);
+            return;
+        };
+        let target = target(running.address, &wick);
+        let stop_reopening = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut held: Vec<TcpStream> = Vec::new();
+        let mut reopener = None;
+        match shape {
+            "never reading" => held = load::never_read(&target, "/test/big?kib=256", crowd, 64),
+            "reopening" => {
+                let (target, stop) = (target.clone(), std::sync::Arc::clone(&stop_reopening));
+                reopener = Some(std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let streams = load::never_read(&target, "/test/big?kib=256", crowd, 64);
+                        std::thread::sleep(Duration::from_millis(200));
+                        drop(streams);
+                    }
+                }));
+            }
+            _ => {
+                let head = format!("POST /login HTTP/1.1\r\nHost: {HOST}\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n");
+                for _ in 0..crowd {
+                    let mut stream = connect(running.address);
+                    let _ = stream.write_all(head.as_bytes());
+                    held.push(stream);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let mut newcomer = connect(other);
+        let _ = newcomer.set_read_timeout(Some(Duration::from_secs(10)));
+        let answered = ask(&mut newcomer, &Target { address: other, ..target.clone() }, "/login");
+        stop_reopening.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = reopener {
+            let _ = thread.join();
+        }
+        drop(held);
+        stop(running);
+        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(answered, Some(303), "{shape}: a client from another address is answered");
+    }
+}
+
+/// K-40: the soak the gate runs (`--ignored`, release build): mixed pages
+/// from 8 clients for `WICK_SOAK_SECONDS` (default 60): no answer broken,
+/// none a 5xx, no bug caught; on Linux, wickd's resident memory grows by
+/// less than `SOAK_GROWTH_KB` from the first minute's end to the last.
+#[test]
+#[ignore = "a soak: run by the gate with --ignored in a release build"]
+fn soak_mixed_clients_break_nothing_and_memory_settles() {
+    const SOAK_GROWTH_KB: u64 = 16 * 1024;
+    let seconds = std::env::var("WICK_SOAK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60_u64);
+    let (wick, folder) = test_wick("web-soak");
+    let running = start(&wick, limits(), 64);
+    let target = target(running.address, &wick);
+    let paths: Vec<String> =
+        ["/style.css", "/login", "/", "/c/system", "/c/time-server", "/api/wickd", "/concepts"].map(String::from).to_vec();
+    let warm = load::hammer(&target, &paths, 8, Duration::from_secs(seconds.min(60) / 4));
+    let settled = crate::auto_check::own_memory_kb();
+    let report = load::hammer(&target, &paths, 8, Duration::from_secs(seconds));
+    let after = crate::auto_check::own_memory_kb();
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+    eprintln!("soak: {} then {}; memory {settled:?} kB, then {after:?} kB", warm.line(), report.line());
+    assert_eq!(report.broken, 0, "no answer broken");
+    assert!(report.statuses.keys().all(|status| *status < 500), "no 5xx: {:?}", report.statuses);
+    assert_eq!(wick.steady.troubles().2, 0, "no bug caught");
+    if let (Some(settled), Some(after)) = (settled, after) {
+        assert!(after.saturating_sub(settled) < SOAK_GROWTH_KB, "memory settles: {settled} kB, then {after} kB");
+    }
+}
+
+/// What wickd holds just after start, before any table fills (the
+/// architect's ledger, `swarm-architect-2.md` 2.7: 8 MB measured).
+const LEDGER_AT_START: usize = 8 * 1024 * 1024;
+
+/// One password check: Argon2id's memory (`argon2::Params::DEFAULT_M_COST`,
+/// 19 MiB), held while a login or a token's first use is checked.
+const LEDGER_PASSWORD_CHECK: usize = argon2::Params::DEFAULT_M_COST as usize * 1024;
+
+/// The most today's caps may add up to (MS-7, P-28): the ledger with every
+/// memory table at its cap. The owner's budgets (Q2: 48 MB for a small
+/// router at worst, 320 MB for a roomy one) wait for the profile (MS-1);
+/// until then this holds today's caps where they are, so none grows by
+/// accident. Today's sum is in the record (`docs/judging/b4-steady.md`).
+const LEDGER_TODAY_MOST: usize = 72 * 1024 * 1024;
+
+/// MS-7, the ledger (P-28): every memory table's bytes at its cap (each
+/// part's own count, ST-4), plus the answers ready and not taken
+/// (`answers_held_most_mib`), plus one password check, plus wickd at start,
+/// stay under today's sum; and every table either names its bytes at the
+/// cap or is listed as bounded by its rows or its time.
+#[test]
+fn the_ledger_of_wickds_memory_at_its_caps_holds() {
+    let (wick, folder) = test_wick("web-ledger");
+    let tables = crate::state::memory(&wick, 0);
+    let _ = std::fs::remove_dir_all(folder);
+    let mut rows = Vec::new();
+    let mut not_in_bytes = Vec::new();
+    for (counted, _) in &tables {
+        match counted.fullest {
+            Some(bytes) => rows.push((counted.table.id, bytes)),
+            None => not_in_bytes.push(counted.table.id),
+        }
+    }
+    rows.push(("answers not taken (answers_held_most_mib)", wick.steady.held_most));
+    rows.push(("one password check (Argon2id)", LEDGER_PASSWORD_CHECK));
+    rows.push(("wickd at start", LEDGER_AT_START));
+    let sum: usize = rows.iter().map(|(_, bytes)| bytes).sum();
+    let ledger: Vec<String> = rows.iter().map(|(what, bytes)| format!("{what}: {} KiB", bytes / 1024)).collect();
+    eprintln!("ledger: {}; sum {} KiB; bounded by rows or time, not bytes: {not_in_bytes:?}", ledger.join(", "), sum / 1024);
+    let bounded_otherwise = ["plans", "auto-check-reports", "graph-readings", "wrong-passwords"];
+    assert!(not_in_bytes.iter().all(|id| bounded_otherwise.contains(id)), "a table without its bytes at the cap: {not_in_bytes:?}");
+    assert!(sum < LEDGER_TODAY_MOST, "the ledger at today's caps: {} KiB", sum / 1024);
+}

@@ -392,6 +392,7 @@ The basic networking words the course for young learners uses, each explained in
 | **watched number** | A job's number the drop rules read (`drops::WATCHED`: the uplink's `uplink_signal` and `uplink_rate`), taken from the job's own look every "Read the watched numbers every". |
 | **lost lately** (round-trip packet loss, RFC 2681, RFC 7680) | The share of a check's tests that got no good answer over the last "A drop lasts at least" minutes, counted on the tests it sends anyway (`drops::Loss`). Over "Lossy when tests lost" (10 %, and at least 2 tests) while the check is up, it is a **slowdown** too: its words say how many tests were lost, how slow the answers were, or both, so a lossy link cannot hide a slow one (NET-3). |
 | **jitter** (IP packet delay variation, RFC 3393, RFC 5481) | How much one answer time differs from the one before, on average: the mean of the change between neighbouring tests that both got an answer, over the hour kept (`drops::jitter`). A call feels it more than a slow but steady answer. Read from the answer times already kept: no test and no memory of its own (NET-17). |
+| **HTTPS check** (HTTPS probe, TLS certificate verification, RFC 8446, RFC 6125) | A web check over HTTPS (`<name> https <address>:<port> <host> [<path>] [expect <status>]`), asked of curl because the build carries no TLS library. It passes by the web check's rule (A166), and only when the server shows a certificate for the line's host that the system's certificates vouch for. The address is pinned (`--resolve`); no cookie, password, header, body or curl settings file is sent or read (F-53). |
 | **link rate** (PHY rate, `rx bitrate`) | The speed two radios agreed to talk at, from `iw dev <if> link`; not how much traffic flows. The uplink's number `uplink_rate`. |
 | **auto check** | One fixed list of read-only checks of the whole router (road out, next router, names, internet, uplink signal and rate, addresses lent, Wi-Fi, wickd itself), started by the monitor on a drop, by the owner's button, by `wickd check` and by the MCP tool `check`. Changes nothing (`wick_router::monitoring`, `server/src/auto_check.rs`). |
 | **picture** (server-drawn SVG) | A drawing wickd makes itself with no script, coloured by theme classes: a history with its p50/p95/p99 beside it, or the drops timeline. A page leaves an anchor (`picture-...`) and the server draws after it (`server/src/pictures.rs`, `monitor::with_pictures`). |
@@ -476,6 +477,8 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
 | **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
 | **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |
+| **chosen at start** (the channel) | automatic channel selection, hostapd ACS (`channel=acs_survey`, `acs_exclude_dfs=1`) | The radio listens to every channel without radar each time it starts and sends on the quietest; the page shows the one it chose. |
+| **transition disable** (join code) | WPA3 Wi-Fi URI `R:` field | `R:1` in a WPA3-only network's join code: a phone joins with WPA3 and never falls back to WPA2 for that name. |
 
 ## Words added by the install builder (wave 1, 2026-12-01)
 
@@ -505,6 +508,13 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 |---|---|---|
 | **lab mark** | doc test annotation | The hidden line `<!-- lab: job \| setting=value -->` at the end of a lab step: a test builds that job on the pretend router, types the values, and looks for each quoted phrase of the step in the job's page and plan. A step that tries two things has two marks (K-39). |
 | **what the machine said** | shared read cache, one entry per question | The answers wickd keeps once per question, with when each was read and which jobs asked it, so twenty jobs that ask for the addresses read them once (`Said`, `server/src/lifecycle/said.rs`). Held under `answers_kept_most_kib`, let go by the tick, forgotten after any change. |
+
+## Words added by the small security builder (b5-small, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **masked** (a unit) | systemd unit masking (`systemctl mask`, a link to `/dev/null`) | The owner's plain word that systemd never start a unit. `wickd install` leaves a mask as it is, says "masked by you: left as it is", and holds that unit: no write, enable, start or restart. Only `--first-guard-on` takes the first guard's mask away, first. |
+| **pin** (a fetch) | resolve-check-pin (curl `--resolve host:port:address`) | The address a site's name had when the router looked, checked to be on the internet and not near the router, then given to curl, so the fetch goes there and nowhere else however the name answers later. A list of your own and the public name's update are pinned (`programs/fetch_pin.rs`). |
 
 ## Words added by the state view's page (ST-2, ST-5, ST-6, 2026-12-01)
 

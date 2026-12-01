@@ -98,7 +98,7 @@ use endings::ENDINGS_KEPT;
 pub use endings::{Dropped, Ended, How, LastUndo, UndoCause, UNKNOWN_PLAN};
 use hidden::{fields_after, secret_values, secrets_changed, HIDDEN_WHY};
 use said::HANDED_LOOK_WAIT;
-pub use said::{Asking, Fresh, LookOrder, Looked, Said, ANSWERS_KEPT_MOST, SURVEY_KEPT};
+pub use said::{draw_picture, Asking, Fresh, LookOrder, Looked, Said, ANSWERS_KEPT_MOST, SURVEY_KEPT};
 use standing::{Approval, LinesOf, Standing};
 
 /// This file, for the lifecycle view.

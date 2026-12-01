@@ -14,12 +14,14 @@
 //! and the [`Monitor`]: the running tally of every check (core's up/down
 //! rule, [`wick_core::health`], plus a small history ring per check) and the
 //! state file it writes. One way does the knocking, [`native`]: probes the
-//! machine does itself (TCP connect, HTTP status, DNS question), `ping`, and
-//! `systemctl show -p ActiveState --value` for programs on the router.
+//! machine does itself (TCP connect, HTTP status, DNS question), `ping`,
+//! `curl` for HTTPS, and `systemctl show -p ActiveState --value` for
+//! programs on the router.
 //!
 //! Expert terms: connectivity and service monitoring with hysteresis
 //! (mwan3track's `up`/`down` counts, watchcat), ICMP echo (RFC 792, RFC
-//! 4443), TCP connect, HTTP status (RFC 9110), a DNS query for one A record
+//! 4443), TCP connect, HTTP status (RFC 9110) in the clear or over TLS
+//! (RFC 8446, the server's name checked by RFC 6125), a DNS query for one A record
 //! (RFC 1035), systemd unit state.
 //!
 //! **Who knocks, and when.** Not this file and not a page: the server's
@@ -244,7 +246,9 @@ pub enum Target {
     /// Ask a web server for a path; up when the status is a success (2xx),
     /// or exactly the status the line expects (`expect 204`). A redirect is
     /// not up unless named: it is what a captive portal answers (NET-4).
-    Http { address: SocketAddr, host: String, path: String, expect: Option<u16> },
+    /// `tls`: over HTTPS (F-53), where the server must also show a
+    /// certificate for `host` that the system's certificates vouch for.
+    Http { address: SocketAddr, host: String, path: String, expect: Option<u16>, tls: bool },
     /// Ask a name server for a name; up when it answers NOERROR.
     Dns { server: SocketAddr, name: String },
     /// A program on the router, as a systemd unit; up when it is active.
@@ -252,12 +256,13 @@ pub enum Target {
 }
 
 impl Target {
-    /// `ping`, `tcp`, `http`, `dns`, `service`.
+    /// `ping`, `tcp`, `http`, `https`, `dns`, `service`.
     pub fn kind(&self) -> &'static str {
         match self {
             Target::Ping { .. } => "ping",
             Target::Tcp { .. } => "tcp",
-            Target::Http { .. } => "http",
+            Target::Http { tls: false, .. } => "http",
+            Target::Http { tls: true, .. } => "https",
             Target::Dns { .. } => "dns",
             Target::Service { .. } => "service",
         }
@@ -269,8 +274,8 @@ impl Target {
             Target::Ping { address, via: Some(via) } => format!("{address} via {via}"),
             Target::Ping { address, via: None } => address.to_string(),
             Target::Tcp { address } => address.to_string(),
-            Target::Http { address, host, path, expect: None } => format!("{address} {host} {path}"),
-            Target::Http { address, host, path, expect: Some(code) } => format!("{address} {host} {path} expect {code}"),
+            Target::Http { address, host, path, expect: None, .. } => format!("{address} {host} {path}"),
+            Target::Http { address, host, path, expect: Some(code), .. } => format!("{address} {host} {path} expect {code}"),
             Target::Dns { server, name } => format!("{server} {name}"),
             Target::Service { unit } => unit.clone(),
         }
@@ -484,7 +489,7 @@ impl Job for HealthChecks {
         let mut fields = vec![Field::new(
             "checks",
             "Checks",
-            "probes: ping, tcp, http, dns, service",
+            "probes: ping, tcp, http, https (curl), dns, service",
             "One check per line: a name, what kind of test, and what to test. For example: internet ping 1.1.1.1, or wifi service hostapd@wlp3s0.",
             FieldKind::Lines { example: "uplink-router ping 192.168.8.1 via wlx020000000a90".into(), max_lines: most },
             lines.join("\n"),
@@ -580,12 +585,13 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
 /// - `<name> tcp <address>:<port>` (IPv6 as `[fd00::1]:22`)
 /// - `<name> http <address>:<port> <host> [<path>] [expect <status>]` (the
 ///   path is `/` when left out; without `expect`, any 2xx status is up)
+/// - `<name> https ...`, the same over HTTPS (F-53)
 /// - `<name> dns <server>[:<port>] <name to look up>`
 /// - `<name> service <unit>` (`.service` is added when left out)
 pub fn parse_check(line: &str) -> Result<Check, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let [name, kind, rest @ ..] = words.as_slice() else {
-        return Err("write a name, a kind of test (ping, tcp, http, dns, service) and what to test, separated by spaces.".into());
+        return Err("write a name, a kind of test (ping, tcp, http, https, dns, service) and what to test, separated by spaces.".into());
     };
     let name = CheckName::parse(name)?;
     let target = match (*kind, rest) {
@@ -597,14 +603,14 @@ pub fn parse_check(line: &str) -> Result<Check, String> {
             Target::Ping { address: address_to_test(address)?, via: Some(interface.to_string()) }
         }
         ("tcp", [address]) => Target::Tcp { address: socket_to_test(address, None)? },
-        ("http", [address, host]) => web_check(address, host, "/", None)?,
-        ("http", [address, host, "expect", code]) => web_check(address, host, "/", Some(code))?,
-        ("http", [address, host, path]) => web_check(address, host, path, None)?,
-        ("http", [address, host, path, "expect", code]) => web_check(address, host, path, Some(code))?,
+        ("http" | "https", [address, host]) => web_check(kind, address, host, "/", None)?,
+        ("http" | "https", [address, host, "expect", code]) => web_check(kind, address, host, "/", Some(code))?,
+        ("http" | "https", [address, host, path]) => web_check(kind, address, host, path, None)?,
+        ("http" | "https", [address, host, path, "expect", code]) => web_check(kind, address, host, path, Some(code))?,
         ("dns", [server, name]) => Target::Dns { server: socket_to_test(server, Some(DNS_PORT))?, name: dns_name(name)? },
         ("service", [unit]) => Target::Service { unit: unit_name(unit)? },
-        ("ping" | "tcp" | "http" | "dns" | "service", _) => return Err(format!("a {kind} check is written: {}.", shape(kind))),
-        _ => return Err(format!("\"{kind}\" is not a kind of test; use ping, tcp, http, dns or service.")),
+        ("ping" | "tcp" | "http" | "https" | "dns" | "service", _) => return Err(format!("a {kind} check is written: {}.", shape(kind))),
+        _ => return Err(format!("\"{kind}\" is not a kind of test; use ping, tcp, http, https, dns or service.")),
     };
     Ok(Check { name, target })
 }
@@ -614,15 +620,17 @@ fn shape(kind: &str) -> &'static str {
         "ping" => "<name> ping <address> [via <interface>]",
         "tcp" => "<name> tcp <address>:<port>",
         "http" => "<name> http <address>:<port> <host> [<path>] [expect <status>]",
+        "https" => "<name> https <address>:<port> <host> [<path>] [expect <status>]",
         "dns" => "<name> dns <server> <name to look up>",
         _ => "<name> service <unit>",
     }
 }
 
-/// A web check: every part read by its own reader.
-fn web_check(address: &str, host: &str, path: &str, expect: Option<&str>) -> Result<Target, String> {
+/// A web check (`http` or `https`): every part read by its own reader.
+fn web_check(kind: &str, address: &str, host: &str, path: &str, expect: Option<&str>) -> Result<Target, String> {
     let expect = expect.map(expected_status).transpose()?;
-    Ok(Target::Http { address: socket_to_test(address, None)?, host: dns_name(host)?, path: web_path(path)?, expect })
+    let (address, host, path) = (socket_to_test(address, None)?, dns_name(host)?, web_path(path)?);
+    Ok(Target::Http { address, host, path, expect, tls: kind == "https" })
 }
 
 /// The status a web check expects: three digits, 100 to 599 (RFC 9110
@@ -1352,6 +1360,20 @@ mod tests {
     fn its_numbers_come_from_the_recorded_board() {
         let on_board = crate::simulated::on_the_board(concept());
         assert!(matches!(on_board("checks_armed"), Some(Reading::Count(_))), "{:?}", on_board("checks_armed"));
+    }
+
+    /// K-66: on a router where nothing is armed yet, the form sent back
+    /// unchanged plans nothing (it planned "Arm 0 health check(s)", a
+    /// step for nobody's change).
+    #[test]
+    fn a_form_sent_back_unchanged_before_anything_was_armed_plans_nothing() {
+        let concept = crate::simulated::looked_at(concept());
+        let typed: Vec<(String, String)> = concept.fields().into_iter().map(|f| (f.key, f.value)).collect();
+        let proposal = concept.propose(&typed);
+        assert!(proposal.problems().is_empty(), "{:?}", proposal.problems());
+        assert!(proposal.plan().is_empty(), "{:?}", proposal.plan().steps.iter().map(|s| s.says.clone()).collect::<Vec<_>>());
+        let one = vec![("checks".to_string(), "gateway ping 10.77.0.1".to_string())];
+        assert!(!concept.propose(&one).plan().is_empty(), "a check added is armed");
     }
 
     #[test]

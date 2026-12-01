@@ -605,7 +605,7 @@ programs itself.
    file written beside its place and moved in. It stops at the first that fails.
 
 Run again with a newer wickd, it writes only what changed and starts again only the
-services that changed: that is the upgrade. The units and the guard files are built in
+services that changed: that is the upgrade. A unit you masked (`systemctl mask`) is left as it is and said so: `install::links` never writes, enables or starts it, `--first-guard-on` unmasks the first guard, and the boot never loads a masked first guard. Any other link there is said to differ, and the text it points at is kept as `.wick-old`. The units and the guard files are built in
 with `include_str!` from `server/systemd/`, and a test keeps them byte for byte equal.
 Not yet run on Linux or the board. The way back from the first guard on a Raspberry Pi is
 in [docs/boards/raspberry-pi.md](../boards/raspberry-pi.md), section 4a.
