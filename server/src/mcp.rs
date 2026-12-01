@@ -51,7 +51,7 @@ use crate::config::{self, Scope};
 use crate::guard::Visitor;
 use crate::lifecycle::{Actor, Outcome, TokenName};
 use crate::text::{clean, clean_sentence, render};
-use crate::Wick;
+use crate::wick::Wick;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -577,7 +577,7 @@ async fn journal_call(wick: &web::Data<Wick>, kind: Kind, what: String) {
 /// (`auto_check.rs`). One run at a time; a second caller is told so.
 async fn check(wick: &web::Data<Wick>, token: &str) -> Value {
     let (shared, why) = (wick.clone(), format!("the agent with token {token} asked"));
-    match web::block(move || crate::auto_check::run_in_server(&shared, &why)).await {
+    match web::block(move || shared.run_auto_check(&why)).await {
         Ok(Some(report)) => {
             let text = format!("{}: {}\n{}\nNothing was changed.", report.at, report.summary(), report.lines().join("\n"));
             result(clean_lines(&text), report.json(), false)

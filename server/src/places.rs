@@ -74,7 +74,7 @@ const ROUTER_JOURNAL: &str = wick_router::journal::SOURCE;
 const SERVER_LIFECYCLE: &str = crate::lifecycle::SOURCE;
 const SERVER_PAGES: &str = crate::pages::SOURCE;
 const SERVER_MCP: &str = crate::mcp::SOURCE;
-const SERVER_MAIN: &str = crate::SOURCE;
+const SERVER_MAIN: &str = "server/src/main.rs";
 const SERVER_GUARD: &str = crate::guard::SOURCE;
 const SERVER_HEALTH: &str = crate::health::SOURCE;
 const SERVER_SCHEDULE: &str = crate::schedule::SOURCE;
@@ -120,7 +120,7 @@ pub const PLACES: &[Spot] = &[
         Part::Server,
         &["look_first"],
         "before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time",
-        SERVER_MAIN,
+        crate::wick::SOURCE,
     ),
     spot(
         Stage::Look,
@@ -385,6 +385,29 @@ pub fn all(life: &Lifecycle) -> Vec<Place> {
 
 /// The tables of `docs/lifecycle.md`, one per stage, made from [`PLACES`]
 /// (the doc test compares them, and prints them when they differ).
+/// `GET /lifecycle`: "How a change happens", every stage of a change with
+/// the code that does it, drawn from [`all`] beside the parameters in use.
+pub fn routes(config: &mut actix_web::web::ServiceConfig) {
+    config.route("/lifecycle", actix_web::web::get().to(lifecycle_page));
+}
+
+async fn lifecycle_page(req: actix_web::HttpRequest, wick: actix_web::web::Data<crate::wick::Wick>) -> actix_web::HttpResponse {
+    let shared = wick.clone();
+    let body = actix_web::web::block(move || {
+        let life = shared.life();
+        let parameters: Vec<_> = crate::config::PARAMETERS.iter().map(|p| (*p, shared.parameter(p))).collect();
+        wick_core::screen::lifecycle_screen(&all(&life), life.stage(), &parameters)
+    })
+    .await;
+    match body {
+        Ok(body) => crate::pages::show(&wick, &req, "How a change happens", None, body).await,
+        Err(_) => {
+            let says = "wickd could not finish that request.";
+            crate::pages::message_with(&wick, &req, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR, "Not shown", says).await
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn markdown() -> String {
     let mut text = String::new();

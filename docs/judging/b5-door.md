@@ -53,7 +53,14 @@ test `a_login_is_good_only_from_the_place_it_was_made` (`:1736-1770`). Outside i
 session's answer has to go: the module header's "Logins" sentence (`:28-30`); `Refusal::Elsewhere`
 and its three match arms (`:238-241`, `:250`, `:263`, `:277-280`); in `admit`, the cookie read
 once and its three uses (`:768-772`, `:784-794`); in `gate`, the one journal line (`:1247-1252`).
-Nothing else in the file moved. Steady's part 2 (ST-4's function at the end, `Wick`'s path) does
+Nothing else in the file moved.
+
+After steady's ARCH-13 (`454ab73`) moved the middleware and the answers out of `guard.rs`, the
+merge carried my lines there: the "Log in again" page (`elsewhere_page`) and the `Elsewhere`
+arm of `answer` are in `server/src/refused.rs`; the one journal line is in `server/src/gate.rs`
+(`gate`, through `Guard::tell`, on a blocking thread). In `guard.rs` remain the session's code,
+`Refusal::Elsewhere` with its two arms (`status`, `response`), `ELSEWHERE_SAYS`, and `admit`'s
+cookie lines. The circle of modules stays at 5. Steady's part 2 (ST-4's function at the end, `Wick`'s path) does
 not meet these lines.
 
 ## RUN-13: the talk share

@@ -165,20 +165,20 @@ handler runs:
    into a 500 with the same headers, and keeps each answer's time by kind (pages, API, MCP,
    files, logging in). `Sent` then closes a connection whose answer is not taken within
    `answer_send_seconds`.
-4. **The request.** `guard::gate` is the next middleware, inside the steady layer. It calls
+4. **The request.** `gate::gate` is the next middleware, inside the steady layer. It calls
    `Guard::admit`:
    a foreign `Host` is 421, a foreign or `null` `Origin` 403, a cross-site POST 403; a page
    needs a login session (cookie), MCP and the API need the bearer token
    (`Guard::check_token`: the token's first characters pick its entry, then the token is verified against that entry's Argon2id hash), counted per address and
    per token. Only `/login`, `/style.css` and `/keep.js` are public. Then
-   `guard::whole_body_in_time` reads the body within `body_timeout_seconds` and at most
+   `gate::whole_body_in_time` reads the body within `body_timeout_seconds` and at most
    `request_limit_kib`, so a slow sender cannot hold a connection; only the logged-in
    owner's DD-WRT import (`POST /import/dd-wrt`) may send up to `guard::IMPORT_MOST` (1 MiB of
    settings and the form around it). `steady.rs`'s head check, which runs before anyone is
    known, lets a Content-Length that large through for that one path and refuses any other
    over `request_limit_kib` at once (413); the guard then says who may send it. A refusal
-   comes in the asker's shape (`Refusal::response_to`): JSON-RPC at `/mcp`, `{"error"}` under
-   `/api/`, and for a person a page (`pages::bare_refusal`), never a bare line. The visitor
+   comes in the asker's shape (`refused::answer`): JSON-RPC at `/mcp`, `{"error"}` under
+   `/api/`, and for a person a page (`refused::bare_refusal`), never a bare line. The visitor
    (`Visitor::Owner` with its session and CSRF token, or the agent) goes into the request's
    extensions, and every response gets the hardening headers.
 5. **A job's page looks first.** `look_before_job_pages` (the next middleware) runs only
@@ -231,7 +231,7 @@ sequenceDiagram
     LC-->>B: html::node draws the Node tree
 ```
 
-1. `Wick::look_first` (`server/src/main.rs`) asks `Wick::turn_to_look` for this job's
+1. `Wick::look_first` (`server/src/wick.rs`) asks `Wick::turn_to_look` for this job's
    turn. The `looking` set (behind its own small `Mutex`) holds the jobs being looked at; a
    second request for the same job waits on the `look_done` `Condvar` and uses the first
    one's answers. The turn is a `LookTurn` value: when it is dropped, `Drop for LookTurn`
@@ -431,7 +431,7 @@ An agent speaks JSON-RPC to `POST /mcp` with a bearer token. Its token has a **s
 sequenceDiagram
     autonumber
     participant AG as Agent
-    participant GU as guard::gate
+    participant GU as gate::gate
     participant MC as mcp::endpoint / mcp::call
     participant LC as Lifecycle (Mutex)
     participant J as Journal
@@ -459,7 +459,7 @@ sequenceDiagram
     MC->>J: one line per tool call (token, address, job or plan, outcome)
 ```
 
-1. **The guard** (`guard::gate`, `Guard::admit`): the bearer token is checked
+1. **The guard** (`gate::gate`, `Guard::admit`): the bearer token is checked
    (`Guard::check_token`); wrong tokens are counted and paused like wrong passwords; each
    token and each address may make at most `mcp_calls_per_minute` calls.
 2. **`mcp::endpoint`** (`server/src/mcp.rs`): one JSON-RPC message per POST, at most
@@ -552,7 +552,7 @@ pool, so the worker thread is never held for long:
 | `adopt_in_background` | once, at a first start | `Lifecycle::adopt_one` until none is left, one job per turn of the lock |
 | the lateness sampler (`steady::watch_worker`) | one per worker, as it builds its app; wakes every `wait_every` | measures how late the worker turned to it, into `Steady`'s `waits` (its own `Mutex`); no lifecycle lock |
 | the send watcher (`steady.rs`, `watch`) | one per connection, when its first answer is ready | closes the connection when an answer is not taken within `answer_send_seconds`; it holds the connection by a weak link, so it ends with it |
-| the auto check | when `health::round` says one is due | `auto_check::run_in_server` on the blocking pool, while the tick sleeps on (`Wick::checks`, its own `Mutex`) |
+| the auto check | when `health::round` says one is due | `Wick::run_auto_check` on the blocking pool, while the tick sleeps on (`Wick::checks`, its own `Mutex`) |
 
 ## 10. Boot: putting back what was kept
 

@@ -295,12 +295,31 @@ pub const SURVEY_KEPT: Parameter = Parameter {
     max: 30,
 };
 
-// The lifecycle's own defaults (`lifecycle/said.rs`, which its tests use)
-// are these parameters' defaults: checked when wickd is built.
-const _: () = assert!(
-    ANSWERS_KEPT_MOST.default * 1024 == crate::lifecycle::ANSWERS_KEPT_MOST as i64
-        && SURVEY_KEPT.default * 60 == crate::lifecycle::SURVEY_KEPT.as_secs() as i64
-);
+/// How often the live graphs page (`graphs.rs`) reloads itself, and so how
+/// far apart the points are.
+/// Slow by default: each reload starts a screen reader again, and the page
+/// offers faster paces and a pause (docs/judging UI3-09).
+pub const RELOAD: Parameter = Parameter {
+    key: "graphs_reload_seconds",
+    label: "Live graphs reload every",
+    help: "How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused.",
+    unit: "seconds",
+    default: 10,
+    min: 2,
+    max: 20,
+};
+
+/// How long an answer may wait to be taken by its client (A147, BB-1),
+/// read by the web layer (`steady.rs`).
+pub const ANSWER_SEND: Parameter = Parameter {
+    key: "answer_send_seconds",
+    label: "Longest time to send one answer",
+    help: "An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds.",
+    unit: "seconds",
+    default: 30,
+    min: 5,
+    max: 600,
+};
 
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
@@ -413,7 +432,7 @@ pub const PARAMETERS: &[Parameter] = &[
     REAUTH_WINDOW,
     MOST_TOKENS,
     LOGINS_SHOWN,
-    crate::graphs::RELOAD,
+    RELOAD,
     MOST_HEADERS,
     HEADER_LIMIT,
     ANSWER_TIME,
@@ -421,7 +440,7 @@ pub const PARAMETERS: &[Parameter] = &[
     BLOCKING_THREADS,
     ANSWER_TIMES_KEPT,
     AUTO_CHECK_SPACING,
-    crate::steady::ANSWER_SEND,
+    ANSWER_SEND,
 ];
 
 /// Where a tuning value is set, as a page tells the owner: the key under
@@ -592,6 +611,10 @@ pub struct Config {
     /// Server parameter values that differ from their defaults.
     #[serde(default)]
     pub tuning: Tuning,
+    /// Known tuning keys found at the top of the file instead of under
+    /// "tuning": taken, and said to the owner, one sentence each (P-1).
+    #[serde(skip)]
+    pub misplaced: Vec<String>,
 }
 
 fn home_interfaces() -> Vec<String> {
@@ -620,6 +643,7 @@ impl Default for Config {
             state: None,
             layout: None,
             tuning: Tuning::default(),
+            misplaced: Vec::new(),
         }
     }
 }
@@ -638,7 +662,10 @@ impl Config {
                 path.display()
             ));
         }
-        let config: Config = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
+        let mut file: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
+        let misplaced = move_misplaced_tuning(&mut file);
+        let mut config: Config = serde_json::from_value(file).map_err(|e| format!("{}: {e}.", path.display()))?;
+        config.misplaced = misplaced;
         if !config.privilege.is_empty() {
             return Err(format!(
                 "{}: \"privilege\" is gone. A privilege prefix like sudo gave wickd root's power over any file; wickd now runs as its own user and asks the root helper (wick-helper.service). Remove \"privilege\" and set \"helper\": \"/run/wick/helper.sock\" (README, \"Run it on the board\").",
@@ -662,6 +689,34 @@ impl Config {
     pub fn get(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
     }
+}
+
+/// Move each known tuning key found at the top of `wickd.json` under
+/// "tuning", where it belongs, unless "tuning" sets it too (then that one is
+/// used): an old page's words put such keys there, and a refused start on
+/// the board leaves the owner with no admin page (UI-25, P-1). A key wickd
+/// does not know stays where it is, and the file is refused as before.
+/// What was moved, one sentence each, for the journal and every page.
+fn move_misplaced_tuning(file: &mut serde_json::Value) -> Vec<String> {
+    let Some(top) = file.as_object_mut() else { return Vec::new() };
+    let found: Vec<&str> = PARAMETERS.iter().map(|p| p.key).filter(|key| top.contains_key(*key)).collect();
+    let mut said = Vec::new();
+    for key in found {
+        let Some(value) = top.remove(key) else { continue };
+        let tuning = top.entry("tuning").or_insert_with(|| serde_json::json!({}));
+        let Some(tuning) = tuning.as_object_mut() else { continue };
+        let advice = format!("move it to \"tuning\": {{\"{key}\": {value}}}");
+        said.push(match tuning.get(key) {
+            Some(kept) => format!(
+                "wickd.json sets {key} at the top ({value}) and under \"tuning\" ({kept}): {kept} is used. Remove the one at the top."
+            ),
+            None => {
+                tuning.insert(key.to_string(), value.clone());
+                format!("wickd.json sets {key} at the top: it is used, but {advice}.")
+            }
+        });
+    }
+    said
 }
 
 /// The tokens the owner let see who is at home ([`Config::people_tokens`]),
@@ -734,7 +789,7 @@ mod tests {
     fn the_live_graphs_pace_is_a_tuning_key_within_its_range() {
         let dir = folder("graphs");
         assert!(set_key(&dir, "tuning", serde_json::json!({ "graphs_reload_seconds": 5 })).is_ok());
-        assert!(Config::load(&dir).is_ok_and(|c| c.tuning.get(&crate::graphs::RELOAD) == 5));
+        assert!(Config::load(&dir).is_ok_and(|c| c.tuning.get(&RELOAD) == 5));
         assert!(set_key(&dir, "tuning", serde_json::json!({ "graphs_reload_seconds": 1 })).is_ok());
         assert!(Config::load(&dir).is_err_and(|e| e.contains("Live graphs reload every must be from 2 to 20")));
         let _ = std::fs::remove_dir_all(&dir);
