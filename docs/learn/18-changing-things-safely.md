@@ -189,11 +189,12 @@ declaration.
    `OnCalendar=*-*-* 07:00:00`, then starts them.
 8. On the **status page**, "Waiting for you" lists changes waiting for Keep and
    agents' plans waiting for your approval (none in the lab), and "Recent changes"
-   shows the journal's newest lines, such as "first start: 28 jobs adopted from the
+   shows the journal's newest lines, such as "first start: 29 jobs adopted from the
    machine".
 9. For the brave: an AI agent uses the same stages through the **MCP** endpoint. The
    project's README shows how to ask it with `curl`; in the lab, `tools/list` answers
-   with exactly five tools: `look`, `propose`, `apply`, `keep`, `undo`.
+   with seven tools: `look`, `check`, `propose`, `import_dd_wrt`, `apply`, `keep`,
+   `undo`.
 
 ## Look at the code
 
@@ -286,7 +287,8 @@ it does to people. Every plan step that writes that file is therefore high impac
   Scheduled runs and lines that did not run are journaled (E-09).
 - Timers: systemd.timer(5), `OnCalendar=` (systemd.time(7), calendar events).
 - Agents: Model Context Protocol, revision 2026-07-28 (see the project README for
-  the headers); five tools, scoped tokens (`read`, `plan`, `apply`).
+  the headers); seven tools, scoped tokens (`read`, `plan`, `apply`): GLOSSARY.md,
+  the **MCP** row.
 - The guide's own introduction: `docs/manual/00-how-to-read.md`.
 
 ## Answers

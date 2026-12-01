@@ -722,8 +722,7 @@ pub fn read_list(text: &str) -> Fetched {
         // line: there are tens of thousands).
         let mut words = line.split_whitespace();
         let (Some(first), second) = (words.next(), words.next()) else { continue };
-        let parsed = second.and(first.parse::<std::net::IpAddr>().ok());
-        let address = parsed.is_some();
+        let address = second.is_some() && first.parse::<std::net::IpAddr>().is_ok();
         if second.is_some() && !address {
             refused += 1;
             continue;
@@ -732,7 +731,7 @@ pub fn read_list(text: &str) -> Fetched {
         // and group addresses (hosts(5): `127.0.0.1 localhost.localdomain`):
         // those names are not on the list (round-4 NET-9), so they are
         // refused and counted like every other line that is not a name.
-        if parsed.is_some_and(header_address) {
+        if address && first.parse::<std::net::IpAddr>().is_ok_and(header_address) {
             refused += std::iter::once(second).flatten().chain(words).count();
             continue;
         }

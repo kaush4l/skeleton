@@ -1,8 +1,9 @@
 # Lesson 6: Getting an address (DHCP)
 
-You will learn: how a phone that has just joined the Wi-Fi gets its address, what a
-lease is, how the router chooses which addresses to lend, how a device can always
-get the same address, and what else the router tells a device with its address.
+You will learn how a phone that has just joined the Wi-Fi gets its address, and
+what a lease is. You will learn how the router chooses which addresses to lend, and
+how a device can always get the same address. And you will see what else the router
+tells a device with its address.
 
 ## The story
 
@@ -32,8 +33,9 @@ name (hardware address) always gets number 150". That is a fixed address.
   while.
 - The four calls are DISCOVER ("may I have a number?", sent to everyone, because the
   device has no address yet), OFFER ("you may have this one"), REQUEST ("I take it")
-  and ACK ("it is yours"). Devices send from UDP port 68; the server answers from port
-  67.
+  and ACK ("it is yours"). Each call travels in a quick single note (**UDP**) to a
+  numbered door (a **port**): devices send from door 68, and the server answers from
+  door 67. Lesson 9 says more about doors.
 - A **lease** is one address lent for a time, the **lease time**. A device renews at
   half its lease, and if its own server does not answer, asks any server at seven
   eighths.
@@ -83,7 +85,13 @@ for 3600 s". Some internet companies instead give you a fixed address to type in
 
 ## How it really works on the board
 
-On the board, NetworkManager runs the home network in "shared" mode, and starts a
+New words first. **NetworkManager** is the program that runs the board's network
+connections. Its **shared mode** means "this network shares my internet connection":
+NetworkManager then lends addresses on it and shares the uplink's address (lesson
+9). A **drop-in** is a small extra settings file put in a folder a program reads, so
+nobody has to edit the program's main file.
+
+On the board, NetworkManager runs the home network in shared mode, and starts a
 program called **dnsmasq** for the bridge `br-wick`. That dnsmasq is the pool (and
 also the name server, lesson 7). wick does not write NetworkManager's settings for
 it; it writes small files into folders dnsmasq reads:
@@ -95,15 +103,15 @@ it; it writes small files into folders dnsmasq reads:
   (fixed addresses) and `/etc/wick/dnsmasq/hosts.d` (names). Each wick job writes
   exactly one file there, so no job can overwrite another's. dnsmasq reads new
   files in them by itself.
-- A **no-pool drop-in** is one more file in the shared folder,
-  `dhcp-ignore=tag:br-wick`, which tells NetworkManager's dnsmasq to stop lending on
-  one bridge, because the pool's own dnsmasq (wick's second way) lends there
-  instead.
+- A **no-pool drop-in** is one more file in the shared folder. Its line,
+  `dhcp-ignore=tag:br-wick`, tells NetworkManager's dnsmasq to stop lending on one
+  bridge (`tag:br-wick` names that bridge). The pool's own dnsmasq (wick's second
+  **way**, the second program that can do this job) lends there instead.
 
 NetworkManager 1.46, the board's version, chooses the range and the lease time
 itself: `10.77.0.10` to `10.77.0.254`, for one hour. To choose them yourself, the
-pool must move to its second way, a dnsmasq of its own, in one plan (a handover,
-lesson 18).
+pool must move to its second way, a dnsmasq of its own, in one plan. Moving a job
+from one way to another in one plan is called a **handover** (lesson 18).
 
 ## Try it in the lab
 
@@ -137,7 +145,8 @@ lesson 18).
    home network 10.77.0.1/24." Try the name `wpad` instead of `printer`: refused,
    because `wpad` "is a reserved name with a meaning of its own on a home network"
    (a device with that name could make browsers send their web traffic through it).
-7. Open **Advanced details** and type the DHCP option `br-wick ntp 10.77.0.5`. The
+7. Open **Advanced details** (a folded part of the form, which holds
+   the settings most people never need) and type the DHCP option `br-wick ntp 10.77.0.5`. The
    plan writes `dhcp-option=tag:br-wick,option:ntp-server,10.77.0.5`, checks it with
    `dnsmasq --test` first, and only then writes the real file. Now try
    `br-wick router 192.168.8.1`: refused, "a device can only send to a gateway on its

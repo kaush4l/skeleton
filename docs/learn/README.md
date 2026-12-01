@@ -92,6 +92,9 @@ You will meet each of these in the lessons.
 | 17 | [Watching the network](17-watching-the-network.md) | Who is connected, how much each device used, health checks, the network doctor (ping, trace, look up), logs, the clock and time servers. |
 | 18 | [How wick changes things safely](18-changing-things-safely.md) | The six stages: look, choose, check, plan, apply, keep or undo; impact, the keep window, the journal, ways and handovers, schedules, and AI agents. |
 
+One more page, to read any time: [What flashing is](flashing.md), about putting new software on a
+router.
+
 ## Which lesson explains which page
 
 Every page of the lab (every **job**) is explained somewhere in the course. Its own
@@ -127,6 +130,7 @@ chapter of the manual, in [`docs/manual/`](../manual/00-how-to-read.md), goes de
 | Backup | 16 |
 | Schedules | 18 |
 | Admin access | 16 |
+| This board | 1, 3 |
 | How a change happens (`/lifecycle`) | 18 |
 
 ## For grown-ups

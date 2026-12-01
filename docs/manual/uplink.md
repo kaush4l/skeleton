@@ -250,9 +250,26 @@ put that back. Until a modem can be tested on the board, it stays out.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: the Wi-Fi signal in dBm, how long the address is lent, and the largest packet in bytes.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `uplink_connected` | Connected | WAN link state | a state, in words |
+| `internet` | The internet answers | connectivity check (HTTP 204) | not known on the recorded board: not checked: the check is off |
+| `uplink_addresses` | Addresses on the uplink | IPv4 addresses | count |
+| `uplink_ipv6_addresses` | IPv6 addresses on the uplink | global IPv6 addresses (2000::/3) | count |
+| `other_uplinks` | Other roads out | other interfaces with a default route | count |
+| `lease_seconds` | Address lent for | DHCP lease time | seconds |
+| `uplink_signal` | Signal from the network | RSSI | dBm |
+| `uplink_rate` | Link rate from the network | PHY receive bitrate (iw rx bitrate) | bits per second |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: the Wi-Fi signal in dBm, how long the address is lent, and the largest packet in bytes.
 
 ## Settings
 
@@ -347,7 +364,9 @@ someone else's Wi-Fi. Choosing another makes one handover plan (see "The
 ways"). Always high impact. In the DD-WRT layout this is the closest to
 "WAN Connection Type". Default: the way found running when wickd first
 started; on a machine where none runs yet, the first that can run here,
-`cable` (Cable, a NetworkManager Ethernet profile). Expert note: a handover
+`cable` (Cable, a NetworkManager Ethernet profile). First start on the
+recorded board: `wifi-client`, the way found running there (the uplink is
+the hotel's Wi-Fi). Expert note: a handover
 plan between two ways of one job (architecture A67).
 
 ### Cable port of the line
