@@ -502,7 +502,7 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
         For::Serving => Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?,
         For::Boot => Lifecycle::start_at_boot(machine, settings.clone(), journal, pending, layouts, rules)?,
     };
-    life.keep_approvals_in(state.join("schedule-approvals.json"));
+    life.keep_approvals_in(state.join("schedule-approvals.json"), crate::schedule::lines);
     for said in &half_written {
         life.note(said);
     }

@@ -39,13 +39,13 @@
 
 use std::time::Duration;
 
-use blake2::{Blake2b256, Digest};
-use serde::{Deserialize, Serialize};
-use wick_core::{Action, Answer, ColumnName, Command, Impact, Look, Node, Proposal, Status};
+use wick_core::{Action, Answer, ColumnName, Command, Look, Node, Proposal, Status};
 use wick_router::jobs::schedules::{self, systemd_timers, wickd_clock, Edge, Entry};
 use wick_router::programs::{date, timedatectl};
 use wick_router::Concept;
 
+use crate::lifecycle::standing::Line;
+pub use crate::lifecycle::standing::{fits, Approval, Shape};
 use crate::lifecycle::{Actor, ByItself, Lifecycle};
 
 /// This file, for the lifecycle view.
@@ -67,79 +67,6 @@ pub const CLOCK_READ_SECONDS: u64 = 20;
 /// How often the systemd way's due files are looked for.
 pub const DUE_CHECK_SECONDS: u64 = 5;
 
-/// What one line was approved to run.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Approval {
-    /// The line, as the timetable writes it (the approval's key).
-    pub line: String,
-    pub job: String,
-    pub start: Shape,
-    /// For a window: the end's plan.
-    pub end: Option<Shape>,
-    /// When it was worked out (UTC).
-    pub made: String,
-}
-
-/// A plan as the approval keeps it: whether it could run, its steps, its
-/// impact and its commands (undo included), never a file's content.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Shape {
-    pub problems: Vec<String>,
-    pub high: bool,
-    pub steps: Vec<String>,
-    pub commands: Vec<String>,
-}
-
-impl Approval {
-    /// Can this line run at all? Its start plan (and end plan) had no
-    /// problems and something to run.
-    pub fn usable(&self) -> bool {
-        let fine = |s: &Shape| s.problems.is_empty();
-        fine(&self.start) && self.end.as_ref().is_none_or(fine) && !self.allowed().is_empty()
-    }
-
-    fn allowed(&self) -> Vec<&str> {
-        self.start.commands.iter().chain(self.end.iter().flat_map(|e| &e.commands)).map(String::as_str).collect()
-    }
-
-    fn high(&self) -> bool {
-        self.start.high || self.end.as_ref().is_some_and(|e| e.high)
-    }
-}
-
-/// A command as an approval compares it: the program and its arguments
-/// (secrets hidden), the file removed, or the file written with a hash of
-/// its new content (never the content itself, which may hold a secret).
-fn shape_of(command: &Command) -> String {
-    match command {
-        Command::Run { .. } => command.shown(),
-        Command::WriteFile { path, content, .. } => format!("write {path} (content {})", content_hash(content)),
-        Command::RemoveFile { path } => format!("remove {path}"),
-    }
-}
-
-/// How many hex digits of the content's hash an approval keeps (128 bits).
-const CONTENT_HASH_HEX: usize = 32;
-
-/// BLAKE2b-256 of a file's content, cut to [`CONTENT_HASH_HEX`] digits.
-fn content_hash(content: &str) -> String {
-    let digest = Blake2b256::digest(content.as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect::<String>().chars().take(CONTENT_HASH_HEX).collect()
-}
-
-fn shape(proposal: &Proposal) -> Shape {
-    let steps = &proposal.plan().steps;
-    let mut commands: Vec<String> = steps.iter().flat_map(|s| s.commands.iter().chain(&s.undo)).map(shape_of).collect();
-    commands.sort();
-    commands.dedup();
-    Shape {
-        problems: proposal.problems().iter().map(|p| p.says.clone()).collect(),
-        high: proposal.impact() == Impact::High,
-        steps: steps.iter().map(|s| s.says.clone()).collect(),
-        commands,
-    }
-}
-
 /// The lines of a schedules settings file (`{"settings": {"entries": [...]}}`).
 pub fn entries(settings_text: &str) -> Vec<Entry> {
     let value: serde_json::Value = serde_json::from_str(settings_text).unwrap_or_default();
@@ -147,54 +74,14 @@ pub fn entries(settings_text: &str) -> Vec<Entry> {
     lines.iter().filter_map(|l| l.as_str()).filter_map(|l| schedules::parse_entry(l).ok()).collect()
 }
 
-/// The jobs the lines name (to look at them before working out plans).
-pub fn target_jobs(settings_text: &str) -> Vec<String> {
-    let mut jobs: Vec<String> = entries(settings_text).into_iter().map(|e| e.job).collect();
-    jobs.sort();
-    jobs.dedup();
-    jobs
-}
-
-/// Work out every line's plans now, without running anything.
-pub fn approvals(concepts: &[Concept], settings_text: &str, made: &str) -> Vec<Approval> {
+/// The standing orders of a schedules settings file, for the lifecycle
+/// (`Lifecycle::keep_approvals_in`): each line's words, its job, and what
+/// it types at its start and its end.
+pub fn lines(settings_text: &str) -> Vec<Line> {
     entries(settings_text)
         .into_iter()
-        .map(|entry| {
-            let propose = |edge: Edge| match concepts.iter().find(|c| c.about().id == entry.job) {
-                Some(concept) => shape(&concept.propose(&entry.typed(edge))),
-                None => Shape {
-                    problems: vec![format!("There is no built job called {}.", entry.job)],
-                    high: true,
-                    steps: vec![],
-                    commands: vec![],
-                },
-            };
-            Approval {
-                line: entry.line(),
-                job: entry.job.clone(),
-                start: propose(Edge::Start),
-                end: entry.end.map(|_| propose(Edge::End)),
-                made: made.into(),
-            }
-        })
+        .map(|e| Line { line: e.line(), job: e.job.clone(), start: e.typed(Edge::Start), end: e.end.map(|_| e.typed(Edge::End)) })
         .collect()
-}
-
-/// Does the plan at run time fit what was approved?
-pub fn fits(approval: &Approval, proposal: &Proposal) -> Result<(), String> {
-    if !proposal.is_ready() {
-        let problems: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
-        return Err(format!("its job finds problems now: {}", problems.join(" ")));
-    }
-    if proposal.impact() == Impact::High && !approval.high() {
-        return Err("its plan is high impact now, but it was approved as low impact".into());
-    }
-    let allowed = approval.allowed();
-    let now = shape(proposal);
-    if let Some(other) = now.commands.iter().find(|c| !allowed.contains(&c.as_str())) {
-        return Err(format!("its plan would run `{other}`, which was not in the plan the owner approved (the machine changed since)"));
-    }
-    Ok(())
 }
 
 /// The plan page's card for a schedules plan: what each line would run.
@@ -351,9 +238,9 @@ fn run(life: &mut Lifecycle, entry: &Entry, edge: Edge, now: Duration) {
     let refuse = |life: &mut Lifecycle, why: String| {
         let says = format!("{name} did not run: {why}.");
         life.note(&says);
-        life.tell_owner(says);
+        life.standing_mut().tell_owner(says);
     };
-    let Some(approval) = life.approval(&entry.line()).cloned() else {
+    let Some(approval) = life.standing().approval(&entry.line()).cloned() else {
         return refuse(life, "this line was never approved (keep the timetable's plan to approve it)".into());
     };
     let way = match timetable_way(life) {
@@ -384,6 +271,7 @@ fn run(life: &mut Lifecycle, entry: &Entry, edge: Edge, now: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle::standing::{shape, shape_of};
     use wick_core::{Plan, Problem, Step};
 
     fn approval(commands: &[&str], high: bool) -> Approval {
@@ -469,6 +357,9 @@ mod tests {
         let text =
             r#"{"way":"wickd-clock","settings":{"entries":["night-hide daily 23:00-07:00 wireless-network hidden=on/off","bad line"]}}"#;
         assert_eq!(entries(text).len(), 1);
-        assert_eq!(target_jobs(text), ["wireless-network"]);
+        let read = lines(text);
+        assert_eq!(read.iter().map(|l| l.job.as_str()).collect::<Vec<_>>(), ["wireless-network"]);
+        assert_eq!(read[0].start, [("hidden".to_string(), "on".to_string())]);
+        assert_eq!(read[0].end.as_deref(), Some(&[("hidden".to_string(), "off".to_string())][..]));
     }
 }

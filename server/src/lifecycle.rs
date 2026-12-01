@@ -48,10 +48,10 @@
 //!   job's restored settings in `/etc/wick/restored/`, and each job's own
 //!   plan, applied and kept here like any other, is what uses them
 //!   (docs/judging WB2-03). Nothing here reads that folder.
-//! - **Schedule approvals** (what each timetable line was approved to run,
-//!   for a job whose declaration asks, `AfterKeep::StoreTimetableApprovals`)
-//!   are worked out when the schedules job's plan is made, shown on its
-//!   plan page, and kept only when the owner keeps that plan.
+//! - **Standing approvals** (what each standing order was approved to run,
+//!   for a job whose declaration asks through `AfterKeep`) are worked out
+//!   when that job's plan is made, shown on its plan page, and kept only
+//!   when the owner keeps that plan ([`standing`], ARCH-12).
 //! - **Looks run outside the lock** (docs/judging WB2-07). A look may run
 //!   commands for many seconds (diagnostics pings), so the server does not
 //!   hold the lifecycle while it runs: [`Lifecycle::order_look`] hands out a
@@ -87,18 +87,19 @@ use wick_router::machine::Machine;
 use wick_router::{registry, Concept};
 
 use crate::config::{Autonomy, Mode, Scope, TOKEN_NAME_MOST};
-use crate::schedule::{self, Approval};
 use crate::secrets;
 
 mod endings;
 mod hidden;
 mod said;
+pub mod standing;
 #[cfg(test)]
 use endings::ENDINGS_KEPT;
 pub use endings::{Dropped, Ended, How, LastUndo, UndoCause, UNKNOWN_PLAN};
 use hidden::{fields_after, secret_values, secrets_changed, HIDDEN_WHY};
 use said::HANDED_LOOK_WAIT;
 pub use said::{Asking, Fresh, LookOrder, Looked, Said};
+use standing::{Approval, LinesOf, Standing};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -159,7 +160,7 @@ pub enum Actor {
     Owner,
     /// An agent with an MCP token: what that token may do, and its name.
     Agent(Scope, TokenName),
-    /// wickd's clock, running a timetable line the owner approved.
+    /// wickd's clock, running a standing order the owner approved.
     Clock,
     /// wickd at boot, putting back settings the owner kept (`wickd
     /// apply-kept`, `boot.rs`).
@@ -215,8 +216,8 @@ pub struct Planned {
     pub by: Actor,
     /// An agent asked to apply it, and it waits for the owner.
     pub waiting_for_owner: bool,
-    /// For a schedules plan: what each timetable line would run, which
-    /// Keep turns into the lines' approvals.
+    /// For a job that holds standing orders: what each order would run,
+    /// which Keep turns into their approvals.
     pub approvals: Vec<Approval>,
     /// The job's secret values before and after this plan, read from its
     /// settings files when it was made: "What changes" hides every one of
@@ -313,11 +314,8 @@ pub struct Lifecycle {
     blocked: Option<String>,
     /// When the agent's last change ended (kept, undone or saved).
     agent_last_change: Option<Duration>,
-    /// What each timetable line was approved to run, and where that is kept.
-    approvals: Vec<Approval>,
-    approvals_path: Option<PathBuf>,
-    /// The newest thing a schedule could not do, until the owner looks.
-    schedule_note: Option<String>,
+    /// What wickd may run by itself, approved in advance (ARCH-12).
+    standing: Standing,
     /// Jobs whose settings file could not be read or loaded at boot, with
     /// why (only [`Lifecycle::start_at_boot`] leaves a job out).
     left_out: Vec<(String, String)>,
@@ -365,7 +363,7 @@ pub enum OutsideAPlan {
     AdminNames,
     /// A new tunnel end's one-time file, once the owner has seen it.
     ShownTunnelEnd,
-    /// A timetable line's due note, before the line runs, so it runs once.
+    /// A standing order's due note, before it runs, so it runs once.
     DueNote,
 }
 
@@ -443,9 +441,7 @@ impl Lifecycle {
             rules,
             blocked: None,
             agent_last_change: None,
-            approvals: Vec::new(),
-            approvals_path: None,
-            schedule_note: None,
+            standing: Standing::default(),
             left_out: Vec::new(),
             guard_seen: None,
             unadopted: Vec::new(),
@@ -583,42 +579,21 @@ impl Lifecycle {
         Arc::clone(&self.machine)
     }
 
-    /// Keep the schedules' approvals in this file (owner-only), and read
-    /// the ones kept there before.
-    pub fn keep_approvals_in(&mut self, path: PathBuf) {
-        if let Ok(Some(text)) = read_own(&path, LONGEST_SETTINGS) {
-            match serde_json::from_str::<Vec<Approval>>(&text) {
-                Ok(approvals) => self.approvals = approvals,
-                Err(e) => self.note(&format!(
-                    "the schedule approvals in {} could not be read ({e}); no line runs until the owner keeps the timetable again",
-                    path.display()
-                )),
-            }
+    /// Keep the standing approvals in this file (owner-only), read the
+    /// ones kept there before, and read standing orders with `lines`.
+    pub fn keep_approvals_in(&mut self, path: PathBuf, lines: LinesOf) {
+        if let Some(says) = self.standing.keep_in(path, lines) {
+            self.note(&says);
         }
-        self.approvals_path = Some(path);
     }
 
-    /// What this timetable line was approved to run, if it was.
-    pub fn approval(&self, line: &str) -> Option<&Approval> {
-        self.approvals.iter().find(|a| a.line == line)
+    /// The standing approvals, and the note for the owner.
+    pub fn standing(&self) -> &Standing {
+        &self.standing
     }
 
-    pub fn approvals(&self) -> &[Approval] {
-        &self.approvals
-    }
-
-    /// Something a schedule could not do; shown to the owner until they
-    /// open the schedules page.
-    pub fn tell_owner(&mut self, says: String) {
-        self.schedule_note = Some(says);
-    }
-
-    pub fn schedule_note(&self) -> Option<&str> {
-        self.schedule_note.as_deref()
-    }
-
-    pub fn clear_schedule_note(&mut self) {
-        self.schedule_note = None;
+    pub fn standing_mut(&mut self) -> &mut Standing {
+        &mut self.standing
     }
 
     /// A handle to the journal, for lines written without holding the
@@ -841,13 +816,14 @@ impl Lifecycle {
         // the oldest journal file (and its changes) out early (RUN-1).
         let _ = self.journal.note_as(wick_router::journal::Kind::Talk, &plan_id, &note);
         let approvals = if self.after_keep(id) == AfterKeep::StoreTimetableApprovals && proposal.is_ready() {
-            // Each line's job is looked at afresh first, in the plan's own
+            // Each order's job is looked at afresh first, in the plan's own
             // round, so its plan is worked out against what the machine
             // does now, never a look kept for a page (K-56).
-            for job in schedule::target_jobs(proposal.settings()) {
+            for job in self.standing.jobs_to_look_at(proposal.settings()) {
                 self.look_as(&job, fresh);
             }
-            schedule::approvals(&self.concepts, proposal.settings(), &wick_router::journal::utc_timestamp(std::time::SystemTime::now()))
+            let made = wick_router::journal::utc_timestamp(std::time::SystemTime::now());
+            self.standing.work_out(&self.concepts, proposal.settings(), &made)
         } else {
             Vec::new()
         };
@@ -1266,14 +1242,10 @@ impl Lifecycle {
         Ok(says)
     }
 
-    /// Remember what each timetable line may run, on disk too.
+    /// Remember what each standing order may run, on disk too.
     fn store_approvals(&mut self, approvals: Vec<Approval>) {
-        self.approvals = approvals;
-        if let Some(path) = &self.approvals_path {
-            let text = serde_json::to_string_pretty(&self.approvals).unwrap_or_default();
-            if let Err(why) = write_private(path, &text) {
-                let _ = self.journal.note("-", &format!("the schedule approvals could not be saved: {why}"));
-            }
+        if let Err(why) = self.standing.store(approvals) {
+            let _ = self.journal.note("-", &format!("the schedule approvals could not be saved: {why}"));
         }
     }
 
@@ -1437,7 +1409,7 @@ impl Lifecycle {
     /// Plan, check, apply and keep at once, for an actor that is not a
     /// person (the clock, boot): the one road wickd takes by itself, so
     /// neither spells out the protocol (ARCH-3). `allowed` is the actor's
-    /// own check of the proposal (a timetable line's approval).
+    /// own check of the proposal (a standing order's approval).
     pub fn apply_and_keep(
         &mut self,
         id: &str,
@@ -1518,6 +1490,7 @@ fn said(report: &UndoReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule;
     use wick_core::{Answer, Command, Field, FieldKind, Look, Thing, WayAbout};
     use wick_router::jobs::address_pool::dnsmasq;
     use wick_router::simulated::Simulated;
@@ -1668,6 +1641,7 @@ mod tests {
             Ok(mut life) => {
                 // As wickd does in the background once it listens (BD-06).
                 while life.adopt_one() {}
+                life.keep_approvals_in(folder.join("state/schedule-approvals.json"), schedule::lines);
                 Test { life, folder }
             }
             Err(why) => panic!("start failed: {why}"),
@@ -2116,10 +2090,10 @@ mod tests {
         assert_eq!(approvals.len(), 1);
         assert!(approvals[0].usable(), "{:?}", approvals[0]);
         assert!(approvals[0].start.commands.iter().any(|c| c == "systemctl restart hostapd@wlp3s0.service"));
-        assert!(t.life.approval(line).is_none(), "nothing is approved before Keep");
+        assert!(t.life.standing().approval(line).is_none(), "nothing is approved before Keep");
         assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
         assert!(t.life.keep(Actor::Owner, secs(3)).is_ok());
-        assert!(t.life.approval(line).is_some(), "Keep approves the line");
+        assert!(t.life.standing().approval(line).is_some(), "Keep approves the line");
         line.to_string()
     }
 
@@ -2159,7 +2133,7 @@ mod tests {
         assert!(t.life.machine().run(&way, &Command::write_file(wick_router::jobs::schedules::TIMETABLE, forged)).is_ok());
         timer_fires(&t, "/var/lib/wick/schedules/due/sneaky");
         schedule::tick(&mut t.life, &mut schedule::Runner::default(), secs(10));
-        assert!(t.life.schedule_note().is_some_and(|n| n.contains("never approved")));
+        assert!(t.life.standing().note().is_some_and(|n| n.contains("never approved")));
         assert!(t.life.in_flight(secs(11)).is_none());
         let saved = std::fs::read_to_string(t.folder.join("settings/wireless-network.json")).unwrap_or_default();
         assert!(saved.contains("\"channel\": 149"), "nothing changed");
@@ -2172,7 +2146,7 @@ mod tests {
         t.life.rules.mode = Mode::Observe;
         timer_fires(&t, "/var/lib/wick/schedules/due/night-hide");
         schedule::tick(&mut t.life, &mut schedule::Runner::default(), secs(10));
-        assert!(t.life.schedule_note().is_some_and(|n| n.contains("observe mode")));
+        assert!(t.life.standing().note().is_some_and(|n| n.contains("observe mode")));
     }
 
     #[test]
@@ -2181,7 +2155,7 @@ mod tests {
         let line = "sunday-restart sun 04:00 system reboot=on";
         let plan = t.life.propose("schedules", &typed(&[("entries", line)]), AGENT, secs(1)).unwrap_or_default();
         assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::WaitingForOwner));
-        assert!(t.life.approval(line).is_none());
+        assert!(t.life.standing().approval(line).is_none());
     }
 
     /// An opened backup (synthetic) holding devices settings, on the board.
