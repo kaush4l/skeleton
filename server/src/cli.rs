@@ -22,7 +22,7 @@
 //!                                     (a look; round-4 S-1)
 //! wickd blocklist-build WHAT          build (or put back) the blocklist's files
 //!                                     outside wickd's memory (a plan's step)
-//! wickd install [--apply] [--first-guard-anyway]
+//! wickd install [--apply] [--first-guard-on | --first-guard-off]
 //!                                     put wick on this machine in one step:
 //!                                     the plan, then (--apply, root) the steps
 //! wickd --version                     the version and the commit it was built from
@@ -200,7 +200,7 @@ wickd: router software you can read.
       was turned off, which waits for the owner. The Blocklist page's plan
       runs it.
 
-  wickd install [--apply] [--first-guard-anyway]
+  wickd install [--apply] [--first-guard-on | --first-guard-off]
       Put wick on this Linux machine in one step (install.rs): the group and
       user wick, /etc/wick and /var/lib/wick, this program at
       /usr/local/bin/wickd, the first guard's files, NetworkManager's drop-in
@@ -208,9 +208,11 @@ wickd: router software you can read.
       changes nothing; --apply (as root) takes the steps, skips what is
       already true and stops at the first that fails. Run it again with a
       newer wickd to upgrade. With no home bridge br-wick the first guard
-      is not enabled (it would cut off SSH); --first-guard-anyway enables
-      it all the same. It never asks for the admin password: it ends with
-      the command that sets it.
+      is held (it would cut off SSH): nothing starts it at boot, and only
+      a first install turns it on by itself. --first-guard-on turns it on
+      (after the warning), --first-guard-off holds it again and takes out
+      a first guard that runs now. It never asks for the admin password:
+      it ends with the command that sets it.
 
   wickd --version
       The version and the commit this wickd was built from.
@@ -325,15 +327,26 @@ fn reset(words: &[String]) -> Result<Command, String> {
     Ok(Command::Reset { settings, state })
 }
 
-/// `wickd install [--apply] [--first-guard-anyway]`.
+/// `wickd install [--apply] [--first-guard-on | --first-guard-off]`.
+/// `--first-guard-anyway` is round 1's word for `--first-guard-on`, kept
+/// while older pages still name it.
 fn install(words: &[String]) -> Result<Command, String> {
+    use crate::install::GuardWish;
     let mut wish = crate::install::Wish::default();
     for word in words {
-        match word.as_str() {
-            "--apply" => wish.apply = true,
-            "--first-guard-anyway" => wish.first_guard_anyway = true,
+        let guard = match word.as_str() {
+            "--apply" => {
+                wish.apply = true;
+                continue;
+            }
+            "--first-guard-on" | "--first-guard-anyway" => GuardWish::On,
+            "--first-guard-off" => GuardWish::Off,
             other => return Err(format!("I do not know \"{other}\" for wickd install. Try wickd --help.")),
+        };
+        if wish.first_guard != GuardWish::AsItIs && wish.first_guard != guard {
+            return Err("wickd install takes --first-guard-on or --first-guard-off, not both.".into());
         }
+        wish.first_guard = guard;
     }
     Ok(Command::Install(wish))
 }
@@ -444,16 +457,23 @@ mod tests {
 
     #[test]
     fn install_alone_only_shows_the_plan_and_apply_takes_the_steps() {
+        use crate::install::GuardWish;
         use crate::install::Wish;
-        assert_eq!(parse(&words("install")), Ok(Command::Install(Wish { apply: false, first_guard_anyway: false })));
-        assert_eq!(parse(&words("install --apply")), Ok(Command::Install(Wish { apply: true, first_guard_anyway: false })));
+        assert_eq!(parse(&words("install")), Ok(Command::Install(Wish { apply: false, first_guard: GuardWish::AsItIs })));
+        assert_eq!(parse(&words("install --apply")), Ok(Command::Install(Wish { apply: true, first_guard: GuardWish::AsItIs })));
+        assert_eq!(
+            parse(&words("install --apply --first-guard-off")),
+            Ok(Command::Install(Wish { apply: true, first_guard: GuardWish::Off }))
+        );
+        assert_eq!(parse(&words("install --first-guard-on")), Ok(Command::Install(Wish { apply: false, first_guard: GuardWish::On })));
+        assert!(parse(&words("install --first-guard-on --first-guard-off")).is_err_and(|e| e.contains("not both")));
         assert_eq!(
             parse(&words("install --first-guard-anyway --apply")),
-            Ok(Command::Install(Wish { apply: true, first_guard_anyway: true }))
+            Ok(Command::Install(Wish { apply: true, first_guard: GuardWish::On }))
         );
         assert!(parse(&words("install yes")).is_err_and(|e| e.contains("wickd install")));
         assert!(parse(&words("install --settings /etc/wick")).is_err(), "the places are the units' own");
-        assert!(HELP.contains("wickd install [--apply] [--first-guard-anyway]"), "wickd --help names the command");
+        assert!(HELP.contains("wickd install [--apply] [--first-guard-on | --first-guard-off]"), "wickd --help names the command");
     }
 
     #[test]

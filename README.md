@@ -179,12 +179,27 @@ in; the pages answer on `http://127.0.0.1:8088/` (this machine only) until you p
 `wick`). The units give the helper's socket on the command line (`--helper
 /run/wick/helper.sock`), so nothing on the board depends on a key in `wickd.json`.
 
-**With no home bridge `br-wick`, install does not enable the first guard** (DOC-2): it
-puts its files in place but neither enables nor starts it, and leaves out
-NetworkManager's drop-in too (its `Wants=` would start the guard at every boot, enabled
-or not). The plan says so and gives the command that enables it later: `sudo wickd
-install --apply` once the home network is `br-wick`, or `sudo wickd install --apply
---first-guard-anyway` if you reach the board over Tailscale or its console. Not on
+**With no home bridge `br-wick`, install holds the first guard** (DOC-2): it puts its
+files in place but neither enables nor starts it, and leaves out NetworkManager's
+drop-in too (its `Wants=` would start the guard at every boot, enabled or not). **Held**
+means nothing starts it at boot: neither its unit's link
+(`/etc/systemd/system/sysinit.target.wants/wick-first-guard.service`) nor the drop-in is
+there, and `wickd apply-kept`, which reads the same two places, loads no first guard
+either and says "the first guard is held" in its journal at every boot. Only root
+writes those places, so wickd cannot hold the guard by itself. Holding unloads nothing:
+rules already in the kernel stay until the next boot. One command each way, and the
+plan says which it will do and why:
+
+```sh
+sudo wickd install --apply --first-guard-on    # on at every boot, and now (after the warning)
+sudo wickd install --apply --first-guard-off   # held; a first guard that runs now is taken out
+```
+
+`--first-guard-off` disables the unit, removes the drop-in, reloads systemd and, last,
+deletes `inet wick_gatekeeper` only when what runs is exactly the first guard (never the
+gatekeeper's own rules, which you kept); it never stops the unit (that unloads nothing).
+Only a first install turns the guard on by itself, when it finds `br-wick`; every later
+run, an upgrade included, leaves a held guard held and names `--first-guard-on`. Not on
 Linux with systemd (a Mac, a Linux without systemd), it says so in one sentence and
 changes nothing. Not yet tried on the board.
 
@@ -250,7 +265,9 @@ Both put back only what you kept, journaled as "wickd at boot"
 `/etc/nftables.conf` that starts with `flush ruleset` wipes NetworkManager's sharing table
 whenever it is reloaded: see the gatekeeper's guide, "At boot").
 
-**From the first boot, wick guards the router.** The first guard runs the
+**From the first boot, wick guards the router**, unless the first guard is held (above):
+then nothing of wick's guards it until you turn the guard on or apply and keep the
+gatekeeper, and the boot's journal says so. The first guard runs the
 gatekeeper's table under its own name, so the gatekeeper adopts it as on, its page
 says "wick's first guard runs", and its plan loads the gatekeeper's own rules (your
 zones, guests, doors, tunnels) in the first guard's place: apply and keep it, and those

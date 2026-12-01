@@ -277,6 +277,11 @@ fn put_back_guard(life: &mut Lifecycle, guard: &Guard, unreadable: Option<&str>)
             Err(why) => format!("{table_file} would not load ({why})"),
         },
     };
+    if first_guard_held(life) {
+        return format!(
+            "{id}: the first guard is held, so it is not loaded although {why}: nothing in systemd starts it at boot (install holds it on a machine with no home bridge br-wick, or the owner turned it off), and wick never loads it in systemd's place. Nothing of wick's guards the router's own doors at this boot; SSH answers from every network as before wick. Turn it on with: sudo wickd install --apply --first-guard-on"
+        );
+    }
     match run(life, &way, &load(first_guard_file)) {
         Ok(_) => format!(
             "{id}: wick's first guard stays, because {why}; only loopback, the home bridge and Tailscale reach the router until the owner applies and keeps the gatekeeper"
@@ -285,6 +290,18 @@ fn put_back_guard(life: &mut Lifecycle, guard: &Guard, unreadable: Option<&str>)
             format!("{id}: {why}, and the first guard could not be loaded again ({failed}); whatever wick-first-guard.service loaded (the first guard or its smaller fallback) still runs, since a load that fails changes nothing")
         }
     }
+}
+
+/// Is the first guard held? It is when nothing in systemd starts it at
+/// boot: neither its unit's `[Install]` link nor NetworkManager's drop-in
+/// that wants it is there (`install::GUARD_STARTERS`). Install leaves both
+/// out on a machine with no home bridge, and `wickd install --first-guard-off`
+/// takes both away. Only root writes those places, so a wickd that was
+/// taken over cannot hold the guard by writing a file of its own; and the
+/// boot then does what systemd does, never loading the guard in its place.
+pub fn first_guard_held(life: &Lifecycle) -> bool {
+    let machine = life.machine();
+    !crate::install::GUARD_STARTERS.iter().any(|path| machine.has(&wick_core::Thing::File(path)))
 }
 
 /// `"without_wicks_firewall": true` and no kept table: the owner's other
