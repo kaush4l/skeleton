@@ -106,6 +106,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         pages,
         wrong_passwords: Mutex::new(Default::default()),
         layout_warnings: Vec::new(),
+        graphs: Mutex::new(Default::default()),
     };
     (web::Data::new(wick), folder)
 }
@@ -359,6 +360,25 @@ fn a_backup_file_comes_back_only_with_the_owners_token_and_only_as_a_plan() {
         let agent =
             call_service(&app, get("/backups/nightly").insert_header(("authorization", format!("Bearer {TOKEN}"))).to_request()).await;
         assert_eq!(agent.status(), StatusCode::SEE_OTHER, "an agent's token never reaches the owner's files");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_live_graphs_are_the_owners_and_reload_themselves() {
+    let (wick, folder) = wick("graphs");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for _ in 0..2 {
+            let answer = call_service(&app, get("/graphs").insert_header(("cookie", cookie.as_str())).to_request()).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+        }
+        let answer = call_service(&app, get("/graphs").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let body = String::from_utf8(actix_web::test::read_body(answer).await.to_vec()).unwrap_or_default();
+        assert!(body.contains("http-equiv=\"refresh\"") && body.contains("wlx020000000a90"), "the uplink graph: {body}");
+        let nobody = call_service(&app, get("/graphs").to_request()).await;
+        assert_eq!(nobody.status(), StatusCode::SEE_OTHER, "to the login page");
     });
     let _ = std::fs::remove_dir_all(folder);
 }

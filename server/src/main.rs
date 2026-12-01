@@ -39,6 +39,7 @@ mod backups;
 mod boot;
 mod cli;
 mod config;
+mod graphs;
 mod guard;
 #[cfg(test)]
 mod handler_tests;
@@ -126,6 +127,9 @@ pub struct Wick {
     /// Why an owner's layout file was skipped at start: every page says so
     /// to the owner until it is fixed and wickd starts again.
     layout_warnings: Vec<String>,
+    /// The live graphs' last readings, kept only while someone watches
+    /// (`graphs.rs`, row 96).
+    graphs: Mutex<graphs::Readings>,
 }
 
 /// One job's turn to look; dropping it ends the turn and wakes the waiters.
@@ -555,6 +559,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         pages,
         wrong_passwords: Mutex::new(pages::WrongPasswords::default()),
         layout_warnings,
+        graphs: Mutex::new(graphs::Readings::default()),
     });
     let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
     let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS), peers);
@@ -608,6 +613,7 @@ fn app(
         .configure(pages::routes)
         .configure(account::routes)
         .configure(backups::routes)
+        .configure(graphs::routes)
         .configure(api::routes)
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))

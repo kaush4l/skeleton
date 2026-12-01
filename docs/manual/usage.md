@@ -115,7 +115,14 @@ only, never per device.
 ## What this page shows
 
 - **Each connection, since it came up**: received and sent, the uplink
-  marked, bridge ports shown with their bridge.
+  marked, bridge ports shown with their bridge, and a link to **live
+  speed** (row 96): wickd's own page `/graphs` draws each connection's
+  speed received and sent over the last three minutes as a picture (SVG),
+  busiest first, and reloads itself every 3 seconds (`<meta
+  http-equiv="refresh">`, no script). Each reload reads `ip -j -s link`
+  once; speed is the difference in bytes x 8 / the seconds between two
+  readings. wickd keeps the last 60 readings in memory only while someone
+  watches, and nothing is written down.
 - **Each device** (when counting): its hardware address, its addresses,
   what it received and sent, busiest first.
 - **Traffic by month**: per connection, newest month first, the uplink

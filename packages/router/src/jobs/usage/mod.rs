@@ -386,6 +386,10 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     links.push(Node::muted(
         "On the uplink, received is what the home downloaded and sent what it uploaded. Counters start at zero when the router starts.",
     ));
+    // wickd's own page (server/src/graphs.rs): no job draws pictures.
+    links.push(Node::Markdown {
+        text: "[Watch each connection's speed live](/graphs) (a graph that reloads itself every few seconds)".into(),
+    });
     links.push(Node::muted(format!("Read from: {}.", seen.source)));
     for note in &seen.notes {
         links.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
