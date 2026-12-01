@@ -28,10 +28,13 @@ by its hardware address.
 ## How it really works
 
 This is a DNS sinkhole. The router's name server (dnsmasq, see Name lookup)
-reads one more hosts file in wick's shared folder,
-`/etc/wick/dnsmasq/hosts.d/blocklist`, and answers each name in it with the
-unspecified addresses: `0.0.0.0` for IPv4 and `::` for IPv6. Both are
-needed, or a device would reach the tracker over IPv6. `0.0.0.0` rather than
+reads two more hosts files in wick's shared folder,
+`/etc/wick/dnsmasq/hosts.d/blocklist` and `blocklist-ipv6` beside it, and
+answers each name in them with the unspecified addresses: `0.0.0.0` for
+IPv4 (the first file) and `::` for IPv6 (the second). Both are needed, or a
+device would reach the tracker over IPv6; two files rather than one keep
+each under wickd's limit for one file (4096 KiB) with the biggest list this
+page offers. `0.0.0.0` rather than
 `127.0.0.1` fails at once and reaches no web server on the device itself
 (StevenBlack's README gives this reason).
 
@@ -104,7 +107,7 @@ fetched again only when the owner, or a schedule the owner approved, asks.
 - Needs: `curl` (`apt install curl`), `nmcli` and `dnsmasq`.
 - Reads: the home profile, `ip -j addr` and `iw dev` (to restart the bridge
   and its access points the first time), wick's shared drop-in, each list's
-  download in `/var/lib/wick-blocklist/`, the blocklist file, its wildcard
+  download in `/var/lib/wick-blocklist/`, the two blocklist files, its wildcard
   drop-in (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`),
   name lookup's DNS over TLS file, when each download was made
   (`stat --format=%Y`) and the router's clock (`date -u`), the running
@@ -129,10 +132,11 @@ project page, and the size of its download):
 | Hagezi Gambling mini | gambling | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/gambling.mini-onlydomains.txt` | wildcard domains | 54,164 names, 931 KiB | GPL-3.0 |
 | Hagezi Encrypted DNS servers (DoH bypass) | encrypted DNS servers | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/doh-onlydomains.txt` | wildcard domains | 3,609 names, about 70 KiB | GPL-3.0 |
 
-Phishing Army alone holds more names than "Most blocked names" allows at
-first (85,000): to use it, raise that and wickd's `answer_limit_kib`
-together (its hosts file is then about 6.9 MB). The lists are never part of
-the program: they are fetched when you choose them.
+Every list here can be chosen on its own with the limits as they ship: the
+biggest, Phishing Army (about 147,000 names), fits "Most blocked names"
+(150,000) and each of its two hosts files (about 3.3 MB) fits wickd's limit
+for one file. Two big lists together need the limits raised. The lists are
+never part of the program: they are fetched when you choose them.
 
 **Looked at and left out** (2026-12-01), so nobody adds them by mistake:
 
@@ -225,8 +229,8 @@ Default: off.
 ### Use Phishing Army (phishing sites)
 
 On: fetch this list of sites that steal passwords and block each name on it
-exactly (the list writes out every name). About 147,000 names: raise "Most
-blocked names" and wickd's `answer_limit_kib` first. Licence: free to use
+exactly (the list writes out every name). About 147,000 names, the biggest
+list here: it fits the limits as they ship, on its own. Licence: free to use
 (its "Usage & licensing" page); its sources keep their own terms. Expert
 note: plain domains, written into the hosts file.
 
@@ -355,14 +359,17 @@ the middle of a download. wickd also reads at most its `answer_limit_kib`
 The most the chosen lists may come to together, as downloaded (before a
 download, as the catalogue says they usually are). wickd reads every chosen
 list to build the blocklist, and what it read stays in its memory while the
-page is open (every page holds a copy). Measured (2026-12-01, release
-build, synthetic lists of the usual sizes): a list of 1.6 MB costs about 8
-to 10 MB of memory, StevenBlack's 2.4 MB about 13 MB; wickd's whole memory
-budget on the board is 20 MB. So the default fits OISD small or Hagezi
-Light with the small lists (Fake, NSFW small, DoH); StevenBlack and Phishing
-Army need it raised, knowing the cost, and the plan is refused with the sum
-until then. A list you turn off has its download removed (low impact), so
-it is not read again. Unit: KiB. Default 2048, range 256 to 65536.
+page is open (every page holds a copy). The default is the same as "Largest
+list download", so every list this page offers can be chosen on its own
+(the biggest, Phishing Army, is about 3,100 KiB). Measured (2026-12-01,
+release build, synthetic lists of the usual sizes): a list of 1.6 MB costs
+about 8 to 10 MB of memory, StevenBlack's 2.4 MB about 14 MB; wickd's whole
+memory budget on the board is 20 MB, so a big list alone already spends
+most of it (holding lists by reference, not in memory, is the planned
+fix). Choosing more than this is refused at this field, which opens
+Advanced details. A list you turn off has its download removed (low
+impact), so it is not read again. Unit: KiB. Default 4096, range 256 to
+65536.
 
 ### Longest a download may take
 
@@ -372,12 +379,13 @@ also applies. Unit: seconds. Default 15, range 5 to 300.
 
 ### Most blocked names
 
-The most names the blocklist file may hold. Each name costs about 47 bytes in
-the file (one IPv4 and one IPv6 answer, eight names to a line), and wickd
-writes at most `answer_limit_kib` (4096 KiB unless changed) per file, so about
-85,000 names fit. One of the lists above fits; two together usually do not.
-To use more, raise this and `answer_limit_kib` in `wickd.json` together. Unit:
-names. Default 85000, range 1000 to 2000000.
+The most names the blocklist may hold. Each name costs about 24 bytes in
+each of its two files (one answers IPv4 questions, one IPv6; eight names to
+a line), and wickd writes at most `answer_limit_kib` (4096 KiB unless
+changed) per file, so about 150,000 names fit. Every list above fits on its
+own; two big ones together usually do not. To use more, raise this and
+`answer_limit_kib` in `wickd.json` together. Unit: names. Default 150000,
+range 1000 to 2000000.
 
 ### Most names in your own lists
 
@@ -412,13 +420,16 @@ The next Apply (when every chosen list is downloaded) reads each download,
 checks every line, and writes one low-impact step:
 
 ```
-# Written by wick-router (blocklist). Each name is answered with nothing; change the lists on the Blocklist page.
-0.0.0.0 ads.example.com mine.example.com tracker.example.net
-:: ads.example.com mine.example.com tracker.example.net
+write /etc/wick/dnsmasq/hosts.d/blocklist
+  # Written by wick-router (blocklist). Each name is answered with nothing; change the lists on the Blocklist page.
+  0.0.0.0 ads.example.com mine.example.com tracker.example.net
+write /etc/wick/dnsmasq/hosts.d/blocklist-ipv6
+  # Written by wick-router (blocklist). ...
+  :: ads.example.com mine.example.com tracker.example.net
 ```
 
 dnsmasq reads the folder by itself, so nobody drops. With no list and no own
-name left, the file is removed. Undo puts the old file back.
+name left, the files are removed. Undo puts the old files back.
 
 The first time a list is used, wick's shared dnsmasq folders are turned on:
 one high-impact step that writes `/etc/NetworkManager/dnsmasq-shared.d/wick.conf`

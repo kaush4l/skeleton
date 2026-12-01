@@ -1,14 +1,17 @@
 //! The one way to run the blocklist today: a hosts file of blocked names in
 //! wick's shared dnsmasq folder, which NetworkManager's dnsmasq reads.
 //!
-//! The file is `/etc/wick/dnsmasq/hosts.d/blocklist`. Each blocked name is
-//! answered with `0.0.0.0` (IPv4) and `::` (IPv6). dnsmasq(8), `--hostsdir`:
+//! The files are `/etc/wick/dnsmasq/hosts.d/blocklist` (`0.0.0.0`, the
+//! IPv4 answer) and `blocklist-ipv6` beside it (`::`, the IPv6 answer):
+//! every blocked name is in both. Two files, not one, so each stays under
+//! wickd's limit for one file (4 MiB) with the biggest list the page offers
+//! (Phishing Army, about 147,000 names; round-4 UI-1). dnsmasq(8), `--hostsdir`:
 //! new or changed files there are read automatically and records of changed
 //! or removed files dropped, so a new list, a name allowed or a list turned
 //! off takes effect without restarting anything: nobody drops.
 //!
 //! A hosts line may hold several names after its address (hosts(5)); this
-//! way writes [`NAMES_PER_LINE`] per line, which keeps a list of 80,000
+//! way writes [`NAMES_PER_LINE`] per line, which keeps a list of 150,000
 //! names under wickd's default limit for one file (4 MiB). To verify on the
 //! board: that dnsmasq 2.90 reads lines of that length in a hosts folder.
 //!
@@ -66,6 +69,8 @@
 //! - the download of a list that is no longer chosen is removed (low
 //!   impact), so wickd does not read it at every look.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
@@ -73,16 +78,24 @@ use super::catalogue::{
     HAGEZI_DOH, HAGEZI_FAKE, HAGEZI_GAMBLING_MINI, HAGEZI_LIGHT, OISD_NSFW_SMALL, OISD_SMALL, PHISHING_ARMY, STEVENBLACK,
 };
 use super::{
-    needed_names, read_list, within, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD, MOST_NAMES,
-    QUERY_LINES, TOP_NAMES,
+    needed_names, read_list, within, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, KEPT_SHOWN, LARGEST_DOWNLOAD,
+    MOST_NAMES, QUERY_LINES, TOP_NAMES,
 };
 use crate::net::DomainName;
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
 use crate::programs::nft::{self, Loaded, NewChain, OwnTable, TableState};
 use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, stat};
 
-/// This job's file in wick's shared hosts folder: names blocked exactly.
+/// This job's file in wick's shared hosts folder: names blocked exactly,
+/// answered `0.0.0.0`.
 const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/blocklist";
+
+/// The same names answered `::`, in a file of their own so each file stays
+/// under wickd's limit for one file.
+const HOSTS6_FILE: &str = "/etc/wick/dnsmasq/hosts.d/blocklist-ipv6";
+
+/// Both hosts files with the address each answers.
+const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
 
 /// This job's drop-in: names blocked with everything under them.
 const WILDCARD_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf";
@@ -186,6 +199,10 @@ pub const WAY: WayAbout = WayAbout {
             Allow::File { path: HOSTS_FILE },
             "writes the blocked names; dnsmasq re-reads them by itself and nobody drops (the router's own needs and your allowed names are never in it)",
         ),
+        Change::low(
+            Allow::File { path: HOSTS6_FILE },
+            "writes the same names for IPv6 questions; dnsmasq re-reads them by itself and nobody drops",
+        ),
         Change::high(
             Allow::File { path: WILDCARD_FILE },
             "writes the names blocked with everything under them (and the diary switch, while counting); dnsmasq reads them when the home network restarts",
@@ -242,13 +259,15 @@ impl Own {
     }
 }
 
-/// What only this way needs: the shared home network, the blocklist file
-/// as it is (only its size and a fingerprint: it can be megabytes), and
+/// What only this way needs: the shared home network, the blocklist files
+/// as they are (only size and a fingerprint: they can be megabytes), and
 /// the DNS-over-TLS server names.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     pub home: SharedHome,
-    pub live: Option<(usize, u64)>,
+    /// Each hosts file as it is (size and fingerprint), in [`HOSTS_FILES`]
+    /// order; `None`: not there.
+    pub live: [Option<(usize, u64)>; 2],
     /// The wildcard drop-in as it is (size and fingerprint).
     pub wildcard_live: Option<(usize, u64)>,
     pub dot_names: Vec<DomainName>,
@@ -272,7 +291,13 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([Look::file(HOSTS_FILE), Look::file(RESOLVED_FILE), Look::file(WILDCARD_FILE), dnsmasq::other_networks_look()]);
+        looks.extend([
+            Look::file(HOSTS_FILE),
+            Look::file(HOSTS6_FILE),
+            Look::file(RESOLVED_FILE),
+            Look::file(WILDCARD_FILE),
+            dnsmasq::other_networks_look(),
+        ]);
         looks.extend(CATALOGUE.iter().map(|list| Look::file(list.download)));
         looks.extend(nft::table_looks(&EXEMPT_TABLE));
         looks.push(date::utc_now());
@@ -302,17 +327,22 @@ impl Way<Blocklist> for DnsmasqHosts {
         }
         seen.files_read = true;
         let mut bytes = 0;
-        match answers.get(&Look::file(HOSTS_FILE)) {
-            Some(Answer::Text(text)) => {
-                facts.live = Some(fingerprint(text));
-                bytes += text.len();
-                seen.blocking = Some(text.lines().filter(|l| l.starts_with("0.0.0.0 ")).map(|l| l.split_whitespace().count() - 1).sum());
+        for (index, (path, _)) in HOSTS_FILES.iter().enumerate() {
+            match answers.get(&Look::file(path)) {
+                Some(Answer::Text(text)) => {
+                    facts.live[index] = Some(fingerprint(text));
+                    bytes += text.len();
+                    if *path == HOSTS_FILE {
+                        seen.blocking =
+                            Some(text.lines().filter(|l| l.starts_with("0.0.0.0 ")).map(|l| l.split_whitespace().count() - 1).sum());
+                    }
+                }
+                Some(Answer::Failed(why)) => {
+                    seen.files_read = false;
+                    seen.notes.push(format!("{path} could not be read: {why}"));
+                }
+                _ => {}
             }
-            Some(Answer::Failed(why)) => {
-                seen.files_read = false;
-                seen.notes.push(format!("{HOSTS_FILE} could not be read: {why}"));
-            }
-            _ => {}
         }
         let mut wildcard_text = None;
         match answers.get(&Look::file(WILDCARD_FILE)) {
@@ -354,18 +384,24 @@ impl Way<Blocklist> for DnsmasqHosts {
             }
             seen.fetched.push((list.id, fetched));
         }
-        let mut kept: Vec<String> = Vec::new();
+        // A set, not a list searched again for every name: a hostile list of
+        // names under a needed one cost 15 s a look (round-4 SEC-2). Only the
+        // first few are kept for the page; the rest are counted.
         let needed_names = needed_names(&facts.dot_names);
-        for (id, fetched) in &seen.fetched {
-            let below = CATALOGUE.iter().any(|l| l.id == *id && l.matches == Matches::AndBelow);
-            for name in fetched.iter().flat_map(|f| f.names.lines()) {
-                let needed = needed_names.iter().any(|n| within(name, n) || (below && within(n, name)));
-                if needed && !kept.iter().any(|k| k == name) {
-                    kept.push(name.to_string());
+        let (kept_count, kept) = {
+            let mut kept: BTreeSet<&str> = BTreeSet::new();
+            for (id, fetched) in &seen.fetched {
+                let below = CATALOGUE.iter().any(|l| l.id == *id && l.matches == Matches::AndBelow);
+                for name in fetched.iter().flat_map(|f| f.names.lines()) {
+                    if needed_names.iter().any(|n| within(name, n) || (below && within(n, name))) {
+                        kept.insert(name);
+                    }
                 }
             }
-        }
+            (kept.len(), kept.into_iter().take(KEPT_SHOWN).map(String::from).collect())
+        };
         seen.kept = kept;
+        seen.kept_count = kept_count;
         seen.turned_away = settings.count_turned_away.then(|| turned_away(settings, answers, wildcard_text));
         facts.exempt_table = nft::see_table(&EXEMPT_TABLE, answers);
         seen.exemptions_running = facts.exempt_table.running();
@@ -450,11 +486,11 @@ impl Way<Blocklist> for DnsmasqHosts {
         }
         let names = blocked(new, seen, &facts.dot_names);
         let below = blocked_below(new, seen, &facts.dot_names);
-        // Built once: the file can be megabytes (round-4 research RQ-H4).
-        let hosts = (!names.is_empty()).then(|| hosts_text(&names));
+        // Built once: the files can be megabytes (round-4 research RQ-H4).
+        let hosts = (!names.is_empty()).then(|| HOSTS_FILES.map(|(_, address)| hosts_text(&names, address)));
         let exact_changes = match &hosts {
-            None => facts.live.is_some(),
-            Some(text) => new.use_downloaded || facts.live != Some(fingerprint(text)),
+            None => facts.live.iter().any(Option::is_some),
+            Some(texts) => new.use_downloaded || facts.live != [Some(fingerprint(&texts[0])), Some(fingerprint(&texts[1]))],
         };
         // Only a real change restarts the home network: "use the downloaded
         // lists" rewrites the exact names (low impact) every time, but never
@@ -472,14 +508,23 @@ impl Way<Blocklist> for DnsmasqHosts {
         }
         match (exact_changes, hosts) {
             (false, _) => {}
-            (true, None) => steps.push(Step::new("Stop blocking the exact names: remove them").run(Command::remove_file(HOSTS_FILE))),
-            (true, Some(text)) => {
+            (true, None) => {
+                let mut step = Step::new("Stop blocking the exact names: remove them");
+                for (index, (path, _)) in HOSTS_FILES.iter().enumerate() {
+                    if facts.live[index].is_some() {
+                        step = step.run(Command::remove_file(path));
+                    }
+                }
+                steps.push(step);
+            }
+            (true, Some([four, six])) => {
                 if !folders_on {
                     steps.push(dnsmasq::turn_on_folders(&facts.home));
                 }
                 steps.push(
                     Step::new(format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", names.len()))
-                        .run(Command::write_file(HOSTS_FILE, text)),
+                        .run(Command::write_file(HOSTS_FILE, four))
+                        .run(Command::write_file(HOSTS6_FILE, six)),
                 );
             }
         }
@@ -515,7 +560,9 @@ fn turned_away(s: &Settings, answers: &Answers, wildcard: Option<&str>) -> Resul
     }
     let below = wildcard.map(dnsmasq_log::local_names).unwrap_or_default();
     match answers.get(&dnsmasq_log::today(query_lines(s))) {
-        Some(Answer::Text(text)) => Ok(dnsmasq_log::turned_away(text, HOSTS_FILE, &below, if s.top_names { TOP_NAMES } else { 0 })),
+        Some(Answer::Text(text)) => {
+            Ok(dnsmasq_log::turned_away(text, &[HOSTS_FILE, HOSTS6_FILE], &below, if s.top_names { TOP_NAMES } else { 0 }))
+        }
         Some(Answer::Failed(why)) => {
             Err(format!("dnsmasq's lines in the journal could not be read (journalctl needs the systemd-journal or adm group): {why}"))
         }
@@ -747,20 +794,19 @@ fn blocked<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) -> Vec
     names
 }
 
-/// The blocklist file: a header, then `0.0.0.0` lines and `::` lines with
-/// [`NAMES_PER_LINE`] names each. Every name came through [`DomainName`].
-fn hosts_text(names: &[&str]) -> String {
+/// One blocklist file: a header, then lines of `address` (`0.0.0.0` or
+/// `::`) with [`NAMES_PER_LINE`] names each. Every name came through
+/// [`DomainName`].
+fn hosts_text(names: &[&str], address: &str) -> String {
     let mut text =
         String::from("# Written by wick-router (blocklist). Each name is answered with nothing; change the lists on the Blocklist page.\n");
-    for address in ["0.0.0.0", "::"] {
-        for chunk in names.chunks(NAMES_PER_LINE) {
-            text.push_str(address);
-            for name in chunk {
-                text.push(' ');
-                text.push_str(name);
-            }
-            text.push('\n');
+    for chunk in names.chunks(NAMES_PER_LINE) {
+        text.push_str(address);
+        for name in chunk {
+            text.push(' ');
+            text.push_str(name);
         }
+        text.push('\n');
     }
     text
 }
@@ -808,16 +854,22 @@ mod tests {
 
     /// The board, with wick's folders on and StevenBlack downloaded
     /// (synthetic answers on top of the recordings).
-    fn downloaded(live: Option<String>) -> Concept {
+    fn downloaded(live: Option<[String; 2]>) -> Concept {
         with_download(STEVENBLACK.into(), live)
     }
 
-    fn with_download(download: String, live: Option<String>) -> Concept {
+    /// Both hosts files as the way writes them for these names.
+    fn both_files(names: &[&str]) -> [String; 2] {
+        HOSTS_FILES.map(|(_, address)| hosts_text(names, address))
+    }
+
+    fn with_download(download: String, live: Option<[String; 2]>) -> Concept {
         let board = Simulated::new();
         let answer = |way: &WayAbout, look: &Look| match look {
             Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
             Look::File { path } if path == "/var/lib/wick-blocklist/stevenblack.download" => Answer::Text(download.clone()),
-            Look::File { path } if path == HOSTS_FILE => live.clone().map_or(Answer::NoSuchFile, Answer::Text),
+            Look::File { path } if path == HOSTS_FILE => live.clone().map_or(Answer::NoSuchFile, |[four, _]| Answer::Text(four)),
+            Look::File { path } if path == HOSTS6_FILE => live.clone().map_or(Answer::NoSuchFile, |[_, six]| Answer::Text(six)),
             _ => board.look(way, look),
         };
         let mut concept = super::super::concept();
@@ -851,7 +903,7 @@ mod tests {
 
     #[test]
     fn choosing_a_list_first_fetches_it_with_fixed_options_at_low_impact() {
-        let proposal = propose(&adopted(), &[("list_stevenblack", "on"), ("most_list_text_kib", "4096")]);
+        let proposal = propose(&adopted(), &[("list_stevenblack", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -860,7 +912,7 @@ mod tests {
         );
         assert_eq!(step.undo[0].shown(), "remove /var/lib/wick-blocklist/stevenblack.download");
         assert_eq!(proposal.plan().steps.len(), 1, "the list is used with the next Apply, once it was read and checked");
-        assert_eq!(step.impact(), Impact::Low, "the fetch itself (raising a parameter is rated high on its own)");
+        assert_eq!(step.impact(), Impact::Low, "the fetch itself");
         let small = propose(&adopted(), &[("list_oisd_small", "on")]);
         assert!(small.is_ready() && small.impact() == Impact::Low, "a list that fits the default is low impact: {:?}", small.problems());
     }
@@ -872,11 +924,11 @@ mod tests {
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(proposal.plan().steps.len(), 1, "the folders are on already");
         let file = proposal.plan().steps[0].commands[0].shown();
+        let six = proposal.plan().steps[0].commands[1].shown();
+        assert!(file.contains("\n0.0.0.0 ads.example.com mine.example.com tracker.example.net\n"), "{file}");
         assert!(
-            file.contains(
-                "\n0.0.0.0 ads.example.com mine.example.com tracker.example.net\n:: ads.example.com mine.example.com tracker.example.net\n"
-            ),
-            "{file}"
+            six.starts_with(&format!("write {HOSTS6_FILE}")) && six.contains("\n:: ads.example.com mine.example.com tracker.example.net\n"),
+            "{six}"
         );
         assert!(
             !file.contains("ntp.ubuntu.com") && !file.contains("cdn.ads.example.org"),
@@ -959,24 +1011,25 @@ mod tests {
 
     #[test]
     fn using_the_same_lists_again_runs_nothing() {
-        let live = hosts_text(&["ads.example.com", "cdn.ads.example.org", "tracker.example.net"]);
+        let live = both_files(&["ads.example.com", "cdn.ads.example.org", "tracker.example.net"]);
         let proposal = propose(&downloaded(Some(live)), &[("list_stevenblack", "on")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty(), "{:?}", proposal.plan());
     }
 
     #[test]
     fn fetch_now_downloads_again_and_turning_every_list_off_removes_the_file() {
-        let concept = downloaded(Some("# x\n0.0.0.0 ads.example.com\n".into()));
+        let concept = downloaded(Some(both_files(&["ads.example.com"])));
         let proposal = propose(&concept, &[("list_stevenblack", "on"), ("fetch_now", "on")]);
         assert!(proposal.plan().steps[0].commands[0].shown().starts_with("curl --disable"));
         assert!(!proposal.settings().contains("fetch_now"), "the request is never stored");
         let off = propose(&concept, &[("list_stevenblack", "off")]);
-        assert_eq!(off.plan().steps[0].commands[0].shown(), format!("remove {HOSTS_FILE}"));
+        let removed: Vec<String> = off.plan().steps[0].commands.iter().map(Command::shown).collect();
+        assert_eq!(removed, [format!("remove {HOSTS_FILE}"), format!("remove {HOSTS6_FILE}")]);
     }
 
     #[test]
     fn using_the_downloaded_lists_writes_the_file_even_when_it_looks_the_same() {
-        let live = hosts_text(&["ads.example.com", "cdn.ads.example.org", "tracker.example.net"]);
+        let live = both_files(&["ads.example.com", "cdn.ads.example.org", "tracker.example.net"]);
         let concept = downloaded(Some(live));
         let proposal = propose(&concept, &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
@@ -1020,21 +1073,87 @@ mod tests {
     fn the_file_packs_names_and_reads_like_hosts() {
         let names: Vec<String> = (0..9).map(|i| format!("n{i}.example.com")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let text = hosts_text(&names);
-        let entries = dnsmasq::parse_hosts(&text);
-        assert_eq!(entries.len(), 4, "two lines for each address");
-        assert_eq!(entries.iter().map(|(_, n)| n.len()).sum::<usize>(), 18);
+        for (_, address) in HOSTS_FILES {
+            let entries = dnsmasq::parse_hosts(&hosts_text(&names, address));
+            assert_eq!(entries.len(), 2, "eight names on the first line, one on the second");
+            assert_eq!(entries.iter().map(|(_, n)| n.len()).sum::<usize>(), 9);
+        }
     }
 
     #[test]
     fn every_catalogue_lists_download_is_declared_word_for_word() {
         for list in CATALOGUE {
-            let proposal = propose(&adopted(), &[(list.key, "on"), ("most_list_text_kib", "4096")]);
+            let proposal = propose(&adopted(), &[(list.key, "on")]);
             assert!(proposal.is_ready(), "{}: {:?}", list.id, proposal.problems());
             let shown = proposal.plan().steps[0].commands[0].shown();
             assert!(shown.ends_with(&format!("--output {} {}", list.download, list.url)), "{shown}");
             assert_eq!(proposal.plan().steps[0].impact(), Impact::Low, "{}", list.id);
         }
+    }
+
+    /// A download in the list's own format, with its usual number of names
+    /// at its usual length (synthetic: no list is fetched in a test).
+    fn usual_download(list: &crate::jobs::blocklist::List) -> String {
+        let names = list.typical_names as usize;
+        let prefix = if list.id == "stevenblack" { "0.0.0.0 " } else { "" };
+        let line = (list.typical_kib as usize * 1024 / names).saturating_sub(prefix.len() + 1);
+        (0..names)
+            .map(|i| {
+                let head = format!("n{i}.");
+                let pad = "x".repeat(line.saturating_sub(head.len() + ".example".len()).clamp(1, 60));
+                format!("{prefix}{head}{pad}.example\n")
+            })
+            .collect()
+    }
+
+    /// Round-4 UI-1: with the shipped defaults, every list the page offers
+    /// can be chosen on its own: it is fetched, and once fetched at its usual
+    /// size it is used, with every file under wickd's limit for one file.
+    #[test]
+    fn with_the_defaults_every_offered_list_alone_is_fetched_and_then_used() {
+        let limit = crate::machine::bytes_from_kib(crate::machine::ANSWER_LIMIT.default);
+        for list in CATALOGUE {
+            let fetch = propose(&adopted(), &[(list.key, "on")]);
+            assert!(fetch.is_ready(), "{}: {:?}", list.id, fetch.problems());
+            let download = usual_download(list);
+            let board = Simulated::new();
+            let answer = |way: &WayAbout, look: &Look| match look {
+                Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+                Look::File { path } if path == list.download => Answer::Text(download.clone()),
+                _ => board.look(way, look),
+            };
+            let mut concept = super::super::concept();
+            concept.probe(&|thing| board.has(thing));
+            concept.adopt(&mut { answer });
+            concept.look(&mut { answer });
+            let used = propose(&concept, &[(list.key, "on")]);
+            assert!(used.is_ready() && !used.plan().is_empty(), "{}: {:?}", list.id, used.problems());
+            for command in used.plan().steps.iter().flat_map(|s| &s.commands) {
+                if let Command::WriteFile { path, content, .. } = command {
+                    assert!(content.len() <= limit, "{}: {path} is {} bytes", list.id, content.len());
+                }
+            }
+        }
+    }
+
+    /// Round-4 SEC-2: a list full of names under one the router needs is
+    /// read in time that grows with its length, not its square, and only a
+    /// few of those names are kept.
+    #[test]
+    fn a_list_full_of_names_the_router_needs_is_read_quickly_and_keeps_only_a_few() {
+        let hostile: String = (0..200_000).map(|i| format!("0.0.0.0 h{i}.tailscale.com\n")).collect();
+        let mut answers = Answers::default();
+        answers.insert(Look::file(super::super::catalogue::STEVENBLACK.download), Answer::Text(hostile));
+        let started = std::time::Instant::now();
+        let (seen, _) = DnsmasqHosts.see(&Settings::default(), &Own::default(), &answers);
+        let took = started.elapsed();
+        // About 1 s in a debug build on the M4 Max, most of it reading the
+        // list; before, 15 s in a release build. The bound leaves room for
+        // a slower machine, not for a square.
+        assert!(took < std::time::Duration::from_secs(3), "one look took {took:?}");
+        assert_eq!((seen.kept.len(), seen.kept_count), (KEPT_SHOWN, 200_000));
+        let page = super::super::draw_page(&Settings::default(), &seen).labels().join("\n");
+        assert!(page.contains(", and 199980 more."), "{}", page.lines().find(|l| l.contains("Kept reachable")).unwrap_or_default());
     }
 
     /// The board with counting on: the wildcard drop-in already holds the

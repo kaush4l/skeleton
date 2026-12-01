@@ -118,9 +118,9 @@ pub const LARGEST_DOWNLOAD: Parameter = Parameter {
 pub const MOST_LIST_TEXT: Parameter = Parameter {
     key: "most_list_text_kib",
     label: "Most list text held",
-    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory, and wickd's whole budget is 20 MB. So the default fits OISD small or Hagezi Light with the small lists; StevenBlack (2.4 MB) and Phishing Army (3.1 MB) need it raised, knowing the cost. A list you turn off has its download removed.",
+    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory and StevenBlack about 14 MB, while wickd's whole budget is 20 MB. Raise it for several big lists only knowing that cost. A list you turn off has its download removed.",
     unit: "KiB",
-    default: 2048,
+    default: 4096,
     min: 256,
     max: 65_536,
 };
@@ -138,9 +138,9 @@ pub const FETCH_TIME: Parameter = Parameter {
 pub const MOST_NAMES: Parameter = Parameter {
     key: "most_blocked_names",
     label: "Most blocked names",
-    help: "The most names the blocked list may hold. Each name costs about 47 bytes in the file dnsmasq reads (an IPv4 and an IPv6 answer), and wickd writes at most answer_limit_kib (4096 KiB unless changed) per file, so about 85,000 names fit; raise both together.",
+    help: "The most names the blocked list may hold. Each name costs about 24 bytes in each of the two files dnsmasq reads (one answers IPv4 questions, one IPv6), and wickd writes at most answer_limit_kib (4096 KiB unless changed) per file, so about 150,000 names fit: every list this page offers, on its own. Raise both together.",
     unit: "names",
-    default: 85_000,
+    default: 150_000,
     min: 1_000,
     max: 2_000_000,
 };
@@ -168,6 +168,10 @@ pub const QUERY_LINES: Parameter = Parameter {
 
 /// How many of the names turned away most the page shows.
 pub const TOP_NAMES: usize = 10;
+
+/// How many of the listed names the router keeps reachable the page names;
+/// the rest are counted (a list can hold thousands, round-4 SEC-2).
+pub const KEPT_SHOWN: usize = 20;
 
 /// Names the router itself needs, never blocked, with everything under
 /// them: its time servers and update servers (Ubuntu's), the connectivity
@@ -288,8 +292,9 @@ pub struct Seen {
     /// Each catalogue list's download, by id (`None`: not fetched).
     pub fetched: Vec<(&'static str, Option<Fetched>)>,
     /// Names the lists hold that are kept reachable because the router
-    /// needs them.
+    /// needs them: the first [`KEPT_SHOWN`] in order, and how many in all.
     pub kept: Vec<String>,
+    pub kept_count: usize,
     /// The blocklist's own files could be read: only then does "no list is
     /// in use" mean anything (round-2 board, BD-05).
     pub files_read: bool,
@@ -560,7 +565,9 @@ fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
         s.chosen().map(|list| seen.fetched(list.id).map_or(u64::from(list.typical_kib), |f| (f.bytes as u64).div_ceil(1024))).sum();
     let most = s.tuning.get(&MOST_LIST_TEXT);
     if kib as i64 > most {
-        return vec![Problem::general(format!(
+        // Said at the limit's own field, which opens Advanced details
+        // (round-4 UI-1).
+        return vec![Problem::about(MOST_LIST_TEXT.key, format!(
             "The chosen lists come to about {kib} KiB of text, more than wickd may hold while it builds the blocklist ({most} KiB, Most list text held): its whole memory budget is 20 MB. Choose fewer or smaller lists, or raise that limit knowing the cost."
         ))];
     }
@@ -793,7 +800,9 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     ));
     lists.push(Node::link("Schedules", Action::open("schedules")));
     if !seen.kept.is_empty() {
-        lists.push(Node::muted(format!("Kept reachable because the router needs them: {}.", seen.kept.join(", "))));
+        let more = seen.kept_count.saturating_sub(seen.kept.len());
+        let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+        lists.push(Node::muted(format!("Kept reachable because the router needs them: {}{more}.", seen.kept.join(", "))));
     }
     lists.push(Node::anchor("allow"));
     lists.push(Node::anchor("block"));
@@ -1045,14 +1054,14 @@ mod tests {
     fn the_chosen_lists_text_must_fit_what_wickd_may_hold() {
         let choose = |ids: &[&str]| Settings { lists: ids.iter().map(|id| ListChoice(id.to_string())).collect(), ..Settings::default() };
         let seen = Seen::default();
-        assert!(check_text_held(&choose(&["hagezi-light", "hagezi-fake", "hagezi-doh"]), &seen).is_empty(), "about 1,854 KiB fits 2,048");
-        let big = check_text_held(&choose(&["stevenblack"]), &seen);
-        assert!(big.iter().any(|p| p.says.contains("about 2403 KiB")), "{big:?}");
-        let mut raised = choose(&["stevenblack"]);
-        raised.tuning.apply(&changes(&[("most_list_text_kib", "4096")]), ABOUT.parameters);
+        assert!(check_text_held(&choose(&["hagezi-light", "hagezi-fake", "hagezi-doh"]), &seen).is_empty(), "about 1,854 KiB fits 4,096");
+        let big = check_text_held(&choose(&["stevenblack", "phishing-army"]), &seen);
+        assert!(big.iter().any(|p| p.says.contains("about 5526 KiB") && p.setting.as_deref() == Some("most_list_text_kib")), "{big:?}");
+        let mut raised = choose(&["stevenblack", "phishing-army"]);
+        raised.tuning.apply(&changes(&[("most_list_text_kib", "8192")]), ABOUT.parameters);
         assert!(check_text_held(&raised, &seen).is_empty(), "the owner may raise it, knowing the cost");
         let fetched = Seen { fetched: vec![("stevenblack", Some(Fetched { bytes: 10 * 1024, ..Fetched::default() }))], ..Seen::default() };
-        assert!(check_text_held(&choose(&["stevenblack", "hagezi-light"]), &fetched).is_empty(), "a download counts at its real size");
+        assert!(check_text_held(&choose(&["stevenblack", "phishing-army"]), &fetched).is_empty(), "a download counts at its real size");
     }
 
     fn changes(typed: &[(&str, &str)]) -> Changes {
