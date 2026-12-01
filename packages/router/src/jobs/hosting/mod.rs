@@ -197,6 +197,12 @@ pub struct Seen {
     pub behind_another_router: bool,
     /// A mesh VPN (Tailscale) interface with an address.
     pub mesh_vpn: Option<String>,
+    /// WireGuard tunnels with an address (`wg0, 10.8.0.1`), as the tunnel
+    /// job leaves them on the machine.
+    pub wireguard: Vec<String>,
+    /// The doors door forwarding opened (its table's file, A23): their
+    /// names. `None`: it has written no table.
+    pub doors: Option<Vec<String>>,
     /// The provider's last answer, cleaned and cut short.
     pub provider_said: Option<String>,
     pub source: String,
@@ -253,7 +259,7 @@ impl Job for Hosting {
             Field::new(
                 "update_now",
                 "Send an update now",
-                "dynamic DNS update (until schedules exist)",
+                "dynamic DNS update (one request; a schedule can repeat it)",
                 "Tells the provider your home's address in this plan.",
                 FieldKind::Toggle,
                 "off",
@@ -395,33 +401,53 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::anchor("public-name"),
         Node::heading("Public name"),
         public,
-        Node::row(vec![
-            Node::badge("needs schedules", Status::Neutral),
-            Node::body("Updating the name by itself when your address changes needs the schedules job, which is not built yet. Until then, tick \"Send an update now\" and apply."),
-        ]),
+        Node::body("To keep the name up to date by itself, give the Schedules page a line like \"ddns daily 06:00 hosting update_now=on\": each run sends one update, the same plan every time."),
+        Node::link("Schedules", Action::open("schedules")),
     ];
     let address = match (seen.uplink_address, seen.behind_another_router) {
         (Some(a), true) => format!("The uplink's address {a} is private: another router shares one internet address, so a door from outside cannot reach you here (double NAT)."),
         (Some(a), false) => format!("The uplink's address {a} is public: a door from outside could reach a device at home."),
         (None, _) => "The uplink's address could not be read.".to_string(),
     };
-    let tunnel = match &seen.mesh_vpn {
-        Some(vpn) => format!("A mesh VPN is running ({vpn}): your own devices can reach home through it, with no door open."),
-        None => "needs tunnel: the tunnel job is not built yet.".to_string(),
+    let mut tunnels: Vec<String> = seen.mesh_vpn.iter().cloned().collect();
+    tunnels.extend(seen.wireguard.iter().cloned());
+    let tunnel = if tunnels.is_empty() {
+        "No tunnel is running: the Tunnel page makes one (WireGuard or Tailscale).".to_string()
+    } else {
+        format!("Running: {}. Your own devices reach home through it, with no door open.", tunnels.join("; "))
+    };
+    let (door_badge, door_says) = match (&seen.doors, seen.behind_another_router) {
+        (Some(doors), true) if !doors.is_empty() => (
+            Node::badge("cannot work here", Status::Warning),
+            format!(
+                "Door forwarding has {} open ({}), but another router in front takes the knocks first (double NAT): they never arrive.",
+                doors.len(),
+                doors.join(", ")
+            ),
+        ),
+        (Some(doors), false) if !doors.is_empty() => (
+            Node::badge("open", Status::Warning),
+            format!(
+                "Door forwarding has {} open ({}): anyone on the internet can knock there; scanners will.",
+                doors.len(),
+                doors.join(", ")
+            ),
+        ),
+        (_, true) => (
+            Node::badge("cannot work here", Status::Neutral),
+            "None open, and none could work: another router in front shares one internet address (double NAT).".to_string(),
+        ),
+        _ => (
+            Node::badge("none open", Status::Neutral),
+            "None open. Door forwarding opens one; anyone on the internet can then knock, and scanners will.".to_string(),
+        ),
     };
     let rows = vec![
-        vec![
-            Node::body("A door open to everyone"),
-            Node::muted("port forwarding (DNAT)"),
-            Node::badge("needs door forwarding", Status::Neutral),
-            Node::body(
-                "Anyone on the internet can knock; scanners will. Needs a public address and the door forwarding job (not built yet).",
-            ),
-        ],
+        vec![Node::body("A door open to everyone"), Node::muted("port forwarding (DNAT)"), door_badge, Node::body(door_says)],
         vec![
             Node::body("A private tunnel"),
             Node::muted("VPN (WireGuard, Tailscale)"),
-            if seen.mesh_vpn.is_some() { Node::badge("running", Status::Ok) } else { Node::badge("needs tunnel", Status::Neutral) },
+            if tunnels.is_empty() { Node::badge("none running", Status::Neutral) } else { Node::badge("running", Status::Ok) },
             Node::body(format!("Only your own devices get in. {tunnel}")),
         ],
     ];
@@ -432,6 +458,14 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("what it costs", "trade-off"),
     ];
     let mut outside = vec![Node::heading("Reach from outside"), Node::body(address), Node::Table { columns, rows }];
+    let no_door_works = seen.behind_another_router || seen.doors.as_ref().is_none_or(Vec::is_empty);
+    if no_door_works && !tunnels.is_empty() {
+        outside.push(Node::body("Here, the tunnel is the way in: it works behind another router, and only your own devices can use it."));
+    }
+    outside.push(Node::row(vec![
+        Node::link("Door forwarding", Action::open("door-forwarding")),
+        Node::link("Tunnel", Action::open("tunnel")),
+    ]));
     outside.push(Node::muted("This page never opens a door, and never publishes the router's own settings page."));
     let mut facts = vec![Node::muted(format!("Read from: {}.", seen.source))];
     for note in &seen.notes {

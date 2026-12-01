@@ -49,7 +49,8 @@ provider learns your address.
   `iw dev`, wick's shared drop-in, its own hosts file and curl file, name
   lookup's hosts file and drop-in (to use its domain and never take a name it
   gives; jobs meet on the machine, never in each other's settings), the
-  provider's last answer and `/etc/hostname`.
+  provider's last answer, `/etc/hostname`, and door forwarding's table file
+  `/etc/wick/nftables/wick_doors.nft` (which doors are open).
 - Its own setting: the home profile's name (`wick-lan`), in `hosting.json`
   under `way_settings`.
 
@@ -66,13 +67,19 @@ Providers:
   (`http://photos.home.arpa:8080/`) and its device and door. (There is no
   outside link here: the address works only at home.)
 - **Public name**: the name, who keeps it (the token is never shown), and
-  the provider's last answer. "needs schedules": updating by itself when the
-  address changes needs the schedules job, which is not built yet.
+  the provider's last answer, and how to keep it up to date by itself: a
+  Schedules line such as `ddns daily 06:00 hosting update_now=on` (each run
+  sends one update; the plan has the same shape every time, so you approve
+  it once).
 - **Reach from outside**: the uplink's own address (on the board,
   192.168.10.212, a private one: the hotel's router is in front, so a door
-  cannot work), and a comparison: a door open to everyone ("needs door
-  forwarding", not built yet) and a private tunnel (on the board, Tailscale
-  is running on `tailscale0`; otherwise "needs tunnel").
+  cannot work), and a comparison read from the machine (architecture A23):
+  a door open to everyone, from the doors door forwarding has open (the
+  comments in its table file, `/etc/wick/nftables/wick_doors.nft`), said
+  "cannot work here" behind another router; and a private tunnel, from the
+  interfaces the Tunnel page runs (`tailscale0` on the board, and any
+  WireGuard `wg*`). When doors cannot work or none is open and a tunnel
+  runs, the page says the tunnel is the way in.
 
 ## Settings
 
@@ -110,8 +117,8 @@ kept in a 0600 file, never on a command line).
 ### Send an update now
 
 On: this plan tells the provider your home's address. It is a request, not a
-setting: it is never stored. Expert note: dynamic DNS update (until schedules
-exist).
+setting: it is never stored. A Schedules line can repeat it. Expert note:
+dynamic DNS update (one request; a schedule can repeat it).
 
 ### Most services
 

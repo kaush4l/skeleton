@@ -63,12 +63,20 @@ of its own, `/etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf`:
 enable-ra
 dhcp-range=::,constructor:br-wick,ra-only,64,2700
 ra-param=br-wick,600,0
+listen-address=fd4a:7f13:c290::1
+dhcp-option=option6:dns-server,[fd4a:7f13:c290::1]
 ```
 
 `constructor:br-wick` takes the prefix from the bridge's own address,
 `ra-only` means devices make their own addresses, 2700 is the lifetime in
 seconds, and `ra-param` sets one announcement every 600 s with a router
 lifetime of 0.
+
+The last two lines make name lookup work over IPv6 too, in step with IPv4:
+NetworkManager starts dnsmasq listening on the bridge's IPv4 address only,
+so `listen-address` adds the router's IPv6 address, and the announcements
+name it as the devices' name server (RDNSS, RFC 8106). The Name lookup page
+shows both addresses.
 
 - Needs: `nmcli` (`apt install network-manager`) and `dnsmasq`
   (`apt install dnsmasq-base`).

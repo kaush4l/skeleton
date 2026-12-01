@@ -163,6 +163,9 @@ pub struct SharedHome {
     pub home: Option<Cidr>,
     /// Access points that are ports of the bridge (restarted with it).
     pub access_points: Vec<String>,
+    /// The router's IPv6 addresses on the bridge that devices can use
+    /// (unique local or global; link-local left out), from `ip -j addr`.
+    pub home_v6: Vec<std::net::Ipv6Addr>,
     /// The drop-in as it is now (`None`: there is none).
     pub drop_in: Option<String>,
     /// What could not be read.
@@ -224,6 +227,10 @@ pub fn see_shared_home(answers: &Answers, profile: &str) -> SharedHome {
     }
     let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
     let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
+    if let Some(bridge) = interfaces.iter().find(|i| Some(&i.ifname) == home.bridge.as_ref()) {
+        let v6 = bridge.addr_info.iter().filter(|a| a.family == "inet6").filter_map(|a| a.local.parse::<std::net::Ipv6Addr>().ok());
+        home.home_v6 = v6.filter(|a| (a.segments()[0] & 0xffc0) != 0xfe80).collect();
+    }
     home.access_points = radios
         .iter()
         .filter(|r| r.is_access_point())

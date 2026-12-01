@@ -531,7 +531,13 @@ pub fn see_dnsmasq(answers: &Answers, profile: &str) -> (Seen, DnsmasqFacts) {
     let home = dnsmasq::see_shared_home(answers, profile);
     let mut seen = Seen { notes: home.notes.clone(), ..Seen::default() };
     if let (Some(bridge), Some(cidr)) = (&home.bridge, home.home) {
-        seen.answers_on = Some(format!("{} on {bridge} (the home network only)", cidr.address));
+        let v6: Vec<String> = home.home_v6.iter().map(ToString::to_string).collect();
+        let also = if v6.is_empty() {
+            " (no IPv6 address there: the Next-generation addresses page gives one)".to_string()
+        } else {
+            format!(" and {} (IPv6, announced to devices by the Next-generation addresses page)", v6.join(", "))
+        };
+        seen.answers_on = Some(format!("{} on {bridge}{also}; the home network only", cidr.address));
     }
     let mut file = |path: &str| match answers.get(&Look::file(path)) {
         Some(Answer::Text(text)) => Some(text.clone()),

@@ -31,7 +31,10 @@
 //! doors); hairpinning, or NAT loopback (RFC 4787 REQ-9, RFC 5382 REQ-8):
 //! reaching a forwarded door from home by the router's outside address,
 //! which needs DNAT and SNAT together. IPv4 only: IPv6 has no NAT; its doors
-//! are firewall pinholes, which need the next-generation addresses job.
+//! are firewall pinholes. Whether they could matter is read from the
+//! machine, as the next-generation addresses job leaves it (A23): an IPv6
+//! road to the internet, and global IPv6 addresses at home. On the board
+//! there are neither, and the page says so.
 
 pub mod nftables;
 
@@ -117,6 +120,10 @@ pub struct Seen {
     pub uplinks_now: Vec<String>,
     /// The uplinks' IPv4 addresses.
     pub uplink_addresses: Vec<Ipv4Addr>,
+    /// There is an IPv6 road to the internet (a default route, `ip -6`).
+    pub ipv6_upstream: bool,
+    /// Global (internet-reachable) IPv6 addresses on the router's home side.
+    pub ipv6_home_global: bool,
     /// The router's IPv4 networks other than the uplink, with their
     /// connection: where a door may lead.
     pub inside: Vec<(Cidr, String)>,
@@ -347,6 +354,16 @@ pub fn warnings(s: &Settings) -> Vec<String> {
     said
 }
 
+/// What a door for an IPv6 device would need, from what the machine shows
+/// (the Next-generation addresses page leaves it there).
+fn ipv6_doors(seen: &Seen) -> String {
+    match (seen.ipv6_upstream, seen.ipv6_home_global) {
+        (false, _) => "Doors for IPv6 devices: the uplink has no IPv6 road to the internet now (Next-generation addresses shows why), so nothing from outside can knock on an IPv6 device. When it has, each door is a firewall opening for one device's own IPv6 address (no NAT), which is not written yet; until then the gatekeeper turns every IPv6 knock away.".into(),
+        (true, false) => "Doors for IPv6 devices: the uplink has IPv6, but home devices have only local IPv6 addresses (fd00::/8), which the internet cannot reach. Nothing to open.".into(),
+        (true, true) => "Doors for IPv6 devices: home devices have internet IPv6 addresses. A door for one is a firewall opening for its own address (no NAT), which this page does not write yet; the gatekeeper turns every new IPv6 knock away meanwhile.".into(),
+    }
+}
+
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut reach = vec![Node::heading("Can the internet knock here?")];
     if seen.behind_another_nat() {
@@ -428,7 +445,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::body(
             "Apps opening doors by themselves (UPnP IGD, NAT-PMP, PCP): not planned. Anything on the home network, malware included, could open a door to itself, with no password and nobody asked.",
         ),
-        Node::body("Doors for IPv6 devices (firewall pinholes): needs the next-generation addresses job (IPv6 has no NAT; its doors are firewall openings)."),
+        Node::body(ipv6_doors(seen)),
         Node::body("Port triggering: not planned; it opens doors for whichever home device sent the trigger."),
     ];
     Node::column(vec![Node::card(reach), Node::card(doors), Node::card(table), Node::card(not_planned)])

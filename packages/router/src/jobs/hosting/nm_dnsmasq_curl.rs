@@ -57,6 +57,10 @@ const ANSWER_SHOWN: usize = 80;
 /// The mesh VPN interface on the board (Tailscale).
 const MESH_VPN: &str = "tailscale0";
 
+/// The file door forwarding writes its table to (A22, A23): its rules say
+/// which doors are open, by their comments (`door <name>`).
+const DOORS_FILE: &str = "/etc/wick/nftables/wick_doors.nft";
+
 pub const WAY: WayAbout = WayAbout {
     job: "hosting",
     id: "nm-dnsmasq-curl",
@@ -70,6 +74,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_DROP_IN,
         Allow::File { path: NAME_LOOKUP_HOSTS },
         Allow::File { path: NAME_LOOKUP_DROP_IN },
+        Allow::File { path: DOORS_FILE },
         Allow::File { path: ANSWER },
         Allow::File { path: "/etc/hostname" },
     ],
@@ -160,7 +165,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
         looks.extend(
-            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, ANSWER, "/etc/hostname"]
+            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, ANSWER, "/etc/hostname", DOORS_FILE]
                 .into_iter()
                 .map(Look::file)
                 .chain([ip::routes_v4()]),
@@ -290,6 +295,19 @@ fn uplink(answers: &Answers, seen: &mut Seen) {
         seen.behind_another_router = seen.uplink_address.is_some_and(crate::address_plan::is_behind_another_nat);
     }
     seen.mesh_vpn = inet(MESH_VPN).map(|a| format!("{MESH_VPN}, {a}"));
+    seen.wireguard = interfaces
+        .iter()
+        .filter(|i| i.ifname.starts_with("wg"))
+        .filter_map(|i| inet(&i.ifname).map(|a| format!("{}, {a}", i.ifname)))
+        .collect();
+    seen.doors = answers.text(&Look::file(DOORS_FILE)).map(|text| {
+        let mut names: Vec<String> = crate::programs::nft::comments_in(text)
+            .into_iter()
+            .filter_map(|c| c.strip_prefix("door ").map(|rest| rest.split(',').next().unwrap_or(rest).to_string()))
+            .collect();
+        names.dedup();
+        names
+    });
 }
 
 /// The hosts file: a header, then for each service its comment line and
@@ -421,7 +439,8 @@ mod tests {
         let text = folders_on().page().labels().join("\n");
         assert!(text.contains("192.168.10.212 is private") && text.contains("double NAT"));
         assert!(text.contains("tailscale0, 100.64.0.10"));
-        assert!(text.contains("needs door forwarding") && text.contains("needs schedules"));
+        assert!(text.contains("None open, and none could work") && text.contains("Running: tailscale0, 100.64.0.10"));
+        assert!(text.contains("the tunnel is the way in") && text.contains("hosting update_now=on"));
     }
 
     #[test]

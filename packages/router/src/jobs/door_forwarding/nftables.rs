@@ -128,6 +128,13 @@ impl Way<DoorForwarding> for Nftables {
             }
         }
         seen.uplinks_now = ip::uplinks(&routes);
+        seen.ipv6_upstream = routes.iter().any(|r| r.ipv6 && r.is_internet_road());
+        seen.ipv6_home_global = interfaces
+            .iter()
+            .filter(|i| !seen.uplinks_now.contains(&i.ifname) && i.ifname != "lo")
+            .flat_map(|i| &i.addr_info)
+            .filter_map(|a| a.local.parse::<std::net::Ipv6Addr>().ok())
+            .any(|a| (a.segments()[0] & 0xe000) == 0x2000);
         seen.own_addresses = own_addresses(&interfaces);
         for (net, dev) in ipv4_networks(&interfaces) {
             match net.address {
@@ -323,6 +330,12 @@ mod tests {
             _ => None,
         });
         written.unwrap_or_default()
+    }
+
+    #[test]
+    fn the_board_has_no_ipv6_road_so_the_page_says_no_ipv6_door_can_matter() {
+        let page = concept(true).page().labels().join("\n");
+        assert!(page.contains("the uplink has no IPv6 road to the internet now"), "{page}");
     }
 
     #[test]

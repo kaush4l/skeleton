@@ -131,14 +131,27 @@ fn ipv6_now(fields: &BTreeMap<String, String>) -> Option<(String, Vec<Prefix>)> 
 fn announcement(bridge: &str, s: &Settings) -> String {
     let lifetime = s.tuning.get(&ADDRESS_LIFETIME);
     let every = s.tuning.get(&ANNOUNCE_EVERY);
-    format!(
+    let mut text = format!(
         "# Written by wick-router (next-generation addresses). NetworkManager's dnsmasq reads it when the home network starts.\n\
          # Announce the home network's local prefix; devices make their own addresses from it (SLAAC, RFC 4862).\n\
          enable-ra\n\
          dhcp-range=::,constructor:{bridge},ra-only,64,{lifetime}\n\
          # Router lifetime 0: \"I am not a road to the internet\" (RFC 7084 G-4, L-4). One announcement every {every} s.\n\
          ra-param={bridge},{every},0\n"
-    )
+    );
+    // Name lookup over IPv6: NetworkManager starts dnsmasq listening on the
+    // bridge's IPv4 address only, so it is told to answer on the router's
+    // IPv6 address too, and to announce that address as the name server
+    // (RDNSS, RFC 8106), keeping IPv4 and IPv6 name lookups in step.
+    if let Some(router) = s.local_prefix.and_then(|p| p.router()) {
+        let address = router.address();
+        text.push_str(&format!(
+            "# Answer name lookups over IPv6 too, at the router's own address, and announce it as the name server (RDNSS, RFC 8106).\n\
+             listen-address={address}\n\
+             dhcp-option=option6:dns-server,[{address}]\n"
+        ));
+    }
+    text
 }
 
 impl Way<Ipv6> for NmDnsmasq {
@@ -325,6 +338,14 @@ mod tests {
     }
 
     #[test]
+    fn with_a_local_prefix_names_are_answered_and_announced_over_ipv6_too() {
+        let proposal = propose(&adopted(), &[("enabled", "on")]);
+        let file = proposal.plan().steps[0].commands[0].shown();
+        assert!(file.contains("\nlisten-address=fd4a:7f13:c290::1\n"), "{file}");
+        assert!(file.contains("\ndhcp-option=option6:dns-server,[fd4a:7f13:c290::1]\n"), "{file}");
+    }
+
+    #[test]
     fn turning_ipv6_on_checks_the_file_then_writes_it_and_restarts_the_home_network() {
         let proposal = propose(&adopted(), &[("enabled", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
@@ -333,9 +354,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "write /var/lib/wick-ipv6/announce.conf (6 lines)",
+                "write /var/lib/wick-ipv6/announce.conf (9 lines)",
                 "dnsmasq --test --conf-file=/var/lib/wick-ipv6/announce.conf",
-                "write /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf (6 lines)",
+                "write /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf (9 lines)",
                 "nmcli connection modify wick-lan ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64",
                 "nmcli connection up wick-lan",
                 "systemctl restart hostapd@wlp3s0.service",

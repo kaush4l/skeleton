@@ -45,8 +45,11 @@ far away is the tunnel.
   carrier-grade NAT space (100.64.0.0/10, RFC 6598), another NAT stands in
   front; inbound knocks cannot reach this router.
 - **IPv6** has no NAT. A "door" there is a firewall opening (a pinhole) to a
-  device's own global address, which needs the next-generation addresses
-  job.
+  device's own global address. The page reads from the machine what the
+  Next-generation addresses page left there (an IPv6 road to the internet,
+  global IPv6 addresses at home) and says whether such a door could matter;
+  on the board there is no IPv6 road, so none can. Writing pinholes is not
+  built yet; meanwhile the gatekeeper turns every new IPv6 knock away.
 
 ## The ways
 
@@ -68,8 +71,8 @@ fixed address.
   settings (architecture A23).
 - Writes: `/etc/wick/nftables/wick_doors.check` and
   `/etc/wick/nftables/wick_doors.nft`.
-- Cannot: forward IPv6 (needs the IPv6 job), or let apps open doors
-  themselves (below).
+- Cannot: open IPv6 doors (pinholes are not written yet), or let apps open
+  doors themselves (below).
 
 ### Apps opening doors themselves: not planned
 
@@ -90,8 +93,8 @@ either: it opens doors for whichever home device sent the trigger.
   DMZ device if any; whether hairpin is on.
 - **The doors' table.** Loaded or not, changed by hand or not, and its rules
   as they run.
-- **Not here.** UPnP, NAT-PMP and PCP, IPv6 pinholes and port triggering,
-  with the reasons.
+- **Not here.** UPnP, NAT-PMP and PCP, IPv6 pinholes (with what the machine
+  shows about IPv6 now) and port triggering, with the reasons.
 
 ## Settings
 

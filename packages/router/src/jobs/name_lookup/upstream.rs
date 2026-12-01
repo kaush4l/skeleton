@@ -182,7 +182,8 @@ mod tests {
         let concept = adopted();
         assert_eq!(concept.way().map(|w| w.id), Some("upstream"));
         let text = concept.page().labels().join("\n");
-        assert!(text.contains("10.77.0.1 on br-wick (the home network only)"));
+        assert!(text
+            .contains("10.77.0.1 on br-wick (no IPv6 address there: the Next-generation addresses page gives one); the home network only"));
         assert!(text.contains("asks 192.168.8.1 (wlx020000000a90)"), "{text}");
         assert!(text.contains("readable on the way") && text.contains("off (wick has written no settings yet)"));
     }
