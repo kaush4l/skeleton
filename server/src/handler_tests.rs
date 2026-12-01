@@ -738,3 +738,28 @@ fn the_guide_links_the_course_and_moving_from_dd_wrt_with_no_link_to_an_unserved
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// K-1: a token the owner lets see who is at home says so on its row of
+/// Admin access, and one made without that word does not.
+#[test]
+fn a_tokens_row_says_whether_it_may_see_who_is_at_home() {
+    let (wick, folder) = wick("people-row");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for (name, people) in [("family-helper", "&people=on"), ("plain-helper", "")] {
+            let made = post("/admin/token")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("name={name}&scope=read&password=copper+kettle+river+lamp{people}&csrf={csrf}"))
+                .to_request();
+            assert_eq!(call_service(&app, made).await.status(), StatusCode::OK, "{name} is made");
+        }
+        let page = call_service(&app, get("/c/admin-access").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
+        let row = |name: &str| page.split("<tr").find(|r| r.contains(name)).unwrap_or_default().to_string();
+        assert!(row("family-helper").contains("who is at home"), "{}", row("family-helper"));
+        assert!(!row("plain-helper").is_empty() && !row("plain-helper").contains("who is at home"), "{}", row("plain-helper"));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

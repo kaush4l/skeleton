@@ -261,6 +261,16 @@ pub fn account(wick: &Wick, session: &str, recent: &[String]) -> Account {
     let mut logins: Vec<String> = recent.iter().filter(|l| LOGIN_WORDS.iter().any(|w| l.contains(w))).cloned().collect();
     let skip = logins.len().saturating_sub(shown);
     logins.drain(..skip);
+    let people = config::people_tokens(&wick.settings);
+    // The row says what the token may do, and whether it may see who is at
+    // home: the one grant the scope does not show (K-1).
+    let may = |t: &Token| {
+        if people.contains(&t.name) {
+            format!("{}; sees who is at home (devices, usage)", t.scope.word())
+        } else {
+            t.scope.word().to_string()
+        }
+    };
     Account {
         password_set: wick.guard.has_password(),
         tokens: wick
@@ -270,7 +280,7 @@ pub fn account(wick: &Wick, session: &str, recent: &[String]) -> Account {
             .map(|t| TokenRow {
                 name: t.name.clone(),
                 id: if t.id.is_empty() { "(older token)".into() } else { t.id.clone() },
-                scope: t.scope.word().into(),
+                scope: may(t),
                 created: if t.created.is_empty() { "-".into() } else { t.created.clone() },
             })
             .collect(),
