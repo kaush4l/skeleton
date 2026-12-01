@@ -287,7 +287,9 @@ mod tests {
         assert!(text
             .contains("10.77.0.1 on br-wick (no IPv6 address there: the Next-generation addresses page gives one); the home network only"));
         assert!(text.contains("asks 192.168.8.1 (wlx020000000a90)"), "{text}");
-        assert!(text.contains("readable on the way") && text.contains("not yet: on with the first plan (wick has written no settings yet)"));
+        assert!(
+            text.contains("readable on the way") && text.contains("not yet: on with the first plan (wick has written no settings yet)")
+        );
     }
 
     /// WB3-11: a router wick has never written for starts with rebinding

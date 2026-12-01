@@ -126,6 +126,11 @@ Two answers come from `simulated.rs` itself, not from a file here:
 | `ls -1 -- <folder>` | the names of the files the simulated machine keeps in that folder (written by plans or tests), or `ls`'s "No such file or directory" failure when there are none |
 | `/proc/sys/net/netfilter/nf_conntrack_count` and `_max` | `4` and `262144` (the kernel's default limit on a board with this much memory), matching `proc-net-nf-conntrack.txt` (synthetic) |
 | `/etc/rsyslog.conf` | two lines: a synthetic note and Ubuntu's `$IncludeConfig /etc/rsyslog.d/*.conf`; rsyslog 8.2312 is installed on the board (recorded 2026-12-01), the file was not recorded |
+| `/etc/ssh/sshd_config` | two lines: a synthetic note and Ubuntu's `Include /etc/ssh/sshd_config.d/*.conf`; sshd listens on port 22 in `ss-tuanp.txt`, the file was not recorded (round-4 LN-5) |
+| `/etc/passwd` | a synthetic note, `root` and `ubuntu` (the first user of Ubuntu's images), so the lab can plan SSH keys; not the board's accounts |
+| `nft -j list ruleset` after a plan | the recorded ruleset with each table a plan loaded (`nft -f`) in place of any recorded one of its name: its chains with type, hook, priority and policy, its sets, each rule with its comment and no statements except the masquerade lines (round-4 UI-4) |
+| `systemctl show -p ActiveState --value <unit>` after a plan | `active` once a plan started, restarted or enabled it with `--now`, `inactive` once a plan stopped or disabled it with `--now`; otherwise the recorded answer |
+| a file under `/etc/wick` | with `Simulated::with_settings`, the file of that name in wickd's settings folder on the laptop (read only; plans still write to memory) |
 
 ## Hand-written answers inside tests
 

@@ -767,6 +767,18 @@ mod tests {
         assert!(matches!(on_board("doors_on_uplink_side"), Some(Reading::Count(_))), "{:?}", on_board("doors_on_uplink_side"));
     }
 
+    /// LN-5: sshd listens on the recorded board (`ss`), so the lab does
+    /// not say its server is not installed.
+    #[test]
+    fn on_the_recorded_board_the_ssh_server_is_installed() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(
+            matches!(on_board("remote_shell"), Some(Reading::State { words, .. }) if words == "installed"),
+            "{:?}",
+            on_board("remote_shell")
+        );
+    }
+
     #[test]
     fn sockets_nobody_could_read_are_not_known() {
         let metrics = metrics(&Seen::default());

@@ -183,6 +183,14 @@ const STARTING_FILES: &[(&str, &str)] = &[
     // board-tools.txt, 2026-12-01); its main file, cut to the line wick
     // relies on.
     ("/etc/rsyslog.conf", "# synthetic: Ubuntu 24.04's /etc/rsyslog.conf, cut to the include line\n$IncludeConfig /etc/rsyslog.d/*.conf\n"),
+    // Synthetic (round-4 LN-5): sshd listens on port 22 in the recorded
+    // `ss` answer, so openssh-server is installed; its main file was not
+    // recorded. Ubuntu 24.04's, cut to the include line wick relies on.
+    ("/etc/ssh/sshd_config", "# synthetic: Ubuntu 24.04's /etc/ssh/sshd_config, cut to the include line\nInclude /etc/ssh/sshd_config.d/*.conf\n"),
+    // Synthetic: the accounts of an Ubuntu 24.04 install, cut to root and
+    // the first user (`ubuntu`, as its images name it), so the lab can plan
+    // SSH keys. Not the board's.
+    ("/etc/passwd", "# synthetic: an Ubuntu 24.04 account list, cut to root and the first user\nroot:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n"),
 ];
 
 /// The showcase's extra files: a fixed address for the printer (from the
