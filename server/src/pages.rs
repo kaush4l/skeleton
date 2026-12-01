@@ -60,10 +60,10 @@ use std::time::{Duration, SystemTime};
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
-    approval_banner, changed_fields, changes_card, does_nothing_yet, file_changes, handover_card, keep_banner, lifecycle_screen,
-    message_screen, overview_screen, under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
+    approval_banner, changed_fields, changes_card, does_nothing_yet, handover_card, keep_banner, lifecycle_screen, message_screen,
+    overview_screen, under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
 };
-use wick_core::{About, Action, Field, FieldKind, Impact, Look, Node, Problem, Status, WickdCard};
+use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
 use wick_router::layout::{self, Layout, Offers, Page, Shows};
 use wick_router::machine::bytes_from_kib;
@@ -874,7 +874,8 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
         let screen = life.plan_screen(&id, now)?;
         let planned = life.plan(&id)?;
         let (job, proposal) = (planned.job.clone(), planned.proposal.clone());
-        let preview = (job == schedule::JOB && proposal.is_ready()).then(|| schedule::preview(&planned.approvals));
+        let timetable = life.after_keep(&job) == wick_core::AfterKeep::StoreTimetableApprovals;
+        let preview = (timetable && proposal.is_ready()).then(|| schedule::preview(&planned.approvals));
         let mut screen = match preview {
             Some(preview) => Node::column(vec![screen, preview]),
             None => screen,
@@ -883,7 +884,9 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
             let before = life.concept(&job).map(|c| c.fields()).unwrap_or_default();
             let after = fields_after(&job, proposal.settings()).unwrap_or_else(|| before.clone());
             let answers = life.look(&job, now).unwrap_or_default();
-            let files = file_changes(proposal.plan(), &|path| answers.text(&Look::file(path)).map(str::to_string));
+            // The lifecycle's diff hides the job's secret settings too, old
+            // and new (round-3 WB3-03), as MCP's does.
+            let files = life.file_changes(&id, &answers);
             screen = under_title(screen, changes_card(&changed_fields(&before, &after), &files));
             let from = life.concept(&job).and_then(|c| c.way());
             if let (Some(from), Some(to)) = (from, proposal.way()) {
@@ -1698,7 +1701,7 @@ mod tests {
             ("Channel", "149 (5 GHz)", "36 (5 GHz)")
         );
         let answers = t.life.look("wireless-network", Duration::ZERO).unwrap_or_default();
-        let files = file_changes(proposal.plan(), &|path| answers.text(&Look::file(path)).map(str::to_string));
+        let files = t.life.file_changes(&plan, &answers);
         let hostapd = files.iter().find(|f| f.path.ends_with("wlp3s0.conf")).unwrap_or_else(|| unreachable!());
         assert!(hostapd.gone.iter().any(|l| l.starts_with("channel=")) && hostapd.added.contains(&"channel=36".to_string()), "{hostapd:?}");
         assert!(!hostapd.gone.iter().chain(&hostapd.added).any(|l| l.starts_with("wpa_passphrase=") && !l.contains("(hidden)")));

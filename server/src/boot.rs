@@ -980,12 +980,6 @@ mod tests {
         let known: &[(&str, &str, usize, &str)] = &[
             ("account.rs", "\"admin-access\"", 2, "the account forms are shown inside the Admin access page (page ids)"),
             ("listen.rs", "\"admin-access\"", 2, "wickd's own reads (the listen check) run as admin access's ways"),
-            (
-                "schedule.rs",
-                "\"schedules\"",
-                1,
-                "schedule::JOB, still read by pages.rs; schedule.rs itself finds the job by its declaration",
-            ),
             ("reset.rs", "\"usage\"", 1, "a state folder's name (/var/lib/wick/usage), not the job"),
             ("reset.rs", "\"schedules\"", 1, "a state folder's name (/var/lib/wick/schedules), not the job"),
             ("reset.rs", "\"hosting\"", 1, "a settings folder's name (/etc/wick/hosting), not the job"),

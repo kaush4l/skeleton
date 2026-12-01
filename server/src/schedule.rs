@@ -51,12 +51,6 @@ use crate::lifecycle::{Actor, Lifecycle, Outcome};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// The schedules job's id, for pages.rs's timetable preview only (it is
-/// the ui fixer's file; round-3 judging CD3-11 asks it to use
-/// [`timetable_way`]'s declaration instead). This file finds the job by
-/// what it declares, never by this name.
-pub const JOB: &str = "schedules";
-
 /// The timetable's way in use: the way of the job that declares wickd
 /// must keep its lines' approvals once its plan is kept
 /// (`AfterKeep::StoreTimetableApprovals`), found by that declaration, not

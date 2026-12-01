@@ -562,7 +562,9 @@ impl Lifecycle {
 
     /// What wickd does once this job's plan is kept, as the job's own
     /// declaration says (`About::wickd`): the server names no job itself.
-    fn after_keep(&self, id: &str) -> AfterKeep {
+    /// What wickd does once this job's plan is kept, from the job's own
+    /// declaration (`About::wickd.after_keep`).
+    pub fn after_keep(&self, id: &str) -> AfterKeep {
         self.concept(id).map_or(AfterKeep::SaveSettings, |c| c.about().wickd.after_keep)
     }
 
