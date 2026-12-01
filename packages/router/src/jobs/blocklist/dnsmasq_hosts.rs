@@ -99,7 +99,8 @@ use super::{
     QUERY_LINES, TOP_NAMES,
 };
 use crate::net::Cidr;
-use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
+use crate::networks::{self, OtherNetwork};
+use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::nft::{self, Loaded, NewChain, OwnTable, TableState};
 use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, resolvectl, stat, wickd};
 
@@ -204,7 +205,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
         dnsmasq::READ_DROP_IN,
-        dnsmasq::READ_NETWORK_LIST,
+        networks::READ_NETWORK_LIST,
         SUMMARY,
         Allow::File { path: RESOLVED_FILE },
         Allow::File { path: WILDCARD_FILE },
@@ -382,7 +383,7 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), Look::file(RECIPE_FILE), dnsmasq::other_networks_look()]);
+        looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), Look::file(RECIPE_FILE), networks::other_networks_look()]);
         looks.extend(nft::table_looks(&EXEMPT_TABLE));
         looks.extend(settings.own_lists.iter().map(|l| resolvectl::query(l.host())));
         looks.push(date::utc_now());
@@ -406,7 +407,7 @@ impl Way<Blocklist> for DnsmasqHosts {
             ..Seen::default()
         };
         let mut facts = Facts { home, ..Facts::default() };
-        match dnsmasq::see_other_networks(answers) {
+        match networks::see_other_networks(answers) {
             Ok(others) => facts.others = others,
             Err(why) => {
                 seen.notes.push(format!("{why} A change to the wildcard lists restarts only the home network."));
@@ -762,14 +763,7 @@ fn gatekeeper_shields(ruleset: &nft::Ruleset) -> Vec<String> {
 /// The bridges the exemption rules name: the home bridge, then every other
 /// network wick made, each once. Empty when the home bridge is not known.
 fn inside_bridges(facts: &Facts) -> Vec<String> {
-    let Some(home) = &facts.home.bridge else { return Vec::new() };
-    let mut inside = vec![home.clone()];
-    for other in &facts.others {
-        if !inside.contains(&other.bridge) {
-            inside.push(other.bridge.clone());
-        }
-    }
-    inside
+    facts.home.bridge.as_deref().map(|home| networks::inside_bridges(home, &facts.others)).unwrap_or_default()
 }
 
 /// The networks on the inside bridges: the home profile's address, and
@@ -1004,7 +998,7 @@ fn waiting(s: &Settings, seen: &Seen) -> bool {
 /// restarts once.
 fn wildcard_step(names: usize, wanted: bool, recipe: &str, counting: bool, facts: &Facts, folders: bool) -> Step {
     let home: &SharedHome = &facts.home;
-    let networks = dnsmasq::networks_words(&facts.others);
+    let networks = networks::networks_words(&facts.others);
     let says = match (names == 0, counting) {
         (true, false) => format!("Stop blocking names with everything under them, and restart {networks} ({})", home.profile),
         (true, true) => format!("Keep dnsmasq's diary of every question for counting, and restart {networks} ({})", home.profile),
@@ -1023,7 +1017,7 @@ fn wildcard_step(names: usize, wanted: bool, recipe: &str, counting: bool, facts
     } else {
         step.run(Command::remove_file(WILDCARD_FILE))
     };
-    let restarts = dnsmasq::restart_every_network(home, &facts.others);
+    let restarts = networks::restart_every_network(home, &facts.others);
     for command in &restarts {
         step = step.run(command.clone());
     }

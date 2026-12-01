@@ -146,12 +146,6 @@ pub fn vlan_interface(id: u16) -> String {
     format!("{VLAN_INTERFACE_PREFIX}{id}")
 }
 
-/// The other home networks' profiles in the profile list: bridges named
-/// `wick-net-<name>`.
-pub fn network_profiles(list: &[Profile]) -> Vec<&Profile> {
-    list.iter().filter(|p| p.kind == "bridge" && p.name.starts_with(NETWORK_PROFILE_PREFIX)).collect()
-}
-
 /// The VLAN ports' profiles in the profile list: VLANs named
 /// `wick-vlan-<id>`.
 pub fn vlan_profiles(list: &[Profile]) -> Vec<&Profile> {
@@ -654,7 +648,7 @@ mod tests {
     #[test]
     fn the_boards_list_has_no_other_home_network_and_only_wick_lan_is_a_bridge_kept_on_disk() {
         let list = parse_list(&fixture("nmcli-connections-files.txt"));
-        assert!(network_profiles(&list).is_empty() && vlan_profiles(&list).is_empty());
+        assert!(crate::networks::network_profiles(&list).is_empty() && vlan_profiles(&list).is_empty());
         let on_disk: Vec<&str> = active_bridges_on_disk(&list).iter().map(|p| p.name.as_str()).collect();
         assert_eq!(on_disk, ["wick-lan"], "Docker's bridges live in memory only");
     }
