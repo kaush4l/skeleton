@@ -578,3 +578,45 @@ fn apply_keep_and_undo_answer_with_the_changes_own_page_and_a_refusal_is_409() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UI-11, BB-8: a good login goes back to the page asked for, only when it
+/// is one of wickd's own paths; logging out says so; a login form's token
+/// logs in once.
+#[test]
+fn a_login_goes_back_to_the_page_asked_for_once_and_logging_out_says_so() {
+    let (wick, folder) = wick("login-next");
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for (next, lands) in [
+            ("/c/wireless-network", "/c/wireless-network"),
+            ("/c/uplink?at=3", "/c/uplink?at=3"),
+            ("//evil.example/x", "/"),
+            ("https://evil.example", "/"),
+            ("/\\evil.example", "/"),
+            ("/login", "/"),
+        ] {
+            let form = call_service(&app, get(&format!("/login?next={}", html::query_value(next))).to_request()).await;
+            let cookie = form.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap_or_default();
+            let cookie = cookie.split(';').next().unwrap_or_default().to_string();
+            let page = String::from_utf8_lossy(&read_body(form).await).into_owned();
+            let csrf = page.split("name=\"csrf\" value=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string();
+            let login = |csrf: &str| {
+                post("/login")
+                    .insert_header(("cookie", cookie.as_str()))
+                    .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                    .set_payload(format!("csrf={csrf}&next={}&password=copper+kettle+river+lamp", html::query_value(next)))
+                    .to_request()
+            };
+            let answer = call_service(&app, login(&csrf)).await;
+            assert_eq!((answer.status(), location(&answer)), (StatusCode::SEE_OTHER, lands.to_string()), "next={next}");
+            let again = call_service(&app, login(&csrf)).await;
+            assert_eq!(again.status(), StatusCode::OK, "the same login form a second time: no second session");
+            let again = String::from_utf8_lossy(&read_body(again).await).into_owned();
+            assert!(again.contains("The login form had expired"), "{again}");
+        }
+        let out = call_service(&app, get("/login?out=1").to_request()).await;
+        let out = String::from_utf8_lossy(&read_body(out).await).into_owned();
+        assert!(out.contains("You are logged out."));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

@@ -1615,20 +1615,74 @@ async fn lifecycle(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     }
 }
 
-async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    if matches!(visitor(&req), Visitor::Owner { .. }) {
-        return HttpResponse::SeeOther().insert_header((header::LOCATION, "/")).finish();
+/// The query word that carries the page asked for to the login page (the
+/// guard adds it), and back from the form.
+const NEXT: &str = "next";
+
+/// The query word the logout answer adds, so the login page says so.
+const LOGGED_OUT: &str = "out";
+
+/// How many spent login-form tokens are remembered (docs/board BB-8): a
+/// copy of a form that already logged someone in is refused. A token lives
+/// only as long as its browser's session cookie, so the newest are enough.
+const SPENT_LOGIN_TOKENS: usize = 256;
+
+/// Login-form tokens that logged someone in.
+static SPENT: std::sync::Mutex<std::collections::VecDeque<String>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Spend a login-form token: false if it was spent before.
+fn spend_login_token(token: &str) -> bool {
+    let mut spent = SPENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if spent.iter().any(|t| secrets::same(t.as_bytes(), token.as_bytes())) {
+        return false;
     }
-    login_form(&wick, theme_of(&req).as_deref(), None)
+    if spent.len() >= SPENT_LOGIN_TOKENS {
+        spent.pop_front();
+    }
+    spent.push_back(token.to_string());
+    true
 }
 
-fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>) -> HttpResponse {
+/// Where a good login goes: the page asked for, only when it is one of
+/// wickd's own paths (one leading `/`, no scheme, no host, plain
+/// characters), never the login page itself; else the status page
+/// (docs/board UI-11).
+fn after_login(next: &str) -> String {
+    let (path, query) = next.split_once('?').unwrap_or((next, ""));
+    let plain_path = path.starts_with('/')
+        && !path.starts_with("//")
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c))
+        && !matches!(path, "/login" | "/logout");
+    let plain_query = query.chars().all(|c| c.is_ascii_alphanumeric() || "=&-_.%".contains(c));
+    if plain_path && plain_query && next.len() <= LONGEST_NEXT {
+        next.to_string()
+    } else {
+        "/".to_string()
+    }
+}
+
+/// The longest page address a login goes back to.
+const LONGEST_NEXT: usize = 200;
+
+async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
+    let next = after_login(&asked(&req, NEXT).unwrap_or_default());
+    if matches!(visitor(&req), Visitor::Owner { .. }) {
+        return HttpResponse::SeeOther().insert_header((header::LOCATION, next)).finish();
+    }
+    let note = asked(&req, LOGGED_OUT).map(|_| "You are logged out.");
+    login_form(&wick, theme_of(&req).as_deref(), None, note, &next)
+}
+
+fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Option<&str>, next: &str) -> HttpResponse {
     let Ok(token) = secrets::token() else { return HttpResponse::InternalServerError().body("wickd could not make a security token.") };
     let mut body = crate::html::bare_page_start("Log in", theme, "");
     body.push_str("<div class=\"frame simple login\"><main><section class=\"card\"><span class=\"mark\" aria-hidden=\"true\"></span><h1>wick-router</h1>");
     if !wick.guard.has_password() {
         body.push_str("<p>No admin password is set, so nobody can log in yet. On the router, run <code>wickd password</code>, then start wickd again.</p>");
     } else {
+        if let Some(note) = note {
+            body.push_str(&format!("<p role=\"status\"><span class=\"badge ok\">logged out</span> {}</p>", escape(note)));
+        }
         let tied = if problem.is_some() { " aria-describedby=\"login-problem\" aria-invalid=\"true\"" } else { "" };
         if let Some(problem) = problem {
             body.push_str(&format!(
@@ -1636,7 +1690,7 @@ fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>) -> HttpRe
                 escape(problem)
             ));
         }
-        body.push_str(&format!("<form method=\"post\" action=\"/login\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><div class=\"field\"><label for=\"password\">Password</label><input type=\"password\" id=\"password\" name=\"password\" autocomplete=\"current-password\" required maxlength=\"256\"{tied}></div><button class=\"primary\" type=\"submit\">Log in</button></form>"));
+        body.push_str(&format!("<form method=\"post\" action=\"/login\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"{NEXT}\" value=\"{}\"><div class=\"field\"><label for=\"password\">Password</label><input type=\"password\" id=\"password\" name=\"password\" autocomplete=\"current-password\" required maxlength=\"256\"{tied}></div><button class=\"primary\" type=\"submit\">Log in</button></form>", escape(next)));
     }
     body.push_str("</section></main></div></body></html>");
     HttpResponse::Ok()
@@ -1649,8 +1703,11 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let source = req.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
     let sent = form.iter().rev().find(|(k, _)| k == "csrf").map(|(_, v)| v.clone()).unwrap_or_default();
     let expected = cookie(req.headers(), LOGIN_COOKIE).unwrap_or_default();
+    let next = after_login(&form.iter().rev().find(|(k, _)| k == NEXT).map(|(_, v)| v.clone()).unwrap_or_default());
+    let theme = theme_of(&req);
+    let form_again = |problem: &str| login_form(&wick, theme.as_deref(), Some(problem), None, &next);
     if expected.is_empty() || !secrets::same(expected.as_bytes(), sent.as_bytes()) {
-        return login_form(&wick, theme_of(&req).as_deref(), Some("The login form had expired. Try again."));
+        return form_again("The login form had expired. Try again.");
     }
     let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
     let shared = wick.clone();
@@ -1659,7 +1716,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         Login::Right => {}
         Login::Wrong => {
             crate::wrong_password_off(&wick, source, "").await;
-            return login_form(&wick, theme_of(&req).as_deref(), Some("That password is not right."));
+            return form_again("That password is not right.");
         }
         Login::Paused { seconds, tell } => {
             if tell {
@@ -1669,11 +1726,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
                 )
                 .await;
             }
-            return login_form(
-                &wick,
-                theme_of(&req).as_deref(),
-                Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")),
-            );
+            return form_again(&format!("Too many wrong passwords from this address. Try again in {seconds} s."));
         }
         Login::Busy { seconds, tell } => {
             if tell {
@@ -1683,19 +1736,18 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
                 )
                 .await;
             }
-            return login_form(
-                &wick,
-                theme_of(&req).as_deref(),
-                Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")),
-            );
+            return form_again(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s."));
         }
     }
+    if !spend_login_token(&sent) {
+        return form_again("The login form had expired. Try again.");
+    }
     let Ok(session) = wick.guard.start_session(source) else {
-        return login_form(&wick, theme_of(&req).as_deref(), Some("wickd could not start a session."));
+        return form_again("wickd could not start a session.");
     };
     crate::note_off(&wick, format!("the owner logged in from {source}")).await;
     HttpResponse::SeeOther()
-        .insert_header((header::LOCATION, "/"))
+        .insert_header((header::LOCATION, next.as_str()))
         .append_header((header::SET_COOKIE, set_cookie(SESSION_COOKIE, &session, "/")))
         .append_header((header::SET_COOKIE, clear_cookie(LOGIN_COOKIE, "/login")))
         .finish()
@@ -1710,7 +1762,7 @@ async fn logout(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
         wick.guard.end_session(session);
     }
     HttpResponse::SeeOther()
-        .insert_header((header::LOCATION, "/login"))
+        .insert_header((header::LOCATION, format!("/login?{LOGGED_OUT}=1")))
         .append_header((header::SET_COOKIE, clear_cookie(SESSION_COOKIE, "/")))
         .finish()
 }
