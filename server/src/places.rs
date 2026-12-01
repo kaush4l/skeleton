@@ -80,6 +80,8 @@ const SERVER_HEALTH: &str = crate::health::SOURCE;
 const SERVER_SCHEDULE: &str = crate::schedule::SOURCE;
 const SERVER_BOOT: &str = crate::boot::SOURCE;
 const SERVER_HELPER: &str = crate::helper::SOURCE;
+const SERVER_HELPER_CONTENT: &str = crate::helper_content::SOURCE;
+const SERVER_HELPER_FILES: &str = crate::helper_files::SOURCE;
 const SERVER_BACKUPS: &str = crate::backups::SOURCE;
 
 /// Every place, stage by stage, in the order a change goes through them.
@@ -247,7 +249,7 @@ pub const PLACES: &[Spot] = &[
         Stage::Apply,
         Part::Server,
         &["apply_kept", "put_back_guard", "put_back_table", "put_back"],
-        "at boot, apply mode only, as the user wick through the root helper: before the network, load each kept firewall table, the guard first (fail-closed if it will not load or its settings cannot be used); after the network, plan the rest from kept settings and apply and keep what differs, as wickd at boot; a job whose settings file cannot be used is left out",
+        "at boot, as the user wick through the root helper, after wick-first-guard.service loaded the first guard as root: before the network, load the guard's kept table over it in every mode (the first guard stays when there is none, it will not load, or its settings cannot be used; only without_wicks_firewall takes it down), then, in apply mode, each other kept firewall table; after the network, in apply mode, plan the rest from kept settings and apply and keep what differs, as wickd at boot; a job whose settings file cannot be used is left out",
         SERVER_BOOT,
     ),
     spot(
@@ -275,9 +277,23 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Apply,
         Part::Server,
-        &["helper::answer", "helper::content_problem"],
-        "on the board, the root helper (wick-helper.service) runs it: it finds the asking way in its own compiled-in list, checks the command or file against that way's declaration, refuses content that would make root run something, runs argument lists only, journals each change",
+        &["helper::answer"],
+        "on the board, the root helper (wick-helper.service) runs it: it finds the asking way in its own compiled-in list, checks the command or file against that way's declaration, journals each change first (nothing runs if it cannot), runs argument lists only",
         SERVER_HELPER,
+    ),
+    spot(
+        Stage::Apply,
+        Part::Server,
+        &["content_problem", "command_problem"],
+        "the root helper refuses content that would make root run something, read a file of someone's choosing or let someone in as root, read the way the program reads it, and an upgrade that names a file",
+        SERVER_HELPER_CONTENT,
+    ),
+    spot(
+        Stage::Apply,
+        Part::Server,
+        &["read_without_links", "untrusted_link_on_the_way"],
+        "the root helper reads and writes files only through links root made in folders only root can change",
+        SERVER_HELPER_FILES,
     ),
     spot(
         Stage::Apply,

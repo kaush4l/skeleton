@@ -52,15 +52,22 @@ Every question a look asks and every command or file write a plan runs goes from
 (`packages/router/src/linux.rs`) to the helper, one JSON line each way. `helper::answer` finds the
 asking way in the helper's own compiled-in list, checks the request against that way's
 declaration (the program and the shape of its arguments, or the file's path), and refuses content
-that would make root run something (`helper::content_problem`: a systemd unit, a dnsmasq or a
-sysctl file). It runs argument lists only, never a shell line, and journals every change in its
-own journal. So a bug in the part that faces the network cannot run a program of its choosing as
-root. On a laptop, or with no `helper` set, wickd runs the commands itself.
+that would make root run something, read a file of someone's choosing or let someone in as root
+(`helper_content::content_problem`, read the way each program reads its file: a systemd unit,
+dnsmasq, sysctl, SSH, rsyslog, hostapd and nftables files; `command_problem`: an upgrade names
+packages, never a file). It journals every change first (nothing runs if the line cannot be
+written), runs argument lists only, never a shell line, and reads and writes files only through
+links root made (`helper_files.rs`). So a bug in the part that faces the network cannot run a
+program of its choosing as root. The helper reads no file of wick's to start: its limits are on
+its own command line. On a laptop, or with no `helper` set, wickd runs the commands itself.
 
-At boot the order is: the helper; then `wickd apply-kept --stage before-network` (the kept
-firewall tables, the gatekeeper's first, before any connection is up); then `wickd apply-kept
---stage after-network` (the rest the kernel forgot); then wickd. Both stages run as `wick`
-through the helper (`apply_kept` in the Apply stage below; `server/src/boot.rs`).
+At boot the order is: wick's first guard (`wick-first-guard.service`, root, one `nft -f` of
+`/usr/lib/wick/first-guard.nft`, nothing of wick's read; NetworkManager requires it); the
+helper; then `wickd apply-kept --stage before-network` (the gatekeeper's kept table over the
+first guard in every mode, then, in apply mode, the other kept firewall tables, before any
+connection is up); then `wickd apply-kept --stage after-network` (the rest the kernel forgot,
+apply mode only); then wickd. Both stages run as `wick` through the helper (`apply_kept` in the
+Apply stage below; `server/src/boot.rs`).
 
 ## Before any stage: the guard
 
@@ -153,12 +160,14 @@ The steps run through the machine, in order. A copy of every file is kept first;
 | server | `Guard::fresh`, `Guard::confirm`: is the login fresh; check the password again, counted like a login attempt | `server/src/guard.rs` |
 | server | `mcp::apply`: the MCP tool apply | `server/src/mcp.rs` |
 | server | `schedule::tick`, `schedule::fits`: a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock | `server/src/schedule.rs` |
-| server | `apply_kept`, `put_back_guard`, `put_back_table`, `put_back`: at boot, apply mode only, as the user wick through the root helper: before the network, load each kept firewall table, the guard first (fail-closed if it will not load or its settings cannot be used); after the network, plan the rest from kept settings and apply and keep what differs, as wickd at boot; a job whose settings file cannot be used is left out | `server/src/boot.rs` |
+| server | `apply_kept`, `put_back_guard`, `put_back_table`, `put_back`: at boot, as the user wick through the root helper, after wick-first-guard.service loaded the first guard as root: before the network, load the guard's kept table over it in every mode (the first guard stays when there is none, it will not load, or its settings cannot be used; only without_wicks_firewall takes it down), then, in apply mode, each other kept firewall table; after the network, in apply mode, plan the rest from kept settings and apply and keep what differs, as wickd at boot; a job whose settings file cannot be used is left out | `server/src/boot.rs` |
 | server | `Lifecycle::apply`, `Lifecycle::may_run`, `Lifecycle::run`: mode, blocking problems, age, one change at a time, the agent's rules (its own token's plans only); in apply mode a high-impact plan waits until the gatekeeper's table runs, unless without_wicks_firewall; a panic is undone from the record | `server/src/lifecycle.rs` |
 | core | `Keeper::handle`: Apply, then Applied or ApplyFailed | `core/src/keep.rs` |
 | router | `applier::apply`: journal first; the undo record before each command; a copy of each file; undo at once on a failure | `packages/router/src/applier.rs` |
 | router | `Machine::run`, `machine::admit_command`: the declaration checked again, then the command | `packages/router/src/machine.rs` |
-| server | `helper::answer`, `helper::content_problem`: on the board, the root helper (wick-helper.service) runs it: it finds the asking way in its own compiled-in list, checks the command or file against that way's declaration, refuses content that would make root run something, runs argument lists only, journals each change | `server/src/helper.rs` |
+| server | `helper::answer`: on the board, the root helper (wick-helper.service) runs it: it finds the asking way in its own compiled-in list, checks the command or file against that way's declaration, journals each change first (nothing runs if it cannot), runs argument lists only | `server/src/helper.rs` |
+| server | `content_problem`, `command_problem`: the root helper refuses content that would make root run something, read a file of someone's choosing or let someone in as root, read the way the program reads it, and an upgrade that names a file | `server/src/helper_content.rs` |
+| server | `read_without_links`, `untrusted_link_on_the_way`: the root helper reads and writes files only through links root made in folders only root can change | `server/src/helper_files.rs` |
 | router | `Journal::note`: one line per event, secrets hidden, each line chained to the one before by its hash, the file rotated at its size limit | `packages/router/src/journal.rs` |
 
 ### 6. Keep or undo

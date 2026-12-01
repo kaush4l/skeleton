@@ -13,7 +13,7 @@
 # the board.
 [Unit]
 Description=wick-router: the router's pages, API and MCP endpoint
-After=wick-helper.service wick-apply-kept.service wick-apply-kept-network.service NetworkManager.service network-online.target
+After=wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service NetworkManager.service network-online.target
 Requires=wick-helper.service
 Wants=network-online.target
 

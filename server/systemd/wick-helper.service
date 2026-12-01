@@ -5,19 +5,25 @@
 # change each file their plans need. The helper acts only for the ways
 # compiled into it, checks every request against that way's declaration,
 # runs argument lists (never a shell), and journals every change in
-# /var/lib/wick-helper. Install (once):
+# /var/lib/wick-helper. It reads no file of wick's to start (round-3
+# judging WB3-02, WB3-07): its limits are its own, on the ExecStart line
+# below (--set key=value; wickd helper --help), so a typo in wickd.json
+# cannot stop it and wickd cannot loosen them. Install (once):
 #   groupadd --system wick
 #   useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick
-#   cp wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service /etc/systemd/system/
-#   systemctl enable wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
-# Not yet tried on the board (rule: nothing here runs there yet).
+#   cp wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service /etc/systemd/system/
+#   systemctl enable wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
+# (and the first guard's file and NetworkManager drop-in: README, "Run it
+# on the board"). Not yet tried on the board (rule: nothing here runs
+# there yet).
 #
-# Boot order (server/src/boot.rs): this helper, then wick's firewall from
-# its kept files (wick-apply-kept.service), both before the network
-# (network-pre.target); then, once the network is up, the rest
-# (wick-apply-kept-network.service); then wickd. So, like a firewall's own
-# unit, it has no default dependencies: those would order it after
-# basic.target, later than the firewall must go up.
+# Boot order (server/src/boot.rs): wick's first guard
+# (wick-first-guard.service, root, nothing of wick's read), this helper,
+# then the firewall from its kept files (wick-apply-kept.service), all
+# before the network (network-pre.target); then, once the network is up,
+# the rest (wick-apply-kept-network.service); then wickd. So, like a
+# firewall's own unit, it has no default dependencies: those would order it
+# after basic.target, later than the firewall must go up.
 [Unit]
 Description=wick-router: the root helper (runs only what the ways declare)
 DefaultDependencies=no
@@ -29,7 +35,7 @@ Conflicts=shutdown.target
 # It tells systemd it is ready once its socket listens, so the boot stage
 # after it never finds the socket missing.
 Type=notify
-ExecStart=/usr/local/bin/wickd helper --settings /etc/wick --socket /run/wick/helper.sock --group wick --state /var/lib/wick-helper
+ExecStart=/usr/local/bin/wickd helper --socket /run/wick/helper.sock --group wick --state /var/lib/wick-helper
 # Every folder a way declares a file in must exist before the sandbox below
 # can make it writable. mkdir -p makes only the missing ones and leaves an
 # existing folder's owner and mode alone (system-connections stays 0700).

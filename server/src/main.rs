@@ -45,6 +45,8 @@ mod guard;
 mod handler_tests;
 mod health;
 mod helper;
+mod helper_content;
+mod helper_files;
 mod html;
 mod lifecycle;
 mod listen;
@@ -481,7 +483,7 @@ fn simulated_machine() -> Result<Box<dyn Machine>, String> {
 fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
     let kept = boot::kept_jobs(&settings_folder(serve.settings.clone(), serve.machine));
     let mut started = start(&serve, For::Boot)?;
-    let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage)?;
+    let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage);
     for line in &said {
         println!("{line}");
     }

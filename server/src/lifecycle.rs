@@ -476,6 +476,13 @@ impl Lifecycle {
         self.rules.mode
     }
 
+    /// `wickd.json`'s `without_wicks_firewall`: the owner says another
+    /// firewall guards this router. Only then does boot take wick's first
+    /// guard down (`boot.rs`).
+    pub fn without_wicks_firewall(&self) -> bool {
+        self.rules.without_wicks_firewall
+    }
+
     pub fn machine_name(&self) -> &'static str {
         self.machine.name()
     }

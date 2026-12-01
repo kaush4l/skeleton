@@ -100,15 +100,30 @@ scp target/aarch64-unknown-linux-musl/release/wickd board:/usr/local/bin/wickd
 
 ### Who runs as what
 
-Two services, one binary (docs/judging WB2-04, architecture O15):
+Two services, one binary (docs/judging WB2-04, architecture O15), and one firewall
+file loaded before either:
 
+- **`wick-first-guard.service`** loads **wick's first guard** as root, with one
+  `nft -f /usr/lib/wick/first-guard.nft`, before the network, at every boot, in observe
+  mode too (round-3 judging WB3-01, WB3-02). It reads nothing of wick's (no
+  `wickd.json`, no settings, no helper), so a typo, a missing file or a helper that does
+  not start can never leave the router open, and NetworkManager does not start without
+  it. The first guard turns away every new knock from the uplink; only loopback, the
+  home bridge `br-wick` and Tailscale reach the router (plus replies, the router's own
+  DHCP and DHCPv6 replies, the ICMP and ICMPv6 messages RFC 4890 lists, and Tailscale's
+  door). The gatekeeper's own rules, once you apply and keep them, replace it at boot.
 - **`wick-helper.service`** runs `wickd helper` as root. It is the only part of
   wick-router with root's powers, and it faces no network: it listens on the Unix
   socket `/run/wick/helper.sock` (mode 0660, group `wick`). For each request it finds
   the asking way in its own compiled-in list, checks the program and its arguments (or
-  the file's path) against that way's declaration, refuses a systemd unit, dnsmasq or
-  sysctl file that would make root run something, runs argument lists only (never a
-  shell), and journals every change in `/var/lib/wick-helper/journal.log`.
+  the file's path) against that way's declaration, refuses content that would make root
+  run something, read a file of someone's choosing or let someone in as root (systemd
+  units, dnsmasq, sysctl, SSH, rsyslog, hostapd and nftables files, read the way each
+  program reads them; an upgrade that names a file instead of a package), reads and
+  writes files only through links root made, runs argument lists only (never a shell),
+  and journals every change in `/var/lib/wick-helper/journal.log` before it runs it
+  (nothing runs if that line cannot be written). It reads no file of wick's to start:
+  its limits are on its own command line (below).
 - **`wickd.service`** runs the pages, the API and MCP as the unprivileged user `wick`,
   with no capabilities and a systemd sandbox. Everything that needs root it asks the
   helper for.
@@ -124,15 +139,33 @@ sudo -u wick wickd token --settings /etc/wick --name desk-agent   # optional: a 
 ```
 
 Then put the listen address in `/etc/wick/wickd.json` (it must stay `chmod 600` and
-belong to `wick`), and start them. The units give the helper's socket on the command
-line (`--helper /run/wick/helper.sock`), so nothing on the board depends on a key in
-`wickd.json`:
+belong to `wick`), and install the first guard and the units. The units give the
+helper's socket on the command line (`--helper /run/wick/helper.sock`), so nothing on
+the board depends on a key in `wickd.json`:
 
 ```sh
+sudo install -d -m 0755 /usr/lib/wick
+sudo install -m 0644 server/systemd/first-guard.nft /usr/lib/wick/first-guard.nft
+sudo install -D -m 0644 server/systemd/NetworkManager.service.d/wick-first-guard.conf \
+    /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf
 sudo cp server/systemd/*.service /etc/systemd/system/
-sudo systemctl enable wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
-sudo systemctl start wick-helper.service wickd.service
+sudo systemctl daemon-reload
+sudo systemctl enable wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
+sudo systemctl start wick-first-guard.service wick-helper.service wickd.service
 ```
+
+**Read this before you start the first guard.** From that moment, and at every boot
+after, nothing new comes in from the uplink: **sshd stops answering on the uplink's
+side**, and so does anything else listening there. Reach the board from the home
+network (`br-wick`), over Tailscale, or from its console. The first guard does not
+know a home network under another name: if the board's home side is not `br-wick` yet,
+set the home network up first, or keep a console at hand. If the first guard cannot
+load (no `nft`, a kernel without nftables), NetworkManager does not start at all: the
+router stays closed, and the console is the way back in (`systemctl status
+wick-first-guard`). Another firewall guards the router instead? Say so with
+`"without_wicks_firewall": true` in `wickd.json`: then, at boot, the first guard is
+taken down whenever the gatekeeper has no kept rules (it still goes up first, so a
+`wickd.json` wick cannot read keeps it up).
 
 **The units are a starting point, not yet tried on the board.** The helper's
 `ReadWritePaths=` is worked out from the ways' declarations, and a test keeps the
@@ -141,43 +174,51 @@ unit equal to them. Run `wickd password` and `wickd token` as `wick` (as above):
 ["sudo", "-n"]` is gone (it gave wickd root's power over any file); a `wickd.json` that
 still has it is refused at start with a sentence saying what replaced it.
 
-At boot the order is: the root helper; then `wickd apply-kept`, as the user `wick`
-through the helper (so the settings it saves are ones wickd can read), in two stages;
-then wickd.
+At boot the order is: wick's first guard; the root helper; then `wickd apply-kept`, as
+the user `wick` through the helper (so the settings it saves are ones wickd can read),
+in two stages; then wickd.
 
+- `wick-first-guard.service`: root, one `nft -f /usr/lib/wick/first-guard.nft`, before
+  the network (`Before=network-pre.target`, no default dependencies), nothing of wick's
+  read. NetworkManager requires it (the drop-in above), so no connection comes up
+  before the router has a firewall (docs/standard.md B-02).
 - `wick-helper.service`: before the network, like a firewall's own unit (no default
   dependencies); it tells systemd it is ready once its socket listens (`Type=notify`),
   and first makes any missing folder the ways declare (`mkdir -p`, existing folders
   untouched).
-- `wick-apply-kept.service` (`--stage before-network`): **before the network comes up**
-  (`Before=network-pre.target`), it loads the firewall you kept: the gatekeeper's table
-  first, then every other wick table, each from its kept file in `/etc/wick/nftables/`.
-  If the gatekeeper's kept file will not load, a fail-closed table is loaded instead
-  (only loopback, `br-wick` and Tailscale reach the router) and the journal says why. One
-  table that will not load does not stop the others. A job whose settings file cannot be
-  read is left out (journaled) and the rest go on; if it is the gatekeeper's, the
-  fail-closed table goes up.
+- `wick-apply-kept.service` (`--stage before-network`): **before the network comes up**,
+  it loads the firewall you kept: the gatekeeper's table first, over the first guard
+  (one step, the same table), in every mode; then, in apply mode, every other wick
+  table, each from its kept file in `/etc/wick/nftables/`. When the gatekeeper has no
+  kept file, its file will not load, or its settings file cannot be used, the first
+  guard stays and the journal says why. One table that will not load does not stop the
+  others. A job whose settings file cannot be read is left out (journaled) and the rest
+  go on. If this stage cannot run at all (a typo in `wickd.json`, the helper does not
+  start), the first guard already guards the router.
 - `wick-apply-kept-network.service` (`--stage after-network`): once the network is up,
   before wickd, it puts back the rest the kernel forgot (road rules, roads, the shared
   road, queues, the access point), planned from the settings you kept.
 
-Both put back only what you kept, only in apply mode, journaled as "wickd at boot"
-(`server/src/boot.rs`). Which job goes in which stage is the job's own declaration
+Both put back only what you kept, journaled as "wickd at boot"
+(`server/src/boot.rs`); everything but the guard only in apply mode. Which job goes in which stage is the job's own declaration
 (`About::wickd`). Run both stages by hand to see what they would do:
 `sudo -u wick wickd apply-kept --settings /etc/wick --helper /run/wick/helper.sock`. wick's tables need neither
 `nftables.service` nor an include line in `/etc/nftables.conf` (and an
 `/etc/nftables.conf` that starts with `flush ruleset` wipes NetworkManager's sharing table
 whenever it is reloaded: see the gatekeeper's guide, "At boot").
 
-**Before apply mode, turn the gatekeeper on.** On a fresh router nothing of wick's guards
-it: the gatekeeper starts off (it adopts what runs, and nothing runs), and its page says
-so in red with the doors the uplink can reach. In apply mode every page says so in a
-banner, and every other high-impact plan waits (its Apply is off, with the reason) until
-the gatekeeper's table runs, read from the machine. If another firewall guards the
-router, say so with `"without_wicks_firewall": true` in `wickd.json`. Its settings, once on, turn away every new
-knock from the uplink except what the router needs (replies, DHCP, the ICMP and ICMPv6
-messages RFC 4890 lists, Tailscale's door), and answer the admin doors only from home,
-Tailscale and loopback.
+**From the first boot, wick guards the router.** The first guard runs the
+gatekeeper's table under its own name, so the gatekeeper adopts it as on, its page
+says "wick's first guard runs", and its plan loads the gatekeeper's own rules (your
+zones, guests, doors, tunnels) in the first guard's place: apply and keep it, and those
+rules come back at every boot instead. If the gatekeeper's table is ever not running
+in apply mode (you turned it off, say), every page says so in a banner, and every other
+high-impact plan waits (its Apply is off, with the reason) until it runs again, read
+from the machine. Turning the gatekeeper off lasts until the next boot, when the first
+guard goes up again, unless `"without_wicks_firewall": true` is in `wickd.json`. The
+gatekeeper's settings, once on, turn away every new knock from the uplink except what
+the router needs (replies, DHCP, the ICMP and ICMPv6 messages RFC 4890 lists,
+Tailscale's door), and answer the admin doors only from home, Tailscale and loopback.
 
 ### Listen addresses
 
@@ -261,7 +302,7 @@ the rest by hand (and keep the file `chmod 600`).
 | `mcp_token_hash`, `mcp_scope` | The one unnamed token older versions wrote, with its scope; it keeps working, listed as `first-token`, until revoked. |
 | `mcp_autonomy` | Plans the token may apply without the owner: `low` (default: low-impact only) or `none`. |
 | `helper` | The root helper's socket (`/run/wick/helper.sock`): wickd runs unprivileged and asks the helper for everything that needs root. `--helper` (which the units pass) wins over it. Unset: wickd does it itself (a laptop, tests). |
-| `without_wicks_firewall` | `true` only if another firewall guards this router: then apply mode runs high-impact plans while wick's gatekeeper is not running. Default `false` (they wait, and every page says why). No agent can set it. |
+| `without_wicks_firewall` | `true` only if another firewall guards this router: then apply mode runs high-impact plans while wick's gatekeeper is not running, and at boot wick's first guard is taken down when the gatekeeper has no kept rules. Default `false` (they wait, every page says why, and the first guard stays). No agent can set it. |
 | `tls` | `auto` (default: HTTPS whenever wickd listens beyond loopback), `on` or `off`. |
 | `tls_certificate`, `tls_key` | The owner's certificate and key (PEM), both or neither; otherwise wickd makes a self-signed one. |
 | `state` | Folder for the journal and the pending-apply record. Default `/var/lib/wick`, which on the router cannot move. |
@@ -299,11 +340,18 @@ page:
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
 | `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, lines that record no change are not written when the journal is full. |
-| `helper_requests_at_once` | 8 | 1 to 64 | Requests the root helper serves at the same time. |
 | `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the status page. |
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
 | `login_lines_shown` | 10 | 0 to 100 | Login lines on the Admin access page. |
+
+The root helper's own limits are not in `wickd.json` (wick could change that file, and a
+typo in it must never stop the helper): they are on its command line, in its root-owned
+unit, as `--set key=value`, each with the same help, default and range as above:
+`command_time_limit_seconds`, `answer_limit_kib`, `request_timeout_seconds`,
+`journal_most_kib`, `journal_files_kept`, `journal_keep_days`, and
+`helper_requests_at_once` (default 8, 1 to 64: requests it serves at the same time).
+For example `ExecStart=/usr/local/bin/wickd helper ... --set helper_requests_at_once=4`.
 
 The journal (`journal.log` in the state folder) chains every line to the one before
 it with a BLAKE2b-256 hash keyed with `journal.key` (owner-only, made at the first
@@ -392,8 +440,10 @@ and their cross items were joined (`docs/judging/batch5-integration.md`):
   handover stops, changes or logs out Tailscale), both firewall tables of the IPv6 door
   contract, RFC 7748's X25519 vectors, every layout link against an anchor its page
   draws, the apply-keep-undo paths with the simulated machine, crash and panic recovery,
-  the two boot stages and the fail-closed table, the watched put-back, the root helper's
-  refusals and its unit's folders, TLS, the peer check, observe mode, HTML escaping, the
+  the first guard and the two boot stages (a missing, broken or unreadable kept file, observe
+  mode, a typo in `wickd.json`, `without_wicks_firewall`), the watched put-back, the root
+  helper's refusals (content read the way each program reads it, links, its journal) and its
+  unit's folders, TLS, the peer check, observe mode, HTML escaping, the
   listen rule, login and token limits, CSRF, Host and Origin checks, the MCP tools and
   headers, fixtures free of private values, and the lifecycle view against the code and
   `docs/lifecycle.md` (its tables and its prose).

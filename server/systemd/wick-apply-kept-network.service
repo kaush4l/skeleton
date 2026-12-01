@@ -5,7 +5,7 @@
 # "wickd at boot"; a job whose settings file cannot be used is left out
 # and the rest go on. The firewall went up before the network
 # (wick-apply-kept.service). Runs as the user wick through the root helper,
-# like the first stage. It does nothing unless wickd.json says
+# like the first stage. It puts back nothing unless wickd.json says
 # "mode": "apply".
 [Unit]
 Description=wick-router: put back the roads and queues the owner kept
@@ -13,7 +13,7 @@ Requires=wick-helper.service
 After=wick-helper.service wick-apply-kept.service NetworkManager.service network-online.target
 Wants=network-online.target
 Before=wickd.service
-ConditionPathExists=/etc/wick/gatekeeper.json
+ConditionPathExists=/etc/wick/wickd.json
 
 [Service]
 Type=oneshot

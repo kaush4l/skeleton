@@ -15,14 +15,25 @@
 //!    does not know is refused; a declaration is never taken from wickd.
 //! 2. It checks the request against that way's declaration (the program and
 //!    the shape of its arguments, or the file's path), as both machines do.
-//! 3. A file whose content could make root run a program (a systemd unit, a
-//!    dnsmasq or sysctl file) must hold nothing that runs anything except
-//!    what wick itself writes there ([`content_problem`]).
-//! 4. It runs the program with its argument list (never a shell) or writes
+//! 3. A file whose content could make root (or a program started as root)
+//!    run something, read a file of someone's choosing, or let someone log
+//!    in as root must hold only what wick itself writes there, read the way
+//!    that program reads it; an upgrade names packages, never a file
+//!    (`helper_content.rs`, round-3 judging WB3-05).
+//! 4. It journals the change first, in its own journal
+//!    (`/var/lib/wick-helper/journal.log`, chained with a key only root can
+//!    read): a change line is never dropped, even when refusals fill the
+//!    journal, and if the line cannot be written nothing runs (WB3-07,
+//!    CD3-10). Refusals are journaled too.
+//! 5. It runs the program with its argument list (never a shell) or writes
 //!    the file, through the real machine (`wick_router::linux`, with every
-//!    one of its limits), and journals every change and every refusal in its
-//!    own journal (`/var/lib/wick-helper/journal.log`, chained with a key
-//!    only root can read).
+//!    one of its limits); files are read and written without following a
+//!    link someone else could have made (`helper_files.rs`, WB3-06).
+//!
+//! The helper reads no file of wick's to start (WB3-02, WB3-07): its limits
+//! ([`PARAMETERS`]) come from its own command line, in its root-owned unit
+//! (`--set key=value`), so a typo in `wickd.json` cannot stop it and a
+//! compromised wickd cannot loosen them.
 //!
 //! The wire format is one JSON line each way, then the connection closes
 //! (`wick_router::linux::HelperRequest`, `HelperAnswer`). The helper serves
@@ -40,13 +51,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use wick_core::{Answer, Command, Parameter, WayAbout};
+use wick_core::{Answer, Command, Parameter, Tuning, WayAbout};
 use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST};
 use wick_router::linux::{read_line, HelperAnswer, HelperAsk, HelperRequest, Linux, Powers};
 use wick_router::machine::{admit_command, admit_look, bytes_from_kib, Machine, ANSWER_LIMIT, TIME_LIMIT};
 use wick_router::registry;
 
-use crate::config::{Config, REQUEST_TIMEOUT};
+use crate::config::REQUEST_TIMEOUT;
+use crate::helper_content::{command_problem, content_problem, Accounts};
+use crate::helper_files::RootFiles;
 use crate::{listen, secrets};
 
 /// This file, for the lifecycle view.
@@ -63,26 +76,52 @@ pub const AT_ONCE: Parameter = Parameter {
     max: 64,
 };
 
-/// Where the helper listens, which group may talk to it, and where it
-/// keeps its journal.
+/// The helper's own limits, set only on its command line (`--set
+/// key=value`, in its root-owned unit), never in `wickd.json`.
+pub const PARAMETERS: &[Parameter] = &[TIME_LIMIT, ANSWER_LIMIT, REQUEST_TIMEOUT, AT_ONCE, JOURNAL_MOST, JOURNAL_KEPT, JOURNAL_KEEP_DAYS];
+
+/// Where the helper listens, which group may talk to it, where it keeps
+/// its journal, and its limits that differ from their defaults.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
-    pub settings: PathBuf,
     pub socket: PathBuf,
     pub group: String,
     pub state: PathBuf,
+    pub tuning: Tuning,
 }
 
 impl Default for Options {
     fn default() -> Options {
         Options {
-            settings: PathBuf::from("/etc/wick"),
             socket: PathBuf::from("/run/wick/helper.sock"),
             group: "wick".into(),
             state: PathBuf::from("/var/lib/wick-helper"),
+            tuning: Tuning::default(),
         }
     }
 }
+
+impl Options {
+    /// Take one `--set key=value`: a parameter of [`PARAMETERS`] with a
+    /// whole number in its range.
+    pub fn set(&mut self, pair: &str) -> Result<(), String> {
+        let (key, value) = pair.split_once('=').ok_or_else(|| format!("--set takes key=value, not \"{pair}\"."))?;
+        let parameter = PARAMETERS.iter().find(|p| p.key == key).ok_or_else(|| {
+            let keys: Vec<&str> = PARAMETERS.iter().map(|p| p.key).collect();
+            format!("The root helper has no limit called \"{key}\"; it has {}.", keys.join(", "))
+        })?;
+        let number: i64 = value.parse().map_err(|_| format!("{key} takes a whole number, not \"{value}\"."))?;
+        if !self.tuning.set(parameter, number) {
+            return Err(format!("{} must be from {} to {} {}.", parameter.key, parameter.min, parameter.max, parameter.unit));
+        }
+        Ok(())
+    }
+}
+
+/// The journal's plan word for a line that records a change root made
+/// (or tried to): never dropped when the journal is full, unlike the "-"
+/// of a refusal (round-3 judging WB3-07).
+const CHANGE: &str = "root";
 
 /// Every way the helper will act for: every built job's ways, and wickd's
 /// own reads (the listen check). Worked out from the code, never sent in.
@@ -94,8 +133,9 @@ pub fn known_ways() -> Vec<WayAbout> {
 }
 
 /// Answer one request. `ways` is [`known_ways`]; `machine` does the work
-/// (the real board, or a simulated one in tests).
-pub fn answer(request: &HelperRequest, ways: &[WayAbout], machine: &dyn Machine, journal: &Journal) -> HelperAnswer {
+/// (the real board, or a simulated one in tests); `accounts` are this
+/// machine's (who may have an SSH key kept).
+pub fn answer(request: &HelperRequest, ways: &[WayAbout], machine: &dyn Machine, journal: &Journal, accounts: &Accounts) -> HelperAnswer {
     let who = format!("{} ({} way)", one_word(&request.job), one_word(&request.way));
     let Some(about) = ways.iter().find(|w| w.job == request.job && w.id == request.way) else {
         return refuse(journal, &who, "Refused: the root helper knows no such way.");
@@ -110,6 +150,7 @@ pub fn answer(request: &HelperRequest, ways: &[WayAbout], machine: &dyn Machine,
         return match machine.look(about, &look) {
             Answer::Text(text) => HelperAnswer::Text(text),
             Answer::NoSuchFile => HelperAnswer::NoSuchFile,
+            Answer::Failed(why) if why.starts_with("Refused") => refuse(journal, &who, &why),
             Answer::Failed(why) => HelperAnswer::Failed(why),
         };
     }
@@ -117,21 +158,29 @@ pub fn answer(request: &HelperRequest, ways: &[WayAbout], machine: &dyn Machine,
     if let Err(refused) = admit_command(about, &command, usize::MAX) {
         return refuse(journal, &who, &refused);
     }
-    if let Command::WriteFile { path, content, .. } = &command {
-        if let Some(problem) = content_problem(about, path, content) {
-            return refuse(journal, &who, &problem);
-        }
+    let problem: Option<String> = match &command {
+        Command::WriteFile { path, content, .. } => content_problem(about, path, content, accounts),
+        _ => command_problem(&command),
+    };
+    if let Some(problem) = problem {
+        return refuse(journal, &who, &problem);
     }
-    let _ = journal.note("-", &format!("{who} ran: {}", command.short()));
+    if let Err(why) = journal.note(CHANGE, &format!("{who} ran: {}", command.short())) {
+        let says = format!(
+            "Refused: the root helper's journal could not be written ({why}), so nothing runs: a change nobody can trace is not made."
+        );
+        return HelperAnswer::Failed(says);
+    }
     match machine.run(about, &command) {
         Ok(printed) => HelperAnswer::Text(printed),
         Err(why) => {
-            let _ = journal.note("-", &format!("{who} failed: {why}"));
+            let _ = journal.note(CHANGE, &format!("{who} failed: {why}"));
             HelperAnswer::Failed(why)
         }
     }
 }
 
+/// Journal a refusal (a line that records no change) and say it.
 fn refuse(journal: &Journal, who: &str, why: &str) -> HelperAnswer {
     let _ = journal.note("-", &format!("{who} refused: {why}"));
     HelperAnswer::Failed(why.to_string())
@@ -140,112 +189,6 @@ fn refuse(journal: &Journal, who: &str, why: &str) -> HelperAnswer {
 /// A job or way id as the journal shows it: plain characters only, short.
 fn one_word(text: &str) -> String {
     text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect()
-}
-
-/// dnsmasq options that run a program or read more settings from a file of
-/// someone's choosing; wick never writes them.
-const DNSMASQ_RUNS: &[&str] = &["dhcp-script", "dhcp-luascript", "dhcp-scriptuser", "conf-file", "conf-dir", "conf-script", "servers-file"];
-
-/// Why this file's content may not be written by root, if it may not: a
-/// file whose content could make root (or a program started as root) run
-/// something must hold only what wick itself writes there.
-///
-/// - systemd units (`/etc/systemd/system/`): only the schedules way writes
-///   them; every line must be one of the keys it writes, and the one
-///   program line must be `ExecStart=/usr/bin/install -D -m 600 /dev/null
-///   <a file the way declared>`. No `%` (systemd's specifier sign) anywhere.
-/// - dnsmasq files: none of the options that run a program or read another
-///   settings file ([`DNSMASQ_RUNS`]).
-/// - sysctl files: network keys (`net.`) only; `kernel.` keys such as
-///   `core_pattern` can name a program to run.
-pub fn content_problem(about: &WayAbout, path: &str, content: &str) -> Option<String> {
-    if path.starts_with("/etc/systemd/system/") {
-        return unit_problem(about, content).map(|why| format!("Refused: {path}: {why}"));
-    }
-    if path.contains("dnsmasq") {
-        let runs = content.lines().map(str::trim).find(|line| DNSMASQ_RUNS.iter().any(|key| line.split('=').next() == Some(*key)));
-        return runs.map(|line| {
-            format!("Refused: {path} may not hold \"{}\": dnsmasq would run or read something wick never writes.", key_of(line))
-        });
-    }
-    if let Some(why) = services_problem(path, content) {
-        return Some(format!("Refused: {path}: {why}"));
-    }
-    if path.starts_with("/etc/sysctl") {
-        let other = content
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
-            .find(|l| !l.starts_with("net."));
-        return other.map(|line| format!("Refused: {path} may set network keys (net.) only, not \"{}\".", key_of(line)));
-    }
-    None
-}
-
-/// SSH's and rsyslog's files (rows 94, 100): each may hold only what the
-/// admin access and system jobs write, because sshd and rsyslog run as root
-/// and both can be told to run a program (`AuthorizedKeysCommand`,
-/// `ForceCommand`, a key's `command=` option; rsyslog's `omprog` and
-/// modules).
-fn services_problem(path: &str, content: &str) -> Option<String> {
-    let mut lines = content.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
-    if path.starts_with("/etc/ssh/sshd_config.d/") {
-        const SSHD_KEYS: [&str; 3] = ["AuthorizedKeysFile", "PasswordAuthentication", "KbdInteractiveAuthentication"];
-        let other =
-            lines.find(|l| !SSHD_KEYS.contains(&l.split_whitespace().next().unwrap_or_default()) || l.replace("%u", "").contains('%'));
-        return other.map(|l| format!("an SSH rule file may set only {}, not \"{}\".", SSHD_KEYS.join(", "), key_of(l)));
-    }
-    if path.starts_with("/etc/ssh/wick-keys/") {
-        let key_types = ["ssh-", "ecdsa-sha2-", "sk-"];
-        let other = lines.find(|l| !key_types.iter().any(|t| l.starts_with(t)));
-        return other.map(|_| "a key file may hold only plain public keys, never options such as command=.".into());
-    }
-    if path.starts_with("/etc/rsyslog.d/") {
-        let forward =
-            |l: &str| l.starts_with("*.* action(type=\"omfwd\" ") && l.ends_with(')') && l.matches(['(', ')', '$', '`']).count() == 2;
-        let other = lines.find(|l| !forward(l));
-        return other
-            .map(|_| "an rsyslog file may only forward the log (one omfwd action a line), never load a module or run a program.".into());
-    }
-    None
-}
-
-/// The key of a `key=value` line, for a refusal sentence.
-fn key_of(line: &str) -> String {
-    line.split('=').next().unwrap_or_default().trim().chars().take(40).collect()
-}
-
-/// The keys a schedules unit file may hold (`systemd_timers.rs` writes
-/// exactly these).
-const UNIT_KEYS: &[&str] = &["Description", "OnCalendar", "AccuracySec", "Persistent", "Unit", "WantedBy", "Type", "ExecStart"];
-
-/// The only program a unit may run: leave an empty note file.
-const UNIT_PROGRAM: &str = "/usr/bin/install -D -m 600 /dev/null ";
-
-fn unit_problem(about: &WayAbout, content: &str) -> Option<String> {
-    if content.contains('%') {
-        return Some("a unit file may not hold %, systemd's specifier sign.".into());
-    }
-    for line in content.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        if matches!(line, "[Unit]" | "[Timer]" | "[Service]" | "[Install]") {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { return Some(format!("\"{}\" is not a key=value line.", key_of(line))) };
-        if !UNIT_KEYS.contains(&key) {
-            return Some(format!("wick never writes the key {}.", key_of(line)));
-        }
-        if key == "Type" && value != "oneshot" {
-            return Some("a schedule's service is Type=oneshot.".into());
-        }
-        if key == "ExecStart" {
-            let note = value.strip_prefix(UNIT_PROGRAM).unwrap_or_default();
-            let declared = admit_command(about, &Command::remove_file(note), usize::MAX).is_ok();
-            if note.is_empty() || note.contains(char::is_whitespace) || !declared {
-                return Some("its program may only leave a note file the way declared.".into());
-            }
-        }
-    }
-    None
 }
 
 /// The folders root may write in (`ReadWritePaths=` in the helper's unit):
@@ -289,12 +232,13 @@ fn group_id(name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("There is no group called {name}; make it first (groupadd --system {name})."))
 }
 
-/// `wickd helper`: listen on the socket and answer requests, forever.
+/// `wickd helper`: listen on the socket and answer requests, forever. It
+/// reads no file of wick's: its limits are `options.tuning`.
 pub fn serve(options: &Options) -> Result<(), String> {
-    let config = Config::load(&options.settings)?;
-    let get = |p: &Parameter| config.get(p);
+    let get = |p: &Parameter| options.tuning.get(p);
     let answer_limit = bytes_from_kib(get(&ANSWER_LIMIT));
-    let machine: Arc<dyn Machine> = Arc::new(Linux::new(Powers::Own, Duration::from_secs(get(&TIME_LIMIT).unsigned_abs()), answer_limit));
+    let linux = Linux::new(Powers::Own, Duration::from_secs(get(&TIME_LIMIT).unsigned_abs()), answer_limit);
+    let machine: Arc<dyn Machine> = Arc::new(RootFiles::new(Box::new(linux), answer_limit));
     let line_limit = Linux::new(Powers::Own, Duration::ZERO, answer_limit).line_limit();
     let journal = open_journal(&options.state, &get)?;
     let listener = bind(&options.socket, &options.group)?;
@@ -302,7 +246,7 @@ pub fn serve(options: &Options) -> Result<(), String> {
     let most = usize::try_from(get(&AT_ONCE)).unwrap_or(1);
     let busy = Arc::new(AtomicUsize::new(0));
     let ways: Arc<Vec<WayAbout>> = Arc::new(known_ways());
-    let _ = journal.note("-", &format!("the root helper started on {} ({} ways known)", options.socket.display(), ways.len()));
+    journal.note(CHANGE, &format!("the root helper started on {} ({} ways known)", options.socket.display(), ways.len()))?;
     eprintln!("wickd helper: listening on {} for the group {}", options.socket.display(), options.group);
     tell_systemd_ready();
     for connection in listener.incoming() {
@@ -327,7 +271,7 @@ fn serve_one(mut stream: UnixStream, ways: &[WayAbout], machine: &dyn Machine, j
     let request =
         read_line(&mut stream, line_limit).and_then(|line| serde_json::from_str::<HelperRequest>(&line).map_err(|e| e.to_string()));
     let said = match request {
-        Ok(request) => answer(&request, ways, machine, journal),
+        Ok(request) => answer(&request, ways, machine, journal, &Accounts::of_this_machine()),
         Err(why) => refuse(journal, "a request", &format!("Refused: it could not be read ({why})")),
     };
     reply(stream, &said, wait);
@@ -409,7 +353,6 @@ fn open_journal(state: &Path, get: &dyn Fn(&Parameter) -> i64) -> Result<Journal
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_router::jobs::schedules::systemd_timers;
     use wick_router::jobs::wireless_network::hostapd;
     use wick_router::simulated::Simulated;
 
@@ -420,7 +363,7 @@ mod tests {
     fn run(request: &HelperRequest) -> (HelperAnswer, Vec<String>, Simulated) {
         let board = Simulated::new();
         let journal = Journal::in_memory();
-        let said = answer(request, &known_ways(), &board, &journal);
+        let said = answer(request, &known_ways(), &board, &journal, &Accounts::default());
         (said, journal.recent(20), board)
     }
 
@@ -479,55 +422,6 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_file_may_only_leave_a_note_file() {
-        let way = systemd_timers::WAY;
-        let ours = "[Unit]\nDescription=wick-router schedule night (start): tell wickd it is time\n\n[Service]\nType=oneshot\nExecStart=/usr/bin/install -D -m 600 /dev/null /var/lib/wick/schedules/due/night-start\n";
-        assert_eq!(content_problem(&way, "/etc/systemd/system/wick-schedule-night-start.service", ours), None);
-        let shell = ours.replace("/usr/bin/install -D -m 600 /dev/null /var/lib/wick/schedules/due/night-start", "/bin/sh -c id");
-        assert!(content_problem(&way, "/etc/systemd/system/wick-schedule-night-start.service", &shell).is_some());
-        let pre = format!("{ours}ExecStartPre=/bin/sh -c id\n");
-        assert!(content_problem(&way, "/etc/systemd/system/wick-schedule-night-start.service", &pre).is_some());
-        let elsewhere = ours.replace("/var/lib/wick/schedules/due/night-start", "/etc/cron.d/x");
-        assert!(content_problem(&way, "/etc/systemd/system/wick-schedule-night-start.service", &elsewhere).is_some());
-        assert!(content_problem(&way, "/etc/systemd/system/wick-schedule-x.timer", "[Timer]\nOnCalendar=%h\n").is_some());
-    }
-
-    #[test]
-    fn a_dnsmasq_or_sysctl_file_cannot_make_root_run_something() {
-        let way = hostapd::WAY;
-        assert!(content_problem(&way, "/etc/NetworkManager/dnsmasq-shared.d/wick.conf", "hostsdir=/etc/wick/dnsmasq/hosts.d\n").is_none());
-        assert!(content_problem(&way, "/etc/NetworkManager/dnsmasq-shared.d/wick.conf", "dhcp-script=/tmp/x\n").is_some());
-        assert!(content_problem(&way, "/etc/wick-dnsmasq/br-wick.conf", " conf-dir=/tmp\n").is_some());
-        assert!(content_problem(&way, "/etc/sysctl.d/90-wick.conf", "net.ipv4.ip_forward=1\n").is_none());
-        assert!(content_problem(&way, "/etc/sysctl.d/90-wick.conf", "kernel.core_pattern=|/tmp/x\n").is_some());
-    }
-
-    #[test]
-    fn ssh_and_rsyslog_files_cannot_make_root_run_something() {
-        let way = hostapd::WAY;
-        let drop_in = "/etc/ssh/sshd_config.d/01-wick.conf";
-        assert!(content_problem(
-            &way,
-            drop_in,
-            "# keys for: ubuntu\nAuthorizedKeysFile .ssh/authorized_keys /etc/ssh/wick-keys/%u\nPasswordAuthentication no\n"
-        )
-        .is_none());
-        assert!(content_problem(&way, drop_in, "AuthorizedKeysCommand /bin/sh -c x\n").is_some());
-        assert!(content_problem(&way, drop_in, "AuthorizedKeysFile /tmp/%h\n").is_some());
-        assert!(content_problem(&way, "/etc/ssh/wick-keys/ubuntu", "ssh-ed25519 AAAAC3Nz you@laptop\n").is_none());
-        assert!(content_problem(&way, "/etc/ssh/wick-keys/ubuntu", "command=\"/bin/sh\" ssh-ed25519 AAAA\n").is_some());
-        let forward = "*.* action(type=\"omfwd\" target=\"192.0.2.10\" port=\"514\" protocol=\"udp\")\n";
-        assert!(content_problem(&way, "/etc/rsyslog.d/60-wick-remote.conf", forward).is_none());
-        assert!(content_problem(&way, "/etc/rsyslog.d/60-wick-remote.conf", "module(load=\"omprog\")\n").is_some());
-        assert!(content_problem(
-            &way,
-            "/etc/rsyslog.d/60-wick-remote.conf",
-            "*.* action(type=\"omfwd\" target=\"x\") action(type=\"omprog\")\n"
-        )
-        .is_some());
-    }
-
-    #[test]
     fn the_helper_answers_a_request_through_its_socket() {
         let folder = std::env::temp_dir().join(format!("wick-helper-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -558,6 +452,58 @@ mod tests {
         );
         assert_eq!(journal.recent(10).iter().filter(|l| l.contains(" ran: ")).count(), 2);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_helpers_limits_come_from_its_own_command_line_never_from_wickd_json() {
+        let mut options = Options::default();
+        assert!(options.set("command_time_limit_seconds=30").is_ok());
+        assert_eq!(options.tuning.get(&TIME_LIMIT), 30);
+        assert!(options.set("helper_requests_at_once=0").is_err(), "out of range");
+        assert!(options.set("login_tries=3").is_err(), "not one of the helper's");
+        assert!(options.set("journal_keep_days").is_err(), "key=value");
+        assert!(!crate::config::PARAMETERS.iter().any(|p| p.key == AT_ONCE.key), "wickd.json does not hold the helper's own limit");
+        let unit = include_str!("../systemd/wick-helper.service");
+        assert!(!unit.contains("--settings"), "the helper's unit gives it no settings folder to read");
+    }
+
+    #[test]
+    fn a_change_is_journaled_as_a_change_and_nothing_runs_when_the_journal_cannot_be_written() {
+        let board = Simulated::new();
+        let write = HelperAsk::WriteFile { path: "/etc/hostapd/wlp3s0.conf".into(), content: "ssid=Home\n".into(), secrets: vec![] };
+        let request = ask(hostapd::WAY.job, hostapd::WAY.id, write);
+        let journal = Journal::in_memory();
+        assert_eq!(answer(&request, &known_ways(), &board, &journal, &Accounts::default()), HelperAnswer::Text(String::new()));
+        assert!(
+            journal.recent(5).iter().any(|l| l.contains(" root ") && l.contains("ran: write /etc/hostapd/wlp3s0.conf")),
+            "{:?}",
+            journal.recent(5)
+        );
+        let folder = std::env::temp_dir().join(format!("wick-helper-unwritable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::create_dir_all(&folder);
+        let _ = std::fs::write(folder.join("a-file"), "");
+        let unwritable = Journal::in_file(folder.join("a-file/journal.log"), 1 << 20, 1);
+        let board = Simulated::new();
+        let said = answer(&request, &known_ways(), &board, &unwritable, &Accounts::default());
+        assert!(matches!(&said, HelperAnswer::Failed(why) if why.contains("journal could not be written")), "{said:?}");
+        assert!(board.ran().is_empty(), "a change nobody can trace is not made");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn content_root_would_run_is_refused_through_the_whole_request() {
+        let dnsmasq =
+            wick_router::registry::find_way("address-pool", "dnsmasq").unwrap_or_else(|| panic!("the address pool's dnsmasq way"));
+        let write = HelperAsk::WriteFile {
+            path: "/etc/wick-dnsmasq/br-wick.conf".into(),
+            content: "interface=br-wick\ndhcp-script =/var/lib/wick/x\n".into(),
+            secrets: vec![],
+        };
+        let (said, journal, board) = run(&ask(dnsmasq.job, dnsmasq.id, write));
+        assert!(refused(&said), "{said:?}");
+        assert!(board.ran().is_empty());
+        assert!(journal.join("\n").contains("dhcp-script"));
     }
 
     /// The words after `key=` on the unit's line for that key.

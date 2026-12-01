@@ -297,7 +297,6 @@ pub const PARAMETERS: &[Parameter] = &[
     REAUTH_WINDOW,
     MOST_TOKENS,
     LOGINS_SHOWN,
-    crate::helper::AT_ONCE,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).
