@@ -70,7 +70,7 @@ chapter [Moving from DD-WRT](../manual/moving-from-dd-wrt.md).
 - TFTP: RFC 1350. A bootloader's recovery is vendor-specific; each model's way
   is in the drop-in plan, section 9, with its source.
 - OpenWrt checks an image before it writes it (`sysupgrade -T`), and refuses
-  one that fails unless forced: the drop-in plan, section 9.
+  one that fails unless forced (`-F`): the drop-in plan, sections 5 and 9.
 
 ## Answers
 

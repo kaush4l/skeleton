@@ -143,7 +143,8 @@ kept somewhere safe (backups).
    file was not in the recordings, although `sshd` listens on port 22 on the board.)
 5. Open **Software and updates**. "Updates waiting (7)", "4 security fixes": for
    example `hostapd` from `2:2.10-21ubuntu0.4` to `2:2.10-21ubuntu0.5`, from
-   `noble-updates, noble-security`. "Security fixes by themselves ... yes": Ubuntu's
+   `noble-updates, noble-security`. The card "Security fixes by themselves" says on,
+   and "Security fixes installed daily: yes": Ubuntu's
    **unattended-upgrades** installs security fixes every day by itself. And
    "wickd, this program": "self-update refused: releases are not signed yet".
 6. In **Packages to upgrade** type `openssl` and, on the next line, `libssl3t64`, and

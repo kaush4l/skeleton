@@ -88,8 +88,11 @@ the file is written again (a new peer), the key is read back from it.
 
 - Needs: `nmcli` (`apt install network-manager`).
 - Reads: NetworkManager's profile list, `ip -j addr` (every other network,
-  for the overlap checks), the profile file, and random bytes only while
-  there is no private key yet.
+  for the overlap checks), the profile file, the sockets in use (`ss`: a
+  listen port another program holds is refused), the running firewall rules
+  (`nft -j list ruleset`: a home network another table closes to new
+  connections is named), and random bytes only
+  while there is no private key yet.
 - Its own settings (in `tunnel.json` under `way_settings`): on or off, the
   tunnel's address, the listen port, the other ends, and where other ends
   find the router (Reached at).
