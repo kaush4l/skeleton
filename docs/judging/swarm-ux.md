@@ -232,3 +232,66 @@ real (two runs under the floating tab bar in a 6,000-px capture, as before). Scr
 - The concepts page is long; the area cards could fold, but folding changes what is open,
   which is the ui member's call.
 - New words on a page: "Layout and theme" (the button that opens the picker).
+
+## Round 2
+
+From the critic's round-1 notes (`scratchpad/ux-critic/round1/notes.md`, score 5/10), in the
+lead's order. dev/firmware merged twice (`ec0a52b` the monitor; `6f37dab` its `tail` class).
+Screenshots: `shots/r2a/`, `r2b/`, `r2c/`, `r2d/` (pages and `states/` in each), measured on the
+headless shell.
+
+| # | Note | Before | After |
+|---|---|---|---|
+| 1 | Simple's menu heads every page | title at y 673 (d1280), ~3 screens of menu on a phone | the page comes first on every Simple page; the menu follows it (DOM order, so focus order matches); only the section holding the page is open, all of them on the status page; title at y ≈ 145 (`r2a/job-desk-light.png`, `r2b/states/menu-after-*.png`) |
+| 2 | Phone sheet off the left edge | "ut", "mple (what…" cut | a fixed bottom sheet 12 px from each side, above the tab bar, opaque (`--sheet-fill: var(--surface)`) (`r2a/states/sheet-phone-*.png`) |
+| 3 | Glass that does not blur | tab bar and menu cards sharp-through (`view-transition-name` on ancestors) | names only on leaves (a link, the title) and on the top bar from 720 px, where nothing inside it is glass; arrival a plain fade; test `view_transition_names_sit_only_on_leaves` (`r2a/states/tabbar-phone-light.png`: the row under the bar is blurred) |
+| 4 | Double edge at corners | rim 1 px inside, round in a squircle | rim `inset: -1px`, `corner-shape: var(--corner)`: on the border, the same curve |
+| 5 | Tablet bar cuts the tools | "How a" at 768 | the sheet button is its sign alone below 1024; the mark stands for the name below 800 (name still read out); all four tools at 720 and 768 (`r2b/states/bar-720-*.png`, `r2a/states/bar-768-*.png`) |
+| 6 | Numbers break from units; moments mid-token | "-111 / dBm", "2026-12- / 01T…" | in a table a number and its short unit are joined by a no-break space (`html::keep_together`, cells only); a column of ISO moments is `td.time`; `num` and `time` cells and their paragraphs never wrap (`text-wrap: pretty` had re-enabled wrapping inside them) (`r2b/states/devices-*.png`) |
+| 7 | Row actions drawn as chips | Wake/Pause 32 px chips, wrapping | the chip rule skips `.button`; a cell's buttons stay on one line |
+| 8 | Menu rows | blue hover above the current lens; curled separators; 36 px | hover `text / 5 %`; straight inset hairlines (`::before`), none around the current row; 44 px rows and headings on touch |
+| 9 | Frameless pages ignore the theme | `/graphs` light in a dark session | one head, `html::bare_page_start` (theme cookie, `data-layout`, `viewport-fit`), used by live graphs, a backup to bring back, settings from DD-WRT and logging in |
+| 10 | Forms ≥ 720: two edges, far "?", jumping "?" | text left at 34rem, switches far right, "?" on its own row when open | one row per field: name (9–15rem), control (to 34rem, one left edge), "?"; open help is `display: contents` so the "?" stays and its words take the row under the control (fallback for browsers without `::details-content` included); the "?" is quieter; a hovered open "?" keeps its fill (`r2a/states/form-help-*.png`) |
+
+Also from the notes: 11 not done (see open issues); 12 live graphs: no box, a base line, the top
+line's value at its top left, received and sent figures in their lines' colours (same words); 13
+login: a 420 px card centred, the mark, the chosen theme (`r2c/login-*.png`); 14 reading lines at
+most 75 characters; 15 card `h2` a step above body (1.18 × headline), a panel's `h2` and a card's
+`h3` below it, large-title tracking -0.01em; 16 three-column tables share one column grid
+(fixed layout, 34 % / 30 %); 17 metric tiles 150 px, state as a dot before the name (no bent
+stripe); 18 at 1440 the content is 1240 px and the bar matches it; 19 a scroll edge above the
+floating bar (only where there is a bar); 21 dark chosen segment brighter, group transitions at
+the spring's own length, the title morph keeps its letters' shape, commands scroll instead of
+breaking a path, disabled controls styled.
+
+**The monitor's block** (`pictures.rs`): history plot as a quiet field without a box, lines that
+keep their width, `p50` dashed, `.tail` dotted amber, misses red, caption with tabular numbers;
+the drops timeline with caption-size lane names and time marks; a drop's sentence sits beside its
+badge from 560 px and under it on a phone (`r2d/status-*.png`, `r2d/history-*.png`).
+
+**Phone widths:** no page is wider than the screen at 375 or 390 px in Simple, Tabs or Side menu
+(`/`, Blocklist, Wi-Fi, Devices, Concepts, Health checks, Gatekeeper, Usage, System;
+`width2.js`).
+
+**Contrast** (rendered glass, Simple layout and frameless pages): no run of text below AA in any
+view (lowest: desktop light 4.93, desktop dark 4.85, phone light 4.86, phone dark 4.57); one run
+measured 3.28 lies under the floating tab bar in a 6,000-px capture (y 5,925), as in round 1
+(`r2d/contrast.json`).
+
+**Size:** `style.css` source 61,338 bytes (54,704 at round 1; about 1.6 KB of it the monitor
+member's rules); served 79,089 bytes, 14,043 compressed.
+
+### Open issues after round 2
+
+- 11, wide tables on a phone: they scroll inside their card with no sign that they do; scroll
+  shadows or stacked rows (`data-label`) next.
+- 12, the live graphs page still has no top bar (it is drawn outside the frame) and no time axis;
+  drawing it through the frame needs the page built as nodes, with the pictures added after.
+- 20, the phone tab bar's "How a change happens" is three short lines; a shorter tab name is the
+  ui member's call.
+- The concepts page's two-column job panels still leave holes beside a short panel.
+- `new_end.rs` (a tunnel's new end) still writes its own head without the chosen theme.
+- Lifecycle as a timeline, the 404 page, the guide's chapter list as rows: not started.
+
+**Gates after round 2** (dev/firmware `6f37dab` merged): `scripts/check.sh` passes, 1,717 tests,
+board binary 7,641,608 bytes (budget 8,000,000; dev/firmware was 7,631,184).
