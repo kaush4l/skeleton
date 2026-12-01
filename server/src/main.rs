@@ -163,9 +163,6 @@ pub struct Wick {
     /// The web server's limits on one request and its own answer times
     /// (`steady.rs`, A147).
     steady: Arc<steady::Steady>,
-    /// The journal chain's last check, kept while the journal looks the
-    /// same (`pages::chain_facts_for`, research RQ-H2).
-    chain_checked: Mutex<pages::ChainChecked>,
 }
 
 /// One job's turn to look; dropping it ends the turn and wakes the waiters.
@@ -751,7 +748,6 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         graphs: Mutex::new(graphs::Readings::default()),
         machine,
         steady,
-        chain_checked: Mutex::new(pages::ChainChecked::default()),
     });
     if serve.dev {
         pretend_for_dev(&wick);

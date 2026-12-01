@@ -1032,6 +1032,7 @@ pub struct Slot {
 }
 
 impl Slots {
+    #[cfg(test)]
     pub fn new(per_address: usize, peers: Peers) -> Arc<Slots> {
         Slots::keeping_free(per_address, peers, usize::MAX, 0)
     }

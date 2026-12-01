@@ -164,11 +164,6 @@ fn asked(req: &HttpRequest, name: &str) -> Option<String> {
         .and_then(|pairs| pairs.into_inner().into_iter().rev().find(|(k, _)| k == name).map(|(_, v)| v))
 }
 
-/// The layout this browser chose, or the default one.
-fn chosen_layout<'a>(wick: &'a Wick, req: &HttpRequest) -> Option<&'a Layout> {
-    layout_named(wick, cookie(req.headers(), "wick_layout"))
-}
-
 /// The layout with this id, or the default one.
 fn layout_named(wick: &Wick, chosen: Option<String>) -> Option<&Layout> {
     let chosen = chosen.unwrap_or_else(|| wick.default_layout.clone());
@@ -527,9 +522,11 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 /// every page.
 async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let shared = wick.clone();
-    let layout = chosen_layout(&wick, &req).cloned();
-    let Some(layout) = layout else { return HttpResponse::InternalServerError().body("No layout is available.") };
+    // The layout is found again on the blocking thread, from wickd's own
+    // list, instead of copied for every view (K-47).
+    let chosen = cookie(req.headers(), "wick_layout");
     let body = blocking(move || {
+        let layout = layout_named(&shared, chosen)?;
         // The monitor's cards first, from its own lock, before the lifecycle's;
         // then how fast wickd itself answers (`steady.rs`, A147).
         let mut monitor = crate::monitor::status_cards(&shared);
@@ -552,18 +549,19 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
                 states.extend(life.first_card(job, now));
             }
             let mistakes = if owners_layouts { layout_mistakes(&shared, &mut life) } else { None };
-            (states, waiting_lines(&life, now), every_page(&life, &layout), mistakes)
+            (states, waiting_lines(&life, now), every_page(&life, layout), mistakes)
         };
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
         let mut recent: Vec<String> = shared.journal.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
         let screen = crate::monitor::after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor);
-        match mistakes {
+        Some(match mistakes {
             Some(card) => under_title(screen, card),
             None => screen,
-        }
+        })
     })
-    .await;
+    .await
+    .flatten();
     match body {
         Some(body) => render(&wick, &req, "Status", Here::Nowhere, body).await,
         None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
@@ -798,49 +796,20 @@ fn wickds_own_card(
 /// How many of the journal's newest lines the own-facts cards search.
 const JOURNAL_LINES_SEARCHED: usize = 200;
 
-/// How long a check of the journal's chain is shown again while the journal
-/// looks the same (its newest hash, and each file's size and time): a page
-/// viewed again within it reuses the check; an edited file, a new line or
-/// this much time means a fresh check.
-const CHAIN_RECHECK: Duration = Duration::from_secs(60);
-
-/// What the journal looked like when its chain was checked: the newest
-/// hash, and each file's size and last change.
-type JournalLooks = (Option<String>, Vec<(u64, Option<SystemTime>)>);
-
-/// The journal chain's facts as last checked ([`chain_facts_for`]).
-#[derive(Default)]
-pub struct ChainChecked {
-    seen: Option<(JournalLooks, std::time::Instant, ChainFacts)>,
-}
-
 /// The journal chain's facts, when one of `jobs` shows them (its card is
-/// [`WickdCard::JournalChain`]). Checked without holding the lifecycle: the
-/// check reads every journal file (about 50 to 110 ms with a full journal),
-/// and every other page waited for it while the lifecycle was held
-/// (research RQ-H2). The result is kept while the journal looks the same,
-/// for at most [`CHAIN_RECHECK`], so viewing the page again does not read
-/// every file again (the black-box research: 58 to 110 ms and memory grown
-/// on each view); two views at once wait for one check. Blocking.
+/// [`WickdCard::JournalChain`]). Checked without holding the lifecycle
+/// (research RQ-H2). The journal's own check goes on from where the last
+/// one ended and walks every file at least once a minute (RUN-2, A159), so
+/// this page keeps no copy of its own on top of it (K-47). Blocking.
 fn chain_facts_for<'a>(wick: &Wick, mut jobs: impl Iterator<Item = &'a str>) -> Option<ChainFacts> {
     jobs.any(|job| wick.about(job).is_some_and(|a| a.wickd.card == Some(WickdCard::JournalChain))).then_some(())?;
-    let files = wick.journal.files().iter().map(|f| std::fs::metadata(f).map_or((0, None), |m| (m.len(), m.modified().ok()))).collect();
-    let looks: JournalLooks = (wick.journal.head(), files);
-    let mut kept = crate::lock(&wick.chain_checked);
-    if let Some((was, when, facts)) = &kept.seen {
-        if *was == looks && when.elapsed() < CHAIN_RECHECK {
-            return Some(facts.clone());
-        }
-    }
-    let facts = wick.journal.check().map(|(found, files)| ChainFacts {
+    wick.journal.check().map(|(found, files)| ChainFacts {
         checked: found.checked,
         unchained: found.unchained,
         broken: found.broken,
         head: found.head,
         files,
-    })?;
-    kept.seen = Some((looks, std::time::Instant::now(), facts.clone()));
-    Some(facts)
+    })
 }
 
 /// What sending a settings form led to.
