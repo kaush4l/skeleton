@@ -297,6 +297,7 @@ pub const PARAMETERS: &[Parameter] = &[
     REAUTH_WINDOW,
     MOST_TOKENS,
     LOGINS_SHOWN,
+    crate::graphs::RELOAD,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).
@@ -564,6 +565,18 @@ mod tests {
         let dir = folder("typo");
         assert!(set_key(&dir, "mdoe", serde_json::json!("apply")).is_ok());
         assert!(Config::load(&dir).is_err_and(|e| e.contains("mdoe")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// UI3-09: the live graphs' pace is tuned in wickd.json like any other
+    /// parameter, within its range.
+    #[test]
+    fn the_live_graphs_pace_is_a_tuning_key_within_its_range() {
+        let dir = folder("graphs");
+        assert!(set_key(&dir, "tuning", serde_json::json!({ "graphs_reload_seconds": 5 })).is_ok());
+        assert!(Config::load(&dir).is_ok_and(|c| c.tuning.get(&crate::graphs::RELOAD) == 5));
+        assert!(set_key(&dir, "tuning", serde_json::json!({ "graphs_reload_seconds": 1 })).is_ok());
+        assert!(Config::load(&dir).is_err_and(|e| e.contains("Live graphs reload every must be from 2 to 20")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
