@@ -568,24 +568,31 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         // then how fast wickd itself answers (`steady.rs`, A147).
         let mut monitor = crate::monitor::status_cards(&shared);
         monitor.push(crate::steady::card(&shared.steady));
-        let now = shared.now();
-        let mut life = shared.life();
-        let mut states = Vec::new();
+        // The home jobs' looks are made outside the lifecycle; under it only
+        // what the page needs is copied, and it is let go before the
+        // journal's tail is read and the page is drawn, so views of this
+        // page do not wait for each other (RUN-7).
         for job in layout.home_jobs() {
-            life.look(job, now);
-            if let Some(concept) = life.concept(job) {
-                let page = concept.page();
-                if let Some(card) = page.first_card() {
-                    states.push((concept.about(), card.clone()));
-                }
-            }
+            shared.look_first(job);
         }
+        let now = shared.now();
+        // Checked before the lifecycle is taken: telling the owner's layout
+        // files from the built-in ones reads the built-in files again.
+        let owners_layouts = has_owners_layouts(&shared);
+        let (states, waiting, pages, mistakes) = {
+            let mut life = shared.life();
+            let mut states = Vec::new();
+            for job in layout.home_jobs() {
+                states.extend(life.first_card(job, now));
+            }
+            let mistakes = if owners_layouts { layout_mistakes(&shared, &mut life) } else { None };
+            (states, waiting_lines(&life, now), every_page(&life, &layout), mistakes)
+        };
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
-        let mut recent: Vec<String> = life.recent(shown).iter().map(|l| without_hash(l)).collect();
+        let mut recent: Vec<String> = shared.journal.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
-        let screen = overview_screen(states, &waiting_lines(&life, now), &every_page(&life, &layout), &recent);
-        let screen = crate::monitor::after_waiting(screen, monitor);
-        match layout_mistakes(&shared, &mut life) {
+        let screen = crate::monitor::after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor);
+        match mistakes {
             Some(card) => under_title(screen, card),
             None => screen,
         }
@@ -625,6 +632,13 @@ fn layout_mistakes(wick: &Wick, life: &mut Lifecycle) -> Option<Node<Action>> {
     ])];
     card.extend(found.into_iter().map(Node::body));
     Some(Node::card(card))
+}
+
+/// Whether the owner gave layout files of their own (any layout that is
+/// not one of the built-in ones).
+fn has_owners_layouts(wick: &Wick) -> bool {
+    let built_in = layout::built_in(&registry::all_ids()).unwrap_or_default();
+    wick.layouts.iter().any(|l| !built_in.contains(l))
 }
 
 /// Every mistake in the owner's layout files, one sentence each: shown on

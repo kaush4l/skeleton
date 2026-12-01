@@ -75,8 +75,8 @@ use std::time::Duration;
 
 use wick_core::screen::{changed_fields, file_changes_hiding, job_screen, not_built_screen, proposal_screen, Changed, FileChange};
 use wick_core::{
-    Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
-    UndoReason,
+    About, Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal,
+    Stage, UndoReason,
 };
 use wick_router::applier::{self, Applied, Pending, Recovery, UndoReport};
 use wick_router::files::{read_own, write_private};
@@ -305,6 +305,9 @@ struct Cached {
     /// Shared with every page drawn from it, never copied (research RQ-H4).
     answers: Arc<Answers>,
     handed: bool,
+    /// The first card of the job's page drawn from this look, kept with it
+    /// for the Status page ([`Lifecycle::first_card`]).
+    first_card: Option<Node<Action>>,
 }
 
 /// How long a look handed in by [`Lifecycle::take_look`] waits for the page
@@ -698,6 +701,24 @@ impl Lifecycle {
         self.blocked.as_deref()
     }
 
+    /// The first card of a job's page (what the Status page shows of it),
+    /// after a look. It is drawn once per look and kept with it: drawing a
+    /// whole page (the Wi-Fi's channel map) on every view of the Status
+    /// page, while the lifecycle is held, made those views wait for each
+    /// other (RUN-7). A change forgets the looks, and with them the cards.
+    pub fn first_card(&mut self, id: &str, now: Duration) -> Option<(About, Node<Action>)> {
+        self.look(id, now)?;
+        let about = self.concept(id)?.about();
+        if let Some(card) = self.looked.get(id).and_then(|c| c.first_card.clone()) {
+            return Some((about, card));
+        }
+        let card = self.concept(id)?.page().first_card()?.clone();
+        if let Some(cached) = self.looked.get_mut(id) {
+            cached.first_card = Some(card.clone());
+        }
+        Some((about, card))
+    }
+
     /// Look at one job's machine state: a look handed in by
     /// [`Lifecycle::take_look`] and not used yet, or one younger than the
     /// look-cache parameter, or (for a caller that did not look first) a
@@ -713,7 +734,7 @@ impl Lifecycle {
         let machine = self.machine.as_ref();
         let concept = self.concepts.iter_mut().find(|c| c.about().id == id)?;
         let answers = Arc::new(concept.look(&mut |way, look| machine.look(way, look)));
-        self.looked.insert(id.to_string(), Cached { when: now, answers: Arc::clone(&answers), handed: false });
+        self.looked.insert(id.to_string(), Cached { when: now, answers: Arc::clone(&answers), handed: false, first_card: None });
         Some(answers)
     }
 
@@ -753,7 +774,7 @@ impl Lifecycle {
         let recorded = &looked.answers;
         let not_asked = || Answer::Failed("This question was not asked in the look just made; look again.".into());
         let answers = concept.look(&mut |_, look| recorded.get(look).cloned().unwrap_or_else(not_asked));
-        self.looked.insert(looked.job, Cached { when: now, answers: Arc::new(answers), handed: true });
+        self.looked.insert(looked.job, Cached { when: now, answers: Arc::new(answers), handed: true, first_card: None });
     }
 
     /// A job's page (after a fresh look), or the honest page of a planned
@@ -2481,5 +2502,20 @@ mod tests {
             let _ = t.life.propose("wireless-network", &typed(&[("channel", "40")]), AGENT, secs(4 + n));
         }
         assert_eq!(changes(&journal), before, "every change line is still in the journal");
+    }
+
+    /// RUN-7: the Status page's card of a job is drawn once per look, not on
+    /// every view, and a change (which forgets the looks) draws it again.
+    #[test]
+    fn a_home_jobs_first_card_is_drawn_once_per_look() {
+        let rules = Rules { look_cache: secs(60), ..rules(Mode::Apply) };
+        let mut t = start_with("first-card", rules, Box::new(Simulated::new()));
+        let first = t.life.first_card("wireless-network", secs(1));
+        assert!(first.is_some(), "the Wi-Fi has a first card");
+        assert!(t.life.looked.get("wireless-network").is_some_and(|c| c.first_card.is_some()), "it is kept with the look");
+        assert_eq!(t.life.first_card("wireless-network", secs(2)), first, "the same card, from the same look");
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(3)), Ok(Outcome::Applied { .. })));
+        assert!(t.life.looked.get("wireless-network").is_none_or(|c| c.first_card.is_none()), "a change forgets it");
     }
 }
