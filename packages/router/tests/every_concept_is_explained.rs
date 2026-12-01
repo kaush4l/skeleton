@@ -708,3 +708,80 @@ fn every_rust_block_in_the_course_is_in_its_file() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(checked >= 50, "the course quotes the code; found only {checked} lines");
 }
+
+/// Pages that keep history: a number in them was true the day it was
+/// written, so it stays (the judging records, the board, the research, the
+/// lead's plan and decisions, the changelog).
+const HISTORY: &[&str] = &["docs/judging/", "docs/board/", "docs/research/", "docs/architecture.md", "docs/plan.md", "CHANGELOG.md"];
+
+/// Every Markdown page that says how things are today: the front pages and
+/// everything under `docs/` but the history.
+fn current_pages() -> Vec<(String, String)> {
+    fn walk(folder: &Path, found: &mut Vec<(String, String)>) {
+        let Ok(entries) = std::fs::read_dir(folder) else { return };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let name = path.strip_prefix(Path::new(ROOT)).unwrap_or(&path).to_string_lossy().into_owned();
+                found.push((name, text));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for page in ["README.md", "CONTRIBUTING.md", "GLOSSARY.md", "SECURITY.md"] {
+        found.push((page.to_string(), read(page)));
+    }
+    walk(&Path::new(ROOT).join("docs"), &mut found);
+    found.retain(|(name, _)| !HISTORY.iter().any(|h| name.starts_with(h)));
+    found
+}
+
+/// The tools of MCP and the scope each needs, read from `scope_needed` in
+/// `server/src/mcp.rs`: (tool, scope).
+fn mcp_tools() -> Vec<(String, String)> {
+    let code = read("server/src/mcp.rs");
+    let body = code.split("fn scope_needed").nth(1).and_then(|b| b.split("\n}").next()).unwrap_or_default();
+    let mut found = Vec::new();
+    for line in body.lines().filter(|l| l.contains("=> Some(Scope::")) {
+        let scope = line.split("Scope::").nth(1).unwrap_or_default().trim_end_matches(['(', ')', ',', ' ']).to_lowercase();
+        let (tools, _) = line.split_once("=>").unwrap_or_default();
+        for tool in tools.split('"').skip(1).step_by(2) {
+            found.push((tool.to_string(), scope.clone()));
+        }
+    }
+    found
+}
+
+/// The glossary's MCP row, the one place the tools and scopes are listed
+/// (DOC-4), names every tool and scope `scope_needed` knows, with the
+/// right count; and no current page counts five or six tools.
+#[test]
+fn the_glossary_lists_every_mcp_tool_and_scope() {
+    let tools = mcp_tools();
+    assert!(tools.len() >= 5, "scope_needed in server/src/mcp.rs lists the tools; found {tools:?}");
+    let glossary = read("GLOSSARY.md");
+    let row = glossary.lines().find(|l| l.starts_with("| **MCP** |")).unwrap_or_default();
+    for (tool, scope) in &tools {
+        assert!(row.contains(&format!("`{tool}`")), "GLOSSARY.md's MCP row names the tool `{tool}`");
+        assert!(row.contains(&format!("`{scope}`")), "GLOSSARY.md's MCP row names the scope `{scope}`");
+    }
+    let words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let said = words.get(tools.len()).copied().unwrap_or("many");
+    assert!(row.to_lowercase().contains(&format!("{said} tools")), "GLOSSARY.md's MCP row says \"{said} tools\"");
+    let mut stale = Vec::new();
+    for (name, text) in current_pages() {
+        for wrong in words.iter().filter(|w| **w != said).map(|w| format!("{w} tools")) {
+            for line in text.lines() {
+                let lower = line.to_lowercase();
+                if lower.contains(&wrong) && (line.contains("MCP") || lower.contains("tools/list")) {
+                    stale.push(format!("{name} says \"{wrong}\" about MCP, which has {said}: {line}"));
+                }
+            }
+        }
+    }
+    assert!(stale.is_empty(), "{}", stale.join("\n"));
+}
