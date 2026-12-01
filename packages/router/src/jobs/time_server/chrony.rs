@@ -25,8 +25,9 @@ use super::{Seen, Settings, TimeServer};
 use crate::net::Cidr;
 use crate::programs::ip;
 
-/// wick's drop-in in chrony's `confdir`.
-pub const DROP_IN: &str = "/etc/chrony/conf.d/wick-serve.conf";
+/// wick's drop-in in chrony's `confdir`, named once beside the program
+/// (the address pool reads it too, as a machine fact).
+pub use crate::programs::chrony::DROP_IN;
 
 pub const WAY: WayAbout = WayAbout {
     job: "time-server",

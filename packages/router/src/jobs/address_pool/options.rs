@@ -35,11 +35,11 @@
 //! way to do either.
 
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{DomainName, HostName, IfName};
+use crate::net::{Cidr, DomainName, HostName, IfName};
 
 /// An option's length is one octet (RFC 2132, section 2), so a list of IPv4
 /// addresses (4 octets each) holds at most 63.
@@ -256,6 +256,62 @@ pub fn file_text(options: &[DhcpOption]) -> String {
         text.push('\n');
     }
     text
+}
+
+/// The line before the options wick adds by itself, from what the machine
+/// shows rather than from settings. Everything after it is wick's, and is
+/// never read back as the owner's (adoption reads only what is before it).
+pub const AUTOMATIC_MARK: &str =
+    "# Added by wick from the machine, not from settings: the time server runs, so devices are told to ask the router for the time.";
+
+/// The owner's part of an options file or a configuration: everything
+/// before [`AUTOMATIC_MARK`].
+pub fn owners_part(text: &str) -> &str {
+    text.split(AUTOMATIC_MARK).next().unwrap_or_default()
+}
+
+/// Option 42 naming the router on each network whose router address is in
+/// a subnet the time server serves (`served`, a machine fact:
+/// `programs::chrony::served`), unless the owner already wrote an `ntp`
+/// line for that network (the owner's choice wins). `networks` are each
+/// network's bridge and the router's IPv4 address on it.
+pub fn time_options(served: &[Cidr], networks: &[(String, Ipv4Addr)], owners: &[DhcpOption]) -> Vec<DhcpOption> {
+    let owners_ntp = |bridge: &str| owners.iter().any(|o| o.network.as_str() == bridge && matches!(o.says, Says::TimeServers(_)));
+    networks
+        .iter()
+        .filter(|(bridge, router)| !owners_ntp(bridge) && served.iter().any(|s| s.contains(IpAddr::V4(*router))))
+        .filter_map(|(bridge, router)| Some(DhcpOption { network: IfName::parse(bridge).ok()?, says: Says::TimeServers(vec![*router]) }))
+        .collect()
+}
+
+/// The mark and wick's own lines, to put after the owner's; empty when
+/// there are none.
+pub fn automatic_text(automatic: &[DhcpOption]) -> String {
+    if automatic.is_empty() {
+        return String::new();
+    }
+    let lines: String = automatic.iter().map(|o| o.dnsmasq_line() + "\n").collect();
+    format!("{AUTOMATIC_MARK}\n{lines}")
+}
+
+/// What the page says when the options file does not tell devices about
+/// the time server as it runs now (`file`: the options as written): the
+/// next plan on the Address pool page puts it right.
+pub fn time_note(automatic: &[DhcpOption], file: Option<&str>) -> Option<String> {
+    let written = file.and_then(|f| f.split_once(AUTOMATIC_MARK)).map(|(_, rest)| rest.trim_start_matches('\n')).unwrap_or_default();
+    let wanted: String = automatic.iter().map(|o| o.dnsmasq_line() + "\n").collect();
+    if written == wanted {
+        return None;
+    }
+    Some(if automatic.is_empty() {
+        "The time server no longer serves these networks: the next plan on this page stops telling devices to ask the router for the time (DHCP option 42).".to_string()
+    } else {
+        let networks: Vec<&str> = automatic.iter().map(|o| o.network.as_str()).collect();
+        format!(
+            "The time server runs: the next plan on this page tells devices on {} to ask the router for the time (DHCP option 42). Each network named restarts once.",
+            networks.join(", ")
+        )
+    })
 }
 
 /// The bridges whose lines differ between two option files: each such

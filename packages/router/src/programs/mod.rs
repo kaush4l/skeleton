@@ -51,6 +51,7 @@
 //! skipped, a whole answer they cannot read is an error sentence.
 
 pub mod apt;
+pub mod chrony;
 pub mod conntrack;
 pub mod curl;
 pub mod date;

@@ -58,7 +58,7 @@ use super::handover;
 use super::options::{self, DhcpOption};
 use super::{AddressPool, Fixed, Seen, Settings};
 use crate::net::{is_interface_name, Cidr};
-use crate::programs::{dnsmasq, hostapd, hostname, ip, iw, nmcli, systemctl};
+use crate::programs::{chrony, dnsmasq, hostapd, hostname, ip, iw, nmcli, systemctl};
 
 /// The home bridge this way serves, when the settings name none.
 const DEFAULT_INTERFACE: &str = nmcli::HOME_BRIDGE;
@@ -77,6 +77,8 @@ pub const WAY: WayAbout = WayAbout {
     title: "dnsmasq of its own",
     trade_off: "You choose the range and the lease time, and a new fixed address needs only a reload (nobody drops); it needs its own systemd unit installed, and the home network must not also be a NetworkManager shared profile.",
     reads: &[
+        chrony::READ_DROP_IN,
+        chrony::READ_STATE,
         ip::READ_ADDRESSES,
         dnsmasq::READ_OWN_LEASES,
         Allow::File { path: "/etc/wick-dnsmasq/*.conf" },
@@ -166,6 +168,9 @@ pub struct Facts {
     /// While this way's dnsmasq does not run: the answers the handover from
     /// NetworkManager needs ([`handover::TO_DNSMASQ`]), kept for `start`.
     pub handover: Answers,
+    /// The subnets the router serves the time to (a machine fact,
+    /// `programs::chrony::served`): its network gets DHCP option 42.
+    pub time_served: Vec<Cidr>,
 }
 
 fn conf_path(interface: &str) -> String {
@@ -221,13 +226,14 @@ impl Way<AddressPool> for Dnsmasq {
             state(interface),
             Look::file(&dnsmasq::no_pool(interface)),
         ];
+        looks.extend(chrony::looks());
         if may_be_handed_the_pool(seen, facts) {
             looks.extend((handover::TO_DNSMASQ.looks)("", &facts.handover));
         }
         looks
     }
 
-    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
+    fn see(&self, settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
         let interface = own.interface();
         let mut seen = Seen { source: format!("dnsmasq's own files for {interface}"), ..Seen::default() };
         let mut facts = Facts::default();
@@ -269,6 +275,11 @@ impl Way<AddressPool> for Dnsmasq {
         if !facts.running {
             facts.handover = handover::kept_answers(&handover::TO_DNSMASQ, answers);
         }
+        facts.time_served = chrony::served(answers);
+        if facts.conf.is_some() {
+            let automatic = time_options(interface, &seen, &facts.time_served, &settings.options);
+            seen.notes.extend(options::time_note(&automatic, facts.conf.as_deref()));
+        }
         (seen, facts)
     }
 
@@ -293,7 +304,8 @@ impl Way<AddressPool> for Dnsmasq {
 
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
         let (first, last) = seen.range.map_or((None, None), |(a, b)| (Some(a), Some(b)));
-        let options = facts.conf.as_deref().unwrap_or_default().lines().filter_map(options::from_dnsmasq_line).collect();
+        let options =
+            options::owners_part(facts.conf.as_deref().unwrap_or_default()).lines().filter_map(options::from_dnsmasq_line).collect();
         let settings = Settings {
             first,
             last,
@@ -320,7 +332,8 @@ impl Way<AddressPool> for Dnsmasq {
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         let interface = own.interface();
-        let Some(conf) = conf_text(interface, new, handed_over_router(seen, facts)) else { return Plan::empty() };
+        let automatic = time_options(interface, seen, &facts.time_served, &new.options);
+        let Some(conf) = conf_text(interface, new, handed_over_router(seen, facts), &automatic) else { return Plan::empty() };
         let hosts = hosts_file(&new.fixed);
         let conf_changes = facts.conf.as_deref() != Some(conf.as_str());
         let hosts_changes = facts.hosts.as_deref() != Some(hosts.as_str());
@@ -367,11 +380,20 @@ fn handed_over_router(seen: &Seen, facts: &Facts) -> Option<Ipv4Addr> {
     }
 }
 
+/// Option 42 for this way's one network while the time server serves it
+/// (`options::time_options`).
+fn time_options(interface: &str, seen: &Seen, served: &[Cidr], owners: &[DhcpOption]) -> Vec<DhcpOption> {
+    let Some(IpAddr::V4(router)) = seen.home.map(|h| h.address) else { return Vec::new() };
+    options::time_options(served, &[(interface.to_string(), router)], owners)
+}
+
 /// The configuration for one interface, from the settings: `None` without
 /// a range (this way has none of its own). With `names_by` (the router's
 /// address, when NetworkManager's dnsmasq answers names on the bridge) this
 /// dnsmasq lends addresses only and names that name server itself.
-pub fn conf_text(interface: &str, new: &Settings, names_by: Option<Ipv4Addr>) -> Option<String> {
+/// `automatic`: wick's own options after the owner's (option 42 while the
+/// time server runs), behind `options::AUTOMATIC_MARK`.
+pub fn conf_text(interface: &str, new: &Settings, names_by: Option<Ipv4Addr>, automatic: &[DhcpOption]) -> Option<String> {
     let (first, last) = (new.first?, new.last?);
     let mut text = conf_file(interface, first, last, new.lease_seconds);
     if let Some(router) = names_by {
@@ -396,6 +418,7 @@ pub fn conf_text(interface: &str, new: &Settings, names_by: Option<Ipv4Addr>) ->
         text.push_str(&option.dnsmasq_line());
         text.push('\n');
     }
+    text.push_str(&options::automatic_text(automatic));
     Some(text)
 }
 
@@ -554,7 +577,7 @@ mod tests {
             options: vec![options::DhcpOption::parse("br-wick ntp 10.77.0.5").unwrap_or_else(|e| panic!("{e}"))],
             ..Settings::default()
         };
-        let text = conf_text("br-wick", &settings, None).unwrap_or_default();
+        let text = conf_text("br-wick", &settings, None, &[]).unwrap_or_default();
         let back: Vec<DhcpOption> = text.lines().filter_map(options::from_dnsmasq_line).collect();
         assert_eq!(back, settings.options);
     }
@@ -573,12 +596,12 @@ mod tests {
     fn handed_over_from_networkmanager_it_lends_addresses_only_and_names_the_name_server() {
         let settings =
             Settings { first: Some(Ipv4Addr::new(10, 77, 0, 100)), last: Some(Ipv4Addr::new(10, 77, 0, 200)), ..Settings::default() };
-        let conf = conf_text("br-wick", &settings, Some(Ipv4Addr::new(10, 77, 0, 1))).unwrap_or_default();
+        let conf = conf_text("br-wick", &settings, Some(Ipv4Addr::new(10, 77, 0, 1)), &[]).unwrap_or_default();
         assert!(conf.starts_with(&CONF.replace(",3600", "")), "the first lines are the same as ever");
         assert!(conf.ends_with("port=0\ndhcp-option=option:dns-server,10.77.0.1\n"), "{conf}");
         let own_dns =
             Settings { options: vec![options::DhcpOption::parse("br-wick dns 192.0.2.53").unwrap_or_else(|e| panic!("{e}"))], ..settings };
-        let conf = conf_text("br-wick", &own_dns, Some(Ipv4Addr::new(10, 77, 0, 1))).unwrap_or_default();
+        let conf = conf_text("br-wick", &own_dns, Some(Ipv4Addr::new(10, 77, 0, 1)), &[]).unwrap_or_default();
         assert!(
             !conf.contains("option:dns-server,10.77.0.1") && conf.contains("option:dns-server,192.0.2.53"),
             "the owner's name servers win"

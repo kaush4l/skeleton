@@ -29,9 +29,14 @@ wrong time.
   battery that clock reads 1970 after a start, and a home that took it
   would fail every certificate check.
 - **Telling devices.** A device learns the time server's address from
-  DHCP option 42 (RFC 2132 section 8.3) or from its own settings. Handing
-  out option 42 is the Address pool's part; until it does, set the router's
-  address on a device by hand.
+  DHCP option 42 (RFC 2132 section 8.3) or from its own settings. The
+  Address pool hands out option 42 with the router's address on each
+  network this page serves, while chrony runs: it reads that from the
+  machine (this page's `wick-serve.conf` and `chrony.service`), never from
+  this page's settings, and its page says when its next plan will start or
+  stop telling devices. The gatekeeper's home zones already reach every
+  door of the router but the admin ones, so UDP 123 needs no rule there;
+  guests and isolated zones are not served, and the uplink never.
 - **Who may ask.** One `allow` line per subnet of the named home networks,
   worked out from their addresses (`ip -j addr`). The uplink is never one.
   wick's gatekeeper keeps every door, port 123 included, shut to the uplink.

@@ -138,6 +138,9 @@ const RECORDED: &[(&[&str], &str)] = &[
     // (NetworkManager's shared mode lends its addresses); systemd says
     // "inactive" for a unit it does not run, installed or not.
     (&["systemctl", "show", "-p", "ActiveState", "--value", "wick-dnsmasq@br-wick.service"], "inactive\n"),
+    // chrony is not installed on the board (board-tools.txt, 2026-12-01);
+    // systemd says "inactive" for a unit it does not know.
+    (&["systemctl", "show", "-p", "ActiveState", "--value", "chrony.service"], "inactive\n"),
     (&["ping", "-n", "-c", "1", "-w", "4", "--", "192.168.8.1"], include_str!("../fixtures/board/ping-uplink-router.txt")),
 ];
 

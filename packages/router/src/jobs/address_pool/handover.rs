@@ -76,7 +76,7 @@ use wick_core::{Answer, Answers, Command, Look, Plan, Problem, Step};
 
 use super::{dnsmasq as own_dnsmasq, Settings};
 use crate::programs::dnsmasq::{self, SharedHome};
-use crate::programs::{ip, iw, nmcli};
+use crate::programs::{chrony, ip, iw, nmcli};
 
 /// One move of the pool from one way to another.
 pub struct Handover {
@@ -152,6 +152,7 @@ fn to_dnsmasq_looks(own: &str, answers: &Answers) -> Vec<Look> {
     let profile = profile_or_default(own);
     let mut looks = dnsmasq::shared_home_looks(profile);
     looks.extend([Look::file(dnsmasq::FIXED_ADDRESSES), Look::file(dnsmasq::OPTIONS_DROP_IN)]);
+    looks.extend(chrony::looks());
     if let Some(bridge) = dnsmasq::see_shared_home(answers, profile).bridge {
         looks.push(dnsmasq::leases(&bridge));
     }
@@ -217,7 +218,8 @@ fn to_dnsmasq(own: &str, new: &Settings, answers: &Answers) -> Result<Plan, Vec<
             ))]);
         }
     };
-    let Some(conf) = own_dnsmasq::conf_text(&bridge, new, Some(router)) else { return Err(Vec::new()) };
+    let automatic = super::options::time_options(&chrony::served(answers), &[(bridge.clone(), router)], &new.options);
+    let Some(conf) = own_dnsmasq::conf_text(&bridge, new, Some(router), &automatic) else { return Err(Vec::new()) };
     let mut step = Step::new(format!("Hand the pool on {bridge} from NetworkManager to dnsmasq of its own"))
         .run(Command::write_file(&format!("/etc/wick-dnsmasq/{bridge}.check"), conf.clone()))
         .run(own_dnsmasq::check(&bridge))

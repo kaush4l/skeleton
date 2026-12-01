@@ -1516,6 +1516,28 @@ mod tests {
     }
 
     #[test]
+    fn home_devices_may_ask_the_routers_time_server_and_the_uplink_and_guests_may_not() {
+        // The time server (chrony) answers UDP 123 on the home networks it
+        // allows; the gatekeeper's home input accepts every door but the
+        // admin ones, so it needs no rule of its own for it. Guests and
+        // isolated zones get only DHCP, DNS and ICMP; the uplink nothing.
+        let proposal = propose(&adopted(), &[("on", "on")]);
+        let text = file_of(&proposal);
+        let home = text.find("iifname \"br-wick\" accept comment \"home devices may reach the router\"");
+        assert!(home.is_some(), "{text}");
+        assert!(!text.contains("dport 123"), "no door 123 is opened anywhere by name, so never on the uplink");
+        let s = Settings { on: true, guest: crate::firewall::parse_names("br-guest").unwrap_or_default(), ..first_settings_on_board() };
+        assert!(super::super::router_takes(&s, Some("br-wick"), 123, &[22]), "home: the time server's door");
+        assert!(!super::super::router_takes(&s, Some("br-guest"), 123, &[22]), "guests: not");
+        assert!(!super::super::router_takes(&s, Some("wlx020000000a90"), 123, &[22]), "the uplink: never");
+    }
+
+    fn first_settings_on_board() -> Settings {
+        let file: serde_json::Value = serde_json::from_str(&adopted().settings()).unwrap_or_default();
+        serde_json::from_value(file["settings"].clone()).unwrap_or_default()
+    }
+
+    #[test]
     fn an_isolated_zone_for_cameras_follows_the_guests_rules_and_reads_back_as_written() {
         let board = |way: &WayAbout, look: &Look| {
             if look == &ip::addresses() {

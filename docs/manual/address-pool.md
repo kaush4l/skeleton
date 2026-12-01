@@ -347,7 +347,7 @@ br-wick boot pxelinux.0 nas 10.77.0.5
 The options: `router` (the gateway, one address on that network: a device
 can only send to a gateway on its own network, RFC 2132 section 3.5), `dns`
 (name servers, comma-separated, up to 63), `domain` (a domain name), `ntp`
-(time servers, comma-separated; this router does not run one), `tftp-server`
+(time servers, comma-separated), `tftp-server`
 (the address a phone or a boot loader fetches files from, option 66) and
 `boot` (the boot file, the boot server's name and its address: what a
 computer starting over the network asks for; the router hands it out but
@@ -359,6 +359,18 @@ every browser through a proxy, and option 121 (classless static routes, RFC
 CVE-2024-3661). Expert note: DHCP options (RFC 2132), written as dnsmasq's
 `dhcp-option=tag:<bridge>,option:<name>,...` and
 `dhcp-boot=tag:<bridge>,<file>,<server name>,<server address>`.
+
+While the router's time server runs (the Time server page), the pool also
+tells devices on each network it serves to ask the router for the time
+(`ntp` with the router's address), unless you wrote an `ntp` line for that
+network yourself: yours wins. That line is not one of your settings; the
+pool reads it from the machine (wick's chrony file allows the network and
+`chrony.service` runs, `programs/chrony.rs`) and writes it after its own
+mark in the options file, `# Added by wick from the machine, not from
+settings: ...`, which is never read back as yours. When the time server
+starts or stops, this page says the next plan here puts it right (the
+network restarts once). Expert note: DHCP option 42, NTP servers (RFC 2132,
+section 8.3).
 
 ### Way
 

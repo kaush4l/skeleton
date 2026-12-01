@@ -75,7 +75,7 @@ use super::{AddressPool, Fixed, OtherPool, Seen, Settings};
 use crate::net::Cidr;
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::nmcli::{self, Profile, Version, POOL_FIELDS_SINCE};
-use crate::programs::{hostapd, hostname, ip, iw};
+use crate::programs::{chrony, hostapd, hostname, ip, iw};
 
 /// This way's file in wick's shared fixed-address folder. Named in
 /// `programs/dnsmasq.rs`, because door forwarding and the home network
@@ -97,6 +97,8 @@ pub const WAY: WayAbout = WayAbout {
     title: "NetworkManager shared mode (dnsmasq)",
     trade_off: "Nothing extra to install and it follows the home network's profile; a new fixed address needs no restart, but changing or removing one restarts the home network for a few seconds, and before NetworkManager 1.52 the range and lease are NetworkManager's own.",
     reads: &[
+        chrony::READ_DROP_IN,
+        chrony::READ_STATE,
         dnsmasq::READ_POOL_UNIT,
         nmcli::READ_VERSION,
         nmcli::READ_PROFILE,
@@ -198,6 +200,9 @@ pub struct Facts {
     /// While the pool is handed over: the answers the handover back
     /// ([`handover::TO_NM_SHARED`]) needs, kept for `start`.
     pub handover: Answers,
+    /// The subnets the router serves the time to (a machine fact,
+    /// `programs::chrony::served`): their networks get DHCP option 42.
+    pub time_served: Vec<Cidr>,
 }
 
 /// Another shared home network, as this way restarts it.
@@ -286,6 +291,7 @@ impl Way<AddressPool> for NmShared {
             looks.push(nmcli::pool(own.profile()));
         }
         looks.extend([nmcli::list(), Look::file(dnsmasq::OPTIONS_DROP_IN)]);
+        looks.extend(chrony::looks());
         if let Some(bridge) = &seen.bridge {
             looks.push(Look::file(&dnsmasq::no_pool(bridge)));
         }
@@ -299,7 +305,7 @@ impl Way<AddressPool> for NmShared {
         looks
     }
 
-    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
+    fn see(&self, settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
         let profile = own.profile();
         let home = dnsmasq::see_shared_home(answers, profile);
         let mut seen = Seen {
@@ -361,6 +367,9 @@ impl Way<AddressPool> for NmShared {
         if facts.handed_over {
             facts.handover = handover::kept_answers(&handover::TO_NM_SHARED, answers);
         }
+        facts.time_served = chrony::served(answers);
+        let automatic = options::time_options(&facts.time_served, &pool_networks(&facts, &seen), &settings.options);
+        seen.notes.extend(options::time_note(&automatic, facts.options_file.as_deref()));
         (seen, facts)
     }
 
@@ -378,8 +387,10 @@ impl Way<AddressPool> for NmShared {
             }
             None => (None, None, 0),
         };
-        let options: Vec<DhcpOption> =
-            facts.options_file.as_deref().unwrap_or_default().lines().filter_map(options::from_dnsmasq_line).collect();
+        let options: Vec<DhcpOption> = options::owners_part(facts.options_file.as_deref().unwrap_or_default())
+            .lines()
+            .filter_map(options::from_dnsmasq_line)
+            .collect();
         let settings = Settings { first, last, lease_seconds, fixed: seen.fixed.clone(), options, tuning: Default::default() };
         (settings, Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
@@ -407,7 +418,7 @@ impl Way<AddressPool> for NmShared {
         (handover::TO_NM_SHARED.plan)("", new, &facts.handover)
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Plan {
+    fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         let profile = own.profile().to_string();
         let file = fixed_text(&new.fixed);
         let file_changes = facts.fixed_file.as_deref().map_or(!new.fixed.is_empty(), |current| current != file);
@@ -421,7 +432,8 @@ impl Way<AddressPool> for NmShared {
         let (old_range, old_lease) = facts.pool.clone().unwrap_or_default();
         let pool_changes = facts.has_pool_fields() && (new_range != old_range || new.lease_seconds != old_lease);
         let folders_off = !facts.home.ready();
-        let options = OptionsChange::of(new, facts);
+        let automatic = options::time_options(&facts.time_served, &pool_networks(facts, seen), &new.options);
+        let options = OptionsChange::of(new, &automatic, facts);
         let main_bridge = facts.home.bridge.clone().unwrap_or_default();
         let restart = pool_changes
             || facts.old_file.is_some()
@@ -457,8 +469,11 @@ struct OptionsChange {
 }
 
 impl OptionsChange {
-    fn of(new: &Settings, facts: &Facts) -> OptionsChange {
-        let text = (!new.options.is_empty()).then(|| options::file_text(&new.options));
+    /// The owner's options, then wick's `automatic` ones (option 42 while
+    /// the time server runs).
+    fn of(new: &Settings, automatic: &[DhcpOption], facts: &Facts) -> OptionsChange {
+        let wanted = !new.options.is_empty() || !automatic.is_empty();
+        let text = wanted.then(|| options::file_text(&new.options) + &options::automatic_text(automatic));
         let changes = text != facts.options_file;
         let networks = if changes {
             options::networks_changed(facts.options_file.as_deref().unwrap_or_default(), text.as_deref().unwrap_or_default())
@@ -481,6 +496,18 @@ impl OptionsChange {
             (None, true) => vec![Command::remove_file(dnsmasq::OPTIONS_DROP_IN)],
         }
     }
+}
+
+/// Each network this pool lends on: its bridge and the router's IPv4
+/// address there (the main one, then the others).
+fn pool_networks(facts: &Facts, seen: &Seen) -> Vec<(String, Ipv4Addr)> {
+    let v4 = |address: IpAddr| match address {
+        IpAddr::V4(a) => Some(a),
+        IpAddr::V6(_) => None,
+    };
+    let main = facts.home.bridge.clone().zip(facts.home.home.and_then(|h| v4(h.address)));
+    let others = seen.others.iter().filter_map(|o| Some((o.bridge.clone(), v4(o.home.address)?)));
+    main.into_iter().chain(others).collect()
 }
 
 /// Restart another shared network so its dnsmasq reads the new options,
@@ -893,6 +920,64 @@ mod tests {
         assert_eq!(proposal.impact(), Impact::High, "every network reading new options restarts");
         let all = shown(&proposal).join("\n");
         assert!(!all.contains("wick-lan"), "br-wick and its leases are not touched");
+    }
+
+    /// The board once the time server runs and serves the home network
+    /// (synthetic: chrony is not installed on the board).
+    fn serving_time(options_file: Option<&'static str>) -> Concept {
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == chrony::DROP_IN => {
+                Answer::Text("# Written by wick-router (time server)\nallow 10.77.0.0/24\n".into())
+            }
+            Look::File { path } if path == dnsmasq::OPTIONS_DROP_IN => options_file.map_or(Answer::NoSuchFile, |t| Answer::Text(t.into())),
+            _ if look == &crate::programs::systemctl::active_state(chrony::UNIT) => Answer::Text("active\n".into()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    #[test]
+    fn while_the_time_server_runs_devices_are_told_to_ask_the_router_for_the_time() {
+        let concept = serving_time(None);
+        assert!(
+            concept.page().labels().join("\n").contains("tells devices on br-wick to ask the router for the time"),
+            "the page says a plan waits"
+        );
+        let proposal = propose(&concept, &[]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let commands = shown(&proposal);
+        assert!(commands.contains(&"nmcli connection up wick-lan".to_string()), "the home network restarts once: {commands:?}");
+        let file =
+            proposal.plan().steps[0].commands.iter().map(Command::shown).find(|c| c.contains("wick-dhcp-options.conf")).unwrap_or_default();
+        assert!(file.contains(options::AUTOMATIC_MARK) && file.contains("dhcp-option=tag:br-wick,option:ntp-server,10.77.0.1"), "{file}");
+        assert!(!proposal.settings().contains("ntp"), "never the owner's setting: a machine fact");
+        let owners = propose(&concept, &[("options", "br-wick ntp 10.77.0.5")]);
+        let text = owners
+            .plan()
+            .steps
+            .iter()
+            .flat_map(|s| &s.commands)
+            .map(Command::shown)
+            .find(|c| c.contains("wick-dhcp-options.conf"))
+            .unwrap_or_default();
+        assert!(
+            text.contains("ntp-server,10.77.0.5") && !text.contains("ntp-server,10.77.0.1"),
+            "the owner's own time server wins: {text}"
+        );
+    }
+
+    #[test]
+    fn wicks_own_time_line_is_never_adopted_as_the_owners_and_once_written_plans_nothing() {
+        const WRITTEN: &str = "# Written by wick-router (address pool: DHCP options). wickd rewrites it; change them on the Address pool page.\n# Added by wick from the machine, not from settings: the time server runs, so devices are told to ask the router for the time.\ndhcp-option=tag:br-wick,option:ntp-server,10.77.0.1\n";
+        let concept = serving_time(Some(WRITTEN));
+        assert!(!concept.settings().contains("ntp"), "{}", concept.settings());
+        assert!(!concept.page().labels().join("\n").contains("next plan on this page tells devices"));
+        assert!(propose(&concept, &[]).plan().is_empty(), "nothing to change while the time server runs as written");
     }
 
     #[test]
