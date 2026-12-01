@@ -15,7 +15,7 @@
 //! rule, [`wick_core::health`], plus a small history ring per check) and the
 //! state file it writes. One way does the knocking, [`native`]: probes the
 //! machine does itself (TCP connect, HTTP status, DNS question), `ping`, and
-//! `systemctl is-active` for programs on the router.
+//! `systemctl show -p ActiveState --value` for programs on the router.
 //!
 //! Expert terms: connectivity and service monitoring with hysteresis
 //! (mwan3track's `up`/`down` counts, watchcat), ICMP echo (RFC 792, RFC
@@ -51,7 +51,7 @@ use wick_core::{
 };
 
 use crate::journal::utc_timestamp;
-use crate::net::is_interface_name;
+use crate::net::{is_interface_name, DomainName};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "health-checks",
@@ -503,20 +503,15 @@ fn socket_to_test(text: &str, default_port: Option<u16>) -> Result<SocketAddr, S
     Ok(socket)
 }
 
-/// A DNS name: letters, digits, `-` and `.`, labels of 1 to 63, at most 253
-/// in all (RFC 1035); written lower case.
+/// A DNS name, read by the one reader of names ([`DomainName`]): labels of
+/// letters, digits and `-`, at most 253 in all (RFC 1035); written lower
+/// case, without a final dot.
 fn dns_name(text: &str) -> Result<String, String> {
-    let name = text.trim_end_matches('.').to_ascii_lowercase();
-    let labels_ok = name.split('.').all(|l| {
-        (1..=crate::net::LABEL_MOST).contains(&l.len())
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    });
-    if name.is_empty() || name.len() > wick_core::job::PROBE_NAME_MOST || !labels_ok {
-        return Err(format!("\"{text}\" is not a name like example.com."));
+    let name = DomainName::parse(text)?;
+    if name.as_str().len() > wick_core::job::PROBE_NAME_MOST {
+        return Err(format!("{name} is longer than a probe may ask."));
     }
-    Ok(name)
+    Ok(name.to_string())
 }
 
 /// A web path: starts with `/`, visible characters only, so it can never

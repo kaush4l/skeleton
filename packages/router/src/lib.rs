@@ -25,6 +25,7 @@
 //!   interface names; writing files atomically).
 //! - [`firewall`]: the checked words every firewall job writes into its
 //!   nftables file (connection names, doors, protocols).
+//! - [`clock`]: a time of day and days of the week, for every timed job.
 //! - [`address_plan`]: which address blocks the router already uses, and
 //!   the one overlap check every job calls before it claims another.
 //!
@@ -33,6 +34,7 @@
 
 pub mod address_plan;
 pub mod applier;
+pub mod clock;
 pub mod concept;
 pub mod files;
 pub mod firewall;

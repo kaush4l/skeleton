@@ -1,5 +1,14 @@
 //! `systemctl`: which systemd units are loaded, and in what state.
 //!
+//! One unit's state is asked one way everywhere:
+//! `systemctl show -p ActiveState --value <unit>` prints one word (`active`,
+//! `inactive`, `failed`, `activating`...) and exits 0 whatever the state,
+//! unlike `systemctl is-active`, which exits 3 for a unit that is not
+//! running (the machine reports that as a failure, so "stopped" and "could
+//! not ask" would look alike). The address pool's own dnsmasq, the software
+//! job's background units and the health checks' service checks all use
+//! [`active_state`] and [`running`].
+//!
 //! `systemctl list-units --all --type=timer --plain --no-legend` prints one
 //! line per timer unit systemd has loaded, the columns separated by spaces:
 //!
@@ -13,7 +22,30 @@
 //! words of each line and skips anything else (a `#` comment line, a line
 //! with fewer words). systemd 255 has no JSON for this verb.
 
-use wick_core::{Allow, Look};
+use wick_core::{Allow, Answer, Look};
+
+/// `systemctl show -p ActiveState --value <unit>`. Each way declares the
+/// units it may ask about, as `Allow::Program { program: "systemctl", args:
+/// &["show", "-p", "ActiveState", "--value", "<unit pattern>"] }`.
+pub fn active_state(unit: &str) -> Look {
+    Look::command("systemctl", &["show", "-p", "ActiveState", "--value", unit])
+}
+
+/// The state word, from the first line that is not empty or a `#` comment.
+/// Only lower-case letters and `-` are taken (`active`, `deactivating`).
+pub fn state_word(text: &str) -> Option<&str> {
+    let word = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    word.chars().all(|c| c.is_ascii_lowercase() || c == '-').then_some(word)
+}
+
+/// Is the unit running (or starting, reloading, stopping)? `None` when the
+/// answer could not be read: "cannot tell" is never "no".
+pub fn running(answer: Option<&Answer>) -> Option<bool> {
+    match answer? {
+        Answer::Text(text) => state_word(text).map(|w| matches!(w, "active" | "activating" | "reloading" | "deactivating")),
+        _ => None,
+    }
+}
 
 pub const READ_TIMERS: Allow =
     Allow::Program { program: "systemctl", args: &["list-units", "--all", "--type=timer", "--plain", "--no-legend"] };
@@ -53,6 +85,17 @@ pub fn parse_units(text: &str) -> Vec<UnitState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_units_state_is_one_word_and_cannot_tell_is_not_no() {
+        assert_eq!(active_state("hostapd@wlp3s0.service").shown(), "systemctl show -p ActiveState --value hostapd@wlp3s0.service");
+        let inactive = crate::programs::fixture("systemctl-activestate-inactive.txt");
+        assert_eq!(state_word(&inactive), Some("inactive"));
+        assert_eq!(running(Some(&Answer::Text(inactive))), Some(false));
+        assert_eq!(running(Some(&Answer::Text("active\n".into()))), Some(true));
+        assert_eq!(running(Some(&Answer::Failed("no bus".into()))), None);
+        assert_eq!(state_word("Active: yes"), None, "not a state word");
+    }
     use crate::programs::fixture;
 
     #[test]

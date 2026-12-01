@@ -208,7 +208,7 @@ mod tests {
         let text = file_of(&proposal);
         assert!(text.contains("type filter hook forward priority filter; policy accept;"));
         assert!(text.contains(
-            "ether saddr 02:00:00:00:00:0e meta day { \"Sunday\", \"Monday\", \"Tuesday\", \"Wednesday\", \"Thursday\" } meta hour \"21:00:00\"-\"23:59:59\" reject with icmpx admin-prohibited comment \"access rule bedtime: off the internet\""
+            "ether saddr 02:00:00:00:00:0e meta day { \"Monday\", \"Tuesday\", \"Wednesday\", \"Thursday\", \"Sunday\" } meta hour \"21:00:00\"-\"23:59:59\" reject with icmpx admin-prohibited comment \"access rule bedtime: off the internet\""
         ));
         assert!(text.contains("meta hour \"00:00:00\"-\"06:59:59\" reject"));
         assert_eq!(proposal.impact(), Impact::High);

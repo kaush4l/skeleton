@@ -64,8 +64,8 @@ upgrade cannot be undone by wickd, and a program being replaced may restart.
 - Reads:
   - `apt list --upgradable`: what is waiting;
   - `/etc/apt/apt.conf.d/20auto-upgrades`: the automatic-update switches;
-  - `systemctl is-active unattended-upgrades.service`;
-  - `systemctl is-active wick-software-upgrade.service` and
+  - `systemctl show -p ActiveState --value unattended-upgrades.service`;
+  - `systemctl show -p ActiveState --value wick-software-upgrade.service` and
     `wick-software-refresh.service`: whether an upgrade or a check started
     from this page still runs;
   - `stat --format=%Y /var/lib/apt/lists`: when the lists last changed;

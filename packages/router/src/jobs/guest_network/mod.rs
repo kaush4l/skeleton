@@ -38,13 +38,13 @@
 pub mod nftables;
 
 use std::fmt;
-use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Field, FieldKind, Job, Node, Problem, Status};
 
-use crate::firewall::{overlap, IfName};
+use crate::address_plan::{self, Claim, Prefix};
 use crate::net::Cidr;
+use crate::net::IfName;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "guest-network",
@@ -92,46 +92,44 @@ impl Settings {
 }
 
 /// The router's IPv4 address on the guest network with its range
-/// (`10.78.0.1/24`): a private address (RFC 1918), a range from /16 to /29,
-/// and neither the range's first nor last address.
+/// (`10.78.0.1/24`): an address block read by the address plan's one
+/// reader ([`Prefix`]), and then the guest network's own rules: IPv4, a
+/// private address (RFC 1918), a range from /16 to /29, and neither the
+/// range's first nor last address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct GuestAddress(Cidr);
+pub struct GuestAddress(Prefix);
 
 impl GuestAddress {
     pub fn parse(text: &str) -> Result<GuestAddress, String> {
-        let cidr = Cidr::parse(text)
-            .filter(|c| text.contains('/') && c.address.is_ipv4())
-            .ok_or_else(|| format!("\"{text}\" is not an IPv4 address with its range, like 10.78.0.1/24."))?;
-        if !(16..=29).contains(&cidr.prefix) {
-            return Err(format!("{text}: the range must be from /16 (65534 guests) to /29 (6 guests)."));
+        let prefix = Prefix::parse(text)?;
+        if prefix.is_ipv6() {
+            return Err(format!("\"{prefix}\" is not an IPv4 address with its range, like 10.78.0.1/24."));
         }
-        let private =
-            ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"].iter().filter_map(|r| Cidr::parse(r)).any(|r| r.contains(cidr.address));
-        if !private {
-            return Err(format!("{text}: a guest network uses private addresses (10.x, 172.16-31.x or 192.168.x, RFC 1918)."));
+        if !(16..=29).contains(&prefix.length()) {
+            return Err(format!("{prefix}: the range must be from /16 (65534 guests) to /29 (6 guests)."));
         }
-        let IpAddr::V4(address) = cidr.address else { return Err(format!("{text} is not IPv4.")) };
-        if let Some((first, last)) = cidr.ipv4_bounds() {
-            if u32::from(address) == first || u32::from(address) == last {
-                return Err(format!("{text}: the router needs an address inside the range, not its first or last one."));
-            }
+        if !address_plan::is_private_v4(prefix.address()) {
+            return Err(format!("{prefix}: a guest network uses private addresses (10.x, 172.16-31.x or 192.168.x, RFC 1918)."));
         }
-        Ok(GuestAddress(cidr))
+        if !prefix.is_usable_host() {
+            return Err(format!("{prefix}: the router needs an address inside the range, not its first or last one."));
+        }
+        Ok(GuestAddress(prefix))
     }
 
     fn default_one() -> GuestAddress {
-        GuestAddress::parse(DEFAULT_ADDRESS).unwrap_or(GuestAddress(Cidr { address: IpAddr::from([10, 78, 0, 1]), prefix: 24 }))
+        // A constant, checked by a test (the_default_guest_address_is_valid).
+        GuestAddress::parse(DEFAULT_ADDRESS).unwrap_or_else(|why| unreachable!("{why}"))
     }
 
     pub fn cidr(&self) -> Cidr {
-        self.0
+        self.0.cidr()
     }
 
     /// The range as nftables reads it: `10.78.0.0/24`.
     pub fn network(&self) -> String {
-        let (first, _) = self.0.ipv4_bounds().unwrap_or((0, 0));
-        format!("{}/{}", std::net::Ipv4Addr::from(first), self.0.prefix)
+        self.0.network().to_string()
     }
 }
 
@@ -164,8 +162,9 @@ pub struct Seen {
     /// NetworkManager's shared mode runs on the guest bridge (it hands out
     /// addresses and answers names there).
     pub pool: bool,
-    /// The router's other IPv4 networks, with their connection.
-    pub other_networks: Vec<(Cidr, String)>,
+    /// The address blocks the router's other networks use (the address
+    /// plan's claims, the guest bridge's own left out).
+    pub claims: Vec<Claim>,
     /// The connections the roads to the internet leave by.
     pub uplinks_now: Vec<String>,
     /// The gatekeeper's table: `None` not loaded; `Some(true)` it names the
@@ -246,13 +245,13 @@ impl Job for GuestNetwork {
         if seen.uplinks_now.contains(&bridge) {
             problems.push(Problem::about("bridge", format!("{bridge} is the uplink; the guest network needs a bridge of its own.")));
         }
-        for (net, dev) in &seen.other_networks {
-            if dev != &bridge && overlap(*net, wanted) {
-                problems.push(Problem::about(
-                    "address",
-                    format!("{} overlaps {net} on {dev}; choose a range no other network of the router uses.", s.address()),
-                ));
-            }
+        // The address plan's one overlap check (docs/standard.md N-04), with
+        // the guest bridge's own block left out, then the reserved ranges.
+        let claims: Vec<Claim> = seen.claims.iter().filter(|c| c.interface.as_deref() != Some(bridge.as_str())).cloned().collect();
+        let mut clashes = address_plan::conflicts(&wanted, "the guest network", &claims);
+        clashes.extend(address_plan::reserved(&wanted, "the guest network"));
+        for clash in clashes {
+            problems.push(Problem::about("address", format!("{clash} Choose a range no other network of the router uses.")));
         }
         if let Some(now) = &seen.bridge_addresses {
             if !now.is_empty() && !now.contains(&wanted) {
@@ -368,9 +367,18 @@ mod tests {
         Cidr::parse(text).unwrap_or_else(|| panic!("{text}"))
     }
 
+    #[test]
+    fn the_default_guest_address_is_valid() {
+        assert_eq!(GuestAddress::parse(DEFAULT_ADDRESS).map(|a| a.network()), Ok("10.78.0.0/24".into()));
+    }
+
+    fn claim(range: &str, interface: &str) -> Claim {
+        Claim { range: address_plan::network(net(range)), what: format!("the network on {interface}"), interface: Some(interface.into()) }
+    }
+
     fn board() -> Seen {
         Seen {
-            other_networks: vec![(net("10.77.0.1/24"), "br-wick".into()), (net("192.168.10.212/22"), "wlx020000000a90".into())],
+            claims: vec![claim("10.77.0.1/24", "br-wick"), claim("192.168.10.212/22", "wlx020000000a90")],
             uplinks_now: vec!["wlx020000000a90".into()],
             ..Seen::default()
         }
@@ -395,9 +403,13 @@ mod tests {
     fn a_guest_range_overlapping_another_network_is_a_problem() {
         assert!(GuestNetwork.check(&with("10.78.0.1/24"), &board()).is_empty());
         let problems = GuestNetwork.check(&with("10.77.0.129/25"), &board());
-        assert!(problems.iter().any(|p| p.says.contains("overlaps 10.77.0.1/24 on br-wick")));
+        assert!(problems
+            .iter()
+            .any(|p| p.says.contains("10.77.0.128/25 (the guest network) overlaps 10.77.0.0/24 used by the network on br-wick")));
         let problems = GuestNetwork.check(&with("192.168.9.1/24"), &board());
         assert!(problems.iter().any(|p| p.says.contains("on wlx020000000a90")), "the hotel's network too");
+        let problems = GuestNetwork.check(&with("10.78.0.1/24"), &Seen { claims: vec![claim("10.78.0.1/24", "br-guest")], ..board() });
+        assert!(problems.is_empty(), "the guest bridge's own block is not a clash: {problems:?}");
     }
 
     #[test]

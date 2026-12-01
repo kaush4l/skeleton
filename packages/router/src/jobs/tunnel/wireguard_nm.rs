@@ -41,7 +41,7 @@ use wick_core::{
 use super::keys::{PrivateKey, PublicKey};
 use super::{carries_everything, full_tunnel_refused, PeerNow, Seen, Settings, Tunnel, MOST_PEERS};
 use crate::address_plan::{self, Claim, Prefix};
-use crate::net::IfName;
+use crate::net::{DomainName, IfName};
 use crate::programs::keyfile::{self, Keyfile};
 use crate::programs::{ip, nmcli, od};
 
@@ -141,10 +141,10 @@ impl Endpoint {
             format!("\"{}\" is not where to find another end (host:port, like 198.51.100.7:51820 or vpn.example.org:51820).", shorten(text))
         };
         let (host, port) = text.rsplit_once(':').ok_or_else(bad)?;
-        let port_ok = !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0);
+        let port_ok = crate::net::parse_port(port).is_ok();
         let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
             Some(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
-            None => host.parse::<std::net::Ipv4Addr>().is_ok() || is_dns_name(host),
+            None => host.parse::<std::net::Ipv4Addr>().is_ok() || DomainName::parse(host).is_ok_and(|name| name.labels() >= 2),
         };
         if port_ok && host_ok {
             Ok(Endpoint(text.to_ascii_lowercase()))
@@ -152,13 +152,6 @@ impl Endpoint {
             Err(bad())
         }
     }
-}
-
-fn is_dns_name(host: &str) -> bool {
-    let label = |l: &str| {
-        (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    };
-    host.len() <= 253 && host.contains('.') && host.split('.').all(label) && !host.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 impl fmt::Display for Endpoint {
@@ -241,6 +234,7 @@ pub fn parse_peer(line: &str) -> Result<Peer, String> {
 pub struct Own {
     /// The profile (`wick-wg0` when empty) and its interface (`wg0`).
     pub profile: String,
+    #[serde(default, skip_serializing_if = "IfName::is_empty")]
     pub interface: IfName,
     pub on: bool,
     /// This end's address in the tunnel with the tunnel network's size.

@@ -61,6 +61,8 @@ use wick_core::{
     Status, Step, Tuning,
 };
 
+use crate::programs::date;
+
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "backup",
     title: "Backup",
@@ -136,8 +138,6 @@ const SECRET_WORDS: &[&str] = &["password", "passphrase", "secret", "psk", "priv
 pub const READ_SETTINGS: Allow = Allow::File { path: "/etc/wick/*.json" };
 /// The list of copies kept on the router.
 pub const READ_BACKUPS: Allow = Allow::Program { program: "ls", args: &["-1", "--", "/var/lib/wick/backups"] };
-/// The time, in UTC, written into each new copy.
-pub const READ_CLOCK: Allow = Allow::Program { program: "date", args: &["-u", "+%Y-%m-%dT%H:%M:%SZ"] };
 
 pub const MAKE_BACKUPS_FOLDER: Change = Change::low(
     Allow::Program { program: "install", args: &["-d", "-m", "700", "/var/lib/wick/backups"] },
@@ -525,16 +525,11 @@ pub fn list_backups() -> Look {
     Look::command("ls", &["-1", "--", BACKUPS_FOLDER])
 }
 
-/// The clock, in UTC.
-pub fn clock() -> Look {
-    Look::command("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"])
-}
-
 /// What both ways read: every known job's settings file, the list of
 /// copies, the clock and an opened copy.
 fn looks() -> Vec<Look> {
     let mut looks: Vec<Look> = known().ids.iter().map(|id| Look::file(&settings_path(id))).collect();
-    looks.extend([list_backups(), clock(), Look::file(OPENED)]);
+    looks.extend([list_backups(), date::utc_now(), Look::file(OPENED)]);
     looks
 }
 
@@ -568,7 +563,7 @@ fn see_files(settings: &Settings, answers: &Answers) -> Seen {
         Some(Answer::Failed(why)) => seen.notes.push(format!("The backups folder could not be listed: {why}")),
         _ => {}
     }
-    seen.now = answers.text(&clock()).map(str::trim).filter(|t| is_utc_time(t)).map(String::from);
+    seen.now = answers.text(&date::utc_now()).and_then(date::parse_utc_now);
     match answers.get(&Look::file(OPENED)) {
         Some(Answer::Text(text)) => seen.opened = Some(check_opened(text, &seen.files, &known, largest(settings))),
         Some(Answer::Failed(why)) => seen.notes.push(format!("The opened backup could not be read: {why}")),
@@ -594,20 +589,6 @@ fn parse_list(text: &str) -> (Vec<Kept>, usize) {
         }
     }
     (kept, others)
-}
-
-/// `2026-12-01T00:35:58Z`, and nothing else.
-fn is_utc_time(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let digit = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
-    bytes.len() == 20
-        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18].iter().all(|&i| digit(i))
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes[10] == b'T'
-        && bytes[13] == b':'
-        && bytes[16] == b':'
-        && bytes[19] == b'Z'
 }
 
 /// One step in a JSON path: a key of an object, or a place in a list.
@@ -778,7 +759,7 @@ fn check_opened(text: &str, current: &[(String, Private)], known: &Known, larges
     if copy.format != FORMAT || copy.version != VERSION {
         return refuse(format!("it is not a backup this page can read (format {FORMAT}, version {VERSION})."));
     }
-    let made = if is_utc_time(&copy.made) || copy.made == "unknown" { copy.made.clone() } else { "unknown".into() };
+    let made = if date::is_utc_time(&copy.made) || copy.made == "unknown" { copy.made.clone() } else { "unknown".into() };
     let mut opened = Opened { made, ..Opened::default() };
     for id in copy.left_out.keys() {
         if !copy.files.contains_key(id) {
@@ -1198,11 +1179,5 @@ mod tests {
     fn a_settings_file_never_shows_in_debug_output() {
         let seen = seen_with(vec![("wireless-network", wifi_file())]);
         assert!(!format!("{seen:?}").contains("example-passphrase"));
-    }
-
-    #[test]
-    fn the_clock_is_read_strictly() {
-        assert!(is_utc_time("2026-12-01T00:35:58Z"));
-        assert!(!is_utc_time("2026-12-01 00:35:58") && !is_utc_time("2026-12-01T00:35:58Z\n") && !is_utc_time(""));
     }
 }

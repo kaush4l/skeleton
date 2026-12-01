@@ -183,6 +183,7 @@ pub struct Own {
     /// `wick-uplink-wifi`).
     pub profile: String,
     /// The client radio (`wlx020000000a90`).
+    #[serde(default, skip_serializing_if = "IfName::is_empty")]
     pub interface: IfName,
     /// The network to join.
     pub network: NetworkName,

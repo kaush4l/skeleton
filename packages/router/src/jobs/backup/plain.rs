@@ -30,15 +30,16 @@ use wick_core::{Answers, Command, Look, Need, Plan, Problem, Step, Thing, Way, W
 
 use super::{
     Backup, Kind, Seen, Settings, Task, BACKUPS_FOLDER, HOLD_OPENED, MAKE_BACKUPS_FOLDER, MAKE_STAGING_FOLDER, OPENED, OPEN_PLAIN,
-    READ_BACKUPS, READ_CLOCK, READ_SETTINGS, RESTORE_SETTINGS, STAGING_FOLDER, WRITE_PLAIN,
+    READ_BACKUPS, READ_SETTINGS, RESTORE_SETTINGS, STAGING_FOLDER, WRITE_PLAIN,
 };
+use crate::programs::date;
 
 pub const WAY: WayAbout = WayAbout {
     job: "backup",
     id: "plain",
     title: "Plain, secrets left out",
     trade_off: "Needs no extra program and no passphrase to remember, and you can read the copy; every secret (the Wi-Fi password, keys) is left out, so a restore keeps the router's secrets of that moment and cannot bring back lost ones.",
-    reads: &[READ_SETTINGS, READ_BACKUPS, READ_CLOCK],
+    reads: &[READ_SETTINGS, READ_BACKUPS, date::READ_UTC_NOW],
     changes: &[MAKE_BACKUPS_FOLDER, MAKE_STAGING_FOLDER, WRITE_PLAIN, OPEN_PLAIN, HOLD_OPENED, RESTORE_SETTINGS],
     needs: &[Need { thing: Thing::Program("install"), why: "makes the backup folders owner-only", install: "apt install coreutils" }],
     source: file!(),

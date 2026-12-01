@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{duckdns_label, parse_service, Hosting, Provider, Seen, Service, Settings, UPDATE_SECONDS};
-use crate::net::{Cidr, DomainName};
+use crate::net::DomainName;
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::{hostapd, ip, iw, nmcli};
 
@@ -287,9 +287,7 @@ fn uplink(answers: &Answers, seen: &mut Seen) {
     };
     if let Some(dev) = ip::default_route(&routes).and_then(|r| r.dev.as_deref()) {
         seen.uplink_address = inet(dev);
-        seen.behind_another_router = seen
-            .uplink_address
-            .is_some_and(|a| matches!(a, IpAddr::V4(v4) if v4.is_private()) || Cidr::parse("100.64.0.0/10").is_some_and(|c| c.contains(a)));
+        seen.behind_another_router = seen.uplink_address.is_some_and(crate::address_plan::is_behind_another_nat);
     }
     seen.mesh_vpn = inet(MESH_VPN).map(|a| format!("{MESH_VPN}, {a}"));
 }

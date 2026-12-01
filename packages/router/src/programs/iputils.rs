@@ -1,5 +1,6 @@
 //! iputils: `ping` (does it answer?) and `tracepath` (which road does a
-//! packet take?).
+//! packet take?). The one reader of both: diagnostics asks them on demand,
+//! the health checks ask `ping` on their clock.
 //!
 //! Both are asked as looks with fixed options and the target as one last
 //! argument after `--`, so a target can never be read as an option (the
@@ -10,7 +11,12 @@
 //!   ICMPv6, RFC 4443). `-n` prints numbers only (no reverse lookups);
 //!   `-w` is a deadline for the whole run, so it always ends. ping exits 1
 //!   when nothing answered and 2 on any other error; then wickd keeps only
-//!   its error text, and [`ping_failed`] says which it was.
+//!   its error text, and [`ping_failed`] says which it was. The health
+//!   checks add `-I <interface>` ([`ping_through`]), so a test of one uplink
+//!   leaves by that uplink and not by whichever road the main table picks
+//!   (docs/standard.md O-01). ICMP needs a raw or ping socket, which the
+//!   standard library does not offer without `unsafe` code, so this stays a
+//!   small program instead of a native probe.
 //! - `tracepath -n -m <hops> -- <target>`: the road hop by hop, with the
 //!   path MTU, without root (UDP probes with a rising TTL).
 //!
@@ -22,11 +28,30 @@
 use wick_core::{Allow, Look};
 
 pub const READ_PING: Allow = Allow::Program { program: "ping", args: &["-n", "-c", "?", "-w", "?", "--", "?"] };
+pub const READ_PING_THROUGH: Allow = Allow::Program { program: "ping", args: &["-n", "-c", "?", "-w", "?", "-I", "*", "--", "?"] };
 pub const READ_TRACEPATH: Allow = Allow::Program { program: "tracepath", args: &["-n", "-m", "?", "--", "?"] };
 
 /// `ping -n -c <count> -w <seconds> -- <target>`
 pub fn ping(count: i64, seconds: i64, target: &str) -> Look {
     Look::command("ping", &["-n", "-c", &count.to_string(), "-w", &seconds.to_string(), "--", target])
+}
+
+/// `ping -n -c 1 -w <seconds> [-I <interface>] -- <address>`: one echo
+/// request, leaving through `via` when given.
+pub fn ping_through(address: &str, seconds: u64, via: Option<&str>) -> Look {
+    let seconds = seconds.to_string();
+    match via {
+        Some(interface) => Look::command("ping", &["-n", "-c", "1", "-w", &seconds, "-I", interface, "--", address]),
+        None => Look::command("ping", &["-n", "-c", "1", "-w", &seconds, "--", address]),
+    }
+}
+
+/// The average round trip in whole milliseconds, when anything answered.
+pub fn round_trip_ms(text: &str) -> Option<u64> {
+    let pinged = parse_ping(text).filter(|p| p.answered > 0)?;
+    let ms = pinged.average_ms.filter(|ms| ms.is_finite() && *ms >= 0.0)?;
+    // A round trip fits in u64 milliseconds; the cast only drops the fraction.
+    Some(ms.round() as u64)
 }
 
 /// `tracepath -n -m <hops> -- <target>`
@@ -138,5 +163,15 @@ mod tests {
     fn the_target_is_always_the_last_argument_after_a_double_dash() {
         assert_eq!(ping(3, 5, "example.com").shown(), "ping -n -c 3 -w 5 -- example.com");
         assert_eq!(tracepath(15, "2001:db8::1").shown(), "tracepath -n -m 15 -- 2001:db8::1");
+        let via = ping_through("192.168.8.1", 4, Some("wlx020000000a90"));
+        assert_eq!(via.shown(), "ping -n -c 1 -w 4 -I wlx020000000a90 -- 192.168.8.1");
+        assert_eq!(ping_through("1.1.1.1", 4, None).shown(), "ping -n -c 1 -w 4 -- 1.1.1.1");
+    }
+
+    #[test]
+    fn one_echo_gives_its_round_trip_in_whole_milliseconds() {
+        assert_eq!(round_trip_ms(&crate::programs::fixture("ping-uplink-router.txt")), Some(3));
+        assert_eq!(round_trip_ms(PING), Some(22));
+        assert_eq!(round_trip_ms("1 packets transmitted, 0 received, 100% packet loss, time 0ms\n"), None);
     }
 }

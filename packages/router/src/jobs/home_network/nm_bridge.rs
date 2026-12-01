@@ -155,8 +155,7 @@ impl Way<HomeNetwork> for NmBridge {
                 })
                 .collect();
             let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
-            let uplink =
-                routes.iter().find(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").and_then(|r| r.dev.clone());
+            let uplink = routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
             let mut named = vec![(bridge.clone(), "the home network".to_string())];
             named.extend(uplink.map(|u| (u, "the uplink".to_string())));
             seen.claims = address_plan::seen_claims(&interfaces, &named);

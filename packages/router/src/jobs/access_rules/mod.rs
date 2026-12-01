@@ -28,11 +28,10 @@
 
 pub mod nftables;
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
+use crate::clock::{Days, TimeOfDay, MINUTES_PER_DAY};
 use crate::firewall::Label;
 use crate::net::Mac;
 use crate::programs::nft::Ruleset;
@@ -57,13 +56,6 @@ pub const MOST_RULES: Parameter = Parameter {
     min: 1,
     max: 1_024,
 };
-
-/// Minutes in a day.
-const DAY_MINUTES: u16 = 24 * 60;
-
-/// Day names as nftables reads them, in its order: 0 is Sunday (nft(8),
-/// `meta day`).
-pub const DAY_NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 pub struct AccessRules;
 
@@ -106,167 +98,22 @@ pub struct Window {
     pub until: TimeOfDay,
 }
 
-/// Days of the week, one bit each, Sunday first (bit 0), as nftables
-/// numbers them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Days(u8);
-
-impl Days {
-    const SHORT: [&'static str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-    pub const ALL: Days = Days(0b111_1111);
-
-    /// `daily`, `weekdays`, `weekends`, or days and ranges separated by
-    /// commas: `mon-fri`, `sun-thu`, `fri-mon`, `sat,sun`.
-    pub fn parse(text: &str) -> Result<Days, String> {
-        let text = text.to_ascii_lowercase();
-        match text.as_str() {
-            "daily" => return Ok(Days::ALL),
-            "weekdays" => return Days::parse("mon-fri"),
-            "weekends" => return Days::parse("sat,sun"),
-            _ => {}
-        }
-        let day = |word: &str| -> Result<usize, String> {
-            let found = Days::SHORT.iter().position(|d| *d == word).or_else(|| DAY_NAMES.iter().position(|d| d.eq_ignore_ascii_case(word)));
-            found.ok_or_else(|| format!("\"{word}\" is not a day (sun, mon, tue, wed, thu, fri, sat)."))
-        };
-        let mut bits = 0u8;
-        for part in text.split(',') {
-            match part.split_once('-') {
-                Some((first, last)) => {
-                    let (first, last) = (day(first)?, day(last)?);
-                    let mut d = first;
-                    loop {
-                        bits |= 1 << d;
-                        if d == last {
-                            break;
-                        }
-                        d = (d + 1) % 7;
-                    }
-                }
-                None => bits |= 1 << day(part)?,
-            }
-        }
-        Ok(Days(bits))
-    }
-
-    pub fn has(self, day: usize) -> bool {
-        self.0 & (1 << day) != 0
-    }
-
-    /// The day after each of these days (Saturday's is Sunday).
-    pub fn next(self) -> Days {
-        Days(((self.0 << 1) | (self.0 >> 6)) & 0b111_1111)
-    }
-
-    /// nftables' value: `"Monday"` or `{ "Monday", "Tuesday" }`.
-    pub fn nft(self) -> String {
-        let names: Vec<String> = (0..7).filter(|d| self.has(*d)).map(|d| format!("\"{}\"", DAY_NAMES[d])).collect();
-        crate::firewall::nft_list(names)
-    }
+/// The nftables value for these days: `"Monday"` or `{ "Monday",
+/// "Tuesday" }` (nft(8), `meta day`, full English names).
+fn nft_days(days: Days) -> String {
+    crate::firewall::nft_list(days.full_names().iter().map(|name| format!("\"{name}\"")).collect())
 }
 
-impl fmt::Display for Days {
-    /// `daily`, `sat,sun`, or runs of three or more as ranges: `mon-fri`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if *self == Days::ALL {
-            return f.write_str("daily");
-        }
-        if *self == Days(0b100_0001) {
-            return f.write_str("sat,sun");
-        }
-        let mut parts: Vec<String> = Vec::new();
-        let mut d = 0;
-        while d < 7 {
-            if !self.has(d) {
-                d += 1;
-                continue;
-            }
-            let start = d;
-            while d + 1 < 7 && self.has(d + 1) {
-                d += 1;
-            }
-            match d - start {
-                0 => parts.push(Days::SHORT[start].to_string()),
-                1 => parts.extend([Days::SHORT[start].to_string(), Days::SHORT[d].to_string()]),
-                _ => parts.push(format!("{}-{}", Days::SHORT[start], Days::SHORT[d])),
-            }
-            d += 1;
-        }
-        f.write_str(&parts.join(","))
-    }
+/// A time as nftables' `meta hour` reads it: `21:00:00`.
+fn nft_time(time: TimeOfDay) -> String {
+    format!("{time}:00")
 }
 
-impl TryFrom<String> for Days {
-    type Error = String;
-    fn try_from(text: String) -> Result<Days, String> {
-        let days = Days::parse(&text)?;
-        if days.0 == 0 {
-            return Err("no days".into());
-        }
-        Ok(days)
-    }
-}
-
-impl From<Days> for String {
-    fn from(days: Days) -> String {
-        days.to_string()
-    }
-}
-
-/// A time of day, `HH:MM`, 00:00 to 23:59.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct TimeOfDay(u16);
-
-impl TimeOfDay {
-    pub fn parse(text: &str) -> Result<TimeOfDay, String> {
-        let bad = || format!("\"{text}\" is not a time like 21:00 (00:00 to 23:59).");
-        let (h, m) = text.split_once(':').ok_or_else(bad)?;
-        let two = |w: &str| w.len() == 2 && w.chars().all(|c| c.is_ascii_digit());
-        if !two(h) || !two(m) {
-            return Err(bad());
-        }
-        let (h, m): (u16, u16) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
-        if h > 23 || m > 59 {
-            return Err(bad());
-        }
-        Ok(TimeOfDay(h * 60 + m))
-    }
-
-    pub fn minutes(self) -> u16 {
-        self.0
-    }
-
-    /// The last second before this time, as nftables reads it: the end of
-    /// a window is not part of it. 00:00 is the end of the day before.
-    fn last_second_before(self) -> String {
-        let minutes = if self.0 == 0 { DAY_MINUTES } else { self.0 } - 1;
-        format!("{:02}:{:02}:59", minutes / 60, minutes % 60)
-    }
-
-    fn nft(self) -> String {
-        format!("{:02}:{:02}:00", self.0 / 60, self.0 % 60)
-    }
-}
-
-impl fmt::Display for TimeOfDay {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:02}:{:02}", self.0 / 60, self.0 % 60)
-    }
-}
-
-impl TryFrom<String> for TimeOfDay {
-    type Error = String;
-    fn try_from(text: String) -> Result<TimeOfDay, String> {
-        TimeOfDay::parse(&text)
-    }
-}
-
-impl From<TimeOfDay> for String {
-    fn from(time: TimeOfDay) -> String {
-        time.to_string()
-    }
+/// The last second before this time, as nftables reads it: the end of a
+/// window is not part of it. 00:00 is the end of the day before.
+fn last_second_before(time: TimeOfDay) -> String {
+    let minutes = if time.minute() == 0 { MINUTES_PER_DAY } else { time.minute() } - 1;
+    format!("{:02}:{:02}:59", minutes / 60, minutes % 60)
 }
 
 impl Window {
@@ -275,14 +122,14 @@ impl Window {
     /// `meta day { "Sunday" } meta hour "21:00:00"-"23:59:59"`.
     pub fn nft_pieces(&self) -> Vec<String> {
         let piece = |days: Days, from: TimeOfDay, until: TimeOfDay| {
-            format!("meta day {} meta hour \"{}\"-\"{}\"", days.nft(), from.nft(), until.last_second_before())
+            format!("meta day {} meta hour \"{}\"-\"{}\"", nft_days(days), nft_time(from), last_second_before(until))
         };
         if self.from < self.until {
             return vec![piece(self.days, self.from, self.until)];
         }
-        let mut pieces = vec![piece(self.days, self.from, TimeOfDay(0))];
-        if self.until.0 > 0 {
-            pieces.push(piece(self.days.next(), TimeOfDay(0), self.until));
+        let mut pieces = vec![piece(self.days, self.from, TimeOfDay::MIDNIGHT)];
+        if self.until.minute() > 0 {
+            pieces.push(piece(self.days.next_days(), TimeOfDay::MIDNIGHT, self.until));
         }
         pieces
     }
@@ -496,19 +343,19 @@ mod tests {
         for line in [
             "bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00",
             "console 02:00:00:00:00:0f always",
-            "lunch 02:00:00:00:00:0e sat,sun 12:00-13:00",
+            "lunch 02:00:00:00:00:0e weekends 12:00-13:00",
         ] {
             assert_eq!(rule(line).line(), line);
         }
-        assert_eq!(rule("x 02:00:00:00:00:0e weekdays 08:00-15:00").line(), "x 02:00:00:00:00:0e mon-fri 08:00-15:00");
+        assert_eq!(rule("x 02:00:00:00:00:0e mon-fri 08:00-15:00").line(), "x 02:00:00:00:00:0e weekdays 08:00-15:00");
         assert_eq!(rule("x 02:00:00:00:00:0e daily 08:00-15:00").line(), "x 02:00:00:00:00:0e daily 08:00-15:00");
     }
 
     #[test]
     fn days_wrap_around_the_week() {
-        assert_eq!(Days::parse("fri-mon").map(|d| d.to_string()), Ok("sun,mon,fri,sat".into()));
-        assert_eq!(Days::parse("sun-thu").map(|d| d.next().to_string()), Ok("mon-fri".into()));
-        assert_eq!(Days::parse("sat").map(|d| d.next().to_string()), Ok("sun".into()));
+        assert_eq!(Days::parse("fri-mon").map(|d| d.to_string()), Ok("fri-mon".into()));
+        assert_eq!(Days::parse("sun-thu").map(|d| d.next_days().to_string()), Ok("weekdays".into()));
+        assert_eq!(Days::parse("sat").map(|d| d.next_days().to_string()), Ok("sun".into()));
         assert!(Days::parse("someday").is_err());
     }
 
@@ -527,7 +374,7 @@ mod tests {
         assert_eq!(
             w.nft_pieces(),
             [
-                "meta day { \"Sunday\", \"Monday\", \"Tuesday\", \"Wednesday\", \"Thursday\" } meta hour \"21:00:00\"-\"23:59:59\"",
+                "meta day { \"Monday\", \"Tuesday\", \"Wednesday\", \"Thursday\", \"Sunday\" } meta hour \"21:00:00\"-\"23:59:59\"",
                 "meta day { \"Monday\", \"Tuesday\", \"Wednesday\", \"Thursday\", \"Friday\" } meta hour \"00:00:00\"-\"06:59:59\"",
             ]
         );

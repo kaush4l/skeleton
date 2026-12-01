@@ -74,6 +74,7 @@ pub struct Cable;
 #[serde(deny_unknown_fields)]
 pub struct Own {
     pub profile: String,
+    #[serde(default, skip_serializing_if = "IfName::is_empty")]
     pub interface: IfName,
 }
 

@@ -129,8 +129,7 @@ pub fn connections(addresses: &str, answers: &Answers) -> Option<Connections> {
     for (look, ipv6) in [(ip::routes_v4(), false), (ip::routes_v6(), true)] {
         if let Some(text) = answers.text(&look) {
             let routes = ip::parse_routes(text, ipv6).unwrap_or_default();
-            let defaults = routes.iter().filter(|r| r.dst == "default" && r.table() == "main").filter_map(|r| r.dev.clone());
-            for uplink in defaults {
+            for uplink in ip::uplinks(&routes) {
                 if !found.uplinks.contains(&uplink) {
                     found.uplinks.push(uplink);
                 }

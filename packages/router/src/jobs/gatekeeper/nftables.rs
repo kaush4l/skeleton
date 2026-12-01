@@ -33,7 +33,8 @@
 use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{first_settings, Gatekeeper, Knock, Seen, Settings, Zone, ICMP_RATE, SYN_BURST, SYN_RATE, TUNNEL_PORT};
-use crate::firewall::{nft_list, nft_names, uplinks_now, IfName};
+use crate::firewall::{nft_list, nft_names};
+use crate::net::IfName;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{ip, ss};
 
@@ -115,7 +116,7 @@ impl Way<Gatekeeper> for Nftables {
                 routes.extend(more);
             }
         }
-        seen.uplinks_now = uplinks_now(&routes);
+        seen.uplinks_now = ip::uplinks(&routes);
         match answers.get(&ss::sockets()) {
             Some(Answer::Text(text)) => {
                 let sockets = ss::parse_sockets(text);

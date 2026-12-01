@@ -72,9 +72,9 @@ pub struct DeviceRef(String);
 
 impl DeviceRef {
     pub fn parse(text: &str) -> Result<DeviceRef, String> {
-        let name =
-            !text.is_empty() && text.len() <= 63 && !text.starts_with('-') && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-        if name || text.parse::<IpAddr>().is_ok() {
+        // A Tailscale device name is one DNS label (MagicDNS), read by the
+        // one label rule (`net::is_host_name`).
+        if crate::net::is_host_name(text) || text.parse::<IpAddr>().is_ok() {
             Ok(DeviceRef(text.to_ascii_lowercase()))
         } else {
             Err(format!(
@@ -204,8 +204,7 @@ impl Way<Tunnel> for Tailscale {
             _ => {}
         }
         let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
-        facts.uplink =
-            routes.iter().find(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").and_then(|r| r.dev.clone());
+        facts.uplink = routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
         if let Some(interfaces) = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()) {
             let named: Vec<(String, String)> = facts.uplink.iter().map(|u| (u.clone(), "the uplink".to_string())).collect();
             facts.claims = address_plan::seen_claims(&interfaces, &named);

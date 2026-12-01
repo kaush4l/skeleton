@@ -26,7 +26,8 @@
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{machine_looks, see_machine, AddressSharing, Seen, Settings, TCP_ESTABLISHED_FILE, UDP_FILE, UDP_STREAM_FILE};
-use crate::firewall::{nft_names, nft_strings, IfName};
+use crate::firewall::{nft_names, nft_strings};
+use crate::net::IfName;
 use crate::programs::ip;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 

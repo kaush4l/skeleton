@@ -30,7 +30,8 @@
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{GuestNetwork, Seen, Settings};
-use crate::firewall::{ipv4_networks, nft_list, nft_strings, uplinks_now, NOT_INTERNET_V4, NOT_INTERNET_V6};
+use crate::address_plan;
+use crate::firewall::{nft_list, nft_strings, NOT_INTERNET_V4, NOT_INTERNET_V6};
 use crate::net::Cidr;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{ip, iw};
@@ -105,7 +106,6 @@ impl Way<GuestNetwork> for Nftables {
                 .collect();
             seen.bridge_addresses = Some(addresses);
         }
-        seen.other_networks = ipv4_networks(&interfaces).into_iter().filter(|(_, dev)| *dev != bridge && dev != "lo").collect();
         let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
         seen.access_points = radios
             .iter()
@@ -119,7 +119,9 @@ impl Way<GuestNetwork> for Nftables {
                 routes.extend(more);
             }
         }
-        seen.uplinks_now = uplinks_now(&routes);
+        seen.uplinks_now = ip::uplinks(&routes);
+        let named: Vec<(String, String)> = seen.uplinks_now.iter().map(|u| (u.clone(), "the uplink".to_string())).collect();
+        seen.claims = address_plan::seen_claims(&interfaces, &named);
         if let Some(ruleset) = &facts.ruleset {
             seen.pool = ruleset.has_table("ip", &format!("nm-shared-{bridge}"));
             seen.gatekeeper_knows = ruleset

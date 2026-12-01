@@ -44,7 +44,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 
 use super::{router_names, AddressPool, Fixed, Seen, Settings};
 use crate::net::{is_interface_name, Cidr};
-use crate::programs::{dnsmasq, ip};
+use crate::programs::{dnsmasq, ip, systemctl};
 
 /// The home bridge this way serves, when the settings name none.
 const DEFAULT_INTERFACE: &str = "br-wick";
@@ -130,7 +130,7 @@ fn unit(interface: &str) -> String {
 }
 
 fn state(interface: &str) -> Look {
-    Look::command("systemctl", &["show", "-p", "ActiveState", "--value", &unit(interface)])
+    systemctl::active_state(&unit(interface))
 }
 
 impl Way<AddressPool> for Dnsmasq {
@@ -190,7 +190,7 @@ impl Way<AddressPool> for Dnsmasq {
             None => {}
         }
         seen.router_names = router_names(answers.text(&Look::file("/etc/hostname")));
-        facts.running = answers.text(&state(interface)).is_some_and(|s| s.trim() == "active");
+        facts.running = systemctl::running(answers.get(&state(interface))) == Some(true);
         (seen, facts)
     }
 

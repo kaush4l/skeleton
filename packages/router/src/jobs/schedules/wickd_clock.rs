@@ -9,9 +9,10 @@
 //! What this way writes: only the timetable file
 //! (`/var/lib/wick/schedules/timetable.json`). wickd's tick (server side,
 //! `server/`) reads it through this way's declaration, together with the
-//! router's local time ([`local_time`], `date "+%u %H:%M"`: the weekday,
-//! 1 = Monday, and the time in the router's own time zone) and whether the
-//! clock is synced with internet time ([`clock_synced`], `timedatectl`).
+//! router's local time (`date "+%u %H:%M"`, `programs/date.rs`: the
+//! weekday, 1 = Monday, and the time in the router's own time zone) and
+//! whether the clock is synced with internet time (`timedatectl show`,
+//! `programs/timedatectl.rs`).
 //! The board has no battery clock: until it is synced its time can be
 //! 1970, and wickd runs no line until it is (docs/standard.md L-08).
 //!
@@ -25,18 +26,14 @@
 use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{see_common, timetable_text, Schedules, Seen, Settings, TIMETABLE};
-
-/// `date "+%u %H:%M"`: the local weekday (1 = Monday) and time.
-pub const READ_LOCAL_TIME: Allow = Allow::Program { program: "date", args: &["+%u %H:%M"] };
-/// `timedatectl show -p NTPSynchronized --value`: `yes` or `no`.
-pub const READ_SYNCED: Allow = Allow::Program { program: "timedatectl", args: &["show", "-p", "NTPSynchronized", "--value"] };
+use crate::programs::{date, timedatectl};
 
 pub const WAY: WayAbout = WayAbout {
     job: "schedules",
     id: "wickd-clock",
     title: "wickd's own clock",
     trade_off: "Nothing to install and nothing written outside wick's own folder; but it only runs while wickd runs: a line due while wickd is stopped or restarting does not happen.",
-    reads: &[Allow::File { path: TIMETABLE }, READ_LOCAL_TIME, READ_SYNCED],
+    reads: &[Allow::File { path: TIMETABLE }, date::READ_LOCAL_TIME, timedatectl::READ_SHOW],
     changes: &[Change::high(
         Allow::File { path: TIMETABLE },
         "arms timed changes that run when nobody watches: wickd follows this timetable once a minute",
@@ -54,37 +51,6 @@ pub const WAY: WayAbout = WayAbout {
 
 pub struct WickdClock;
 
-/// The question for the router's local weekday and time.
-pub fn local_time() -> Look {
-    Look::command("date", &["+%u %H:%M"])
-}
-
-/// The question: is the clock synced with internet time?
-pub fn clock_synced() -> Look {
-    Look::command("timedatectl", &["show", "-p", "NTPSynchronized", "--value"])
-}
-
-/// `2 00:35` -> `(2, 35)`: the weekday (1 = Monday ... 7 = Sunday) and the
-/// minute of the day. The last line that is not a `#` comment counts;
-/// anything else is `None`.
-pub fn parse_local_time(text: &str) -> Option<(u8, u16)> {
-    let line = last_line(text)?;
-    let (day, time) = line.split_once(' ')?;
-    let day: u8 = day.parse().ok().filter(|d| (1..=7).contains(d) && day.len() == 1)?;
-    let time = super::ClockTime::parse(time).ok()?;
-    Some((day, time.minute()))
-}
-
-/// `yes` -> true; anything else (`no`, nothing, a surprise) -> false, so an
-/// unsure answer never lets a line run.
-pub fn parse_synced(text: &str) -> bool {
-    last_line(text) == Some("yes")
-}
-
-fn last_line(text: &str) -> Option<&str> {
-    text.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('#'))
-}
-
 impl Way<Schedules> for WickdClock {
     type Own = ();
     type Facts = ();
@@ -94,7 +60,7 @@ impl Way<Schedules> for WickdClock {
     }
 
     fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        vec![Look::file(TIMETABLE), local_time(), clock_synced()]
+        vec![Look::file(TIMETABLE), date::local_time(), timedatectl::show()]
     }
 
     fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
@@ -134,7 +100,6 @@ mod tests {
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
-    use crate::programs::fixture;
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 
@@ -153,16 +118,6 @@ mod tests {
     }
 
     const NIGHT: &str = "night-hide daily 23:00-07:00 wireless-network hidden=on/off";
-
-    #[test]
-    fn the_local_time_and_the_sync_answer_are_read_from_the_recordings() {
-        assert_eq!(parse_local_time(&fixture("date-weekday-time.txt")), Some((2, 35)));
-        assert!(parse_synced(&fixture("timedatectl-ntp-synchronized.txt")));
-        assert!(!parse_synced("no\n") && !parse_synced("") && !parse_synced("yes please"));
-        for odd in ["8 00:35", "2 24:00", "2 0:35", "22 00:35", "x"] {
-            assert_eq!(parse_local_time(odd), None, "{odd}");
-        }
-    }
 
     #[test]
     fn without_systemd_this_way_is_used_and_the_page_shows_the_clock() {
@@ -197,8 +152,8 @@ mod tests {
 
     #[test]
     fn the_server_may_ask_the_time_and_the_sync_state_with_this_declaration() {
-        assert!(wick_core::reach::check_look(&WAY, &local_time()).is_ok());
-        assert!(wick_core::reach::check_look(&WAY, &clock_synced()).is_ok());
+        assert!(wick_core::reach::check_look(&WAY, &date::local_time()).is_ok());
+        assert!(wick_core::reach::check_look(&WAY, &timedatectl::show()).is_ok());
         assert!(wick_core::reach::check_look(&WAY, &Look::command("date", &["-s", "1970-01-01"])).is_err());
     }
 }

@@ -28,6 +28,8 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Look};
 
+use crate::net::{parse_port, DomainName};
+
 /// The check address unless the owner chooses another: Android's, which
 /// answers 204 with an empty body (checked live on 2026-11-30,
 /// docs/research/networking-sources.md section 4).
@@ -111,9 +113,7 @@ impl ProbeUrl {
             Some((host, port)) => (host, Some(port)),
             None => (place, None),
         };
-        let port_ok = port.is_none_or(|p| {
-            !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
-        });
+        let port_ok = port.is_none_or(|p| parse_port(p).is_ok());
         let path_ok = path.chars().all(|c| c.is_ascii_alphanumeric() || "-._~/%".contains(c));
         if !is_host(host) || !port_ok || !path_ok {
             return Err(bad());
@@ -132,20 +132,11 @@ impl ProbeUrl {
     }
 }
 
-/// A DNS name (letters, digits, `-`, dots between labels of 1 to 63) or a
-/// dotted IPv4 address.
+/// A dotted IPv4 address, or a DNS name ([`DomainName`], the one reader of
+/// names) of two labels or more: a check address is somewhere on the
+/// internet, never a bare host name.
 fn is_host(host: &str) -> bool {
-    if host.parse::<Ipv4Addr>().is_ok() {
-        return true;
-    }
-    let label = |l: &str| {
-        (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    };
-    !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(label)
-        && host.contains('.')
-        && !host.chars().all(|c| c.is_ascii_digit() || c == '.')
+    host.parse::<Ipv4Addr>().is_ok() || DomainName::parse(host).is_ok_and(|name| name.labels() >= 2)
 }
 
 impl fmt::Display for ProbeUrl {

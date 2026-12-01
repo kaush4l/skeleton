@@ -119,8 +119,7 @@ impl Way<LoadBalancing> for RouteMetric {
         let mut facts = Facts::default();
         let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
         let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
-        let defaults: Vec<&ip::Route> =
-            routes.iter().filter(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").collect();
+        let defaults: Vec<&ip::Route> = routes.iter().filter(|r| r.is_internet_road()).collect();
         for device in candidates(&devices) {
             let road = defaults.iter().find(|r| r.dev.as_deref() == Some(device.interface.as_str()) && r.nexthops.is_empty());
             if let Some(profile) = device.profile.clone().filter(|p| crate::jobs::uplink::cable::wifi_safe_name(p)) {

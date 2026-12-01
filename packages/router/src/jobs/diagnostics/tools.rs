@@ -28,7 +28,6 @@ use std::net::IpAddr;
 use wick_core::{Answer, Answers, Look, Need, Plan, Problem, Status, Thing, Way, WayAbout};
 
 use super::{Diagnostics, Finding, Ran, Seen, Settings, Tool, DOCTOR_NAME, HOPS, MOST_OUTPUT_LINES, PINGS, PING_SECONDS};
-use crate::net::Cidr;
 use crate::programs::{ip, iputils, iw, nmcli, resolvectl};
 
 pub const WAY: WayAbout = WayAbout {
@@ -189,9 +188,7 @@ fn road(answers: &Answers) -> Vec<Finding> {
     let own =
         interfaces.iter().find(|i| i.ifname == dev).and_then(|i| i.addr_info.iter().find(|a| a.family == "inet")).map(|a| a.local.clone());
     if let Some(address) = own.and_then(|a| a.parse::<IpAddr>().ok()) {
-        let shared = Cidr::parse("100.64.0.0/10").is_some_and(|c| c.contains(address));
-        let private = matches!(address, IpAddr::V4(a) if a.is_private());
-        if private || shared {
+        if crate::address_plan::is_behind_another_nat(address) {
             found.push(finding(
                 "Another router in front",
                 Status::Neutral,

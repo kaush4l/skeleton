@@ -40,6 +40,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
+use crate::address_plan;
 use crate::firewall::SSH_PORT;
 use crate::net::Cidr;
 use crate::programs::ss::{self, Socket};
@@ -70,12 +71,6 @@ pub const TAILSCALE_INTERFACE: &str = "tailscale0";
 
 /// This machine only (RFC 1122, RFC 4291).
 const LOOPBACK: &[&str] = &["127.0.0.0/8", "::1/128"];
-
-/// Private home-network addresses (RFC 1918).
-const HOME_RANGES: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
-
-/// Carrier-grade NAT space (RFC 6598), which Tailscale uses for its own.
-const TAILSCALE_RANGE: &str = "100.64.0.0/10";
 
 /// The home network's interface when `wickd.json` names none.
 pub const DEFAULT_HOME: &str = "br-wick";
@@ -164,8 +159,8 @@ pub fn listen_rule(ip: IpAddr, home: &[String], connections: Option<&Connections
     if in_any(LOOPBACK, ip) {
         return Ok("this machine only (loopback)".into());
     }
-    let home_kind = in_any(HOME_RANGES, ip);
-    let tailscale_kind = in_any(&[TAILSCALE_RANGE], ip);
+    let home_kind = address_plan::is_private_v4(ip);
+    let tailscale_kind = address_plan::is_shared_v4(ip);
     if !home_kind && !tailscale_kind {
         return Err(format!(
             "only this machine (127.0.0.1, ::1), private home-network addresses (10.x, 172.16-31.x, 192.168.x) on the home network's interfaces, and Tailscale (100.64.0.0/10 on {TAILSCALE_INTERFACE}) are allowed"

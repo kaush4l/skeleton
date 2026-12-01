@@ -40,7 +40,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
-use crate::firewall::{is_behind_another_nat, Label, Ports, Protocol, CLIENT_REPLY_PORTS};
+use crate::address_plan::is_behind_another_nat;
+use crate::firewall::{Label, Ports, Protocol, CLIENT_REPLY_PORTS};
 use crate::net::Cidr;
 use crate::programs::nft::Ruleset;
 
@@ -140,7 +141,7 @@ impl Seen {
     /// Every uplink address is private or carrier-grade NAT: the internet
     /// cannot knock on this router at all (double NAT).
     pub fn behind_another_nat(&self) -> bool {
-        !self.uplink_addresses.is_empty() && self.uplink_addresses.iter().all(|a| is_behind_another_nat(*a))
+        !self.uplink_addresses.is_empty() && self.uplink_addresses.iter().all(|a| is_behind_another_nat(IpAddr::V4(*a)))
     }
 
     /// The inside network and connection holding this address.

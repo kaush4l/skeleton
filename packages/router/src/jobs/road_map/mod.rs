@@ -268,7 +268,19 @@ impl Job for RoadMap {
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
-        settings.tuning.check(ABOUT.parameters)
+        let mut problems = settings.tuning.check(ABOUT.parameters);
+        // A road is kept as words; a hand-edited file must still say exactly
+        // what the form would accept, through the same reader, so a bad
+        // interface name or range never reaches a command line.
+        for road in &settings.roads {
+            match parse_road(&road.line()) {
+                Ok(read) if read == *road => {}
+                Ok(_) => problems
+                    .push(Problem::about("roads", format!("{}: not written in its one form; type it on the form again.", road.line()))),
+                Err(why) => problems.push(Problem::about("roads", format!("{}: {why}", road.line()))),
+            }
+        }
+        problems
     }
 }
 
@@ -559,6 +571,17 @@ mod tests {
             ..Settings::default()
         };
         check(&s, &seen()).iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn a_hand_edited_road_with_a_bad_connection_name_is_refused() {
+        let good = parse_road("10.20.0.0/24 via 10.77.0.9").unwrap_or_else(|e| panic!("{e}"));
+        let settings = Settings { roads: vec![good.clone()], ..Settings::default() };
+        assert!(RoadMap.check_file(&settings).is_empty());
+        let bad = Road { out: Some("-x".into()), ..good.clone() };
+        assert!(!RoadMap.check_file(&Settings { roads: vec![bad], ..Settings::default() }).is_empty());
+        let odd = Road { to: "10.20.0.5/24".into(), ..good };
+        assert!(!RoadMap.check_file(&Settings { roads: vec![odd], ..Settings::default() }).is_empty());
     }
 
     #[test]

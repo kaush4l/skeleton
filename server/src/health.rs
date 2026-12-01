@@ -7,7 +7,7 @@
 //! 1. reads the armed list (`/var/lib/wick/health/checks.json`) through the
 //!    machine, with the health-checks way's own declaration;
 //! 2. asks the machine each due check's question (a probe the machine does
-//!    itself, `ping`, or `systemctl is-active`), each with "Wait for an
+//!    itself, `ping`, or `systemctl show -p ActiveState`), each with "Wait for an
 //!    answer" as its time limit;
 //! 3. counts each result with core's up/down rule in the job's
 //!    [`Monitor`], which keeps a small ring of results per check;

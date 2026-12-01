@@ -39,8 +39,9 @@ use wick_core::{Allow, Answers, Change, Changes, Command, Field, FieldKind, Look
 
 use super::{
     Backup, Kind, Seen, Settings, Task, BACKUPS_FOLDER, HOLD_OPENED, MAKE_BACKUPS_FOLDER, MAKE_STAGING_FOLDER, OPENED, OPEN_PLAIN,
-    READ_BACKUPS, READ_CLOCK, READ_SETTINGS, RESTORE_SETTINGS, SHORTEST_PASSPHRASE, STAGING_FOLDER,
+    READ_BACKUPS, READ_SETTINGS, RESTORE_SETTINGS, SHORTEST_PASSPHRASE, STAGING_FOLDER,
 };
+use crate::programs::date;
 
 /// The passphrase's file, for one gpg run.
 pub const PASSPHRASE_FILE: &str = "/var/lib/wick/backup-staging/passphrase";
@@ -56,7 +57,7 @@ pub const WAY: WayAbout = WayAbout {
     id: "gpg",
     title: "Sealed with a passphrase (gpg)",
     trade_off: "Every secret is in the copy, sealed with a passphrase (AES-256), so a restore brings everything back; forget the passphrase and the copy cannot be opened by anyone, and it needs the gpg program.",
-    reads: &[READ_SETTINGS, READ_BACKUPS, READ_CLOCK],
+    reads: &[READ_SETTINGS, READ_BACKUPS, date::READ_UTC_NOW],
     changes: &[
         MAKE_BACKUPS_FOLDER,
         MAKE_STAGING_FOLDER,

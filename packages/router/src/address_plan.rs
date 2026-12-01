@@ -46,6 +46,10 @@ pub const RESERVED: &[(&str, &str)] = &[
 /// The private IPv4 ranges a home or tunnel network may use (RFC 1918).
 pub const PRIVATE_V4: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 
+/// The shared address space (RFC 6598): carrier-grade NAT in front of an
+/// uplink, and Tailscale's devices behind `tailscale0`.
+pub const SHARED_V4: &str = "100.64.0.0/10";
+
 /// One block of addresses that something on the router already uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
@@ -88,6 +92,20 @@ pub fn overlaps(a: &Cidr, b: &Cidr) -> bool {
 /// Is this an RFC 1918 private IPv4 address?
 pub fn is_private_v4(address: IpAddr) -> bool {
     PRIVATE_V4.iter().filter_map(|r| Cidr::parse(r)).any(|r| r.contains(address))
+}
+
+/// Is this in the shared address space of RFC 6598 ([`SHARED_V4`])?
+pub fn is_shared_v4(address: IpAddr) -> bool {
+    Cidr::parse(SHARED_V4).is_some_and(|r| r.contains(address))
+}
+
+/// Can the internet not reach this uplink address directly: private (RFC
+/// 1918) or shared by a carrier-grade NAT (RFC 6598)? An uplink with only
+/// such addresses sits behind someone else's NAT ("double NAT"): the
+/// internet works, but no knock from outside arrives. The one test every
+/// job uses (door forwarding, uplink, diagnostics, hosting).
+pub fn is_behind_another_nat(address: IpAddr) -> bool {
+    is_private_v4(address) || is_shared_v4(address)
 }
 
 /// Every block the machine shows on its interfaces (`ip -j addr`), in plain
@@ -335,5 +353,9 @@ mod tests {
         assert!(is_private_v4("172.31.255.1".parse().unwrap_or(IpAddr::from([0, 0, 0, 0]))));
         assert!(!is_private_v4("172.32.0.1".parse().unwrap_or(IpAddr::from([10, 0, 0, 1]))));
         assert!(!is_private_v4("100.64.0.1".parse().unwrap_or(IpAddr::from([10, 0, 0, 1]))));
+        let at = |text: &str| text.parse().unwrap_or(IpAddr::from([0, 0, 0, 0]));
+        assert!(is_behind_another_nat(at("192.168.10.212")), "the board's hotel address");
+        assert!(is_behind_another_nat(at("100.72.1.1")), "carrier-grade NAT");
+        assert!(!is_behind_another_nat(at("203.0.113.7")));
     }
 }

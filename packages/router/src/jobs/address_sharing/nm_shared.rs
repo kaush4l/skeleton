@@ -20,7 +20,7 @@
 use wick_core::{Answers, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{machine_looks, see_machine, AddressSharing, Seen, Settings, TCP_ESTABLISHED_FILE, UDP_FILE, UDP_STREAM_FILE};
-use crate::firewall::IfName;
+use crate::net::IfName;
 use crate::programs::{ip, nft};
 
 pub const WAY: WayAbout = WayAbout {

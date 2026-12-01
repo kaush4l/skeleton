@@ -387,13 +387,7 @@ pub(crate) fn check_look(settings: &Settings, interface: &str) -> wick_core::Loo
 /// default routes.
 pub(crate) fn default_route_devices(answers: &Answers) -> Vec<String> {
     let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
-    let mut devices: Vec<String> = routes
-        .iter()
-        .filter(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast")
-        .filter_map(|r| r.dev.clone())
-        .collect();
-    devices.dedup();
-    devices
+    ip::uplinks(&routes)
 }
 
 /// The fixed setup as NetworkManager holds it in a profile's plain fields.
@@ -488,7 +482,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     let mut warnings = Vec::new();
     for address in &seen.addresses {
-        if address_plan::is_private_v4(address.address) || address_plan::reserved(address, "x").iter().any(|r| r.contains("RFC 6598")) {
+        if address_plan::is_behind_another_nat(address.address) {
             warnings.push(format!(
                 "The uplink's address {address} is private, so this router sits behind another router's address sharing (double NAT): door forwarding from the internet cannot reach it. A tunnel can."
             ));

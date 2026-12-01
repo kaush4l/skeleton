@@ -100,23 +100,28 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"], "2026-12-01T00:35:58Z\n"),
     (&["apt", "list", "--upgradable"], include_str!("../fixtures/board/apt-list-upgradable.txt")),
     (
-        &["systemctl", "is-active", "unattended-upgrades.service"],
-        include_str!("../fixtures/board/systemctl-is-active-unattended-upgrades.txt"),
+        &["systemctl", "show", "-p", "ActiveState", "--value", "unattended-upgrades.service"],
+        include_str!("../fixtures/board/systemctl-activestate-unattended-upgrades.txt"),
     ),
-    (&["systemctl", "is-active", "wick-software-upgrade.service"], include_str!("../fixtures/board/systemctl-is-active-inactive.txt")),
-    (&["systemctl", "is-active", "wick-software-refresh.service"], include_str!("../fixtures/board/systemctl-is-active-inactive.txt")),
+    (
+        &["systemctl", "show", "-p", "ActiveState", "--value", "wick-software-upgrade.service"],
+        include_str!("../fixtures/board/systemctl-activestate-inactive.txt"),
+    ),
+    (
+        &["systemctl", "show", "-p", "ActiveState", "--value", "wick-software-refresh.service"],
+        include_str!("../fixtures/board/systemctl-activestate-inactive.txt"),
+    ),
     (&["stat", "--format=%Y", "/var/lib/apt/lists"], include_str!("../fixtures/board/stat-apt-lists.txt")),
     (&["timedatectl", "list-timezones"], include_str!("../fixtures/board/timedatectl-list-timezones.txt")),
     (&["journalctl", "-o", "json", "--no-pager", "-n", "200"], include_str!("../fixtures/board/journalctl-json.txt")),
     (&["date", "+%u %H:%M"], include_str!("../fixtures/board/date-weekday-time.txt")),
-    (&["timedatectl", "show", "-p", "NTPSynchronized", "--value"], include_str!("../fixtures/board/timedatectl-ntp-synchronized.txt")),
     // Health checks ask one unit at a time; services.txt recorded the three
     // units together (`systemctl is-active hostapd@wlp3s0 NetworkManager
     // tailscaled`), each "active". One line each, from it.
-    (&["systemctl", "is-active", "hostapd@wlp3s0.service"], "active\n"),
-    (&["systemctl", "is-active", "NetworkManager.service"], "active\n"),
-    (&["systemctl", "is-active", "tailscaled.service"], "active\n"),
-    (&["ping", "-n", "-c", "1", "-W", "4", "192.168.8.1"], include_str!("../fixtures/board/ping-uplink-router.txt")),
+    (&["systemctl", "show", "-p", "ActiveState", "--value", "hostapd@wlp3s0.service"], "active\n"),
+    (&["systemctl", "show", "-p", "ActiveState", "--value", "NetworkManager.service"], "active\n"),
+    (&["systemctl", "show", "-p", "ActiveState", "--value", "tailscaled.service"], "active\n"),
+    (&["ping", "-n", "-c", "1", "-w", "4", "--", "192.168.8.1"], include_str!("../fixtures/board/ping-uplink-router.txt")),
 ];
 
 /// Files the pretend board starts with.

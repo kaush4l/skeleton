@@ -198,14 +198,12 @@ impl Way<Ipv6> for NmDnsmasq {
             facts.access_points = iw::access_points_in(bridge, &interfaces, &radios);
         }
         let v4_routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
-        seen.uplink =
-            v4_routes.iter().find(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").and_then(|r| r.dev.clone());
+        seen.uplink = v4_routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
         if let Some(uplink) = &seen.uplink {
             seen.uplink_global = v6(uplink).into_iter().filter(|a| global.is_some_and(|g| g.contains(a.address))).collect();
         }
         let v6_routes = answers.text(&ip::routes_v6()).and_then(|t| ip::parse_routes(t, true).ok()).unwrap_or_default();
-        seen.ipv6_road =
-            v6_routes.iter().find(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").and_then(|r| r.dev.clone());
+        seen.ipv6_road = v6_routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
         seen.suggested = answers.text(&od::random()).and_then(od::parse_random).and_then(|bytes| LocalPrefix::from_random(&bytes));
         let named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
         seen.claims = address_plan::seen_claims(&interfaces, &named);

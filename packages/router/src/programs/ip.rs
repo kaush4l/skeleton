@@ -123,6 +123,12 @@ pub struct Nexthop {
 }
 
 impl Route {
+    /// A road to the internet: a unicast default route in the main table
+    /// (IPv4 or IPv6). The one rule every job uses to find the uplink.
+    pub fn is_internet_road(&self) -> bool {
+        self.dst == "default" && self.table() == "main" && self.kind() == "unicast"
+    }
+
     /// The table's name, with the main table spelt out.
     pub fn table(&self) -> &str {
         self.table.as_deref().unwrap_or("main")
@@ -232,6 +238,19 @@ pub fn parse_routes(text: &str, ipv6: bool) -> Result<Vec<Route>, String> {
 /// the uplink (A7 in docs/architecture.md uses the same rule).
 pub fn default_route(routes: &[Route]) -> Option<&Route> {
     routes.iter().filter(|r| r.dst == "default" && r.table() == "main" && !r.ipv6 && r.dev.is_some()).min_by_key(|r| r.metric.unwrap_or(0))
+}
+
+/// The interfaces the roads to the internet leave by now (IPv4 and IPv6),
+/// each once, in the order the routes came: what this router uses as its
+/// uplink now.
+pub fn uplinks(routes: &[Route]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dev in routes.iter().filter(|r| r.is_internet_road()).filter_map(|r| r.dev.as_ref()) {
+        if crate::net::is_interface_name(dev) && !out.contains(dev) {
+            out.push(dev.clone());
+        }
+    }
+    out
 }
 
 pub fn parse_neighbours(text: &str) -> Result<Vec<Neighbour>, String> {

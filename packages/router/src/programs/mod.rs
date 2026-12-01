@@ -19,23 +19,24 @@
 //! - [`nft`]: nftables: every firewall table (JSON), and the steps that put
 //!   one wick table in place atomically.
 //! - [`ss`]: the doors the router listens on and who talks to them. Text.
-//! - [`iputils`]: `ping` and `tracepath`, for diagnostics. Text.
+//! - [`iputils`]: `ping` and `tracepath`, for diagnostics and health checks. Text.
 //! - [`tailscale`]: the mesh VPN's status and preferences. JSON.
 //! - [`curl`]: the internet check through one uplink (the one look that
 //!   leaves the machine, asked only when the owner turns it on).
 //! - [`od`]: random bytes from the kernel, for keys and prefixes made once.
 //! - [`keyfile`]: not a reader: NetworkManager's profile files, written only
 //!   from checked values (for profiles that hold a secret).
+//! - [`date`]: the clock as text: UTC now, and the local weekday and time.
 //! - [`journalctl`]: the newest lines of the system log. JSON lines.
 //! - [`proc`]: the kernel's `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.
-//! - [`systemctl`]: systemd's loaded units and their states. Text.
-//! - [`ping`]: one echo request and its round-trip time. Text.
+//! - [`systemctl`]: one unit's state, and the loaded timers. Text.
 //!
 //! Parsers never panic and never guess: a line they do not understand is
 //! skipped, a whole answer they cannot read is an error sentence.
 
 pub mod apt;
 pub mod curl;
+pub mod date;
 pub mod dnsmasq;
 pub mod hostapd;
 pub mod ip;
@@ -46,7 +47,6 @@ pub mod keyfile;
 pub mod nft;
 pub mod nmcli;
 pub mod od;
-pub mod ping;
 pub mod proc;
 pub mod resolvectl;
 pub mod ss;

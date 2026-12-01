@@ -5,13 +5,14 @@
 //!   ([`wick_core::Probe`], `packages/router/src/probe.rs`): no program is
 //!   started, each has the "Wait for an answer" time limit, and each reads at
 //!   most a kilobyte back. They leave by the main routing table.
-//! - Ping checks run `ping -n -c 1 -W <seconds> [-I <interface>] <address>`
-//!   (iputils): an ICMP socket needs a system call the standard library does
-//!   not offer without `unsafe` code. `-I` binds the test to one uplink, so
+//! - Ping checks run `ping -n -c 1 -w <seconds> [-I <interface>] --
+//!   <address>` (iputils, `programs/iputils.rs`, the same reader diagnostics
+//!   uses): an ICMP socket needs a system call the standard library does not
+//!   offer without `unsafe` code. `-I` binds the test to one uplink, so
 //!   "is this uplink working?" is asked of that uplink and not of whichever
 //!   road the main table picks (docs/standard.md O-01).
-//! - Service checks run `systemctl is-active <unit>.service`: up when systemd
-//!   says `active`.
+//! - Service checks run `systemctl show -p ActiveState --value
+//!   <unit>.service`: up when systemd says `active`.
 //!
 //! What is read for the page: the armed list ([`super::ARMED`]) and the
 //! results file ([`super::STATE`]). The probes themselves are asked by the
@@ -28,10 +29,10 @@
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probe, ProbeKind, Problem, Step, Thing, Way, WayAbout};
 
 use super::{read_armed, read_state, Armed, Check, HealthChecks, Sample, Seen, Settings, Target, ARMED, STATE};
-use crate::programs::ping;
+use crate::programs::{iputils, systemctl};
 
 /// Is a program on the router running?
-pub const READ_UNIT_STATE: Allow = Allow::Program { program: "systemctl", args: &["is-active", "*.service"] };
+pub const READ_UNIT_STATE: Allow = Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "*.service"] };
 
 pub const WAY: WayAbout = WayAbout {
     job: "health-checks",
@@ -42,8 +43,8 @@ pub const WAY: WayAbout = WayAbout {
         Allow::Probe(ProbeKind::Tcp),
         Allow::Probe(ProbeKind::Http),
         Allow::Probe(ProbeKind::Dns),
-        ping::READ_PING,
-        ping::READ_PING_VIA,
+        iputils::READ_PING,
+        iputils::READ_PING_THROUGH,
         READ_UNIT_STATE,
     ],
     changes: &[
@@ -156,13 +157,13 @@ impl Way<HealthChecks> for Native {
 pub fn probe_look(check: &Check, wait_seconds: u64) -> Look {
     let timeout_ms = u32::try_from(wait_seconds.saturating_mul(1000)).unwrap_or(u32::MAX);
     match &check.target {
-        Target::Ping { address, via } => ping::ping(&address.to_string(), wait_seconds, via.as_deref()),
+        Target::Ping { address, via } => iputils::ping_through(&address.to_string(), wait_seconds, via.as_deref()),
         Target::Tcp { address } => Look::Probe(Probe::Tcp { address: *address, timeout_ms }),
         Target::Http { address, host, path } => {
             Look::Probe(Probe::Http { address: *address, host: host.clone(), path: path.clone(), timeout_ms })
         }
         Target::Dns { server, name } => Look::Probe(Probe::Dns { server: *server, name: name.clone(), timeout_ms }),
-        Target::Service { unit } => Look::command("systemctl", &["is-active", unit]),
+        Target::Service { unit } => systemctl::active_state(unit),
     }
 }
 
@@ -181,7 +182,7 @@ pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
     let fields: Vec<&str> = text.split_whitespace().collect();
     let number = |word: Option<&&str>| word.and_then(|w| w.parse::<u64>().ok());
     match &check.target {
-        Target::Ping { .. } => match ping::parse_time(text) {
+        Target::Ping { .. } => match iputils::round_trip_ms(text) {
             Some(ms) => Sample { at: at.into(), passed: true, ms: Some(ms), says: format!("{ms} ms") },
             None => failed("ping answered, but its time could not be read"),
         },
@@ -205,7 +206,10 @@ pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
                 says: words(&format!("{code}, {} answer(s)", fields.get(1).unwrap_or(&"0"))),
             }
         }
-        Target::Service { .. } => Sample { at: at.into(), passed: text == "active", ms: None, says: words(text) },
+        Target::Service { .. } => {
+            let state = systemctl::state_word(text).unwrap_or("no state word");
+            Sample { at: at.into(), passed: state == "active", ms: None, says: words(state) }
+        }
     }
 }
 
@@ -264,10 +268,13 @@ mod tests {
     fn the_tick_asks_each_kind_of_check_its_own_question() {
         assert_eq!(
             probe_look(&check("u ping 192.168.8.1 via wlx020000000a90"), 4).shown(),
-            "ping -n -c 1 -W 4 -I wlx020000000a90 192.168.8.1"
+            "ping -n -c 1 -w 4 -I wlx020000000a90 -- 192.168.8.1"
         );
         assert_eq!(probe_look(&check("s tcp 10.77.0.1:22"), 4).shown(), "probe tcp 10.77.0.1:22");
-        assert_eq!(probe_look(&check("w service hostapd@wlp3s0"), 4).shown(), "systemctl is-active hostapd@wlp3s0.service");
+        assert_eq!(
+            probe_look(&check("w service hostapd@wlp3s0"), 4).shown(),
+            "systemctl show -p ActiveState --value hostapd@wlp3s0.service"
+        );
         for line in [
             "u ping 192.168.8.1 via wlx020000000a90",
             "s tcp 10.77.0.1:22",

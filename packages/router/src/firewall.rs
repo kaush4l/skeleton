@@ -7,8 +7,10 @@
 //! the guest network all write such rules into nftables files. Every value
 //! that lands in one of those files comes through a type in this file, and
 //! each type refuses anything that could start a new word, a new rule or a
-//! new line: a connection name is a Linux interface name, a door is a
-//! number from 1 to 65535, a protocol is `tcp` or `udp`.
+//! new line: a connection name is a Linux interface name ([`IfName`], the
+//! one checked type for it, in `net.rs`), a door is a number from 1 to
+//! 65535, a protocol is `tcp` or `udp`. Inside an nftables file a name is
+//! always written in double quotes, which it can never contain.
 //!
 //! Expert terms: interface names (`IFNAMSIZ`), transport ports (TCP and
 //! UDP, 1 to 65535; port 0 is reserved), port ranges, the special-purpose
@@ -19,12 +21,12 @@
 //! Nothing here reads or changes the machine.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{is_interface_name, Cidr};
-use crate::programs::ip::{Interface, Route};
+use crate::net::{parse_port, Cidr, IfName};
+use crate::programs::ip::Interface;
 
 /// The port sshd listens on unless told otherwise (IANA "ssh", RFC 4251).
 pub const SSH_PORT: u16 = 22;
@@ -52,47 +54,6 @@ pub const NOT_INTERNET_V4: &[(&str, &str)] = &[
 /// IPv6 ranges that are not "the internet": unique local addresses
 /// (RFC 4193) and link-local addresses (RFC 4291).
 pub const NOT_INTERNET_V6: &[(&str, &str)] = &[("fc00::/7", "unique local (RFC 4193)"), ("fe80::/10", "link-local (RFC 4291)")];
-
-/// A Linux interface name the owner typed (`br-wick`), checked: 1 to 15
-/// letters, digits, `.`, `_`, `-` or `@`, never starting with `-`. Inside
-/// an nftables file it is always written in double quotes, which it can
-/// never contain.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct IfName(String);
-
-impl IfName {
-    pub fn parse(text: &str) -> Result<IfName, String> {
-        if is_interface_name(text) {
-            Ok(IfName(text.to_string()))
-        } else {
-            Err(format!("\"{text}\" is not a connection (interface) name like br-wick: 1 to 15 letters, digits, ., _, - or @."))
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for IfName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl TryFrom<String> for IfName {
-    type Error = String;
-    fn try_from(text: String) -> Result<IfName, String> {
-        IfName::parse(&text)
-    }
-}
-
-impl From<IfName> for String {
-    fn from(name: IfName) -> String {
-        name.0
-    }
-}
 
 /// Read a list of connection names, separated by spaces or commas:
 /// `br-wick br-lab`. Empty text is an empty list; a name twice is refused.
@@ -191,17 +152,10 @@ impl Ports {
 
     /// Read `443` or `3074-3076`.
     pub fn parse(text: &str) -> Result<Ports, String> {
-        let number = |word: &str| -> Result<u16, String> {
-            let shaped = !word.is_empty() && word.len() <= 5 && word.chars().all(|c| c.is_ascii_digit());
-            match word.parse::<u32>() {
-                Ok(n) if shaped && (1..=65_535).contains(&n) => Ok(n as u16),
-                _ => Err(format!("\"{word}\" is not a door number from 1 to 65535.")),
-            }
-        };
         let (first, last) = match text.split_once('-') {
-            Some((a, b)) => (number(a)?, number(b)?),
+            Some((a, b)) => (parse_port(a)?, parse_port(b)?),
             None => {
-                let n = number(text)?;
+                let n = parse_port(text)?;
                 (n, n)
             }
         };
@@ -291,30 +245,6 @@ impl Protocol {
     }
 }
 
-/// Is this IPv4 address one the internet cannot reach directly: private
-/// (RFC 1918) or shared by a carrier-grade NAT (RFC 6598)? An uplink with
-/// only such addresses is behind someone else's NAT ("double NAT").
-pub fn is_behind_another_nat(address: Ipv4Addr) -> bool {
-    ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]
-        .iter()
-        .filter_map(|range| Cidr::parse(range))
-        .any(|range| range.contains(IpAddr::V4(address)))
-}
-
-/// The interfaces the roads to the internet leave by (the default routes,
-/// IPv4 and IPv6), each once: what this router uses as its uplink now.
-pub fn uplinks_now(routes: &[Route]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for route in routes.iter().filter(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast") {
-        if let Some(dev) = route.dev.as_ref().filter(|d| is_interface_name(d)) {
-            if !out.contains(dev) {
-                out.push(dev.clone());
-            }
-        }
-    }
-    out
-}
-
 /// The interface that holds this address, if any (`ip -j addr`).
 pub fn interface_holding(interfaces: &[Interface], address: IpAddr) -> Option<String> {
     let address = match address {
@@ -337,14 +267,6 @@ pub fn ipv4_networks(interfaces: &[Interface]) -> Vec<(Cidr, String)> {
 /// Every address the router itself holds.
 pub fn own_addresses(interfaces: &[Interface]) -> Vec<IpAddr> {
     interfaces.iter().flat_map(|i| &i.addr_info).filter_map(|a| a.local.parse().ok()).collect()
-}
-
-/// Do two IPv4 networks share any address?
-pub fn overlap(a: Cidr, b: Cidr) -> bool {
-    match (a.ipv4_bounds(), b.ipv4_bounds()) {
-        (Some((a1, a2)), Some((b1, b2))) => a1 <= b2 && b1 <= a2,
-        _ => false,
-    }
 }
 
 /// A number of bytes as people read it: `1.2 GB`, `950 kB` (powers of
@@ -409,22 +331,15 @@ mod tests {
     }
 
     #[test]
-    fn the_boards_hotel_address_is_behind_another_nat() {
-        assert!(is_behind_another_nat(Ipv4Addr::new(192, 168, 10, 212)));
-        assert!(is_behind_another_nat(Ipv4Addr::new(100, 72, 1, 1)), "carrier-grade NAT");
-        assert!(!is_behind_another_nat(Ipv4Addr::new(203, 0, 113, 7)));
-    }
-
-    #[test]
     fn the_boards_uplink_is_the_hotel_wifi() {
         let routes = ip::parse_routes(&fixture("ip4-route-all.json"), false).unwrap_or_default();
-        assert_eq!(uplinks_now(&routes), ["wlx020000000a90"]);
+        assert_eq!(ip::uplinks(&routes), ["wlx020000000a90"]);
     }
 
     #[test]
     fn an_address_is_found_on_its_interface_even_written_as_ipv6() {
         let interfaces = ip::parse_interfaces(&fixture("ip-addr.json")).unwrap_or_default();
-        let at = |text: &str| interface_holding(&interfaces, text.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        let at = |text: &str| interface_holding(&interfaces, text.parse().unwrap_or(IpAddr::from([0, 0, 0, 0])));
         assert_eq!(at("10.77.0.1").as_deref(), Some("br-wick"));
         assert_eq!(at("::ffff:10.77.0.1").as_deref(), Some("br-wick"));
         assert_eq!(at("100.64.0.10").as_deref(), Some("tailscale0"));
@@ -436,12 +351,5 @@ mod tests {
         assert_eq!(amount(950), "950 B");
         assert_eq!(amount(2_941_710), "2.9 MB");
         assert_eq!(amount(318_849_442_341), "318.8 GB");
-    }
-
-    #[test]
-    fn networks_that_share_an_address_overlap() {
-        let net = |t: &str| Cidr::parse(t).unwrap_or(Cidr { address: IpAddr::V4(Ipv4Addr::UNSPECIFIED), prefix: 32 });
-        assert!(overlap(net("10.77.0.1/24"), net("10.77.0.128/25")));
-        assert!(!overlap(net("10.77.0.1/24"), net("10.78.0.1/24")));
     }
 }

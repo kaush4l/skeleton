@@ -38,7 +38,8 @@ pub mod nft_counters;
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
-use crate::firewall::{amount, names_text, parse_names, IfName};
+use crate::firewall::{amount, names_text, parse_names};
+use crate::net::IfName;
 use crate::programs::ip::LinkStats;
 
 pub const ABOUT: wick_core::About = wick_core::About {

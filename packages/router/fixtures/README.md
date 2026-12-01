@@ -52,21 +52,21 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `apt-list-upgradable.txt` | `apt list --upgradable` (software): needs package lists from `apt-get update` (a network fetch, as root); Ubuntu 24.04 arm64 names and versions |
 | `apt-20auto-upgrades.txt` | `/etc/apt/apt.conf.d/20auto-upgrades` (software), as Ubuntu installs it with automatic security updates on |
 | `apt-ubuntu.sources` | `/etc/apt/sources.list.d/ubuntu.sources` (software), Ubuntu 24.04's arm64 package servers and their key |
-| `systemctl-is-active-unattended-upgrades.txt` | `systemctl is-active unattended-upgrades.service` (software) |
-| `systemctl-is-active-inactive.txt` | `systemctl is-active` for a unit that is not running (software's background upgrade and list check); the real one also exits 3 |
+| `systemctl-activestate-unattended-upgrades.txt` | `systemctl show -p ActiveState --value unattended-upgrades.service` (software) |
+| `systemctl-activestate-inactive.txt` | `systemctl show -p ActiveState --value` for a unit that is not running (software's background upgrade and list check) |
 | `stat-apt-lists.txt` | `stat --format=%Y /var/lib/apt/lists` (software): when the package lists last changed |
 | `journalctl-json.txt` | `journalctl -o json --no-pager -n 200` (system): eight system-log entries in systemd 255's JSON form (reading the system journal needs root or the `adm` group); one carries a forged second line and a terminal escape, one a message that is not UTF-8 (a byte array), one no message |
 | `timedatectl-list-timezones.txt` | `timedatectl list-timezones` (system): a short excerpt (the real list has about 600 names) |
 | `date-weekday-time.txt` | `date "+%u %H:%M"` (schedules): the local weekday and time at the recording, Tuesday 00:35 UTC |
-| `timedatectl-ntp-synchronized.txt` | `timedatectl show -p NTPSynchronized --value` (schedules), from the recorded `NTPSynchronized=yes` in `timedatectl.txt` |
-| `ping-uplink-router.txt` | `ping -n -c 1 -W 4 192.168.8.1` (health checks): one reply from the uplink's next router, in iputils' form (a ping from the board was not recorded) |
+| `ping-uplink-router.txt` | `ping -n -c 1 -w 4 -- 192.168.8.1` (health checks): one reply from the uplink's next router, in iputils' form (a ping from the board was not recorded) |
 | `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
 
 Recorded, not synthetic: `ip-link-stats.json` (`ip -j -s link`), `timedatectl.txt`
 (`timedatectl show`), `proc-uptime.txt`, `proc-loadavg.txt` and `proc-meminfo.txt`
 (`/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`); `services.txt` is
 `systemctl is-active hostapd@wlp3s0 NetworkManager tailscaled` (recorded; health checks ask
-one unit at a time, so the simulated board answers each from its line); `ss-tulpn.txt` is
+`systemctl show -p ActiveState --value` one unit at a time, which prints the same word, so the
+simulated board answers each from its line); `ss-tulpn.txt` is
 `ss -tulpnH` (recorded as wickd's unprivileged user, so most lines name no program; the
 jobs ask `ss -H -t -u -a -n -p`, answered from the synthetic `ss-tuanp.txt`, and the
 reader's test reads both).

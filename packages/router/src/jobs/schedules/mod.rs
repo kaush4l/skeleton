@@ -52,6 +52,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Answer, Answers, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
+use crate::clock::{Days, TimeOfDay, DAY_WORDS, MINUTES_PER_DAY};
+use crate::programs::{date, timedatectl};
+
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "schedules",
     title: "Schedules",
@@ -104,19 +107,8 @@ const NAME_MOST: usize = 32;
 const WORD_MOST: usize = 64;
 /// The longest job id a line may name (the ids in `GLOSSARY.md` are shorter).
 const JOB_ID_MOST: usize = 64;
-/// Minutes in a day: times are minutes since midnight, 0 to 1439.
-const MINUTES_PER_DAY: u16 = 24 * 60;
 /// What a window's second unit and due file add to the name.
 pub const END_SUFFIX: &str = "-end";
-/// Weekday names in the order `date +%u` counts them (1 = Monday).
-const DAY_NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-const DAY_WORDS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-/// systemd's spelling of the same days (`systemd.time(7)`).
-const SYSTEMD_DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-/// Every day, Monday to Friday, Saturday and Sunday, as day bits.
-const ALL_DAYS: u8 = 0b111_1111;
-const WEEKDAYS: u8 = 0b001_1111;
-const WEEKENDS: u8 = 0b110_0000;
 /// Local times that daylight saving can skip or repeat in most zones
 /// (01:00 to 02:59): the page warns about them.
 const DAYLIGHT_SAVING_HOURS: std::ops::Range<u16> = 60..180;
@@ -154,9 +146,9 @@ pub struct Seen {
 pub struct Entry {
     pub name: EntryName,
     pub days: Days,
-    pub start: ClockTime,
+    pub start: TimeOfDay,
     /// The end of a window; `None` for a one-shot entry.
-    pub end: Option<ClockTime>,
+    pub end: Option<TimeOfDay>,
     /// The job the line changes: a job id, `wireless-network`.
     pub job: String,
     pub settings: Vec<Setting>,
@@ -211,116 +203,6 @@ impl EntryName {
 impl fmt::Display for EntryName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-/// Which days a line starts on, one bit per day (bit 0 = Monday).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Days(u8);
-
-impl Days {
-    /// `daily`, `weekdays`, `weekends`, or a comma list of `mon` ... `sun`.
-    pub fn parse(text: &str) -> Result<Days, String> {
-        let lower = text.to_ascii_lowercase();
-        match lower.as_str() {
-            "daily" => return Ok(Days(ALL_DAYS)),
-            "weekdays" => return Ok(Days(WEEKDAYS)),
-            "weekends" => return Ok(Days(WEEKENDS)),
-            _ => {}
-        }
-        let mut bits = 0u8;
-        for word in lower.split(',') {
-            let Some(index) = DAY_NAMES.iter().position(|d| *d == word) else {
-                return Err(format!("\"{}\" is not a day list: write daily, weekdays, weekends, or days like mon,wed,fri.", shown(text)));
-            };
-            if bits & (1 << index) != 0 {
-                return Err(format!("{word} is listed twice in \"{}\".", shown(text)));
-            }
-            bits |= 1 << index;
-        }
-        Ok(Days(bits))
-    }
-
-    /// Does the line start on this weekday (1 = Monday ... 7 = Sunday)?
-    pub fn has(self, weekday: u8) -> bool {
-        (1..=7).contains(&weekday) && self.0 & (1 << (weekday - 1)) != 0
-    }
-
-    /// The days after these: what a window that crosses midnight ends on.
-    pub fn next_days(self) -> Days {
-        Days(((self.0 << 1) | (self.0 >> 6)) & ALL_DAYS)
-    }
-
-    fn indexes(self) -> impl Iterator<Item = usize> {
-        (0..7).filter(move |i| self.0 & (1 << i) != 0)
-    }
-
-    /// In plain words: "every day", "Monday to Friday", "Sundays".
-    pub fn words(self) -> String {
-        match self.0 {
-            ALL_DAYS => "every day".into(),
-            WEEKDAYS => "Monday to Friday".into(),
-            WEEKENDS => "Saturday and Sunday".into(),
-            _ => self.indexes().map(|i| format!("{}s", DAY_WORDS[i])).collect::<Vec<_>>().join(", "),
-        }
-    }
-
-    /// As systemd's `OnCalendar=` writes them: empty for every day, else
-    /// `Mon,Tue`.
-    pub fn systemd(self) -> String {
-        if self.0 == ALL_DAYS {
-            String::new()
-        } else {
-            self.indexes().map(|i| SYSTEMD_DAYS[i]).collect::<Vec<_>>().join(",")
-        }
-    }
-}
-
-impl fmt::Display for Days {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            ALL_DAYS => f.write_str("daily"),
-            WEEKDAYS => f.write_str("weekdays"),
-            WEEKENDS => f.write_str("weekends"),
-            _ => f.write_str(&self.indexes().map(|i| DAY_NAMES[i]).collect::<Vec<_>>().join(",")),
-        }
-    }
-}
-
-/// A local time of day, `HH:MM` (24-hour), as minutes since midnight.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ClockTime(u16);
-
-impl ClockTime {
-    /// Exactly two digits, a colon, two digits: `07:00`, `23:59`.
-    pub fn parse(text: &str) -> Result<ClockTime, String> {
-        let wrong = || format!("\"{}\" is not a time like 07:00 or 23:30 (24-hour, two digits each).", shown(text));
-        let (hours, minutes) = text.split_once(':').ok_or_else(wrong)?;
-        let two_digits = |part: &str| part.len() == 2 && part.chars().all(|c| c.is_ascii_digit());
-        if !two_digits(hours) || !two_digits(minutes) {
-            return Err(wrong());
-        }
-        let (hours, minutes): (u16, u16) = (hours.parse().map_err(|_| wrong())?, minutes.parse().map_err(|_| wrong())?);
-        if hours > 23 || minutes > 59 {
-            return Err(wrong());
-        }
-        Ok(ClockTime(hours * 60 + minutes))
-    }
-
-    /// From minutes since midnight; `None` past 23:59.
-    pub fn from_minute(minute: u16) -> Option<ClockTime> {
-        (minute < MINUTES_PER_DAY).then_some(ClockTime(minute))
-    }
-
-    /// Minutes since midnight.
-    pub fn minute(self) -> u16 {
-        self.0
-    }
-}
-
-impl fmt::Display for ClockTime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:02}:{:02}", self.0 / 60, self.0 % 60)
     }
 }
 
@@ -415,8 +297,8 @@ pub fn parse_entry(line: &str) -> Result<Entry, String> {
     let name = EntryName::parse(name)?;
     let days = Days::parse(days)?;
     let (start, end) = match when.split_once('-') {
-        Some((start, end)) => (ClockTime::parse(start)?, Some(ClockTime::parse(end)?)),
-        None => (ClockTime::parse(when)?, None),
+        Some((start, end)) => (TimeOfDay::parse(start)?, Some(TimeOfDay::parse(end)?)),
+        None => (TimeOfDay::parse(when)?, None),
     };
     if !is_job_id(job) {
         return Err(format!("\"{}\" is not a job id like wireless-network.", shown(job)));
@@ -513,7 +395,7 @@ pub fn next_end(entry: &Entry, weekday: u8, minute: u16) -> Option<(u8, u16, u32
     next_on(entry.end_days(), entry.end?, weekday, minute)
 }
 
-fn next_on(days: Days, at: ClockTime, weekday: u8, minute: u16) -> Option<(u8, u16, u32)> {
+fn next_on(days: Days, at: TimeOfDay, weekday: u8, minute: u16) -> Option<(u8, u16, u32)> {
     if !(1..=7).contains(&weekday) || minute >= MINUTES_PER_DAY {
         return None;
     }
@@ -562,8 +444,8 @@ fn see_common(answers: &Answers, seen: &mut Seen) {
         Some(Answer::Failed(why)) => seen.notes.push(format!("The timetable file could not be read: {why}")),
         _ => {}
     }
-    seen.now = answers.text(&wickd_clock::local_time()).and_then(wickd_clock::parse_local_time);
-    seen.synced = answers.text(&wickd_clock::clock_synced()).map(wickd_clock::parse_synced);
+    seen.now = answers.text(&date::local_time()).and_then(date::parse_local_time);
+    seen.synced = answers.text(&timedatectl::show()).map(|text| timedatectl::parse_show(text).is_ok_and(|c| c.is_set()));
 }
 
 impl Job for Schedules {
@@ -675,7 +557,11 @@ fn check_sizes(s: &Settings) -> Vec<Problem> {
 
 /// "in 22 h 25 min (Tuesday 23:00)", from minutes ahead.
 fn in_words((day, minute, ahead): (u8, u16, u32)) -> String {
-    let when = format!("{} {}", DAY_WORDS[usize::from(day.clamp(1, 7) - 1)], ClockTime(minute));
+    let when = format!(
+        "{} {}",
+        DAY_WORDS[usize::from(day.clamp(1, 7) - 1)],
+        TimeOfDay::from_minute(minute % MINUTES_PER_DAY).unwrap_or(TimeOfDay::MIDNIGHT)
+    );
     match (ahead / 60, ahead % 60) {
         (0, 0) => format!("now ({when})"),
         (0, m) => format!("in {m} min ({when})"),
@@ -707,7 +593,7 @@ fn clock_card(seen: &Seen) -> Node<Action> {
         Some((day, minute)) => card.push(Node::body(format!(
             "It is {} {} on the router's clock (its local time zone; the System page sets it).",
             DAY_WORDS[usize::from(day.clamp(1, 7) - 1)],
-            ClockTime(minute)
+            TimeOfDay::from_minute(minute % MINUTES_PER_DAY).unwrap_or(TimeOfDay::MIDNIGHT)
         ))),
         None => card.push(Node::muted("The router's local time could not be read.")),
     }
@@ -833,7 +719,11 @@ mod tests {
         let e = entry("night-hide   Mon,Tue,Wed,Thu,Fri  23:00-07:00 wireless-network hidden=on/off");
         assert_eq!(e.line(), "night-hide weekdays 23:00-07:00 wireless-network hidden=on/off");
         assert_eq!(entry(&e.line()), e);
-        assert_eq!(entry("x sun,mon 04:00 system reboot=on").line(), "x mon,sun 04:00 system reboot=on");
+        assert_eq!(
+            entry("x mon,sun 04:00 system reboot=on").line(),
+            "x sun,mon 04:00 system reboot=on",
+            "a run past Sunday reads in order"
+        );
     }
 
     #[test]

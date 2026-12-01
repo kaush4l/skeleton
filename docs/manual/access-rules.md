@@ -87,7 +87,8 @@ lunch 02:00:00:00:00:0e sat,sun 12:00-13:00
 
 Days: `daily`, `weekdays`, `weekends`, or day names (`sun`, `mon`, `tue`,
 `wed`, `thu`, `fri`, `sat`) and ranges separated by commas (`mon-fri`,
-`fri-mon`). Times: `HH:MM`, 00:00 to 23:59; a span that ends earlier than it
+`fri-mon`): the same words the schedules page reads; a day named twice is
+refused. Times: `HH:MM`, 00:00 to 23:59; a span that ends earlier than it
 starts runs past midnight. Refused: a group or all-zero MAC address, a
 window that starts and ends at the same time (write `always`), two rules
 with one name. The device's hardware address is on the Devices page.

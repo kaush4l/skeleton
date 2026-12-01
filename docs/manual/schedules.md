@@ -159,8 +159,9 @@ One timed change per line, words separated by spaces:
 - **name**: small letters, digits and `-`, up to 32, starting with a letter
   or a digit, not ending in `-end` (kept for a window's end). Each line needs
   its own name.
-- **days**: `daily`, `weekdays` (Monday to Friday), `weekends`, or days like
-  `mon,wed,fri`. For a window, the days it starts on.
+- **days**: `daily`, `weekdays` (Monday to Friday), `weekends`, or days and
+  ranges like `mon,wed,fri` or `sun-thu`: the same words the access rules
+  page reads. For a window, the days it starts on.
 - **time**: 24-hour `HH:MM`, like `04:00`; or a window, `23:00-07:00`. A
   window may not end at the moment it starts.
 - **job**: the page's id, like `wireless-network` or `system`. It must be a

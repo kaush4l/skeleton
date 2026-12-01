@@ -140,9 +140,11 @@ pub fn is_interface_name(name: &str) -> bool {
 }
 
 /// An interface name that has passed [`is_interface_name`]: the only kind a
-/// setting may hold, because it ends up in commands and `/proc/sys` paths
-/// (docs/standard.md N-07). A hand-edited settings file with a bad one does
-/// not load.
+/// setting may hold, because it ends up in commands, `/proc/sys` paths and
+/// nftables files (docs/standard.md N-07). This is the one checked type for
+/// an interface name; every job uses it. A hand-edited settings file with a
+/// bad one does not load. `IfName::default()` (empty) means "not chosen
+/// yet" and exists only in memory.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct IfName(String);
@@ -177,19 +179,33 @@ impl fmt::Display for IfName {
 
 impl TryFrom<String> for IfName {
     type Error = String;
-    /// The empty name is the default ("not chosen yet"), so it loads.
+    /// A file holds only real names. A way whose setting may be "not chosen
+    /// yet" leaves the field out instead (`#[serde(default,
+    /// skip_serializing_if = "IfName::is_empty")]`), so an empty name in a
+    /// firewall list can never load.
     fn try_from(text: String) -> Result<IfName, String> {
-        if text.is_empty() {
-            Ok(IfName::default())
-        } else {
-            IfName::parse(&text)
-        }
+        IfName::parse(&text)
     }
 }
 
 impl From<IfName> for String {
     fn from(name: IfName) -> String {
         name.0
+    }
+}
+
+/// A door number (TCP or UDP port): 1 to 65535, in plain digits with no
+/// sign and no leading zero, so each port has one spelling. Port 0 is
+/// reserved (IANA). The one reader every job uses for a single port; the
+/// firewall's `Ports` builds door ranges from it.
+pub fn parse_port(text: &str) -> Result<u16, String> {
+    let shaped = !text.is_empty() && text.len() <= 5 && !text.starts_with('0') && text.chars().all(|c| c.is_ascii_digit());
+    match text.parse::<u32>() {
+        Ok(n) if shaped && (1..=65_535).contains(&n) => Ok(n as u16),
+        _ => Err(format!(
+            "\"{}\" is not a door number from 1 to 65535.",
+            text.chars().filter(|c| !c.is_control()).take(20).collect::<String>()
+        )),
     }
 }
 
@@ -390,6 +406,21 @@ impl From<DomainName> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_door_number_has_one_spelling_from_1_to_65535() {
+        assert_eq!(parse_port("443"), Ok(443));
+        assert_eq!(parse_port("65535"), Ok(65_535));
+        for bad in ["0", "65536", "0443", "+80", "-1", "8 0", "", "1e3", "443\naccept"] {
+            assert!(parse_port(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_interface_name_never_loads_from_a_file() {
+        assert!(serde_json::from_str::<IfName>("\"\"").is_err());
+        assert!(serde_json::from_str::<IfName>("\"br-wick\"").is_ok());
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap_or(IpAddr::from([0, 0, 0, 0]))

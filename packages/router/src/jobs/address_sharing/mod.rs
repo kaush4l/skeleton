@@ -32,8 +32,9 @@ pub mod wick_table;
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Answer, Answers, Changes, ColumnName, Field, FieldKind, Job, Look, Node, Problem, Status};
 
-use crate::firewall::{ipv4_networks, names_text, parse_names, uplinks_now, IfName};
+use crate::firewall::{ipv4_networks, names_text, parse_names};
 use crate::net::Cidr;
+use crate::net::IfName;
 use crate::programs::ip;
 use crate::programs::nft::{self, Ruleset};
 
@@ -328,7 +329,7 @@ pub fn see_machine(answers: &Answers, source: &str) -> Seen {
             routes.extend(more);
         }
     }
-    seen.uplinks_now = uplinks_now(&routes);
+    seen.uplinks_now = ip::uplinks(&routes);
     seen.networks_now = ipv4_networks(&interfaces).into_iter().filter(|(_, dev)| dev != "lo" && !seen.uplinks_now.contains(dev)).collect();
     seen.remembers = Remembers {
         tcp_established: seconds_in(answers.text(&Look::file(TCP_ESTABLISHED_FILE))),

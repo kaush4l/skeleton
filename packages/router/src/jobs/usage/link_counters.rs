@@ -14,7 +14,6 @@
 use wick_core::{Answers, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{links_from, Seen, Settings, Usage};
-use crate::firewall::uplinks_now;
 use crate::programs::ip;
 
 pub const WAY: WayAbout = WayAbout {
@@ -80,13 +79,13 @@ pub fn see_links(answers: &Answers, source: &str) -> Seen {
             routes.extend(more);
         }
     }
-    seen.uplinks_now = uplinks_now(&routes);
+    seen.uplinks_now = ip::uplinks(&routes);
     seen
 }
 
 /// The home network to count on first start: `br-wick`, when it exists.
-pub fn home_networks(seen: &Seen) -> Vec<crate::firewall::IfName> {
-    seen.links.iter().filter(|l| l.name == "br-wick").filter_map(|l| crate::firewall::IfName::parse(&l.name).ok()).collect()
+pub fn home_networks(seen: &Seen) -> Vec<crate::net::IfName> {
+    seen.links.iter().filter(|l| l.name == "br-wick").filter_map(|l| crate::net::IfName::parse(&l.name).ok()).collect()
 }
 
 #[cfg(test)]

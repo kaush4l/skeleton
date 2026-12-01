@@ -45,8 +45,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{see_common, timetable_text, wickd_clock, Edge, Entry, EntryName, Schedules, Seen, Settings, END_SUFFIX, TIMETABLE};
-use crate::programs::systemctl;
+use super::{see_common, timetable_text, Edge, Entry, EntryName, Schedules, Seen, Settings, END_SUFFIX, TIMETABLE};
+use crate::programs::{date, systemctl, timedatectl};
 
 /// The folder systemd reads units written by hand (`systemd.unit(5)`).
 const UNIT_FOLDER: &str = "/etc/systemd/system";
@@ -60,7 +60,7 @@ pub const WAY: WayAbout = WayAbout {
     id: "systemd-timers",
     title: "systemd timers",
     trade_off: "systemd keeps the time, so a timer still fires while wickd restarts and wickd picks up its note when it is back; it writes two unit files per time into /etc/systemd/system, and a time missed while the router was off is skipped, never caught up.",
-    reads: &[systemctl::READ_TIMERS, wickd_clock::READ_LOCAL_TIME, wickd_clock::READ_SYNCED, Allow::File { path: TIMETABLE }],
+    reads: &[systemctl::READ_TIMERS, date::READ_LOCAL_TIME, timedatectl::READ_SHOW, Allow::File { path: TIMETABLE }],
     changes: &[
         Change::high(
             Allow::File { path: "/etc/systemd/system/wick-schedule-*.timer" },
@@ -231,7 +231,7 @@ impl Way<Schedules> for SystemdTimers {
         // Round one: the timetable, the clock, the running timers, and the
         // files of the lines in the settings. Round two, once the timetable
         // is read: the files of lines armed now but no longer in the settings.
-        let mut looks = vec![Look::file(TIMETABLE), wickd_clock::local_time(), wickd_clock::clock_synced(), systemctl::timers()];
+        let mut looks = vec![Look::file(TIMETABLE), date::local_time(), timedatectl::show(), systemctl::timers()];
         let names = settings.entries.iter().chain(seen.armed.iter().flatten()).map(|e| e.name.clone());
         let unique: BTreeSet<EntryName> = names.collect();
         looks.extend(unit_looks(unique.into_iter()));

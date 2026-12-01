@@ -66,8 +66,9 @@ TLS library). Ping and service checks start a small program each time.
   no test.
 - Asks, from wickd's health tick: `probe tcp <address>:<port>`,
   `probe http <address>:<port> <host> <path>`, `probe dns <server> <name>`
-  (done by wickd itself, no program started), `ping -n -c 1 -W <seconds>
-  [-I <interface>] <address>`, and `systemctl is-active <unit>.service`.
+  (done by wickd itself, no program started), `ping -n -c 1 -w <seconds>
+  [-I <interface>] -- <address>`, and `systemctl show -p ActiveState --value
+  <unit>.service`.
 - Changes: the armed list (high impact), and the results file (low impact,
   written by the tick).
 

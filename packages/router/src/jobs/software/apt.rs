@@ -10,9 +10,9 @@
 //! - `apt list --upgradable`: what has a newer version waiting;
 //! - `/etc/apt/apt.conf.d/20auto-upgrades`: whether Ubuntu refreshes the
 //!   lists and installs security fixes by itself every day;
-//! - `systemctl is-active unattended-upgrades.service`: whether that service
+//! - `systemctl show -p ActiveState --value unattended-upgrades.service`: whether that service
 //!   runs;
-//! - `systemctl is-active wick-software-upgrade.service` and
+//! - `systemctl show -p ActiveState --value wick-software-upgrade.service` and
 //!   `wick-software-refresh.service`: whether an upgrade or a check started
 //!   from this page is still running;
 //! - `stat --format=%Y /var/lib/apt/lists`: when the lists last changed;
@@ -41,7 +41,7 @@
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{to_upgrade, Seen, Settings, Software};
-use crate::programs::apt;
+use crate::programs::{apt, systemctl};
 
 /// The background unit an upgrade runs in.
 const UPGRADE_UNIT: &str = "wick-software-upgrade";
@@ -96,8 +96,8 @@ pub const WAY: WayAbout = WayAbout {
         apt::READ_UPGRADABLE,
         apt::READ_AUTO_UPGRADES,
         apt::READ_SOURCES,
-        Allow::Program { program: "systemctl", args: &["is-active", "unattended-upgrades.service"] },
-        Allow::Program { program: "systemctl", args: &["is-active", "wick-software-*.service"] },
+        Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "unattended-upgrades.service"] },
+        Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "wick-software-*.service"] },
         Allow::Program { program: "stat", args: &["--format=%Y", LISTS] },
     ],
     changes: &[
@@ -135,25 +135,11 @@ pub const WAY: WayAbout = WayAbout {
 pub struct Apt;
 
 fn unit_state(unit: &str) -> Look {
-    Look::command("systemctl", &["is-active", &format!("{unit}.service")])
+    systemctl::active_state(&format!("{unit}.service"))
 }
 
 fn lists_changed() -> Look {
     Look::command("stat", &["--format=%Y", LISTS])
-}
-
-/// Is a unit running? `systemctl is-active` prints one word; it exits 3
-/// (which the machine reports as a failure) when the unit is not running,
-/// which is a plain "no". Any other failure is "cannot tell".
-fn running(answer: Option<&Answer>) -> Option<bool> {
-    match answer? {
-        Answer::Text(text) => {
-            let word = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
-            Some(matches!(word, "active" | "activating" | "reloading" | "deactivating"))
-        }
-        Answer::Failed(why) if why.contains("(exit 3)") => Some(false),
-        _ => None,
-    }
 }
 
 impl Way<Software> for Apt {
@@ -203,9 +189,9 @@ impl Way<Software> for Apt {
             Some(Answer::Failed(why)) => seen.notes.push(format!("The automatic-update settings could not be read: {why}")),
             None => {}
         }
-        seen.automatic_running = running(answers.get(&unit_state("unattended-upgrades")));
-        seen.upgrade_running = running(answers.get(&unit_state(UPGRADE_UNIT)));
-        seen.refresh_running = running(answers.get(&unit_state(REFRESH_UNIT)));
+        seen.automatic_running = systemctl::running(answers.get(&unit_state("unattended-upgrades")));
+        seen.upgrade_running = systemctl::running(answers.get(&unit_state(UPGRADE_UNIT)));
+        seen.refresh_running = systemctl::running(answers.get(&unit_state(REFRESH_UNIT)));
         seen.lists_changed = answers
             .text(&lists_changed())
             .and_then(|t| t.lines().map(str::trim).filter(|l| !l.starts_with('#')).find_map(|l| l.parse().ok()));
@@ -416,11 +402,12 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_unit_on_the_real_board_reads_as_not_running() {
-        let stopped = Answer::Failed("`systemctl is-active wick-software-upgrade.service` failed (exit 3): it said nothing".into());
-        assert_eq!(running(Some(&stopped)), Some(false));
-        assert_eq!(running(Some(&Answer::Failed("Could not start systemctl: not found.".into()))), None);
-        assert_eq!(running(Some(&Answer::Text("activating\n".into()))), Some(true));
+    fn a_stopped_unit_reads_as_not_running_and_a_failed_question_as_cannot_tell() {
+        let concept = Simulated::new();
+        let answer = concept.look(&WAY, &unit_state(UPGRADE_UNIT));
+        assert_eq!(systemctl::running(Some(&answer)), Some(false), "show -p ActiveState exits 0 for a stopped unit");
+        assert_eq!(systemctl::running(Some(&Answer::Failed("Could not start systemctl: not found.".into()))), None);
+        assert_eq!(systemctl::running(Some(&Answer::Text("activating\n".into()))), Some(true));
     }
 
     #[test]

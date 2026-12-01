@@ -38,6 +38,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Answer, ColumnName, Command, Impact, Look, Node, Proposal, Status};
 use wick_router::jobs::schedules::{self, systemd_timers, wickd_clock, Edge, Entry};
+use wick_router::programs::{date, timedatectl};
 use wick_router::Concept;
 
 use crate::lifecycle::{Actor, Lifecycle, Outcome};
@@ -282,8 +283,8 @@ pub fn tick(life: &mut Lifecycle, runner: &mut Runner, now: Duration) {
         return;
     }
     let due: Vec<(Entry, Edge)> = if clock {
-        let Answer::Text(text) = machine.look(&way, &wickd_clock::local_time()) else { return };
-        let Some(minute) = wickd_clock::parse_local_time(&text) else { return };
+        let Answer::Text(text) = machine.look(&way, &date::local_time()) else { return };
+        let Some(minute) = date::parse_local_time(&text) else { return };
         if runner.last_minute == Some(minute) {
             return;
         }
@@ -333,8 +334,8 @@ fn run(life: &mut Lifecycle, entry: &Entry, edge: Edge, now: Duration) {
         Some(way) => way,
         None => return refuse(life, "the schedules job has no way that can run here".into()),
     };
-    let synced = match life.machine().look(&way, &wickd_clock::clock_synced()) {
-        Answer::Text(text) => wickd_clock::parse_synced(&text),
+    let synced = match life.machine().look(&way, &timedatectl::show()) {
+        Answer::Text(text) => timedatectl::parse_show(&text).is_ok_and(|clock| clock.is_set()),
         _ => false,
     };
     if !synced {

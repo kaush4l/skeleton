@@ -52,7 +52,8 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
-use crate::firewall::{interface_holding, names_text, parse_names, IfName, Ports, Protocol};
+use crate::firewall::{interface_holding, names_text, parse_names, Ports, Protocol};
+use crate::net::IfName;
 use crate::programs::ip::Interface;
 use crate::programs::nft::Ruleset;
 use crate::programs::ss::{self, Socket};

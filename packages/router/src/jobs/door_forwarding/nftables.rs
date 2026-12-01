@@ -32,7 +32,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{warnings, DoorForwarding, Seen, Settings};
-use crate::firewall::{interface_holding, ipv4_networks, nft_list, nft_strings, own_addresses, uplinks_now, CLIENT_REPLY_PORTS};
+use crate::firewall::{interface_holding, ipv4_networks, nft_list, nft_strings, own_addresses, CLIENT_REPLY_PORTS};
 use crate::net::is_interface_name;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{ip, ss};
@@ -127,7 +127,7 @@ impl Way<DoorForwarding> for Nftables {
                 routes.extend(more);
             }
         }
-        seen.uplinks_now = uplinks_now(&routes);
+        seen.uplinks_now = ip::uplinks(&routes);
         seen.own_addresses = own_addresses(&interfaces);
         for (net, dev) in ipv4_networks(&interfaces) {
             match net.address {
