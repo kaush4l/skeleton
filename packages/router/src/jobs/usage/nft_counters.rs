@@ -11,7 +11,10 @@
 //! (addresses that sent and that received, IPv4 and IPv6, each at most
 //! "Most device addresses counted" big) and one chain on the forward hook
 //! (policy accept: it only counts) that puts each packet's home-side
-//! address in its set and adds the packet to that element's counter:
+//! address in its set and adds the packet to that element's counter. The
+//! chain runs after every firewall chain ([`COUNT_PRIORITY`]), so a packet
+//! the gatekeeper, the guest wall or an access rule turned away is never
+//! counted as used:
 //!
 //! ```text
 //! iifname "br-wick" update @sent4 { ip saddr counter }
@@ -37,6 +40,12 @@ use crate::programs::nft::{self, NewChain, OwnTable, Ruleset, TableState};
 
 pub const TABLE: OwnTable =
     OwnTable { name: "wick_usage", file: "/etc/wick/nftables/wick_usage.nft", check_file: "/etc/wick/nftables/wick_usage.check" };
+
+/// When the counting chain runs on the forward hook: just after the
+/// firewall's own chains (`filter`, priority 0, where the gatekeeper, the
+/// guest wall and access rules turn traffic away). A drop in an earlier
+/// chain is final, so only traffic that really passed is counted.
+const COUNT_PRIORITY: &str = "filter + 10";
 
 /// The table's sets: (name, address type, counts the source or the
 /// destination).
@@ -136,7 +145,7 @@ fn body(s: &Settings) -> String {
     for (name, kind, _) in SETS {
         text.push_str(&format!("\tset {name} {{\n\t\ttype {kind}; size {size}; flags dynamic;\n\t}}\n"));
     }
-    let mut count = NewChain::new("count", "type filter hook forward priority mangle; policy accept");
+    let mut count = NewChain::new("count", &format!("type filter hook forward priority {COUNT_PRIORITY}; policy accept"));
     let nets = nft_names(&s.networks);
     for (name, _, address) in SETS {
         let side = if address.ends_with("saddr") { "iifname" } else { "oifname" };
@@ -210,7 +219,7 @@ mod tests {
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = proposal.plan().steps[0].commands[0].shown();
         assert!(text.contains("set sent4 {\n\t\ttype ipv4_addr; size 1024; flags dynamic;"));
-        assert!(text.contains("type filter hook forward priority mangle; policy accept;"));
+        assert!(text.contains("type filter hook forward priority filter + 10; policy accept;"), "after the firewall's own chains");
         assert!(text.contains("iifname \"br-wick\" update @sent4 { ip saddr counter } comment \"count what each home device sends\""));
         assert!(text.contains("oifname \"br-wick\" update @got6 { ip6 daddr counter }"));
         assert_eq!(proposal.impact(), Impact::High, "every firewall load is rated high");

@@ -118,13 +118,16 @@ set sent4 {
 	type ipv4_addr; size 1024; flags dynamic;
 }
 chain count {
-	type filter hook forward priority mangle; policy accept;
+	type filter hook forward priority filter + 10; policy accept;
 	iifname "br-wick" update @sent4 { ip saddr counter } comment "count what each home device sends"
 }
 ```
 
 (and the same for `got4`, `sent6`, `got6`). The chain's policy is accept: it
-never turns traffic away. It is still rated high impact, like every load of
+never turns traffic away. It runs at `filter + 10`, just after the
+firewall's own chains (the gatekeeper, the guest wall, access rules, all at
+`filter`): a packet one of them dropped is gone, so it is never counted as
+used. It is still rated high impact, like every load of
 a firewall table. Undo removes the table (or loads the old file). Turning
 counting off removes the table and its file; every count is forgotten.
 
