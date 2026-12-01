@@ -126,12 +126,25 @@ Until then, its page shows these as facts: each door with its outside door numbe
 
 One door per line: a name, `tcp`, `udp` or `both`, the outside door number
 or range, and the device's fixed address, with its own door number after a
-colon if it differs:
+colon if it differs. A door only for some senders (a friend's house, your
+office) ends with their IPv4 address or network:
 
 ```
 console tcp 8080 10.77.0.50:80
 games udp 3074-3076 10.77.0.50
+camera tcp 8443 10.77.0.60:443 198.51.100.0/24
 ```
+
+A knock from anyone else on a door kept for some senders is not passed on:
+it reaches the router itself, and the gatekeeper turns it away (or, with a
+device set below in "Everything else to one device", it goes there, as
+every knock no door takes does). The senders must be a network written with
+its host part zero (`198.51.100.0/24`, not `198.51.100.7/24`), or one
+address; `0.0.0.0/0` is refused: leave the senders out for everyone. With
+"Reach doors from home by the outside address" on, a home device uses such
+a door only when it is among the senders. Expert: a source-restricted
+port forward, `ip saddr 198.51.100.0/24 tcp dport 8443 dnat ip to
+10.77.0.60:443`.
 
 Refused: two doors on the same knock (same kind, overlapping numbers); two
 doors with one name; a door the router itself answers on from outside (SSH,
