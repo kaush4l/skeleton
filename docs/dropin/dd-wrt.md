@@ -506,7 +506,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `…_ssid` | name | at most 32 bytes |
 | `…_channel` | band, channel | MHz on mac80211 (`5180` → 36), a number on Broadcom; `0` (automatic) is left out: wick has no automatic channel [N3, N1] |
 | `…_channelbw` (mac80211), `…_nbw` (Broadcom) | width | `20`, `40`/`2040` → 40 [N3]; `80` [inferred]; others left out |
-| `…_akm`, `…_security_mode`, `…_psk`/`_psk2`/`_psk3`/`_sae` | security | `psk2 psk3` → WPA2/WPA3; `psk3`/`sae` → WPA3 [inferred]; `psk2` → WPA2; WPA1 alone → WPA2 with a note; `wpa`/`wpa2`/`wpa3` → Enterprise; open or WEP → left out [N1, N3] |
+| `…_akm`, `…_security_mode`, `…_psk`/`_psk2`/`_psk3`/`_sae` | security | `psk2 psk3` → WPA2/WPA3; `psk3`/`sae` → WPA3 [inferred]; `psk2` → WPA2; WPA1 alone → WPA2 with a note; `wpa`/`wpa2`/`wpa3` → Enterprise; open or WEP → left out; a word wick does not know, with a pass phrase → WPA2 with that pass phrase and a note (the name and its password move together) [N1, N3] |
 | `…_wpa_psk` | password (secret) | 8–63 plain characters; a raw 64-digit key is left out [N1] |
 | `…_radius_ipaddr`, `_radius_port`, `_radius_key` | radius_server, radius_port, radius_secret (secret) | Enterprise only [inferred from Broadcom names] |
 | `…_closed`, `…_ap_isolate` | hidden, isolation | [N3, K10] |

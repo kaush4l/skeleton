@@ -707,6 +707,15 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
             );
         }
         Some("wpa2")
+    } else if r.get(&name("wpa_psk")).is_some_and(is_pass_phrase) {
+        // A name and its password move together, or the access point would
+        // send DD-WRT's name with wick's password and nobody could join
+        // (docs/board NET-13).
+        r.leave(
+            name("security_mode"),
+            "this security setting is not one wick knows (WPA2, WPA3, Enterprise); it has a pass phrase, so it comes across as WPA2 with it. Check the security on the Wireless network page.",
+        );
+        Some("wpa2")
     } else {
         r.leave(name("security_mode"), "this security setting is not one wick knows (WPA2, WPA3, Enterprise).");
         None
@@ -716,7 +725,7 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
     }
     if choice.is_some_and(|c| c != "open" && c != "enterprise") {
         if let Some(phrase) = r.get(&name("wpa_psk")) {
-            if (8..=63).contains(&phrase.len()) && phrase.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
+            if is_pass_phrase(phrase) {
                 r.secret("wireless-network", password_key, phrase, &[&name("wpa_psk")]);
             } else {
                 r.leave(name("wpa_psk"), "a Wi-Fi password here is a pass phrase of 8 to 63 plain characters; this one is not (a raw 64-digit key, say). Set it on the Wireless network page.");
@@ -725,6 +734,11 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
     } else if r.get(&name("wpa_psk")).is_some() {
         r.understand(&name("wpa_psk"), "a password kept from another security setting; it is not used with this one.");
     }
+}
+
+/// A WPA pass phrase: 8 to 63 plain characters (not a raw 64-digit key).
+fn is_pass_phrase(phrase: &str) -> bool {
+    (8..=63).contains(&phrase.len()) && phrase.chars().all(|c| c.is_ascii() && !c.is_ascii_control())
 }
 
 fn enterprise_server(r: &mut Reader, network: &str) {
@@ -1338,6 +1352,19 @@ size: 32775 bytes (-7 left)
         assert!(past.left_out.iter().any(|l| l.key == "dhcp_num" && l.why.contains("192.168.50.254")), "{:?}", past.left_out);
         let inside = lan("200", "55");
         assert_eq!(value(&inside, "address-pool", "last").as_deref(), Some("192.168.50.254"), "the last host fits");
+    }
+
+    #[test]
+    fn an_unknown_security_word_with_a_pass_phrase_keeps_the_name_and_its_password_together() {
+        let i = import(&Nvram::from_pairs(&[
+            ("ath0_ssid", "AthNet"),
+            ("ath0_security_mode", "psk2-sha256"),
+            ("ath0_wpa_psk", "made-up-pass-phrase"),
+        ]));
+        assert_eq!(value(&i, "wireless-network", "name").as_deref(), Some("AthNet"));
+        assert_eq!(value(&i, "wireless-network", "security").as_deref(), Some("wpa2"));
+        assert_eq!(value(&i, "wireless-network", "password").as_deref(), Some(super::super::HIDDEN));
+        assert!(i.left_out.iter().any(|l| l.key == "ath0_security_mode" && l.why.contains("WPA2")), "{:?}", i.left_out);
     }
 
     #[test]
