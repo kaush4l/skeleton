@@ -83,7 +83,14 @@ rules (`docs/standard.md` A-05).
   alike, is turned away: one `inet` table, so the two families cannot
   drift apart, and nothing new is forwarded from the uplink (RFC 6092).
 - **Shields.** `ct state invalid drop`; a SYN-flood limit on new TCP
-  connections from the uplink (firewall4's 25 per second, burst 50).
+  connections from the uplink (firewall4's 25 per second, burst 50),
+  counted for each sender on its own in a dynamic set per family
+  (`update @syn_senders_v4 { ip saddr limit rate over 25/second burst 50
+  packets } drop`), so one sender past the limit is slowed and nobody
+  else; firewall4 counts every sender together. A flood from many senders
+  meets the kernel's SYN cookies (below; RFC 4987, section 3.6). Each home
+  device may hold at most 256 TCP connections to the router itself at once
+  (`ct count`, counted per device in a dynamic set); more are reset.
   New knocks from the uplink whose source cannot be on the internet (the
   RFC 6890 ranges: private, shared, loopback, link-local, multicast,
   reserved; for IPv6 loopback, IPv4-mapped, unique local, multicast and the
@@ -519,7 +526,9 @@ On: the router answers echo requests (ping) on the uplink, rate-limited. It
 helps tell whether the line works and costs nothing. Expert: ICMP and ICMPv6
 echo-request accept.
 
-Default: off (a request, never stored, so it is off again after Keep).
+Default: on at the first start, as firewall4 does; it is stored, so it
+stays as you set it. (A fresh settings file, before the first start, has
+it off; the first start turns it on.)
 
 ### Let IPsec reach home devices over IPv6
 
@@ -530,6 +539,8 @@ of a home router (REC-21 to REC-24; OpenWrt ships the same rules). Off: only
 the doors you open pass. IPv4 needs a forwarded door, as always. Expert:
 `iifname <uplink> oifname <home> meta l4proto { esp, ah } meta nfproto ipv6
 accept`, and `udp dport { 500, 4500 }`.
+
+Default: on.
 
 ### Tunnel devices may reach home devices
 
@@ -543,12 +554,14 @@ home device; the page says so in the Zones card while this is on. Sharing
 the home network with wick's own table instead (Address sharing) has no
 such refusal.
 
-Default: off in a fresh settings file; the first start sets it on (firewall4 answers pings too).
+Default: off.
 
 ### Tunnel devices may use the uplink
 
 On: a tunnel device may send its internet traffic out through this router
-(a Tailscale exit node). Off by default. Expert: forward tunnel to uplink.
+(a Tailscale exit node). Expert: forward tunnel to uplink.
+
+Default: off.
 
 ### Strangers' knocks
 
@@ -575,11 +588,41 @@ in each second; more are dropped (B-07). Unit: packets per second. Default
 New TCP connections from the uplink per second, before the rest are dropped:
 the SYN-flood shield (B-03). It matters for doors you opened. Unit:
 connections per second. Default 25 (firewall4), from 1 to 100000.
+Each sender is counted on its own: one sender over the limit is slowed,
+everyone else still gets in.
 
 ### Burst of new connections allowed
 
 How many new connections may arrive at once before the per-second limit
-starts. Unit: connections. Default 50 (firewall4), from 1 to 100000.
+starts, for each sender. Unit: connections. Default 50 (firewall4), from
+1 to 100000.
+
+### Most senders counted at once
+
+How many senders each per-sender count keeps at once: the new-connection
+limit from the uplink (the sets `syn_senders_v4` and `syn_senders_v6`) and
+the open-connection limit for home devices (`home_connections_v4` and
+`home_connections_v6`); it is each set's `size`. When a set is full, a new
+sender is let through uncounted until an old one leaves, so a full set
+never turns anyone away. Unit: senders. Default 65535, from 1024 to
+1000000.
+
+### Most connections one home device may hold to the router
+
+How many TCP connections one home device may have open to the router
+itself at once: its pages, names looked up over TCP. A new one past that
+is refused at once with a reset, so one device cannot use up the room the
+router has for everyone (architecture O16). Traffic to the internet passes
+through and is not counted; a browser opens about six connections to a
+site. Expert: `ct state new add @home_connections_v4 { ip saddr ct count
+over 256 } reject with tcp reset`, and the same for IPv6. Unit:
+connections. Default 256, from 16 to 65535.
+
+### Seconds before a quiet sender is forgotten
+
+A sender that opens no new connection for this long leaves the list (the
+sets' `timeout`), so it never fills with old senders. Unit: seconds.
+Default 60, from 1 to 3600.
 
 ### Other zones
 
@@ -783,7 +826,13 @@ Turning it on, or changing any setting, is two or three steps:
 
 3. When the kernel's safety switches differ (or their drop-in does): write
    `/etc/sysctl.d/90-wick-gatekeeper.conf` and run `sysctl -w key=value` for
-   each switch that differs. High impact (it includes the reverse-path
+   each switch that differs. The kernel sends a redirect on a connection
+   when `all` or the connection's own `send_redirects` is on, so `all=0`
+   alone stops nothing on connections that already exist: each existing
+   connection whose own value is still on gets
+   `sysctl -w net/ipv4/conf/<name>/send_redirects=0` too (the `/` form keeps a
+   name with a dot, such as `eth0.100`, whole; connections made later take
+   `default`). High impact (it includes the reverse-path
    check). Undo sets each one back to the value read before, and the applier
    puts the old drop-in back.
 
@@ -842,7 +891,9 @@ after the keep window the old rules come back by themselves.
 - OpenWrt firewall4 traffic rules and LuCI's IP Sets; banIP (downloaded
   address feeds in nftables sets): https://github.com/openwrt/packages/tree/master/net/banip
 - nft(8) and libnftables-json(5), Ubuntu 24.04 (`destroy`, `fib`, `ct
-  status`, `limit rate`):
+  status`, `limit rate`, `ct count`; "Sets" and "Set statement" for the
+  per-sender counts: `flags dynamic`, `timeout`, `size`, `add @set`,
+  `update @set`), and the nftables wiki's "Meters" and "Connlimits":
   https://manpages.ubuntu.com/manpages/noble/man8/nft.8.html
 - OpenWrt firewall4 and its default configuration (zone policies, the
   SYN-flood limit of 25 per second with a burst of 50):
@@ -857,6 +908,8 @@ after the keep window the old rules come back by themselves.
   https://www.rfc-editor.org/rfc/rfc4861.html
 - RFC 6890, special-purpose address registries (the sources the uplink
   turns away): https://www.rfc-editor.org/rfc/rfc6890.html
+- RFC 4987, TCP SYN flooding attacks and common mitigations: section 3.6
+  (SYN cookies): https://www.rfc-editor.org/rfc/rfc4987.html
 - BCP 38 (RFC 2827), ingress filtering: https://www.rfc-editor.org/rfc/rfc2827.html
 - Spamhaus DROP lists and FAQ: https://www.spamhaus.org/blocklists/do-not-route-or-peer/
 - Hardening presets: CISA alert TA17-132A (WannaCry), US-CERT TA16-288A

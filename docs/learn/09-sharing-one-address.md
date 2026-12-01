@@ -167,7 +167,10 @@ A door is one line in a firewall file. It is written in
 [`packages/router/src/jobs/door_forwarding/nftables.rs`](../../packages/router/src/jobs/door_forwarding/nftables.rs):
 
 ```rust
-        dstnat.rule(&format!("meta nfproto ipv4 iifname {uplink} {knock} dnat ip to {target}"), &format!("door {}", door.name));
+        dstnat.rule(
+            &format!("meta nfproto ipv4 iifname {uplink} {only}{knock} dnat ip to {target}"),
+            &format!("door {}{for_whom}", door.name),
+        );
 ```
 
 - `dstnat` is the chain that runs as packets arrive.
@@ -175,8 +178,12 @@ A door is one line in a firewall file. It is written in
   makes `meta nfproto ipv4 iifname "wlx020000000a90" tcp dport 8080 dnat ip to
   10.77.0.50:80`, which reads: "an IPv4 packet that came in on the uplink, for TCP
   door 8080: send it to 10.77.0.50, door 80".
+- `{only}` is empty for a door that is open to everyone, as here. For a door kept
+  for chosen senders it becomes `ip saddr` and their addresses, so only their
+  knocks are sent on; anyone else's knock stays a knock on the router itself.
 - The second part is the rule's comment, `door console`, so anyone reading the
-  running rules sees which door made it.
+  running rules sees which door made it. `{for_whom}` adds `, only from` and the
+  senders when the door has them.
 
 Address sharing's own line, in
 [`packages/router/src/jobs/address_sharing/wick_table.rs`](../../packages/router/src/jobs/address_sharing/wick_table.rs),

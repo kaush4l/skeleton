@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 298 options on the job pages (114 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 301 options on the job pages (117 of them
 numbers; 33 belong to a way, not to the job), 40 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -733,6 +733,9 @@ chapter says what each option does in full.
 | `icmp_per_second` | Most error and ping answers per second | number, 1 to 100000 packets per second | `1000` | as default | advanced | job | How many error messages and pings from the uplink the router takes in each second; more are dropped, so nobody can flood it with them. firewall4 uses 1000. |
 | `new_connections_per_second` | Most new connections per second from the uplink | number, 1 to 100000 connections per second | `25` | as default | advanced | job | New connections from the internet to doors you opened, per second, before the rest are dropped (a SYN-flood shield). firewall4 uses 25. |
 | `new_connections_burst` | Burst of new connections allowed | number, 1 to 100000 connections | `50` | as default | advanced | job | How many new connections may arrive at once before the per-second limit starts. firewall4 uses 50. |
+| `senders_counted` | Most senders counted at once | number, 1024 to 1000000 senders | `65535` | as default | advanced | job | The new-connection limit from the uplink, and the open-connection limit for home devices, count each sender on its own, so one sender cannot use up everyone's share. This is how many senders each keeps count of at once; a sender past this many is let through uncounted. |
+| `flood_sender_forgotten_after` | Seconds before a quiet sender is forgotten | number, 1 to 3600 seconds | `60` | as default | advanced | job | A sender that opens no new connection for this long leaves the list of senders being counted, so the list never fills with old ones. |
+| `most_connections_per_home_device` | Most connections one home device may hold to the router | number, 16 to 65535 connections | `256` | as default | advanced | job | How many TCP connections one home device may have open to the router itself at once (its pages, names over TCP). More are refused at once, so one device cannot use up the router's room for everyone. A browser opens about six; traffic to the internet is not counted. |
 | `logged_drops_per_minute` | Most logged drops per minute | number, 1 to 600 lines per minute | `10` | as default | advanced | job | With logging on, at most this many lines a minute for each kind of drop; the rest are dropped without a line, so a flood cannot fill the log. The nftables wiki's example uses 10. |
 | `log_lines_read` | Kernel log lines read | number, 20 to 2000 lines | `200` | as default | advanced | job | How many of the newest kernel lines the page reads to find the logged drops. |
 | `most_list_addresses` | Most addresses in all lists | number, 100 to 150000 addresses | `20000` | as default | advanced | job | The most addresses and networks all address lists may hold together, typed and downloaded. Each costs about 20 bytes in the rules' file, which wickd writes at most answer_limit_kib (4096 KiB unless changed) of. |
@@ -753,7 +756,7 @@ chapter says what each option does in full.
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
-| `doors` | Doors | list, up to 64 lines | (empty) | as default | basic | job | One door per line: a name, tcp, udp or both, the door number outside (or a range), and the device's fixed address (with its own door number if it differs). |
+| `doors` | Doors | list, up to 64 lines | (empty) | as default | basic | job | One door per line: a name, tcp, udp or both, the door number outside (or a range), the device's fixed address (with its own door number if it differs), and, if the door is only for some senders, their address or network. |
 | `dmz` | Everything else to one device | text, up to 15 bytes | (empty) | as default | basic | job | The fixed address of one device that gets every knock no door takes. It then faces the whole internet: leave empty unless you must. |
 | `hairpin` | Reach doors from home by the outside address | on or off | `off` | as default | advanced | job | On: a home device may use a door by the router's outside address too, as a friend outside would. Off: use the device's own address at home. |
 | `pinholes` | IPv6 doors | list, up to 64 lines | (empty) | as default | basic | job | One door per line: a name, tcp, udp or both, the door number (or a range), and the device's own internet IPv6 address. Nothing is rewritten: the device answers on its own address. |

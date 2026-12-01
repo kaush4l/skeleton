@@ -88,6 +88,32 @@ pub const READ: Allow = Allow::Program {
 /// strict uplink is missed by reading `all` alone (round-2 judging, NW-11).
 pub const READ_ONE_RP_FILTER: Allow = Allow::Program { program: "sysctl", args: &["-n", "net.ipv4.conf.*.rp_filter"] };
 
+/// Reading one connection's own `send_redirects`. The kernel sends a
+/// redirect on a connection when `conf/all` *or* the connection's own value
+/// is on (ip-sysctl.rst, send_redirects), so `all=0` alone stops nothing on
+/// the connections that already exist (networking NET-10). The name is
+/// written with `/` between the parts, so a connection with a dot in its
+/// name (`eth0.100`) is read as one name (sysctl(8)).
+pub const READ_ONE_SEND_REDIRECTS: Allow = Allow::Program { program: "sysctl", args: &["-n", "net/ipv4/conf/*/send_redirects"] };
+
+/// Turning one connection's own `send_redirects` off, and back on (the
+/// undo). It is a switch, 0 or 1 (ip-sysctl.rst), and an allowance holds one
+/// `*`, so the two values are two allowances.
+pub const WRITE_ONE_SEND_REDIRECTS: [Allow; 2] = [
+    Allow::Program { program: "sysctl", args: &["-w", "net/ipv4/conf/*/send_redirects=0"] },
+    Allow::Program { program: "sysctl", args: &["-w", "net/ipv4/conf/*/send_redirects=1"] },
+];
+
+/// The `sysctl` name of one connection's own `send_redirects`.
+fn send_redirects_key(interface: &str) -> String {
+    format!("net/ipv4/conf/{interface}/send_redirects")
+}
+
+/// The look for one connection's own `send_redirects`.
+pub fn read_send_redirects(interface: &str) -> Look {
+    Look::command("sysctl", &["-n", &send_redirects_key(interface)])
+}
+
 /// The look for one connection's own reverse-path value.
 pub fn read_rp_filter(interface: &str) -> Look {
     Look::command("sysctl", &["-n", &format!("net.ipv4.conf.{interface}.rp_filter")])
@@ -134,10 +160,16 @@ fn write(key: &str, value: &str) -> Command {
 /// The step that sets the values that differ and keeps them for every
 /// boot, with an undo that puts back each value read before. `None` when
 /// every value and the drop-in are already as they should be.
-pub fn step(now: &[String], drop_in_now: Option<&str>) -> Option<Step> {
+///
+/// `each_send_redirects` is every existing connection's own
+/// `send_redirects`, as read: each one still on is turned off too, since
+/// `all=0` does not stop it ([`READ_ONE_SEND_REDIRECTS`]); connections
+/// made later take `default=0`.
+pub fn step(now: &[String], drop_in_now: Option<&str>, each_send_redirects: &[(String, String)]) -> Option<Step> {
     let differ: Vec<(&Setting, &String)> = SETTINGS.iter().zip(now).filter(|(s, v)| s.value != v.as_str()).collect();
+    let sending: Vec<&(String, String)> = each_send_redirects.iter().filter(|(_, value)| value == "1").collect();
     let file = drop_in_text();
-    if differ.is_empty() && drop_in_now == Some(file.as_str()) {
+    if differ.is_empty() && sending.is_empty() && drop_in_now == Some(file.as_str()) {
         return None;
     }
     let mut step =
@@ -146,8 +178,14 @@ pub fn step(now: &[String], drop_in_now: Option<&str>) -> Option<Step> {
     for (setting, _) in &differ {
         step = step.run(write(setting.key, setting.value));
     }
+    for (interface, _) in &sending {
+        step = step.run(write(&send_redirects_key(interface), "0"));
+    }
     for (setting, was) in &differ {
         step = step.undo(write(setting.key, was));
+    }
+    for (interface, was) in &sending {
+        step = step.undo(write(&send_redirects_key(interface), was));
     }
     Some(step.notice("Nobody notices: these switches only stop tricks and floods. They are set again at every boot from the drop-in."))
 }
@@ -167,14 +205,31 @@ mod tests {
     #[test]
     fn only_the_values_that_differ_are_set_and_undo_puts_each_back() {
         let mut now: Vec<String> = SETTINGS.iter().map(|s| s.value.to_string()).collect();
-        assert!(step(&now, Some(&drop_in_text())).is_none(), "all as it should be: nothing to do");
+        assert!(step(&now, Some(&drop_in_text()), &[]).is_none(), "all as it should be: nothing to do");
         now[0] = "1".into();
         now[9] = "0".into();
-        let step = step(&now, Some(&drop_in_text())).unwrap_or_else(|| panic!("a step"));
+        let step = step(&now, Some(&drop_in_text()), &[]).unwrap_or_else(|| panic!("a step"));
         let shown: Vec<String> = step.commands.iter().map(Command::short).collect();
         assert_eq!(shown[1..], ["sysctl -w net.ipv4.conf.all.accept_redirects=0", "sysctl -w net.ipv4.tcp_syncookies=1"]);
         let undo: Vec<String> = step.undo.iter().map(Command::short).collect();
         assert_eq!(undo, ["sysctl -w net.ipv4.conf.all.accept_redirects=1", "sysctl -w net.ipv4.tcp_syncookies=0"]);
+    }
+
+    #[test]
+    fn each_existing_connection_that_still_sends_redirects_is_turned_off_and_undo_puts_it_back() {
+        // NET-10: the kernel sends a redirect when all OR the connection's
+        // own value is on, so all=0 alone left br-wick and the uplink sending.
+        let now: Vec<String> = SETTINGS.iter().map(|s| s.value.to_string()).collect();
+        let each =
+            [("br-wick".to_string(), "1".to_string()), ("eth0.100".to_string(), "1".to_string()), ("lo".to_string(), "0".to_string())];
+        let step = step(&now, Some(&drop_in_text()), &each).unwrap_or_else(|| panic!("a step"));
+        let shown: Vec<String> = step.commands.iter().map(Command::short).collect();
+        assert_eq!(shown[1..], ["sysctl -w net/ipv4/conf/br-wick/send_redirects=0", "sysctl -w net/ipv4/conf/eth0.100/send_redirects=0"]);
+        let undo: Vec<String> = step.undo.iter().map(Command::short).collect();
+        assert_eq!(undo, ["sysctl -w net/ipv4/conf/br-wick/send_redirects=1", "sysctl -w net/ipv4/conf/eth0.100/send_redirects=1"]);
+        let quiet = [("br-wick".to_string(), "0".to_string())];
+        assert!(super::step(&now, Some(&drop_in_text()), &quiet).is_none(), "every connection already quiet: nothing to do");
+        assert_eq!(read_send_redirects("eth0.100"), Look::command("sysctl", &["-n", "net/ipv4/conf/eth0.100/send_redirects"]));
     }
 
     #[test]
