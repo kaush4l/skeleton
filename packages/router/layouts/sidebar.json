@@ -105,6 +105,11 @@
               "job": "wireless-network",
               "label": "Wireless",
               "section": "radio"
+            },
+            {
+              "job": "board",
+              "label": "System (Model)",
+              "section": "identity"
             }
           ]
         },

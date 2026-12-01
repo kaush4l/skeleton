@@ -12,6 +12,7 @@
 use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
+use crate::jobs::board;
 use crate::jobs::time_server;
 use crate::jobs::{
     access_rules, address_pool, address_sharing, admin_access, backup, blocklist, devices, diagnostics, door_forwarding, gatekeeper,
@@ -45,6 +46,7 @@ pub fn built() -> Vec<Concept> {
         diagnostics::concept(),
         health_checks::concept(),
         system::concept(),
+        board::concept(),
         time_server::concept(),
         software::concept(),
         backup::concept(),
@@ -114,7 +116,7 @@ pub const AREAS: &[Area] = &[
         anchor: "area-router",
         name: "The router itself",
         says: "Its name, clock and logs, the time it serves, its software, a copy of its settings, and timed changes.",
-        jobs: &["system", "time-server", "software", "backup", "schedules"],
+        jobs: &["system", "board", "time-server", "software", "backup", "schedules"],
     },
 ];
 
@@ -188,7 +190,7 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), count, "no job is both built and planned, or listed twice");
-        assert_eq!(count, 28);
+        assert_eq!(count, 29);
     }
 
     /// "Jobs never import jobs" (architecture A33, round-3 CD3-02): what one
