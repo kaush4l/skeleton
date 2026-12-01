@@ -1337,7 +1337,7 @@ fn presets_card(s: &Settings, seen: &Seen) -> Node<Action> {
         ]));
         card.push(Node::link("Name lookup: forced DNS", Action::open("name-lookup")));
     }
-    card.push(Node::muted("Always on, not a preset: addresses that cannot come from the internet (bogons and reserved ranges, RFC 6890; RFC 6092 REC-3) are turned away on the uplink, and home devices may send only from their own addresses (BCP 38). See Shields."));
+    card.push(Node::muted("Always on, not a preset: addresses that cannot come from the internet (bogons and reserved ranges, RFC 6890; RFC 6092 REC-3) are turned away on the uplink, and home devices may send only from their own addresses (BCP 38). See Spoofing guards."));
     card.push(Node::muted("Every preset is high impact when applied: it changes the gatekeeper's table, which can cut access. The lock-out check still runs; no preset touches the admin doors."));
     Node::card(card)
 }
@@ -1346,7 +1346,7 @@ fn presets_card(s: &Settings, seen: &Seen) -> Node<Action> {
 fn shields_card() -> Node<Action> {
     Node::card(vec![
         Node::anchor("shields"),
-        Node::heading("Shields"),
+        Node::heading("Spoofing guards"),
         Node::body("Broken packets are dropped; new connections from the uplink are slowed past a rate (SYN flood); addresses that cannot come from the internet are turned away on the uplink; every home, guest and other zone's device may send only from its own network's addresses (BCP 38, RFC 2827: a reverse-path check in the table, IPv4 and IPv6, since the kernel's rp_filter covers IPv4 only); unique local IPv6 never crosses the uplink; and the kernel's safety switches are kept."),
     ])
 }
