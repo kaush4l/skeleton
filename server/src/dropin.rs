@@ -315,8 +315,12 @@ pub fn page(imported: &Imported) -> Node<Action> {
         ]));
     }
     if !imported.notes.is_empty() {
-        let lines: String = imported.notes.iter().map(|n| format!("- {n}\n")).collect();
-        cards.push(Node::card(vec![Node::heading("While reading"), Node::Markdown { text: lines }]));
+        // Plain text, never Markdown: a note can hold a setting's name from
+        // the file, and a name like `[x](https://...)` must not become a
+        // link on an admin page (docs/board SEC-4).
+        let mut card = vec![Node::heading("While reading")];
+        card.extend(imported.notes.iter().map(|n| Node::body(n.clone())));
+        cards.push(Node::card(card));
     }
     Node::column(cards)
 }
@@ -451,6 +455,17 @@ mod tests {
         assert_eq!(found[1].1, b"DD-WRT\x01\x00\x01a\x02\x00\xff\r", "bytes kept whole, a lone CR inside too");
         assert!(parts(b"no boundary", "q").is_err());
         assert!(parts(b"--q\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nno end", "q").is_err());
+    }
+
+    #[test]
+    fn a_note_from_the_file_is_text_never_a_link() {
+        let imported = Imported {
+            notes: vec!["[Sign_in_again](https://e.example/login): its value is not text; it was not read.".into()],
+            ..Imported::default()
+        };
+        let mut html = String::new();
+        crate::html::node(&page(&imported), "token", &mut html);
+        assert!(!html.contains("<a") && html.contains("[Sign_in_again](https://e.example/login)"), "{html}");
     }
 
     #[test]
