@@ -24,6 +24,10 @@
 //! `containers`, or another zone's name), an address or network
 //! (`10.77.0.20`, `fd00::/64`), an address list (`@nvr`), or `any`.
 //!
+//! The settings file keeps each line as written, read back through the same
+//! parser (`try_from = "String"`), so a hand-edited file is checked exactly
+//! as the form is.
+//!
 //! Expert terms: zone-based forwarding rules (OpenWrt firewall4 "traffic
 //! rules"), named address sets (nftables interval sets, LuCI "IP Sets",
 //! banIP feeds), firewall marks for policy routing (`meta mark`, matched by
@@ -48,7 +52,7 @@ pub const URL_MOST: usize = 200;
 /// A zone the owner adds (a VLAN's bridge, a second guest network): its
 /// name, which built-in zone it behaves like, and its connections.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct NamedZone {
     pub name: Label,
     /// [`Zone::Home`] or [`Zone::Guest`].
@@ -59,8 +63,7 @@ pub struct NamedZone {
 /// How an owner's zone behaves: like home (reaches the router's services,
 /// the internet and the tunnel; never the admin doors) or like guests (an
 /// address and names from the router, then the internet only).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneKind {
     Home,
     Guest,
@@ -104,8 +107,7 @@ pub fn parse_zone(line: &str) -> Result<NamedZone, String> {
 }
 
 /// One end of a rule.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     /// Anywhere.
     Any,
@@ -164,22 +166,8 @@ impl fmt::Display for Endpoint {
     }
 }
 
-impl TryFrom<String> for Endpoint {
-    type Error = String;
-    fn try_from(text: String) -> Result<Endpoint, String> {
-        Endpoint::parse(&text)
-    }
-}
-
-impl From<Endpoint> for String {
-    fn from(end: Endpoint) -> String {
-        end.to_string()
-    }
-}
-
 /// What a rule does with what it matches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Accept,
     Drop,
@@ -206,8 +194,7 @@ impl Decision {
 }
 
 /// Which traffic: a protocol (none: every protocol) and doors (none: all).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Traffic {
     pub protocol: Option<Protocol>,
     pub ports: Option<Ports>,
@@ -243,7 +230,7 @@ impl Traffic {
 
 /// A rule for traffic passing through the router.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct ForwardRule {
     pub name: Label,
     pub from: Endpoint,
@@ -288,7 +275,7 @@ pub fn parse_forward_rule(line: &str) -> Result<ForwardRule, String> {
 /// Traffic sent down a road by its kind: the road rules page then picks a
 /// road map for the mark (`mark road 2`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct MarkRule {
     pub name: Label,
     pub from: Endpoint,
@@ -324,30 +311,22 @@ pub fn parse_mark_rule(line: &str) -> Result<MarkRule, String> {
     })
 }
 
-/// One address or network with no host bits, as a settings file keeps it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+/// One address or network with no host bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Network(pub Cidr);
 
-impl TryFrom<String> for Network {
-    type Error = String;
-    fn try_from(text: String) -> Result<Network, String> {
-        match Endpoint::parse(&text)? {
+impl Network {
+    fn parse(text: &str) -> Result<Network, String> {
+        match Endpoint::parse(text)? {
             Endpoint::Address(cidr) => Ok(Network(cidr)),
-            _ => Err(format!("\"{}\" is not an address or a network.", shorten(&text))),
+            _ => Err(format!("\"{}\" is not an address or a network.", shorten(text))),
         }
-    }
-}
-
-impl From<Network> for String {
-    fn from(network: Network) -> String {
-        Endpoint::Address(network.0).to_string()
     }
 }
 
 /// A list of addresses the owner typed: `nvr 10.77.0.30 10.77.0.31`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct AddressList {
     pub name: Label,
     pub addresses: Vec<Network>,
@@ -355,7 +334,7 @@ pub struct AddressList {
 
 impl AddressList {
     pub fn line(&self) -> String {
-        let shown: Vec<String> = self.addresses.iter().map(|a| String::from(*a)).collect();
+        let shown: Vec<String> = self.addresses.iter().map(|a| Endpoint::Address(a.0).to_string()).collect();
         format!("{} {}", self.name, shown.join(" "))
     }
 }
@@ -369,7 +348,7 @@ pub fn parse_address_list(line: &str) -> Result<AddressList, String> {
     }
     let mut list = Vec::new();
     for word in addresses {
-        list.push(Network::try_from(word.to_string())?);
+        list.push(Network::parse(word)?);
     }
     Ok(AddressList { name: Label::parse(name)?, addresses: list })
 }
@@ -377,7 +356,7 @@ pub fn parse_address_list(line: &str) -> Result<AddressList, String> {
 /// A list the router downloads from an address the owner names (a
 /// country's networks, a list of known bad addresses).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct Feed {
     pub name: Label,
     pub url: ListUrl,
@@ -409,8 +388,7 @@ pub fn parse_feed(line: &str) -> Result<Feed, String> {
 /// address, no user name, no port), and a plain path. HTTPS only, so the
 /// list cannot be changed on the way (docs/standard.md D-11); the fetch
 /// also refuses to follow anything but HTTPS (`curl --proto =https`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListUrl(String);
 
 impl ListUrl {
@@ -441,16 +419,71 @@ impl fmt::Display for ListUrl {
     }
 }
 
-impl TryFrom<String> for ListUrl {
+// Each owner's line is kept in the settings file as the owner wrote it,
+// and read back through the same parser, so a hand-edited file is checked
+// exactly as the form is.
+impl TryFrom<String> for NamedZone {
     type Error = String;
-    fn try_from(text: String) -> Result<ListUrl, String> {
-        ListUrl::parse(&text)
+    fn try_from(line: String) -> Result<NamedZone, String> {
+        parse_zone(&line)
     }
 }
 
-impl From<ListUrl> for String {
-    fn from(url: ListUrl) -> String {
-        url.0
+impl From<NamedZone> for String {
+    fn from(value: NamedZone) -> String {
+        value.line()
+    }
+}
+
+impl TryFrom<String> for ForwardRule {
+    type Error = String;
+    fn try_from(line: String) -> Result<ForwardRule, String> {
+        parse_forward_rule(&line)
+    }
+}
+
+impl From<ForwardRule> for String {
+    fn from(value: ForwardRule) -> String {
+        value.line()
+    }
+}
+
+impl TryFrom<String> for MarkRule {
+    type Error = String;
+    fn try_from(line: String) -> Result<MarkRule, String> {
+        parse_mark_rule(&line)
+    }
+}
+
+impl From<MarkRule> for String {
+    fn from(value: MarkRule) -> String {
+        value.line()
+    }
+}
+
+impl TryFrom<String> for AddressList {
+    type Error = String;
+    fn try_from(line: String) -> Result<AddressList, String> {
+        parse_address_list(&line)
+    }
+}
+
+impl From<AddressList> for String {
+    fn from(value: AddressList) -> String {
+        value.line()
+    }
+}
+
+impl TryFrom<String> for Feed {
+    type Error = String;
+    fn try_from(line: String) -> Result<Feed, String> {
+        parse_feed(&line)
+    }
+}
+
+impl From<Feed> for String {
+    fn from(value: Feed) -> String {
+        value.line()
     }
 }
 

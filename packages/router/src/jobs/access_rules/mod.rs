@@ -116,7 +116,7 @@ pub struct Settings {
 
 /// Sites one device may not reach: `homework 02:00:00:00:00:0e example.com video.example`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct Sites {
     pub name: Label,
     pub device: Mac,
@@ -133,6 +133,20 @@ impl Sites {
     /// underscores, and the check keeps two lines from meeting.
     pub fn set(&self, ipv6: bool) -> String {
         format!("site_{}_{}", self.name.as_str().replace('-', "_"), if ipv6 { "v6" } else { "v4" })
+    }
+}
+
+/// Kept in the settings file as written, read back through [`parse_sites`].
+impl TryFrom<String> for Sites {
+    type Error = String;
+    fn try_from(line: String) -> Result<Sites, String> {
+        parse_sites(&line)
+    }
+}
+
+impl From<Sites> for String {
+    fn from(sites: Sites) -> String {
+        sites.line()
     }
 }
 

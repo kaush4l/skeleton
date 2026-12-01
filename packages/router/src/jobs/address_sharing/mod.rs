@@ -111,7 +111,7 @@ pub struct Settings {
 /// One rewriting rule: `office 10.77.0.0/24 203.0.113.7`, or with
 /// `via end0` to apply only through that uplink.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct Rewrite {
     pub name: Label,
     /// The home network (or one device, `/32`) whose traffic is rewritten.
@@ -120,6 +120,20 @@ pub struct Rewrite {
     pub to: Ipv4Addr,
     /// Only through this uplink; every uplink when `None`.
     pub via: Option<IfName>,
+}
+
+/// Kept in the settings file as written, read back through [`parse_rewrite`].
+impl TryFrom<String> for Rewrite {
+    type Error = String;
+    fn try_from(line: String) -> Result<Rewrite, String> {
+        parse_rewrite(&line)
+    }
+}
+
+impl From<Rewrite> for String {
+    fn from(value: Rewrite) -> String {
+        value.line()
+    }
 }
 
 impl Rewrite {
@@ -133,13 +147,27 @@ impl Rewrite {
 
 /// One one-to-one address: `nas 10.77.0.40 203.0.113.8`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct OneToOne {
     pub name: Label,
     /// The home device (its fixed address).
     pub inside: Ipv4Addr,
     /// The outside address that is all its own.
     pub outside: Ipv4Addr,
+}
+
+/// Kept in the settings file as written, read back through [`parse_one_to_one`].
+impl TryFrom<String> for OneToOne {
+    type Error = String;
+    fn try_from(line: String) -> Result<OneToOne, String> {
+        parse_one_to_one(&line)
+    }
+}
+
+impl From<OneToOne> for String {
+    fn from(value: OneToOne) -> String {
+        value.line()
+    }
 }
 
 impl OneToOne {
