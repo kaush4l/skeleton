@@ -994,11 +994,17 @@ mod tests {
     #[test]
     fn on_this_page_names_a_heading_once_however_many_anchors_lead_to_it() {
         let page = Node::column(vec![
-            Node::card(vec![Node::anchor("road"), Node::anchor("wan"), Node::anchor("dhcp"), Node::heading("The road to the internet now")]),
+            Node::card(vec![
+                Node::anchor("road"),
+                Node::anchor("wan"),
+                Node::anchor("dhcp"),
+                Node::heading("The road to the internet now"),
+            ]),
             Node::card(vec![Node::anchor("port"), Node::heading("The port")]),
         ]);
         let Some(Node::Row { children, .. }) = on_this_page(&page) else { panic!("two parts make a line") };
-        let links: Vec<_> = children.iter().filter_map(|c| if let Node::Link { label, .. } = c { Some(label.as_str()) } else { None }).collect();
+        let links: Vec<_> =
+            children.iter().filter_map(|c| if let Node::Link { label, .. } = c { Some(label.as_str()) } else { None }).collect();
         assert_eq!(links, ["The road to the internet now", "The port"]);
     }
 

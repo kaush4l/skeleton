@@ -490,7 +490,11 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         .collect();
     let invalid = if f.problem.is_some() { " aria-invalid=\"true\"" } else { "" };
     let focus = if f.autofocus { " autofocus" } else { "" };
-    let extra = if described.is_empty() { format!("{invalid}{focus}") } else { format!(" aria-describedby=\"{}\"{invalid}{focus}", described.join(" ")) };
+    let extra = if described.is_empty() {
+        format!("{invalid}{focus}")
+    } else {
+        format!(" aria-describedby=\"{}\"{invalid}{focus}", described.join(" "))
+    };
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
     let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its
@@ -1689,9 +1693,25 @@ mod tests {
             "the name labels the rows, not a hidden box"
         );
         assert!(!out.contains("<label for=\"f-fixed\""));
-        assert_eq!(rows::lines_named("Line 2: x Line 12: y; line 3 is bad"), [2, 12, 3]);
+        assert_eq!(rows::cells_named("Line 2: x Line 12: y; line 3 is bad", &[]), [(2, None), (12, None), (3, None)]);
+        // UI-16: a problem that names a row's column marks that cell only,
+        // and a column of fixed words is a choice.
+        let lines = FieldKind::Lines { example: "game tcp 25565 10.77.0.50".into(), max_lines: 9 };
+        let mut doors = Field::new("doors", "Doors", "", "help", lines, "game tcp 25565 10.77.0.999")
+            .rows(&["name", "tcp, udp or both", "outside door", "device address"])
+            .column_choices(1, &["tcp", "udp", "both"]);
+        doors.problem = Some("Row 1, device address: \"10.77.0.999\" is not an IPv4 address.".into());
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![doors], submit: "Go".into() });
+        let table = out.split("</table>").next().unwrap_or("");
+        assert_eq!(table.matches("aria-invalid=\"true\"").count(), 1, "one cell of the rows: {out}");
+        assert!(out.contains("name=\"doors.0.3\" value=\"10.77.0.999\" aria-label=\"device address, row 1\" aria-describedby=\"f-doors-note f-doors-problem\" aria-invalid=\"true\""), "{out}");
+        assert!(out.contains("<select name=\"doors.0.1\" aria-label=\"tcp, udp or both, row 1\" aria-describedby=\"f-doors-note f-doors-problem\"><option value=\"\"></option><option value=\"tcp\" selected>tcp</option><option value=\"udp\">udp</option><option value=\"both\">both</option></select>"), "{out}");
+        assert_eq!(
+            rows::cells_named("Rows 1 and 3, device address: x. Row 4: y", &["name", "device address"]),
+            [(1, Some(1)), (3, Some(1)), (4, None)]
+        );
         // K-37: one problem on several lines names them all.
-        assert_eq!(rows::lines_named("Lines 1, 3 and 4: bad. Line 7: worse"), [1, 3, 4, 7]);
+        assert_eq!(rows::cells_named("Lines 1, 3 and 4: bad. Line 7: worse", &[]), [(1, None), (3, None), (4, None), (7, None)]);
     }
 
     #[test]
@@ -2048,7 +2068,9 @@ mod tests {
             assert!(KEEP_SCRIPT.contains(part), "the script has {part}");
         }
         for css in [STYLE, BASE] {
-            assert!(css.contains(".spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }"));
+            assert!(css.contains(
+                ".spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }"
+            ));
         }
     }
 
@@ -2067,8 +2089,10 @@ mod tests {
     #[test]
     fn the_menu_comes_before_the_page_it_sits_beside() {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let out = page("Wireless network", &simple_frame(&layouts, "/c/wireless-network"), &Node::column(vec![Node::title("Wireless network")]));
-        let (Some(skip), Some(menu), Some(main)) = (out.find("class=\"skip\""), out.find("<nav class=\"menu simple\""), out.find("<main")) else {
+        let out =
+            page("Wireless network", &simple_frame(&layouts, "/c/wireless-network"), &Node::column(vec![Node::title("Wireless network")]));
+        let (Some(skip), Some(menu), Some(main)) = (out.find("class=\"skip\""), out.find("<nav class=\"menu simple\""), out.find("<main"))
+        else {
             panic!("a skip link, a menu and a page: {out}");
         };
         assert!(skip < menu && menu < main, "skip link, then the menu, then the page: {out}");
@@ -2169,7 +2193,10 @@ mod tests {
             assert!(label.chars().count() <= 9, "{label} is too long for the tab bar");
         }
         assert!(status.contains("<a href=\"/lifecycle\" class=\"sign-lifecycle\"><span>Lifecycle</span></a>"), "{status}");
-        assert!(rules_for("nav.tools :is(a, .menu-tab)").contains("flex-basis: auto"), "on the narrowest phones a tab is as wide as its word");
+        assert!(
+            rules_for("nav.tools :is(a, .menu-tab)").contains("flex-basis: auto"),
+            "on the narrowest phones a tab is as wide as its word"
+        );
     }
 
     /// UX-16: names and their values (what, expert term, now) read as a
@@ -2352,7 +2379,11 @@ mod tests {
         assert!(rules_for(".swatch.signal-drop").contains("background: var(--received)"));
         assert!(rules_for(".swatch.slowdown").contains("background: var(--warning)"));
         assert!(rules_for(".swatch.outage").contains("background: var(--problem)"));
-        for rule in [".swatch.outage{background:var(--problem)}", ".swatch.slowdown{background:var(--warning)}", ".swatch.signal-drop,.swatch.rate-drop{background:var(--sent)}"] {
+        for rule in [
+            ".swatch.outage{background:var(--problem)}",
+            ".swatch.slowdown{background:var(--warning)}",
+            ".swatch.signal-drop,.swatch.rate-drop{background:var(--sent)}",
+        ] {
             assert!(BASE.contains(rule), "the skins' base has {rule}");
         }
     }

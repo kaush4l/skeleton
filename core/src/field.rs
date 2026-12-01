@@ -115,6 +115,9 @@ pub struct Field {
     /// The server joins the rows back into lines before the job sees them,
     /// so the job still reads lines. Empty: one box of lines.
     pub columns: Vec<String>,
+    /// For a list drawn as rows: a column that takes one of a fixed set of
+    /// words (`(1, ["tcp", "udp", "both"])`), drawn as a choice (UI-16).
+    pub column_choices: Vec<(usize, Vec<String>)>,
 }
 
 /// Where a field sits on the page.
@@ -234,6 +237,7 @@ impl Field {
             empty_keeps: false,
             in_guide: true,
             columns: Vec::new(),
+            column_choices: Vec::new(),
         }
     }
 
@@ -242,6 +246,13 @@ impl Field {
     /// The last word takes the rest of a line.
     pub fn rows(mut self, columns: &[&str]) -> Field {
         self.columns = columns.iter().map(|c| c.to_string()).collect();
+        self
+    }
+
+    /// A column of the rows that takes one of these words, drawn as a
+    /// choice: `.column_choices(1, &["tcp", "udp", "both"])`.
+    pub fn column_choices(mut self, column: usize, words: &[&str]) -> Field {
+        self.column_choices.push((column, words.iter().map(|w| w.to_string()).collect()));
         self
     }
 
@@ -402,28 +413,58 @@ impl Changes {
     }
 
     /// A list setting (one entry per line), each line read with `read`:
-    /// `None` when the owner did not change it, else every entry, or one
-    /// problem per line that does not read, saying which line ("Line 2:
-    /// ..."). Blank lines were already dropped by the field, so the numbers
-    /// count the lines the owner sees.
+    /// `None` when the owner did not change it, else every entry, or the
+    /// problems, each reason once with every line it is about ("Line 2:
+    /// ...", "Lines 1 and 3: ...", K-37). Blank lines were already dropped
+    /// by the field, so the numbers count the lines the owner sees.
     pub fn lines<T>(&self, key: &str, read: impl Fn(&str) -> Result<T, String>) -> Option<Result<Vec<T>, Vec<Problem>>> {
+        self.read_lines(key, ("Line", "Lines"), &[], |line| read(line).map_err(|why| (None, why)))
+    }
+
+    /// A list drawn as rows (`Field::rows`), read like [`Changes::lines`],
+    /// but a reader may name the column (counted from 0) it could not read,
+    /// and a problem says the row and the column by the words its inputs
+    /// are labelled with: "Row 1, device address: ..." (UI-16).
+    pub fn rows<T>(
+        &self,
+        key: &str,
+        columns: &[&str],
+        read: impl Fn(&str) -> Result<T, (Option<usize>, String)>,
+    ) -> Option<Result<Vec<T>, Vec<Problem>>> {
+        self.read_lines(key, ("Row", "Rows"), columns, read)
+    }
+
+    fn read_lines<T>(
+        &self,
+        key: &str,
+        named: (&str, &str),
+        columns: &[&str],
+        read: impl Fn(&str) -> Result<T, (Option<usize>, String)>,
+    ) -> Option<Result<Vec<T>, Vec<Problem>>> {
         let text = self.get(key)?;
         let mut entries = Vec::new();
         // Each reason once, with every line it is about (K-37).
-        let mut reasons: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut reasons: Vec<(Option<usize>, String, Vec<usize>)> = Vec::new();
         for (number, line) in text.lines().enumerate() {
             match read(line) {
                 Ok(entry) => entries.push(entry),
-                Err(why) => match reasons.iter_mut().find(|(said, _)| *said == why) {
-                    Some((_, numbers)) => numbers.push(number + 1),
-                    None => reasons.push((why, vec![number + 1])),
+                Err((column, why)) => match reasons.iter_mut().find(|(at, said, _)| *at == column && *said == why) {
+                    Some((_, _, numbers)) => numbers.push(number + 1),
+                    None => reasons.push((column, why, vec![number + 1])),
                 },
             }
         }
         if reasons.is_empty() {
             return Some(Ok(entries));
         }
-        Some(Err(reasons.into_iter().map(|(why, numbers)| Problem::about(key, format!("{}: {why}", line_words(&numbers)))).collect()))
+        let said = |(column, why, numbers): (Option<usize>, String, Vec<usize>)| {
+            let place = match column.and_then(|c| columns.get(c)) {
+                Some(column) => format!("{}, {column}", line_words(named, &numbers)),
+                None => line_words(named, &numbers),
+            };
+            Problem::about(key, format!("{place}: {why}"))
+        };
+        Some(Err(reasons.into_iter().map(said).collect()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -431,13 +472,14 @@ impl Changes {
     }
 }
 
-/// "Line 2", or "Lines 1, 3 and 4": the lines a problem is about.
-fn line_words(numbers: &[usize]) -> String {
+/// "Line 2", or "Lines 1, 3 and 4" (or "Row", "Rows"): the lines a
+/// problem is about.
+fn line_words((one_word, many_word): (&str, &str), numbers: &[usize]) -> String {
     match numbers {
-        [one] => format!("Line {one}"),
+        [one] => format!("{one_word} {one}"),
         [first @ .., last] => {
             let first: Vec<String> = first.iter().map(usize::to_string).collect();
-            format!("Lines {} and {last}", first.join(", "))
+            format!("{many_word} {} and {last}", first.join(", "))
         }
         [] => String::new(),
     }
@@ -465,7 +507,10 @@ mod tests {
     fn an_invisible_character_is_refused_by_name() {
         let text = field(FieldKind::Text { max_len: 32 });
         let refused = text.accept("abc\u{202E}").err().map(|p| p.says);
-        assert_eq!(refused.as_deref(), Some("Thing holds an invisible character (U+202E) that hides or reorders text. Type it again without it."));
+        assert_eq!(
+            refused.as_deref(),
+            Some("Thing holds an invisible character (U+202E) that hides or reorders text. Type it again without it.")
+        );
         assert!(text.accept("a\u{200B}b").is_err() && text.accept("\u{FEFF}abc").is_err());
         let lines = field(FieldKind::Lines { example: String::new(), max_lines: 3 });
         assert!(lines.accept("ok\nab\u{2066}c").is_err_and(|p| p.says.contains("U+2066")));
@@ -484,6 +529,23 @@ mod tests {
         assert_eq!(says, ["Thing was changed two ways at once, in its rows and in its typed lines. Change it one way."]);
         let same = [("k".to_string(), "a\nb".to_string()), ("k".to_string(), "a\r\nb\n".to_string())];
         assert!(Changes::check(&same, &fields).is_ok(), "the same lines twice are one change");
+    }
+
+    /// UI-16: a list drawn as rows names the row and the column a problem
+    /// is about, in the words its inputs are labelled with.
+    #[test]
+    fn a_row_problem_names_its_row_and_column() {
+        let fields = [field(FieldKind::Lines { example: String::new(), max_lines: 9 })];
+        let typed = [("k".to_string(), "game tcp 1.2.3.999\nok\nweb tcp 9.9.9.999\nx".to_string())];
+        let Ok(changes) = Changes::check(&typed, &fields) else { panic!("the lines are taken") };
+        let read = |line: &str| match line.split_whitespace().count() {
+            1 if line == "ok" => Ok(()),
+            3 => Err((Some(2), "that is not an address.".to_string())),
+            _ => Err((None, "write a name, a protocol and an address.".to_string())),
+        };
+        let Some(Err(problems)) = changes.rows("k", &["name", "protocol", "address"], read) else { panic!("rows do not read") };
+        let says: Vec<_> = problems.iter().map(|p| p.says.as_str()).collect();
+        assert_eq!(says, ["Rows 1 and 3, address: that is not an address.", "Row 4: write a name, a protocol and an address."]);
     }
 
     #[test]
