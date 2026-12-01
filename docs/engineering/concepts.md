@@ -875,7 +875,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Repeated small tests that say whether a link or a service is up.
 - **Code:** `packages/router/src/jobs/health_checks/mod.rs`; **chapter:** [health-checks.md](../manual/health-checks.md)
 - **From wickd:** at restart: kept by the machine across a restart
-- **Numbers it reports:** `checks_armed`, `checks_up`, `checks_down`, `checks_undecided`, `slowest_last_answer`, `most_lost_lately`, `results_written`
+- **Numbers it reports:** `checks_armed`, `checks_up`, `checks_down`, `checks_undecided`, `slowest_last_answer`, `most_lost_lately`, `most_jitter`, `results_written`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|

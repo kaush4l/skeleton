@@ -440,6 +440,10 @@ pub struct CheckState {
     /// minutes, per mille ([`drops::Loss`]); `None` before any test.
     #[serde(default)]
     pub lost_lately: Option<u16>,
+    /// How much one answer time differs from the one before, on average,
+    /// over the full detail, in ms ([`drops::jitter`]).
+    #[serde(default)]
+    pub jitter_ms: Option<u64>,
 }
 
 /// One result of one test.
@@ -519,7 +523,8 @@ impl Job for HealthChecks {
 
 /// The numbers the health checks measure now: how many checks are armed,
 /// how many are up, down or not decided yet, the slowest last answer, the
-/// most tests any check lost lately, and when the results were written. Before the health tick has written any
+/// most tests any check lost lately and the most jitter, and when the
+/// results were written. Before the health tick has written any
 /// results, the verdicts are not known.
 fn metrics(seen: &Seen) -> Vec<Metric> {
     let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
@@ -558,6 +563,12 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
             "Most tests lost lately",
             "highest round-trip packet loss ratio over the drop window (RFC 7680, RFC 2681)",
             worst(|c| c.lost_lately.map(u64::from), |n| Reading::PerMille(u16::try_from(n).unwrap_or(1000))),
+        ),
+        Metric::new(
+            "most_jitter",
+            "Most jitter",
+            "highest mean delay variation between neighbouring answers (RFC 3393)",
+            worst(|c| c.jitter_ms, Reading::Milliseconds),
         ),
         Metric::new("results_written", "Results written at", "state file timestamp (UTC)", written),
     ]
@@ -1053,6 +1064,7 @@ impl Monitor {
                     day: times.map(|t| t.day.summary(0)).unwrap_or_default(),
                     slow: self.events.is_open(drops::Kind::Slowdown, check.name.as_str()),
                     lost_lately: times.and_then(|t| lost_lately(&t.detail, &self.rules).per_mille()),
+                    jitter_ms: times.and_then(|t| drops::jitter(&t.detail)),
                 }
             })
             .collect();
@@ -1241,6 +1253,7 @@ fn how_it_has_been(s: &Settings, seen: &Seen) -> Node<Action> {
             ColumnName::new("slowest", "max"),
             ColumnName::new("missed", "tests without a good answer"),
             ColumnName::new("lost lately", "packet loss over the drop window"),
+            ColumnName::new("jitter", "mean change between neighbouring answers"),
             ColumnName::new("last day, each minute", "per-step p99 of answers: p50 / max, steps with none"),
         ];
         let rows = timed
@@ -1258,6 +1271,7 @@ fn how_it_has_been(s: &Settings, seen: &Seen) -> Node<Action> {
                     Node::body(text(c.hour.highest)),
                     Node::body(format!("{} of {}", c.hour.missed, c.hour.read + c.hour.missed)),
                     Node::body(c.lost_lately.map_or_else(|| "-".to_string(), |n| Reading::PerMille(n).text())),
+                    Node::body(text(c.jitter_ms)),
                     Node::body(day),
                 ]
             })
@@ -1343,7 +1357,9 @@ mod tests {
     #[test]
     fn before_any_result_the_verdicts_are_not_known() {
         let metrics = metrics(&Seen::default());
-        for id in ["checks_up", "checks_down", "checks_undecided", "slowest_last_answer", "most_lost_lately", "results_written"] {
+        for id in
+            ["checks_up", "checks_down", "checks_undecided", "slowest_last_answer", "most_lost_lately", "most_jitter", "results_written"]
+        {
             assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
         }
     }
@@ -1600,6 +1616,19 @@ mod tests {
         feed(&mut monitor, &armed, start + 3_120, 60, |_| Some(20));
         let news = started(&monitor.take_news());
         assert_eq!(news.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), [drops::Kind::Outage], "{news:?}");
+    }
+
+    /// NET-17: jitter, read from the answer times already kept.
+    #[test]
+    fn the_results_say_how_much_answers_jump_from_one_to_the_next() {
+        let armed = armed(&["internet ping 1.1.1.1"]);
+        let mut monitor = Monitor::new();
+        feed(&mut monitor, &armed, 1_800_000_000, 30, |n| Some(if n % 2 == 0 { 20 } else { 60 }));
+        let state = monitor.state(&armed, "x");
+        assert_eq!(state.checks[0].jitter_ms, Some(40), "20, 60, 20, 60: each answer 40 ms from the one before");
+        assert_eq!(state.checks[0].hour.p50, Some(20), "the usual answer alone does not show it");
+        let seen = Seen { armed: Some(armed), state: Some(state), ..Seen::default() };
+        assert!(metrics(&seen).iter().any(|m| m.id == "most_jitter" && m.reading == Reading::Milliseconds(40)));
     }
 
     #[test]

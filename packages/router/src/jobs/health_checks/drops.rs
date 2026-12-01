@@ -46,8 +46,9 @@
 //! Expert terms: percentile by nearest rank (`core::history`), per-interval
 //! p99 rollup, rolling median over a window, baseline (p50 of the history
 //! before the window), hysteresis by window, round-trip packet loss ratio
-//! (RFC 2681 round trips, RFC 7680 loss), RSSI in dBm, PHY link rate (`rx
-//! bitrate`).
+//! (RFC 2681 round trips, RFC 7680 loss), IP packet delay variation between
+//! neighbouring answers (jitter; RFC 3393, RFC 5481), RSSI in dBm, PHY link
+//! rate (`rx bitrate`).
 
 use std::collections::VecDeque;
 
@@ -613,6 +614,26 @@ impl Loss {
     }
 }
 
+/// How much one answer time differs from the one before, on average, in
+/// ms: the mean of |answer - answer before| over neighbouring tests that
+/// both got an answer (IP packet delay variation, RFC 3393; RFC 5481 says
+/// why the difference between neighbours suits a round trip). A call or a
+/// game feels this more than a slow but steady answer. `None` with fewer
+/// than two neighbouring answers. It is read from the answer times already
+/// kept, so it costs no test and no memory.
+pub fn jitter(history: &History) -> Option<u64> {
+    let (mut sum, mut pairs) = (0_u64, 0_u64);
+    let mut before: Option<u64> = None;
+    for sample in history.samples() {
+        if let (Some(a), Some(b)) = (before, sample.value) {
+            sum = sum.saturating_add(a.abs_diff(b));
+            pairs += 1;
+        }
+        before = sample.value;
+    }
+    sum.checked_div(pairs)
+}
+
 /// Has the signal dropped? Values are kept as [`signal_value`].
 pub fn signal_dropped(recent: u64, usual: u64, rules: &Rules) -> bool {
     recent.saturating_add(rules.get(&SIGNAL_DROP_DB)) <= usual
@@ -747,6 +768,14 @@ mod tests {
         assert!(!is_slow(110, 40, &rules), "not three times as long");
         assert!(!is_slow(3, 1, &rules), "three times as long, but only 2 ms longer: the home network is fine");
         assert!(is_slow(u64::MAX, u64::MAX / 4, &rules), "no overflow");
+    }
+
+    #[test]
+    fn jitter_is_the_mean_change_between_neighbouring_answers() {
+        assert_eq!(jitter(&history(&[Some(10), Some(30), Some(10), Some(30)])), Some(20));
+        assert_eq!(jitter(&history(&[Some(10), None, Some(90), Some(90)])), Some(0), "a lost test breaks the pair");
+        assert_eq!(jitter(&history(&[Some(40), Some(40), Some(40)])), Some(0), "slow but steady");
+        assert_eq!(jitter(&history(&[Some(10)])), None);
     }
 
     #[test]

@@ -89,7 +89,9 @@ TLS library). Ping and service checks start a small program each time.
   usual answer (p50), the time 1 in 20 answers take or more (p95), the time
   1 in 100 take or more (p99), the slowest, and how many tests got no good
   answer; the share of tests lost lately (over the last "A drop lasts at
-  least" minutes); and the last day as the p99 of each minute's answers. In plain words first:
+  least" minutes); the jitter (how much one answer time differs from the
+  one before, on average, over the last hour); and the last day as the p99
+  of each minute's answers. In plain words first:
   "usually 12 ms; 1 in 100 takes 380 ms or more". Under it wickd draws
   each check's history (every answer, and each minute's p99 for the day,
   with the p50 and p99 as flat lines) and the uplink's signal and link
@@ -142,6 +144,18 @@ outage ended: a check that is down is an outage, and its failed tests are
 not called loss as well. The words of a slowdown say which it is: "25 % of
 the tests got no answer (8 of 30, limit 10 %)", "most of the last 5 min, 1
 in 100 answers took 400 ms or more; usually 20 ms", or both.
+
+Jitter is read from the answer times already kept, so it costs no test
+and no memory (one pass over the hour's readings each time the results
+are written):
+the mean of how much each answer time differs from the one before, over
+neighbouring tests that both got an answer (IP packet delay variation, RFC
+3393; RFC 5481 explains why neighbours suit a round trip). A call or a
+game feels it more than a slow but steady answer. Delay under load (how
+much longer answers take while the uplink is busy, which is what the
+shaper is there to keep low) is not measured yet: it needs the uplink's
+traffic beside each answer, and it is designed for the monitor's own
+module.
 
 Every drop is written in the journal when it starts and when it ends
 (`health monitor: slowdown of internet started at ...`). Nothing acts on
@@ -209,7 +223,8 @@ read it with a look of their own (load balancing does). Its shape:
 `verdict` is `up`, `down` or `unknown`; `via` names the interface a ping is
 bound to (null otherwise). A check with answer times also carries `hour`
 and `day` (their p50, p95, p99 and missed), `slow` (a slowdown is going
-on) and `lost_lately` (tests lost over the drop window, per mille). Times are UTC, as the router's clock says them.
+on), `lost_lately` (tests lost over the drop window, per mille) and
+`jitter_ms` (the mean change between neighbouring answers, last hour). Times are UTC, as the router's clock says them.
 Both sides use one typed word (`Verdict` in `core/src/health.rs`): this job
 writes it, and a reader such as load balancing refuses a file holding any
 other word, so a misspelt verdict can never count as `up`.
@@ -231,6 +246,7 @@ recorded board.
 | `checks_undecided` | Checks not decided yet | probes with too few results | not known on the recorded board: the health tick has written no results yet |
 | `slowest_last_answer` | Slowest last answer | highest latency of the newest results | not known on the recorded board: the health tick has written no results yet |
 | `most_lost_lately` | Most tests lost lately | highest round-trip packet loss ratio over the drop window (RFC 7680, RFC 2681) | not known on the recorded board: the health tick has written no results yet |
+| `most_jitter` | Most jitter | highest mean delay variation between neighbouring answers (RFC 3393) | not known on the recorded board: the health tick has written no results yet |
 | `results_written` | Results written at | state file timestamp (UTC) | not known on the recorded board: the health tick has written no results yet |
 <!-- end of the numbers -->
 
@@ -487,6 +503,10 @@ shared road from these results.
   metric (what "lost" means: no answer within the time limit):
   https://www.rfc-editor.org/rfc/rfc2681.html,
   https://www.rfc-editor.org/rfc/rfc7680.html
+- RFC 3393, IP packet delay variation, and RFC 5481, which variation to
+  report (the difference between neighbouring packets):
+  https://www.rfc-editor.org/rfc/rfc3393.html,
+  https://www.rfc-editor.org/rfc/rfc5481.html
 - RFC 8952, captive portal architecture: section 2 (a portal intercepts
   traffic until the user signs in): https://www.rfc-editor.org/rfc/rfc8952.html
 - RFC 1035, domain names: §4.1 (the message format a DNS check sends and
