@@ -7,6 +7,9 @@
 //!   for the whole test (a slow or chatty server cannot stretch it), and
 //!   each reads at most a kilobyte back. They leave by the main routing
 //!   table.
+//! - HTTPS checks run curl (F-53): the build carries no TLS library, and
+//!   the board has curl already. See [`https_look`] for each switch, what it
+//!   trusts and what it never sends.
 //! - Ping checks run `ping -n -c 1 -w <seconds> [-I <interface>] --
 //!   <address>` (iputils, `programs/iputils.rs`, the same reader diagnostics
 //!   uses): an ICMP socket needs a system call the standard library does not
@@ -29,6 +32,8 @@
 //! declaration too (rated low: nothing acts on it but pages and load
 //! balancing).
 
+use std::net::{IpAddr, SocketAddr};
+
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probe, ProbeKind, Problem, Step, Thing, Way, WayAbout};
 
 use super::{read_armed, read_state, Armed, Check, HealthChecks, Sample, Seen, Settings, Target, ARMED, STATE};
@@ -37,11 +42,43 @@ use crate::programs::{iputils, systemctl};
 /// Is a program on the router running?
 pub const READ_UNIT_STATE: Allow = Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "*.service"] };
 
+/// What an HTTPS check prints: the status code, a space, and the seconds
+/// the whole test took (curl's write-out variables).
+const HTTPS_WRITE_OUT: &str = "%{http_code} %{time_total}";
+
+/// What an HTTPS check says it is, as the plain web probe does.
+const HTTPS_USER_AGENT: &str = "wick-router-health-check";
+
+/// An HTTPS check's words ([`https_look`]); each `?` is, in order, the
+/// time limit, the pinned address and the page.
+const HTTPS_ARGS: &[&str] = &[
+    "--disable",
+    "--silent",
+    "--show-error",
+    "--globoff",
+    "--output",
+    "/dev/null",
+    "--user-agent",
+    HTTPS_USER_AGENT,
+    "--write-out",
+    HTTPS_WRITE_OUT,
+    "--proto",
+    "=https",
+    "--max-time",
+    "?",
+    "--resolve",
+    "?",
+    "?",
+];
+
+/// Ask a web server over HTTPS.
+pub const READ_HTTPS: Allow = Allow::Program { program: "curl", args: HTTPS_ARGS };
+
 pub const WAY: WayAbout = WayAbout {
     job: "health-checks",
     id: "native-probes",
     title: "Native probes",
-    trade_off: "TCP, HTTP and DNS tests need no helper program and have exact time limits; they follow the main routing table and HTTPS is not tested (no TLS library). Ping and service checks start a small program each time.",
+    trade_off: "TCP, HTTP and DNS tests need no helper program and have exact time limits; they follow the main routing table. HTTPS, ping and service checks start a small program each time (curl, ping, systemctl): the build carries no TLS library.",
     reads: &[
         Allow::Probe(ProbeKind::Tcp),
         Allow::Probe(ProbeKind::Http),
@@ -49,6 +86,7 @@ pub const WAY: WayAbout = WayAbout {
         iputils::READ_PING,
         iputils::READ_PING_THROUGH,
         READ_UNIT_STATE,
+        READ_HTTPS,
     ],
     changes: &[
         Change::high(
@@ -177,12 +215,57 @@ pub fn probe_look(check: &Check, wait_seconds: u64) -> Look {
     match &check.target {
         Target::Ping { address, via } => iputils::ping_through(&address.to_string(), wait_seconds, via.as_deref()),
         Target::Tcp { address } => Look::Probe(Probe::Tcp { address: *address, timeout_ms }),
-        Target::Http { address, host, path, .. } => {
+        Target::Http { address, host, path, tls: true, .. } => https_look(address, host, path, wait_seconds),
+        Target::Http { address, host, path, tls: false, .. } => {
             Look::Probe(Probe::Http { address: *address, host: host.clone(), path: path.clone(), timeout_ms })
         }
         Target::Dns { server, name } => Look::Probe(Probe::Dns { server: *server, name: name.clone(), timeout_ms }),
         Target::Service { unit } => systemctl::active_state(unit),
     }
+}
+
+/// One HTTPS check, as curl asks it (curl(1), "curl - transfer a URL").
+///
+/// What it trusts: the system's certificates, because curl checks the
+/// server's certificate chain and the name in it by default and no switch
+/// here turns that off (`-k, --insecure` is never given; nor `--cacert`
+/// or `--capath`); the host the line names, which is the name the
+/// certificate must carry and the name sent in the TLS hello and the Host
+/// header; and the address the line names, used instead of a name lookup
+/// (`--resolve <host:port:addr>`: "Provide a custom address for a specific
+/// host and port pair"), so the test asks the server the owner chose and
+/// no lookup can move it. The time limit is "Wait for an answer"
+/// (`-m, --max-time`: the most the whole operation may take).
+///
+/// What it never sends or reads: no curl file of settings (`-q, --disable`,
+/// first: the curlrc file is not read); no cookie (`-b`), password (`-u`,
+/// `-n`), header (`-H`) or body (`-d`): a plain GET; nothing in the clear
+/// (`--proto =https`: only HTTPS may be used); no redirect followed (no
+/// `-L, --location`, so a 3xx is the answer, judged as A166 says); no URL
+/// globbing (`-g, --globoff`: brackets and braces in the path are plain
+/// characters, so one line is one request). The body is thrown away
+/// (`-o /dev/null`); `-s, --silent` with `-S, --show-error` leaves only a
+/// failure's one line; `-w, --write-out` prints the status and the
+/// seconds. curl runs with an empty environment (`linux.rs`), so no proxy
+/// variable reaches it.
+fn https_look(address: &SocketAddr, host: &str, path: &str, wait_seconds: u64) -> Look {
+    let port = address.port();
+    let pinned = match address.ip() {
+        IpAddr::V4(v4) => format!("{host}:{port}:{v4}"),
+        IpAddr::V6(v6) => format!("{host}:{port}:[{v6}]"),
+    };
+    let url = format!("https://{host}:{port}{path}");
+    let seconds = wait_seconds.to_string();
+    let mut chosen = [seconds.as_str(), pinned.as_str(), url.as_str()].into_iter();
+    let args: Vec<&str> = HTTPS_ARGS.iter().map(|word| if *word == "?" { chosen.next().unwrap_or_default() } else { word }).collect();
+    Look::command("curl", &args)
+}
+
+/// curl's `%{time_total}` (`0.042137` seconds) in whole milliseconds.
+fn seconds_as_ms(word: &str) -> Option<u64> {
+    let seconds: f64 = word.parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0)?;
+    // A test's time fits in u64 milliseconds; the cast only drops the fraction.
+    Some((seconds * 1000.0).round() as u64)
 }
 
 /// The most a result's words may be.
@@ -208,7 +291,7 @@ pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
             Some(ms) => Sample { at: at.into(), passed: true, ms: Some(ms), says: "the door is open".into() },
             None => failed("the answer could not be read"),
         },
-        Target::Http { expect, .. } => {
+        Target::Http { expect, tls, .. } => {
             let status = number(fields.first());
             let passed = status.is_some_and(|code| match expect {
                 Some(expected) => code == u64::from(*expected),
@@ -220,7 +303,9 @@ pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
                 (Some(code), Some(expected)) => format!("status {code}, not the {expected} expected"),
                 (Some(code), None) => format!("status {code}, not a success (2xx)"),
             };
-            Sample { at: at.into(), passed, ms: number(fields.get(1)), says }
+            // curl says seconds (`0.042137`); the probe, whole milliseconds.
+            let ms = if *tls { fields.get(1).and_then(|w| seconds_as_ms(w)) } else { number(fields.get(1)) };
+            Sample { at: at.into(), passed, ms, says }
         }
         Target::Dns { .. } => {
             let code = fields.first().copied().unwrap_or("no reply code");
@@ -350,6 +435,73 @@ mod tests {
         let dns = check("d dns 1.1.1.1 example.com");
         assert!(sample(&dns, &Answer::Text("NOERROR 1 9".into()), at).passed);
         assert!(!sample(&dns, &Answer::Text("SERVFAIL 0 9".into()), at).passed);
+    }
+
+    /// F-53: a web check over HTTPS is asked of curl, pinned to the
+    /// address the line names, and passes by the same rule as plain HTTP
+    /// (A166).
+    #[test]
+    fn a_web_check_over_https_asks_curl_at_the_named_address_and_reads_status_and_time() {
+        let site = check("site https 93.184.215.14:443 example.com /health expect 204");
+        assert_eq!(site.line(), "site https 93.184.215.14:443 example.com /health expect 204");
+        let look = probe_look(&site, 4);
+        assert_eq!(
+            look.shown(),
+            "curl --disable --silent --show-error --globoff --output /dev/null --user-agent wick-router-health-check \
+             --write-out %{http_code} %{time_total} --proto =https --max-time 4 \
+             --resolve example.com:443:93.184.215.14 https://example.com:443/health"
+        );
+        assert!(wick_core::reach::check_look(&WAY, &look).is_ok(), "the HTTPS check is declared");
+        let v6 = check("v6 https [2001:db8::1]:8443 example.com");
+        assert!(probe_look(&v6, 4).shown().ends_with("--resolve example.com:8443:[2001:db8::1] https://example.com:8443/"));
+        let passed = sample(&site, &Answer::Text("204 0.042137".into()), "x");
+        assert!(passed.passed && passed.ms == Some(42), "{passed:?}");
+        let web = check("w https 93.184.215.14:443 example.com");
+        assert_eq!(sample(&web, &Answer::Text("301 0.010".into()), "x").says, "status 301, not a success (2xx)");
+        let refused =
+            sample(&web, &Answer::Failed("curl: (60) SSL certificate problem: unable to get local issuer certificate".into()), "x");
+        assert!(!refused.passed && refused.says.contains("certificate"), "{refused:?}");
+    }
+
+    #[test]
+    fn on_the_showcase_an_https_check_is_answered() {
+        let site = check("site https 93.184.215.14:443 example.com /");
+        let result = sample(&site, &Simulated::showcase().look(&WAY, &probe_look(&site, 4)), "x");
+        assert!(result.passed && result.ms == Some(12), "{result:?}");
+    }
+
+    /// What an HTTPS check never does: read a curl file of settings, skip
+    /// the certificate's check, follow a redirect, speak anything but
+    /// HTTPS, or send cookies, a password or a body.
+    #[test]
+    fn a_web_check_over_https_trusts_the_systems_certificates_and_sends_nothing_of_the_owners() {
+        let Look::Command { program, args } = probe_look(&check("site https 93.184.215.14:443 example.com"), 4) else {
+            panic!("not a command")
+        };
+        assert_eq!((program.as_str(), args.first().map(String::as_str)), ("curl", Some("--disable")), "no curlrc is read");
+        for never in [
+            "-k",
+            "--insecure",
+            "--cacert",
+            "--capath",
+            "-L",
+            "--location",
+            "-b",
+            "--cookie",
+            "-u",
+            "--user",
+            "-n",
+            "--netrc",
+            "-d",
+            "--data",
+            "-x",
+            "--proxy",
+            "-H",
+            "--header",
+        ] {
+            assert!(!args.iter().any(|a| a == never), "{never}");
+        }
+        assert!(args.windows(2).any(|w| w == ["--proto", "=https"]), "only HTTPS, so nothing is sent in the clear");
     }
 
     #[test]

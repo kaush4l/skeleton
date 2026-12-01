@@ -246,6 +246,10 @@ const SHOWCASE_MODULE_FOLDER: &str = "/lib/modules/6.8.0-synthetic/kernel/net/sc
 /// The round trip the showcase's ping reports, in milliseconds (made up).
 const SHOWCASE_PING_MS: &str = "12.4";
 
+/// What the showcase's sites answer an HTTPS health check: a success, in
+/// curl's seconds (made up, F-53).
+const SHOWCASE_HTTPS_ANSWER: &str = "200 0.0124";
+
 /// The address the showcase's name lookup answers with: TEST-NET-1, a
 /// documentation address (RFC 5737), so nobody mistakes it for a real one.
 const SHOWCASE_ANSWER: &str = "192.0.2.10";
@@ -393,6 +397,9 @@ impl Simulated {
             ("modinfo", ["-F", "filename", module]) if SHOWCASE_MODULES.contains(module) => {
                 Some(format!("{SHOWCASE_MODULE_FOLDER}/{module}.ko.zst\n"))
             }
+            // An HTTPS health check (F-53): every site answers, as every
+            // place answers a ping.
+            ("curl", ["--disable", .., url]) if url.starts_with("https://") => Some(SHOWCASE_HTTPS_ANSWER.to_string()),
             _ => None,
         }
     }

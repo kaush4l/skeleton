@@ -32,7 +32,10 @@ stop using an uplink that is down.
   9110 section 15.4), and it is what a captive portal answers to every
   plain web request (RFC 8952 section 2), so it is down unless named. The
   uplink job's own internet test is the same rule at its strictest: only
-  204 counts. A name check sends one DNS question for an A record
+  204 counts. A web check over HTTPS asks curl the same question and passes
+  by the same rule; on top, the server must show a certificate for the name
+  the line gives that the system's certificates vouch for (TLS, RFC 8446;
+  the name's check, RFC 6125), or the check fails and says why. A name check sends one DNS question for an A record
   over UDP (RFC 1035), with a random id, and passes when the reply code is
   NOERROR. A service check asks systemd whether a unit is `active`.
 - **Up and down with hysteresis.** The verdict changes only after a run of
@@ -61,8 +64,9 @@ stop using an uplink that is down.
 ### Native probes
 
 Trade-off: TCP, HTTP and DNS tests need no helper program and have exact
-time limits; they follow the main routing table and HTTPS is not tested (no
-TLS library). Ping and service checks start a small program each time.
+time limits; they follow the main routing table. HTTPS, ping and service
+checks start a small program each time (curl, ping, systemctl): the build
+carries no TLS library.
 
 - Needs: `ping` (`apt install iputils-ping`) and `systemctl`
   (`apt install systemd`).
@@ -72,8 +76,11 @@ TLS library). Ping and service checks start a small program each time.
 - Asks, from wickd's health tick: `probe tcp <address>:<port>`,
   `probe http <address>:<port> <host> <path>`, `probe dns <server> <name>`
   (done by wickd itself, no program started), `ping -n -c 1 -w <seconds>
-  [-I <interface>] -- <address>`, and `systemctl show -p ActiveState --value
-  <unit>.service`.
+  [-I <interface>] -- <address>`, `systemctl show -p ActiveState --value
+  <unit>.service`, and for HTTPS `curl --disable --silent --show-error
+  --globoff --output /dev/null --user-agent wick-router-health-check
+  --write-out '%{http_code} %{time_total}' --proto =https --max-time
+  <seconds> --resolve <host>:<port>:<address> https://<host>:<port><path>`.
 - Changes: the armed list (high impact), and the results file (low impact,
   written by the tick).
 
@@ -265,6 +272,7 @@ uplink-router ping 192.168.8.1 via wlx020000000a90
 ssh tcp 10.77.0.1:22
 web http 93.184.215.14:80 example.com /
 portal http 172.217.0.0:80 connectivitycheck.gstatic.com /generate_204 expect 204
+site https 93.184.215.14:443 example.com /
 dns-home dns 10.77.0.1 example.com
 wifi service hostapd@wlp3s0
 ```
@@ -280,6 +288,8 @@ wifi service hostapd@wlp3s0
   `/generate_204`, should say `expect 204`: a portal that answers it with
   its own page (200) is then caught too. A site that always redirects
   (`http` to `https`) needs `expect 301` to count as up.
+- `https <address>:<port> <host> [<path>] [expect <status>]`: the same,
+  over HTTPS, asked by curl (see below).
 - `dns <server>[:<port>] <name>`: port 53 when left out.
 - `service <unit>`: a systemd unit; `.service` is added when left out.
 
@@ -287,7 +297,47 @@ Every part has a strict grammar: an address is parsed as an address, a name
 uses only letters, digits, `-` and `.`, a path only visible characters, so
 nothing typed here can become a second request header or a program option.
 "Every address", group (multicast) and broadcast addresses, and port 0 are
-refused. Each name may be used once. Expert note: probes.
+refused. Each name may be used once. Expert note: probes: ping, tcp, http, https (curl), dns, service.
+
+### A check over HTTPS: what it trusts and what it never sends
+
+Each switch is curl's own (the curl manual page, curl(1),
+https://curl.se/docs/manpage.html).
+
+What it trusts:
+
+- **The system's certificates.** curl checks the server's certificate chain
+  and the name in it by default; no switch here turns that off (never
+  `-k, --insecure`, never `--cacert` or `--capath`). A certificate that has
+  run out, is for another name or is signed by nobody the system trusts
+  fails the check, and the result says curl's reason.
+- **The name the line gives.** It is the name the certificate must carry,
+  the name sent in the TLS hello (SNI) and the `Host` the request names.
+- **The address the line gives.** `--resolve <host>:<port>:<address>` uses
+  that address for that name instead of a lookup, so no name server can
+  send the test elsewhere, and a failed lookup does not read as a failed site.
+- **The time limit.** `-m, --max-time <seconds>` is "Wait for an answer",
+  for the whole test.
+
+What it never sends or reads:
+
+- No curl settings file: `-q, --disable` comes first, so curl reads no
+  `.curlrc`. curl also starts with an empty environment, so no proxy
+  setting reaches it.
+- No cookie (`-b`), no password (`-u`, `-n` for `.netrc`), no extra header
+  (`-H`), no body (`-d`): one plain `GET`, with the user agent
+  `wick-router-health-check` (`-A, --user-agent`).
+- Nothing in the clear: `--proto =https` allows HTTPS only.
+- No redirect is followed (no `-L, --location`): a 3xx is the answer and is
+  judged as above.
+- One request: `-g, --globoff` keeps `[ ] { }` in a path from becoming curl's
+  lists of addresses.
+
+The page itself is thrown away (`-o /dev/null`); `-s, --silent` with
+`-S, --show-error` leaves only a failure's one line, and `-w, --write-out`
+prints the status and the seconds the test took. Unlike the plain web check,
+curl reads the whole page, within the time limit: point an HTTPS check at a
+small page.
 
 ### Test every
 
