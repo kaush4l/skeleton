@@ -699,6 +699,12 @@ impl Lifecycle {
         Some(answers)
     }
 
+    /// What the machine said, with a page's terms for how fresh an answer
+    /// must be: for reads made after the lifecycle is let go (the glance).
+    pub fn said_for_a_page(&self, now: Duration) -> (Arc<Said>, Asking) {
+        (Arc::clone(&self.said), self.said.asking(now, Fresh::Within(self.rules.look_cache)))
+    }
+
     /// What the machine said, once per question, for the state view: read
     /// under its own lock, never the lifecycle's.
     #[cfg_attr(not(test), expect(dead_code, reason = "the state view (ST-4) reads it"))]
@@ -2637,6 +2643,24 @@ mod tests {
         t.life.looked.clear();
         let _ = t.life.screen_with("wireless-network", secs(11), None);
         assert_eq!(programs_asked(&asked), Vec::new(), "the page took what the refresh read");
+    }
+
+    /// The glance at the top of a skinned page reads what the looks read
+    /// lately instead of asking the machine four more times (ARCH-17).
+    #[test]
+    fn the_glance_asks_nothing_a_look_read_lately() {
+        let mut t = start_with("glance", Rules { look_cache: secs(2), ..rules(Mode::Observe) }, Box::new(Simulated::showcase()));
+        let ids: Vec<String> = t.life.concepts().iter().map(|c| c.about().id.to_string()).collect();
+        for id in &ids {
+            t.life.look(id, secs(10));
+        }
+        let (board, asked) = CountedBoard::new(Simulated::showcase());
+        let glance = crate::look::glance_with(&crate::look::glance_ways(&t.life, secs(11)), &board);
+        assert!(glance.uplink.is_some() && glance.name.is_some(), "{glance:?}");
+        assert_eq!(programs_asked(&asked), Vec::new(), "nothing asked again");
+        let later = crate::look::glance_with(&crate::look::glance_ways(&t.life, secs(13)), &board);
+        assert_eq!(later.uplink, glance.uplink);
+        assert_eq!(programs_asked(&asked).len(), 2, "two seconds on, the glance reads its two programs itself");
     }
 
     /// K-56 (and 2.7 of the architect's second record): with answers reused
