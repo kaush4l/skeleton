@@ -354,6 +354,13 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer:
         return Node::column(children);
     }
     let steps = &proposal.plan().steps;
+    // A plan of several steps is long: say where its button is (UX-35).
+    if steps.len() > 1 && !matches!(offer, Offer::Off(_)) {
+        children.push(Node::row(vec![
+            Node::muted(format!("{} steps, then the button that runs them.", steps.len())),
+            Node::link("Go to the button", Action::to_section(OFFER_ANCHOR)),
+        ]));
+    }
     if steps.is_empty() {
         children.push(Node::card(vec![
             Node::badge("nothing to run", Status::Ok),
@@ -884,26 +891,45 @@ fn step_card(number: usize, step: &Step) -> Node<Action> {
     if let Some(notice) = &step.notice {
         card.push(Node::row(vec![Node::badge("you will notice", Status::Warning), Node::body(notice.clone())]));
     }
-    card.push(Node::muted("Runs, in this order:"));
-    card.push(Node::code(shown(&step.commands)));
-    card.push(Node::muted("Undo, if needed:"));
+    card.extend(well("Runs, in this order", shown(&step.commands)));
     let mut undo: Vec<String> = step.commands.iter().filter_map(put_back).collect();
     undo.extend(step.undo.iter().map(Command::shown));
-    card.push(Node::code(if undo.is_empty() { "(nothing to undo)".to_string() } else { undo.join("\n\n") }));
+    card.extend(well("Undo, if needed", if undo.is_empty() { "(nothing to undo)".to_string() } else { undo.join("\n\n") }));
     Node::card(card)
 }
 
+/// The longest code a plan shows open, in lines: a longer one (a whole
+/// file to write) is a shut fold that says how long it is (UX-35).
+const LONGEST_OPEN_WELL: usize = 12;
+
+/// Code under its name: open when short, a shut fold when long.
+fn well(name: &str, code: String) -> Vec<Node<Action>> {
+    let lines = code.lines().count();
+    if lines > LONGEST_OPEN_WELL {
+        vec![Node::Fold { summary: format!("{name}: {lines} lines"), children: vec![Node::code(code)] }]
+    } else {
+        vec![Node::muted(format!("{name}:")), Node::code(code)]
+    }
+}
+
+/// The anchor of a plan's button card: the line at the top links to it.
+const OFFER_ANCHOR: &str = "offer";
+
 fn offer_card(save_only: bool, plan_id: &str, offer: Offer) -> Node<Action> {
     let plan = plan_id.to_string();
+    let card = |mut children: Vec<Node<Action>>| {
+        children.insert(0, Node::anchor(OFFER_ANCHOR));
+        Node::card(children)
+    };
     let keep_text = |seconds: u64| {
         format!("After Apply you have {seconds} seconds (the keep window) to press Keep. If you don't, every step is undone.")
     };
     match offer {
-        Offer::Apply { .. } if save_only => Node::card(vec![Node::button("Save these settings", Action::Apply { plan }, true)]),
+        Offer::Apply { .. } if save_only => card(vec![Node::button("Save these settings", Action::Apply { plan }, true)]),
         Offer::Apply { keep_seconds } => {
-            Node::card(vec![Node::body(keep_text(keep_seconds)), Node::button("Apply", Action::Apply { plan }, true)])
+            card(vec![Node::body(keep_text(keep_seconds)), Node::button("Apply", Action::Apply { plan }, true)])
         }
-        Offer::Approve { keep_seconds } => Node::card(vec![
+        Offer::Approve { keep_seconds } => card(vec![
             Node::badge("waiting for you", Status::Warning),
             Node::body("An agent asked to apply this plan. It could cut someone off or open the router up, or it changes advanced settings, so it only runs if you approve it here."),
             Node::body(keep_text(keep_seconds)),
@@ -912,7 +938,7 @@ fn offer_card(save_only: bool, plan_id: &str, offer: Offer) -> Node<Action> {
                 Node::button("Turn it down", Action::Decline { plan }, false),
             ]),
         ]),
-        Offer::Off(why) => Node::card(vec![Node::badge("apply is off", Status::Warning), Node::body(why)]),
+        Offer::Off(why) => card(vec![Node::badge("apply is off", Status::Warning), Node::body(why)]),
     }
 }
 
@@ -1032,6 +1058,25 @@ mod tests {
         assert!(shown.contains("X drops for 5 s."));
         assert!(shown.contains("high impact"));
         assert!(shown.contains("Apply"));
+    }
+
+    /// UX-35: a long file in a plan is a shut fold that says its length,
+    /// short code stays open, and a plan of several steps says where its
+    /// button is, near its top.
+    #[test]
+    fn a_long_plan_folds_its_long_code_and_points_to_its_button() {
+        let file: String = (1..=88).map(|n| format!("line {n}\n")).collect();
+        let long = Step::new("Write the file").run(Command::write_file("/etc/x.conf", &file));
+        let short = Step::new("Load it").run(Command::program("systemctl", &["restart", "x"]));
+        let proposal = Proposal::from_way(WAY, "{}".into(), Plan::new(vec![long, short]));
+        let page = proposal_screen(&ABOUT, &proposal, "p-1", Offer::Apply { keep_seconds: 90 });
+        let shown = text(&page);
+        assert!(shown.contains("Runs, in this order: 89 lines") || shown.contains("Runs, in this order: 90 lines"), "{shown}");
+        assert!(shown.contains("Runs, in this order:\nsystemctl restart x"), "short code stays open: {shown}");
+        assert!(shown.contains("2 steps, then the button that runs them.\nGo to the button"), "{shown}");
+        assert!(page.anchors().contains(&OFFER_ANCHOR));
+        let observe = text(&proposal_screen(&ABOUT, &proposal, "p-1", Offer::Off("observe mode".into())));
+        assert!(!observe.contains("Go to the button"), "no button, no line");
     }
 
     #[test]
