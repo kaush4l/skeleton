@@ -69,7 +69,8 @@ fn entry(value: Value) -> Option<Entry> {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(bytes)) => {
             let bytes: Vec<u8> = bytes.iter().filter_map(Value::as_u64).filter_map(|b| u8::try_from(b).ok()).collect();
-            crate::no_links::text_from(bytes)
+            // UTF-8 keeps its buffer; only bad bytes are mended (RQ-L1).
+            String::from_utf8(bytes).unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned())
         }
         _ => String::new(),
     };

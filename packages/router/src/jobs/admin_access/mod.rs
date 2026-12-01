@@ -49,8 +49,8 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan;
-use crate::firewall::SSH_PORT;
 use crate::net::Cidr;
+use crate::programs::ss::SSH_PORT;
 use crate::programs::ss::{self, Socket};
 use crate::programs::sshd::{SshKey, UserName};
 

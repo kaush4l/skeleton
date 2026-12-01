@@ -706,16 +706,7 @@ fn check_domain_servers(s: &Settings, local: &DomainName, seen: &Seen) -> Vec<Pr
 
 fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     let unknown = || "unknown".to_string();
-    let rebinding = match seen.written.as_ref().map(|w| w.rebinding_protection) {
-        Some(true) => Node::badge("on", Status::Ok),
-        Some(false) => Node::badge("off: a web page could use a name to reach your devices", Status::Warning),
-        // Nothing written yet: off on the machine now, and on with the first
-        // plan when the settings say so (round-4 LN-4).
-        None if s.rebinding_protection => {
-            Node::badge("not yet: on with the first plan (wick has written no settings yet)", Status::Warning)
-        }
-        None => Node::badge("off (wick has written no settings yet)", Status::Warning),
-    };
+    let rebinding = rebinding_now(s, seen);
     let rows = vec![
         vec![Node::body("Answers on"), Node::muted("listen address"), Node::body(seen.answers_on.clone().unwrap_or_else(unknown))],
         vec![
@@ -766,20 +757,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    let missing: Vec<&String> = seen
-        .routed_domains
-        .iter()
-        .filter(|d| !s.rebinding_exceptions.iter().any(|e| DomainName::parse(d).is_ok_and(|d| d.is_within(e))))
-        .collect();
-    if s.rebinding_protection && !missing.is_empty() {
-        let list = missing.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ");
-        now.push(Node::row(vec![
-            Node::badge("note", Status::Neutral),
-            Node::body(format!(
-                "The router sends {list} to its own servers, which may answer with private addresses on purpose (Tailscale does). With the protection on, add them under \"Domains allowed to point inside\"."
-            )),
-        ]));
-    }
+    now.extend(routed_domains_note(s, seen));
     if let Some(drift) = &seen.forced_drift {
         now.push(Node::row(vec![Node::badge("drift", Status::Warning), Node::body(drift.clone())]));
     }
@@ -817,6 +795,40 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             ("log", "A log of the questions asked: not built; it would be personal data about everyone at home."),
         ]),
     ])
+}
+
+/// Whether rebinding protection runs now, as the now card says it.
+fn rebinding_now(s: &Settings, seen: &Seen) -> Node<Action> {
+    match seen.written.as_ref().map(|w| w.rebinding_protection) {
+        Some(true) => Node::badge("on", Status::Ok),
+        Some(false) => Node::badge("off: a web page could use a name to reach your devices", Status::Warning),
+        // Nothing written yet: off on the machine now, and on with the first
+        // plan when the settings say so (round-4 LN-4).
+        None if s.rebinding_protection => {
+            Node::badge("not yet: on with the first plan (wick has written no settings yet)", Status::Warning)
+        }
+        None => Node::badge("off (wick has written no settings yet)", Status::Warning),
+    }
+}
+
+/// A note when the protection is on and the router sends some domains to
+/// their own servers on purpose, which the exceptions do not let through.
+fn routed_domains_note(s: &Settings, seen: &Seen) -> Option<Node<Action>> {
+    let missing: Vec<&String> = seen
+        .routed_domains
+        .iter()
+        .filter(|d| !s.rebinding_exceptions.iter().any(|e| DomainName::parse(d).is_ok_and(|d| d.is_within(e))))
+        .collect();
+    if s.rebinding_protection && !missing.is_empty() {
+        let list = missing.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ");
+        return Some(Node::row(vec![
+            Node::badge("note", Status::Neutral),
+            Node::body(format!(
+                "The router sends {list} to its own servers, which may answer with private addresses on purpose (Tailscale does). With the protection on, add them under \"Domains allowed to point inside\"."
+            )),
+        ]));
+    }
+    None
 }
 
 /// Other records (CNAME, MX, SRV, TXT), as the settings hold them.
