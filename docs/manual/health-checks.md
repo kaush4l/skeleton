@@ -131,8 +131,9 @@ it (O19): it is shown, and it starts the auto check.
 Memory: each reading is 24 bytes. With the defaults, one check costs
 (361 + 1440) x 24 + 7 x 8 = 43,280 bytes when full (an hour every 10 s, a
 day by the minute, one minute's answers), the two watched numbers 2 x 1440
-x 24 = 69,120 bytes, and the list of the last 100 drops about 31 KB: about
-0.8 MB for 16 checks. Settings that would need more than "History memory
+x 24 = 69,120 bytes, and the list of the last 100 drops 27,200 bytes: about
+0.8 MB (788,800 bytes) for 16 checks. The default budget (2048 KiB) holds
+46 checks at the default numbers. Settings that would need more than "History memory
 at most" are refused.
 
 ## The auto check
