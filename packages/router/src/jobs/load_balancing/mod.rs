@@ -554,24 +554,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     let mut how = vec![Node::anchor("policy"), Node::anchor("rules"), Node::heading("How traffic is spread")];
     match (&seen.shared, s.share) {
-        (Some(road), _) => {
-            let parts: Vec<String> = road.hops.iter().map(|h| format!("{} via {} (weight {})", h.interface, h.gateway, h.weight)).collect();
-            how.push(Node::body(format!("Shared, conversation by conversation: {}.", parts.join(", "))));
-            let down = seen.uplinks.iter().filter(|u| u.link_down() && road.hops.iter().any(|h| h.interface == u.interface));
-            for u in down {
-                how.push(Node::row(vec![
-                    Node::badge("link down", Status::Warning),
-                    Node::body(if seen.ignore_linkdown == Some(1) {
-                        format!("{}'s link is down: new conversations skip it until it comes back.", u.interface)
-                    } else {
-                        format!(
-                            "{}'s link is down, but new conversations still go to it: the kernel's setting that skips it (ignore_routes_with_linkdown) is off. Apply sharing again to turn it on.",
-                            u.interface
-                        )
-                    }),
-                ]));
-            }
-        }
+        (Some(road), _) => how.extend(shared_road(road, seen)),
         (None, true) => how.push(Node::body("Sharing is chosen but the shared road is not there now.")),
         (None, false) => how.push(Node::body("Failover: the uplink with the lowest cost carries everything; the others wait as spares.")),
     }
@@ -615,6 +598,26 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(how),
         Node::card(vec![Node::link("The uplink itself", Action::open("uplink")), Node::link("The road map", Action::open("road-map"))]),
     ])
+}
+
+/// The shared road in words: its next routers, and each one whose link is
+/// down, with whether new conversations skip it (NET-20).
+fn shared_road(road: &SharedRoad, seen: &Seen) -> Vec<Node<Action>> {
+    let parts: Vec<String> = road.hops.iter().map(|h| format!("{} via {} (weight {})", h.interface, h.gateway, h.weight)).collect();
+    let mut lines = vec![Node::body(format!("Shared, conversation by conversation: {}.", parts.join(", ")))];
+    let down = seen.uplinks.iter().filter(|u| u.link_down() && road.hops.iter().any(|h| h.interface == u.interface));
+    for u in down {
+        let says = if seen.ignore_linkdown == Some(1) {
+            format!("{}'s link is down: new conversations skip it until it comes back.", u.interface)
+        } else {
+            format!(
+                "{}'s link is down, but new conversations still go to it: the kernel's setting that skips it (ignore_routes_with_linkdown) is off. Apply sharing again to turn it on.",
+                u.interface
+            )
+        };
+        lines.push(Node::row(vec![Node::badge("link down", Status::Warning), Node::body(says)]));
+    }
+    lines
 }
 
 /// The concept: this job with its ways.

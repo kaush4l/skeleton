@@ -297,8 +297,7 @@ impl Way<LoadBalancing> for RouteMetric {
             Some(SharedRoad { cost: r.metric.unwrap_or(0), hops: r.nexthops.iter().map(hop).collect::<Option<Vec<_>>>()? })
         });
         seen.shared = facts.shared.clone();
-        seen.hash_policy = answers.text(&Look::file(HASH_POLICY)).and_then(|t| t.trim().parse().ok());
-        seen.ignore_linkdown = answers.text(&Look::file(LINKDOWN)).and_then(|t| t.trim().parse().ok());
+        read_kernel_settings(&mut seen, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
         for uplink in &seen.uplinks {
             let first = interfaces.iter().filter(|i| i.ifname == uplink.interface).flat_map(|i| &i.addr_info).find(|a| a.family == "inet");
@@ -504,6 +503,14 @@ fn upstream_of(checks: &[BoundCheck], interface: &str) -> Option<super::Upstream
         checks: bound.iter().map(|c| c.name.clone()).collect(),
         verdicts: bound.iter().map(|c| c.verdict).collect(),
     })
+}
+
+/// The two kernel settings sharing changes, as read: the multipath hash and
+/// whether a road whose link is down is skipped. Not known when unreadable.
+fn read_kernel_settings(seen: &mut Seen, answers: &Answers) {
+    let number = |path: &str| answers.text(&Look::file(path)).and_then(|t| t.trim().parse().ok());
+    seen.hash_policy = number(HASH_POLICY);
+    seen.ignore_linkdown = number(LINKDOWN);
 }
 
 /// The step that puts in, changes or removes the shared road.
