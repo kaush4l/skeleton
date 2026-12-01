@@ -630,3 +630,38 @@ fn every_function_the_engineering_manual_names_is_in_the_code() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(checked >= 60, "the engineering manual names the functions it walks through; found only {checked}");
 }
+
+/// The part of a page from the heading that starts with `heading` to the
+/// next heading of the same level or higher.
+fn part_of<'a>(page: &'a str, heading: &str) -> Option<&'a str> {
+    let (_, rest) = page.split_once(&format!("\n{heading}"))?;
+    Some(rest.split("\n## ").next().unwrap_or(rest))
+}
+
+/// The Raspberry Pi page's safe order (DOC-2) keeps up with the first guard:
+/// it names every interface the guard lets in, its way back from a lock-out
+/// deletes the very table the guard loads, and it says what a Pi 4 does
+/// without HTTPS.
+#[test]
+fn the_pi_pages_safe_order_matches_the_first_guard() {
+    let guard = read("server/systemd/first-guard.nft");
+    let page = read("docs/boards/raspberry-pi.md");
+    let Some(order) = part_of(&page, "## 4a.") else { panic!("docs/boards/raspberry-pi.md needs its section \"## 4a.\" (the safe order)") };
+    let table = guard.lines().find_map(|l| l.strip_prefix("table inet ")).map(|t| t.trim_end_matches('{').trim()).unwrap_or_default();
+    assert!(!table.is_empty(), "the first guard loads a table");
+    assert!(order.contains(&format!("nft delete table inet {table}")), "the safe order's way back deletes `{table}`");
+    let let_in = guard.lines().find(|l| l.contains("iifname {")).unwrap_or_default();
+    let inside = let_in.split_once('{').and_then(|(_, r)| r.split_once('}')).map(|(names, _)| names).unwrap_or_default();
+    let names: Vec<&str> = inside.split('"').skip(1).step_by(2).collect();
+    assert!(!names.is_empty(), "the first guard names the interfaces it lets in");
+    for name in names {
+        let plain = name.trim_end_matches(char::is_numeric);
+        assert!(
+            order.contains(name) || order.to_lowercase().contains(plain),
+            "the safe order names `{name}`, which the first guard lets in"
+        );
+    }
+    for word in ["Pi 4", "\"tls\": \"off\"", "ssh -L"] {
+        assert!(order.contains(word), "the safe order says what a Pi 4 does without HTTPS ({word})");
+    }
+}
