@@ -3,8 +3,8 @@
 //! It lives in the settings folder (`/etc/wick` on the board), next to one
 //! JSON file per job. It holds where to listen, the mode (observe or apply),
 //! the admin password's hash, the MCP token's hash and what that token may
-//! do, the privilege prefix for changing commands, and the server's
-//! parameters. Every key is optional; an unknown key is an error (a typo must
+//! do, the root helper's socket (when wickd runs unprivileged, `helper.rs`),
+//! and the server's parameters. Every key is optional; an unknown key is an error (a typo must
 //! not be quietly ignored). Because it holds hashes, wickd refuses to start
 //! when other users could read it, and writes it owner-only.
 //!
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use wick_core::{Impact, Parameter, Tuning, KEEP_WINDOW};
 use wick_router::files::{read_own, write_private};
-use wick_router::journal::{JOURNAL_KEPT, JOURNAL_MOST};
+use wick_router::journal::{JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST};
 use wick_router::machine::{ANSWER_LIMIT, TIME_LIMIT};
 
 /// The most `wickd.json` may be.
@@ -33,6 +33,16 @@ pub const REQUEST_LIMIT: Parameter = Parameter {
     default: 64,
     min: 4,
     max: 1_024,
+};
+
+pub const BODY_TIMEOUT: Parameter = Parameter {
+    key: "body_timeout_seconds",
+    label: "Time to send a request's body",
+    help: "A form post or an MCP request whose body has not arrived whole this long after its headers did is refused, so a sender that trickles its body cannot hold a connection.",
+    unit: "seconds",
+    default: 5,
+    min: 1,
+    max: 60,
 };
 
 pub const SESSION_IDLE: Parameter = Parameter {
@@ -275,16 +285,19 @@ pub const PARAMETERS: &[Parameter] = &[
     MOST_CONNECTIONS,
     CONNECTIONS_PER_ADDRESS,
     REQUEST_TIMEOUT,
+    BODY_TIMEOUT,
     DISCONNECT_TIMEOUT,
     KEEP_ALIVE,
     WORKERS,
     LOOK_CACHE,
     JOURNAL_MOST,
     JOURNAL_KEPT,
+    JOURNAL_KEEP_DAYS,
     RECENT_SHOWN,
     REAUTH_WINDOW,
     MOST_TOKENS,
     LOGINS_SHOWN,
+    crate::helper::AT_ONCE,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).
@@ -407,7 +420,23 @@ pub struct Config {
     pub mcp_tokens: Vec<TokenEntry>,
     #[serde(default)]
     pub mcp_autonomy: Autonomy,
-    /// Put before every changing command, e.g. `["sudo", "-n"]`.
+    /// The root helper's socket (`/run/wick/helper.sock` on the board):
+    /// wickd runs unprivileged and asks the helper for everything that
+    /// needs root. Unset: wickd does it itself.
+    #[serde(default)]
+    pub helper: Option<PathBuf>,
+    /// TLS for the pages and MCP: `auto` (on whenever wickd listens on
+    /// anything but loopback), `on` or `off` (`tls.rs`).
+    #[serde(default)]
+    pub tls: crate::tls::Tls,
+    /// The owner's own certificate and key (PEM), instead of the one wickd
+    /// makes; both or neither.
+    #[serde(default)]
+    pub tls_certificate: Option<PathBuf>,
+    #[serde(default)]
+    pub tls_key: Option<PathBuf>,
+    /// The old privilege prefix (`["sudo", "-n"]`), gone: only read so a
+    /// wickd.json that still sets it gets a plain sentence.
     #[serde(default)]
     pub privilege: Vec<String>,
     /// Folder for the journal and the pending-apply record.
@@ -437,6 +466,10 @@ impl Default for Config {
             mcp_scope: Scope::default(),
             mcp_tokens: Vec::new(),
             mcp_autonomy: Autonomy::default(),
+            helper: None,
+            tls: crate::tls::Tls::default(),
+            tls_certificate: None,
+            tls_key: None,
             privilege: Vec::new(),
             state: None,
             layout: None,
@@ -460,6 +493,12 @@ impl Config {
             ));
         }
         let config: Config = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
+        if !config.privilege.is_empty() {
+            return Err(format!(
+                "{}: \"privilege\" is gone. A privilege prefix like sudo gave wickd root's power over any file; wickd now runs as its own user and asks the root helper (wick-helper.service). Remove \"privilege\" and set \"helper\": \"/run/wick/helper.sock\" (README, \"Run it on the board\").",
+                path.display()
+            ));
+        }
         if let Some(problem) = config.tuning.check(PARAMETERS).first() {
             return Err(format!("{}: {}", path.display(), problem.says));
         }
@@ -553,6 +592,14 @@ mod tests {
         assert!(Config::load(&dir).is_err_and(|e| e.contains("small letters")));
         assert!(set_key(&dir, "mcp_tokens", serde_json::json!([token("a"), token("a")])).is_ok());
         assert!(Config::load(&dir).is_err_and(|e| e.contains("used twice")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_privilege_prefix_is_refused_with_a_sentence() {
+        let dir = folder("privilege");
+        assert!(set_key(&dir, "privilege", serde_json::json!(["sudo", "-n"])).is_ok());
+        assert!(Config::load(&dir).is_err_and(|e| e.contains("\"privilege\" is gone") && e.contains("helper")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

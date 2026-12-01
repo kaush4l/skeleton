@@ -3,9 +3,13 @@ name = "wick-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "The shape every router job shares: the view tree, theme tokens, the Concept trait, plans and the apply-keep-undo rules. No input or output."
 
 [dependencies]
 # So the server can turn fields, problems and plans into JSON for the API and
 # MCP. Core itself never reads or writes anything.
 serde = { workspace = true }
+
+[lints]
+workspace = true

@@ -3,6 +3,7 @@ name = "wick-router"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "The router package: one file per router job (concept), the machine seam with its Linux and simulated adapters, the applier and the layouts."
 
 [dependencies]
@@ -14,3 +15,6 @@ serde_json = { workspace = true }
 # The WireGuard public key from the router's private key (X25519, RFC
 # 7748), from an audited crate instead of our own arithmetic (A27).
 x25519-dalek = { workspace = true }
+
+[lints]
+workspace = true

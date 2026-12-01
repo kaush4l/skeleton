@@ -1,0 +1,55 @@
+# cargo-deny's rules for every dependency (scripts/check.sh runs
+# `cargo deny check` when cargo-deny is installed; CI installs it).
+# docs/standard.md M-02 (no known advisory), M-05 (licences), M-07 (where
+# code comes from).
+
+[graph]
+# The board and a laptop: the dependencies of both are checked.
+targets = ["aarch64-unknown-linux-musl", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Every RustSec advisory that affects a crate in Cargo.lock fails the
+# check; none is ignored. A yanked crate fails it too.
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Permissive licences only, as the project's own (MIT OR Apache-2.0).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+# One version of each crate where possible; C code and OpenSSL are never
+# allowed (the board binary is built with rust-lld and no C toolchain,
+# architecture A12).
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { name = "openssl-sys" },
+    { name = "openssl" },
+    { name = "aws-lc-sys" },
+    { name = "aws-lc-rs" },
+    { name = "ring" },
+    { name = "cc" },
+    { name = "cmake" },
+]
+
+[sources]
+# crates.io only: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

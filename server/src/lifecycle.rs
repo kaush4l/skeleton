@@ -44,6 +44,16 @@
 //!   for a job whose declaration asks, `AfterKeep::StoreTimetableApprovals`)
 //!   are worked out when the schedules job's plan is made, shown on its
 //!   plan page, and kept only when the owner keeps that plan.
+//! - **Looks run outside the lock** (docs/judging WB2-07). A look may run
+//!   commands for many seconds (diagnostics pings), so the server does not
+//!   hold the lifecycle while it runs: [`Lifecycle::order_look`] hands out a
+//!   copy of the job with the same settings, the copy looks with no lock
+//!   held ([`LookOrder::run`]), and [`Lifecycle::take_look`] gives the
+//!   answers back to the job, which reads them without running anything.
+//!   Only a caller that did not look first looks while holding the lock.
+//! - **Plans belong to the token that proposed them** (docs/judging
+//!   WB2-09): an agent may apply only a plan its own token proposed, and
+//!   keep or undo only a change its own token applied.
 //! - **Time** is passed in by the caller (time since the server started),
 //!   so the keep deadline is tested with plain numbers.
 
@@ -54,7 +64,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wick_core::screen::{job_screen, not_built_screen, proposal_screen};
-use wick_core::{Action, AfterKeep, Answers, Event, Impact, KeepState, Keeper, Node, Offer, Order, Proposal, Stage, UndoReason};
+use wick_core::{Action, AfterKeep, Answer, Answers, Event, Impact, KeepState, Keeper, Node, Offer, Order, Proposal, Stage, UndoReason};
 use wick_router::applier::{self, Applied, Pending, Recovery};
 use wick_router::files::{read_own, write_private};
 use wick_router::journal::Journal;
@@ -62,7 +72,7 @@ use wick_router::layout::{elsewhere, Layout};
 use wick_router::machine::Machine;
 use wick_router::{registry, Concept};
 
-use crate::config::{Autonomy, Mode, Scope};
+use crate::config::{Autonomy, Mode, Scope, TOKEN_NAME_MOST};
 use crate::schedule::{self, Approval};
 use crate::secrets;
 
@@ -78,13 +88,46 @@ const PLAN_ID_HEX: usize = 32;
 /// How much of an unknown job id a refusal repeats.
 const LONGEST_ECHO: usize = 40;
 
+/// An agent token's name, kept in a small fixed box so an [`Actor`] stays a
+/// plain value that is copied, never shared. Token names are at most
+/// [`TOKEN_NAME_MOST`] plain characters (`config.rs` checks them when they
+/// are made); anything longer is cut.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TokenName {
+    bytes: [u8; TOKEN_NAME_MOST],
+    length: usize,
+}
+
+impl TokenName {
+    pub const fn new(name: &str) -> TokenName {
+        let given = name.as_bytes();
+        let mut bytes = [0u8; TOKEN_NAME_MOST];
+        let mut length = 0;
+        while length < given.len() && length < TOKEN_NAME_MOST {
+            bytes[length] = given[length];
+            length += 1;
+        }
+        TokenName { bytes, length }
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.bytes.get(..self.length).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for TokenName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
 /// Who asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Actor {
     /// A person logged in on the pages.
     Owner,
-    /// An agent with an MCP token, and what that token may do.
-    Agent(Scope),
+    /// An agent with an MCP token: what that token may do, and its name.
+    Agent(Scope, TokenName),
     /// wickd's clock, running a timetable line the owner approved.
     Clock,
     /// wickd at boot, putting back settings the owner kept (`wickd
@@ -96,14 +139,19 @@ impl Actor {
     pub fn says(self) -> &'static str {
         match self {
             Actor::Owner => "the owner",
-            Actor::Agent(_) => "the agent (MCP token)",
+            Actor::Agent(..) => "the agent (MCP token)",
             Actor::Clock => "a schedule the owner approved",
             Actor::Boot => "wickd at boot, putting back what the owner kept",
         }
     }
 
     pub fn is_agent(self) -> bool {
-        matches!(self, Actor::Agent(_))
+        matches!(self, Actor::Agent(..))
+    }
+
+    /// The same agent token as `other`? (False when either is not an agent.)
+    fn same_token_as(self, other: Actor) -> bool {
+        matches!((self, other), (Actor::Agent(_, mine), Actor::Agent(_, theirs)) if mine == theirs)
     }
 }
 
@@ -155,11 +203,46 @@ pub enum Outcome {
     WaitingForOwner,
 }
 
+/// A look kept for reuse: when, what was read, and whether it was handed in
+/// by a look outside the lock and not used yet (the next look takes it
+/// whatever its age, so a page drawn right after its look never looks
+/// twice).
+struct Cached {
+    when: Duration,
+    answers: Answers,
+    handed: bool,
+}
+
+/// A look to run without holding the lifecycle: a copy of one job, with
+/// the same settings and the same ways available, and the machine.
+pub struct LookOrder {
+    copy: Concept,
+    machine: Arc<dyn Machine>,
+}
+
+/// What a look outside the lock read: the answers, and the settings they
+/// were read with (so answers read for older settings are never used).
+pub struct Looked {
+    job: String,
+    settings: String,
+    answers: Answers,
+}
+
+impl LookOrder {
+    /// Run the look. This may take as long as the job's commands take; no
+    /// lock is held.
+    pub fn run(mut self) -> Looked {
+        let machine = self.machine;
+        let answers = self.copy.look(&mut |way, look| machine.look(way, look));
+        Looked { job: self.copy.about().id.to_string(), settings: self.copy.settings(), answers }
+    }
+}
+
 pub struct Lifecycle {
     machine: Arc<dyn Machine>,
     concepts: Vec<Concept>,
     layouts: Vec<Layout>,
-    looked: BTreeMap<String, (Duration, Answers)>,
+    looked: BTreeMap<String, Cached>,
     journal: Journal,
     pending: Pending,
     keeper: Keeper,
@@ -214,7 +297,7 @@ impl Lifecycle {
         };
         let recovery = applier::recover(
             life.machine.as_ref(),
-            &mut life.journal,
+            &life.journal,
             &life.pending,
             &registry::find_way,
             "wickd stopped before anyone pressed Keep",
@@ -328,13 +411,13 @@ impl Lifecycle {
     /// Check the journal's chain over every file kept (docs/standard.md
     /// E-10), and say what was found. `None` for a journal in memory.
     pub fn journal_chain(&self, limit: u64) -> Option<(wick_router::journal::Verified, usize)> {
-        let files = self.journal.files();
-        if files.is_empty() {
-            return None;
-        }
-        let texts: Vec<String> = files.iter().filter_map(|f| read_own(f, limit).ok().flatten()).collect();
-        let lines: Vec<&str> = texts.iter().flat_map(|t| t.lines()).collect();
-        Some((wick_router::journal::verify(&lines, secrets::chain), texts.len()))
+        self.journal.check(limit)
+    }
+
+    /// A handle to the journal, for lines written without holding the
+    /// lifecycle (the guard's and the agent endpoint's notes).
+    pub fn journal(&self) -> Journal {
+        self.journal.clone()
     }
 
     pub fn concepts(&self) -> &[Concept] {
@@ -365,19 +448,53 @@ impl Lifecycle {
         self.blocked.as_deref()
     }
 
-    /// Look at one job's machine state, reusing a look younger than the
-    /// look-cache parameter.
+    /// Look at one job's machine state: a look handed in by
+    /// [`Lifecycle::take_look`] and not used yet, or one younger than the
+    /// look-cache parameter, or (for a caller that did not look first) a
+    /// fresh look made here, while the caller holds the lifecycle.
     pub fn look(&mut self, id: &str, now: Duration) -> Option<Answers> {
-        if let Some((when, answers)) = self.looked.get(id) {
-            if now.saturating_sub(*when) < self.rules.look_cache {
-                return Some(answers.clone());
+        if let Some(cached) = self.looked.get_mut(id) {
+            if cached.handed || now.saturating_sub(cached.when) < self.rules.look_cache {
+                cached.handed = false;
+                return Some(cached.answers.clone());
             }
         }
         let machine = self.machine.as_ref();
         let concept = self.concepts.iter_mut().find(|c| c.about().id == id)?;
         let answers = concept.look(&mut |way, look| machine.look(way, look));
-        self.looked.insert(id.to_string(), (now, answers.clone()));
+        self.looked.insert(id.to_string(), Cached { when: now, answers: answers.clone(), handed: false });
         Some(answers)
+    }
+
+    /// A look to run without holding the lifecycle (docs/judging WB2-07),
+    /// or `None` when no look is needed (a recent one can be reused, or
+    /// there is no such job). The copy has this job's settings and the same
+    /// ways missing, so it asks exactly the questions the job would.
+    pub fn order_look(&self, id: &str, now: Duration) -> Option<LookOrder> {
+        if self.looked.get(id).is_some_and(|c| c.handed || now.saturating_sub(c.when) < self.rules.look_cache) {
+            return None;
+        }
+        let concept = self.concept(id)?;
+        let missing: Vec<wick_core::Thing> = concept.ways().iter().flat_map(|w| w.missing.iter().map(|n| n.thing)).collect();
+        let mut copy = registry::built().into_iter().find(|c| c.about().id == id)?;
+        copy.probe(&|thing| !missing.contains(thing));
+        copy.load(&concept.settings()).ok()?;
+        Some(LookOrder { copy, machine: Arc::clone(&self.machine) })
+    }
+
+    /// Give a look made outside the lock back to its job. The job reads the
+    /// recorded answers (nothing runs on the machine), and the next
+    /// [`Lifecycle::look`] of this job uses them. Answers read for settings
+    /// that changed in the meantime are dropped.
+    pub fn take_look(&mut self, looked: Looked, now: Duration) {
+        let Some(concept) = self.concepts.iter_mut().find(|c| c.about().id == looked.job) else { return };
+        if concept.settings() != looked.settings {
+            return;
+        }
+        let recorded = &looked.answers;
+        let not_asked = || Answer::Failed("This question was not asked in the look just made; look again.".into());
+        let answers = concept.look(&mut |_, look| recorded.get(look).cloned().unwrap_or_else(not_asked));
+        self.looked.insert(looked.job, Cached { when: now, answers, handed: true });
     }
 
     /// A job's page (after a fresh look), or the honest page of a planned
@@ -404,7 +521,11 @@ impl Lifecycle {
         if self.concept(id).is_none() {
             return Err(format!("There is no built job called \"{}\".", id.chars().take(LONGEST_ECHO).collect::<String>()));
         }
-        self.looked.remove(id);
+        // A plan is made against a fresh look: one handed in just now by a
+        // look outside the lock, or one made here.
+        if !self.looked.get(id).is_some_and(|c| c.handed) {
+            self.looked.remove(id);
+        }
         self.look(id, now);
         let proposal = self.concept(id).map(|c| c.propose(typed)).ok_or("The job disappeared.")?;
         let plan_id = format!("p-{}", secrets::token()?.get(..PLAN_ID_HEX).unwrap_or_default());
@@ -502,12 +623,12 @@ impl Lifecycle {
         if (planned.by == Actor::Boot) != (by == Actor::Boot) {
             return Err("Only wickd at boot runs its own plans, and only its own.".into());
         }
-        if let Actor::Agent(scope) = by {
+        if let Actor::Agent(scope, _) = by {
             if scope < Scope::Apply {
                 return Err("This MCP token may not apply plans (its scope is read or plan).".into());
             }
-            if !planned.by.is_agent() {
-                return Err("An agent may only apply plans it proposed itself.".into());
+            if !by.same_token_as(planned.by) {
+                return Err("An agent may only apply plans its own token proposed.".into());
             }
             if let Some(ended) = self.agent_last_change {
                 let ready = ended + self.rules.agent_pause;
@@ -570,7 +691,7 @@ impl Lifecycle {
         self.looked.clear();
         let machine = self.machine.as_ref();
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            applier::apply(machine, &mut self.journal, &self.pending, plan_id, &way, planned.proposal.plan())
+            applier::apply(machine, &self.journal, &self.pending, plan_id, &way, planned.proposal.plan())
         }));
         match ran {
             Ok(Ok(applied)) => {
@@ -595,7 +716,7 @@ impl Lifecycle {
                 let _ = self.journal.note(plan_id, "the apply stopped on an internal error (a panic); undoing from the record");
                 let recovery = applier::recover(
                     self.machine.as_ref(),
-                    &mut self.journal,
+                    &self.journal,
                     &self.pending,
                     &registry::find_way,
                     "the apply stopped on an internal error",
@@ -617,8 +738,10 @@ impl Lifecycle {
     /// it applied itself.
     pub fn keep(&mut self, by: Actor, now: Duration) -> Result<String, String> {
         let flight = self.in_flight.as_ref().ok_or("There is no change waiting to be kept.")?;
-        if by.is_agent() && !(flight.by.is_agent() && flight.impact == Impact::Low) {
-            return Err("Only the owner can keep this change, on the page: it is high impact, or the agent did not apply it.".into());
+        if by.is_agent() && !(by.same_token_as(flight.by) && flight.impact == Impact::Low) {
+            return Err(
+                "Only the owner can keep this change, on the page: it is high impact, or this agent's token did not apply it.".into()
+            );
         }
         if by == Actor::Clock && flight.by != Actor::Clock {
             return Err("A schedule may keep only the change it applied itself.".into());
@@ -737,7 +860,7 @@ impl Lifecycle {
     fn keep_failed(&mut self, flight: InFlight, why: &str) -> String {
         let _ = self.journal.note(flight.applied.plan(), &format!("could not be kept: {why}"));
         let report =
-            applier::undo(self.machine.as_ref(), &mut self.journal, &self.pending, flight.applied, &format!("it could not be kept: {why}"));
+            applier::undo(self.machine.as_ref(), &self.journal, &self.pending, flight.applied, &format!("it could not be kept: {why}"));
         self.looked.clear();
         let back = if report.complete() {
             "The change was undone instead, so the machine and its settings agree.".to_string()
@@ -750,9 +873,9 @@ impl Lifecycle {
     /// Undo the change in flight now. The owner may undo any change; an
     /// agent only one it applied itself.
     pub fn undo(&mut self, by: Actor, now: Duration) -> Result<String, String> {
-        if let (Actor::Agent(_), Some(flight)) = (by, &self.in_flight) {
-            if !flight.by.is_agent() {
-                return Err("An agent may undo only a change it applied itself; this one is the owner's.".into());
+        if let (Actor::Agent(..), Some(flight)) = (by, &self.in_flight) {
+            if !by.same_token_as(flight.by) {
+                return Err("An agent may undo only a change its own token applied; this one is not.".into());
             }
         }
         match self.keeper.handle(Event::Undo { who: by.says() })? {
@@ -776,7 +899,7 @@ impl Lifecycle {
         if flight.by.is_agent() {
             self.agent_last_change = Some(now);
         }
-        let report = applier::undo(self.machine.as_ref(), &mut self.journal, &self.pending, flight.applied, &why.says());
+        let report = applier::undo(self.machine.as_ref(), &self.journal, &self.pending, flight.applied, &why.says());
         let _ = self.keeper.handle(Event::Undone);
         self.looked.clear();
         if report.complete() {
@@ -841,7 +964,7 @@ mod tests {
     const LIMIT: usize = 4 * 1024 * 1024;
 
     /// An agent whose token may apply.
-    const AGENT: Actor = Actor::Agent(Scope::Apply);
+    const AGENT: Actor = Actor::Agent(Scope::Apply, TokenName::new("desk-agent"));
 
     struct Test {
         life: Lifecycle,
@@ -1067,10 +1190,34 @@ mod tests {
         let mut t = start("undo", Mode::Apply, Simulated::new());
         let plan = propose_channel(&mut t, Actor::Owner);
         assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
-        assert!(t.life.undo(AGENT, secs(3)).is_err_and(|e| e.contains("only a change it applied itself")));
+        assert!(t.life.undo(AGENT, secs(3)).is_err_and(|e| e.contains("only a change its own token applied")));
         assert!(t.life.in_flight(secs(3)).is_some(), "the owner's change is untouched");
         assert!(t.life.undo(Actor::Owner, secs(4)).is_ok_and(|s| s.starts_with("Undone")));
         assert!(t.life.recent(50).join("\n").contains("undo, because the owner asked to undo it"));
+    }
+
+    #[test]
+    fn a_plan_belongs_to_the_token_that_proposed_it() {
+        let other = Actor::Agent(Scope::Apply, TokenName::new("other-agent"));
+        let mut t = start("token-bound", Mode::Apply, dnsmasq_board());
+        let plan = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.50 tablet", 1);
+        let refused = t.life.apply(&plan, other, secs(2));
+        assert!(refused.is_err_and(|e| e.contains("its own token proposed")), "another token cannot apply it");
+        assert!(matches!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::Applied { .. })), "its own token can");
+        assert!(t.life.keep(other, secs(3)).is_err_and(|e| e.contains("this agent's token did not apply it")));
+        assert!(t.life.undo(other, secs(3)).is_err_and(|e| e.contains("its own token applied")));
+        assert!(t.life.keep(AGENT, secs(3)).is_ok(), "the token that applied it keeps it");
+    }
+
+    #[test]
+    fn a_look_made_outside_the_lock_is_used_by_the_next_page_without_running_anything() {
+        let mut t = start("look-outside", Mode::Observe, Simulated::new());
+        let Some(order) = t.life.order_look("wireless-network", secs(1)) else { panic!("a look is needed") };
+        let looked = order.run();
+        t.life.take_look(looked, secs(1));
+        assert!(t.life.order_look("wireless-network", secs(1)).is_none(), "the handed look is waiting to be used");
+        assert!(t.life.screen_with("wireless-network", secs(50), None).is_some(), "the page uses it, whatever its age");
+        assert!(t.life.order_look("wireless-network", secs(50)).is_some(), "and once used, a new page looks again");
     }
 
     #[test]

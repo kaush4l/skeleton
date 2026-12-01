@@ -27,6 +27,17 @@ use wick_core::{Answer, Command, Look, Parameter, Thing, WayAbout};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
+/// The folder of wickd's settings (`wickd.json`, one file per job) on the
+/// router. Jobs that keep or read files there (backup, admin access) name
+/// it from here; on the real machine wickd uses no other settings folder
+/// (docs/judging CD-02), so the jobs and the server never disagree.
+pub const SETTINGS_FOLDER: &str = "/etc/wick";
+
+/// The folder of wickd's state (journal, undo record, backups, health
+/// results, the timetable) on the router; the same rule as
+/// [`SETTINGS_FOLDER`].
+pub const STATE_FOLDER: &str = "/var/lib/wick";
+
 /// The most text one command output or one file may hold. More is refused
 /// rather than read, so no answer can fill the router's memory.
 pub const ANSWER_LIMIT: Parameter = Parameter {
@@ -68,6 +79,15 @@ pub trait Machine: Send + Sync {
     /// Is this thing installed? Used once at start to mark ways whose needs
     /// are missing.
     fn has(&self, thing: &Thing) -> bool;
+
+    /// Can only its owner read this file (mode 0600 or tighter), for the way
+    /// `asking`, if it declared the file? `None` when the machine cannot tell
+    /// (no such file, not declared, or a simulated machine). The applier
+    /// uses it to put a file back as private as it was (WB2-06).
+    fn is_private(&self, asking: &WayAbout, path: &str) -> Option<bool> {
+        let _ = (asking, path);
+        None
+    }
 }
 
 /// The first check every adapter makes before answering a look.

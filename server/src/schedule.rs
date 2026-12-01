@@ -27,14 +27,19 @@
 //!
 //! What "the same plan" means: a line's plan cannot be exactly the same
 //! each time (the end of a window runs when the start's change is in
-//! place), so the approval holds the **commands** (program and arguments,
-//! or which file is written) of the start's and the end's plans and their
-//! undo, and the highest impact. A plan at run time that would run any other
-//! command, or rate higher, is not run: the machine changed since the owner
-//! looked (another way, another file), and the owner is told.
+//! place), so the approval holds the **commands** of the start's and the
+//! end's plans and their undo (program and arguments; or which file is
+//! written **and a hash of exactly what is written**, docs/judging WB2-14),
+//! and the highest impact. A plan at run time that would run any other
+//! command, write anything else into a file, or rate higher, is not run:
+//! the machine or the settings changed since the owner looked, and the
+//! owner is told. Approvals kept before file contents were bound hold no
+//! hash, so their lines do not run until the owner keeps the timetable
+//! again.
 
 use std::time::Duration;
 
+use blake2::{Blake2b256, Digest};
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Answer, ColumnName, Command, Impact, Look, Node, Proposal, Status};
 use wick_router::jobs::schedules::{self, systemd_timers, wickd_clock, Edge, Entry};
@@ -97,13 +102,23 @@ impl Approval {
 }
 
 /// A command as an approval compares it: the program and its arguments
-/// (secrets hidden), or the file written or removed (not its content).
+/// (secrets hidden), the file removed, or the file written with a hash of
+/// its new content (never the content itself, which may hold a secret).
 fn shape_of(command: &Command) -> String {
     match command {
         Command::Run { .. } => command.shown(),
-        Command::WriteFile { path, .. } => format!("write {path}"),
+        Command::WriteFile { path, content, .. } => format!("write {path} (content {})", content_hash(content)),
         Command::RemoveFile { path } => format!("remove {path}"),
     }
+}
+
+/// How many hex digits of the content's hash an approval keeps (128 bits).
+const CONTENT_HASH_HEX: usize = 32;
+
+/// BLAKE2b-256 of a file's content, cut to [`CONTENT_HASH_HEX`] digits.
+fn content_hash(content: &str) -> String {
+    let digest = Blake2b256::digest(content.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect::<String>().chars().take(CONTENT_HASH_HEX).collect()
 }
 
 fn shape(proposal: &Proposal) -> Shape {
@@ -387,22 +402,39 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_that_uses_the_approved_commands_fits() {
-        let approved = approval(&["write /etc/hostapd/wlp3s0.conf", "systemctl restart hostapd@wlp3s0.service"], true);
-        let now = proposal(vec![
-            Command::write_file("/etc/hostapd/wlp3s0.conf", "different content each time"),
-            Command::program("systemctl", &["restart", "hostapd@wlp3s0.service"]),
-        ]);
-        assert_eq!(fits(&approved, &now), Ok(()));
+    fn a_plan_that_uses_the_approved_commands_and_contents_fits() {
+        let write = Command::write_file("/etc/hostapd/wlp3s0.conf", "ignore_broadcast_ssid=1\n");
+        let restart = Command::program("systemctl", &["restart", "hostapd@wlp3s0.service"]);
+        let approved_shape = shape(&proposal(vec![write.clone(), restart.clone()]));
+        let refs: Vec<&str> = approved_shape.commands.iter().map(String::as_str).collect();
+        let approved = approval(&refs, true);
+        assert_eq!(fits(&approved, &proposal(vec![write, restart])), Ok(()));
+    }
+
+    #[test]
+    fn a_plan_that_writes_other_content_into_an_approved_file_does_not_run() {
+        let write = |content: &str| Command::write_file("/etc/hostapd/wlp3s0.conf", content);
+        let approved_shape = shape(&proposal(vec![write("ignore_broadcast_ssid=1\n")]));
+        let refs: Vec<&str> = approved_shape.commands.iter().map(String::as_str).collect();
+        let approved = approval(&refs, true);
+        let now = proposal(vec![write("ignore_broadcast_ssid=1\nwpa=0\n")]);
+        assert!(fits(&approved, &now).is_err_and(|e| e.contains("write /etc/hostapd/wlp3s0.conf (content")), "same file, other content");
+        let shown = approved_shape.commands.join(" ");
+        assert!(!shown.contains("ignore_broadcast_ssid"), "an approval keeps a hash, never the content");
+    }
+
+    #[test]
+    fn an_approval_kept_before_contents_were_bound_runs_nothing_that_writes_a_file() {
+        let old = approval(&["write /etc/hostapd/wlp3s0.conf"], true);
+        let now = proposal(vec![Command::write_file("/etc/hostapd/wlp3s0.conf", "x")]);
+        assert!(fits(&old, &now).is_err());
     }
 
     #[test]
     fn a_plan_with_a_command_nobody_approved_does_not_run() {
-        let approved = approval(&["write /etc/hostapd/wlp3s0.conf"], true);
-        let now = proposal(vec![
-            Command::write_file("/etc/hostapd/wlp3s0.conf", "x"),
-            Command::program("systemctl", &["restart", "hostapd@wlp3s0.service"]),
-        ]);
+        let write = Command::write_file("/etc/hostapd/wlp3s0.conf", "x");
+        let approved = approval(&[shape_of(&write).as_str()], true);
+        let now = proposal(vec![write, Command::program("systemctl", &["restart", "hostapd@wlp3s0.service"])]);
         assert!(
             fits(&approved, &now).is_err_and(|e| e.contains("systemctl restart hostapd@wlp3s0.service") && e.contains("machine changed"))
         );

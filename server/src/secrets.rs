@@ -9,9 +9,12 @@
 //!   cannot reveal how much of a guess was right.
 //! - **Passwords and the MCP token are stored only as Argon2id hashes**
 //!   (the PHC string `$argon2id$v=19$m=...`), never as themselves.
-//! - **The journal's chain**: [`chain`] hashes the previous line's hash and
-//!   one line's text with BLAKE2b-256 (RFC 7693), so an edited or removed
-//!   journal line shows (docs/standard.md E-10).
+//! - **The journal's chain**: [`keyed_chain`] hashes the previous line's
+//!   hash and one line's text with BLAKE2b-256 in its keyed mode (RFC 7693,
+//!   section 2.5), with a 256-bit key kept owner-only in the state folder
+//!   ([`journal_key`]), so an edited or removed journal line shows
+//!   (docs/standard.md E-10), and someone who can edit a copy of the
+//!   journal but never read the key cannot make hashes that fit.
 //! - **Typing a password**: [`ask`] turns the terminal's echo off with the
 //!   system's `stty` program (run with its argument list, never a shell)
 //!   and back on afterwards, so the password is not shown or kept in the
@@ -19,12 +22,18 @@
 
 use std::fs::File;
 use std::io::{BufRead, Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
-use blake2::{Blake2b256, Digest};
+use blake2::digest::consts::U32;
+use blake2::digest::{FixedOutput, KeyInit};
+use blake2::{Blake2b256, Blake2bMac, Digest};
 use subtle::ConstantTimeEq;
+use wick_router::files::{read_own, write_private};
+use wick_router::journal::Chain;
 
 /// `count` random bytes from the operating system.
 pub fn random_bytes(count: usize) -> Result<Vec<u8>, String> {
@@ -59,6 +68,53 @@ pub fn chain(previous: &str, text: &str) -> String {
     hash.update(b"\n");
     hash.update(text.as_bytes());
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// How many bytes the journal's key holds (256 bits).
+const JOURNAL_KEY_BYTES: usize = 32;
+
+/// The journal's key, from `<state>/journal.key` (64 hex characters,
+/// owner-only), made from the operating system's random source the first
+/// time. The flag says it was made just now.
+pub fn journal_key(state: &Path) -> Result<([u8; JOURNAL_KEY_BYTES], bool), String> {
+    let path = state.join("journal.key");
+    if let Some(text) = read_own(&path, 1024)? {
+        let key =
+            from_hex(text.trim()).ok_or_else(|| format!("{} is not 64 hex characters; remove it to make a new key.", path.display()))?;
+        return Ok((key, false));
+    }
+    let mut key = [0u8; JOURNAL_KEY_BYTES];
+    key.copy_from_slice(&random_bytes(JOURNAL_KEY_BYTES)?);
+    write_private(&path, &(key.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n"))?;
+    Ok((key, true))
+}
+
+/// 64 hex characters as 32 bytes.
+fn from_hex(text: &str) -> Option<[u8; JOURNAL_KEY_BYTES]> {
+    if text.len() != JOURNAL_KEY_BYTES * 2 {
+        return None;
+    }
+    let mut key = [0u8; JOURNAL_KEY_BYTES];
+    for (index, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(text.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    Some(key)
+}
+
+/// The journal's chain keyed with `key`: BLAKE2b-256 in its keyed mode of
+/// the previous head, a line break and this line's text, as 64 lower-case
+/// hex digits.
+pub fn keyed_chain(key: [u8; JOURNAL_KEY_BYTES]) -> Chain {
+    Arc::new(move |previous: &str, text: &str| match Blake2bMac::<U32>::new_from_slice(&key) {
+        Ok(mut mac) => {
+            blake2::digest::Update::update(&mut mac, previous.as_bytes());
+            blake2::digest::Update::update(&mut mac, b"\n");
+            blake2::digest::Update::update(&mut mac, text.as_bytes());
+            mac.finalize_fixed().iter().map(|b| format!("{b:02x}")).collect()
+        }
+        // A 32-byte key always fits BLAKE2b (up to 64 bytes); never reached.
+        Err(_) => chain(previous, text),
+    })
 }
 
 /// Do two secrets match? Every byte is compared, whatever the first
@@ -183,6 +239,30 @@ mod tests {
         assert_eq!(chain("a", "b").len(), 64);
         assert_ne!(chain("a", "b"), chain("a", "c"));
         assert_ne!(chain("ab", ""), chain("a", "b"), "the head and the text cannot be shifted into each other");
+    }
+
+    #[test]
+    fn the_keyed_chain_needs_the_key() {
+        let one = keyed_chain([1; 32]);
+        let two = keyed_chain([2; 32]);
+        assert_eq!(one("a", "b").len(), 64);
+        assert_eq!(one("a", "b"), keyed_chain([1; 32])("a", "b"), "the same key gives the same hash");
+        assert_ne!(one("a", "b"), two("a", "b"), "another key gives another hash");
+        assert_ne!(one("a", "b"), chain("a", "b"), "and the unkeyed hash is different too");
+    }
+
+    #[test]
+    fn the_journal_key_is_made_once_and_kept_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("wickd-journal-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let first = journal_key(&folder);
+        assert!(first.as_ref().is_ok_and(|(_, made)| *made));
+        let again = journal_key(&folder);
+        assert_eq!(again, first.map(|(key, _)| (key, false)), "the second time it is read, not made");
+        let mode = std::fs::metadata(folder.join("journal.key")).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
+        assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

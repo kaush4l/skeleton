@@ -8,6 +8,9 @@
 //!                                     make a new named MCP token (shown once)
 //! wickd apply-kept [--settings DIR] [--machine linux|simulated] [--mode observe|apply]
 //!                                     put back, once at boot, what the owner kept
+//! wickd helper [--settings DIR] [--socket PATH] [--group NAME] [--state DIR]
+//!                                     the root helper: runs what the ways declared,
+//!                                     for wickd, over a Unix socket (helper.rs)
 //! wickd --help
 //! ```
 //!
@@ -38,6 +41,8 @@ pub enum Command {
     },
     /// Put back what the owner kept, once at boot, then exit (`boot.rs`).
     ApplyKept(Serve),
+    /// Serve as the root helper (`helper.rs`).
+    Helper(crate::helper::Options),
     Help,
 }
 
@@ -81,6 +86,13 @@ wickd: router software you can read.
       wipes (firewall tables, queues, road rules...), plan from the settings
       the owner kept and apply what differs, journaled; then exit. Only in
       apply mode, only kept settings; wick-apply-kept.service runs it.
+
+  wickd helper [--settings DIR] [--socket PATH] [--group NAME] [--state DIR]
+      The root helper (run as root, by wick-helper.service): listen on PATH
+      (default /run/wick/helper.sock, mode 0660, group NAME, default wick)
+      and run, for wickd, only the programs and files the ways declare,
+      journaled in DIR (default /var/lib/wick-helper). wickd uses it when
+      wickd.json says \"helper\": \"/run/wick/helper.sock\".
 ";
 
 /// Read the arguments (without the program name).
@@ -88,6 +100,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut words = args.iter().peekable();
     let sub = match words.peek().map(|w| w.as_str()) {
         Some("password") | Some("token") | Some("apply-kept") => words.next().cloned(),
+        Some("helper") => {
+            words.next();
+            return helper(words.cloned().collect());
+        }
         Some("--help") | Some("-h") | Some("help") => return Ok(Command::Help),
         _ => None,
     };
@@ -135,6 +151,23 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     })
 }
 
+/// `wickd helper`'s flags.
+fn helper(words: Vec<String>) -> Result<Command, String> {
+    let mut options = crate::helper::Options::default();
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        let mut value = |name: &str| words.next().ok_or_else(|| format!("{name} needs a value after it."));
+        match word.as_str() {
+            "--settings" => options.settings = PathBuf::from(value("--settings")?),
+            "--socket" => options.socket = PathBuf::from(value("--socket")?),
+            "--group" => options.group = value("--group")?,
+            "--state" => options.state = PathBuf::from(value("--state")?),
+            other => return Err(format!("I do not know \"{other}\" for wickd helper. Try wickd --help.")),
+        }
+    }
+    Ok(Command::Helper(options))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +192,14 @@ mod tests {
         let Ok(Command::ApplyKept(boot)) = parsed else { panic!("{parsed:?}") };
         assert_eq!((boot.machine, boot.mode.as_deref()), (MachineKind::Simulated, Some("apply")));
         assert!(parse(&words("apply-kept --listen 127.0.0.1:1")).is_err(), "it serves nothing");
+    }
+
+    #[test]
+    fn the_helper_takes_its_socket_group_and_state() {
+        let parsed = parse(&words("helper --socket /run/wick/h.sock --group wick --state /var/lib/wick-helper"));
+        let Ok(Command::Helper(options)) = parsed else { panic!("{parsed:?}") };
+        assert_eq!((options.socket.to_str(), options.group.as_str()), (Some("/run/wick/h.sock"), "wick"));
+        assert!(parse(&words("helper --listen 127.0.0.1:1")).is_err(), "it serves no pages");
     }
 
     #[test]

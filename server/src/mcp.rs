@@ -46,7 +46,7 @@ use wick_core::{Answer, Command};
 
 use crate::config::Scope;
 use crate::guard::Visitor;
-use crate::lifecycle::{Actor, Outcome};
+use crate::lifecycle::{Actor, Outcome, TokenName};
 use crate::text::{clean, render};
 use crate::Wick;
 
@@ -114,7 +114,7 @@ pub async fn endpoint(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes)
             return reply(status, body);
         }
     };
-    let keep_seconds = wick.life().keep_seconds();
+    let keep_seconds = wick.parameter(&wick_core::KEEP_WINDOW).unsigned_abs();
     // Which token is asking, and what it may do: the guard decided.
     let (token, scope) = match req.extensions().get::<Visitor>() {
         Some(Visitor::Agent { token, scope }) => (token.clone(), *scope),
@@ -374,14 +374,14 @@ async fn call(
     let named = what_it_names(params);
     let note = |outcome: &str| format!("agent (token {token}, {source}) called {name} ({named}): {outcome}");
     let Some(needed) = scope_needed(&name) else {
-        wick.life().note(&note("refused: there is no such tool"));
+        wick.note(&note("refused: there is no such tool"));
         return Err((-32602, format!("There is no tool called \"{name}\".")));
     };
     if scope < needed {
-        wick.life().note(&note("refused: the token's scope does not allow it"));
+        wick.note(&note("refused: the token's scope does not allow it"));
         return Ok(refused("This MCP token's scope does not allow that tool (the owner sets it on the Admin access page)."));
     }
-    let agent = Actor::Agent(scope);
+    let agent = Actor::Agent(scope, TokenName::new(token));
     let result = match name.as_str() {
         "look" => match args::<LookArgs>(params) {
             Ok(a) => Ok(look(wick, a.job).await),
@@ -403,7 +403,7 @@ async fn call(
     let value = match result {
         Ok(value) => value,
         Err((code, says, detail)) => {
-            wick.life().note(&note(&format!("refused: {detail}")));
+            wick.note(&note(&format!("refused: {detail}")));
             return Err((code, says));
         }
     };
@@ -412,13 +412,16 @@ async fn call(
     } else {
         "done".to_string()
     };
-    wick.life().note(&note(&outcome));
+    wick.note(&note(&outcome));
     Ok(value)
 }
 
 async fn look(wick: &web::Data<Wick>, job: Option<String>) -> Value {
     let shared = wick.clone();
     let seen = web::block(move || {
+        if let Some(id) = &job {
+            shared.look_first(id);
+        }
         let now = shared.now();
         let mut life = shared.life();
         let Some(id) = job else {
@@ -469,6 +472,7 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
     }
     let shared = wick.clone();
     let made = web::block(move || {
+        shared.look_first(&args.job);
         let now = shared.now();
         let mut life = shared.life();
         let plan_id = match life.propose(&args.job, &typed, agent, now) {

@@ -30,14 +30,29 @@
 //! Then every response, refusals included, gets the browser-hardening
 //! headers ([`harden`]).
 //!
+//! **Over TLS** (`tls.rs`; wickd serves over TLS or not at all, decided
+//! once at start, [`serve_over_tls`]): the Origin must be `https://`, the
+//! session cookie is `__Host-wick_session` and the login cookie
+//! `__Secure-wick_login`, both `Secure` (a browser then never sends them
+//! over plain HTTP, and no page on another name can set them), and every
+//! answer carries `Strict-Transport-Security`.
+//!
 //! **How often** (docs/standard.md C-06, D-13, L-02). One device must never
 //! be able to lock out the owner or the owner's agent:
 //!
+//! - **Who may connect at all** ([`Peers`], docs/judging WB2-02): only
+//!   loopback, the home networks wickd listens on, and Tailscale's
+//!   addresses when wickd listens on Tailscale. Linux accepts a packet for
+//!   a home address on any interface, so a host on the uplink could route
+//!   one to the admin page; its connection is closed as it opens (the
+//!   gatekeeper's firewall table is the first lock, this is the second).
 //! - **Connections**: each address may hold a few connections at once
 //!   ([`Slots`]); more are closed as they open, so one device cannot use up
-//!   every connection. A connection that does not send a whole request
-//!   quickly is closed by the server (the `request_timeout_seconds`
-//!   parameter).
+//!   every connection. A connection that does not send its first line and
+//!   headers quickly is closed by the server (the
+//!   `request_timeout_seconds` parameter), and a request whose body does
+//!   not arrive whole within `body_timeout_seconds` is refused with 408
+//!   (docs/judging WB2-08), so a slow sender cannot hold a slot for long.
 //! - **Passwords** ([`Guard::login`]): each attempt is counted *before* its
 //!   password is hashed, under one lock, so many attempts at once cannot slip
 //!   past the count. After a few wrong ones an address pauses (an IPv6
@@ -50,17 +65,24 @@
 //!   the minute is over, so nobody locks the owner out for good.
 //! - **The agent's token** ([`Guard::check_token`]): every request to
 //!   `/mcp` or the API counts against its own address; only requests that
-//!   carry the right token count against the token's own budget, so a
-//!   stranger's flood cannot use up the agent's calls. A token that does not
-//!   even look like one is refused without hashing, and an address that
-//!   sends wrong tokens pauses like a password guesser. The token is checked
-//!   off the web server's thread.
+//!   carry the right token count against that token's own budget (one
+//!   budget per token), so a stranger's flood cannot use up an agent's
+//!   calls. A token that does not even look like one is refused without
+//!   hashing, and an address that sends wrong tokens pauses like a password
+//!   guesser; while it pauses, a token that starts with a known token's
+//!   first characters is still checked, so an agent sharing the address
+//!   with a guesser keeps working (the other 224 bits cannot be guessed).
+//!   The token is checked off the web server's thread.
+//! - **`localhost`** is a name only this machine should use: a request
+//!   naming it is accepted only from a loopback address.
 //!
-//! A pause or a flood is written to the journal once, not once per request.
+//! A pause or a flood is written to the journal once, not once per request,
+//! whatever started it (a wrong token, or one not shaped like a token).
 
 use std::any::Any;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -70,6 +92,7 @@ use actix_web::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse};
+use wick_router::journal::{Journal, NO_PLAN};
 
 use crate::config::{Scope, TokenEntry};
 use crate::secrets;
@@ -80,6 +103,24 @@ pub const SOURCE: &str = file!();
 
 pub const SESSION_COOKIE: &str = "wick_session";
 pub const LOGIN_COOKIE: &str = "wick_login";
+
+/// wickd serves over TLS (set once at start, before any request).
+static OVER_TLS: AtomicBool = AtomicBool::new(false);
+
+/// From now on every listener speaks TLS: cookies become `Secure` with the
+/// `__Host-` or `__Secure-` prefix, Origins are `https://`, and HSTS is
+/// sent. Called once at start, before the web server runs.
+pub fn serve_over_tls() {
+    OVER_TLS.store(true, Ordering::SeqCst);
+}
+
+fn over_tls() -> bool {
+    OVER_TLS.load(Ordering::SeqCst)
+}
+
+/// How long a browser remembers to use HTTPS only (HSTS), in seconds: one
+/// year, the usual value.
+const HSTS_SECONDS: u32 = 31_536_000;
 
 /// The longest a session cookie, a CSRF token or a bearer token may be.
 const LONGEST_TOKEN: usize = 128;
@@ -217,6 +258,10 @@ const TOO_MANY_FOR_TOKEN: Refusal =
     Refusal::Plain(StatusCode::TOO_MANY_REQUESTS, "Too many requests with this token this minute; wait and try again.");
 const WRONG_TOKENS: Refusal =
     Refusal::Plain(StatusCode::TOO_MANY_REQUESTS, "Too many wrong tokens from this address; it pauses before trying again.");
+const BODY_TOO_SLOW: Refusal =
+    Refusal::Plain(StatusCode::REQUEST_TIMEOUT, "The request's body did not arrive in time (body_timeout_seconds).");
+const BODY_TOO_BIG: Refusal = Refusal::Plain(StatusCode::PAYLOAD_TOO_LARGE, "The request is larger than wickd reads (request_limit_kib).");
+const BODY_BROKEN: Refusal = Refusal::Plain(StatusCode::BAD_REQUEST, "The request's body could not be read.");
 
 /// The guard's limits, from the server parameters.
 #[derive(Clone, Debug)]
@@ -231,6 +276,10 @@ pub struct Limits {
     pub longest_pause: Duration,
     pub attempts_per_minute: u32,
     pub mcp_per_minute: u32,
+    /// How long a request's body may take to arrive, once its head has.
+    pub body_time: Duration,
+    /// The most bytes a request's body may hold.
+    pub body_most: usize,
 }
 
 struct Session {
@@ -304,6 +353,8 @@ struct Guesses {
 
 pub struct Guard {
     hosts: Vec<String>,
+    /// Requests come over TLS: Origins are `https://`.
+    tls: bool,
     password_hash: Mutex<Option<String>>,
     tokens: Mutex<Vec<Token>>,
     dev: bool,
@@ -314,10 +365,67 @@ pub struct Guard {
     wrong_tokens: Mutex<Guesses>,
     /// Agent requests per address this minute.
     per_address: Mutex<HashMap<IpAddr, Window>>,
-    /// Requests with the right token this minute.
-    per_token: Mutex<Window>,
+    /// Requests with the right token this minute, per token name.
+    per_token: Mutex<HashMap<String, Window>>,
     /// Held while an Argon2 hash runs: one at a time (each takes 19 MiB).
     hashing: Mutex<()>,
+    /// Where pauses are written (none in tests).
+    journal: Option<Journal>,
+}
+
+/// Which addresses may connect at all (docs/judging WB2-02): loopback,
+/// the networks of the home addresses wickd listens on, and Tailscale's
+/// ranges when wickd listens on a Tailscale address.
+#[derive(Clone, Debug, Default)]
+pub struct Peers {
+    /// Each home listen address with its prefix length (`10.77.0.1/24`).
+    home: Vec<(IpAddr, u8)>,
+    tailscale: bool,
+}
+
+/// Tailscale's IPv4 range (RFC 6598 shared space, 100.64.0.0/10) and its
+/// IPv6 range (fd7a:115c:a1e0::/48).
+const TAILSCALE_V4: (IpAddr, u8) = (IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 0)), 10);
+const TAILSCALE_V6: (IpAddr, u8) = (IpAddr::V6(Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0)), 48);
+
+impl Peers {
+    /// `home`: the home listen addresses with their prefix lengths;
+    /// `tailscale`: wickd listens on a Tailscale address.
+    pub fn new(home: Vec<(IpAddr, u8)>, tailscale: bool) -> Peers {
+        Peers { home, tailscale }
+    }
+
+    /// May this address connect?
+    pub fn allows(&self, peer: IpAddr) -> bool {
+        let peer = match peer {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(peer, IpAddr::V4),
+            v4 => v4,
+        };
+        peer.is_loopback()
+            || self.home.iter().any(|&(network, length)| inside(peer, network, length))
+            || (self.tailscale && is_tailscale(peer))
+    }
+}
+
+/// Is this one of Tailscale's addresses (100.64.0.0/10 or
+/// fd7a:115c:a1e0::/48)?
+pub fn is_tailscale(address: IpAddr) -> bool {
+    [TAILSCALE_V4, TAILSCALE_V6].iter().any(|&(network, length)| inside(address, network, length))
+}
+
+/// Is `address` inside `network/length`? (Both of one family.)
+fn inside(address: IpAddr, network: IpAddr, length: u8) -> bool {
+    match (address, network) {
+        (IpAddr::V4(a), IpAddr::V4(n)) => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(length.min(32))).unwrap_or(0);
+            u32::from(a) & mask == u32::from(n) & mask
+        }
+        (IpAddr::V6(a), IpAddr::V6(n)) => {
+            let mask = u128::MAX.checked_shl(128 - u32::from(length.min(128))).unwrap_or(0);
+            u128::from(a) & mask == u128::from(n) & mask
+        }
+        _ => false,
+    }
 }
 
 /// An address as the limits count it: IPv4 as itself, IPv6 by its /64 (one
@@ -358,6 +466,7 @@ impl Guard {
         let guesses = || Mutex::new(Guesses { by_source: HashMap::new(), all: Window::new() });
         Ok(Guard {
             hosts,
+            tls: false,
             password_hash: Mutex::new(password_hash),
             tokens: Mutex::new(tokens),
             dev,
@@ -367,13 +476,38 @@ impl Guard {
             passwords: guesses(),
             wrong_tokens: guesses(),
             per_address: Mutex::new(HashMap::new()),
-            per_token: Mutex::new(Window::new()),
+            per_token: Mutex::new(HashMap::new()),
             hashing: Mutex::new(()),
+            journal: None,
         })
+    }
+
+    /// Requests come over TLS (an Origin must then be `https://`).
+    pub fn over_tls(mut self, tls: bool) -> Guard {
+        self.tls = tls;
+        self
+    }
+
+    /// Write pauses to this journal.
+    pub fn with_journal(mut self, journal: Journal) -> Guard {
+        self.journal = Some(journal);
+        self
+    }
+
+    /// Write one line about a pause or a flood.
+    fn tell(&self, what: &str) {
+        if let Some(journal) = &self.journal {
+            let _ = journal.note(NO_PLAN, what);
+        }
     }
 
     pub fn dev(&self) -> bool {
         self.dev
+    }
+
+    /// How long a body may take, and how big it may be.
+    pub fn body_limits(&self) -> (Duration, usize) {
+        (self.limits.body_time, self.limits.body_most)
     }
 
     pub fn has_password(&self) -> bool {
@@ -424,9 +558,13 @@ impl Guard {
         if !self.hosts.contains(&host) || authority.is_some_and(|a| !self.hosts.contains(&a.to_lowercase())) {
             return Err(FOREIGN_HOST);
         }
+        if host.starts_with("localhost:") && !source.is_loopback() {
+            return Err(FOREIGN_HOST);
+        }
         if let Some(origin) = headers.get(header::ORIGIN) {
             let origin = origin.to_str().unwrap_or_default().to_lowercase();
-            if origin != format!("http://{host}") {
+            let scheme = if self.tls { "https" } else { "http" };
+            if origin != format!("{scheme}://{host}") {
                 return Err(FOREIGN_SITE);
             }
         }
@@ -462,7 +600,7 @@ impl Guard {
         if self.dev {
             return Some(Visitor::Owner { session: "dev".into(), csrf: self.dev_csrf.clone() });
         }
-        let id = cookie(headers, SESSION_COOKIE)?;
+        let id = cookie_for(self.tls, headers, SESSION_COOKIE)?;
         let mut sessions = lock(&self.sessions);
         let session = sessions.get_mut(&id)?;
         let now = Instant::now();
@@ -493,7 +631,8 @@ impl Guard {
         if self.dev {
             return Ok(Admit::Visitor(Visitor::Agent { token: "dev".into(), scope: Scope::Apply }));
         }
-        if self.paused(&self.wrong_tokens, key).is_some() {
+        let given = bearer(headers)?;
+        if self.paused(&self.wrong_tokens, key).is_some() && !self.names_a_known_token(given.unwrap_or_default()) {
             return Err(WRONG_TOKENS);
         }
         if lock(&self.tokens).is_empty() {
@@ -501,21 +640,21 @@ impl Guard {
                 "No MCP token is set on this router. Make one on the Admin access page, or run `wickd token` on the router.",
             ));
         }
-        let values: Vec<&HeaderValue> = headers.get_all(header::AUTHORIZATION).collect();
-        let given = match values.as_slice() {
-            [one] => one.to_str().unwrap_or_default(),
-            [] => "",
-            _ => return Err(Refusal::Plain(StatusCode::BAD_REQUEST, "Send one Authorization header, not several.")),
-        };
-        // The scheme's name is case-insensitive (RFC 9110, section 11.1).
-        let token = given.split_once(' ').filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")).map(|(_, t)| t.trim());
-        match token {
+        match given {
             Some(token) if secrets::looks_like_token(token) => Ok(Admit::Token(token.to_string())),
             _ => {
-                let _ = self.count_wrong(&self.wrong_tokens, key);
+                if self.count_wrong(&self.wrong_tokens, key) {
+                    self.tell(&format!("wrong MCP tokens from {source}: it pauses before trying again"));
+                }
                 Err(Refusal::Unauthorised("The MCP token is missing or wrong."))
             }
         }
+    }
+
+    /// Does this start with a known token's first characters? Such a token
+    /// is checked even while its address pauses (see the file header).
+    fn names_a_known_token(&self, token: &str) -> bool {
+        secrets::looks_like_token(token) && lock(&self.tokens).iter().any(|t| !t.id.is_empty() && token.starts_with(&t.id))
     }
 
     /// The slow part of an agent's check, off the web server's thread: the
@@ -543,7 +682,8 @@ impl Guard {
             return (Err(Refusal::Unauthorised("The MCP token is missing or wrong.")), began);
         };
         lock(&self.wrong_tokens).by_source.remove(&key);
-        if !lock(&self.per_token).take(self.limits.mcp_per_minute) {
+        let within = lock(&self.per_token).entry(found.name.clone()).or_insert_with(Window::new).take(self.limits.mcp_per_minute);
+        if !within {
             return (Err(TOO_MANY_FOR_TOKEN), false);
         }
         (Ok(Visitor::Agent { token: found.name, scope: found.scope }), false)
@@ -688,6 +828,12 @@ impl Guard {
         tried
     }
 
+    /// The CSRF token of a login (the handler tests fill forms with it).
+    #[cfg(test)]
+    pub fn csrf_of(&self, session: &str) -> Option<String> {
+        lock(&self.sessions).get(session).map(|s| s.csrf.clone())
+    }
+
     /// Every open login, newest first, for the Admin access page.
     pub fn logins(&self, current: &str) -> Vec<OpenLogin> {
         let now = Instant::now();
@@ -713,6 +859,8 @@ impl Guard {
 pub struct Slots {
     per_address: usize,
     held: Mutex<HashMap<IpAddr, usize>>,
+    /// Who may connect at all.
+    peers: Peers,
 }
 
 /// One connection's place; dropped (and given back) when the connection
@@ -723,12 +871,16 @@ pub struct Slot {
 }
 
 impl Slots {
-    pub fn new(per_address: usize) -> Arc<Slots> {
-        Arc::new(Slots { per_address: per_address.max(1), held: Mutex::new(HashMap::new()) })
+    pub fn new(per_address: usize, peers: Peers) -> Arc<Slots> {
+        Arc::new(Slots { per_address: per_address.max(1), held: Mutex::new(HashMap::new()), peers })
     }
 
-    /// A place for one more connection from `source`, if it has one left.
+    /// A place for one more connection from `source`, if it may connect at
+    /// all and has a place left.
     pub fn take(self: &Arc<Self>, source: IpAddr) -> Option<Slot> {
+        if !self.peers.allows(source) {
+            return None;
+        }
         let key = source_key(source);
         let mut held = lock(&self.held);
         let count = held.entry(key).or_insert(0);
@@ -745,11 +897,22 @@ impl Slots {
         lock(&self.held).get(&source_key(source)).copied().unwrap_or(0)
     }
 
-    /// Called by the web server for every new connection: take a slot, or
-    /// close the connection at once (it has sent nothing yet).
+    /// Called by the web server for every new connection (plain, or after
+    /// its TLS handshake): take a slot, or close the connection at once (it
+    /// has sent no request yet). A connection whose peer cannot be read is
+    /// closed too.
     pub fn on_connect(self: &Arc<Self>, io: &dyn Any, extensions: &mut Extensions) {
-        let Some(stream) = io.downcast_ref::<actix_web::rt::net::TcpStream>() else { return };
-        let Ok(peer) = stream.peer_addr() else { return };
+        let stream = match io.downcast_ref::<actix_web::rt::net::TcpStream>() {
+            Some(plain) => plain,
+            None => match io.downcast_ref::<actix_tls::accept::rustls_0_23::TlsStream<actix_web::rt::net::TcpStream>>() {
+                Some(tls) => (**tls).get_ref().0,
+                None => return,
+            },
+        };
+        let Ok(peer) = stream.peer_addr() else {
+            close_now(stream);
+            return;
+        };
         match self.take(peer.ip()) {
             Some(slot) => {
                 extensions.insert(slot);
@@ -781,7 +944,7 @@ fn close_now(stream: &impl std::os::fd::AsFd) {
 }
 
 /// The middleware: admit or refuse, then harden every response.
-pub async fn gate(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<ServiceResponse<EitherBody<impl MessageBody>>, Error> {
+pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Result<ServiceResponse<EitherBody<impl MessageBody>>, Error> {
     let source = req.peer_addr().map_or(IpAddr::from([0, 0, 0, 0]), |a| a.ip());
     let verdict = match req.app_data::<web::Data<Wick>>().cloned() {
         Some(wick) => {
@@ -801,7 +964,7 @@ pub async fn gate(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<S
                     match checked {
                         Ok((result, began)) => {
                             if began {
-                                wick.life().note(&format!("wrong MCP tokens from {source}: it pauses before trying again"));
+                                wick.note(&format!("wrong MCP tokens from {source}: it pauses before trying again"));
                             }
                             result
                         }
@@ -812,6 +975,10 @@ pub async fn gate(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<S
             }
         }
         None => Err(Refusal::Plain(StatusCode::INTERNAL_SERVER_ERROR, "wickd is not set up.")),
+    };
+    let verdict = match (verdict, req.app_data::<web::Data<Wick>>().map(|w| w.guard.body_limits())) {
+        (Ok(visitor), Some((time, most))) => whole_body_in_time(&mut req, time, most).await.map(|()| visitor),
+        (verdict, _) => verdict,
     };
     match verdict {
         Ok(visitor) => {
@@ -828,8 +995,44 @@ pub async fn gate(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<S
     }
 }
 
-/// Browser-hardening headers for every response (docs/standard.md C-08).
+/// Read the request's whole body before any handler sees it: within
+/// `time` (else 408) and at most `most` bytes (else 413). The handler then
+/// reads it from memory, so a sender that trickles its body one byte a
+/// second holds its connection for `time` at most (docs/judging WB2-08).
+async fn whole_body_in_time(req: &mut ServiceRequest, time: Duration, most: usize) -> Result<(), Refusal> {
+    let stream = actix_web::body::BodyStream::new(req.take_payload());
+    let read = actix_web::rt::time::timeout(time, actix_web::body::to_bytes_limited(stream, most)).await;
+    match read {
+        Err(_) => Err(BODY_TOO_SLOW),
+        Ok(Err(_)) => Err(BODY_TOO_BIG),
+        Ok(Ok(Err(_))) => Err(BODY_BROKEN),
+        Ok(Ok(Ok(body))) => {
+            req.set_payload(actix_web::dev::Payload::from(body));
+            Ok(())
+        }
+    }
+}
+
+/// The bearer token in the one `Authorization` header, if there is one
+/// (`None` when there is no header or another scheme). The scheme's name is
+/// case-insensitive (RFC 9110, section 11.1).
+fn bearer(headers: &HeaderMap) -> Result<Option<&str>, Refusal> {
+    let values: Vec<&HeaderValue> = headers.get_all(header::AUTHORIZATION).collect();
+    let given = match values.as_slice() {
+        [one] => one.to_str().unwrap_or_default(),
+        [] => "",
+        _ => return Err(Refusal::Plain(StatusCode::BAD_REQUEST, "Send one Authorization header, not several.")),
+    };
+    Ok(given.split_once(' ').filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")).map(|(_, t)| t.trim()))
+}
+
+/// Browser-hardening headers for every response (docs/standard.md C-08),
+/// and HSTS over TLS.
 pub fn harden(headers: &mut HeaderMap) {
+    harden_for(over_tls(), headers);
+}
+
+fn harden_for(tls: bool, headers: &mut HeaderMap) {
     let set = [
         ("content-security-policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"),
         ("x-content-type-options", "nosniff"),
@@ -842,27 +1045,56 @@ pub fn harden(headers: &mut HeaderMap) {
     for (name, value) in set {
         headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
     }
+    if tls {
+        if let Ok(value) = HeaderValue::from_str(&format!("max-age={HSTS_SECONDS}")) {
+            headers.insert(HeaderName::from_static("strict-transport-security"), value);
+        }
+    }
 }
 
-/// One cookie's value from the Cookie header(s).
+/// A cookie's name as the browser holds it: over TLS, `__Host-<name>` for a
+/// cookie of the whole site (`Path=/`), `__Secure-<name>` for one path.
+fn cookie_name(tls: bool, name: &str, path: &str) -> String {
+    match (tls, path) {
+        (false, _) => name.to_string(),
+        (true, "/") => format!("__Host-{name}"),
+        (true, _) => format!("__Secure-{name}"),
+    }
+}
+
+/// One cookie's value from the Cookie header(s). Over TLS only its
+/// prefixed name counts (a plain-named one could have been set over plain
+/// HTTP).
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    cookie_for(over_tls(), headers, name)
+}
+
+fn cookie_for(tls: bool, headers: &HeaderMap, name: &str) -> Option<String> {
+    let wanted: Vec<String> =
+        if tls { vec![cookie_name(true, name, "/"), cookie_name(true, name, "/one")] } else { vec![name.to_string()] };
     headers
         .get_all(header::COOKIE)
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(key, _)| *key == name)
+        .find(|(key, _)| wanted.iter().any(|w| w == key))
         .map(|(_, value)| value.to_string())
         .filter(|value| value.len() <= LONGEST_TOKEN)
 }
 
-/// A `Set-Cookie` value: HttpOnly, SameSite=Strict, for the whole site.
+/// A `Set-Cookie` value: HttpOnly, SameSite=Strict, for `path`; over TLS
+/// also `Secure`, with its prefixed name.
 pub fn set_cookie(name: &str, value: &str, path: &str) -> String {
-    format!("{name}={value}; HttpOnly; SameSite=Strict; Path={path}")
+    set_cookie_for(over_tls(), name, value, path)
+}
+
+fn set_cookie_for(tls: bool, name: &str, value: &str, path: &str) -> String {
+    let secure = if tls { "; Secure" } else { "" };
+    format!("{}={value}; HttpOnly; SameSite=Strict; Path={path}{secure}", cookie_name(tls, name, path))
 }
 
 pub fn clear_cookie(name: &str, path: &str) -> String {
-    format!("{name}=; HttpOnly; SameSite=Strict; Path={path}; Max-Age=0")
+    format!("{}; Max-Age=0", set_cookie_for(over_tls(), name, "", path))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -887,6 +1119,8 @@ mod tests {
             longest_pause: Duration::from_secs(3600),
             attempts_per_minute: 1000,
             mcp_per_minute: 1000,
+            body_time: Duration::from_secs(5),
+            body_most: 64 * 1024,
         }
     }
 
@@ -1034,7 +1268,8 @@ mod tests {
         for _ in 0..3 {
             let _ = g.check_token(HERE, &wrong);
         }
-        let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", &format!("Bearer {TOKEN}"))]);
+        let guess = format!("Bearer {}", "a".repeat(64));
+        let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", &guess)]);
         assert_eq!(g.admit(&Method::POST, "/mcp", "", &h, None, HERE), Err(WRONG_TOKENS));
     }
 
@@ -1172,7 +1407,7 @@ mod tests {
 
     #[test]
     fn one_address_holds_only_a_few_connections() {
-        let slots = Slots::new(2);
+        let slots = Slots::new(2, Peers::new(vec![(IpAddr::from([10, 77, 0, 1]), 24)], false));
         let one = slots.take(HERE);
         let two = slots.take(HERE);
         assert!(one.is_some() && two.is_some() && slots.take(HERE).is_none());
@@ -1193,5 +1428,95 @@ mod tests {
         let _ = client.set_read_timeout(Some(Duration::from_secs(2)));
         let mut buffer = [0u8; 1];
         assert!(matches!(client.read(&mut buffer), Ok(0)), "the client sees the connection end");
+    }
+
+    #[test]
+    fn over_tls_cookies_are_secure_and_prefixed_and_origins_https() {
+        assert_eq!(set_cookie_for(false, SESSION_COOKIE, "x", "/"), "wick_session=x; HttpOnly; SameSite=Strict; Path=/");
+        assert_eq!(set_cookie_for(true, SESSION_COOKIE, "x", "/"), "__Host-wick_session=x; HttpOnly; SameSite=Strict; Path=/; Secure");
+        assert!(set_cookie_for(true, LOGIN_COOKIE, "x", "/login").starts_with("__Secure-wick_login=x;"));
+        let sent = headers(&[("cookie", "wick_session=plain; __Host-wick_session=secure")]);
+        assert_eq!(cookie_for(true, &sent, SESSION_COOKIE).as_deref(), Some("secure"), "over TLS only the prefixed one counts");
+        assert_eq!(cookie_for(false, &sent, SESSION_COOKIE).as_deref(), Some("plain"));
+        let plain_only = headers(&[("cookie", "wick_session=plain")]);
+        assert_eq!(cookie_for(true, &plain_only, SESSION_COOKIE), None);
+        let g = guard(false).over_tls(true);
+        let https = headers(&[("host", "127.0.0.1:8088"), ("origin", "https://127.0.0.1:8088")]);
+        let http = headers(&[("host", "127.0.0.1:8088"), ("origin", "http://127.0.0.1:8088")]);
+        assert!(g.admit(&Method::GET, "/login", "", &https, None, HERE).is_ok());
+        assert_eq!(g.admit(&Method::GET, "/login", "", &http, None, HERE), Err(FOREIGN_SITE));
+        let mut answer = HeaderMap::new();
+        harden_for(true, &mut answer);
+        assert!(answer.get("strict-transport-security").is_some());
+        let mut plain = HeaderMap::new();
+        harden_for(false, &mut plain);
+        assert!(plain.get("strict-transport-security").is_none(), "no HSTS over plain HTTP");
+    }
+
+    #[test]
+    fn only_loopback_the_home_networks_and_tailscale_may_connect() {
+        let home = Peers::new(vec![("10.77.0.1".parse().unwrap_or(HERE), 24)], false);
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap_or(IpAddr::from([0, 0, 0, 0]));
+        assert!(home.allows(HERE) && home.allows(ip("::1")) && home.allows(ip("10.77.0.42")));
+        assert!(!home.allows(ip("192.168.10.7")), "a host on the uplink's network");
+        assert!(!home.allows(ip("10.77.1.5")) && !home.allows(ip("8.8.8.8")));
+        assert!(!home.allows(ip("100.101.102.103")), "Tailscale only when wickd listens on it");
+        let both = Peers::new(vec![("10.77.0.1".parse().unwrap_or(HERE), 24)], true);
+        assert!(both.allows(ip("100.101.102.103")) && both.allows(ip("fd7a:115c:a1e0::5")));
+        assert!(!both.allows(ip("100.128.0.1")), "outside 100.64.0.0/10");
+        assert!(home.allows(ip("::ffff:10.77.0.9")), "an IPv4 address written as IPv6 counts as itself");
+        let slots = Slots::new(8, home);
+        assert!(slots.take(ip("192.168.10.7")).is_none(), "the uplink host gets no connection");
+    }
+
+    #[test]
+    fn localhost_is_a_name_only_this_machine_may_use() {
+        let g = guard(false);
+        let h = headers(&[("host", "localhost:8088")]);
+        assert!(g.admit(&Method::GET, "/login", "", &h, None, HERE).is_ok());
+        assert_eq!(g.admit(&Method::GET, "/login", "", &h, None, [10, 77, 0, 5].into()), Err(FOREIGN_HOST));
+    }
+
+    #[test]
+    fn a_known_token_still_works_from_an_address_paused_by_wrong_ones() {
+        let g = guard(false);
+        let wrong = "f".repeat(64);
+        for _ in 0..3 {
+            let _ = g.check_token(HERE, &wrong);
+        }
+        let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", &format!("Bearer {TOKEN}"))]);
+        let admitted = g.admit(&Method::POST, "/mcp", "", &h, None, HERE);
+        assert!(matches!(admitted, Ok(Admit::Token(_))), "the token names a known token, so it is checked");
+        assert!(g.check_token(HERE, TOKEN).0.is_ok());
+    }
+
+    #[test]
+    fn a_pause_started_by_tokens_not_shaped_like_one_is_journaled() {
+        let journal = Journal::in_memory();
+        let g = guard(false).with_journal(journal.clone());
+        let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", "Bearer short")]);
+        for _ in 0..5 {
+            let _ = g.admit(&Method::POST, "/mcp", "", &h, None, HERE);
+        }
+        let lines = journal.recent(10);
+        assert_eq!(lines.iter().filter(|l| l.contains("wrong MCP tokens from 127.0.0.1")).count(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn each_token_has_its_own_budget() {
+        let g = guard_with(false, Limits { mcp_per_minute: 2, ..limits() });
+        let second = "e".repeat(8) + &"1".repeat(56);
+        g.add_token(Token {
+            name: "second".into(),
+            id: "eeeeeeee".into(),
+            hash: secrets::hash(&second).unwrap_or_default(),
+            scope: Scope::Read,
+            created: "x".into(),
+        });
+        let one: IpAddr = [10, 77, 0, 2].into();
+        let two: IpAddr = [10, 77, 0, 3].into();
+        assert!(g.check_token(one, TOKEN).0.is_ok() && g.check_token(one, TOKEN).0.is_ok());
+        assert_eq!(g.check_token(one, TOKEN).0, Err(TOO_MANY_FOR_TOKEN));
+        assert!(g.check_token(two, &second).0.is_ok(), "the other token's calls are its own");
     }
 }

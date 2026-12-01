@@ -1,0 +1,9 @@
+# The Rust compiler every gate runs with (scripts/check.sh, CI). Pinned to
+# the version the gates last passed with, so a newer compiler's new lints
+# or behaviour change nothing until someone moves this line on purpose
+# (docs/standard.md M-04). The board's target needs adding once per
+# machine: rustup target add aarch64-unknown-linux-musl --toolchain 1.100.0
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
