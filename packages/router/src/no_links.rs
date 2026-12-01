@@ -175,13 +175,18 @@ pub fn open_without_links(path: &Path) -> Result<fs::File, Read> {
     Ok(file)
 }
 
+/// What a file being written is called beside its own name until it is
+/// whole (`job.json.wick-new`): wickd removes such leftovers at its start
+/// (`server/src/main.rs`, `HALF_WRITTEN`), so the name is said once, here.
+pub const HALF_WRITTEN: &str = ".wick-new";
+
 /// Write `content` to `path` with this mode, whole or not at all, never
 /// through a link someone else could have made. Missing folders are made.
 pub fn write_without_links(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
     let (folder, name) = folder_and_name(path)?;
     let held = HeldFolder::open(folder, true)?;
     let mut fresh_name = name.to_owned();
-    fresh_name.push(".wick-new");
+    fresh_name.push(HALF_WRITTEN);
     let fresh = held.path_of(&fresh_name);
     let _ = fs::remove_file(&fresh);
     let mut file = fs::OpenOptions::new()
@@ -336,6 +341,20 @@ mod tests {
 
     /// RQ-L1: text that is UTF-8 already keeps the buffer it was read
     /// into (no second copy); bytes that are not become U+FFFD.
+    /// A write half done when wickd stopped leaves `<name>` plus
+    /// [`HALF_WRITTEN`]; the next write of that file takes its place, and a
+    /// start removes such files by that one name (`server/src/main.rs`).
+    #[test]
+    fn a_half_written_file_has_the_named_suffix_and_the_next_write_replaces_it() {
+        let folder = folder("half-written");
+        let left = folder.join(format!("job.json{HALF_WRITTEN}"));
+        let _ = fs::write(&left, "{\"wa");
+        assert_eq!(write_without_links(&folder.join("job.json"), b"{}\n", 0o600), Ok(()));
+        assert!(!left.exists(), "the leftover is gone");
+        assert_eq!(fs::read_to_string(folder.join("job.json")).ok().as_deref(), Some("{}\n"));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn read_text_keeps_its_buffer_and_mends_only_bad_bytes() {
         let bytes = b"Interface wlp3s0\n".to_vec();
