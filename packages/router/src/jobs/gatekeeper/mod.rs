@@ -107,8 +107,8 @@ pub const ABOUT: wick_core::About = wick_core::About {
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::Guard {
             table_file: nftables::TABLE.file,
-            fail_closed_file: nftables::FIRST_GUARD_FILE,
-            fail_closed: nftables::FIRST_GUARD,
+            first_guard_file: nftables::FIRST_GUARD_FILE,
+            first_guard: nftables::FIRST_GUARD,
         },
         ..wick_core::FromWickd::NOTHING
     },

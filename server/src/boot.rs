@@ -72,8 +72,9 @@
 //!   is undone like any other apply.
 //!
 //! Expert terms: a default-deny boot ruleset loaded before
-//! `network-pre.target` and required by NetworkManager (fail-closed boot
-//! ordering), atomic per-table loads (`nft -f`), and idempotent
+//! `network-pre.target`, which NetworkManager waits for but never requires
+//! (fail-closed boot ordering that cannot lock the owner out), atomic
+//! per-table loads (`nft -f`), and idempotent
 //! reconciliation of kept configuration with the running state.
 
 use std::path::Path;
@@ -166,8 +167,8 @@ pub fn apply_kept(life: &mut Lifecycle, kept: &[&str], now: Duration, stage: Sta
     let mut said = Vec::new();
     for job in to_put_back() {
         let says = match job.at_restart {
-            AtRestart::Guard { table_file, fail_closed_file, .. } if stage.tables() => {
-                let guard = Guard { id: job.id, table_file, first_guard_file: fail_closed_file };
+            AtRestart::Guard { table_file, first_guard_file, .. } if stage.tables() => {
+                let guard = Guard { id: job.id, table_file, first_guard_file };
                 put_back_guard(life, &guard, unreadable(job.id).as_deref())
             }
             _ if observing => continue,
@@ -246,7 +247,7 @@ fn put_back_table(life: &mut Lifecycle, id: &str, table_file: &str) -> String {
 }
 
 /// The router's guard, as its declaration names it: its kept table file,
-/// and the first guard's file (`fail_closed_file` in the declaration),
+/// and the first guard's file (`first_guard_file` in the declaration),
 /// which the install put outside every folder wick may write.
 struct Guard<'a> {
     id: &'a str,

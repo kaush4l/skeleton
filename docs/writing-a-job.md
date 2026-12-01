@@ -112,9 +112,10 @@ pub const ABOUT: wick_core::About = wick_core::About {
     `wickd apply-kept` does at boot (`server/src/boot.rs`, architecture A29):
     - `Kept`: the work lives in files programs read by themselves (a NetworkManager profile, a
       dnsmasq drop-in, a systemd timer); nothing needs putting back. Most jobs.
-    - `Guard { table_file, fail_closed_file, fail_closed }`: the router's own guard. Only the
-      gatekeeper has it. Its table is loaded first, before the network comes up; if its kept
-      file will not load, the fail-closed table goes up instead (architecture A37).
+    - `Guard { table_file, first_guard_file, first_guard }`: the router's own guard. Only the
+      gatekeeper has it. Every boot starts with the install's first guard (root loads it before
+      the network, a smaller fallback guard under it); its kept table is then loaded over it,
+      and if there is none or it will not load, the first guard stays (architecture A37, A102).
     - `FirewallTable { table_file }`: one firewall table of its own, loaded from its kept file
       before the network comes up, after the guard (door forwarding, address sharing, access
       rules, guest network, usage).

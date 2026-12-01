@@ -359,19 +359,24 @@ pub enum AtRestart {
     /// NetworkManager profile, a dnsmasq drop-in, a systemd timer): a
     /// restart keeps it, and nothing needs putting back.
     Kept,
-    /// The router's own guard: one firewall table in the kernel, loaded
-    /// again from its kept file first at boot, before the network comes up.
-    /// If that file is there but will not load, the `fail_closed` table is
-    /// written to `fail_closed_file` and loaded instead, so the router
-    /// never comes up open (docs/standard.md B-02).
+    /// The router's own guard: one firewall table in the kernel. Every
+    /// boot starts with the install's first guard (`first_guard`, loaded
+    /// as root from `first_guard_file` by `wick-first-guard.service`,
+    /// before the network); `wickd apply-kept` then loads the kept file
+    /// over it. If there is no kept file, or it will not load, the first
+    /// guard stays (and is loaded again from `first_guard_file`), so the
+    /// router never comes up open (docs/standard.md B-02; round-3 WB3-01,
+    /// WB3-02).
     Guard {
         /// The kept table file (`/etc/wick/nftables/wick_gatekeeper.nft`).
         table_file: &'static str,
-        /// Where the fail-closed table is written before it is loaded.
-        fail_closed_file: &'static str,
-        /// The fail-closed table: the whole file, the same table's name.
+        /// The first guard's root-owned file, which the install put
+        /// outside every folder wick may write (`/usr/lib/wick/first-guard.nft`);
+        /// only ever loaded, never written by wick.
+        first_guard_file: &'static str,
+        /// The first guard: the whole file, the same table's name.
         #[serde(skip)]
-        fail_closed: &'static str,
+        first_guard: &'static str,
     },
     /// One firewall table in the kernel, loaded again from its kept file at
     /// boot, after the guard and before the network comes up.
