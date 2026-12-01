@@ -19,6 +19,8 @@
 //! - [`keep`]: the six lifecycle [`Stage`]s, and the apply -> keep -> undo
 //!   rules with the keep window's deadline.
 //! - [`health`]: when a repeated test turns "up" or "down".
+//! - [`metric`]: one number a job measures now, named plainly and expertly,
+//!   with its unit ([`Metric`], [`Reading`]).
 //! - [`node`], [`action`], [`screen`]: pages as data (a view tree) that a
 //!   renderer turns into HTML or text.
 //! - [`theme`]: the colours and sizes every renderer reads.
@@ -32,6 +34,7 @@ pub mod field;
 pub mod health;
 pub mod job;
 pub mod keep;
+pub mod metric;
 pub mod node;
 pub mod parameter;
 pub mod plan;
@@ -47,6 +50,7 @@ pub use job::{
     WickdCard, LOOK_ROUNDS,
 };
 pub use keep::{Event, KeepState, Keeper, Order, Stage, UndoReason, KEEP_WINDOW};
+pub use metric::{Metric, Reading};
 pub use node::{ColumnName, Gap, Node, Status, TextRole};
 pub use parameter::{Parameter, Tuning};
 pub use plan::{Command, Impact, Plan, Problem, Step};

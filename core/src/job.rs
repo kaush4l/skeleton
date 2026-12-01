@@ -119,6 +119,14 @@ pub trait Job: Send + Sync + 'static {
     fn check_file(&self, _settings: &Self::Settings) -> Vec<Problem> {
         Vec::new()
     }
+
+    /// The numbers this job measures now (devices joined, bytes sent, names
+    /// turned away), for its metrics card, the concepts page and MCP. A
+    /// number it could not read is [`crate::metric::Reading::Unknown`], never
+    /// a zero. Empty for a job that measures nothing.
+    fn metrics(&self, _settings: &Self::Settings, _seen: &Self::Seen) -> Vec<crate::metric::Metric> {
+        Vec::new()
+    }
 }
 
 /// One way to do a job: a program that does the work, and how to drive it.
