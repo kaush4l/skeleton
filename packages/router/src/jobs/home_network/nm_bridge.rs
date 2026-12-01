@@ -31,22 +31,29 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 
 use super::{HomeNetwork, Member, Seen, Settings};
 use crate::address_plan::{self, Prefix};
-use crate::programs::{hostapd, ip, iw, nmcli};
+use crate::programs::{dnsmasq, hostapd, ip, iw, nmcli};
 
 /// The profile the board's home network uses, when the settings name none.
-const DEFAULT_PROFILE: &str = "wick-lan";
-
-/// The address pool's fixed-address file (address_pool/nm_shared.rs). Read
-/// only, so a new home address never strands a fixed address (A23: jobs
-/// meet on the machine, never in each other's settings).
-const POOL_FIXED_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf";
+const DEFAULT_PROFILE: &str = nmcli::HOME_PROFILE;
 
 pub const WAY: WayAbout = WayAbout {
     job: "home-network",
     id: "nm-bridge",
     title: "NetworkManager bridge, shared mode",
     trade_off: "One setting gives the bridge, the address pool, local names and sharing the uplink, with nothing extra to install; NetworkManager chooses dnsmasq's options and its own NAT rules, and every change brings the whole bridge down and up (every device drops for a few seconds).",
-    reads: &[nmcli::READ_HOME, nmcli::READ_DEVICE_LIST, ip::READ_ADDRESSES, ip::READ_ROUTES_V4, iw::READ_DEVICES, Allow::File { path: POOL_FIXED_FILE }],
+    // The address pool's fixed-address files are read only, so a new home
+    // address never strands a fixed address (A23: jobs meet on the
+    // machine, never in each other's settings).
+    reads: &[
+        nmcli::READ_HOME,
+        nmcli::READ_DEVICE_LIST,
+        ip::READ_ADDRESSES,
+        ip::READ_ROUTES_V4,
+        iw::READ_DEVICES,
+        dnsmasq::READ_FIXED_ADDRESSES,
+        dnsmasq::READ_OLD_FIXED_ADDRESSES,
+        dnsmasq::READ_OWN_FIXED_ADDRESSES,
+    ],
     changes: &[
         Change::high(
             Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"] },
@@ -108,15 +115,13 @@ impl Way<HomeNetwork> for NmBridge {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        vec![
-            nmcli::show(nmcli::HOME_FIELDS, own.profile()),
-            nmcli::device_list(),
-            ip::addresses(),
-            ip::routes_v4(),
-            iw::devices(),
-            Look::file(POOL_FIXED_FILE),
-        ]
+    fn looks(&self, _settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        let mut looks =
+            vec![nmcli::show(nmcli::HOME_FIELDS, own.profile()), nmcli::device_list(), ip::addresses(), ip::routes_v4(), iw::devices()];
+        // The pool's fixed addresses; once the bridge is known, the dnsmasq
+        // way's file for it too.
+        looks.extend(dnsmasq::fixed_address_looks(&seen.bridge.iter().cloned().collect::<Vec<String>>()));
+        looks
     }
 
     fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
@@ -160,10 +165,9 @@ impl Way<HomeNetwork> for NmBridge {
             named.extend(uplink.map(|u| (u, "the uplink".to_string())));
             seen.claims = address_plan::seen_claims(&interfaces, &named);
         }
-        match answers.get(&Look::file(POOL_FIXED_FILE)) {
-            Some(Answer::Text(text)) => seen.fixed_addresses = fixed_addresses(text),
-            Some(Answer::Failed(why)) => seen.notes.push(format!("The address pool's fixed-address file could not be read: {why}")),
-            _ => {}
+        match dnsmasq::fixed_addresses(answers, &seen.bridge.iter().cloned().collect::<Vec<String>>()) {
+            Ok(found) => seen.fixed_addresses = found.into_iter().map(|f| f.address).collect(),
+            Err(why) => seen.notes.extend(why.into_iter().map(|w| format!("The address pool's fixed addresses could not be read: {w}"))),
         }
         (seen, facts)
     }
@@ -264,12 +268,6 @@ fn member_kind(interface: &str, radios: &[iw::Radio], devices: &[nmcli::Device])
     }
 }
 
-/// The addresses in the pool's `dhcp-host=<mac>,<address>[,<name>]` lines.
-fn fixed_addresses(text: &str) -> Vec<std::net::Ipv4Addr> {
-    let values = text.lines().filter_map(|l| l.trim().strip_prefix("dhcp-host="));
-    values.filter_map(|v| v.split(',').nth(1)).filter_map(|a| a.trim().parse().ok()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,9 +360,29 @@ mod tests {
     }
 
     #[test]
-    fn the_pools_fixed_addresses_are_read_from_its_file() {
-        let found =
-            fixed_addresses("# x\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-host=02:00:00:00:00:0d,10.77.0.50,printer\ndhcp-host=bad\n");
-        assert_eq!(found, [std::net::Ipv4Addr::new(10, 77, 0, 50)]);
+    fn a_new_address_that_would_strand_a_fixed_address_the_pool_just_kept_is_refused() {
+        // The address pool keeps a fixed address on the simulated board (its
+        // NetworkManager way writes the shared folder's file); the home
+        // network then reads it through the one reader.
+        let board = Simulated::new();
+        let mut pool = crate::jobs::address_pool::concept();
+        pool.probe(&|thing| board.has(thing));
+        pool.adopt(&mut |way, look| board.look(way, look));
+        pool.look(&mut |way, look| board.look(way, look));
+        let fixed = pool.propose(&[("fixed".to_string(), "02:00:00:00:00:0e 10.77.0.50 console".to_string())]);
+        let way = fixed.way().copied().unwrap_or(WAY);
+        for command in fixed.plan().steps.iter().flat_map(|s| &s.commands) {
+            assert!(board.run(&way, command).is_ok(), "{}", command.short());
+        }
+        let mut home = super::super::concept();
+        home.probe(&|thing| board.has(thing));
+        home.adopt(&mut |way, look| board.look(way, look));
+        home.look(&mut |way, look| board.look(way, look));
+        let proposal = home.propose(&[("address".to_string(), "10.78.0.1/24".to_string())]);
+        assert!(
+            proposal.problems().iter().any(|p| p.says.contains("fixed addresses outside 10.78.0.0/24: 10.77.0.50")),
+            "{:?}",
+            proposal.problems()
+        );
     }
 }

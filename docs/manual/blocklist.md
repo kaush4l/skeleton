@@ -34,9 +34,19 @@ needed, or a device would reach the tracker over IPv6. `0.0.0.0` rather than
 - **The address column of a hosts list is ignored.** A list could map
   `bank.example` to a stranger's address; this page only ever answers
   `0.0.0.0` and `::`.
-- **Exact names.** A hosts file matches each name exactly, not the names
-  under it. A list meant to cover subdomains (OISD's "wildcards") is used
-  name by name.
+- **A name means what its list says.** On StevenBlack's hosts list a name
+  is that name only, and a hosts file matches exactly that. OISD's and
+  Hagezi's lists here are wildcard lists: a name stands for itself and
+  every name under it (`tracker.example` blocks `x.tracker.example` too).
+  A hosts file cannot say that, so their names go in a dnsmasq drop-in of
+  their own as `local=/<name>/` lines, which dnsmasq answers, for the name
+  and everything under it, from local data only ("no such place").
+  dnsmasq reads drop-ins only when it starts, so **a change to the wildcard
+  names restarts the home network** (high impact: every device drops for a
+  few seconds). A wildcard name that would cover something the router
+  needs (`ubuntu.com` covers its time and update servers) or a name you
+  allowed (above it or below it) is left out: the page lists it with the
+  names kept reachable.
 - **The allow list wins**, for a name and every name under it. So do the
   router's own needs: its time servers, Ubuntu's update servers, the
   connectivity check, Tailscale (the board's admin path), the list sources,
@@ -53,14 +63,15 @@ itself.
 
 Trade-off: every device at home is covered at once and nothing extra runs;
 it cannot see devices that use their own encrypted DNS or fixed addresses,
-it matches exact names only (not everything under them), and lists are
+a change to a wildcard list restarts the home network, and lists are
 fetched again only when the owner, or a schedule the owner approved, asks.
 
 - Needs: `curl` (`apt install curl`), `nmcli` and `dnsmasq`.
 - Reads: the home profile, `ip -j addr` and `iw dev` (to restart the bridge
   and its access points the first time), wick's shared drop-in, each list's
-  download in `/var/lib/wick-blocklist/`, the blocklist file, and name
-  lookup's DNS over TLS file.
+  download in `/var/lib/wick-blocklist/`, the blocklist file, its wildcard
+  drop-in (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`), and
+  name lookup's DNS over TLS file.
 - Its own setting: the home profile's name (`wick-lan`), in
   `blocklist.json` under `way_settings`.
 
@@ -69,8 +80,8 @@ The lists this page offers (checked 2026-11-30):
 | List | Address | Format | Licence |
 |---|---|---|---|
 | StevenBlack unified hosts (ads and malware) | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | hosts | MIT for the repository; it merges lists that keep their own terms, some for non-commercial use only |
-| OISD small | `https://small.oisd.nl/domainswild2` | plain domains | GPL-3.0 (linked from the list's header; the web site states no other terms) |
-| Hagezi Light | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/light-onlydomains.txt` | plain domains | GPL-3.0 |
+| OISD small | `https://small.oisd.nl/domainswild2` | wildcard domains (a name and everything under it) | GPL-3.0 (linked from the list's header; the web site states no other terms) |
+| Hagezi Light | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/light-onlydomains.txt` | wildcard domains (a name and everything under it) | GPL-3.0 |
 
 On that day StevenBlack's list held 80,616 names (2.4 MB), OISD small
 63,734 and Hagezi Light 80,118. The lists are never part of the program:
@@ -96,13 +107,15 @@ hosts format.
 
 ### Use OISD small
 
-On: fetch this list and block its names. Licence: GPL-3.0. Expert note:
-plain domains.
+On: fetch this list and block its names, each with every name under it.
+A change to its names restarts the home network. Licence: GPL-3.0. Expert
+note: wildcard domains (`domainswild2`), written as `local=/<name>/`.
 
 ### Use Hagezi Light
 
-On: fetch this list and block its names. Licence: GPL-3.0. Expert note:
-plain domains.
+On: fetch this list and block its names, each with every name under it.
+A change to its names restarts the home network. Licence: GPL-3.0. Expert
+note: wildcard domains, written as `local=/<name>/`.
 
 ### Names to allow
 
@@ -134,8 +147,11 @@ lists-use sun 04:15 blocklist use_downloaded=on
 ```
 
 A failed download leaves the last good copy in use. It is a request, never
-stored, low impact (dnsmasq re-reads the file; nobody drops). Expert note:
-rebuild the blocklist from the last download.
+stored, low impact (dnsmasq re-reads the file; nobody drops). It never
+restarts the home network for wildcard names already in place; when a
+wildcard list's names did change, that plan restarts it (high impact), and
+a schedule approved without that restart is not run, and you are told.
+Expert note: rebuild the blocklist from the last download.
 
 ### Largest list download
 
@@ -199,6 +215,22 @@ one high-impact step that writes `/etc/NetworkManager/dnsmasq-shared.d/wick.conf
 and `systemctl restart hostapd@wlp3s0.service`. Every device drops for a few
 seconds, once.
 
+With a wildcard list chosen, its names (less the router's needs and your
+allowed names) go in one high-impact step that writes the drop-in and
+restarts the home network, so its dnsmasq reads them:
+
+```
+write /etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf
+  # Written by wick-router (blocklist). Each name and every name under it gets no answer; ...
+  local=/ads.example.org/tracker.example/
+nmcli connection up wick-lan
+systemctl restart hostapd@wlp3s0.service
+```
+
+Undo puts the old drop-in back (or removes it) and restarts the home
+network again. Turning every wildcard list off removes the drop-in, with
+the same restart.
+
 If nothing differs from what the machine has, nothing runs.
 
 ### Impact and what you will notice
@@ -208,6 +240,8 @@ If nothing differs from what the machine has, nothing runs.
   router's own needs and your allowed names are never in it. An AI agent may
   do them itself.
 - Turning on the shared folders, once, is **high impact**.
+- Changing the wildcard names (choosing OISD or Hagezi, a new download of
+  them, turning them off) is **high impact**: the home network restarts.
 - Fetching tells the list's site the router's internet address.
 - Changing a parameter is high impact for an agent too.
 

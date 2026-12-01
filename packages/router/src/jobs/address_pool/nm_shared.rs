@@ -48,18 +48,20 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{router_names, AddressPool, Fixed, Seen, Settings};
+use super::{AddressPool, Fixed, Seen, Settings};
 use crate::net::Cidr;
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::nmcli::{self, Version, POOL_FIELDS_SINCE};
-use crate::programs::{hostapd, ip, iw};
+use crate::programs::{hostapd, hostname, ip, iw};
 
-/// This way's file in wick's shared fixed-address folder.
-const FIXED_FILE: &str = "/etc/wick/dnsmasq/dhcp-hosts.d/address-pool";
+/// This way's file in wick's shared fixed-address folder. Named in
+/// `programs/dnsmasq.rs`, because door forwarding and the home network
+/// read it too.
+const FIXED_FILE: &str = dnsmasq::FIXED_ADDRESSES;
 
 /// Where an older wick kept fixed addresses (`dhcp-host=` lines in a
 /// dnsmasq configuration file, read only when dnsmasq starts).
-const OLD_FIXED_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf";
+const OLD_FIXED_FILE: &str = dnsmasq::OLD_FIXED_ADDRESSES;
 
 /// How long NetworkManager's shared mode lends an address when it is not
 /// told otherwise: `--dhcp-range=%s,%s,60m` in
@@ -80,7 +82,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_LEASES,
         dnsmasq::READ_DROP_IN,
         Allow::File { path: OLD_FIXED_FILE },
-        Allow::File { path: "/etc/hostname" },
+        hostname::READ,
     ],
     changes: &[
         Change::low(
@@ -209,7 +211,7 @@ impl Way<AddressPool> for NmShared {
 
     fn looks(&self, _settings: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([nmcli::version(), Look::file(FIXED_FILE), Look::file(OLD_FIXED_FILE), Look::file("/etc/hostname")]);
+        looks.extend([nmcli::version(), Look::file(FIXED_FILE), Look::file(OLD_FIXED_FILE), hostname::look()]);
         if let Some(bridge) = &seen.bridge {
             looks.push(dnsmasq::leases(bridge));
         }
@@ -264,7 +266,7 @@ impl Way<AddressPool> for NmShared {
             _ => {}
         }
         seen.fixed = facts.fixed_now.clone();
-        seen.router_names = router_names(answers.text(&Look::file("/etc/hostname")));
+        seen.router_names = hostname::router_names(answers.text(&hostname::look()));
         if let Some(bridge) = &seen.bridge {
             match answers.get(&dnsmasq::leases(bridge)) {
                 Some(Answer::Text(text)) => seen.leases = Some(dnsmasq::parse_leases(text)),

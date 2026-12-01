@@ -205,14 +205,10 @@ impl Job for DoorForwarding {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        if let Some(lines) = changes.get("doors") {
-            s.doors.clear();
-            for (number, line) in lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-                match parse_door(line) {
-                    Ok(door) => s.doors.push(door),
-                    Err(why) => problems.push(Problem::about("doors", format!("Line {}: {why}", number + 1))),
-                }
-            }
+        match changes.lines("doors", parse_door) {
+            Some(Ok(list)) => s.doors = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         match changes.get("dmz").map(str::trim) {
             None => {}

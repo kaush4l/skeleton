@@ -36,8 +36,8 @@ use serde::Serialize;
 use crate::action::Action;
 use crate::field::Field;
 use crate::node::Node;
-use crate::parameter::Parameter;
-use crate::plan::{Impact, Plan, Problem};
+use crate::parameter::{Parameter, Tuning};
+use crate::plan::{shown, Impact, Plan, Problem, ECHO_MOST};
 use crate::reach::{Allow, Change, Need};
 
 /// This file, for the lifecycle view.
@@ -60,8 +60,9 @@ pub const LOOK_ROUNDS: usize = 3;
 ///    changing it do; they are the [`Way`]. Whatever only one way needs (the
 ///    bridge hostapd joins the radio to, the hostapd file as it is now) lives
 ///    in that way's own types, [`Way::Own`] and [`Way::Facts`], which the job
-///    never names. So a new way is a new file and one line in the job's
-///    `concept()`, never a change to the job's types.
+///    never names, and so do the numbers only it is tuned by
+///    ([`Way::PARAMETERS`]). So a new way is a new file and one line in the
+///    job's `concept()`, never a change to the job's types.
 /// 2. **Nobody does input or output.** A way says what it wants to read
 ///    ([`Way::looks`]) and is handed the answers ([`Way::see`]). So jobs and
 ///    ways are pure functions of recorded text, tested against fixtures from
@@ -145,8 +146,32 @@ pub trait Way<J: Job>: Send + Sync + 'static {
     /// instead.
     fn see(&self, settings: &J::Settings, own: &Self::Own, answers: &Answers) -> (J::Seen, Self::Facts);
 
+    /// The numbers that tune this way alone, declared as data like the rest
+    /// of its declaration (the hostapd way: how many devices may join at
+    /// once). The job never sees them: another way of the same job may have
+    /// other numbers, or none. The concept draws them under "Advanced
+    /// details" after the job's own, takes and checks them like a job's (a
+    /// hand-edited file with a value out of range does not load), and rates
+    /// a change to one as high impact. Their values live in the way's own
+    /// settings, where [`Way::tuning`] finds them. Most ways have none.
+    const PARAMETERS: &'static [Parameter] = &[];
+
+    /// Where this way's own settings keep the values of
+    /// [`Way::PARAMETERS`]: a way with parameters keeps a [`Tuning`] in its
+    /// `Own` and returns it here. The concept does the rest.
+    fn tuning(_own: &mut Self::Own) -> Option<&mut Tuning> {
+        None
+    }
+
     /// Is this way the one doing the job on the machine now? Used the first
-    /// time, to adopt the way that is already running.
+    /// time, to adopt the way that is already running, and after a settings
+    /// file was loaded, to see that it names the way that runs.
+    ///
+    /// Say yes only for what this way's own program shows it is doing ("my
+    /// profile is up"), never for "the other way is not running": two ways
+    /// of one job must never both say yes on the same machine, or a third
+    /// way could not be added without changing them. The concept warns on
+    /// the page when two do.
     fn in_use(&self, _seen: &J::Seen, _facts: &Self::Facts) -> bool {
         false
     }
@@ -431,8 +456,7 @@ impl Changes {
         let mut problems = Vec::new();
         for (key, value) in typed {
             let Some(field) = fields.iter().find(|f| &f.key == key) else {
-                let shown: String = key.chars().filter(|c| !c.is_control()).take(40).collect();
-                problems.push(Problem::general(format!("There is no setting called \"{shown}\" here.")));
+                problems.push(Problem::general(format!("There is no setting called \"{}\" here.", shown(key, ECHO_MOST))));
                 continue;
             };
             if field.is_secret() && value.is_empty() {
@@ -456,6 +480,24 @@ impl Changes {
     /// The new value for a setting, if the owner gave one.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(String::as_str)
+    }
+
+    /// A list setting (one entry per line), each line read with `read`:
+    /// `None` when the owner did not change it, else every entry, or one
+    /// problem per line that does not read, saying which line ("Line 2:
+    /// ..."). Blank lines were already dropped by the field, so the numbers
+    /// count the lines the owner sees.
+    pub fn lines<T>(&self, key: &str, read: impl Fn(&str) -> Result<T, String>) -> Option<Result<Vec<T>, Vec<Problem>>> {
+        let text = self.get(key)?;
+        let mut entries = Vec::new();
+        let mut problems = Vec::new();
+        for (number, line) in text.lines().enumerate() {
+            match read(line) {
+                Ok(entry) => entries.push(entry),
+                Err(why) => problems.push(Problem::about(key, format!("Line {}: {why}", number + 1))),
+            }
+        }
+        Some(if problems.is_empty() { Ok(entries) } else { Err(problems) })
     }
 
     pub fn is_empty(&self) -> bool {

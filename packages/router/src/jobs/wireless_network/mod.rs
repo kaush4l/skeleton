@@ -16,67 +16,41 @@
 //!
 //! Nothing in this file names a way: what only one way needs (the bridge
 //! hostapd joins, the hostapd file, the NetworkManager profile) lives in
-//! that way's own types. A third way is a new file and one more `.way(...)`
-//! in [`concept`].
+//! that way's own types, and so do the numbers only one way can tune (how
+//! many devices hostapd lets join, how often it announces the name: the
+//! hostapd way's own parameters; NetworkManager's hotspot has none). A
+//! third way is a new file and one more `.way(...)` in [`concept`].
 //!
 //! Expert terms: an 802.11 access point ("AP mode"); security is WPA2
 //! (pre-shared key, CCMP) or WPA3 (SAE, the "dragonfly" handshake, RFC 7664)
 //! or both at once ("transition mode"); WPA3 requires protected management
 //! frames (802.11w). A 5 GHz channel can be 20, 40 or 80 MHz wide inside a
 //! fixed block; channels 52-64 and 100-144 are shared with radar (DFS) and
-//! the radio must listen for at least a minute before it may send there.
+//! the radio must listen for at least a minute before it may send there,
+//! which only some radios can do as an access point. Both ways read the
+//! radio's own rules (`iw phy`), and a channel the radio may not start a
+//! network on is refused here, before any plan.
 
 pub mod hostapd;
 pub mod nm_hotspot;
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Problem, Status, Tuning};
 
 use crate::net::is_interface_name;
+use crate::programs::iw::RadioRules;
+use crate::programs::wpa::Passphrase;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "wireless-network",
     title: "Wireless network",
     expert: "Wi-Fi access point (IEEE 802.11, WPA2/WPA3)",
     summary: "The radio network phones and laptops join.",
-    parameters: &[MOST_DEVICES, BEACON_INTERVAL, DTIM_PERIOD],
+    // The numbers that tune the radio are the hostapd way's own
+    // (`hostapd::PARAMETERS`): NetworkManager's hotspot cannot set them.
+    parameters: &[],
     guide: include_str!("../../../../../docs/manual/wireless-network.md"),
     source: file!(),
-};
-
-/// hostapd `max_num_sta`.
-pub const MOST_DEVICES: Parameter = Parameter {
-    key: "most_devices",
-    label: "Most devices at once",
-    help: "How many devices may be joined at the same time. More are turned away.",
-    unit: "devices",
-    default: 32,
-    min: 1,
-    max: 2007,
-};
-
-/// hostapd `beacon_int`, in time units of 1.024 ms.
-pub const BEACON_INTERVAL: Parameter = Parameter {
-    key: "beacon_interval",
-    label: "Time between name announcements",
-    help: "How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly.",
-    unit: "time units (1.024 ms)",
-    default: 100,
-    min: 15,
-    max: 65_535,
-};
-
-/// hostapd `dtim_period`.
-pub const DTIM_PERIOD: Parameter = Parameter {
-    key: "dtim_period",
-    label: "Wake-up interval for sleeping devices",
-    help: "Every how many announcements sleeping phones wake to collect messages. Higher saves their battery but can delay messages.",
-    unit: "announcements",
-    default: 2,
-    min: 1,
-    max: 255,
 };
 
 /// The countries whose channel rules this file knows. Only the US for now
@@ -96,10 +70,6 @@ pub const RADAR_CHANNELS: std::ops::RangeInclusive<u32> = 52..=144;
 
 /// The longest network name, in bytes (IEEE 802.11: an SSID is 0 to 32 octets).
 pub const SSID_MOST_BYTES: usize = 32;
-
-/// How long a WPA passphrase may be, in characters (IEEE 802.11i: 8 to 63
-/// printable ASCII characters).
-pub const PASSPHRASE_CHARS: std::ops::RangeInclusive<usize> = 8..=63;
 
 /// The channel widths this job offers, in MHz.
 pub const WIDTHS_MHZ: [u32; 3] = [20, 40, 80];
@@ -150,55 +120,6 @@ impl From<Ssid> for String {
     }
 }
 
-/// The Wi-Fi password (WPA passphrase): empty when wickd does not know it,
-/// otherwise 8 to 63 printable ASCII characters, not starting or ending with
-/// a space. `{:?}` never shows it; [`Passphrase::expose`] gives it to the one
-/// place that needs it, the access point's own file.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Passphrase(String);
-
-impl Passphrase {
-    pub fn parse(text: &str) -> Result<Passphrase, String> {
-        if text.is_empty() {
-            return Ok(Passphrase::default());
-        }
-        match check_password(text) {
-            Some(problem) => Err(problem.says),
-            None => Ok(Passphrase(text.to_string())),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The password itself: only for the file the access point reads (and
-    /// marked secret there, so every display shows "(hidden)").
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Passphrase {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.0.is_empty() { "Passphrase(not known)" } else { "Passphrase((hidden))" })
-    }
-}
-
-impl TryFrom<String> for Passphrase {
-    type Error = String;
-    fn try_from(text: String) -> Result<Passphrase, String> {
-        Passphrase::parse(&text)
-    }
-}
-
-impl From<Passphrase> for String {
-    fn from(passphrase: Passphrase) -> String {
-        passphrase.0
-    }
-}
-
 /// What the owner wants. Stored as `wireless-network.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -228,8 +149,12 @@ pub struct Settings {
     /// Joined devices cannot reach each other, only the router and the
     /// internet (`ap_isolate`).
     pub isolation: bool,
-    #[serde(default)]
-    pub tuning: Tuning,
+    /// Only to read files kept before the radio's numbers became the
+    /// hostapd way's own (`way_settings` -> `tuning`). It must be empty:
+    /// [`Job::check_file`] refuses a file that still keeps values here and
+    /// says where they go now. Never written.
+    #[serde(default, rename = "tuning", skip_serializing)]
+    pub old_tuning: Tuning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +194,7 @@ impl Default for Settings {
             security: Security::Wpa2Wpa3,
             hidden: false,
             isolation: false,
-            tuning: Tuning::default(),
+            old_tuning: Tuning::default(),
         }
     }
 }
@@ -287,8 +212,16 @@ pub struct Seen {
     pub source: String,
     /// What could not be read, in sentences.
     pub notes: Vec<String>,
+    /// What was read and needs the owner's eye (an old hostapd), in
+    /// sentences.
+    pub warnings: Vec<String>,
     /// Every access-point interface the machine has.
     pub access_points: Vec<String>,
+    /// The rules of the radio behind the interface in use (`iw phy`): which
+    /// channels it may start a network on. `None` when they could not be
+    /// read; then radar channels are refused, since nothing says the radio
+    /// can listen for radar.
+    pub radio: Option<RadioRules>,
 }
 
 /// What a radio in access-point mode is sending.
@@ -314,22 +247,39 @@ impl Job for WirelessNetwork {
     }
 
     fn fields(&self, settings: &Settings) -> Vec<Field> {
-        let mut fields = fields(settings);
-        fields.extend(settings.tuning.fields(ABOUT.parameters));
-        fields
+        fields(settings)
     }
 
     fn take(&self, settings: &mut Settings, changes: &Changes) -> Vec<Problem> {
         take_changes(settings, changes)
     }
 
-    fn check(&self, settings: &Settings, _seen: &Seen) -> Vec<Problem> {
-        check(settings)
+    fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
+        let mut problems = check(settings);
+        if problems.is_empty() && settings.on {
+            problems.extend(check_radio(settings, seen.radio.as_ref()));
+        }
+        problems
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
-        settings.tuning.check(ABOUT.parameters)
+        if settings.old_tuning.is_empty() {
+            return Vec::new();
+        }
+        vec![Problem::general(format!(
+            "wireless-network.json keeps {} under \"settings\" -> \"tuning\", where wick kept the radio's numbers before they became the hostapd way's own. Move them to \"way_settings\" -> \"tuning\" in the same file.",
+            settings.old_tuning.keys().join(", ")
+        ))]
     }
+}
+
+/// The radio found for these settings, read with `iw dev` (which interface
+/// belongs to which radio) and `iw phy` (each radio's rules). Both ways
+/// ask the same two questions and fill [`Seen::radio`] with this.
+pub fn radio_rules(settings: &Settings, seen: &Seen, devices: Option<&str>, radios: Option<&str>) -> Option<RadioRules> {
+    let interface = interface(settings, seen)?;
+    let phy = crate::programs::iw::parse_devices(devices?).into_iter().find(|r| r.interface == interface)?.phy;
+    crate::programs::iw::parse_radios(radios?).into_iter().find(|r| r.phy == phy)
 }
 
 /// The interface a way should look at: the one in the settings, or else the
@@ -374,11 +324,11 @@ fn fields(s: &Settings) -> Vec<Field> {
             "security",
             "Security",
             "WPA2-PSK / WPA3-SAE / transition mode",
-            "How joining is protected. WPA2 + WPA3 lets new devices use the stronger WPA3 while old ones still join; an attacker nearby can still make a device fall back to WPA2, so choose WPA3 only when every device has it.",
+            "How joining is protected. WPA2 + WPA3 lets new devices use the stronger WPA3 while old ones still join, but an attacker nearby can make a device fall back to WPA2 and try passwords against it. WPA3 only closes that door and tells devices never to fall back for this network again; choose it once every device has WPA3.",
             FieldKind::Choice {
                 options: vec![
-                    Choice::new("wpa2-wpa3", "WPA2 + WPA3 (recommended)"),
-                    Choice::new("wpa3", "WPA3 only (newest devices)"),
+                    Choice::new("wpa2-wpa3", "WPA2 + WPA3 (old and new devices; WPA2 can be forced)"),
+                    Choice::new("wpa3", "WPA3 only (safest; every device must have WPA3)"),
                     Choice::new("wpa2", "WPA2 only (very old devices)"),
                 ],
             },
@@ -493,7 +443,6 @@ fn take_changes(s: &mut Settings, changes: &Changes) -> Vec<Problem> {
     if let Some(isolation) = changes.get("isolation") {
         s.isolation = isolation == "on";
     }
-    s.tuning.apply(changes, ABOUT.parameters);
     problems
 }
 
@@ -518,19 +467,52 @@ fn check(s: &Settings) -> Vec<Problem> {
     problems
 }
 
-/// WPA passphrase rules (IEEE 802.11i: 8 to 63 printable ASCII characters).
-pub fn check_password(password: &str) -> Option<Problem> {
-    let problem = |says: &str| Some(Problem::about("password", says));
-    if !PASSPHRASE_CHARS.contains(&password.chars().count()) {
-        return problem("The password must be 8 to 63 characters long.");
+/// Is this channel shared with radar (DFS)? On 5 GHz, 52 to 144; every 40
+/// and 80 MHz block there is all radar or all not, so the first channel
+/// says it for the whole block.
+pub fn is_radar(band: Band, channel: u32) -> bool {
+    band == Band::Five && RADAR_CHANNELS.contains(&channel)
+}
+
+/// What the radio itself allows (`iw phy`): a channel it lists as disabled
+/// or "no IR" cannot carry a network it starts; a radar channel needs a
+/// radio that can listen for radar as an access point at this width.
+fn check_radio(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
+    let problem = |says: String| vec![Problem::about("channel", says)];
+    let radar = is_radar(s.band, s.channel);
+    let Some(radio) = radio else {
+        if radar {
+            return problem(format!(
+                "The radio's channel rules (iw phy) could not be read, so nothing says this radio can listen for radar as an access point. Pick a channel outside {} to {}.",
+                RADAR_CHANNELS.start(),
+                RADAR_CHANNELS.end()
+            ));
+        }
+        return Vec::new();
+    };
+    let Some(rule) = radio.channel(s.channel, s.band == Band::Five) else {
+        return problem(format!("The radio ({}) does not list channel {} at all.", radio.phy, s.channel));
+    };
+    if rule.disabled {
+        return problem(format!("The radio ({}) may not use channel {} here.", radio.phy, s.channel));
     }
-    if !password.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
-        return problem("The password may use only plain letters, digits, spaces and the symbols on a US keyboard.");
+    if radar && !radio.radar_widths_mhz.contains(&s.width) {
+        return problem(format!(
+            "Channel {} is shared with radar, and this radio ({}) cannot listen for radar as an access point at {} MHz. Pick a channel outside {} to {}.",
+            s.channel,
+            radio.phy,
+            s.width,
+            RADAR_CHANNELS.start(),
+            RADAR_CHANNELS.end()
+        ));
     }
-    if password.starts_with(' ') || password.ends_with(' ') {
-        return problem("The password cannot start or end with a space (devices often drop it).");
+    if rule.no_ir && !radar {
+        return problem(format!(
+            "The radio ({}) may not start a network on channel {} (no initiating radiation there).",
+            radio.phy, s.channel
+        ));
     }
-    None
+    Vec::new()
 }
 
 fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
@@ -568,7 +550,7 @@ pub fn notice(old: &Settings, new: &Settings) -> String {
                 .to_string(),
         );
     }
-    if new.band == Band::Five && RADAR_CHANNELS.contains(&new.channel) {
+    if is_radar(new.band, new.channel) {
         says.push(format!(
             "Channel {} is shared with radar: the radio listens for at least {RADAR_LISTEN_SECONDS} s before it sends, so Wi-Fi is off for over a minute.",
             new.channel
@@ -607,6 +589,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
+    for warning in &seen.warnings {
+        card.push(Node::row(vec![Node::badge("check", Status::Warning), Node::body(warning.clone())]));
+    }
     let mut settings_card = vec![Node::anchor("network"), Node::anchor("advanced"), Node::heading("Settings")];
     settings_card.push(facts_table(&[
         ("Network name", "SSID", s.name.as_str().to_string()),
@@ -617,7 +602,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ("Name hidden", "ignore_broadcast_ssid", yes_no(s.hidden)),
         ("Devices kept apart", "ap_isolate", yes_no(s.isolation)),
     ]));
-    if s.band == Band::Five && RADAR_CHANNELS.contains(&s.channel) {
+    if is_radar(s.band, s.channel) {
         settings_card.push(Node::row(vec![
             Node::badge("radar channel", Status::Warning),
             Node::body("This channel is shared with radar: after a restart the radio waits at least a minute before sending."),
@@ -682,6 +667,7 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::programs::wpa::check_password;
 
     fn settings() -> Settings {
         Settings {

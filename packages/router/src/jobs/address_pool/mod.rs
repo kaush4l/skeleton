@@ -225,14 +225,10 @@ impl Job for AddressPool {
         if let Some(lease) = changes.get("lease_seconds").and_then(|v| v.parse().ok()) {
             s.lease_seconds = lease;
         }
-        if let Some(lines) = changes.get("fixed") {
-            s.fixed.clear();
-            for (number, line) in lines.lines().enumerate() {
-                match parse_fixed(line) {
-                    Ok(fixed) => s.fixed.push(fixed),
-                    Err(why) => problems.push(Problem::about("fixed", format!("Line {}: {why}", number + 1))),
-                }
-            }
+        match changes.lines("fixed", parse_fixed) {
+            Some(Ok(list)) => s.fixed = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         s.tuning.apply(changes, ABOUT.parameters);
         problems
@@ -392,10 +388,9 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![Node::card(now), Node::card(fixed)])
 }
 
-/// The router's own names, from `/etc/hostname` (both ways read it).
-pub fn router_names(text: Option<&str>) -> Vec<String> {
-    text.into_iter().flat_map(str::lines).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_lowercase).collect()
-}
+/// Still here only for name lookup, which reads the router's names through
+/// this job (CD-03); the one reader is `programs::hostname`.
+pub use crate::programs::hostname::router_names;
 
 /// The concept: this job with its ways, best first.
 pub fn concept() -> crate::concept::Concept {
@@ -415,7 +410,7 @@ mod tests {
         };
         Seen {
             home: Cidr::parse("10.77.0.1/24"),
-            router_names: vec!["ventunoq".into()],
+            router_names: vec!["wick-board".into()],
             leases: Some(vec![
                 lease("02:00:00:00:00:0d", "10.77.0.203", Some("pixel-9")),
                 lease("00:00:5e:00:53:01", "10.77.0.150", Some("printer")),
@@ -495,7 +490,7 @@ mod tests {
 
     #[test]
     fn the_routers_name_and_another_devices_name_are_refused() {
-        let s = Settings { fixed: vec![fixed("02:00:00:00:00:0e 10.77.0.50 VentunoQ")], ..Settings::default() };
+        let s = Settings { fixed: vec![fixed("02:00:00:00:00:0e 10.77.0.50 Wick-Board")], ..Settings::default() };
         assert!(says(&check_settings(&s, &seen())).contains("router's own name"));
         let s = Settings { fixed: vec![fixed("02:00:00:00:00:0e 10.77.0.50 printer")], ..Settings::default() };
         assert!(says(&check_settings(&s, &seen())).contains("uses the name printer now"));

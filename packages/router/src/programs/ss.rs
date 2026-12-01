@@ -137,13 +137,17 @@ fn endpoint(text: &str) -> Option<(IpAddr, Option<String>, Option<u16>)> {
     Some((address, interface, port))
 }
 
+/// The most of a program's name shown: Linux keeps 15 characters of a
+/// process name (`TASK_COMM_LEN`); 32 leaves room and still fits a table.
+const PROGRAM_NAME_MOST: usize = 32;
+
 /// `users:(("sshd",pid=4410,fd=4),("sshd",pid=4377,fd=4))` -> `["sshd"]`.
 fn programs(text: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for part in text.split("(\"").skip(1) {
         if let Some((name, _)) = part.split_once('"') {
             if !name.is_empty() && !names.iter().any(|n| n == name) {
-                names.push(name.chars().filter(|c| !c.is_control()).take(32).collect());
+                names.push(wick_core::plan::shown(name, PROGRAM_NAME_MOST));
             }
         }
     }

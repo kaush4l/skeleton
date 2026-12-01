@@ -28,14 +28,28 @@ router at all. The page says so.
   new connections: conversations it had open stop too.
 - **Time windows** use nftables time matching: `meta day` (0 is Sunday) and
   `meta hour` (a range of times of day), added to nftables and Linux in
-  2019; nft(8) of the board's nftables 1.0.9 documents both. The kernel compares against UTC. nft converts the local times
-  written in the file into UTC when the file loads, with the router's time
-  zone. So on a router whose clock is UTC (the board's), times mean exactly
-  what they say all year; in a zone with daylight saving, the windows are an
-  hour off after a change until the rules are applied again.
-- A window that crosses midnight (21:00 to 07:00) is written as two pieces:
-  21:00:00 to 23:59:59 on the chosen days, and 00:00:00 to 06:59:59 on the
-  day after each of them. The end of a window is not part of it.
+  2019; nft(8) of the board's nftables 1.0.9 documents both. The two are
+  not judged on the same clock. The kernel compares the time of day in UTC
+  (nft turns the times written in the file from the router's zone into UTC
+  when the file loads), but the day on its own clock, which is UTC unless
+  the battery clock keeps local time (`LocalRTC=yes`; Linux
+  `net/netfilter/nft_meta.c` judges the weekday with the zone systemd gives
+  the kernel, and systemd gives one only then). So wick works out, for each
+  window, the days it falls on in the kernel's clock: it asks `date +%z`
+  how far the router's clock is from UTC, cuts the window wherever a day
+  ends on either clock, and writes each piece with the kernel's days and
+  the router's times. In New York (UTC-05:00), "mon-fri 21:00-07:00" is
+  written on Tuesday to Saturday, because Monday 21:00 there is Tuesday
+  02:00 in UTC; in India (UTC+05:30), a window past midnight is cut at
+  05:30 too, where UTC's day ends. On a router whose clock is UTC (the
+  board's), nothing moves and times mean exactly what they say all year. In
+  a zone with daylight saving, the windows are an hour off after a change
+  until the rules are applied again (the plan says so). When the offset
+  cannot be read, time windows are refused; "always" rules still work.
+- A window that crosses midnight (21:00 to 07:00) is written in pieces: on
+  a UTC router, 21:00:00 to 23:59:59 on the chosen days, and 00:00:00 to
+  06:59:59 on the day after each of them. The end of a window is not part
+  of it.
 - The board has no battery clock: until it has set its clock from the
   network, it may think it is 1970. Time windows wait for a set clock.
 - Packets to the router itself (input) and between devices on the same home
@@ -55,7 +69,9 @@ address escapes its rule, and times follow the router's clock and time zone.
 - Needs: `nft` (`apt install nftables`).
 - Reads: `nft -j list ruleset` (needs root), its own file and
   `/etc/nftables.conf`, `timedatectl show` (the time zone; whether the clock
-  is set), `ip -j neigh` (which devices are online now), and `ss` (who is
+  is set; whether the battery clock keeps local time), `date +%z` (how far
+  the router's clock is from UTC, asked only when the zone is not UTC),
+  `ip -j neigh` (which devices are online now), and `ss` (who is
   talking to an admin door, so the plan can name your own device).
 - Writes: `/etc/wick/nftables/wick_access.check` and
   `/etc/wick/nftables/wick_access.nft`.
@@ -129,8 +145,9 @@ Undo loads the old file again, or removes the table if there was none. With
 no rules, the table and its file are removed; undo loads it back.
 
 What you notice: a device in a rule loses the internet at once during its
-window. The plan says which time zone the times follow, and when a rule
-names the device you are using right now.
+window. The plan says which time zone the times follow (and, outside UTC,
+the offset used and that the days are the kernel's), and when a rule names
+the device you are using right now.
 
 ## Safety notes
 
@@ -148,5 +165,8 @@ names the device you are using right now.
   https://manpages.ubuntu.com/manpages/noble/man8/nft.8.html
 - nftables bug reports on `meta hour` and time zones (why the board's UTC
   clock is the exact case): https://bugzilla.netfilter.org/show_bug.cgi?id=1737
+- Linux v6.8, `net/netfilter/nft_meta.c`: `nft_meta_weekday()` subtracts
+  `sys_tz.tz_minuteswest`, `nft_meta_hour()` uses UTC:
+  https://elixir.bootlin.com/linux/v6.8/source/net/netfilter/nft_meta.c
 - OpenWrt firewall4, Time Restrictions on traffic rules:
   https://openwrt.org/docs/guide-user/firewall/firewall_configuration

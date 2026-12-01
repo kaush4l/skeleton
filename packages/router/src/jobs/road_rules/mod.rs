@@ -285,14 +285,10 @@ impl Job for RoadRules {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        if let Some(lines) = changes.get("rules") {
-            s.rules.clear();
-            for (number, line) in lines.lines().enumerate() {
-                match parse_rule(line) {
-                    Ok(rule) => s.rules.push(rule),
-                    Err(why) => problems.push(Problem::about("rules", format!("Line {}: {why}", number + 1))),
-                }
-            }
+        match changes.lines("rules", parse_rule) {
+            Some(Ok(list)) => s.rules = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
         }
         s.tuning.apply(changes, ABOUT.parameters);
         problems
@@ -466,7 +462,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
 
 /// Typed text, made safe to repeat in a sentence.
 fn shorten(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(60).collect()
+    wick_core::plan::shown(text, wick_core::plan::ECHO_MOST)
 }
 
 /// The concept: this job with its ways.

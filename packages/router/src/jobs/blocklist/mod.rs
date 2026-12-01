@@ -30,6 +30,12 @@
 //! - **Strict reading** ([`read_list`]): hosts lines and plain names, `#`
 //!   and `!` comments ignored, every name a checked [`DomainName`] with at
 //!   least two labels; anything else is refused and counted, never guessed.
+//! - **A name means what its list says** ([`Matches`]): on StevenBlack's
+//!   hosts list a name is that name only; on OISD's and Hagezi's wildcard
+//!   lists it is that name and every name under it (`tracker.example`
+//!   blocks `x.tracker.example` too). The way writes each kind where dnsmasq
+//!   can honour it; a wildcard name that would cover something the router
+//!   needs, or a name you allowed, is left out.
 //! - **The allow list wins** (a name and everything under it), and so do the
 //!   router's own needs ([`ROUTER_NEEDS`], the list sources and the DNS over
 //!   TLS servers name lookup configured): they are never blocked, so a wrong
@@ -120,6 +126,18 @@ pub struct List {
     pub download: &'static str,
     /// What its lines look like.
     pub format: &'static str,
+    /// What one of its names blocks.
+    pub matches: Matches,
+}
+
+/// What one name on a list blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Matches {
+    /// That name only (hosts lists: `0.0.0.0 ads.example.com`).
+    Exactly,
+    /// That name and every name under it (wildcard lists, OISD's
+    /// "domainswild2" and Hagezi's "wildcard" formats).
+    AndBelow,
 }
 
 pub const STEVENBLACK_URL: &str = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts";
@@ -137,6 +155,7 @@ pub const CATALOGUE: &[List] = &[
         host: "raw.githubusercontent.com",
         download: "/var/lib/wick-blocklist/stevenblack.download",
         format: "hosts (0.0.0.0 name)",
+        matches: Matches::Exactly,
     },
     List {
         id: "oisd-small",
@@ -146,7 +165,8 @@ pub const CATALOGUE: &[List] = &[
         url: OISD_SMALL_URL,
         host: "small.oisd.nl",
         download: "/var/lib/wick-blocklist/oisd-small.download",
-        format: "plain domains",
+        format: "wildcard domains (a name and everything under it)",
+        matches: Matches::AndBelow,
     },
     List {
         id: "hagezi-light",
@@ -156,7 +176,8 @@ pub const CATALOGUE: &[List] = &[
         url: HAGEZI_LIGHT_URL,
         host: "cdn.jsdelivr.net",
         download: "/var/lib/wick-blocklist/hagezi-light.download",
-        format: "plain domains",
+        format: "wildcard domains (a name and everything under it)",
+        matches: Matches::AndBelow,
     },
 ];
 
@@ -222,7 +243,7 @@ impl TryFrom<String> for ListChoice {
         if CATALOGUE.iter().any(|l| l.id == id) {
             Ok(ListChoice(id))
         } else {
-            Err(format!("\"{}\" is not a list this page offers.", id.chars().filter(|c| !c.is_control()).take(40).collect::<String>()))
+            Err(format!("\"{}\" is not a list this page offers.", wick_core::plan::shown(&id, wick_core::plan::ECHO_MOST)))
         }
     }
 }
@@ -348,14 +369,10 @@ impl Job for Blocklist {
             }
         }
         for (key, slot) in [("allow", &mut s.allow), ("block", &mut s.block)] {
-            if let Some(lines) = changes.get(key) {
-                slot.clear();
-                for (number, line) in lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-                    match DomainName::parse(line.trim()) {
-                        Ok(name) => slot.push(name),
-                        Err(why) => problems.push(Problem::about(key, format!("Line {}: {why}", number + 1))),
-                    }
-                }
+            match changes.lines(key, |line| DomainName::parse(line.trim())) {
+                Some(Ok(names)) => *slot = names,
+                Some(Err(bad)) => problems.extend(bad),
+                None => {}
             }
         }
         s.fetch_now = changes.get("fetch_now") == Some("on");
@@ -405,8 +422,21 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
 /// Is this name one the router itself needs? `also` holds names read from
 /// the machine (the DNS over TLS servers).
 pub fn router_needs(name: &DomainName, also: &[DomainName]) -> bool {
+    needs(also).any(|needed| name.is_within(&needed))
+}
+
+/// Would blocking this name and everything under it block something the
+/// router needs (`ubuntu.com` covers `ntp.ubuntu.com`)? Only for names on
+/// a wildcard list ([`Matches::AndBelow`]).
+pub fn covers_router_needs(name: &DomainName, also: &[DomainName]) -> bool {
+    needs(also).any(|needed| needed.is_within(name) || name.is_within(&needed))
+}
+
+/// Every name the router needs: [`ROUTER_NEEDS`], the list sources, and
+/// `also` (the DNS over TLS servers seen on the machine).
+fn needs(also: &[DomainName]) -> impl Iterator<Item = DomainName> + '_ {
     let fixed = ROUTER_NEEDS.iter().chain(CATALOGUE.iter().map(|l| &l.host)).filter_map(|n| DomainName::parse(n).ok());
-    fixed.chain(also.iter().cloned()).any(|needed| name.is_within(&needed))
+    fixed.chain(also.iter().cloned())
 }
 
 /// Read a downloaded list strictly. A line is a comment (`#` or `!`), a

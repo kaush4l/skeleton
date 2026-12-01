@@ -69,7 +69,40 @@ pub const READ_LEASES: Allow = Allow::File { path: "/var/lib/NetworkManager/dnsm
 pub const READ_OWN_LEASES: Allow = Allow::File { path: "/var/lib/wick-dnsmasq/*.leases" };
 
 /// The board's home network profile, when a way's settings name none.
-pub const DEFAULT_PROFILE: &str = "wick-lan";
+pub const DEFAULT_PROFILE: &str = nmcli::HOME_PROFILE;
+
+/// Files one job leaves on the machine for others to read (architecture
+/// A23: jobs meet on the machine, never in each other's settings). The job
+/// that writes each names the same constant, and so does every reader, so
+/// a moved file moves for all of them.
+///
+/// The address pool's fixed addresses, NetworkManager shared way: one
+/// `<mac>,<address>[,<name>]` line each, in the shared folder.
+pub const FIXED_ADDRESSES: &str = "/etc/wick/dnsmasq/dhcp-hosts.d/address-pool";
+/// Where an older wick kept them: `dhcp-host=<mac>,<address>[,<name>]`
+/// lines in a drop-in. Read until the pool's next change removes it.
+pub const OLD_FIXED_ADDRESSES: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf";
+/// The address pool's own dnsmasq way keeps them per home network, in
+/// `/etc/wick-dnsmasq/<interface>.hosts` (one line each, as above).
+pub const OWN_FIXED_ADDRESSES: &str = "/etc/wick-dnsmasq/*.hosts";
+
+pub const READ_FIXED_ADDRESSES: Allow = Allow::File { path: FIXED_ADDRESSES };
+pub const READ_OLD_FIXED_ADDRESSES: Allow = Allow::File { path: OLD_FIXED_ADDRESSES };
+pub const READ_OWN_FIXED_ADDRESSES: Allow = Allow::File { path: OWN_FIXED_ADDRESSES };
+
+/// The dnsmasq way's fixed-address file for one home network.
+pub fn own_fixed_addresses(interface: &str) -> String {
+    OWN_FIXED_ADDRESSES.replace('*', interface)
+}
+
+/// Name lookup's names for devices at home (`<address> <name>...` lines)
+/// and its drop-in (`domain=` says the local domain).
+pub const NAME_LOOKUP_HOSTS: &str = "/etc/wick/dnsmasq/hosts.d/name-lookup";
+pub const NAME_LOOKUP_DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf";
+
+/// The local domain when name lookup's drop-in names none: `home.arpa`,
+/// the domain RFC 8375 sets aside for homes.
+pub const HOME_ARPA: &str = "home.arpa";
 
 /// The one wick file in NetworkManager's shared dnsmasq folder.
 pub const DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick.conf";
@@ -302,6 +335,58 @@ pub fn parse_hosts(text: &str) -> Vec<(IpAddr, Vec<DomainName>)> {
     entries
 }
 
+/// Every fixed-address file the address pool may have left, for the home
+/// networks on these interfaces: the shared-folder file, the older drop-in,
+/// and the dnsmasq way's file for each interface.
+pub fn fixed_address_looks(interfaces: &[String]) -> Vec<Look> {
+    let mut looks = vec![Look::file(FIXED_ADDRESSES), Look::file(OLD_FIXED_ADDRESSES)];
+    looks.extend(interfaces.iter().filter(|i| is_interface_name(i)).map(|i| Look::file(&own_fixed_addresses(i))));
+    looks
+}
+
+/// One fixed address as the address pool left it: the device's hardware
+/// address, the address it always gets, and its name, if it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixedAddress {
+    pub mac: Mac,
+    pub address: Ipv4Addr,
+    pub name: Option<HostName>,
+}
+
+/// The fixed addresses the address pool left on the machine, from the
+/// answers to [`fixed_address_looks`]: every line of every file that
+/// exists, in either form (`<mac>,<address>[,<name>]` or a `dhcp-host=`
+/// line). `Err` with the reasons when no file could be read at all (a
+/// missing file is not a failure: it holds nothing).
+pub fn fixed_addresses(answers: &Answers, interfaces: &[String]) -> Result<Vec<FixedAddress>, Vec<String>> {
+    let mut found = Vec::new();
+    let mut failures = Vec::new();
+    let mut read_any = false;
+    for look in fixed_address_looks(interfaces) {
+        match answers.get(&look) {
+            Some(Answer::Text(text)) => {
+                read_any = true;
+                found.extend(parse_fixed_lines(text));
+            }
+            Some(Answer::NoSuchFile) => read_any = true,
+            Some(Answer::Failed(why)) => failures.push(format!("{}: {why}", look.shown())),
+            None => {}
+        }
+    }
+    if read_any {
+        Ok(found)
+    } else {
+        Err(failures)
+    }
+}
+
+/// Fixed-address lines in either form; comments and other lines skipped.
+pub fn parse_fixed_lines(text: &str) -> Vec<FixedAddress> {
+    let value = |line: &str| line.trim().strip_prefix("dhcp-host=").unwrap_or(line.trim()).to_string();
+    let lines = text.lines().map(value).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    lines.filter_map(|l| parse_dhcp_host_line(&l)).map(|(mac, address, name)| FixedAddress { mac, address, name }).collect()
+}
+
 /// One fixed-address line for a `dhcp-hostsdir` file:
 /// `<mac>,<address>[,<name>]`, the text right of `dhcp-host=` (dnsmasq(8)).
 pub fn dhcp_host_line(mac: Mac, address: Ipv4Addr, name: Option<&HostName>) -> String {
@@ -421,6 +506,35 @@ mod tests {
         assert_eq!(text, "# Written by wick-router (test).\n10.77.0.50 printer.home.arpa printer\n");
         assert_eq!(parse_hosts(&text), entries);
         assert!(parse_hosts("1.2.3.4 bad_name\nnot-an-address x.example\n# 1.2.3.4 x.example\n").is_empty());
+    }
+
+    #[test]
+    fn fixed_addresses_read_from_every_kind_of_file_the_pool_leaves() {
+        let text = "# fixed\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-host=02:00:00:00:00:0e,10.77.0.50,console\n02:00:00:00:00:0f,10.77.0.51\nbad\n";
+        let addresses: Vec<Ipv4Addr> = parse_fixed_lines(text).into_iter().map(|f| f.address).collect();
+        assert_eq!(addresses, [Ipv4Addr::new(10, 77, 0, 50), Ipv4Addr::new(10, 77, 0, 51)]);
+        let home = vec!["br-wick".to_string()];
+        let mut answers = Answers::new();
+        for look in fixed_address_looks(&home) {
+            answers.insert(look, Answer::NoSuchFile);
+        }
+        answers.insert(Look::file(&own_fixed_addresses("br-wick")), Answer::Text("02:00:00:00:00:0f,10.77.0.51\n".into()));
+        assert_eq!(fixed_addresses(&answers, &home).map(|f| f.len()), Ok(1), "a missing file holds nothing; the others are read");
+        let mut unreadable = Answers::new();
+        for look in fixed_address_looks(&home) {
+            unreadable.insert(look, Answer::Failed("permission denied".into()));
+        }
+        assert!(fixed_addresses(&unreadable, &home).is_err_and(|why| why.len() == 3), "nothing read is not the same as none kept");
+    }
+
+    #[test]
+    fn name_lookups_files_and_domain_are_the_ones_named_here() {
+        // Name lookup still keeps its own copies (CD-03); until it uses
+        // these, this test ties them together, so hosting never reads a
+        // file name lookup stopped writing.
+        assert_eq!(crate::jobs::name_lookup::HOSTS_FILE, NAME_LOOKUP_HOSTS);
+        assert_eq!(crate::jobs::name_lookup::DROP_IN, NAME_LOOKUP_DROP_IN);
+        assert_eq!(crate::jobs::name_lookup::HOME_ARPA, HOME_ARPA);
     }
 
     #[test]

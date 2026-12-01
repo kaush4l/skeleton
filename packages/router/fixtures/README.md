@@ -17,6 +17,31 @@ shows the board's real world.
 | interface names that contain a MAC (`wlx…`, `enx…`) | `wlx020000000a90` (USB Wi-Fi), `enx020000000e70` (USB Ethernet) |
 | the hotel's network name | `Hotel-Guest` |
 | the Tailscale network name and addresses | `example.ts.net`, `100.64.0.10`, `fd7a:115c:a1e0::10` |
+| NetworkManager connection ids (UUIDs) | `00000000-0000-4000-8000-0000000000NN`, one number per real id, the same everywhere |
+| the board's host name | `wick-board` (pending: see below) |
+
+**Cleaning a new recording.** Run `scripts/sanitize-fixtures.py` from the repository root,
+first without `--write` to see what it would change, then with it:
+
+```
+python3 -I scripts/sanitize-fixtures.py packages/router/fixtures/board
+python3 -I scripts/sanitize-fixtures.py --write [--host-name wick-board] [--private FILE] packages/router/fixtures/board
+```
+
+It replaces MAC addresses, interface names made from them, UUIDs and the Tailscale network
+name by shape, the host name with `--host-name`, and any other value listed in `--private FILE`
+(one `real<TAB>stand-in` per line; keep that file outside the repository). It lists global
+addresses and e-mail addresses for a person to replace. The test `programs::private_values`
+(`packages/router/src/programs/mod.rs`) reads every file here and fails on a hardware address,
+an interface name, a UUID, a Tailscale network or an address on the internet that is not a
+stand-in, or on an e-mail address. Two public services are named there on purpose (GitHub in
+`ss-tuanp.txt`, Ubuntu's time server in `journalctl-json.txt`): they say nothing about the
+owner.
+
+The host name is not replaced yet: three test lines in the system and tunnel jobs (owned by
+other fixers in round 2) still expect it. After they change, run the script with
+`--host-name wick-board --write` and remove the `#[ignore]` from
+`the_boards_host_name_is_a_stand_in`.
 
 Not recorded (they need root on the board): the nftables ruleset and the DHCP lease
 file. Files for those, when present, are marked **synthetic** in their first lines.
@@ -59,6 +84,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `timedatectl-list-timezones.txt` | `timedatectl list-timezones` (system): a short excerpt (the real list has about 600 names) |
 | `date-weekday-time.txt` | `date "+%u %H:%M"` (schedules): the local weekday and time at the recording, Tuesday 00:35 UTC |
 | `ping-uplink-router.txt` | `ping -n -c 1 -w 4 -- 192.168.8.1` (health checks): one reply from the uplink's next router, in iputils' form (a ping from the board was not recorded) |
+| `iw-phy.txt` | `iw phy` (wireless network: the radio's channel rules and radar widths), written in the shape iw 6.7 prints (`info.c`), cut to the lines wick reads; parser test only, not answered by the simulated board (record it on the board to replace it) |
 | `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
 
 Recorded, not synthetic: `ip-link-stats.json` (`ip -j -s link`), `timedatectl.txt`

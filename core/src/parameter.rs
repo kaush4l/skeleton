@@ -65,6 +65,17 @@ impl Tuning {
         self.values.get(parameter.key).copied().unwrap_or(parameter.default)
     }
 
+    /// Nothing was chosen: every parameter is at its default.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// The keys of the values chosen, in order (for a message that says
+    /// which values a file keeps where they no longer belong).
+    pub fn keys(&self) -> Vec<&str> {
+        self.values.keys().map(String::as_str).collect()
+    }
+
     /// One advanced field per parameter, showing the value in use.
     pub fn fields(&self, parameters: &[Parameter]) -> Vec<Field> {
         parameters.iter().map(|p| p.field(self.get(p), Level::Advanced)).collect()

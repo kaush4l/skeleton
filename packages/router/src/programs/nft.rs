@@ -91,6 +91,12 @@ impl OwnTable {
     }
 }
 
+/// Door forwarding's table. Named here, not in the job, because another
+/// job reads its file too (hosting shows which doors are open, by the
+/// rules' comments): one constant, so the two never drift apart.
+pub const DOORS: OwnTable =
+    OwnTable { name: "wick_doors", file: "/etc/wick/nftables/wick_doors.nft", check_file: "/etc/wick/nftables/wick_doors.check" };
+
 /// The whole ruleset, as `nft -j list ruleset` printed it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ruleset {

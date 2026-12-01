@@ -10,10 +10,29 @@
 //! allowed (the socket belongs to root), it falls back to `iw`, and the page
 //! says which one it used. It also reads the hostapd file.
 //!
-//! What only this way has: its own setting, the home bridge hostapd puts the
-//! radio in ([`Own`], adopted from the file's `bridge=` line), and its own
-//! fact, the hostapd file as it is now ([`FileState`]). The job never sees
-//! either.
+//! It also asks `iw phy` for the radio's rules (which channels it may start
+//! a network on, and whether it can listen for radar as an access point),
+//! and `hostapd_cli -v` for hostapd's version.
+//!
+//! What only this way has: its own settings ([`Own`]): the home bridge
+//! hostapd puts the radio in (adopted from the file's `bridge=` line), the
+//! key-reinstallation workaround (`wpa_disable_eapol_key_retries`), and the
+//! numbers that tune the radio, which are this way's own parameters
+//! ([`PARAMETERS`]: how many devices may join, how often the name is
+//! announced, how often sleeping devices wake); and its own facts
+//! ([`Facts`]): the hostapd file as it is now and hostapd's version. The
+//! job never sees any of them.
+//!
+//! Security, as hostapd's documentation and the Wi-Fi Alliance ask (and
+//! docs/standard.md G-02, G-03, G-08): WPA3 needs protected management
+//! frames (`ieee80211w=2`) and hash-to-element (`sae_pwe=2`); WPA2 + WPA3
+//! (transition mode) offers protection to both (`ieee80211w=1`) and
+//! requires it for WPA3 devices (`sae_require_mfp=1`); WPA3 only also
+//! tells devices never to fall back to WPA2 for this network
+//! (`transition_disable=0x01`). These need hostapd 2.10 or later, so an
+//! older hostapd is refused for WPA3 and named on the page. On a radar
+//! channel the file turns on radar listening (`ieee80211h=1`, with
+//! `ieee80211d=1`).
 //!
 //! What Apply does: writes the whole hostapd file (the password marked
 //! secret: the file is owner-only and every display shows "(hidden)") and
@@ -24,21 +43,31 @@
 //! hostapd only through that file, never a command line.
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
-
-use super::{
-    interface, notice, Band, OnAir, Passphrase, Security, Seen, Settings, Ssid, WirelessNetwork, BEACON_INTERVAL, DTIM_PERIOD,
-    MOST_DEVICES, WIDTHS_MHZ,
+use wick_core::{
+    Allow, Answer, Answers, Change, Changes, Command, Field, FieldKind, Look, Need, Parameter, Plan, Problem, Step, Thing, Tuning, Way,
+    WayAbout,
 };
+
+use super::{interface, is_radar, notice, radio_rules, Band, OnAir, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ};
 use crate::net::is_interface_name;
-use crate::programs::{hostapd as cli, iw};
+use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE};
+use crate::programs::iw;
+use crate::programs::wpa::Passphrase;
 
 pub const WAY: WayAbout = WayAbout {
     job: "wireless-network",
     id: "hostapd",
     title: "hostapd",
     trade_off: "Full control of the radio (width, WPA2+WPA3 together, every timing) from one file; wickd must write that file as root.",
-    reads: &[cli::READ_STATUS, cli::READ_STATIONS, iw::READ_DEVICES, iw::READ_STATIONS, Allow::File { path: "/etc/hostapd/*.conf" }],
+    reads: &[
+        cli::READ_STATUS,
+        cli::READ_STATIONS,
+        cli::READ_VERSION,
+        iw::READ_DEVICES,
+        iw::READ_STATIONS,
+        iw::READ_RADIOS,
+        Allow::File { path: "/etc/hostapd/*.conf" },
+    ],
     changes: &[
         Change::high(Allow::File { path: "/etc/hostapd/*.conf" }, "sets the radio, the network name and its security"),
         cli::RESTART,
@@ -52,9 +81,51 @@ pub const WAY: WayAbout = WayAbout {
     source: file!(),
 };
 
+/// The numbers only hostapd can tune: this way's own parameters, shown under
+/// "Advanced details" while it is the way in use.
+pub const PARAMETERS: &[Parameter] = &[MOST_DEVICES, BEACON_INTERVAL, DTIM_PERIOD];
+
+/// hostapd `max_num_sta`.
+pub const MOST_DEVICES: Parameter = Parameter {
+    key: "most_devices",
+    label: "Most devices at once",
+    help: "How many devices may be joined at the same time. More are turned away.",
+    unit: "devices",
+    default: 32,
+    min: 1,
+    max: 2007,
+};
+
+/// hostapd `beacon_int`, in time units of 1.024 ms.
+pub const BEACON_INTERVAL: Parameter = Parameter {
+    key: "beacon_interval",
+    label: "Time between name announcements",
+    help: "How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly.",
+    unit: "time units (1.024 ms)",
+    default: 100,
+    min: 15,
+    max: 65_535,
+};
+
+/// hostapd `dtim_period`.
+pub const DTIM_PERIOD: Parameter = Parameter {
+    key: "dtim_period",
+    label: "Wake-up interval for sleeping devices",
+    help: "Every how many announcements sleeping phones wake to collect messages. Higher saves their battery but can delay messages.",
+    unit: "announcements",
+    default: 2,
+    min: 1,
+    max: 255,
+};
+
+/// The form key of the key-reinstallation workaround.
+const KEY_RETRIES_OFF: &str = "resist_key_reinstallation";
+
 /// The radio's capabilities, as hostapd wants them. Facts about the board's
 /// radio (`iw phy` lists them), not choices, so not parameters. The 40 MHz
-/// direction flag is added in front when needed.
+/// direction flag is added in front when needed. They are the board's
+/// working template, not read from `iw phy`: that answer has not been
+/// recorded on the board yet, and a wrong guess here would stop the radio.
 const HT_FLAGS: &str = "[LDPC][SHORT-GI-20][SHORT-GI-40][TX-STBC][RX-STBC1][MAX-AMSDU-7935]";
 const VHT_FLAGS: &str = "[MAX-MPDU-11454][RXLDPC][SHORT-GI-80][RX-STBC-1][MAX-A-MPDU-LEN-EXP7]";
 
@@ -65,13 +136,31 @@ const BAND_EDGE_MHZ: u32 = 3000;
 /// The first channel of each 80 MHz block of four 20 MHz channels.
 const BLOCKS_80: &[u32] = &[36, 52, 100, 116, 132, 149];
 
-/// This way's own setting: the home bridge hostapd puts the radio in
-/// (`bridge=` in its file), e.g. `br-wick`. Kept in `wireless-network.json`
-/// under `way_settings`; changed by editing that file.
+/// This way's own settings, kept in `wireless-network.json` under
+/// `way_settings`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Own {
+    /// The home bridge hostapd puts the radio in (`bridge=` in its file),
+    /// e.g. `br-wick`. Changed by editing the settings file.
     pub bridge: String,
+    /// hostapd's key-reinstallation workaround (KRACK, 2017):
+    /// `wpa_disable_eapol_key_retries=1`. Off by default, as in OpenWrt:
+    /// patched devices do not need it, and a few join less reliably with it.
+    #[serde(default)]
+    pub resist_key_reinstallation: bool,
+    /// The values of this way's parameters ([`PARAMETERS`]).
+    #[serde(default)]
+    pub tuning: Tuning,
+}
+
+/// What only this way knows from the machine.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// The hostapd file, as far as it could be read.
+    pub file: FileState,
+    /// hostapd's version, if `hostapd_cli -v` could be read.
+    pub version: Option<Version>,
 }
 
 /// This way's own fact: the hostapd file, as far as it could be read.
@@ -92,14 +181,19 @@ fn file_path(interface: &str) -> String {
 
 impl Way<WirelessNetwork> for Hostapd {
     type Own = Own;
-    type Facts = FileState;
+    type Facts = Facts;
+    const PARAMETERS: &'static [Parameter] = PARAMETERS;
+
+    fn tuning(own: &mut Own) -> Option<&mut Tuning> {
+        Some(&mut own.tuning)
+    }
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, _file: &FileState) -> Vec<Look> {
-        let mut looks = vec![iw::devices()];
+    fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        let mut looks = vec![iw::devices(), iw::radios(), cli::version()];
         if let Some(interface) = interface(settings, seen) {
             looks.push(cli::status(&interface));
             looks.push(cli::stations(&interface));
@@ -109,14 +203,16 @@ impl Way<WirelessNetwork> for Hostapd {
         looks
     }
 
-    fn see(&self, settings: &Settings, _own: &Own, answers: &Answers) -> (Seen, FileState) {
+    fn see(&self, settings: &Settings, _own: &Own, answers: &Answers) -> (Seen, Facts) {
         let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
         let access_points: Vec<String> = radios.iter().filter(|r| r.is_access_point()).map(|r| r.interface.clone()).collect();
         let mut seen = Seen { access_points, ..Seen::default() };
+        let version = see_version(answers, &mut seen);
         let Some(interface) = interface(settings, &seen) else {
             seen.source = "iw (no access point found)".into();
-            return (seen, FileState::NotRead);
+            return (seen, Facts { file: FileState::NotRead, version });
         };
+        seen.radio = radio_rules(settings, &seen, answers.text(&iw::devices()), answers.text(&iw::radios()));
         let from_iw = radios.iter().find(|r| r.interface == interface && r.is_access_point()).map(|r| OnAir {
             interface: r.interface.clone(),
             name: r.ssid.clone(),
@@ -149,17 +245,17 @@ impl Way<WirelessNetwork> for Hostapd {
                 FileState::Unreadable(why.clone())
             }
         };
-        (seen, file)
+        (seen, Facts { file, version })
     }
 
-    fn in_use(&self, seen: &Seen, file: &FileState) -> bool {
-        matches!(file, FileState::Text(_)) && seen.on_air.is_some()
+    fn in_use(&self, seen: &Seen, facts: &Facts) -> bool {
+        matches!(facts.file, FileState::Text(_)) && seen.on_air.is_some()
     }
 
-    fn adopt(&self, seen: &Seen, file: &FileState) -> (Settings, Own) {
+    fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
         let interface =
             seen.on_air.as_ref().map(|a| a.interface.clone()).or_else(|| seen.access_points.first().cloned()).unwrap_or_default();
-        let (mut settings, own) = match file {
+        let (mut settings, own) = match &facts.file {
             FileState::Text(text) => from_file(text, &interface),
             _ => (from_radio(seen.on_air.as_ref(), &interface), Own::default()),
         };
@@ -168,7 +264,32 @@ impl Way<WirelessNetwork> for Hostapd {
         (settings, own)
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, _file: &FileState) -> Vec<Problem> {
+    fn fields(&self, own: &Own) -> Vec<Field> {
+        let field = Field::new(
+            KEY_RETRIES_OFF,
+            "Resist key reinstallation",
+            "wpa_disable_eapol_key_retries (KRACK workaround)",
+            "Protects devices that never got the 2017 fix for the KRACK attack, by never resending the key messages. Most devices are fixed; a few join less reliably with it on.",
+            FieldKind::Toggle,
+            if own.resist_key_reinstallation { "on" } else { "off" },
+        );
+        vec![field.advanced()]
+    }
+
+    fn take(&self, own: &mut Own, changes: &Changes) -> Vec<Problem> {
+        if let Some(on) = changes.get(KEY_RETRIES_OFF) {
+            own.resist_key_reinstallation = on == "on";
+        }
+        Vec::new()
+    }
+
+    fn check(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        if let Some(version) = facts.version.filter(|v| *v < FIXED_SINCE && new.security != Security::Wpa2) {
+            let says = format!(
+                "hostapd {version} is older than {FIXED_SINCE}: it does not know the WPA3 lines wick writes (sae_pwe, transition_disable) and would not start, and it lacks the Dragonblood and FragAttacks fixes. Update hostapd (Software page), or choose WPA2 only until then."
+            );
+            return vec![Problem::about("security", says)];
+        }
         if new.password.is_empty() {
             return vec![Problem::about("password", "Set a password: without one, anyone nearby could join.")];
         }
@@ -186,7 +307,8 @@ impl Way<WirelessNetwork> for Hostapd {
         Vec::new()
     }
 
-    fn plan(&self, old: &Settings, new: &Settings, own: &Own, seen: &Seen, current: &FileState) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
+        let current = &facts.file;
         let sending = seen.on_air.is_some();
         if !new.on {
             // Off: stop the access point if it sends; its file waits for on.
@@ -220,6 +342,24 @@ impl Way<WirelessNetwork> for Hostapd {
             .notice(notice(old, new));
         Plan::new(vec![step])
     }
+}
+
+/// hostapd's version from `hostapd_cli -v`, and what the page should say
+/// about it: nothing when it is new enough, a note when it is older than
+/// [`FIXED_SINCE`] or could not be read.
+fn see_version(answers: &Answers, seen: &mut Seen) -> Option<Version> {
+    let version = answers.text(&cli::version()).and_then(cli::parse_version);
+    match (version, answers.get(&cli::version())) {
+        (Some(v), _) if v < FIXED_SINCE => seen.warnings.push(format!(
+            "hostapd {v} is older than {FIXED_SINCE}: it lacks the fixes for the Dragonblood (WPA3) and FragAttacks weaknesses. Update it on the Software page."
+        )),
+        (Some(_), _) => {}
+        (None, Some(Answer::Failed(why))) => seen.notes.push(format!(
+            "hostapd's version could not be read ({why}), so wick cannot say whether it has the WPA3 and FragAttacks fixes ({FIXED_SINCE} or later)."
+        )),
+        (None, _) => seen.notes.push(format!("hostapd's version could not be read, so wick cannot say whether it is {FIXED_SINCE} or later.")),
+    }
+    version
 }
 
 /// What `hostapd_cli status` says the radio is sending.
@@ -260,15 +400,22 @@ pub fn hostapd_file(s: &Settings, own: &Own) -> String {
         "ctrl_interface_group=0".into(),
         format!("country_code={}", s.country),
         "ieee80211d=1".into(),
+    ];
+    if is_radar(s.band, s.channel) {
+        // Listen for radar first, and leave the channel when it is heard
+        // (DFS): hostapd does this only with 802.11h on, which needs 802.11d.
+        lines.push("ieee80211h=1".into());
+    }
+    lines.extend([
         format!("hw_mode={}", if five { "a" } else { "g" }),
         format!("channel={}", s.channel),
-        format!("beacon_int={}", s.tuning.get(&BEACON_INTERVAL)),
-        format!("dtim_period={}", s.tuning.get(&DTIM_PERIOD)),
+        format!("beacon_int={}", own.tuning.get(&BEACON_INTERVAL)),
+        format!("dtim_period={}", own.tuning.get(&DTIM_PERIOD)),
         "wmm_enabled=1".into(),
         "uapsd_advertisement_enabled=1".into(),
         "ieee80211n=1".into(),
         format!("ht_capab={}{HT_FLAGS}", ht40_flag(s.band, s.channel, s.width)),
-    ];
+    ]);
     if five {
         lines.extend([
             "ieee80211ac=1".into(),
@@ -289,21 +436,31 @@ pub fn hostapd_file(s: &Settings, own: &Own) -> String {
         format!("ssid={}", s.name.as_str()),
         "utf8_ssid=1".into(),
         format!("ignore_broadcast_ssid={}", u8::from(s.hidden)),
-        format!("max_num_sta={}", s.tuning.get(&MOST_DEVICES)),
+        format!("max_num_sta={}", own.tuning.get(&MOST_DEVICES)),
         format!("ap_isolate={}", u8::from(s.isolation)),
         "auth_algs=1".into(),
         "wpa=2".into(),
     ]);
     lines.extend(security_lines(s.security));
+    if own.resist_key_reinstallation {
+        lines.push("wpa_disable_eapol_key_retries=1".into());
+    }
     lines.push(format!("wpa_passphrase={}", s.password.expose()));
     lines.join("\n") + "\n"
 }
 
+/// The security lines for each choice (hostapd.conf; docs/standard.md G-02,
+/// G-03). Management frame protection (`ieee80211w`): offered with WPA2,
+/// required for WPA3 devices in transition mode (`sae_require_mfp`) and for
+/// everyone with WPA3 only. Hash-to-element (`sae_pwe=2`: both the old and
+/// the new SAE derivation, the new one preferred). WPA3 only also sends
+/// "transition disable" for WPA3-Personal (bit 0x01), so a device that
+/// joined once never falls back to WPA2 for this network.
 fn security_lines(security: Security) -> Vec<String> {
     let lines: &[&str] = match security {
         Security::Wpa2 => &["wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", "ieee80211w=1"],
         Security::Wpa2Wpa3 => &["wpa_key_mgmt=WPA-PSK SAE", "rsn_pairwise=CCMP", "ieee80211w=1", "sae_require_mfp=1", "sae_pwe=2"],
-        Security::Wpa3 => &["wpa_key_mgmt=SAE", "rsn_pairwise=CCMP", "ieee80211w=2", "sae_pwe=2"],
+        Security::Wpa3 => &["wpa_key_mgmt=SAE", "rsn_pairwise=CCMP", "ieee80211w=2", "sae_pwe=2", "transition_disable=0x01"],
     };
     lines.iter().map(|l| l.to_string()).collect()
 }
@@ -351,7 +508,11 @@ fn from_file(text: &str, interface: &str) -> (Settings, Own) {
     let pairs: Vec<(&str, &str)> = meaningful(text).into_iter().filter_map(|l| l.split_once('=')).collect();
     let get = |key: &str| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     let mut s = Settings { interface: get("interface").unwrap_or(interface).to_string(), ..Settings::default() };
-    let own = Own { bridge: get("bridge").unwrap_or_default().to_string() };
+    let mut own = Own {
+        bridge: get("bridge").unwrap_or_default().to_string(),
+        resist_key_reinstallation: get("wpa_disable_eapol_key_retries") == Some("1"),
+        tuning: Tuning::default(),
+    };
     s.country = get("country_code").unwrap_or("US").to_string();
     s.name = Ssid::parse(get("ssid").unwrap_or_default()).unwrap_or_default();
     s.password = Passphrase::parse(get("wpa_passphrase").or_else(|| get("sae_password")).unwrap_or_default()).unwrap_or_default();
@@ -371,7 +532,7 @@ fn from_file(text: &str, interface: &str) -> (Settings, Own) {
     s.isolation = get("ap_isolate") == Some("1");
     for (parameter, key) in [(MOST_DEVICES, "max_num_sta"), (BEACON_INTERVAL, "beacon_int"), (DTIM_PERIOD, "dtim_period")] {
         if let Some(value) = get(key).and_then(|v| v.parse::<i64>().ok()) {
-            s.tuning.set(&parameter, value);
+            own.tuning.set(&parameter, value);
         }
     }
     (s, own)
@@ -403,12 +564,28 @@ mod tests {
 
     /// The job after a first start on the simulated board.
     fn adopted() -> Concept {
+        adopted_with(&[])
+    }
+
+    /// The job after a first start on the simulated board, with some
+    /// answers the board did not record (`iw phy`, `hostapd_cli -v`).
+    fn adopted_with(extra: &[(Look, String)]) -> Concept {
         let board = Simulated::new();
+        let mut answer = |way: &WayAbout, look: &Look| match extra.iter().find(|(asked, _)| asked == look) {
+            Some((_, text)) => wick_core::Answer::Text(text.clone()),
+            None => board.look(way, look),
+        };
         let mut concept = super::super::concept();
         concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+        concept.adopt(&mut answer);
+        concept.look(&mut answer);
         concept
+    }
+
+    /// `iw phy` where the access point's radio (phy0) can listen for radar
+    /// at 20, 40 and 80 MHz.
+    fn radar_ready_radio() -> String {
+        crate::programs::fixture("iw-phy.txt").replace("Wiphy phy0", "Wiphy phy9").replace("Wiphy phy4", "Wiphy phy0")
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -540,6 +717,83 @@ mod tests {
     fn parameters_reach_the_file() {
         let file = written_file(&propose(&adopted(), &[("most_devices", "10")]));
         assert!(file.contains("max_num_sta=10\n"));
+    }
+
+    #[test]
+    fn the_radios_numbers_are_the_hostapd_ways_own_not_the_jobs() {
+        let concept = adopted();
+        assert_eq!(concept.way_parameters(), PARAMETERS);
+        assert!(super::super::ABOUT.parameters.is_empty(), "the job has no numbers of its own");
+        let proposal = propose(&concept, &[("beacon_interval", "200")]);
+        assert_eq!(proposal.advanced_changes(), ["Time between name announcements"], "high impact, as for a job's parameter");
+        let file: serde_json::Value = serde_json::from_str(proposal.settings()).unwrap_or_default();
+        assert_eq!(file["way_settings"]["tuning"]["beacon_interval"], 200);
+        assert!(file["settings"].get("tuning").is_none());
+        assert!(written_file(&proposal).contains("beacon_int=200\n"));
+    }
+
+    #[test]
+    fn a_settings_file_from_before_with_the_numbers_in_the_jobs_part_says_where_they_go() {
+        let mut concept = adopted();
+        let old = concept.settings().replace("\"isolation\": false", "\"isolation\": false,\n    \"tuning\": {\"most_devices\": 10}");
+        assert!(concept.load(&old).is_err_and(|e| e.contains("keeps most_devices under") && e.contains("\"way_settings\" -> \"tuning\"")));
+        let empty = concept.settings().replace("\"isolation\": false", "\"isolation\": false,\n    \"tuning\": {}");
+        assert!(concept.load(&empty).is_ok(), "an empty old section, as every older file has, still loads");
+    }
+
+    #[test]
+    fn wpa3_only_requires_protected_frames_and_tells_devices_never_to_fall_back() {
+        let file = written_file(&propose(&adopted(), &[("security", "wpa3")]));
+        for line in ["wpa_key_mgmt=SAE\n", "ieee80211w=2\n", "sae_pwe=2\n", "transition_disable=0x01\n"] {
+            assert!(file.contains(line), "{line} in {file}");
+        }
+        let both = written_file(&propose(&adopted(), &[("security", "wpa2-wpa3"), ("channel", "36")]));
+        assert!(both.contains("sae_require_mfp=1\n") && !both.contains("transition_disable"), "transition mode keeps WPA2 open");
+    }
+
+    #[test]
+    fn the_key_reinstallation_workaround_is_this_ways_own_advanced_switch() {
+        let proposal = propose(&adopted(), &[("resist_key_reinstallation", "on")]);
+        assert!(written_file(&proposal).contains("wpa_disable_eapol_key_retries=1\n"));
+        assert_eq!(proposal.advanced_changes(), ["Resist key reinstallation"]);
+        assert!(proposal.settings().contains("\"resist_key_reinstallation\": true"));
+        assert!(!written_file(&propose(&adopted(), &[("channel", "36")])).contains("eapol"), "off unless chosen");
+    }
+
+    #[test]
+    fn a_radar_channel_needs_a_radio_that_can_listen_for_radar() {
+        let unread = propose(&adopted(), &[("channel", "100")]);
+        assert!(unread.problems().iter().any(|p| p.says.contains("could not be read")), "{:?}", unread.problems());
+        let client_chip = adopted_with(&[(iw::radios(), crate::programs::fixture("iw-phy.txt"))]);
+        let refused = propose(&client_chip, &[("channel", "100")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("cannot listen for radar as an access point at 80 MHz")));
+        assert!(propose(&client_chip, &[("channel", "36")]).is_ready(), "channels without radar stay open");
+        let radar_ready = adopted_with(&[(iw::radios(), radar_ready_radio())]);
+        let proposal = propose(&radar_ready, &[("channel", "100")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let file = written_file(&proposal);
+        assert!(file.contains("ieee80211d=1\nieee80211h=1\n"), "radar listening needs 802.11h, with 802.11d");
+        assert!(proposal.plan().steps[0].notice.as_deref().is_some_and(|n| n.contains("shared with radar")));
+        assert!(!written_file(&propose(&radar_ready, &[("channel", "36")])).contains("ieee80211h"));
+    }
+
+    #[test]
+    fn a_channel_the_radio_lists_as_disabled_is_refused() {
+        let radio = radar_ready_radio().replace("[36] (22.0 dBm)", "[36] (disabled)");
+        let proposal = propose(&adopted_with(&[(iw::radios(), radio)]), &[("channel", "36")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("may not use channel 36")));
+    }
+
+    #[test]
+    fn an_old_hostapd_is_named_on_the_page_and_refused_for_wpa3() {
+        let old = adopted_with(&[(cli::version(), "hostapd_cli v2.9\n".into())]);
+        assert!(old.page().labels().join(" ").contains("hostapd 2.9 is older than 2.10"));
+        let refused = propose(&old, &[("security", "wpa3")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("would not start")));
+        assert!(propose(&old, &[("security", "wpa2"), ("channel", "36")]).is_ready(), "WPA2 only still works with it");
+        let current = adopted_with(&[(cli::version(), "hostapd_cli v2.10\n".into())]);
+        assert!(!current.page().labels().join(" ").contains("hostapd's version"));
+        assert!(adopted().page().labels().join(" ").contains("hostapd's version could not be read"));
     }
 
     #[test]

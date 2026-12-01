@@ -66,9 +66,12 @@ fixed address.
   would turn the knocks away; needs root), `ip -j addr` and the routes (the
   uplink, its address, the home networks), `ss -H -t -u -a -n -p` (the
   router's own doors), and the fixed addresses the address pool left on the
-  machine: `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`
-  and `/etc/wick-dnsmasq/<home>.hosts`. It never reads the address pool's
-  settings (architecture A23).
+  machine, through the one reader every job uses (`programs/dnsmasq.rs`):
+  `/etc/wick/dnsmasq/dhcp-hosts.d/address-pool` (the NetworkManager way),
+  `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf` (where
+  an older wick kept them) and `/etc/wick-dnsmasq/<home>.hosts` (the
+  dnsmasq way). It never reads the address pool's settings (architecture
+  A23).
 - Writes: `/etc/wick/nftables/wick_doors.check` and
   `/etc/wick/nftables/wick_doors.nft`.
 - Cannot: open IPv6 doors (pinholes are not written yet), or let apps open

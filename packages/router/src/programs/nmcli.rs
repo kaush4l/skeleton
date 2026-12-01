@@ -24,6 +24,26 @@ use wick_core::{Allow, Change, Command, Look};
 
 use crate::programs::hostapd;
 
+/// The board's home network: the NetworkManager profile, and the bridge it
+/// makes. Jobs use these when their settings name none (adopting a machine
+/// that has no wick settings yet).
+pub const HOME_PROFILE: &str = "wick-lan";
+pub const HOME_BRIDGE: &str = "br-wick";
+
+/// The longest profile name wick passes to nmcli.
+const PROFILE_NAME_MOST: usize = 64;
+
+/// A profile name that fits a declaration's `*` and can never become an
+/// option or a path: letters, digits, `.`, `_`, `-` and `@`, 1 to 64 of
+/// them, not starting with `-`, and not `.` or `..`.
+pub fn is_safe_profile_name(name: &str) -> bool {
+    (1..=PROFILE_NAME_MOST).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && !name.starts_with('-')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+}
+
 /// The profile fields every NetworkManager this project knows has.
 pub const PROFILE_FIELDS: &str = "connection.interface-name,ipv4.method,ipv4.addresses";
 
@@ -314,6 +334,14 @@ fn unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_safe_profile_name_can_never_be_an_option_or_a_path() {
+        assert!(is_safe_profile_name(HOME_PROFILE) && is_safe_profile_name("guest-a9000"));
+        for bad in ["", ".", "..", "-x", "a/b", "a b", &"x".repeat(65)] {
+            assert!(!is_safe_profile_name(bad), "{bad:?}");
+        }
+    }
     use crate::programs::fixture;
 
     #[test]
@@ -338,7 +366,7 @@ mod tests {
     fn the_board_lists_its_profiles_with_the_uplink_active_on_the_usb_radio() {
         let real = fixture("nmcli-connections.txt");
         let first = real.lines().next().map(split_terse).unwrap_or_default();
-        assert_eq!(first, ["wick-lan", "5efa33c4-9941-492d-bf2e-bc0134d01416", "bridge", "br-wick", "no", "yes"]);
+        assert_eq!(first, ["wick-lan", "00000000-0000-4000-8000-000000000001", "bridge", "br-wick", "no", "yes"]);
         let profiles = parse_list(&fixture("nmcli-connections-files.txt"));
         let uplink = profiles.iter().find(|p| p.name == "guest-a9000");
         assert!(uplink.is_some_and(|p| p.kind == "802-11-wireless" && p.active && p.device.as_deref() == Some("wlx020000000a90")));

@@ -12,6 +12,17 @@
 //! names under wickd's default limit for one file (4 MiB). To verify on the
 //! board: that dnsmasq 2.90 reads lines of that length in a hosts folder.
 //!
+//! **Wildcard lists** (OISD, Hagezi: a name and everything under it) cannot
+//! go in a hosts file, which matches exact names only. Their names go in a
+//! drop-in of their own, `/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`,
+//! as `local=/<name>/<name>.../` lines: dnsmasq(8) answers a name in those
+//! domains, and every name under them, from local data only, so "no such
+//! place". dnsmasq reads drop-ins only when it starts, so a change there
+//! restarts the home network (high impact: every device drops for a few
+//! seconds). A wildcard name that would cover something the router needs,
+//! or a name you allowed, is left out (blocking less, never the router's
+//! own needs).
+//!
 //! What is read: the shared home network and wick's drop-in (the folders
 //! must be on), each chosen list's download in `/var/lib/wick-blocklist/`,
 //! the blocklist file now, and name lookup's DNS-over-TLS file (its servers
@@ -37,14 +48,20 @@
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{read_list, router_needs, Blocklist, Fetched, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD, MOST_NAMES};
+use super::{
+    covers_router_needs, read_list, router_needs, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD,
+    MOST_NAMES,
+};
 use super::{HAGEZI_LIGHT_URL, OISD_SMALL_URL, STEVENBLACK_URL};
 use crate::net::DomainName;
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::{hostapd, ip, iw, nmcli};
 
-/// This job's file in wick's shared hosts folder.
+/// This job's file in wick's shared hosts folder: names blocked exactly.
 const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/blocklist";
+
+/// This job's drop-in: names blocked with everything under them.
+const WILDCARD_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf";
 
 /// Name lookup's DNS-over-TLS file (another job's; read only, A23): the
 /// names of its servers are never blocked.
@@ -65,7 +82,7 @@ pub const WAY: WayAbout = WayAbout {
     job: "blocklist",
     id: "dnsmasq-hosts",
     title: "NetworkManager's dnsmasq, a hosts file of blocked names",
-    trade_off: "Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, it matches exact names only (not everything under them), and lists are fetched again only when the owner, or a schedule the owner approved, asks.",
+    trade_off: "Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, a change to a wildcard list restarts the home network, and lists are fetched again only when the owner, or a schedule the owner approved, asks.",
     reads: &[
         nmcli::READ_PROFILE,
         ip::READ_ADDRESSES,
@@ -73,6 +90,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_DROP_IN,
         Allow::File { path: "/var/lib/wick-blocklist/*.download" },
         Allow::File { path: RESOLVED_FILE },
+        Allow::File { path: WILDCARD_FILE },
     ],
     changes: &[
         Change::low(
@@ -152,6 +170,10 @@ pub const WAY: WayAbout = WayAbout {
             Allow::File { path: HOSTS_FILE },
             "writes the blocked names; dnsmasq re-reads them by itself and nobody drops (the router's own needs and your allowed names are never in it)",
         ),
+        Change::high(
+            Allow::File { path: WILDCARD_FILE },
+            "writes the names blocked with everything under them; dnsmasq reads them when the home network restarts",
+        ),
         dnsmasq::MAKE_HOSTS_DIR,
         dnsmasq::MAKE_DHCP_HOSTS_DIR,
         dnsmasq::WRITE_DROP_IN,
@@ -193,6 +215,8 @@ impl Own {
 pub struct Facts {
     pub home: SharedHome,
     pub live: Option<(usize, u64)>,
+    /// The wildcard drop-in as it is (size and fingerprint).
+    pub wildcard_live: Option<(usize, u64)>,
     pub dot_names: Vec<DomainName>,
 }
 
@@ -206,7 +230,7 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([Look::file(HOSTS_FILE), Look::file(RESOLVED_FILE)]);
+        looks.extend([Look::file(HOSTS_FILE), Look::file(RESOLVED_FILE), Look::file(WILDCARD_FILE)]);
         looks.extend(CATALOGUE.iter().map(|list| Look::file(list.download)));
         looks
     }
@@ -225,6 +249,16 @@ impl Way<Blocklist> for DnsmasqHosts {
                 seen.blocking = Some(text.lines().filter(|l| l.starts_with("0.0.0.0 ")).map(|l| l.split_whitespace().count() - 1).sum());
             }
             Some(Answer::Failed(why)) => seen.notes.push(format!("{HOSTS_FILE} could not be read: {why}")),
+            _ => {}
+        }
+        match answers.get(&Look::file(WILDCARD_FILE)) {
+            Some(Answer::Text(text)) => {
+                facts.wildcard_live = Some(fingerprint(text));
+                let below: usize =
+                    text.lines().filter_map(|l| l.strip_prefix("local=/")).map(|l| l.split('/').filter(|n| !n.is_empty()).count()).sum();
+                seen.blocking = Some(seen.blocking.unwrap_or(0) + below);
+            }
+            Some(Answer::Failed(why)) => seen.notes.push(format!("{WILDCARD_FILE} could not be read: {why}")),
             _ => {}
         }
         if let Some(text) = answers.text(&Look::file(RESOLVED_FILE)) {
@@ -247,9 +281,16 @@ impl Way<Blocklist> for DnsmasqHosts {
             seen.fetched.push((list.id, fetched));
         }
         let mut kept: Vec<String> = Vec::new();
-        for (_, fetched) in &seen.fetched {
+        for (id, fetched) in &seen.fetched {
+            let below = CATALOGUE.iter().any(|l| l.id == *id && l.matches == Matches::AndBelow);
             for name in fetched.iter().flat_map(|f| f.names.lines()) {
-                let needed = DomainName::parse(name).is_ok_and(|n| router_needs(&n, &facts.dot_names));
+                let needed = DomainName::parse(name).is_ok_and(|n| {
+                    if below {
+                        covers_router_needs(&n, &facts.dot_names)
+                    } else {
+                        router_needs(&n, &facts.dot_names)
+                    }
+                });
                 if needed && !kept.iter().any(|k| k == name) {
                     kept.push(name.to_string());
                 }
@@ -283,7 +324,7 @@ impl Way<Blocklist> for DnsmasqHosts {
                 ));
             }
         }
-        let count = blocked(new, seen, &facts.dot_names).len();
+        let count = blocked(new, seen, &facts.dot_names).len() + blocked_below(new, seen, &facts.dot_names).len();
         let most = new.tuning.get(&MOST_NAMES);
         if count as i64 > most {
             problems.push(Problem::general(format!(
@@ -317,20 +358,31 @@ impl Way<Blocklist> for DnsmasqHosts {
             return Plan::new(steps);
         }
         let names = blocked(new, seen, &facts.dot_names);
-        if names.is_empty() {
-            if facts.live.is_some() {
-                steps.push(Step::new("Stop blocking: remove the blocked names").run(Command::remove_file(HOSTS_FILE)));
-            }
-            return Plan::new(steps);
+        let below = blocked_below(new, seen, &facts.dot_names);
+        let exact_changes = if names.is_empty() {
+            facts.live.is_some()
+        } else {
+            new.use_downloaded || facts.live != Some(fingerprint(&hosts_text(&names)))
+        };
+        // Only a real change restarts the home network: "use the downloaded
+        // lists" rewrites the exact names (low impact) every time, but never
+        // restarts for wildcard names that are already in place.
+        let wildcard_changes =
+            if below.is_empty() { facts.wildcard_live.is_some() } else { facts.wildcard_live != Some(fingerprint(&wildcard_text(&below))) };
+        let mut folders_on = facts.home.ready();
+        if wildcard_changes {
+            steps.push(wildcard_step(&below, &facts.home, !folders_on && !names.is_empty()));
+            folders_on = true;
         }
-        let text = hosts_text(&names);
-        if new.use_downloaded || facts.live != Some(fingerprint(&text)) {
-            if !facts.home.ready() {
+        if exact_changes && names.is_empty() {
+            steps.push(Step::new("Stop blocking the exact names: remove them").run(Command::remove_file(HOSTS_FILE)));
+        } else if exact_changes {
+            if !folders_on {
                 steps.push(dnsmasq::turn_on_folders(&facts.home));
             }
             steps.push(
                 Step::new(format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", names.len()))
-                    .run(Command::write_file(HOSTS_FILE, text)),
+                    .run(Command::write_file(HOSTS_FILE, hosts_text(&names))),
             );
         }
         Plan::new(steps)
@@ -342,11 +394,83 @@ fn waiting(s: &Settings, seen: &Seen) -> bool {
     CATALOGUE.iter().any(|l| s.chose(l) && seen.fetched(l.id).is_none())
 }
 
-/// The names to block: every chosen list's and your own, less the allowed
-/// ones (and everything under them) and the router's own needs. Sorted,
-/// each once.
+/// The step that writes (or removes) the wildcard drop-in and restarts the
+/// home network so its dnsmasq reads it; with `folders`, it also turns on
+/// wick's shared folders, so the network restarts once.
+fn wildcard_step(below: &[&str], home: &SharedHome, folders: bool) -> Step {
+    let says = if below.is_empty() {
+        format!("Stop blocking names with everything under them, and restart the home network ({})", home.profile)
+    } else {
+        format!(
+            "Block {} names and everything under them, and restart the home network ({}) so dnsmasq reads them",
+            below.len(),
+            home.profile
+        )
+    };
+    let mut step = Step::new(says);
+    if folders {
+        for command in dnsmasq::folder_commands() {
+            step = step.run(command);
+        }
+    }
+    step = if below.is_empty() {
+        step.run(Command::remove_file(WILDCARD_FILE))
+    } else {
+        step.run(Command::write_file(WILDCARD_FILE, wildcard_text(below)))
+    };
+    for command in home.restart_commands() {
+        step = step.run(command);
+    }
+    for command in home.restart_commands() {
+        step = step.undo(command);
+    }
+    step.notice("The home network restarts so its dnsmasq reads the wildcard names: every device drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin the bridge.")
+}
+
+/// The names from the chosen wildcard lists ([`Matches::AndBelow`]), each
+/// blocking everything under it: less any that is under an allowed name,
+/// or that would cover an allowed name or something the router needs.
+/// Sorted, each once.
+fn blocked_below<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) -> Vec<&'a str> {
+    let wildcard = CATALOGUE.iter().filter(|l| s.chose(l) && l.matches == Matches::AndBelow);
+    let mut names: Vec<&str> = wildcard.filter_map(|l| seen.fetched(l.id)).flat_map(|f: &Fetched| f.names.lines()).collect();
+    names.sort_unstable();
+    names.dedup();
+    names.retain(|name| match DomainName::parse(name) {
+        Ok(name) => {
+            let near_allowed = s.allow.iter().any(|allowed| name.is_within(allowed) || allowed.is_within(&name));
+            !near_allowed && !covers_router_needs(&name, dot_names)
+        }
+        Err(_) => false,
+    });
+    names
+}
+
+/// The wildcard drop-in: a header, then `local=/<name>/<name>.../` lines
+/// with [`NAMES_PER_LINE`] names each (dnsmasq(8): `--local` takes several
+/// domains, each covering every name under it). Every name came through
+/// [`DomainName`], so a line can hold nothing else.
+fn wildcard_text(names: &[&str]) -> String {
+    let mut text = String::from(
+        "# Written by wick-router (blocklist). Each name and every name under it gets no answer; change the lists on the Blocklist page.\n",
+    );
+    for chunk in names.chunks(NAMES_PER_LINE) {
+        text.push_str("local=/");
+        for name in chunk {
+            text.push_str(name);
+            text.push('/');
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// The names to block exactly: every chosen hosts list's and your own,
+/// less the allowed ones (and everything under them) and the router's own
+/// needs. Sorted, each once.
 fn blocked<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) -> Vec<&'a str> {
-    let lists = CATALOGUE.iter().filter(|l| s.chose(l)).filter_map(|l| seen.fetched(l.id)).flat_map(|f: &Fetched| f.names.lines());
+    let exact = CATALOGUE.iter().filter(|l| s.chose(l) && l.matches == Matches::Exactly);
+    let lists = exact.filter_map(|l| seen.fetched(l.id)).flat_map(|f: &Fetched| f.names.lines());
     let mut names: Vec<&str> = lists.chain(s.block.iter().map(DomainName::as_str)).collect();
     names.sort_unstable();
     names.dedup();
@@ -473,6 +597,54 @@ mod tests {
             "needs and allowed names (with what is under them) never appear"
         );
         assert_eq!(proposal.impact(), Impact::Low, "dnsmasq re-reads the file; nobody drops");
+    }
+
+    /// A small list in OISD's wildcard shape (synthetic): each name stands
+    /// for itself and everything under it. `ubuntu.com` would cover the
+    /// router's time and update servers.
+    const OISD: &str = "# Title: oisd small\ntracker.example\nads.example.org\nubuntu.com\ncdn.allowed.example\nallowed.example\n";
+
+    /// The board with OISD downloaded, and the wildcard drop-in as given.
+    fn wildcard(live: Option<String>) -> Concept {
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } if path == "/var/lib/wick-blocklist/oisd-small.download" => Answer::Text(OISD.into()),
+            Look::File { path } if path == WILDCARD_FILE => live.clone().map_or(Answer::NoSuchFile, Answer::Text),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    #[test]
+    fn a_wildcard_list_blocks_each_name_and_everything_under_it_and_restarts_the_home_network() {
+        let proposal = propose(&wildcard(None), &[("list_oisd_small", "on"), ("allow", "cdn.allowed.example")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let commands: Vec<String> = step.commands.iter().map(Command::shown).collect();
+        assert!(commands[0].starts_with(&format!("write {WILDCARD_FILE}")), "{}", commands[0]);
+        assert!(commands[0].contains("\nlocal=/ads.example.org/tracker.example/\n"), "{}", commands[0]);
+        assert!(!commands[0].contains("ubuntu.com"), "it would cover the router's time and update servers");
+        assert!(!commands[0].contains("allowed.example/"), "the allowed name wins over a name above it, and one below it");
+        assert_eq!(commands[1], "nmcli connection up wick-lan", "dnsmasq reads a drop-in only when it starts");
+        assert_eq!(proposal.impact(), Impact::High, "every device drops for a few seconds");
+        assert!(proposal.plan().steps.iter().all(|s| s.commands.iter().all(|c| !c.shown().contains(HOSTS_FILE))), "no exact names chosen");
+        assert!(wildcard(None).page().labels().join("\n").contains("ubuntu.com"), "the page says which listed names the router keeps");
+    }
+
+    #[test]
+    fn wildcard_names_already_in_place_restart_nothing() {
+        let live = wildcard_text(&["ads.example.org", "allowed.example", "cdn.allowed.example", "tracker.example"]);
+        let concept = wildcard(Some(live));
+        assert!(propose(&concept, &[("list_oisd_small", "on")]).plan().is_empty());
+        let again = propose(&concept, &[("list_oisd_small", "on"), ("use_downloaded", "on")]);
+        assert!(again.plan().is_empty(), "using the downloads again never restarts for names already in place");
+        let off = propose(&concept, &[("list_oisd_small", "off")]);
+        assert_eq!(off.plan().steps[0].commands[0].shown(), format!("remove {WILDCARD_FILE}"));
     }
 
     #[test]

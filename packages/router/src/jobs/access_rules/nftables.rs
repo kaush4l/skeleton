@@ -3,14 +3,17 @@
 //!
 //! What it reads: the running ruleset and its own file (where its table
 //! stands), the boot file, the router's clock (`timedatectl show`: is it set,
-//! which time zone), the neighbour table (`ip -j neigh`: which devices are
+//! which time zone; and, when the zone is not UTC, `date +%z`: how far it
+//! is from UTC now), the neighbour table (`ip -j neigh`: which devices are
 //! online, and the hardware address behind each address), and who is
 //! talking to an admin door right now (`ss`), so the plan can say when a rule
 //! names the owner's own device.
 //!
 //! What it writes: `/etc/wick/nftables/wick_access.nft`, one `forward`
 //! chain (policy accept: it only ever turns traffic away) with one rule per
-//! rule and window piece:
+//! rule and window piece, its days the kernel's (UTC on a router whose
+//! battery clock keeps UTC) and its times the router's (see the job's
+//! header, "Time zones"):
 //!
 //! ```text
 //! ether saddr 02:00:00:00:00:0e meta day { "Sunday", ... } meta hour "21:00:00"-"23:59:59" reject with icmpx admin-prohibited
@@ -27,10 +30,10 @@
 
 use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
-use super::{notices, AccessRules, Seen, Settings};
+use super::{clocks, notices, AccessRules, Clocks, Seen, Settings};
 use crate::net::{mac_text, parse_mac};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
-use crate::programs::{ip, ss, timedatectl};
+use crate::programs::{date, ip, ss, timedatectl};
 
 pub const TABLE: OwnTable =
     OwnTable { name: "wick_access", file: "/etc/wick/nftables/wick_access.nft", check_file: "/etc/wick/nftables/wick_access.check" };
@@ -40,7 +43,7 @@ pub const WAY: WayAbout = WayAbout {
     id: "nftables",
     title: "nftables: wick's own table",
     trade_off: "The kernel enforces the rules by itself, even while wickd is stopped, for IPv4 and IPv6 alike; a device that changes its hardware address escapes its rule, and times follow the router's clock and time zone.",
-    reads: &[nft::READ_RULESET, nft::READ_BOOT_FILE, timedatectl::READ_SHOW, ip::READ_NEIGHBOURS, ss::READ_SOCKETS],
+    reads: &[nft::READ_RULESET, nft::READ_BOOT_FILE, timedatectl::READ_SHOW, date::READ_UTC_OFFSET, ip::READ_NEIGHBOURS, ss::READ_SOCKETS],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new rules to a scratch copy that nothing loads"),
         Change::low(Allow::Program { program: "nft", args: &["-c", "-f", TABLE.check_file] }, "checks the scratch copy without loading it; changes nothing"),
@@ -71,9 +74,14 @@ impl Way<AccessRules> for Nftables {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
         looks.extend([timedatectl::show(), ip::neighbours(), ss::sockets()]);
+        // Second round: a router that does not keep UTC also says how far
+        // from UTC it is now.
+        if seen.clock.as_ref().is_some_and(|c| !c.is_utc()) {
+            looks.push(date::utc_offset());
+        }
         looks
     }
 
@@ -94,6 +102,11 @@ impl Way<AccessRules> for Nftables {
                 Err(why) => seen.notes.push(format!("The router's clock could not be read: {why}")),
             },
             Some(Answer::Failed(why)) => seen.notes.push(format!("The router's clock could not be read: {why}")),
+            _ => {}
+        }
+        match answers.get(&date::utc_offset()) {
+            Some(Answer::Text(text)) => seen.utc_offset = date::parse_utc_offset(text),
+            Some(Answer::Failed(why)) => seen.notes.push(format!("The router's offset from UTC could not be read: {why}")),
             _ => {}
         }
         let neighbours = match answers.text(&ip::neighbours()).map(ip::parse_neighbours) {
@@ -144,7 +157,7 @@ impl Way<AccessRules> for Nftables {
                 "Every device may use the internet again.",
             );
         }
-        let text = nft::table_text(&TABLE, "Access rules", &body(new));
+        let text = nft::table_text(&TABLE, "Access rules", &body(new, clocks(seen).unwrap_or(Clocks::UTC)));
         let mut notice =
             String::from("A device in a rule loses the internet at once during its window, conversations it had open included.");
         for said in notices(new, seen) {
@@ -155,15 +168,16 @@ impl Way<AccessRules> for Nftables {
     }
 }
 
-/// The inside of `table inet wick_access`.
-fn body(s: &Settings) -> String {
+/// The inside of `table inet wick_access`, with each window on the
+/// kernel's days.
+fn body(s: &Settings, clocks: Clocks) -> String {
     let mut forward = NewChain::new("forward", "type filter hook forward priority filter; policy accept");
     for rule in &s.rules {
         let why = format!("access rule {}: off the internet", rule.name);
         match &rule.window {
             None => forward.rule(&format!("ether saddr {} reject with icmpx admin-prohibited", rule.device), &why),
             Some(window) => {
-                for piece in window.nft_pieces() {
+                for piece in window.nft_pieces(clocks) {
                     forward.rule(&format!("ether saddr {} {piece} reject with icmpx admin-prohibited", rule.device), &why);
                 }
             }
@@ -239,6 +253,67 @@ mod tests {
         assert!(text.contains("Etc/UTC, set from the network"));
         assert!(text.contains("Blocking websites for one device is not built") && text.contains("own encrypted DNS"));
         assert!(text.contains("private address"));
+    }
+
+    /// The simulated board, with the router's clock in another zone.
+    fn adopted_in(zone: &str, offset: &str, local_rtc: bool) -> Concept {
+        let board = Simulated::new();
+        let clock =
+            format!("Timezone={zone}\nLocalRTC={}\nCanNTP=yes\nNTP=yes\nNTPSynchronized=yes\n", if local_rtc { "yes" } else { "no" });
+        let offset = offset.to_string();
+        let mut answer = move |way: &WayAbout, look: &Look| {
+            if look == &timedatectl::show() {
+                Answer::Text(clock.clone())
+            } else if look == &date::utc_offset() {
+                Answer::Text(format!("{offset}\n"))
+            } else {
+                board.look(way, look)
+            }
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut answer);
+        concept.look(&mut answer);
+        concept
+    }
+
+    #[test]
+    fn in_new_york_a_school_night_rule_is_loaded_on_the_next_utc_days() {
+        let proposal = propose(&adopted_in("America/New_York", "-0500", false), "bedtime 02:00:00:00:00:0e mon-fri 21:00-07:00");
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        let days = "meta day { \"Tuesday\", \"Wednesday\", \"Thursday\", \"Friday\", \"Saturday\" }";
+        assert!(text.contains(&format!("{days} meta hour \"21:00:00\"-\"23:59:59\"")), "{text}");
+        assert!(text.contains(&format!("{days} meta hour \"00:00:00\"-\"06:59:59\"")));
+        let notice = proposal.plan().steps[1].notice.clone().unwrap_or_default();
+        assert!(notice.contains("America/New_York, UTC-05:00 now") && notice.contains("judges the day in UTC"), "{notice}");
+    }
+
+    #[test]
+    fn half_hour_zones_cut_a_window_where_utc_midnight_falls() {
+        let proposal = propose(&adopted_in("Asia/Kolkata", "+0530", false), "late 02:00:00:00:00:0e sun 21:00-07:00");
+        let text = file_of(&proposal);
+        assert!(text.contains("meta day \"Sunday\" meta hour \"21:00:00\"-\"23:59:59\""), "{text}");
+        assert!(
+            text.contains("meta day \"Sunday\" meta hour \"00:00:00\"-\"05:29:59\""),
+            "Monday 00:00-05:30 there is still Sunday in UTC"
+        );
+        assert!(text.contains("meta day \"Monday\" meta hour \"05:30:00\"-\"06:59:59\""));
+    }
+
+    #[test]
+    fn a_battery_clock_on_local_time_makes_the_kernel_judge_local_days() {
+        let proposal = propose(&adopted_in("America/St_Johns", "-0330", true), "x 02:00:00:00:00:0e mon 21:00-23:00");
+        let text = file_of(&proposal);
+        assert!(text.contains("meta day \"Monday\" meta hour \"21:00:00\"-\"22:59:59\""), "{text}");
+    }
+
+    #[test]
+    fn a_zone_whose_offset_cannot_be_read_refuses_time_windows_but_not_always() {
+        let concept = adopted_in("Europe/Berlin", "CET", false);
+        let timed = propose(&concept, "x 02:00:00:00:00:0e mon 21:00-23:00");
+        assert!(timed.problems().iter().any(|p| p.says.contains("offset from UTC (date +%z) could not be read")));
+        assert!(propose(&concept, "x 02:00:00:00:00:0e always").is_ready());
     }
 
     #[test]

@@ -42,12 +42,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{router_names, AddressPool, Fixed, Seen, Settings};
+use super::{AddressPool, Fixed, Seen, Settings};
 use crate::net::{is_interface_name, Cidr};
-use crate::programs::{dnsmasq, ip, systemctl};
+use crate::programs::{dnsmasq, hostname, ip, nmcli, systemctl};
 
 /// The home bridge this way serves, when the settings name none.
-const DEFAULT_INTERFACE: &str = "br-wick";
+const DEFAULT_INTERFACE: &str = nmcli::HOME_BRIDGE;
 
 /// The unit every instance runs from. The owner installs it (a need).
 const UNIT_FILE: &str = "/etc/systemd/system/wick-dnsmasq@.service";
@@ -61,8 +61,8 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         dnsmasq::READ_OWN_LEASES,
         Allow::File { path: "/etc/wick-dnsmasq/*.conf" },
-        Allow::File { path: "/etc/wick-dnsmasq/*.hosts" },
-        Allow::File { path: "/etc/hostname" },
+        dnsmasq::READ_OWN_FIXED_ADDRESSES,
+        hostname::READ,
         Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "wick-dnsmasq@*.service"] },
     ],
     changes: &[
@@ -71,7 +71,7 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "systemctl", args: &["restart", "wick-dnsmasq@*.service"] },
             "restarts the address pool: devices asking for an address wait a few seconds",
         ),
-        Change::low(Allow::File { path: "/etc/wick-dnsmasq/*.hosts" }, "writes the fixed-address list; nothing reads it until a reload"),
+        Change::low(Allow::File { path: dnsmasq::OWN_FIXED_ADDRESSES }, "writes the fixed-address list; nothing reads it until a reload"),
         Change::low(
             Allow::Program { program: "systemctl", args: &["reload", "wick-dnsmasq@*.service"] },
             "makes dnsmasq re-read its fixed-address list; nobody is dropped",
@@ -121,8 +121,9 @@ fn conf_path(interface: &str) -> String {
     format!("/etc/wick-dnsmasq/{interface}.conf")
 }
 
+/// The fixed-address file other jobs read too (`programs::dnsmasq`).
 fn hosts_path(interface: &str) -> String {
-    format!("/etc/wick-dnsmasq/{interface}.hosts")
+    dnsmasq::own_fixed_addresses(interface)
 }
 
 fn unit(interface: &str) -> String {
@@ -148,7 +149,7 @@ impl Way<AddressPool> for Dnsmasq {
             Look::file(&conf_path(interface)),
             Look::file(&hosts_path(interface)),
             dnsmasq::own_leases(interface),
-            Look::file("/etc/hostname"),
+            hostname::look(),
             state(interface),
         ]
     }
@@ -189,7 +190,7 @@ impl Way<AddressPool> for Dnsmasq {
             Some(Answer::Failed(why)) => seen.notes.push(format!("The lease file could not be read: {why}")),
             None => {}
         }
-        seen.router_names = router_names(answers.text(&Look::file("/etc/hostname")));
+        seen.router_names = hostname::router_names(answers.text(&hostname::look()));
         facts.running = systemctl::running(answers.get(&state(interface))) == Some(true);
         (seen, facts)
     }

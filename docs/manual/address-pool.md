@@ -155,10 +155,11 @@ WantedBy=multi-user.target
 
 ### Way
 
-Which way does the job: NetworkManager shared mode or dnsmasq of its own.
-Each way's trade-off is listed at the top of the page. Switching ways is not
-written yet: the way is the one wickd found running when it first started.
-Expert note: implementation.
+There is no way choice on the form. Switching ways needs a handover plan
+(stop one program, start the other), which is not written yet, so the way is
+the one wickd found running when it first started; a hand edit of `"way"` in
+the settings file does not switch either (see the Wireless network chapter,
+"The ways"). Expert note: implementation.
 
 ### First address to lend
 

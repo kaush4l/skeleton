@@ -6,10 +6,16 @@
 //! the name says which radio it drives).
 //!
 //! What it reads: the profile's Wi-Fi fields (`nmcli -t -f ...`, without
-//! secrets), and `iw` for what the radio is doing. The profile as read is
-//! this way's own fact ([`Profile`]); the job never sees it. What Apply does: changes
-//! the profile's fields with `nmcli connection modify` and brings it up
-//! again; undo puts the old values back and brings it up again.
+//! secrets), and `iw` for what the radio is doing and the rules it follows
+//! (`iw phy`). The profile as read is this way's own fact ([`Profile`]); the
+//! job never sees it. What Apply does: changes the profile's fields with
+//! `nmcli connection modify` and brings it up again; undo puts the old
+//! values back and brings it up again.
+//!
+//! Protected management frames (802.11w, NetworkManager's
+//! `802-11-wireless-security.pmf`): required (`3`) with WPA3, which the
+//! Wi-Fi Alliance makes a condition of WPA3 (docs/standard.md G-02); with
+//! WPA2 the profile keeps whatever it has.
 //!
 //! What it cannot do, said as problems rather than hidden:
 //!
@@ -24,18 +30,29 @@ use std::collections::BTreeMap;
 
 use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{interface, notice, Band, OnAir, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ};
+use super::{interface, notice, radio_rules, Band, OnAir, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ};
 use crate::programs::{iw, nmcli};
 
 /// The profile fields this way reads (never the password).
-const FIELDS: &str = "GENERAL.STATE,connection.interface-name,802-11-wireless.mode,802-11-wireless.ssid,802-11-wireless.band,802-11-wireless.channel,802-11-wireless.hidden,802-11-wireless.ap-isolation,802-11-wireless-security.key-mgmt";
+const FIELDS: &str = "GENERAL.STATE,connection.interface-name,802-11-wireless.mode,802-11-wireless.ssid,802-11-wireless.band,802-11-wireless.channel,802-11-wireless.hidden,802-11-wireless.ap-isolation,802-11-wireless-security.key-mgmt,802-11-wireless-security.pmf";
+
+/// NetworkManager's words for protected management frames
+/// (`802-11-wireless-security.pmf`, nm-settings-nmcli(5)): 0 is its
+/// default (the global setting, else optional), 3 requires them.
+const PMF_DEFAULT: &str = "0";
+const PMF_REQUIRED: &str = "3";
 
 pub const WAY: WayAbout = WayAbout {
     job: "wireless-network",
     id: "nm-hotspot",
     title: "NetworkManager hotspot",
     trade_off: "Managed by NetworkManager with the rest of the network and no extra program; cannot set the width, mix WPA2 with WPA3, or change the password safely from here.",
-    reads: &[iw::READ_DEVICES, iw::READ_STATIONS, Allow::Program { program: "nmcli", args: &["-t", "-f", FIELDS, "connection", "show", "wick-ap-*"] }],
+    reads: &[
+        iw::READ_DEVICES,
+        iw::READ_STATIONS,
+        iw::READ_RADIOS,
+        Allow::Program { program: "nmcli", args: &["-t", "-f", FIELDS, "connection", "show", "wick-ap-*"] },
+    ],
     changes: &[
         Change::high(
             Allow::Program {
@@ -55,6 +72,8 @@ pub const WAY: WayAbout = WayAbout {
                 "802-11-wireless.ap-isolation",
                 "?",
                 "802-11-wireless-security.key-mgmt",
+                "?",
+                "802-11-wireless-security.pmf",
                 "?",
             ],
             },
@@ -89,6 +108,9 @@ pub struct Profile {
     pub hidden: String,
     pub isolation: String,
     pub key_mgmt: String,
+    /// Protected management frames: `0` (NetworkManager's default), `1`
+    /// off, `2` optional, `3` required. Older profiles may not say.
+    pub pmf: String,
 }
 
 pub struct NmHotspot;
@@ -110,7 +132,7 @@ impl Way<WirelessNetwork> for NmHotspot {
     }
 
     fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, _profile: &Option<Profile>) -> Vec<Look> {
-        let mut looks = vec![iw::devices()];
+        let mut looks = vec![iw::devices(), iw::radios()];
         if let Some(interface) = interface(settings, seen) {
             looks.push(show(&interface));
             looks.push(iw::stations(&interface));
@@ -123,6 +145,7 @@ impl Way<WirelessNetwork> for NmHotspot {
         let access_points = radios.iter().filter(|r| r.is_access_point()).map(|r| r.interface.clone()).collect();
         let mut seen = Seen { access_points, source: "NetworkManager and iw".into(), ..Seen::default() };
         let Some(interface) = interface(settings, &seen) else { return (seen, None) };
+        seen.radio = radio_rules(settings, &seen, answers.text(&iw::devices()), answers.text(&iw::radios()));
         seen.on_air = radios.iter().find(|r| r.interface == interface && r.is_access_point()).map(|r| OnAir {
             interface: r.interface.clone(),
             name: r.ssid.clone(),
@@ -201,7 +224,7 @@ impl Way<WirelessNetwork> for NmHotspot {
                 .notice("Every Wi-Fi device drops until the Wi-Fi is switched on again. If you are on this Wi-Fi, you lose this page: without Keep, it comes back by itself.");
             return Plan::new(vec![step]);
         }
-        let wanted = values(new);
+        let wanted = values(new, current);
         let before = [
             current.ssid.clone(),
             current.band.clone(),
@@ -209,6 +232,7 @@ impl Way<WirelessNetwork> for NmHotspot {
             current.hidden.clone(),
             current.isolation.clone(),
             current.key_mgmt.clone(),
+            pmf_of(current).to_string(),
         ];
         if wanted == before {
             if sending {
@@ -230,13 +254,28 @@ impl Way<WirelessNetwork> for NmHotspot {
     }
 }
 
-/// The values this way sets, in the order of its allowance.
-fn values(s: &Settings) -> [String; 6] {
+/// How many values this way sets, in the order of its allowance.
+const VALUES: usize = 7;
+
+/// The profile's protected-management-frames value; a profile that does
+/// not say has NetworkManager's default.
+fn pmf_of(profile: &Profile) -> &str {
+    if profile.pmf.is_empty() {
+        PMF_DEFAULT
+    } else {
+        &profile.pmf
+    }
+}
+
+/// The values this way sets, in the order of its allowance. WPA3 (SAE)
+/// requires protected management frames; with WPA2 the profile keeps its
+/// own value.
+fn values(s: &Settings, current: &Profile) -> [String; VALUES] {
     let band = match s.band {
         Band::TwoPointFour => "bg",
         Band::Five => "a",
     };
-    let key_mgmt = if s.security == Security::Wpa3 { "sae" } else { "wpa-psk" };
+    let (key_mgmt, pmf) = if s.security == Security::Wpa3 { ("sae", PMF_REQUIRED) } else { ("wpa-psk", pmf_of(current)) };
     [
         s.name.as_str().to_string(),
         band.into(),
@@ -244,10 +283,11 @@ fn values(s: &Settings) -> [String; 6] {
         if s.hidden { "yes" } else { "no" }.into(),
         if s.isolation { "1" } else { "0" }.into(),
         key_mgmt.into(),
+        pmf.into(),
     ]
 }
 
-fn modify(name: &str, values: &[String; 6]) -> Command {
+fn modify(name: &str, values: &[String; VALUES]) -> Command {
     let keys = [
         "802-11-wireless.ssid",
         "802-11-wireless.band",
@@ -255,6 +295,7 @@ fn modify(name: &str, values: &[String; 6]) -> Command {
         "802-11-wireless.hidden",
         "802-11-wireless.ap-isolation",
         "802-11-wireless-security.key-mgmt",
+        "802-11-wireless-security.pmf",
     ];
     let mut args = vec!["connection".to_string(), "modify".into(), name.into()];
     for (key, value) in keys.iter().zip(values) {
@@ -275,6 +316,7 @@ fn profile(name: &str, fields: &BTreeMap<String, String>) -> Profile {
         hidden: get("802-11-wireless.hidden"),
         isolation: get("802-11-wireless.ap-isolation"),
         key_mgmt: get("802-11-wireless-security.key-mgmt"),
+        pmf: get("802-11-wireless-security.pmf"),
     }
 }
 
@@ -286,7 +328,7 @@ mod tests {
 
     // Written by hand in nmcli's terse shape (not recorded: the board no
     // longer runs this way).
-    const PROFILE: &str = "GENERAL.STATE:activated\nconnection.interface-name:wlp3s0\n802-11-wireless.mode:ap\n802-11-wireless.ssid:Wick\n802-11-wireless.band:a\n802-11-wireless.channel:149\n802-11-wireless.hidden:no\n802-11-wireless.ap-isolation:0\n802-11-wireless-security.key-mgmt:wpa-psk\n";
+    const PROFILE: &str = "GENERAL.STATE:activated\nconnection.interface-name:wlp3s0\n802-11-wireless.mode:ap\n802-11-wireless.ssid:Wick\n802-11-wireless.band:a\n802-11-wireless.channel:149\n802-11-wireless.hidden:no\n802-11-wireless.ap-isolation:0\n802-11-wireless-security.key-mgmt:wpa-psk\n802-11-wireless-security.pmf:0\n";
 
     /// A board running the hotspot way: the recorded `iw` outputs and the
     /// profile above. hostapd is not installed, so only this way can run.
@@ -337,10 +379,30 @@ mod tests {
     }
 
     #[test]
+    fn wpa3_requires_protected_management_frames_and_wpa2_keeps_the_profiles_own() {
+        let wpa3 = propose(&hotspot(), &[("security", "wpa3")]);
+        let shown: Vec<String> = wpa3.plan().steps[0].commands.iter().map(Command::shown).collect();
+        assert!(shown[0].contains("802-11-wireless-security.key-mgmt sae 802-11-wireless-security.pmf 3"), "{shown:?}");
+        let undo: Vec<String> = wpa3.plan().steps[0].undo.iter().map(Command::shown).collect();
+        assert!(undo[0].contains("802-11-wireless-security.pmf 0"), "undo puts the profile's own value back");
+        let wpa2 = propose(&hotspot(), &[("name", "Home")]);
+        let shown: Vec<String> = wpa2.plan().steps[0].commands.iter().map(Command::shown).collect();
+        assert!(shown[0].ends_with("802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.pmf 0"));
+        assert!(propose(&hotspot(), &[("name", "Wick")]).plan().is_empty(), "no change, nothing to run");
+    }
+
+    #[test]
     fn it_cannot_set_the_width_or_mix_security() {
         let proposal = propose(&hotspot(), &[("width", "40"), ("security", "wpa2-wpa3")]);
         assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("width")));
         assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("security")));
+    }
+
+    #[test]
+    fn the_hostapd_ways_numbers_are_not_on_this_ways_form() {
+        let concept = hotspot();
+        assert!(concept.way_parameters().is_empty());
+        assert!(concept.fields().iter().all(|f| f.key != "most_devices" && f.key != "beacon_interval"), "NetworkManager cannot set them");
     }
 
     #[test]

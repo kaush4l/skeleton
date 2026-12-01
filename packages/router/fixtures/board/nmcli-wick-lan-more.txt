@@ -1,6 +1,6 @@
 # synthetic: what `nmcli -t -f connection.id,connection.uuid,connection.interface-name,ipv4.method,ipv4.addresses,bridge.stp,ipv6.method,ipv6.addresses connection show wick-lan` prints for the board's home profile; not recorded: the address and method are the ones in nmcli-wick-lan.txt, spanning tree is NetworkManager's default for a bridge (yes), and IPv6 is off (br-wick has no IPv6 address at all in ip-addr.json, not even link-local)
 connection.id:wick-lan
-connection.uuid:5efa33c4-9941-492d-bf2e-bc0134d01416
+connection.uuid:00000000-0000-4000-8000-000000000001
 connection.interface-name:br-wick
 ipv4.method:shared
 ipv4.addresses:10.77.0.1/24

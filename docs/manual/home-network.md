@@ -68,9 +68,11 @@ radio `wlp3s0` into the bridge itself.
   NetworkManager's device list, `ip -j addr` (the bridge, its ports and every
   other network), `ip -j -4 route show table all` (which interface is the
   uplink), `iw dev` (which port is the Wi-Fi access point), and the
-  address pool's fixed-address file
-  (`/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`), read
-  only, so a new address never strands a fixed one.
+  address pool's fixed-address files, read only, so a new address never
+  strands a fixed one: `/etc/wick/dnsmasq/dhcp-hosts.d/address-pool`, the
+  older `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`,
+  and `/etc/wick-dnsmasq/<bridge>.hosts`, through the one reader the door
+  forwarding page uses too (`programs/dnsmasq.rs`).
 - Its own setting: the profile's name, kept in `home-network.json` under
   `way_settings` (`wick-lan` unless it says otherwise).
 - It cannot add or remove ports yet, and it changes only a profile that is

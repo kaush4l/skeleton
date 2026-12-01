@@ -10,8 +10,14 @@
 //! - [`ip`]: iproute2 (`ip -j ...`): addresses, routes, neighbours. JSON.
 //! - [`iw`]: the Wi-Fi tool: radios and the devices joined to them. Text.
 //! - [`nmcli`]: NetworkManager's command line: connection profiles. Text.
-//! - [`dnsmasq`]: the lease file of the address pool, and the folders
-//!   wick's jobs share with NetworkManager's dnsmasq (A24). Text.
+//! - [`dnsmasq`]: the lease file of the address pool, the folders wick's
+//!   jobs share with NetworkManager's dnsmasq (A24), and the files one job
+//!   leaves there for others to read (the fixed addresses, name lookup's
+//!   names). Text.
+//! - [`hostname`]: the router's own name (`/etc/hostname`), which no job
+//!   may give a device.
+//! - [`wpa`]: not a reader: the Wi-Fi password (WPA passphrase) type every
+//!   job that hands one to a Wi-Fi program uses.
 //! - [`resolvectl`]: systemd-resolved, the router's own resolver. Text.
 //! - [`timedatectl`]: systemd's clock, time zone and time sync. `Key=Value` text.
 //! - [`tc`]: the queues in front of each interface (JSON), and `modinfo`.
@@ -39,6 +45,7 @@ pub mod curl;
 pub mod date;
 pub mod dnsmasq;
 pub mod hostapd;
+pub mod hostname;
 pub mod ip;
 pub mod iputils;
 pub mod iw;
@@ -54,10 +61,159 @@ pub mod systemctl;
 pub mod tailscale;
 pub mod tc;
 pub mod timedatectl;
+pub mod wpa;
 
 /// The text of a fixture recorded on the board, for parser tests.
 #[cfg(test)]
 pub fn fixture(name: &str) -> String {
     let path = format!("{}/fixtures/board/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("fixture {path}: {e}"))
+}
+
+/// The recordings hold no private value: what `scripts/sanitize-fixtures.py`
+/// replaces must never come back (docs/judging, WB2-20 and DP-11). Every
+/// file in `fixtures/board/` is read and checked by shape, so a new
+/// recording that was not cleaned fails here, and no private value has to be
+/// written down to be looked for.
+#[cfg(test)]
+mod private_values {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    /// Public services the board talked to, which say nothing about the
+    /// owner: (address, what it is).
+    const PUBLIC_SERVICES: &[(&str, &str)] = &[
+        ("140.82.112.3", "GitHub: a Tailscale connection in ss-tuanp.txt"),
+        ("185.125.190.56", "ntp.ubuntu.com: the time server in the system log"),
+    ];
+
+    /// The stand-in for the board's host name (fixtures/README.md).
+    const HOST_STAND_IN: &str = "wick-board";
+
+    fn every_fixture() -> Vec<(String, String)> {
+        let folder = format!("{}/fixtures/board", env!("CARGO_MANIFEST_DIR"));
+        let entries = std::fs::read_dir(&folder).unwrap_or_else(|e| panic!("{folder}: {e}"));
+        let mut files: Vec<(String, String)> = entries
+            .filter_map(Result::ok)
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap_or_default()))
+            .collect();
+        files.sort();
+        assert!(files.len() > 40, "the board's recordings are there");
+        files
+    }
+
+    /// The words of a text made of these characters only.
+    fn words(text: &str, keep: impl Fn(char) -> bool) -> Vec<&str> {
+        text.split(|c: char| !keep(c)).filter(|w| !w.is_empty()).collect()
+    }
+
+    fn is_hex(text: &str) -> bool {
+        !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
+    /// `aa:bb:cc:dd:ee:ff` exactly (a longer run, like a DHCP client id, is
+    /// not a hardware address).
+    fn is_mac(word: &str) -> bool {
+        let parts: Vec<&str> = word.split(':').collect();
+        parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && is_hex(p))
+    }
+
+    fn is_uuid(word: &str) -> bool {
+        let parts: Vec<&str> = word.split('-').collect();
+        parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| is_hex(p))
+    }
+
+    /// An IPv4 address on the internet (not private, shared, loopback,
+    /// link-local, documentation, multicast or reserved).
+    fn is_global_v4(address: Ipv4Addr) -> bool {
+        let [a, b, c, _] = address.octets();
+        let documentation = matches!((a, b, c), (192, 0, 2) | (198, 51, 100) | (203, 0, 113));
+        let shared = a == 100 && (64..128).contains(&b);
+        let benchmarking = a == 198 && (b == 18 || b == 19);
+        !(address.is_private()
+            || address.is_loopback()
+            || address.is_link_local()
+            || address.is_unspecified()
+            || address.is_broadcast()
+            || address.is_multicast()
+            || documentation
+            || shared
+            || benchmarking
+            || a == 0
+            || a >= 240)
+    }
+
+    /// An IPv6 address on the internet (2000::/3), less documentation
+    /// (2001:db8::/32).
+    fn is_global_v6(address: Ipv6Addr) -> bool {
+        let [first, second, ..] = address.segments();
+        (first & 0xe000) == 0x2000 && !(first == 0x2001 && second == 0x0db8)
+    }
+
+    #[test]
+    fn every_hardware_address_is_a_stand_in() {
+        for (name, text) in every_fixture() {
+            for word in words(&text, |c| c.is_ascii_hexdigit() || c == ':').into_iter().filter(|w| is_mac(w)) {
+                let word = word.to_ascii_lowercase();
+                let stand_in = word.starts_with("02:00:00:00:00:") || word.starts_with("00:00:5e:00:53:");
+                assert!(stand_in || word == "ff:ff:ff:ff:ff:ff" || word == "00:00:00:00:00:00", "{name}: a real hardware address");
+            }
+            for word in words(&text, |c| c.is_ascii_alphanumeric()) {
+                if let Some(hex) = word.strip_prefix("wlx").or_else(|| word.strip_prefix("enx")).filter(|h| h.len() == 12 && is_hex(h)) {
+                    assert!(hex.starts_with("020000000"), "{name}: an interface name made from a real hardware address");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_connection_id_is_a_stand_in() {
+        for (name, text) in every_fixture() {
+            for word in words(&text, |c| c.is_ascii_hexdigit() || c == '-').into_iter().filter(|w| is_uuid(w)) {
+                assert!(word.starts_with("00000000-0000-4000-8000-0000000000"), "{name}: a real UUID");
+            }
+        }
+    }
+
+    #[test]
+    fn no_address_on_the_internet_but_public_services() {
+        for (name, text) in every_fixture() {
+            for word in words(&text, |c| c.is_ascii_digit() || c == '.') {
+                if let Ok(address) = word.parse::<Ipv4Addr>() {
+                    let public = PUBLIC_SERVICES.iter().any(|(known, _)| *known == word);
+                    assert!(!is_global_v4(address) || public, "{name}: {word} is on the internet; replace it, or list the public service");
+                }
+            }
+            for word in words(&text, |c| c.is_ascii_hexdigit() || c == ':') {
+                if let Ok(address) = word.parse::<Ipv6Addr>() {
+                    assert!(!is_global_v6(address), "{name}: {word} is on the internet; use 2001:db8::/32");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_e_mail_address_and_no_real_tailscale_network() {
+        let units = [".service", ".timer", ".socket", ".target", ".mount", ".path"];
+        for (name, text) in every_fixture() {
+            for word in text.split(|c: char| c.is_whitespace() || "\"'<>(),;".contains(c)) {
+                let Some((user, domain)) = word.split_once('@') else { continue };
+                let looks_like_mail = !user.is_empty() && domain.contains('.') && !units.iter().any(|u| domain.ends_with(u));
+                assert!(!looks_like_mail, "{name}: an e-mail address");
+            }
+            for (at, _) in text.match_indices(".ts.net") {
+                let label = text[..at].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next().unwrap_or_default();
+                assert_eq!(label, "example", "{name}: a real Tailscale network name");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "turn on after scripts/sanitize-fixtures.py --host-name wick-board --write and the three test lines named in docs/judging/round2-fixes-jobs.md (system, tunnel) that read the board's old name"]
+    fn the_boards_host_name_is_a_stand_in() {
+        let fixtures = every_fixture();
+        let hostname = fixtures.iter().find(|(name, _)| name == "hostname.txt").map(|(_, text)| text.trim().to_string());
+        assert_eq!(hostname.as_deref(), Some(HOST_STAND_IN));
+        let status = fixtures.iter().find(|(name, _)| name == "tailscale-status.json").map(|(_, text)| text.clone()).unwrap_or_default();
+        assert!(status.contains(&format!("\"HostName\": \"{HOST_STAND_IN}\"")));
+    }
 }

@@ -10,12 +10,24 @@
 //! - every command in a plan must be declared by the way, no secret may ride
 //!   on a command line ([`wick_core::reach::refused_commands`]), and each
 //!   step's impact comes from the declaration, not from the way;
-//! - a change to an advanced setting (a parameter or a safety switch) makes
-//!   the proposal high impact, so an agent cannot loosen its own limits;
+//! - a change to an advanced setting (a parameter, the job's or the active
+//!   way's own, or a safety switch) makes the proposal high impact, so an
+//!   agent cannot loosen its own limits;
+//! - **one way does the job, and switching is not offered.** The way is the
+//!   one found running at first start (or the first that can run). Moving to
+//!   another way needs a handover plan (stop one program, start the other),
+//!   which is not written, so the form has no way choice, a typed `way` is
+//!   refused, and a settings file naming another way is refused when it is
+//!   loaded while wickd runs (a keep, a restore). At start, the first look
+//!   checks the file's way against the machine: if another way is the one
+//!   running, the page says so and nothing is planned (architecture O6);
+//! - two ways must never both say they are running; if they do, the page
+//!   says so and the first listed is used;
 //! - settings are stored as JSON:
 //!   `{"way": "<way id>", "settings": {...}, "way_settings": {...}}`. The
 //!   job reads only `settings`; `way_settings` belongs to the active way
-//!   alone (and is left out when the way has none).
+//!   alone, with the values of its own parameters (and is left out when the
+//!   way has nothing of its own).
 //!
 //! It lives here rather than in `wick-core` because it reads and writes
 //! JSON, and core depends on serde alone.
@@ -25,7 +37,7 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wick_core::{
-    About, Action, Answer, Answers, Changes, Choice, Field, FieldKind, Job, Level, Look, Need, Node, Plan, Problem, Proposal, Thing, Way,
+    About, Action, Answer, Answers, Changes, Field, Job, Level, Look, Need, Node, Parameter, Plan, Problem, Proposal, Status, Thing, Way,
     WayAbout, WayStatus, LOOK_ROUNDS,
 };
 
@@ -67,8 +79,15 @@ impl Concept {
     /// Start a concept for this job; list its ways with [`Building::way`].
     #[allow(clippy::new_ret_no_self)]
     pub fn new<J: Job>(job: J) -> Building<J> {
-        let holding =
-            Holding { job, ways: Vec::new(), missing: Vec::new(), active: 0, settings: J::Settings::default(), seen: J::Seen::default() };
+        let holding = Holding {
+            job,
+            ways: Vec::new(),
+            missing: Vec::new(),
+            active: 0,
+            standing: Standing::Unknown,
+            settings: J::Settings::default(),
+            seen: J::Seen::default(),
+        };
         Building { holding }
     }
 
@@ -86,6 +105,20 @@ impl Concept {
         self.ways().into_iter().find(|w| w.active && w.missing.is_empty()).map(|w| w.about)
     }
 
+    /// The numbers that tune the active way alone (its
+    /// [`Way::PARAMETERS`]); empty for most ways. Their fields are in
+    /// [`Concept::fields`], under "Advanced details".
+    pub fn way_parameters(&self) -> &'static [Parameter] {
+        self.held.way_parameters()
+    }
+
+    /// A plain sentence when something about the way needs the owner: the
+    /// settings file names one way while another runs, two ways say they
+    /// run, or the named way cannot run here. The page shows it first.
+    pub fn way_note(&self) -> Option<String> {
+        self.held.way_note()
+    }
+
     /// Check what each way needs against what is installed (`has`), once at
     /// start. A way with something missing cannot be active.
     pub fn probe(&mut self, has: &dyn Fn(&Thing) -> bool) {
@@ -96,18 +129,21 @@ impl Concept {
     /// the ones it declared; any other gets the refusal as its answer), hand
     /// it the answers, and ask again if it now wants more, at most
     /// [`LOOK_ROUNDS`] rounds. `answer` is whatever talks to the machine;
-    /// core never does. With no way available, nothing is asked.
+    /// core never does. With no way available, nothing is asked. The first
+    /// look after the settings file was loaded also asks the other ways
+    /// whether one of them is the one running (see the file header).
     pub fn look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers {
         self.held.look(answer)
     }
 
-    /// The facts part of the page.
+    /// The facts part of the page, after the way's note, if there is one.
     pub fn page(&self) -> Node<Action> {
         self.held.page()
     }
 
-    /// The form: which way (when there is more than one), the job's fields,
-    /// then the active way's own fields, if it has any.
+    /// The form: the job's fields, then the active way's own fields and its
+    /// own parameters, if it has any. There is no way choice: switching is
+    /// not offered (see the file header).
     pub fn fields(&self) -> Vec<Field> {
         self.held.fields()
     }
@@ -140,7 +176,9 @@ impl Concept {
         self.held.settings()
     }
 
-    /// Take settings from the text of their file.
+    /// Take settings from the text of their file. A file naming another
+    /// way than the one doing the job is refused once that way is known
+    /// (switching is not offered; see the file header).
     pub fn load(&mut self, text: &str) -> Result<(), String> {
         self.held.load(text)
     }
@@ -150,6 +188,8 @@ impl Concept {
 trait Held: Send + Sync {
     fn about(&self) -> About;
     fn ways(&self) -> Vec<WayStatus>;
+    fn way_parameters(&self) -> &'static [Parameter];
+    fn way_note(&self) -> Option<String>;
     fn probe(&mut self, has: &dyn Fn(&Thing) -> bool);
     fn look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers;
     fn page(&self) -> Node<Action>;
@@ -164,11 +204,13 @@ trait Held: Send + Sync {
 /// job. The job only ever sees its own types through it.
 trait HeldWay<J: Job>: Send + Sync {
     fn about(&self) -> WayAbout;
+    fn parameters(&self) -> &'static [Parameter];
     /// Look in rounds; keep this way's facts, return the job's.
     fn look(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen);
     fn in_use(&self, seen: &J::Seen) -> bool;
     /// Adopt what runs: keep this way's own settings, return the job's.
     fn adopt(&mut self, seen: &J::Seen) -> J::Settings;
+    /// This way's own fields, then one advanced field per parameter.
     fn fields(&self) -> Vec<Field>;
     /// Take this way's own changes (on a copy), check, plan. The new own
     /// settings come back as JSON for the settings file.
@@ -201,9 +243,28 @@ fn own_value<O: Serialize + Default + PartialEq>(own: &O) -> Option<Value> {
     }
 }
 
+/// Said when a way declares parameters but keeps no values for them: a
+/// mistake in the way's file, never the owner's.
+const NOWHERE_TO_KEEP: &str = "This way declares parameters but keeps no values for them (its Way::tuning), so they cannot be changed.";
+
+impl<J: Job, W: Way<J>> Kept<J, W> {
+    /// The values of this way's parameters in `own`, when it has any.
+    fn tuning_of(own: &mut W::Own) -> Option<&mut wick_core::Tuning> {
+        if W::PARAMETERS.is_empty() {
+            None
+        } else {
+            W::tuning(own)
+        }
+    }
+}
+
 impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     fn about(&self) -> WayAbout {
         self.way.about()
+    }
+
+    fn parameters(&self) -> &'static [Parameter] {
+        W::PARAMETERS
     }
 
     fn look(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen) {
@@ -239,7 +300,13 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     }
 
     fn fields(&self) -> Vec<Field> {
-        self.way.fields(&self.own)
+        let mut fields = self.way.fields(&self.own);
+        if !W::PARAMETERS.is_empty() {
+            let mut own = self.own.clone();
+            let values = Self::tuning_of(&mut own).map(|t| t.clone()).unwrap_or_default();
+            fields.extend(W::PARAMETERS.iter().map(|p| p.field(values.get(p), Level::Advanced)));
+        }
+        fields
     }
 
     fn propose(
@@ -251,6 +318,12 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     ) -> Result<(Option<Value>, Plan), Vec<Problem>> {
         let mut own = self.own.clone();
         let mut problems = self.way.take(&mut own, changes);
+        if !W::PARAMETERS.is_empty() {
+            match Self::tuning_of(&mut own) {
+                Some(tuning) => tuning.apply(changes, W::PARAMETERS),
+                None => problems.push(Problem::general(NOWHERE_TO_KEEP)),
+            }
+        }
         problems.extend(self.way.check(old, new, &own, seen, &self.facts));
         if !problems.is_empty() {
             return Err(problems);
@@ -263,12 +336,34 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     }
 
     fn load_own(&mut self, value: Option<Value>) -> Result<(), String> {
-        self.own = match value {
+        let mut own: W::Own = match value {
             None => W::Own::default(),
             Some(value) => serde_json::from_value(value).map_err(|e| format!("way_settings: {e}."))?,
         };
+        if let Some(problem) = Self::tuning_of(&mut own).and_then(|t| t.check(W::PARAMETERS).into_iter().next()) {
+            return Err(format!("way_settings: {}", problem.says));
+        }
+        self.own = own;
         Ok(())
     }
+}
+
+/// What is known about which way does the job on the machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Standing {
+    /// Nothing yet: no settings were loaded or adopted.
+    Unknown,
+    /// Loaded from the settings file at start; the next look checks that no
+    /// other way is the one running.
+    Unchecked,
+    /// Adopted from the machine, or loaded and checked: the active way is
+    /// the one doing the job (or nothing does it yet).
+    Settled,
+    /// The settings file names the active way, but this other way is the
+    /// one running. Nothing is planned until the file names it again.
+    RunsElsewhere(&'static str),
+    /// Several ways say they are running; the first listed is active.
+    Crowded(Vec<&'static str>),
 }
 
 struct Holding<J: Job> {
@@ -278,6 +373,7 @@ struct Holding<J: Job> {
     missing: Vec<Vec<Need>>,
     /// Index of the active way.
     active: usize,
+    standing: Standing,
     settings: J::Settings,
     seen: J::Seen,
 }
@@ -293,8 +389,12 @@ struct SettingsFile<S> {
     way_settings: Option<Value>,
 }
 
-/// The form key for choosing a way.
+/// The key a form or an agent might use to ask for another way.
 const WAY_KEY: &str = "way";
+
+/// Why there is no way choice: the one sentence the form, the loader and
+/// the guide all say.
+const NO_SWITCH: &str = "Switching to another way is not written yet: it needs a handover plan (stop one program, start the other). The way is the one wickd found running when it first started.";
 
 impl<J: Job> Holding<J> {
     fn available(&self, index: usize) -> bool {
@@ -309,6 +409,11 @@ impl<J: Job> Holding<J> {
         }
     }
 
+    /// The id of the way at this index ("" if there is none).
+    fn id_of(&self, index: usize) -> &'static str {
+        self.ways.get(index).map(|w| w.about().id).unwrap_or_default()
+    }
+
     fn file_text(&self, way: &str, settings: &J::Settings, way_settings: Option<Value>) -> String {
         let file = SettingsFile { way: way.to_string(), settings: settings.clone(), way_settings };
         serde_json::to_string_pretty(&file).unwrap_or_default()
@@ -318,6 +423,45 @@ impl<J: Job> Holding<J> {
     fn advanced_changes(&self, fields: &[Field], changes: &Changes) -> Vec<String> {
         let altered = |f: &&Field| f.level == Level::Advanced && changes.get(&f.key).is_some_and(|new| new != f.value);
         fields.iter().filter(altered).map(|f| f.label.clone()).collect()
+    }
+
+    /// Typed pairs without a `way` that names the active way (old forms and
+    /// agents send it; it changes nothing), or the refusal when one names
+    /// another way.
+    fn without_way_choice(&self, typed: &[(String, String)]) -> Result<Vec<(String, String)>, Problem> {
+        let active = self.id_of(self.active);
+        let mut kept = Vec::new();
+        for (key, value) in typed {
+            match key.as_str() {
+                WAY_KEY if value == active => {}
+                WAY_KEY => return Err(Problem::general(NO_SWITCH)),
+                _ => kept.push((key.clone(), value.clone())),
+            }
+        }
+        Ok(kept)
+    }
+
+    /// The first look after loading: if the active way is not the one
+    /// running, ask the others whether one of them is.
+    fn check_standing(&mut self, seen_by_active: bool, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer, answers: &mut Answers) {
+        self.standing = Standing::Settled;
+        if seen_by_active {
+            return;
+        }
+        for index in (0..self.ways.len()).filter(|&i| i != self.active) {
+            if !self.available(index) {
+                continue;
+            }
+            let Some(way) = self.ways.get_mut(index) else { continue };
+            let (more, seen) = way.look(&self.settings, answer);
+            for (look, reply) in more.iter() {
+                answers.insert(look.clone(), reply.clone());
+            }
+            if way.in_use(&seen) {
+                self.standing = Standing::RunsElsewhere(way.about().id);
+                return;
+            }
+        }
     }
 }
 
@@ -336,6 +480,37 @@ impl<J: Job> Held for Holding<J> {
         .collect()
     }
 
+    fn way_parameters(&self) -> &'static [Parameter] {
+        self.active_way().map(|w| w.parameters()).unwrap_or_default()
+    }
+
+    fn way_note(&self) -> Option<String> {
+        let named = self.id_of(self.active);
+        if let Standing::RunsElsewhere(running) = &self.standing {
+            let id = self.job.about().id;
+            return Some(format!(
+                "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. Switching ways is not written yet (no plan stops one program and starts the other), so nothing is planned here: put \"way\": \"{running}\" back in {id}.json and start wickd again."
+            ));
+        }
+        if let Standing::Crowded(running) = &self.standing {
+            return Some(format!(
+                "More than one way says it is doing this job on the machine ({}). wickd uses \"{named}\", listed first, and leaves the others alone: stop the ones you do not want.",
+                running.join(", ")
+            ));
+        }
+        // The way named cannot run here while another could: say what it
+        // needs. (With no way able to run, the ways card says it all.)
+        let missing = self.missing.get(self.active).filter(|m| !m.is_empty())?;
+        if !(0..self.ways.len()).any(|i| self.available(i)) {
+            return None;
+        }
+        let needs: Vec<String> = missing.iter().map(|n| n.thing.shown()).collect();
+        Some(format!(
+            "This job is done by \"{named}\", which cannot run here: it needs {} (this page says how to install it). {NO_SWITCH}",
+            needs.join(" and ")
+        ))
+    }
+
     fn probe(&mut self, has: &dyn Fn(&Thing) -> bool) {
         self.missing = self.ways.iter().map(|w| w.about().needs.iter().filter(|n| !has(&n.thing)).copied().collect()).collect();
         if !self.available(self.active) {
@@ -348,34 +523,27 @@ impl<J: Job> Held for Holding<J> {
             return Answers::new();
         }
         let Some(way) = self.ways.get_mut(self.active) else { return Answers::new() };
-        let (answers, seen) = way.look(&self.settings, answer);
+        let (mut answers, seen) = way.look(&self.settings, answer);
+        let running = way.in_use(&seen);
         self.seen = seen;
+        if self.standing == Standing::Unchecked {
+            self.check_standing(running, answer, &mut answers);
+        }
         answers
     }
 
     fn page(&self) -> Node<Action> {
-        self.job.page(&self.settings, &self.seen)
+        let facts = self.job.page(&self.settings, &self.seen);
+        match self.way_note() {
+            Some(note) => {
+                Node::column(vec![Node::card(vec![Node::row(vec![Node::badge("way", Status::Warning), Node::body(note)])]), facts])
+            }
+            None => facts,
+        }
     }
 
     fn fields(&self) -> Vec<Field> {
-        let mut fields = Vec::new();
-        if self.ways.len() > 1 {
-            let options = self.ways.iter().enumerate().map(|(i, w)| {
-                let about = w.about();
-                let note = if self.available(i) { "" } else { " (not installed here)" };
-                Choice::new(about.id, &format!("{}{note}", about.title))
-            });
-            let current = self.ways.get(self.active).map(|w| w.about().id).unwrap_or_default();
-            fields.push(Field::new(
-                WAY_KEY,
-                "Way",
-                "implementation",
-                "Which program does this job. Each way's trade-off is listed on this page, above the form. Switching is not written yet: today the way is the one wickd found running when it first started.",
-                FieldKind::Choice { options: options.collect() },
-                current,
-            ));
-        }
-        fields.extend(self.job.fields(&self.settings));
+        let mut fields = self.job.fields(&self.settings);
         if let Some(way) = self.active_way() {
             fields.extend(way.fields());
         }
@@ -384,18 +552,23 @@ impl<J: Job> Held for Holding<J> {
 
     fn propose(&self, typed: &[(String, String)]) -> Proposal {
         let Some(way) = self.active_way() else {
-            return Proposal::refused(Problem::general("No way of doing this job can run here; this page lists what each way needs."));
+            let says =
+                self.way_note().unwrap_or_else(|| "No way of doing this job can run here; this page lists what each way needs.".into());
+            return Proposal::refused(Problem::general(says));
+        };
+        if let (Standing::RunsElsewhere(_), Some(note)) = (&self.standing, self.way_note()) {
+            return Proposal::refused(Problem::general(note));
+        }
+        let typed = match self.without_way_choice(typed) {
+            Ok(typed) => typed,
+            Err(problem) => return Proposal::refused(problem),
         };
         let about = way.about();
         let fields = self.fields();
-        let changes = match Changes::check(typed, &fields) {
+        let changes = match Changes::check(&typed, &fields) {
             Ok(changes) => changes,
             Err(problems) => return Proposal::new(String::new(), problems, Plan::empty()),
         };
-        if changes.get(WAY_KEY).is_some_and(|chosen| chosen != about.id) {
-            let says = "Switching to another way needs a handover plan (stop one program, start the other), which is not written yet. Today the way is the one wickd found running when it first started.";
-            return Proposal::refused(Problem::about(WAY_KEY, says));
-        }
         let mut wanted = self.settings.clone();
         let mut problems = self.job.take(&mut wanted, &changes);
         problems.extend(self.job.check(&wanted, &self.seen));
@@ -413,6 +586,7 @@ impl<J: Job> Held for Holding<J> {
 
     fn adopt(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) {
         let mut first_available = None;
+        let mut running = Vec::new();
         for index in 0..self.ways.len() {
             if !self.available(index) {
                 continue;
@@ -420,15 +594,17 @@ impl<J: Job> Held for Holding<J> {
             let Some(way) = self.ways.get_mut(index) else { continue };
             let (_, seen) = way.look(&self.settings, answer);
             if way.in_use(&seen) {
-                self.active = index;
-                self.settings = way.adopt(&seen);
-                return;
+                running.push((index, seen));
+            } else {
+                first_available.get_or_insert((index, seen));
             }
-            first_available.get_or_insert((index, seen));
         }
-        // Nothing runs yet: the first available way, adopting what it saw
-        // (usually its defaults).
-        if let Some((index, seen)) = first_available {
+        let ids: Vec<&'static str> = running.iter().map(|(index, _)| self.id_of(*index)).collect();
+        self.standing = if ids.len() > 1 { Standing::Crowded(ids) } else { Standing::Settled };
+        // The way that runs (the first listed, if several do); with none
+        // running, the first available way, adopting what it saw (usually
+        // its defaults).
+        if let Some((index, seen)) = running.into_iter().next().or(first_available) {
             self.active = index;
             if let Some(way) = self.ways.get_mut(index) {
                 self.settings = way.adopt(&seen);
@@ -451,10 +627,22 @@ impl<J: Job> Held for Holding<J> {
         let Some(index) = self.ways.iter().position(|w| w.about().id == file.way) else {
             return Err(format!("{id}.json names the way \"{}\", which this job does not have.", file.way));
         };
+        let standing = match &self.standing {
+            Standing::Unknown | Standing::Unchecked => Standing::Unchecked,
+            Standing::RunsElsewhere(running) if *running == file.way => Standing::Settled,
+            _ if index == self.active => self.standing.clone(),
+            _ => {
+                let active = self.id_of(self.active);
+                return Err(format!("{id}.json names the way \"{}\", but \"{active}\" does this job here. {NO_SWITCH}", file.way));
+            }
+        };
         if let Some(way) = self.ways.get_mut(index) {
-            way.load_own(file.way_settings).map_err(|e| format!("{id}.json: {e}"))?;
+            way.load_own(file.way_settings).map_err(|e| {
+                format!("{id}.json: {e} Each way keeps settings of its own, so after the way \"{}\" was written into the file by hand its way_settings may belong to another way. {NO_SWITCH}", file.way)
+            })?;
         }
         self.active = index;
+        self.standing = standing;
         self.settings = file.settings;
         Ok(())
     }
@@ -463,7 +651,7 @@ impl<J: Job> Held for Holding<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::{Allow, Change, Command, Step};
+    use wick_core::{Allow, Change, Command, FieldKind, Step, Tuning};
 
     /// A small job for testing: one setting, a name, and two ways.
     struct Greeting;
@@ -520,7 +708,12 @@ mod tests {
         sneaky: bool,
         leaky: bool,
         nosy: bool,
+        /// Also needs a megaphone, which a test board may not have.
+        loud: bool,
     }
+
+    const GREETER: Need = Need { thing: Thing::Program("greeter"), why: "says it", install: "apt install greeter" };
+    const MEGAPHONE: Need = Need { thing: Thing::Program("megaphone"), why: "says it loudly", install: "apt install megaphone" };
 
     const GREETER_CHANGES: &[Change] =
         &[Change::high(Allow::Program { program: "systemctl", args: &["restart", "*"] }, "restarts the greeter")];
@@ -542,7 +735,7 @@ mod tests {
                 trade_off: "test",
                 reads: &[Allow::File { path: "/greeting/*" }],
                 changes: GREETER_CHANGES,
-                needs: &[Need { thing: Thing::Program("greeter"), why: "says it", install: "apt install greeter" }],
+                needs: if self.loud { &[GREETER, MEGAPHONE] } else { &[GREETER] },
                 source: file!(),
             }
         }
@@ -742,6 +935,162 @@ mod tests {
     fn switching_ways_is_refused_until_handover_plans_exist() {
         let proposal = concept().propose(&pairs(&[("way", "second")]));
         assert!(proposal.problems()[0].says.contains("handover"));
+    }
+
+    #[test]
+    fn the_form_offers_no_way_choice_and_naming_the_way_in_use_changes_nothing() {
+        let c = concept();
+        assert!(c.fields().iter().all(|f| f.key != "way"), "switching is not offered, so it is not on the form");
+        let proposal = c.propose(&pairs(&[("way", "first"), ("name", "Ada")]));
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+    }
+
+    #[test]
+    fn a_file_naming_another_way_is_refused_once_the_way_is_known() {
+        let mut c = concept();
+        c.adopt(&mut board("second"));
+        let other = c.settings().replace("\"second\"", "\"first\"");
+        assert!(c.load(&other).is_err_and(|e| e.contains("names the way \"first\", but \"second\" does this job here")));
+        assert_eq!(c.way().map(|w| w.id), Some("second"), "nothing changed");
+        assert!(c.load(&c.settings()).is_ok(), "the same way loads again");
+    }
+
+    #[test]
+    fn at_start_a_hand_edited_way_is_checked_against_the_machine_and_nothing_is_planned() {
+        let mut c = concept();
+        c.adopt(&mut board("second"));
+        let edited = c.settings().replace("\"second\"", "\"first\"");
+        let mut fresh = concept();
+        assert!(fresh.load(&edited).is_ok(), "at start the machine has not been asked yet");
+        assert_eq!(fresh.way_note(), None);
+        fresh.look(&mut board("second"));
+        let note = fresh.way_note().unwrap_or_default();
+        assert!(note.contains("names the way \"first\", but \"second\" is the one doing this job"), "{note}");
+        let proposal = fresh.propose(&pairs(&[("name", "Ada")]));
+        assert!(!proposal.is_ready() && proposal.problems()[0].says.contains("Switching ways is not written yet"));
+        assert!(fresh.page().labels().join(" ").contains("is the one doing this job"), "the page says it first");
+        assert!(fresh.load(&c.settings()).is_ok(), "a file naming the way that runs puts it right");
+        assert!(fresh.way_note().is_none() && fresh.propose(&pairs(&[("name", "Ada")])).is_ready());
+    }
+
+    #[test]
+    fn a_hand_edited_way_whose_own_settings_belong_to_another_way_is_refused_at_load_with_the_reason() {
+        let mut c = Concept::new(Greeting).way(Polite { id: "first", ..Polite::default() }).way(Tuned).build();
+        c.probe(&|_| true);
+        c.adopt(&mut board("first"));
+        let edited = c.settings().replace("\"way\": \"first\"", "\"way\": \"tuned\"");
+        let mut fresh = Concept::new(Greeting).way(Polite { id: "first", ..Polite::default() }).way(Tuned).build();
+        fresh.probe(&|_| true);
+        let refused = fresh.load(&edited).err().unwrap_or_default();
+        assert!(refused.contains("written into the file by hand") && refused.contains("not written yet"), "{refused}");
+    }
+
+    #[test]
+    fn a_hand_edited_way_is_used_when_no_other_way_runs() {
+        let mut c = concept();
+        c.adopt(&mut board("nothing"));
+        let edited = c.settings().replace("\"first\"", "\"second\"");
+        let mut fresh = concept();
+        assert!(fresh.load(&edited).is_ok());
+        fresh.look(&mut board("nothing"));
+        assert_eq!((fresh.way().map(|w| w.id), fresh.way_note()), (Some("second"), None));
+        assert!(fresh.propose(&pairs(&[("name", "Ada")])).is_ready());
+    }
+
+    #[test]
+    fn two_ways_that_both_say_they_run_are_named_on_the_page_and_the_first_is_used() {
+        let mut c = concept();
+        c.adopt(&mut |_, _| Answer::Text("running".into()));
+        assert_eq!(c.way().map(|w| w.id), Some("first"));
+        assert!(c.way_note().is_some_and(|n| n.contains("(first, second)")));
+    }
+
+    #[test]
+    fn a_named_way_that_cannot_run_here_says_what_it_needs() {
+        let mut c =
+            concept_with(vec![Polite { id: "first", loud: true, ..Polite::default() }, Polite { id: "second", ..Polite::default() }]);
+        c.adopt(&mut board("first"));
+        let text = c.settings();
+        let mut fresh =
+            concept_with(vec![Polite { id: "first", loud: true, ..Polite::default() }, Polite { id: "second", ..Polite::default() }]);
+        fresh.probe(&|thing| thing != &Thing::Program("megaphone"));
+        assert!(fresh.load(&text).is_ok());
+        let says = fresh.propose(&pairs(&[("name", "Ada")])).problems()[0].says.clone();
+        assert!(says.contains("\"first\", which cannot run here: it needs the megaphone program"), "{says}");
+    }
+
+    /// A way with a number of its own: how loud it greets.
+    struct Tuned;
+
+    const VOLUME: wick_core::Parameter = wick_core::Parameter {
+        key: "volume",
+        label: "Volume",
+        help: "How loud the greeting is.",
+        unit: "steps",
+        default: 3,
+        min: 1,
+        max: 9,
+    };
+
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TunedOwn {
+        #[serde(default)]
+        tuning: Tuning,
+    }
+
+    impl Way<Greeting> for Tuned {
+        type Own = TunedOwn;
+        type Facts = ();
+        const PARAMETERS: &'static [wick_core::Parameter] = &[VOLUME];
+        fn tuning(own: &mut TunedOwn) -> Option<&mut Tuning> {
+            Some(&mut own.tuning)
+        }
+        fn about(&self) -> WayAbout {
+            WayAbout { job: "greeting", id: "tuned", title: "tuned", trade_off: "", reads: &[], changes: &[], needs: &[], source: file!() }
+        }
+        fn looks(&self, _: &Words, _: &TunedOwn, _: &Heard, _: &()) -> Vec<Look> {
+            Vec::new()
+        }
+        fn see(&self, _: &Words, _: &TunedOwn, _: &Answers) -> (Heard, ()) {
+            (Heard::default(), ())
+        }
+        fn check(&self, _: &Words, _: &Words, _: &TunedOwn, _: &Heard, _: &()) -> Vec<Problem> {
+            Vec::new()
+        }
+        fn plan(&self, _: &Words, _: &Words, _: &TunedOwn, _: &Heard, _: &()) -> Plan {
+            Plan::empty()
+        }
+    }
+
+    #[test]
+    fn a_ways_own_parameter_is_drawn_taken_checked_and_rated_like_the_jobs() {
+        let mut c = Concept::new(Greeting).way(Tuned).build();
+        c.probe(&|_| true);
+        assert_eq!(c.way_parameters(), [VOLUME]);
+        let field = c.fields().into_iter().find(|f| f.key == "volume");
+        assert!(field.is_some_and(|f| f.level == Level::Advanced && f.value == "3" && f.default.as_deref() == Some("3")));
+        let louder = c.propose(&pairs(&[("name", "Ada"), ("volume", "7")]));
+        assert!(louder.is_ready(), "{:?}", louder.problems());
+        assert_eq!(louder.advanced_changes(), ["Volume"], "a way's parameter is advanced, so high impact");
+        let file: Value = serde_json::from_str(louder.settings()).unwrap_or_default();
+        assert_eq!(file["way_settings"]["tuning"]["volume"], 7, "kept with the way, never in the job's settings");
+        assert!(file["settings"].get("tuning").is_none());
+        assert!(c.load(louder.settings()).is_ok());
+        assert!(c.fields().iter().any(|f| f.key == "volume" && f.value == "7"));
+        let too_loud = louder.settings().replace("\"volume\": 7", "\"volume\": 70");
+        assert!(c.load(&too_loud).is_err_and(|e| e.contains("Volume must be from 1 to 9 steps")));
+        assert!(!c.propose(&pairs(&[("volume", "70")])).is_ready(), "the form refuses it too");
+    }
+
+    #[test]
+    fn on_the_recorded_board_at_most_one_way_of_each_job_says_it_runs() {
+        let board = crate::simulated::Simulated::new();
+        for mut concept in crate::registry::built() {
+            concept.probe(&|thing| crate::machine::Machine::has(&board, thing));
+            concept.adopt(&mut |way, look| crate::machine::Machine::look(&board, way, look));
+            assert_eq!(concept.way_note(), None, "{}", concept.about().id);
+        }
     }
 
     #[test]

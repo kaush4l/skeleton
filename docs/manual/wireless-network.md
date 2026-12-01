@@ -24,8 +24,12 @@ are called stations.
 - **Security.** WPA2 uses a pre-shared key with CCMP encryption. WPA3 uses
   SAE, the "dragonfly" handshake (RFC 7664), which resists password guessing
   from a captured handshake. Both at once is called transition mode: new
-  devices use WPA3, old ones WPA2. WPA3 requires protected management frames
-  (802.11w).
+  devices use WPA3, old ones WPA2, and a nearby attacker can pretend to be
+  a WPA2-only copy of the network and make a device fall back (the
+  "Dragonblood" downgrade, 2019). WPA3 requires protected management frames
+  (802.11w). With WPA3 only, the hostapd way also sends "transition
+  disable", so a device that joined once never falls back to WPA2 for this
+  network again.
 - **Bands and channels.** 2.4 GHz channels 1 to 11 are allowed in the US;
   5 GHz channels 36 to 165. The page knows the US rules only, because the
   board's regulatory domain is `country US: DFS-FCC` (`iw reg get`).
@@ -37,14 +41,35 @@ are called stations.
   Channel 165 has no partner and can only be 20 MHz wide.
 - **Radar (DFS).** Channels 52 to 144 share the air with radar. Before using
   one, the radio must listen for at least 60 seconds (channel availability
-  check) and must leave if radar appears.
+  check) and must leave if radar appears. Only some radios can do this while
+  they are an access point: the radio says so in `iw phy` ("radar detect
+  widths" under its valid interface combinations). Both ways read the
+  radio's rules there, and a radar channel is refused unless the radio can
+  listen for radar at the chosen width; a channel the radio lists as
+  disabled, or "no IR" (it may not start a network there), is refused too.
+  When the rules cannot be read, radar channels are refused. The hostapd
+  way turns radar listening on (`ieee80211h=1`, with `ieee80211d=1`) on a
+  radar channel.
+- **Versions.** hostapd 2.10 or later is needed for WPA3 as written here
+  (`sae_pwe`, `transition_disable`) and carries the fixes for Dragonblood
+  (CVE-2019-9494 and others) and FragAttacks (CVE-2020-24588 and others);
+  the hostapd way reads `hostapd_cli -v`, names an older hostapd on the
+  page and refuses WPA3 plans with it. The kernel's Wi-Fi stack had its
+  FragAttacks fixes in Linux 5.13 (2021) and in the stable kernels
+  distributions carry (the board runs Ubuntu 24.04's 6.8); the radio's
+  driver and firmware come from the same kernel and its firmware package.
+  Keep them updated on the Software page.
 
 ## The ways
 
 Two programs can run the radio. The page shows both, which one is in use,
 and what each needs. Switching from one way to the other needs a handover
-plan (stop one program, start the other), which is not written yet; today
-the way is the one found running when wickd first started.
+plan (stop one program, start the other), which is not written yet, so the
+form offers no choice: the way is the one found running when wickd first
+started. Editing `"way"` in `wireless-network.json` by hand does not switch
+either: while wickd runs such a file is refused, and at start, if the other
+way is the one running, the page says so and nothing is planned until the
+file names the running way again.
 
 ### hostapd
 
@@ -57,7 +82,16 @@ timing) from one file; wickd must write that file as root.
   (hostapd's own control interface, the stable way to ask it), falling back
   to `iw dev` and `iw dev <radio> station dump` when the control socket
   cannot be used (on the board it belongs to root). The page says which
-  source it used. It also reads `/etc/hostapd/<radio>.conf`.
+  source it used. It also reads `/etc/hostapd/<radio>.conf`, the radio's
+  rules (`iw phy`) and hostapd's version (`hostapd_cli -v`).
+- Its own numbers: how many devices may join, the time between name
+  announcements and the wake-up interval for sleeping devices are this
+  way's parameters (NetworkManager's hotspot cannot set them, so its form
+  does not show them). They are kept with the bridge under `way_settings`
+  -> `tuning` in `wireless-network.json`. A file kept before they moved
+  there, with values under `settings` -> `tuning`, is refused at start with
+  a sentence saying where to move them.
+- Its own switch: "Resist key reinstallation" (below).
 - Cannot work without a password, and needs the home bridge's name. The
   bridge is this way's own setting: it is read from the file's `bridge=`
   line and kept in `wireless-network.json` under `way_settings`, apart from
@@ -75,7 +109,10 @@ password safely from here.
 - Needs: `nmcli` (`apt install network-manager`) and `iw`.
 - Uses the NetworkManager profile named `wick-ap-<radio>`.
 - Reads the profile's Wi-Fi fields (never the password) and `iw` for what
-  the radio is doing.
+  the radio is doing and the radio's rules (`iw phy`).
+- With WPA3 it requires protected management frames
+  (`802-11-wireless-security.pmf 3`); with WPA2 the profile keeps its own
+  value.
 - Refuses, with a plain problem: a new password (nmcli would carry it on its
   command line, where other users of the router can read it), a new width
   (NetworkManager picks it), WPA2 + WPA3 together, a network name starting
@@ -102,8 +139,8 @@ password safely from here.
 
 ### Way
 
-Which program runs the radio: hostapd or NetworkManager's hotspot. Expert
-note: the implementation. Changing it is refused until handover plans exist.
+There is no way choice on the form: the way is the one found running at
+first start (see "The ways"). Expert note: the implementation.
 
 ### Wi-Fi on
 
@@ -129,10 +166,14 @@ never written to the journal, and appears as `(hidden)` in every plan.
 
 ### Security
 
-How joining is protected. WPA2 + WPA3 (recommended) lets new devices use the
-stronger WPA3 while old ones still join. WPA3 only is for networks of new
-devices. WPA2 only is for very old devices. Expert note: WPA2-PSK,
-WPA3-SAE, or transition mode.
+How joining is protected. WPA2 + WPA3 lets new devices use the stronger
+WPA3 while old ones still join, but a nearby attacker can make a device fall
+back to WPA2 and try passwords against what it captures. WPA3 only closes
+that door and tells devices never to fall back for this network again;
+choose it once every device has WPA3. WPA2 only is for very old devices.
+Expert note: WPA2-PSK (`ieee80211w=1`), transition mode (`WPA-PSK SAE`,
+`ieee80211w=1`, `sae_require_mfp=1`, `sae_pwe=2`), or WPA3-SAE
+(`ieee80211w=2`, `sae_pwe=2`, `transition_disable=0x01`).
 
 ### Band
 
@@ -143,8 +184,10 @@ but is slower and busier. Expert note: 2.4 GHz (802.11b/g/n/ax) or 5 GHz
 ### Channel
 
 Which slice of the air to use. Pick one your neighbours use less. Channels
-marked "radar check" wait at least a minute before sending. Expert note: the
-802.11 channel number, US rules.
+marked "radar check" wait at least a minute before sending, and only work
+with a radio that can listen for radar as an access point; the radio's own
+rules (`iw phy`) decide, and a channel it cannot use is refused with a
+reason. Expert note: the 802.11 channel number, US rules.
 
 ### Channel width
 
@@ -164,9 +207,19 @@ Devices on this Wi-Fi can reach the internet but not each other. Good for
 guests; it breaks casting to a TV. Expert note: client isolation
 (`ap_isolate`).
 
+### Resist key reinstallation
+
+The hostapd way only, under "Advanced details". On: the radio never resends
+the messages that install keys, which protects devices that never got the
+2017 fix for the KRACK attack. Most devices are fixed, and a few join less
+reliably with it on, so it is off unless you choose it (as in OpenWrt).
+Changing it is high impact. Expert note: hostapd
+`wpa_disable_eapol_key_retries=1`.
+
 ### Most devices at once
 
-How many devices may be joined at the same time; more are turned away.
+The hostapd way's own number (below too). How many devices may be joined at
+the same time; more are turned away.
 Unit: devices. Default 32, range 1 to 2007. Expert note: hostapd
 `max_num_sta`.
 
@@ -189,7 +242,9 @@ Default 2, range 1 to 255. Expert note: hostapd `dtim_period`.
 
 One step: "Write the new Wi-Fi settings to /etc/hostapd/wlp3s0.conf and
 restart the access point". If the new file has the same meaningful lines as
-the old one, nothing runs.
+the old one, nothing runs. The radio's capability lines (`ht_capab`,
+`vht_capab`) are the board's working template, not read from `iw phy`
+yet: that answer has not been recorded on the board.
 
 ```
 write /etc/hostapd/wlp3s0.conf   (the whole file; wpa_passphrase=(hidden))
@@ -216,7 +271,7 @@ One step: "Change the NetworkManager profile wick-ap-wlp3s0 and bring it up
 again".
 
 ```
-nmcli connection modify wick-ap-wlp3s0 802-11-wireless.ssid <name> 802-11-wireless.band <a or bg> 802-11-wireless.channel <channel> 802-11-wireless.hidden <yes or no> 802-11-wireless.ap-isolation <1 or 0> 802-11-wireless-security.key-mgmt <wpa-psk or sae>
+nmcli connection modify wick-ap-wlp3s0 802-11-wireless.ssid <name> 802-11-wireless.band <a or bg> 802-11-wireless.channel <channel> 802-11-wireless.hidden <yes or no> 802-11-wireless.ap-isolation <1 or 0> 802-11-wireless-security.key-mgmt <wpa-psk or sae> 802-11-wireless-security.pmf <3 with WPA3, else the profile's own>
 nmcli connection up wick-ap-wlp3s0
 ```
 

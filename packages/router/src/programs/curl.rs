@@ -228,7 +228,7 @@ fn read(text: &str) -> Internet {
 /// Network-sourced or long text, made safe to show: no control characters,
 /// at most [`URL_MOST`] characters.
 fn shorten(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(URL_MOST).collect()
+    wick_core::plan::shown(text, URL_MOST)
 }
 
 #[cfg(test)]

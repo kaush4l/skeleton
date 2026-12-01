@@ -8,17 +8,32 @@
 //! - `date -u +%Y-%m-%dT%H:%M:%SZ`: the time in UTC (`2026-12-01T00:35:58Z`,
 //!   RFC 3339), written into each backup;
 //! - `date "+%u %H:%M"`: the local weekday (ISO 8601: 1 = Monday ... 7 =
-//!   Sunday) and time (`2 00:35`), which the schedules follow.
+//!   Sunday) and time (`2 00:35`), which the schedules follow;
+//! - `date +%z`: how far the router's clock is from UTC right now
+//!   (`+0530`, `-0500`), which access rules need to put a window on the
+//!   right days (the kernel judges the day in UTC).
 //!
 //! Whether the clock can be trusted at all (the board has no battery clock)
 //! is `timedatectl`'s answer (`programs/timedatectl.rs`), not this one.
 
 use wick_core::{Allow, Look};
 
-use crate::clock::TimeOfDay;
+use crate::clock::{TimeOfDay, UtcOffset};
 
 pub const READ_UTC_NOW: Allow = Allow::Program { program: "date", args: &["-u", "+%Y-%m-%dT%H:%M:%SZ"] };
 pub const READ_LOCAL_TIME: Allow = Allow::Program { program: "date", args: &["+%u %H:%M"] };
+pub const READ_UTC_OFFSET: Allow = Allow::Program { program: "date", args: &["+%z"] };
+
+/// `date +%z`
+pub fn utc_offset() -> Look {
+    Look::command("date", &["+%z"])
+}
+
+/// Read [`utc_offset`]'s answer: its one line, `+0530`. Anything else is
+/// `None`.
+pub fn parse_utc_offset(text: &str) -> Option<UtcOffset> {
+    UtcOffset::parse(text.trim())
+}
 
 /// `date -u +%Y-%m-%dT%H:%M:%SZ`
 pub fn utc_now() -> Look {
@@ -71,6 +86,13 @@ mod tests {
         for odd in ["8 00:35", "2 24:00", "2 0:35", "22 00:35", "x"] {
             assert_eq!(parse_local_time(odd), None, "{odd}");
         }
+    }
+
+    #[test]
+    fn the_offset_from_utc_is_one_line() {
+        assert_eq!(parse_utc_offset("+0530\n").map(UtcOffset::minutes), Some(330));
+        assert_eq!(parse_utc_offset("-0500\n").map(UtcOffset::minutes), Some(-300));
+        assert_eq!(parse_utc_offset("EST\n"), None);
     }
 
     #[test]
