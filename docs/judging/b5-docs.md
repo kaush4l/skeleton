@@ -115,6 +115,9 @@ words are looked for in every file under `core/src` and `server/src` outside its
 
 ## The gate
 
+After the ARCH-13 merge: `scripts/check.sh` exit 0 on `58f3646`, 2,126 tests passed, 0 failed,
+1 ignored; the board binary 8,463,600 bytes, no string naming a home folder. Before it:
+
 `scripts/check.sh` exit 0 on `0e57a65` (the last change to code or pages; this record only adds
 a file under `docs/judging/`), after the `dev/firmware` merge: formatting, `clippy -D
 warnings`, 2,121 tests passed, 0 failed, 1 ignored; the board binary 8,452,280 bytes (budget
