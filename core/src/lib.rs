@@ -19,6 +19,8 @@
 //! - [`keep`]: the six lifecycle [`Stage`]s, and the apply -> keep -> undo
 //!   rules with the keep window's deadline.
 //! - [`health`]: when a repeated test turns "up" or "down".
+//! - [`history`]: the last readings of one number, and how they went: the
+//!   usual value and the bad moments (p50, p95, p99) ([`History`], [`Summary`]).
 //! - [`metric`]: one number a job measures now, named plainly and expertly,
 //!   with its unit ([`Metric`], [`Reading`]).
 //! - [`node`], [`action`], [`screen`]: pages as data (a view tree) that a
@@ -32,6 +34,7 @@
 pub mod action;
 pub mod field;
 pub mod health;
+pub mod history;
 pub mod job;
 pub mod keep;
 pub mod metric;
@@ -45,6 +48,7 @@ pub mod theme;
 pub use action::Action;
 pub use field::{Choice, Field, FieldKind, Level};
 pub use health::{Health, UpDownRule, Verdict};
+pub use history::{History, Sample, Summary};
 pub use job::{
     About, AfterKeep, Answer, Answers, AtRestart, Changes, FromWickd, Job, Look, Probe, ProbeKind, Proposal, Way, WayAbout, WayStatus,
     WickdCard, LOOK_ROUNDS,
