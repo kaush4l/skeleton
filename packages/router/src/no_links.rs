@@ -120,9 +120,17 @@ pub fn read_without_links(path: &Path, limit: usize) -> Read {
     let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
     Read::Answer(match file.take(most).read_to_end(&mut bytes) {
         Ok(read) if read > limit => Answer::Failed(format!("{} is larger than wickd reads.", path.display())),
-        Ok(_) => Answer::Text(String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(_) => Answer::Text(text_from(bytes)),
         Err(e) => Answer::Failed(format!("Could not read {}: {e}.", path.display())),
     })
+}
+
+/// Bytes read from a file or a program, as text. UTF-8 (nearly every
+/// answer) keeps its buffer; only bytes that are not are mended, each into
+/// U+FFFD, in a new one (round-4 RQ-L1: `from_utf8_lossy(..).into_owned()`
+/// copied every answer a second time).
+pub fn text_from(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned())
 }
 
 /// Open a file to read, with the same refusals as [`read_without_links`],
@@ -325,6 +333,16 @@ fn opened_what_was_asked(_file: &fs::File, _path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RQ-L1: text that is UTF-8 already keeps the buffer it was read
+    /// into (no second copy); bytes that are not become U+FFFD.
+    #[test]
+    fn read_text_keeps_its_buffer_and_mends_only_bad_bytes() {
+        let bytes = b"Interface wlp3s0\n".to_vec();
+        let buffer = bytes.as_ptr();
+        assert_eq!(text_from(bytes).as_ptr(), buffer);
+        assert_eq!(text_from(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("wick-no-links-{name}-{}", std::process::id()));

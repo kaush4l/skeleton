@@ -69,7 +69,7 @@ fn entry(value: Value) -> Option<Entry> {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(bytes)) => {
             let bytes: Vec<u8> = bytes.iter().filter_map(Value::as_u64).filter_map(|b| u8::try_from(b).ok()).collect();
-            String::from_utf8_lossy(&bytes).into_owned()
+            crate::no_links::text_from(bytes)
         }
         _ => String::new(),
     };

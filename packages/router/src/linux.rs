@@ -263,7 +263,7 @@ impl Linux {
             let code = status.code().map_or("a signal".to_string(), |c| format!("exit {c}"));
             return Err(format!("`{shown}` failed ({code}): {}", if why.is_empty() { "it said nothing" } else { &why }));
         }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(no_links::text_from(out))
     }
 
     /// Read a file here; one wickd's own user may not read goes to the
