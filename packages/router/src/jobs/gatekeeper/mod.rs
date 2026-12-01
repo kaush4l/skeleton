@@ -49,6 +49,19 @@
 //! came in on (`fib saddr . iif`). The kernel's own safety switches
 //! (redirects, source routing, SYN cookies) are kept too ([`hardening`]).
 //!
+//! **The owner's lists** ([`rules`]). Other zones (a VLAN's bridge, a
+//! second guest network), each by name and behaving like home or like
+//! guests; rules for traffic passing through, by zone, address or address
+//! list, protocol and door (accept, drop or reject); roads by port or
+//! protocol, which put a road mark ([`crate::firewall::RoadMark`]) on
+//! traffic for the road rules page, with a kill switch ("only through
+//! wg0"); address lists, typed or downloaded from an address the owner
+//! names, and the lists to turn away in both directions. With "Log what is
+//! turned away" on, the kernel writes a rate-limited line for what the
+//! uplink and the rules turn away, and the page shows the newest from the
+//! journal. IPv6 doors that door forwarding opens (pinholes) pass by their
+//! connection mark ([`crate::firewall::PINHOLE_MARK`]).
+//!
 //! **Lock-out check.** Before any plan, this job looks at who is talking to
 //! an admin door right now (`ss`) and through which connection. A plan
 //! that would turn away a new knock from there is refused, with the reason.
@@ -69,24 +82,26 @@
 
 pub mod hardening;
 pub mod nftables;
+pub mod rules;
 
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
-use crate::firewall::{interface_holding, names_text, parse_names, Ports, Protocol};
-use crate::net::IfName;
+use crate::firewall::{interface_holding, names_text, parse_names, Label, Ports, Protocol};
+use crate::net::{Cidr, IfName};
 use crate::programs::ip::Interface;
-use crate::programs::nft::Ruleset;
+use crate::programs::nft::{Dropped, Ruleset};
 use crate::programs::ss::{self, Socket};
+use rules::{AddressList, Feed, ForwardRule, MarkRule, NamedZone};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "gatekeeper",
     title: "Gatekeeper",
     expert: "Stateful zone firewall (nftables, inet family; RFC 6092, RFC 4890)",
     summary: "Decides which traffic may come in, go out, or pass through.",
-    parameters: &[TUNNEL_PORT, ICMP_RATE, SYN_RATE, SYN_BURST],
+    parameters: &[TUNNEL_PORT, ICMP_RATE, SYN_RATE, SYN_BURST, LOG_RATE, LOG_LINES, MOST_LIST_ADDRESSES, LIST_KIB, LIST_SECONDS],
     guide: include_str!("../../../../../docs/manual/gatekeeper.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
@@ -139,8 +154,62 @@ pub const SYN_BURST: Parameter = Parameter {
     max: 100_000,
 };
 
+pub const LOG_RATE: Parameter = Parameter {
+    key: "logged_drops_per_minute",
+    label: "Most logged drops per minute",
+    help: "With logging on, at most this many lines a minute for each kind of drop; the rest are dropped without a line, so a flood cannot fill the log. The nftables wiki's example uses 10.",
+    unit: "lines per minute",
+    default: 10,
+    min: 1,
+    max: 600,
+};
+
+pub const LOG_LINES: Parameter = Parameter {
+    key: "log_lines_read",
+    label: "Kernel log lines read",
+    help: "How many of the newest kernel lines the page reads to find the logged drops.",
+    unit: "lines",
+    default: 200,
+    min: 20,
+    max: 2_000,
+};
+
+pub const MOST_LIST_ADDRESSES: Parameter = Parameter {
+    key: "most_list_addresses",
+    label: "Most addresses in all lists",
+    help: "The most addresses and networks all address lists may hold together, typed and downloaded. Each costs about 20 bytes in the rules' file, which wickd writes at most answer_limit_kib (4096 KiB unless changed) of.",
+    unit: "addresses",
+    default: 20_000,
+    min: 100,
+    max: 150_000,
+};
+
+pub const LIST_KIB: Parameter = Parameter {
+    key: "largest_list_download_kib",
+    label: "Largest address list download",
+    help: "A downloaded list bigger than this is not downloaded (curl stops at this size).",
+    unit: "KiB",
+    default: 1_024,
+    min: 16,
+    max: 4_096,
+};
+
+pub const LIST_SECONDS: Parameter = Parameter {
+    key: "list_download_seconds",
+    label: "Longest an address list download may take",
+    help: "A download still running after this long is stopped, and the list in use stays as it was.",
+    unit: "seconds",
+    default: 15,
+    min: 5,
+    max: 120,
+};
+
 /// The longest list of connection names the form takes.
 const NAMES_TEXT_MOST: usize = 256;
+
+/// The most lines each of the owner's lists takes (zones, rules, roads,
+/// address lists, downloaded lists).
+const MOST_LINES: usize = 64;
 
 /// The most doors the owner may open to the internet.
 const MOST_OPEN_DOORS: usize = 64;
@@ -177,6 +246,31 @@ pub struct Settings {
     pub knocks: Knock,
     #[serde(default)]
     pub tuning: Tuning,
+    /// The owner's own zones (VLAN bridges, a second guest network).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<NamedZone>,
+    /// Rules for traffic passing through, in order: the first that matches
+    /// decides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forward_rules: Vec<ForwardRule>,
+    /// Roads by port or protocol: road marks for the road rules page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mark_rules: Vec<MarkRule>,
+    /// Address lists the owner typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub address_lists: Vec<AddressList>,
+    /// Address lists downloaded from addresses the owner names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<Feed>,
+    /// The lists whose addresses are turned away, in and out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_lists: Vec<Label>,
+    /// Write a rate-limited kernel log line for what is turned away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_drops: bool,
+    /// A request, not a setting: download the lists again in this plan.
+    #[serde(skip)]
+    pub fetch_lists: bool,
 }
 
 /// A door on the router opened to the internet: `tcp 443`.
@@ -252,21 +346,32 @@ impl Zone {
     }
 }
 
-/// The zone a connection is in, under these settings: the one whose list
-/// names it, or none (turned away).
+/// The zone a connection is in, under these settings: the built-in zone
+/// whose list names it, or how the owner's zone that names it behaves, or
+/// none (turned away).
 pub fn zone_of(s: &Settings, interface: &str) -> Option<Zone> {
-    Zone::ALL.into_iter().find(|zone| zone.members(s).iter().any(|n| n.as_str() == interface))
+    let named = || s.zones.iter().find(|z| z.members.iter().any(|m| m.as_str() == interface)).map(|z| z.like.zone());
+    Zone::ALL.into_iter().find(|zone| zone.members(s).iter().any(|n| n.as_str() == interface)).or_else(named)
+}
+
+/// The connections a zone word names: a built-in zone (the uplink as the
+/// table has it, `uplinks`), or one of the owner's zones; `None` for a
+/// word that is no zone.
+pub fn zone_members(s: &Settings, uplinks: &[IfName], word: &str) -> Option<Vec<IfName>> {
+    if word == Zone::Uplink.word() {
+        return Some(uplinks.to_vec());
+    }
+    let built_in = Zone::ALL.into_iter().find(|z| z.word() == word).map(|z| z.members(s).to_vec());
+    built_in.or_else(|| s.zones.iter().find(|z| z.name.as_str() == word).map(|z| z.members.clone()))
 }
 
 /// May a knock on an admin door come in through this connection? Only
-/// from home, or from a tunnel the owner chose for it. Loopback is always
-/// taken (the way's first rule).
+/// from the home connections listed as such, or from a tunnel the owner
+/// chose for it (an owner's zone that behaves like home does not reach the
+/// admin doors). Loopback is always taken (the way's first rule).
 pub fn admin_allowed(s: &Settings, interface: &str) -> bool {
-    match zone_of(s, interface) {
-        Some(Zone::Home) => true,
-        Some(Zone::Tunnel) => s.admin_tunnels.iter().any(|t| t.as_str() == interface),
-        _ => false,
-    }
+    s.home.iter().any(|h| h.as_str() == interface)
+        || (s.tunnel.iter().any(|t| t.as_str() == interface) && s.admin_tunnels.iter().any(|t| t.as_str() == interface))
 }
 
 /// Would the router take a new TCP knock on `port` arriving through
@@ -359,8 +464,40 @@ pub struct Seen {
     /// `/etc/nftables.conf`, if there is one: does it load wick's files, and
     /// does it flush every table first (NW-15)?
     pub boot_file: Option<String>,
+    /// The routes could be read (both families): only then do the roads out
+    /// say anything (round-2 board, BD-05).
+    pub roads_read: bool,
+    /// `ip -j addr` could be read.
+    pub interfaces_read: bool,
+    /// NetworkManager's list (WireGuard doors) could be read.
+    pub wireguard_read: bool,
+    /// The logged drops from the kernel's journal lines, or why they could
+    /// not be read; `None` when not asked.
+    pub drops: Option<Result<Vec<Dropped>, String>>,
+    /// Each downloaded list, by name, as read from its download.
+    pub feeds: Vec<(Label, FeedSeen)>,
     pub source: String,
     pub notes: Vec<String>,
+}
+
+/// A downloaded list as the machine has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeedSeen {
+    /// Not downloaded yet.
+    Missing,
+    /// Read and checked: its networks.
+    Read(Vec<Cidr>),
+    /// The download is there but was refused: why.
+    Refused(String),
+    /// It could not be read: why (never a conclusion, BD-05).
+    Unreadable(String),
+}
+
+impl Seen {
+    /// What the machine has for this downloaded list.
+    pub fn feed(&self, name: &Label) -> FeedSeen {
+        self.feeds.iter().find(|(n, _)| n == name).map_or(FeedSeen::Missing, |(_, f)| f.clone())
+    }
 }
 
 /// Someone talking to an admin door right now.
@@ -500,6 +637,75 @@ impl Job for Gatekeeper {
                 },
             )
             .advanced(),
+            Field::new(
+                "zones",
+                "Other zones",
+                "named zones by interface: <name> <home|guest> <interfaces>",
+                "More networks, each a zone of its own (a VLAN's bridge, a second guest network): a name, home or guest (how it behaves), then its connections. Rules below can name it.",
+                FieldKind::Lines { example: "iot guest br-iot".into(), max_lines: MOST_LINES },
+                s.zones.iter().map(NamedZone::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "like home or guest", "connections"]),
+            Field::new(
+                "forward_rules",
+                "Rules for traffic passing through",
+                "forward rules: <name> <from> <to> <tcp|udp|both|any> <ports|-> <accept|drop|reject>",
+                "Small rules on top of the zones, read in order; the first that fits decides. From and to are a zone, an address or network, @ and a list's name, or any.",
+                FieldKind::Lines { example: "camera-out 10.77.0.20 uplink any - drop".into(), max_lines: MOST_LINES },
+                s.forward_rules.iter().map(ForwardRule::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "from", "to", "tcp, udp, both or any", "doors (- for all)", "accept, drop or reject"]),
+            Field::new(
+                "mark_rules",
+                "Roads by port or protocol",
+                "fwmark rules (prerouting, mangle): <name> <from> <protocol> <ports|-> road <1-7> [only <interface>]",
+                "Send some traffic down another road: this puts road mark 1 to 7 on it, and a rule on the Road rules page (mark road 2) picks the road map. \"only wg0\" drops it if it would leave any other way (a kill switch).",
+                FieldKind::Lines { example: "games home udp 3074-3076 road 2".into(), max_lines: MOST_LINES },
+                s.mark_rules.iter().map(MarkRule::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "from", "tcp, udp, both or any", "doors (- for all)", "road 1-7 (and only <connection>)"]),
+            Field::new(
+                "address_lists",
+                "Address lists",
+                "named sets (nftables interval sets): <name> <addresses or networks>",
+                "Lists of addresses and networks, by name, for the rules above (@name) and for turning away.",
+                FieldKind::Lines { example: "nvr 10.77.0.30 10.77.0.31".into(), max_lines: MOST_LINES },
+                s.address_lists.iter().map(AddressList::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "addresses or networks"]),
+            Field::new(
+                "feeds",
+                "Downloaded address lists",
+                "IP feeds over HTTPS (banIP model): <name> <https URL>",
+                "Lists the router downloads from an address you name (a country's networks, a list of known attackers), one address or network per line. Checked line by line before use.",
+                FieldKind::Lines { example: "cn https://example.org/zones/cn.zone".into(), max_lines: MOST_LINES },
+                s.feeds.iter().map(Feed::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "https address"]),
+            Field::new(
+                "blocked_lists",
+                "Lists to turn away",
+                "drop to and from these sets across the uplink",
+                "Address lists, by name and separated by spaces, whose addresses the router never talks to through the uplink, either way.",
+                FieldKind::Text { max_len: NAMES_TEXT_MOST },
+                s.blocked_lists.iter().map(Label::as_str).collect::<Vec<_>>().join(" "),
+            ),
+            Field::new(
+                "log_drops",
+                "Log what is turned away",
+                "log prefix \"wick-drop ...\" with limit rate, kernel log",
+                "On: the kernel writes a line, a few a minute at most, for each knock from the uplink and each packet a rule or the zones turn away; this page shows the newest.",
+                FieldKind::Toggle,
+                on_off(s.log_drops),
+            ),
+            Field::new(
+                "fetch_lists",
+                "Download the address lists again now",
+                "refresh the feeds (staging copies, the list in use is kept until checked)",
+                "Downloads every downloaded list again in this plan; the next Apply uses the new copies.",
+                FieldKind::Toggle,
+                "off",
+            ),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -543,6 +749,21 @@ impl Job for Gatekeeper {
             Some(_) => s.knocks = Knock::Reject,
             None => {}
         }
+        take_lines(&mut problems, changes.lines("zones", rules::parse_zone), &mut s.zones);
+        take_lines(&mut problems, changes.lines("forward_rules", rules::parse_forward_rule), &mut s.forward_rules);
+        take_lines(&mut problems, changes.lines("mark_rules", rules::parse_mark_rule), &mut s.mark_rules);
+        take_lines(&mut problems, changes.lines("address_lists", rules::parse_address_list), &mut s.address_lists);
+        take_lines(&mut problems, changes.lines("feeds", rules::parse_feed), &mut s.feeds);
+        if let Some(text) = changes.get("blocked_lists") {
+            match text.split_whitespace().map(Label::parse).collect::<Result<Vec<_>, _>>() {
+                Ok(names) => s.blocked_lists = names,
+                Err(why) => problems.push(Problem::about("blocked_lists", why)),
+            }
+        }
+        if let Some(value) = changes.get("log_drops") {
+            s.log_drops = value == "on";
+        }
+        s.fetch_lists = changes.get("fetch_lists") == Some("on");
         s.tuning.apply(changes, ABOUT.parameters);
         problems
     }
@@ -550,12 +771,22 @@ impl Job for Gatekeeper {
     fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
         let mut problems = check_zones(settings, seen);
         problems.extend(check_doors(settings, seen));
+        problems.extend(rules::check_lists(settings, seen));
         problems.extend(check_lock_out(settings, seen));
         problems
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
+    }
+}
+
+/// Put a list the form sent into its setting, or its problems.
+fn take_lines<T>(problems: &mut Vec<Problem>, read: Option<Result<Vec<T>, Vec<Problem>>>, slot: &mut Vec<T>) {
+    match read {
+        Some(Ok(list)) => *slot = list,
+        Some(Err(bad)) => problems.extend(bad),
+        None => {}
     }
 }
 
@@ -597,6 +828,25 @@ fn check_zones(s: &Settings, seen: &Seen) -> Vec<Problem> {
                         "{name} is a port of the bridge {bridge}; the gatekeeper sees its traffic as {bridge}'s, so list {bridge} instead."
                     ),
                 ));
+            }
+        }
+    }
+    let mut seen_names: Vec<&IfName> = Zone::ALL.iter().flat_map(|z| z.members(s)).collect();
+    for (index, zone) in s.zones.iter().enumerate() {
+        if s.zones[..index].iter().any(|other| other.name == zone.name) {
+            problems.push(Problem::about("zones", format!("The zone {} is listed twice.", zone.name)));
+        }
+        for name in &zone.members {
+            if seen_names.contains(&name) {
+                problems.push(Problem::about("zones", format!("{name} is already in another zone; a connection belongs to one zone.")));
+            }
+            seen_names.push(name);
+            if name.as_str() == "lo" || is_wireguard(name.as_str()) {
+                problems
+                    .push(Problem::about("zones", format!("{name} cannot be in a zone of your own (loopback, or a WireGuard tunnel).")));
+            }
+            if let Some(bridge) = seen.bridge_of(name.as_str()) {
+                problems.push(Problem::about("zones", format!("{name} is a port of the bridge {bridge}; list {bridge} instead.")));
             }
         }
     }
@@ -730,25 +980,87 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
         tunnel_to_home: false,
         tunnel_to_uplink: false,
         knocks: Knock::Reject,
-        tuning: Tuning::default(),
+        ..Settings::default()
     }
 }
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
-    let mut cards = vec![status_card(s, seen), zones_card(s, seen), doors_card(s, seen)];
-    cards.push(foreign_card(seen));
-    cards.push(live_card(seen));
-    cards.push(Node::not_here(&[
-        (
-            "ip-sets",
-            "Named lists of addresses for rules to use (LuCI's IP Sets): not offered. A rule here names zones and doors; one device is the access rules' work.",
-        ),
-        (
-            "shields",
-            "Logging dropped packets: not yet. What the shields do is on this page: addresses that cannot come from the internet are turned away on the uplink, home devices may send only from their own network's addresses (BCP 38, RFC 2827; IPv4 and IPv6, in the table, since the kernel's rp_filter covers IPv4 only), and the kernel's safety switches are kept.",
-        ),
-    ]));
+    let cards = vec![
+        status_card(s, seen),
+        zones_card(s, seen),
+        doors_card(s, seen),
+        rules::lists_card(s, seen),
+        rules::roads_card(s),
+        log_card(s, seen),
+        shields_card(),
+        foreign_card(seen),
+        live_card(seen),
+    ];
     Node::column(cards)
+}
+
+/// What the shields do, in one place.
+fn shields_card() -> Node<Action> {
+    Node::card(vec![
+        Node::anchor("shields"),
+        Node::heading("Shields"),
+        Node::body("Broken packets are dropped; new connections from the uplink are slowed past a rate (SYN flood); addresses that cannot come from the internet are turned away on the uplink; every home, guest and other zone's device may send only from its own network's addresses (BCP 38, RFC 2827: a reverse-path check in the table, IPv4 and IPv6, since the kernel's rp_filter covers IPv4 only); unique local IPv6 never crosses the uplink; and the kernel's safety switches are kept."),
+    ])
+}
+
+/// The newest packets the rules turned away, from the kernel's lines in the
+/// journal: never a guess when the journal cannot be read (BD-05).
+fn log_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("log"), Node::heading("Turned away lately")];
+    if !s.log_drops {
+        card.push(Node::muted("Logging is off: turn on \"Log what is turned away\" to see what the uplink and the rules turn away."));
+    }
+    match &seen.drops {
+        None => {}
+        Some(Err(why)) => card.push(Node::row(vec![
+            Node::badge("not known", Status::Neutral),
+            Node::body(format!(
+                "The kernel's lines in the journal could not be read (journalctl -k needs the systemd-journal or adm group): {why}"
+            )),
+        ])),
+        Some(Ok(drops)) if drops.is_empty() => card.push(Node::muted("No logged drop in this boot's newest kernel lines.")),
+        Some(Ok(drops)) => {
+            let shown = |a: &Option<String>| a.clone().unwrap_or_else(|| "-".into());
+            let rows = drops
+                .iter()
+                .rev()
+                .map(|d| {
+                    let what = format!("{} {}", shown(&d.protocol), d.door.map_or(String::new(), |p| p.to_string()));
+                    vec![
+                        Node::muted(d.at.map_or("?".to_string(), |at| {
+                            crate::journal::utc_timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at))
+                        })),
+                        Node::body(d.tag.clone()),
+                        Node::body(format!("{} > {}", shown(&d.inbound), shown(&d.outbound))),
+                        Node::code(format!(
+                            "{} > {}",
+                            d.from.map_or("?".into(), |a| a.to_string()),
+                            d.to.map_or("?".into(), |a| a.to_string())
+                        )),
+                        Node::body(what.trim().to_string()),
+                    ]
+                })
+                .collect();
+            let columns = vec![
+                ColumnName::new("when (UTC)", "journal time"),
+                ColumnName::new("by", "log prefix"),
+                ColumnName::new("connections", "in > out"),
+                ColumnName::new("addresses", "source > destination"),
+                ColumnName::new("what", "protocol, door"),
+            ];
+            card.push(Node::Table { columns, rows });
+        }
+    }
+    card.push(Node::muted(format!(
+        "At most {} lines a minute for each kind, so a flood cannot fill the log. The lines are the kernel's, kept by the journal until it rotates.",
+        s.tuning.get(&LOG_RATE)
+    )));
+    Node::card(card)
 }
 
 fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -757,10 +1069,13 @@ fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
         (true, true) => ("on, and its rules are loaded", Status::Ok),
         (true, false) => ("on in the settings, but its rules are not loaded", Status::Warning),
         (false, true) => ("off in the settings, but its rules are still loaded", Status::Warning),
+        (false, false) if seen.ruleset.is_none() => {
+            ("off in the settings; whether its rules are loaded is not known (the running rules could not be read)", Status::Warning)
+        }
         (false, false) => ("off: wick guards nothing of its own", Status::Problem),
     };
     card.push(Node::row(vec![Node::badge(word, status), Node::muted("table inet wick_gatekeeper")]));
-    if !s.on && !seen.running {
+    if !s.on && !seen.running && seen.ruleset.is_some() {
         card.push(Node::body(
             "wick has no firewall of its own yet. Turn the gatekeeper on before anything else: its settings below are safe to start from (nothing new comes in from the uplink, the admin doors answer only home, Tailscale and the router itself, and the lock-out check keeps you in).",
         ));
@@ -901,6 +1216,14 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("may reach the router", "input"),
         ColumnName::new("may go on to", "forward"),
     ];
+    let mut rows: Vec<Vec<Node<Action>>> = rows;
+    for zone in &s.zones {
+        let (router, onward) = match zone.like {
+            rules::ZoneKind::Home => ("everything but the admin doors", "uplink, tunnel"),
+            rules::ZoneKind::Guest => ("an address and names (DHCP, DNS)", "uplink only"),
+        };
+        rows.push(vec![Node::body(zone.name.to_string()), Node::code(names_text(&zone.members)), Node::body(router), Node::body(onward)]);
+    }
     let mut card = vec![Node::anchor("zones"), Node::heading("Zones"), Node::Table { columns, rows }];
     let unzoned: Vec<String> = seen
         .interfaces
@@ -1017,6 +1340,14 @@ fn doors_card(s: &Settings, seen: &Seen) -> Node<Action> {
     card.push(Node::muted(
         "Apps cannot open doors here by themselves (UPnP, NAT-PMP, PCP): see Door forwarding. Raw rule text is not taken: every rule comes from the settings above.",
     ));
+    card.push(Node::heading("Rules for traffic passing through"));
+    if s.forward_rules.is_empty() {
+        card.push(Node::muted("None: the zones decide alone."));
+    }
+    for rule in &s.forward_rules {
+        card.push(Node::code(rule.line()));
+    }
+    card.push(Node::muted("Read in order, before the zones; the first that fits decides. They see traffic the router passes between connections: two devices on the same network talk through the bridge and never pass here. A rule may let traffic out but never in from the uplink: doors in are Door forwarding's (IPv4 doors and IPv6 pinholes)."));
     Node::card(card)
 }
 
@@ -1060,7 +1391,9 @@ fn live_card(seen: &Seen) -> Node<Action> {
         .flat_map(|r| r.rules_of("inet", nftables::TABLE.name))
         .map(|r| format!("{}: {}  ({})", r.chain, r.shown(), r.comment.clone().unwrap_or_else(|| "no reason given: added by hand?".into())))
         .collect();
-    if rules.is_empty() {
+    if seen.ruleset.is_none() {
+        card.push(Node::muted("Not known: the running rules could not be read (they need root)."));
+    } else if rules.is_empty() {
         card.push(Node::muted("None loaded."));
     } else {
         card.push(Node::code(rules.join("\n")));

@@ -477,6 +477,11 @@
           "section": "by-device"
         },
         {
+          "label": "Policy Routing › Rules by port or protocol (marks)",
+          "job": "gatekeeper",
+          "section": "marks"
+        },
+        {
           "label": "Watchcat",
           "job": "health-checks",
           "section": "recovery",
@@ -757,6 +762,11 @@
           "label": "Firewall › BCP38",
           "job": "gatekeeper",
           "section": "shields"
+        },
+        {
+          "label": "Firewall › Logged drops (kernel log)",
+          "job": "gatekeeper",
+          "section": "log"
         },
         {
           "label": "Firewall › Custom Rules",

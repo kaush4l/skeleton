@@ -404,6 +404,11 @@
           "section": "policy"
         },
         {
+          "label": "Firewall: Log Management",
+          "job": "gatekeeper",
+          "section": "log"
+        },
+        {
           "label": "VPN Passthrough",
           "job": "address-sharing",
           "section": "helpers"

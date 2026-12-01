@@ -30,11 +30,30 @@
 //!   if wanted (RFC 4890); then home, tunnel, guest and containers to where
 //!   their zone may go. Nothing else new from the uplink.
 //! - `prerouting` (every packet as it arrives), policy accept: a packet from
-//!   a home or guest connection whose source address that connection does
-//!   not route back to is dropped (`fib saddr . iif oif missing`).
+//!   a home, guest or owner's zone whose source address that connection
+//!   does not route back to is dropped (`fib saddr . iif oif missing`).
+//! - `marks` (prerouting, priority mangle, before the routing decision),
+//!   only with roads by port or protocol: `meta mark set meta mark &
+//!   0xf8ffffff | <road>` on matching traffic from inside, never for the
+//!   router's own networks. Only the bits of
+//!   [`crate::firewall::ROAD_MARK_MASK`] change, so Tailscale's marks stay.
+//!
+//! The owner's lists add, in `forward`: the kill switches (a road's traffic
+//! leaving by any other connection is dropped) and the turned-away lists,
+//! both before replies so an open conversation stops too; the owner's rules
+//! after the shields and before the zones; IPv6 doors door forwarding
+//! opened (`ct mark & 0x08000000`, [`crate::firewall::PINHOLE_MARK`]) after
+//! `ct status dnat`. Address lists are interval sets (`list_<name>_v4`,
+//! `list_<name>_v6`). With logging on, a `limit rate .../minute log prefix
+//! "wick-drop <tag>: "` rule comes before each turning away it reports.
+//! Downloaded lists are fetched first, by a plan of their own (curl, HTTPS
+//! only, size and time caps, into `/var/lib/wick-gatekeeper/<name>.download`,
+//! which nothing reads until the next plan has checked every line).
 //!
 //! Every rule says why it is there (its comment). A connection in no zone
 //! matches nothing and meets the policy: dropped (`docs/standard.md` B-10).
+//! Base chains of other tables at the same hook still apply: an accept here
+//! does not stop their drop, and a drop anywhere is final.
 //!
 //! What Apply does: write a scratch copy, check it with `nft -c -f`, write
 //! the live file and load it with `nft -f` (one transaction that replaces
@@ -47,11 +66,14 @@
 
 use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
+use super::rules::{self, Decision, Endpoint};
 use super::{
-    first_settings, hardening, uplink_connections, Gatekeeper, Knock, Seen, Settings, WireGuardDoor, Zone, ICMP_RATE, SYN_BURST, SYN_RATE,
-    TUNNEL_PORT,
+    first_settings, hardening, uplink_connections, zone_members, FeedSeen, Gatekeeper, Knock, Seen, Settings, WireGuardDoor, Zone,
+    ICMP_RATE, LIST_KIB, LIST_SECONDS, LOG_LINES, LOG_RATE, SYN_BURST, SYN_RATE, TUNNEL_PORT,
 };
-use crate::firewall::{self, nft_list, nft_names, NEVER_FROM_THE_INTERNET_V6, NOT_INTERNET_V4, UNIQUE_LOCAL_V6};
+use crate::firewall::{
+    self, nft_list, nft_names, Label, NEVER_FROM_THE_INTERNET_V6, NOT_INTERNET_V4, PINHOLE_MARK, ROAD_MARK_MASK, UNIQUE_LOCAL_V6,
+};
 use crate::net::{Cidr, IfName};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{ip, nmcli, ss};
@@ -61,6 +83,14 @@ pub const TABLE: OwnTable = OwnTable {
     file: "/etc/wick/nftables/wick_gatekeeper.nft",
     check_file: "/etc/wick/nftables/wick_gatekeeper.check",
 };
+
+/// The options every list download uses, in the order the declaration
+/// lists them: no curlrc (`--disable`, first), HTTPS only and TLS 1.2 or
+/// later, an HTTP error is a failed step (curl(1)).
+const FETCH: [&str; 7] = ["--disable", "--proto", "=https", "--tlsv1.2", "--fail", "--silent", "--show-error"];
+
+/// A list's download file: one name in [`rules::DOWNLOADS`].
+const DOWNLOAD: &str = "/var/lib/wick-gatekeeper/*.download";
 
 /// Where the fail-closed table is written at boot before it is loaded. Not
 /// `*.nft`, so nothing loads it by accident.
@@ -121,8 +151,21 @@ pub const WAY: WayAbout = WayAbout {
         nmcli::READ_WIREGUARD,
         hardening::READ,
         hardening::READ_ONE_RP_FILTER,
+        nft::READ_DROP_LOG,
+        Allow::File { path: DOWNLOAD },
     ],
     changes: &[
+        Change::low(
+            Allow::Program {
+                program: "curl",
+                args: &[
+                    FETCH[0], FETCH[1], FETCH[2], FETCH[3], FETCH[4], FETCH[5], FETCH[6], "--create-dirs", "--max-filesize", "?", "--max-time",
+                    "?", "--output", DOWNLOAD, "?",
+                ],
+            },
+            "downloads an address list you named into a file nothing reads until the next plan has checked it",
+        ),
+        Change::low(Allow::File { path: DOWNLOAD }, "removes a download nothing uses yet (when a download is undone)"),
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new rules to a scratch copy that nothing loads"),
         Change::low(Allow::Program { program: "nft", args: &["-c", "-f", TABLE.check_file] }, "checks the scratch copy without loading it; changes nothing"),
         Change::high(Allow::File { path: TABLE.file }, "writes the gatekeeper's rules, which load again at boot"),
@@ -195,7 +238,7 @@ impl Way<Gatekeeper> for Nftables {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
         looks.extend([ip::addresses(), ip::routes_v4(), ip::routes_v6(), ss::sockets(), nmcli::list()]);
         looks.extend([hardening::read(), Look::file(hardening::DROP_IN)]);
@@ -203,10 +246,12 @@ impl Way<Gatekeeper> for Nftables {
         // and each road out's own reverse-path value.
         looks.extend(seen.wireguard.iter().map(|w| nmcli::show(nmcli::WIREGUARD_FIELDS, &w.profile)));
         looks.extend(seen.uplinks_now.iter().map(|u| hardening::read_rp_filter(u)));
+        looks.push(nft::drop_log(log_lines(settings)));
+        looks.extend(settings.feeds.iter().map(|f| Look::file(&f.download())));
         looks
     }
 
-    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
+    fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
         let facts = nft::see_table(&TABLE, answers);
         let mut seen = Seen {
             source: "nft -j list ruleset, ip -j addr, ip -j route, ss, and the gatekeeper's own file".into(),
@@ -218,14 +263,26 @@ impl Way<Gatekeeper> for Nftables {
             ..Seen::default()
         };
         match answers.text(&ip::addresses()).map(ip::parse_interfaces) {
-            Some(Ok(interfaces)) => seen.interfaces = interfaces,
+            Some(Ok(interfaces)) => {
+                seen.interfaces = interfaces;
+                seen.interfaces_read = true;
+            }
             Some(Err(why)) => seen.notes.push(why),
             None => seen.notes.push("The router's connections could not be read (ip -j addr).".into()),
         }
         let mut routes = Vec::new();
+        seen.roads_read = true;
         for (look, ipv6) in [(ip::routes_v4(), false), (ip::routes_v6(), true)] {
-            if let Some(Ok(more)) = answers.text(&look).map(|t| ip::parse_routes(t, ipv6)) {
-                routes.extend(more);
+            match answers.text(&look).map(|t| ip::parse_routes(t, ipv6)) {
+                Some(Ok(more)) => routes.extend(more),
+                Some(Err(why)) => {
+                    seen.roads_read = false;
+                    seen.notes.push(why);
+                }
+                None => {
+                    seen.roads_read = false;
+                    seen.notes.push(format!("The roads to the internet could not be read ({}).", look.shown()));
+                }
             }
         }
         seen.uplinks_now = firewall::roads_out(&routes);
@@ -241,7 +298,18 @@ impl Way<Gatekeeper> for Nftables {
             }
             _ => seen.admin_doors = ss::admin_doors(&[]),
         }
+        seen.wireguard_read = answers.text(&nmcli::list()).is_some();
+        if !seen.wireguard_read {
+            seen.notes
+                .push("NetworkManager's list of connections could not be read (nmcli), so WireGuard tunnels' doors are not known.".into());
+        }
         seen.wireguard = wireguard_doors(answers);
+        seen.drops = match answers.get(&nft::drop_log(log_lines(settings))) {
+            Some(Answer::Text(text)) => Some(nft::drops(text)),
+            Some(Answer::Failed(why)) => Some(Err(why.clone())),
+            _ => None,
+        };
+        seen.feeds = settings.feeds.iter().map(|f| (f.name.clone(), feed_seen(answers.get(&Look::file(&f.download()))))).collect();
         seen.hardening = answers.text(&hardening::read()).and_then(hardening::parse);
         seen.uplink_rp_filter = seen
             .uplinks_now
@@ -261,14 +329,22 @@ impl Way<Gatekeeper> for Nftables {
         (first_settings(seen, seen.running), ())
     }
 
-    fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
-        nft::plan_problems(&TABLE, facts)
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        let mut problems = nft::plan_problems(&TABLE, facts);
+        if new.on {
+            problems.extend(unread(new, seen));
+        }
+        problems
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
         if !new.on {
             let notice = "Only the other programs' tables guard the router now: its own doors (SSH among them) answer the uplink again.";
             return nft::plan_unload(&TABLE, facts, "Remove the gatekeeper's table and its file", notice);
+        }
+        let fetch: Vec<&rules::Feed> = new.feeds.iter().filter(|f| new.fetch_lists || seen.feed(&f.name) == FeedSeen::Missing).collect();
+        if !fetch.is_empty() {
+            return Plan::new(fetch.into_iter().map(|f| download(new, f)).collect());
         }
         let text = nft::table_text(&TABLE, "Gatekeeper", &body(new, seen));
         let notice = "New knocks are judged by the new rules at once; conversations already going on keep going. If this shuts you out, do nothing: without Keep, the old rules come back by themselves after the keep window.";
@@ -278,6 +354,57 @@ impl Way<Gatekeeper> for Nftables {
         steps.extend(switches);
         Plan::new(steps)
     }
+}
+
+/// How many kernel lines to read for the logged drops.
+fn log_lines(s: &Settings) -> u32 {
+    u32::try_from(s.tuning.get(&LOG_LINES)).unwrap_or(200)
+}
+
+/// What a download's answer says: read and checked, refused, missing, or
+/// not readable (then not known, never "empty": round-2 board, BD-05).
+fn feed_seen(answer: Option<&Answer>) -> FeedSeen {
+    match answer {
+        Some(Answer::Text(text)) => match rules::read_download(text) {
+            Ok(list) => FeedSeen::Read(list),
+            Err(why) => FeedSeen::Refused(why),
+        },
+        Some(Answer::Failed(why)) => FeedSeen::Unreadable(why.clone()),
+        Some(Answer::NoSuchFile) | None => FeedSeen::Missing,
+    }
+}
+
+/// The step that downloads one list into its file. Low impact: nothing
+/// reads that file until the next plan has checked it; undo removes it.
+fn download(s: &Settings, feed: &rules::Feed) -> wick_core::Step {
+    let bytes = (s.tuning.get(&LIST_KIB) * 1024).to_string();
+    let seconds = s.tuning.get(&LIST_SECONDS).to_string();
+    let path = feed.download();
+    let mut args: Vec<String> = FETCH.iter().map(|w| w.to_string()).collect();
+    args.extend(
+        ["--create-dirs", "--max-filesize", &bytes, "--max-time", &seconds, "--output", &path, feed.url.to_string().as_str()]
+            .map(String::from),
+    );
+    wick_core::Step::new(format!("Download the address list {} (it is used with the next Apply)", feed.name))
+        .run(wick_core::Command::program_with("curl", args))
+        .undo(wick_core::Command::remove_file(&path))
+        .notice(format!("The router downloads the list from {}; that site learns the router's internet address. The rules change only with the next Apply, after every line is checked.", feed.url.host()))
+}
+
+/// What could not be read that the table is built from: then nothing is
+/// planned, rather than a table built from a guess (round-2 board, BD-05).
+fn unread(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if !seen.roads_read {
+        problems.push(Problem::general("The roads to the internet could not be read (ip -j route), so the uplink zone cannot follow them (a spare uplink would be turned away). Nothing can be planned until they can."));
+    }
+    if !seen.interfaces_read {
+        problems.push(Problem::general("The router's connections could not be read (ip -j addr), so the home networks' own addresses (the shields) and who is talking through which connection are not known. Nothing can be planned until they can."));
+    }
+    if !seen.wireguard_read && s.tunnel.iter().any(|t| super::is_wireguard(t.as_str())) {
+        problems.push(Problem::general("NetworkManager's connections could not be read (nmcli), so a WireGuard tunnel's door is not known and would close. Nothing can be planned until they can."));
+    }
+    problems
 }
 
 /// The WireGuard profiles in NetworkManager's list, with the port each
@@ -310,6 +437,14 @@ struct Machine<'a> {
     home_v6: Vec<Cidr>,
     admin_doors: &'a [u16],
     wireguard: &'a [WireGuardDoor],
+    /// Every connection in a zone but the uplink: where the inside starts.
+    inside: Vec<IfName>,
+    /// The networks on those connections: traffic for them is never marked
+    /// for another road.
+    inside_v4: Vec<Cidr>,
+    inside_v6: Vec<Cidr>,
+    /// Every address list with what it holds now.
+    lists: Vec<(Label, Vec<Cidr>)>,
 }
 
 impl<'a> Machine<'a> {
@@ -322,6 +457,9 @@ impl<'a> Machine<'a> {
             let names: Vec<&str> = list.iter().map(String::as_str).collect();
             firewall::networks_on(&seen.interfaces, &names, family)
         };
+        let built_in = [Zone::Home, Zone::Tunnel, Zone::Guest, Zone::Containers].into_iter().flat_map(|z| z.members(s).iter().cloned());
+        let inside: Vec<IfName> = built_in.chain(s.zones.iter().flat_map(|z| z.members.iter().cloned())).collect();
+        let inside_names = names(&inside);
         Machine {
             uplink_networks: on(&uplink_names, "inet"),
             home_v4: on(&home_names, "inet"),
@@ -329,7 +467,16 @@ impl<'a> Machine<'a> {
             uplinks,
             admin_doors: &seen.admin_doors,
             wireguard: &seen.wireguard,
+            inside_v4: on(&inside_names, "inet"),
+            inside_v6: on(&inside_names, "inet6"),
+            inside,
+            lists: rules::lists(s, seen),
         }
+    }
+
+    /// Does this list hold addresses of this family now?
+    fn has(&self, list: &Label, ipv6: bool) -> bool {
+        self.lists.iter().any(|(name, l)| name == list && l.iter().any(|c| c.address.is_ipv6() == ipv6))
     }
 }
 
@@ -337,11 +484,165 @@ impl<'a> Machine<'a> {
 /// prerouting chains for these settings and what the machine shows now.
 pub fn body(s: &Settings, seen: &Seen) -> String {
     let facts = Machine::of(s, seen);
-    let mut text = format!("{}{}", input(s, &facts).text(), forward(s, &facts).text());
+    let mut text = sets(&facts);
+    text.push_str(&input(s, &facts).text());
+    text.push_str(&forward(s, &facts).text());
     if let Some(chain) = prerouting(s) {
         text.push_str(&chain.text());
     }
+    if let Some(chain) = marks(s, &facts) {
+        text.push_str(&chain.text());
+    }
     text
+}
+
+/// One interval set per list and family that holds addresses: `set
+/// list_nvr_v4 { type ipv4_addr; flags interval; auto-merge; elements = {
+/// ... } }`. `auto-merge` joins ranges that touch or overlap, which an
+/// interval set would otherwise refuse (nft(8), "Sets").
+fn sets(facts: &Machine) -> String {
+    let mut text = String::new();
+    for (name, list) in &facts.lists {
+        for ipv6 in [false, true] {
+            let elements: Vec<String> = list.iter().filter(|c| c.address.is_ipv6() == ipv6).map(Cidr::to_string).collect();
+            if elements.is_empty() {
+                continue;
+            }
+            let kind = if ipv6 { "ipv6_addr" } else { "ipv4_addr" };
+            text.push_str(&format!(
+                "\tset {} {{\n\t\ttype {kind}\n\t\tflags interval\n\t\tauto-merge\n\t\telements = {{ {} }}\n\t}}\n",
+                rules::set_name(name, ipv6),
+                elements.join(", ")
+            ));
+        }
+    }
+    text
+}
+
+/// The nftables words for one end of a rule, one entry per way it can
+/// match: `(Some(true), "ip6 saddr fd00::/64")` for an IPv6 address,
+/// `(None, "iifname \"br-wick\"")` for a zone. Empty when the end matches
+/// nothing now (a zone with no connection, a list with no address).
+fn end_words(s: &Settings, facts: &Machine, end: &Endpoint, from: bool) -> Vec<(Option<bool>, String)> {
+    let (side, dir) = if from { ("iifname", "saddr") } else { ("oifname", "daddr") };
+    match end {
+        Endpoint::Any => vec![(None, String::new())],
+        Endpoint::Zone(zone) => match zone_members(s, &facts.uplinks, zone.as_str()) {
+            Some(members) if !members.is_empty() => vec![(None, format!("{side} {}", nft_names(&members)))],
+            _ => Vec::new(),
+        },
+        Endpoint::Address(cidr) => {
+            let ipv6 = cidr.address.is_ipv6();
+            vec![(Some(ipv6), format!("{} {dir} {end}", if ipv6 { "ip6" } else { "ip" }))]
+        }
+        Endpoint::List(list) => [false, true]
+            .into_iter()
+            .filter(|ipv6| facts.has(list, *ipv6))
+            .map(|ipv6| (Some(ipv6), format!("{} {dir} @{}", if ipv6 { "ip6" } else { "ip" }, rules::set_name(list, ipv6))))
+            .collect(),
+    }
+}
+
+/// Every pairing of a from and a to of one family, as nftables words.
+fn pairs(from: &[(Option<bool>, String)], to: &[(Option<bool>, String)]) -> Vec<(Option<bool>, String)> {
+    let mut out = Vec::new();
+    for (a, from) in from {
+        for (b, to) in to {
+            if let (Some(x), Some(y)) = (a, b) {
+                if x != y {
+                    continue;
+                }
+            }
+            let words: Vec<&str> = [from.as_str(), to.as_str()].into_iter().filter(|w| !w.is_empty()).collect();
+            out.push((a.or(*b), words.join(" ")));
+        }
+    }
+    out
+}
+
+/// `limit rate 10/minute log prefix "wick-drop in: "`: one rate-limited
+/// kernel line, before the turning away it reports (no verdict: the next
+/// rule decides).
+fn log_words(s: &Settings, tag: &str) -> String {
+    format!("limit rate {}/minute log prefix \"{}{tag}: \"", s.tuning.get(&LOG_RATE), nft::DROP_PREFIX)
+}
+
+/// One owner's rule for traffic passing through, as nftables rules: one per
+/// family pairing, with its log line first when it turns away. An accept
+/// whose from is not a zone is held to the inside connections, so no rule
+/// lets the uplink in.
+fn forward_rule(c: &mut NewChain, s: &Settings, facts: &Machine, rule: &rules::ForwardRule) {
+    let mut from = end_words(s, facts, &rule.from, true);
+    if rule.decision == Decision::Accept && !matches!(rule.from, Endpoint::Zone(_)) {
+        if facts.inside.is_empty() {
+            return;
+        }
+        for (_, words) in &mut from {
+            *words = format!("iifname {} {words}", nft_names(&facts.inside)).trim_end().to_string();
+        }
+    }
+    let traffic = rule.traffic.nft();
+    let why = format!("rule {}: {}", rule.name, rule.decision.word());
+    for (_, matched) in pairs(&from, &end_words(s, facts, &rule.to, false)) {
+        let words: Vec<&str> = [matched.as_str(), traffic.as_str()].into_iter().filter(|w| !w.is_empty()).collect();
+        let matched = words.join(" ");
+        if s.log_drops && rule.decision != Decision::Accept {
+            c.rule(format!("{matched} {}", log_words(s, rule.name.as_str())).trim(), &format!("log what rule {} turns away", rule.name));
+        }
+        c.rule(format!("{matched} {}", rule.decision.nft()).trim(), &why);
+    }
+}
+
+/// Address lists turned away through the uplink, both ways.
+fn blocked(c: &mut NewChain, s: &Settings, facts: &Machine, uplink: &str, both_ways: bool) {
+    for list in &s.blocked_lists {
+        for ipv6 in [false, true].into_iter().filter(|v6| facts.has(list, *v6)) {
+            let (ip, set) = (if ipv6 { "ip6" } else { "ip" }, rules::set_name(list, ipv6));
+            c.rule(&format!("iifname {uplink} {ip} saddr @{set} drop"), &format!("the list {list} is turned away"));
+            if both_ways {
+                c.rule(&format!("oifname {uplink} {ip} daddr @{set} drop"), &format!("nothing is sent to the list {list}"));
+            }
+        }
+    }
+}
+
+/// The road marks: traffic from inside that a road rule names gets its road
+/// in [`ROAD_MARK_MASK`]'s bits, before the routing decision (prerouting,
+/// priority mangle). Traffic for the router's own networks is left alone,
+/// so a device on another road still reaches the printer.
+fn marks(s: &Settings, facts: &Machine) -> Option<NewChain> {
+    if s.mark_rules.is_empty() || facts.inside.is_empty() {
+        return None;
+    }
+    let mut c = NewChain::new("marks", "type filter hook prerouting priority mangle; policy accept");
+    let inside = format!("iifname {}", nft_names(&facts.inside));
+    for rule in &s.mark_rules {
+        let from = match &rule.from {
+            Endpoint::Zone(_) => end_words(s, facts, &rule.from, true),
+            _ => end_words(s, facts, &rule.from, true)
+                .into_iter()
+                .map(|(f, w)| (f, format!("{inside} {w}").trim_end().to_string()))
+                .collect(),
+        };
+        let set = format!("meta mark set meta mark & {:#010x} | {:#010x}", !ROAD_MARK_MASK, rule.road.value());
+        let why = format!("road {} for {}: {}", u8::from(rule.road), rule.name, rule.traffic.words());
+        for (family, matched) in from {
+            for ipv6 in [false, true].into_iter().filter(|v6| family.is_none_or(|f| f == *v6)) {
+                let own = if ipv6 { &facts.inside_v6 } else { &facts.inside_v4 };
+                let not_home = match (ipv6, own.is_empty()) {
+                    (false, false) => format!("ip daddr != {}", nft_networks(own)),
+                    (true, false) => format!("ip6 daddr != {}", nft_networks(own)),
+                    (false, true) => "meta nfproto ipv4".to_string(),
+                    (true, true) => "meta nfproto ipv6".to_string(),
+                };
+                let traffic = rule.traffic.nft();
+                let words: Vec<&str> =
+                    [matched.as_str(), not_home.as_str(), traffic.as_str(), set.as_str()].into_iter().filter(|w| !w.is_empty()).collect();
+                c.rule(&words.join(" "), &why);
+            }
+        }
+    }
+    Some(c)
 }
 
 /// The nftables words that match a zone's connections (`{ "br-wick",
@@ -372,6 +673,7 @@ fn input(s: &Settings, facts: &Machine) -> NewChain {
     );
     let uplink = zone_match(s, facts, Zone::Uplink);
     if let Some(uplink) = &uplink {
+        blocked(&mut c, s, facts, uplink, false);
         not_from_the_internet(&mut c, facts, uplink);
     }
     if let Some(home) = zone_match(s, facts, Zone::Home) {
@@ -380,29 +682,43 @@ fn input(s: &Settings, facts: &Machine) -> NewChain {
     if let Some(tunnel) = zone_match(s, facts, Zone::Tunnel) {
         c.rule(&format!("iifname {tunnel} accept"), "tunnel devices may reach the router's services");
     }
+    for zone in s.zones.iter().filter(|z| z.like == rules::ZoneKind::Home) {
+        c.rule(&format!("iifname {} accept", nft_names(&zone.members)), &format!("zone {}: may reach the router's services", zone.name));
+    }
     if let Some(uplink) = &uplink {
         uplink_input(&mut c, s, uplink, facts.wireguard);
     }
     if let Some(guest) = zone_match(s, facts, Zone::Guest) {
-        c.rule(&format!("iifname {guest} udp dport {{ 67, 547 }} accept"), "guests may ask for an address (DHCP, DHCPv6)");
-        c.rule(&format!("iifname {guest} meta l4proto {{ tcp, udp }} th dport 53 accept"), "guests may look up names (DNS)");
-        c.rule(
-            &format!("iifname {guest} icmp type {{ echo-request, destination-unreachable, time-exceeded, parameter-problem }} accept"),
-            "guests may ping the router and get IPv4 error messages",
-        );
-        c.rule(
-            &format!(
-                "iifname {guest} icmpv6 type {{ destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-report, mld2-listener-report }} accept"
-            ),
-            "guests' IPv6 needs these messages to work at all",
-        );
-        c.rule(&format!("iifname {guest} meta l4proto tcp reject with tcp reset"), "guests reach nothing else on the router");
-        c.rule(&format!("iifname {guest} reject with icmpx admin-prohibited"), "guests reach nothing else on the router");
+        guest_input(&mut c, &guest, "guests");
+    }
+    for zone in s.zones.iter().filter(|z| z.like == rules::ZoneKind::Guest) {
+        guest_input(&mut c, &nft_names(&zone.members), &format!("zone {}", zone.name));
     }
     if let Some(containers) = zone_match(s, facts, Zone::Containers) {
         c.rule(&format!("iifname {containers} reject with icmpx admin-prohibited"), "containers reach nothing on the router");
     }
     c
+}
+
+/// What a guest-like zone may ask of the router: an address, names, and
+/// the messages IP needs; nothing else. `who` names it in the comments.
+fn guest_input(c: &mut NewChain, guest: &str, who: &str) {
+    {
+        c.rule(&format!("iifname {guest} udp dport {{ 67, 547 }} accept"), &format!("{who} may ask for an address (DHCP, DHCPv6)"));
+        c.rule(&format!("iifname {guest} meta l4proto {{ tcp, udp }} th dport 53 accept"), &format!("{who} may look up names (DNS)"));
+        c.rule(
+            &format!("iifname {guest} icmp type {{ echo-request, destination-unreachable, time-exceeded, parameter-problem }} accept"),
+            &format!("{who} may ping the router and get IPv4 error messages"),
+        );
+        c.rule(
+            &format!(
+                "iifname {guest} icmpv6 type {{ destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-report, mld2-listener-report }} accept"
+            ),
+            &format!("{who}: IPv6 needs these messages to work at all"),
+        );
+        c.rule(&format!("iifname {guest} meta l4proto tcp reject with tcp reset"), &format!("{who} reach nothing else on the router"));
+        c.rule(&format!("iifname {guest} reject with icmpx admin-prohibited"), &format!("{who} reach nothing else on the router"));
+    }
 }
 
 /// New knocks from the uplink whose source cannot be on the internet
@@ -489,6 +805,9 @@ fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str, wireguard: &[WireG
     for door in &s.open_doors {
         c.rule(&format!("iifname {uplink} {} accept", door.protocol.nft_dport(door.ports)), &format!("a door you opened: {}", door.line()));
     }
+    if s.log_drops {
+        c.rule(&format!("iifname {uplink} {}", log_words(s, "in")), "log the strangers turned away below");
+    }
     match s.knocks {
         Knock::Reject => {
             c.rule(&format!("iifname {uplink} meta l4proto tcp reject with tcp reset"), "strangers: closed");
@@ -510,6 +829,21 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
         c.rule(&format!("oifname {uplink} ip6 daddr {UNIQUE_LOCAL_V6} drop"), "nor is anything sent to them through the uplink");
         c.rule(&format!("iifname {uplink} ip6 saddr {UNIQUE_LOCAL_V6} drop"), "private IPv6 addresses never come in from the internet");
         c.rule(&format!("iifname {uplink} ip6 daddr {UNIQUE_LOCAL_V6} drop"), "nor does anything come in for them");
+    }
+    // Kill switches and turned-away lists come before replies, so a
+    // conversation already open stops too.
+    let mut killed: Vec<u8> = Vec::new();
+    for rule in &s.mark_rules {
+        if let (Some(only), false) = (&rule.only, killed.contains(&u8::from(rule.road))) {
+            killed.push(u8::from(rule.road));
+            c.rule(
+                &format!("meta mark & {ROAD_MARK_MASK:#010x} == {:#010x} oifname != \"{only}\" drop", rule.road.value()),
+                &format!("road {} leaves only through {only} (kill switch)", u8::from(rule.road)),
+            );
+        }
+    }
+    if let Some(uplink) = &uplink {
+        blocked(&mut c, s, facts, uplink, true);
     }
     c.rule("ct state { established, related } accept", "replies to conversations already allowed");
     if let (Some(uplink), Some(home)) = (&uplink, zone_match(s, facts, Zone::Home)) {
@@ -538,7 +872,11 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
         }
         not_from_the_internet(&mut c, facts, uplink);
     }
+    for rule in &s.forward_rules {
+        forward_rule(&mut c, s, facts, rule);
+    }
     c.rule("ct status dnat accept", "knocks that door forwarding sent to a home device");
+    c.rule(&format!("ct mark & {PINHOLE_MARK:#010x} == {PINHOLE_MARK:#010x} accept"), "IPv6 doors that door forwarding opened (pinholes)");
     if let (Some(uplink), Some(home), true) = (&uplink, zone_match(s, facts, Zone::Home), s.answer_pings) {
         c.rule(
             &format!("iifname {uplink} oifname {home} icmpv6 type echo-request limit rate {}/second accept", s.tuning.get(&ICMP_RATE)),
@@ -562,6 +900,21 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
     pass(Zone::Guest, Zone::Uplink, "guests may use the internet");
     pass(Zone::Containers, Zone::Uplink, "containers may use the internet");
     pass(Zone::Containers, Zone::Containers, "containers may reach each other");
+    for zone in &s.zones {
+        let members = nft_names(&zone.members);
+        let onward: &[Zone] = match zone.like {
+            rules::ZoneKind::Home => &[Zone::Uplink, Zone::Tunnel],
+            rules::ZoneKind::Guest => &[Zone::Uplink],
+        };
+        for to in onward {
+            if let Some(b) = zone_match(s, facts, *to) {
+                c.rule(&format!("iifname {members} oifname {b} accept"), &format!("zone {} may use the {}", zone.name, to.word()));
+            }
+        }
+    }
+    if s.log_drops {
+        c.rule(&log_words(s, "through"), "log what no rule above let through");
+    }
     c
 }
 
@@ -571,7 +924,7 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
 /// still choosing an address (DHCP from 0.0.0.0, the duplicate check from
 /// `::`) are let past this check. `None` when there is no such connection.
 fn prerouting(s: &Settings) -> Option<NewChain> {
-    let inside: Vec<IfName> = s.home.iter().chain(&s.guest).cloned().collect();
+    let inside: Vec<IfName> = s.home.iter().chain(&s.guest).chain(s.zones.iter().flat_map(|z| &z.members)).cloned().collect();
     if inside.is_empty() {
         return None;
     }
@@ -1016,6 +1369,275 @@ mod tests {
         let proposal = propose(&concept, &[("on", "on")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("needs root")));
         assert!(concept.page().labels().join("\n").contains("Operation not permitted"));
+    }
+
+    /// The base chains of a table file wick wrote: (chain, hook, priority,
+    /// policy), read from each chain's head line.
+    fn base_chains(text: &str) -> Vec<(String, String, String, String)> {
+        let mut out = Vec::new();
+        let mut name = String::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("chain ") {
+                name = rest.trim_end_matches(" {").to_string();
+            } else if let Some(rest) = line.strip_prefix("type filter hook ") {
+                let words: Vec<&str> = rest.trim_end_matches(';').split_whitespace().collect();
+                // hook <h> priority <p>; policy <q>
+                let policy = words.last().map(|p| p.trim_end_matches(';').to_string()).unwrap_or_default();
+                out.push((name.clone(), words[0].to_string(), words[2].trim_end_matches(';').to_string(), policy));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_base_chain_has_the_hook_priority_and_policy_the_design_says() {
+        let text = file_of(&propose(&adopted(), &[("on", "on"), ("mark_rules", "games home udp 3074 road 2")]));
+        let chains = base_chains(&text);
+        assert_eq!(
+            chains,
+            [
+                ("input".into(), "input".into(), "filter".into(), "drop".into()),
+                ("forward".into(), "forward".into(), "filter".into(), "drop".into()),
+                ("prerouting".into(), "prerouting".into(), "filter".into(), "accept".into()),
+                ("marks".into(), "prerouting".into(), "mangle".into(), "accept".into()),
+            ],
+            "{text}"
+        );
+        // The chains that accept everything they do not name only ever drop
+        // or set a mark: an accept in a policy-accept chain would decide
+        // nothing, and must not look as if it let anything in.
+        let accepting = text.split("chain prerouting").nth(1).unwrap_or_default();
+        assert!(accepting.lines().filter(|l| l.contains(" accept comment")).all(|l| l.contains("saddr 0.0.0.0") || l.contains("saddr ::")));
+    }
+
+    #[test]
+    fn a_road_mark_is_set_before_routing_in_wicks_bits_only_and_never_for_home() {
+        let text = file_of(&propose(
+            &adopted(),
+            &[("on", "on"), ("mark_rules", "games home udp 3074-3076 road 2\ntv 10.77.0.50 any - road 1 only wg0")],
+        ));
+        let marks = text.split("chain marks").nth(1).unwrap_or_default();
+        let inside = "{ 100.64.0.10/32, 172.17.0.0/16, 172.19.0.0/16, 172.18.0.0/16, 10.77.0.0/24 }";
+        assert!(marks.contains(&format!(
+            "iifname \"br-wick\" ip daddr != {inside} udp dport 3074-3076 meta mark set meta mark & 0xf8ffffff | 0x02000000 comment \"road 2 for games: udp 3074-3076\""
+        )), "the router's own networks (home, tunnel, containers) are never marked away: {marks}");
+        assert!(marks.contains("iifname \"br-wick\" ip6 daddr != fd7a:115c:a1e0::10/128 udp dport 3074-3076 meta mark set"), "{marks}");
+        assert!(
+            marks.contains(&format!("ip saddr 10.77.0.50 ip daddr != {inside} meta mark set meta mark & 0xf8ffffff | 0x01000000")),
+            "{marks}"
+        );
+        assert!(!marks.contains("wlx020000000a90"), "traffic from the uplink is never marked");
+        let kill = "meta mark & 0x07000000 == 0x01000000 oifname != \"wg0\" drop";
+        let forward = text.split("chain forward").nth(1).unwrap_or_default();
+        assert!(
+            forward.find(kill).unwrap_or(usize::MAX) < forward.find("ct state { established, related } accept").unwrap_or(0),
+            "the kill switch stops open conversations too"
+        );
+    }
+
+    #[test]
+    fn ipv6_doors_door_forwarding_opened_pass_by_their_connection_mark() {
+        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let forward = text.split("chain forward").nth(1).unwrap_or_default();
+        let pinhole = "ct mark & 0x08000000 == 0x08000000 accept comment \"IPv6 doors that door forwarding opened (pinholes)\"";
+        assert!(forward.contains(pinhole), "{forward}");
+        assert!(
+            forward.find("ip6 saddr fc00::/7 drop").unwrap_or(usize::MAX) < forward.find(pinhole).unwrap_or(0),
+            "unique local IPv6 is dropped first"
+        );
+    }
+
+    #[test]
+    fn owners_rules_come_after_the_shields_before_the_zones_and_never_let_the_uplink_in() {
+        let lines =
+            "camera-nvr 10.77.0.20 10.77.0.30 tcp 554 accept\ncamera-out 10.77.0.20 uplink any - drop\nno-dns home uplink both 53 reject";
+        let proposal = propose(&adopted(), &[("on", "on"), ("forward_rules", lines), ("log_drops", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let forward = file_of(&proposal).split("chain forward").nth(1).unwrap_or_default().to_string();
+        let accept = "iifname { \"br-wick\", \"tailscale0\", \"docker0\", \"br-a64306831755\", \"br-aee2f3cc9290\" } ip saddr 10.77.0.20 ip daddr 10.77.0.30 tcp dport 554 accept";
+        let drop = "ip saddr 10.77.0.20 oifname \"wlx020000000a90\" drop comment \"rule camera-out: drop\"";
+        let reject =
+            "iifname \"br-wick\" oifname \"wlx020000000a90\" meta l4proto { tcp, udp } th dport 53 reject with icmpx admin-prohibited";
+        for expected in [
+            accept,
+            drop,
+            reject,
+            "ip saddr 10.77.0.20 oifname \"wlx020000000a90\" limit rate 10/minute log prefix \"wick-drop camera-out: \"",
+        ] {
+            assert!(forward.contains(expected), "missing {expected}\n{forward}");
+        }
+        let at = |t: &str| forward.find(t).unwrap_or(usize::MAX);
+        assert!(at("ip saddr != 10.77.0.0/24 drop") < at(drop) && at(drop) < at("ct status dnat accept"));
+        assert!(at(reject) < at("iifname \"br-wick\" oifname \"wlx020000000a90\" accept"), "before the zones");
+        assert!(forward.trim_end().ends_with("}") && forward.contains("limit rate 10/minute log prefix \"wick-drop through: \""));
+        let refused = propose(&adopted(), &[("on", "on"), ("forward_rules", "in-ssh uplink 10.77.0.20 tcp 22 accept")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("never let it in")), "{:?}", refused.problems());
+        let anywhere = propose(&adopted(), &[("on", "on"), ("forward_rules", "x any 10.77.0.20 tcp 22 accept")]);
+        assert!(anywhere.problems().iter().any(|p| p.says.contains("never let it in")));
+    }
+
+    #[test]
+    fn a_zone_of_the_owners_behaves_like_guests_and_never_reaches_the_admin_doors() {
+        // Synthetic: a VLAN bridge br-iot with its own network.
+        let board = |way: &WayAbout, look: &Look| {
+            if look == &ip::addresses() {
+                let extra = r#"{"ifindex":99,"ifname":"br-iot","flags":["UP"],"addr_info":[{"family":"inet","local":"10.78.0.1","prefixlen":24}]},"#;
+                return Answer::Text(crate::programs::fixture("ip-addr.json").replacen('[', &format!("[{extra}"), 1));
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board });
+        concept.look(&mut { board });
+        let proposal =
+            propose(&concept, &[("on", "on"), ("zones", "iot guest br-iot"), ("forward_rules", "iot-nvr iot 10.77.0.30 tcp 554 accept")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        for expected in [
+            "iifname \"br-iot\" udp dport { 67, 547 } accept comment \"zone iot may ask for an address (DHCP, DHCPv6)\"",
+            "iifname \"br-iot\" reject with icmpx admin-prohibited",
+            "iifname \"br-iot\" oifname \"wlx020000000a90\" accept comment \"zone iot may use the uplink\"",
+            "iifname \"br-iot\" ip daddr 10.77.0.30 tcp dport 554 accept",
+            "iifname { \"br-wick\", \"br-iot\" } fib saddr . iif oif missing drop",
+            "tcp dport { 22, 8088 } iifname != { \"lo\", \"br-wick\", \"tailscale0\" } drop",
+        ] {
+            assert!(text.contains(expected), "missing {expected}\n{text}");
+        }
+        let home_like = propose(&concept, &[("on", "on"), ("zones", "lab home br-iot")]);
+        let file: serde_json::Value = serde_json::from_str(home_like.settings()).unwrap_or_default();
+        let s: Settings = serde_json::from_value(file["settings"].clone()).unwrap_or_default();
+        assert_eq!(s.zones.len(), 1, "{}", home_like.settings());
+        assert!(
+            !super::super::router_takes(&s, Some("br-iot"), 22, &[22]),
+            "a home-like zone of the owner's never reaches the admin doors"
+        );
+        assert!(super::super::router_takes(&s, Some("br-iot"), 53, &[22]));
+    }
+
+    #[test]
+    fn address_lists_are_interval_sets_turned_away_both_ways_before_replies() {
+        let proposal =
+            propose(&adopted(), &[("on", "on"), ("address_lists", "bad 203.0.113.0/24 2001:db8:bad::/48"), ("blocked_lists", "bad")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        assert!(
+            text.contains(
+                "\tset list_bad_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { 203.0.113.0/24 }\n\t}"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("set list_bad_v6 {") && text.contains("elements = { 2001:db8:bad::/48 }"));
+        let forward = text.split("chain forward").nth(1).unwrap_or_default();
+        for expected in
+            ["iifname \"wlx020000000a90\" ip saddr @list_bad_v4 drop", "oifname \"wlx020000000a90\" ip6 daddr @list_bad_v6 drop"]
+        {
+            assert!(
+                forward.find(expected).unwrap_or(usize::MAX) < forward.find("ct state { established, related }").unwrap_or(0),
+                "{expected}"
+            );
+        }
+        let mine = propose(&adopted(), &[("on", "on"), ("address_lists", "oops 10.77.0.0/16"), ("blocked_lists", "oops")]);
+        assert!(
+            mine.problems().iter().any(|p| p.says.contains("oops holds 10.77.0.0/24, the network of the router's own br-wick")),
+            "{:?}",
+            mine.problems()
+        );
+        let talking = propose(&adopted(), &[("on", "on"), ("address_lists", "ts 100.71.1.33"), ("blocked_lists", "ts")]);
+        assert!(
+            talking.problems().iter().any(|p| p.says.contains("someone talking to the router's door 22 right now")),
+            "{:?}",
+            talking.problems()
+        );
+    }
+
+    /// The board with a downloaded list (synthetic content) or none.
+    fn with_download(text: Option<&'static str>) -> Concept {
+        let board = move |way: &WayAbout, look: &Look| match (look, text) {
+            (Look::File { path }, Some(text)) if path == "/var/lib/wick-gatekeeper/cn.download" => Answer::Text(text.into()),
+            _ => Simulated::new().look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board });
+        concept.look(&mut { board });
+        let typed = [("on", "on"), ("feeds", "cn https://example.org/zones/cn.zone"), ("blocked_lists", "cn")];
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let first = concept.propose(&typed);
+        let loaded = concept.load(first.settings());
+        assert!(loaded.is_ok(), "{loaded:?} {:?}", first.problems());
+        concept.look(&mut { board });
+        concept
+    }
+
+    #[test]
+    fn a_downloaded_list_is_fetched_by_a_plan_of_its_own_then_checked_line_by_line_before_use() {
+        let fetch = propose(&with_download(None), &[]);
+        assert!(fetch.is_ready(), "{:?}", fetch.problems());
+        let steps = &fetch.plan().steps;
+        assert_eq!(steps.len(), 1, "only the download");
+        assert_eq!(
+            steps[0].commands[0].shown(),
+            "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --create-dirs --max-filesize 1048576 --max-time 15 --output /var/lib/wick-gatekeeper/cn.download https://example.org/zones/cn.zone"
+        );
+        assert_eq!(steps[0].undo[0].shown(), "remove /var/lib/wick-gatekeeper/cn.download");
+        assert_eq!(fetch.impact(), Impact::Low, "nothing reads the download yet");
+        let used = propose(&with_download(Some("# synthetic\n203.0.113.0/24\n198.51.100.0/24\n")), &[]);
+        assert!(used.is_ready(), "{:?}", used.problems());
+        assert!(file_of(&used).contains("set list_cn_v4 {") && file_of(&used).contains("elements = { 198.51.100.0/24, 203.0.113.0/24 }"));
+        let refused = propose(&with_download(Some("<html>blocked</html>\n")), &[]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("The download of cn was refused: line 1")), "{:?}", refused.problems());
+    }
+
+    #[test]
+    fn logging_writes_a_rate_limited_line_before_the_uplinks_last_word_and_the_page_shows_the_journal() {
+        let concept = adopted();
+        let text = file_of(&propose(&concept, &[("on", "on"), ("log_drops", "on")]));
+        let input = text.split("chain forward").next().unwrap_or_default();
+        let log = "iifname \"wlx020000000a90\" limit rate 10/minute log prefix \"wick-drop in: \"";
+        assert!(input.find(log).unwrap_or(usize::MAX) < input.find("reject with icmpx port-unreachable").unwrap_or(0), "{input}");
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("198.51.100.7 > 192.168.10.212") && page.contains("camera-out"), "{page}");
+        assert!(page.contains("2026-12-01T01:53:20Z"), "times in UTC: {page}");
+    }
+
+    #[test]
+    fn an_unreadable_journal_or_ruleset_is_said_as_not_known() {
+        let board = |way: &WayAbout, look: &Look| {
+            if look == &nft::ruleset() || look == &nft::drop_log(200) {
+                return Answer::Failed("Operation not permitted".into());
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board });
+        concept.look(&mut { board });
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("whether its rules are loaded is not known"), "{page}");
+        assert!(!page.contains("wick guards nothing of its own"), "no conclusion from unread rules (BD-05)");
+        assert!(page.contains("Not known: the running rules could not be read"));
+        assert!(page.contains("The kernel's lines in the journal could not be read"));
+    }
+
+    #[test]
+    fn with_the_routes_unreadable_nothing_is_planned() {
+        let board = |way: &WayAbout, look: &Look| {
+            if look == &ip::routes_v4() {
+                return Answer::Failed("ip: permission denied".into());
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board });
+        concept.look(&mut { board });
+        let proposal = propose(&concept, &[("on", "on")]);
+        assert!(
+            proposal.problems().iter().any(|p| p.says.contains("The roads to the internet could not be read")),
+            "{:?}",
+            proposal.problems()
+        );
     }
 
     #[test]

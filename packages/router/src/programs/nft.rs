@@ -42,6 +42,15 @@
 //! **At boot.** The files load at boot when `/etc/nftables.conf` holds the
 //! line [`BOOT_LINE`] and `nftables.service` is enabled (the guide says
 //! how); [`loads_at_boot`] reads that file.
+//!
+//! **Logged drops.** A rule with `log prefix "wick-drop <tag>: "` makes the
+//! kernel write one line per packet it turns away (rate-limited by a
+//! `limit` before it), and journald keeps the kernel's lines. [`drops`]
+//! reads them back from `journalctl -k` (this boot's kernel lines only, as
+//! JSON) into [`Dropped`]: which rule, the connections, the addresses and
+//! the door, each parsed as its type, since every one came from the network.
+
+use std::net::IpAddr;
 
 use serde_json::Value;
 use wick_core::{Allow, Command, Look, Problem, Step};
@@ -89,6 +98,59 @@ impl OwnTable {
     pub fn shown(&self) -> String {
         format!("table {FAMILY} {}", self.name)
     }
+}
+
+/// The kernel's lines in the journal, newest `*` of them, as JSON. Reading
+/// needs the `systemd-journal` or `adm` group.
+pub const READ_DROP_LOG: Allow = Allow::Program { program: "journalctl", args: &["-k", "-o", "json", "--no-pager", "-n", "*"] };
+
+/// This boot's newest `count` kernel lines.
+pub fn drop_log(count: u32) -> Look {
+    Look::command("journalctl", &["-k", "-o", "json", "--no-pager", "-n", &count.to_string()])
+}
+
+/// Every log prefix wick writes starts so, then a tag and `: `.
+pub const DROP_PREFIX: &str = "wick-drop ";
+
+/// One packet a wick rule turned away and logged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    /// Seconds since 1970, if the journal said.
+    pub at: Option<u64>,
+    /// The tag after the prefix: `in`, `through`, or a rule's name.
+    pub tag: String,
+    /// The connection it came in on, and the one it was going out of.
+    pub inbound: Option<String>,
+    pub outbound: Option<String>,
+    pub from: Option<IpAddr>,
+    pub to: Option<IpAddr>,
+    /// `TCP`, `UDP`, `ICMP`...
+    pub protocol: Option<String>,
+    pub door: Option<u16>,
+}
+
+/// The logged drops among the kernel's journal lines, oldest first.
+pub fn drops(text: &str) -> Result<Vec<Dropped>, String> {
+    let entries = crate::programs::journalctl::parse_entries(text)?;
+    Ok(entries.iter().filter_map(|e| dropped(e.at, &e.message)).collect())
+}
+
+/// Read `wick-drop in: IN=wlx.. OUT= SRC=198.51.100.7 DST=.. PROTO=TCP SPT=.. DPT=23 ...`.
+fn dropped(at: Option<u64>, message: &str) -> Option<Dropped> {
+    let (tag, fields) = message.strip_prefix(DROP_PREFIX)?.split_once(": ")?;
+    let field = |key: &str| fields.split_whitespace().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')).filter(|v| !v.is_empty());
+    let interface = |key: &str| field(key).filter(|v| crate::net::is_interface_name(v)).map(String::from);
+    let tag_ok = !tag.is_empty() && tag.len() <= 40 && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    Some(Dropped {
+        at,
+        tag: if tag_ok { tag.to_string() } else { "?".to_string() },
+        inbound: interface("IN"),
+        outbound: interface("OUT"),
+        from: field("SRC").and_then(|v| v.parse().ok()),
+        to: field("DST").and_then(|v| v.parse().ok()),
+        protocol: field("PROTO").filter(|v| v.len() <= 10 && v.chars().all(|c| c.is_ascii_alphanumeric())).map(String::from),
+        door: field("DPT").and_then(|v| v.parse().ok()),
+    })
 }
 
 /// Door forwarding's table. Named here, not in the job, because another
@@ -873,6 +935,23 @@ mod tests {
         chain.rule("iifname \"lo\" accept", "say \"hi\"\\\n accept");
         assert_eq!(chain.text(), "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"lo\" accept comment \"say hi accept\"\n\t}\n");
         assert_eq!(comments_in(&chain.text()), ["say hi accept"]);
+    }
+
+    #[test]
+    fn logged_drops_are_read_from_the_kernels_journal_lines_and_others_skipped() {
+        let found = drops(&fixture("journalctl-kernel-drops.txt")).unwrap_or_default();
+        assert_eq!(found.len(), 3, "the line that is not wick's is skipped");
+        assert_eq!(found[0].tag, "in");
+        assert_eq!(found[0].inbound.as_deref(), Some("wlx020000000a90"));
+        assert_eq!(found[0].outbound, None, "OUT= is empty for a knock on the router");
+        assert_eq!(found[0].from, "198.51.100.7".parse().ok());
+        assert_eq!((found[0].protocol.as_deref(), found[0].door), (Some("TCP"), Some(23)));
+        assert_eq!(found[2].tag, "camera-out");
+        assert_eq!(found[2].outbound.as_deref(), Some("wlx020000000a90"));
+        assert_eq!(found[0].at, Some(1_796_090_000));
+        let forged = r#"{"MESSAGE": "wick-drop x\"y: IN=a;b SRC=not-an-address DPT=99999 PROTO=<b>", "SYSLOG_IDENTIFIER": "kernel"}"#;
+        let odd = drops(forged).unwrap_or_default();
+        assert_eq!((odd[0].tag.as_str(), &odd[0].inbound, odd[0].from, odd[0].door, &odd[0].protocol), ("?", &None, None, None, &None));
     }
 
     #[test]

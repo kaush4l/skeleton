@@ -36,6 +36,7 @@ use crate::programs::{curl, nmcli};
 /// The recorded outputs, by the exact command that printed them.
 const RECORDED: &[(&[&str], &str)] = &[
     (&["ip", "-j", "addr"], include_str!("../fixtures/board/ip-addr.json")),
+    (&["journalctl", "-k", "-o", "json", "--no-pager", "-n", "200"], include_str!("../fixtures/board/journalctl-kernel-drops.txt")),
     (&["ip", "-j", "link"], include_str!("../fixtures/board/ip-link.json")),
     (&["ip", "-j", "neigh"], include_str!("../fixtures/board/ip-neigh.json")),
     (&["ip", "-j", "-4", "route", "show", "table", "all"], include_str!("../fixtures/board/ip4-route-all.json")),
