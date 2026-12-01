@@ -285,7 +285,12 @@ impl Way<Gatekeeper> for Nftables {
     }
 
     fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
-        let facts = first_guard_facts(nft::see_table(&TABLE, answers));
+        let mut facts = first_guard_facts(nft::see_table(&TABLE, answers));
+        if facts.drift.is_none() {
+            if let (Some(ruleset), Some(file)) = (&facts.ruleset, &facts.file) {
+                facts.drift = chains_drift(ruleset, file);
+            }
+        }
         let mut seen = Seen {
             source: "nft -j list ruleset, ip -j addr, ip -j route, ss, and the gatekeeper's own file".into(),
             ruleset: facts.ruleset.clone(),
@@ -404,6 +409,79 @@ impl Way<Gatekeeper> for Nftables {
 /// guarding them, home devices with public IPv6 addresses (round-3 judging
 /// WB3-14); and at the next restart the first guard comes back.
 const OFF_NOTICE: &str = "Only the other programs' tables guard the router now: its own doors (SSH among them) answer the uplink again, and home devices with public IPv6 addresses can be reached from the internet. At the next restart wick's first guard goes up again, unless wickd.json says \"without_wicks_firewall\": true.";
+
+/// How the running table's chains differ from its file's, beyond the rule
+/// comments the shared check compares: a chain's hook or policy changed
+/// (`policy accept` typed in by hand), a chain added or removed, or a rule
+/// moved to another chain (round-3 judging WB3-13). `None` when they agree.
+/// A rule's body changed under its own comment is still not seen here: that
+/// needs the running rules compared statement by statement
+/// (`programs/nft.rs`, listed in the round-3 fixes record).
+pub fn chains_drift(ruleset: &nft::Ruleset, file: &str) -> Option<String> {
+    let wanted = chains_in(file);
+    let running: Vec<&nft::Chain> = ruleset.chains.iter().filter(|c| c.family == "inet" && c.table == TABLE.name).collect();
+    if running.len() != wanted.len() {
+        return Some(format!(
+            "{} runs {} chains, but its file has {}: someone changed it by hand. Applying again puts the file's chains back.",
+            TABLE.shown(),
+            running.len(),
+            wanted.len()
+        ));
+    }
+    for FileChain { name, hook, policy, comments } in &wanted {
+        let Some(chain) = running.iter().find(|c| &c.name == name) else {
+            return Some(format!("{} has no chain {name}, but its file does. Applying again puts it back.", TABLE.shown()));
+        };
+        if &chain.hook != hook || &chain.policy != policy {
+            return Some(format!(
+                "The chain {name} of {} runs with policy {}, but its file says {}: someone changed it by hand. Applying again puts the file's back.",
+                TABLE.shown(),
+                chain.policy.as_deref().unwrap_or("none"),
+                policy.as_deref().unwrap_or("none")
+            ));
+        }
+        let mut have: Vec<String> =
+            ruleset.rules_of("inet", TABLE.name).filter(|r| &r.chain == name).filter_map(|r| r.comment.clone()).collect();
+        let mut want = comments.clone();
+        have.sort();
+        want.sort();
+        if have != want {
+            return Some(format!(
+                "The chain {name} of {} holds other rules than its file: someone changed it by hand. Applying again puts the file's back.",
+                TABLE.shown()
+            ));
+        }
+    }
+    None
+}
+
+/// One chain as a table file writes it.
+struct FileChain {
+    name: String,
+    hook: Option<String>,
+    policy: Option<String>,
+    /// Its rules' comments, in order.
+    comments: Vec<String>,
+}
+
+/// The chains a table file writes: `chain input {`, its
+/// `type filter hook input priority filter; policy drop;` line, its rules.
+fn chains_in(file: &str) -> Vec<FileChain> {
+    let mut chains: Vec<FileChain> = Vec::new();
+    for line in file.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("chain ").and_then(|rest| rest.strip_suffix(" {")) {
+            chains.push(FileChain { name: name.to_string(), hook: None, policy: None, comments: Vec::new() });
+        } else if let Some(chain) = chains.last_mut() {
+            if let Some(head) = line.strip_prefix("type ") {
+                chain.hook = head.split(" hook ").nth(1).and_then(|h| h.split_whitespace().next()).map(String::from);
+                chain.policy = head.split("policy ").nth(1).map(|p| p.trim_end_matches(';').trim().to_string());
+            } else {
+                chain.comments.extend(nft::comments_in(line));
+            }
+        }
+    }
+    chains
+}
 
 /// The table facts with the first guard taken for what it is: the table
 /// runs, but it is the install's, not the gatekeeper's kept rules, so it
@@ -1133,20 +1211,28 @@ mod tests {
         let Answer::Text(text) = answer else { return answer };
         let mut root: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
         let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) else { return Answer::Text(text) };
-        items.push(serde_json::json!({ "table": { "family": "inet", "name": TABLE.name } }));
-        for hook in ["input", "forward"] {
-            items.push(serde_json::json!({ "chain": { "family": "inet", "table": TABLE.name, "name": hook, "type": "filter", "hook": hook, "prio": 0, "policy": "drop" } }));
-        }
-        let mut chain = "input";
-        for line in FIRST_GUARD.lines() {
-            if line.contains("chain forward") {
-                chain = "forward";
-            }
-            if let Some(comment) = nft::comments_in(line).first() {
+        items.extend(running_items(FIRST_GUARD));
+        Answer::Text(root.to_string())
+    }
+
+    /// The gatekeeper's table as `nft -j list ruleset` shows it once this
+    /// file is loaded (synthetic): the table, each chain with its hook and
+    /// policy, each rule in its chain with its comment.
+    fn running_items(file: &str) -> Vec<serde_json::Value> {
+        let mut items = vec![serde_json::json!({ "table": { "family": "inet", "name": TABLE.name } })];
+        let mut chain = String::new();
+        for line in file.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix("chain ").and_then(|r| r.strip_suffix(" {")) {
+                chain = name.to_string();
+            } else if let Some(head) = line.strip_prefix("type ") {
+                let hook = head.split(" hook ").nth(1).and_then(|h| h.split_whitespace().next()).unwrap_or_default();
+                let policy = head.split("policy ").nth(1).map(|p| p.trim_end_matches(';').trim()).unwrap_or_default();
+                items.push(serde_json::json!({ "chain": { "family": "inet", "table": TABLE.name, "name": chain, "type": "filter", "hook": hook, "prio": 0, "policy": policy } }));
+            } else if let Some(comment) = nft::comments_in(line).first() {
                 items.push(serde_json::json!({ "rule": { "family": "inet", "table": TABLE.name, "chain": chain, "expr": [], "comment": comment } }));
             }
         }
-        Answer::Text(root.to_string())
+        items
     }
 
     fn adopted_with_first_guard() -> Concept {
@@ -1156,6 +1242,25 @@ mod tests {
         concept.adopt(&mut with_first_guard);
         concept.look(&mut with_first_guard);
         concept
+    }
+
+    #[test]
+    fn a_chain_policy_or_a_rule_moved_by_hand_is_drift_even_with_the_same_comments() {
+        let file = "table inet wick_gatekeeper {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"lo\" accept comment \"a\"\n\t}\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t\tct state invalid drop comment \"b\"\n\t}\n}\n";
+        let running = |input_policy: &str, a_in: &str| {
+            let json = serde_json::json!({ "nftables": [
+                { "table": { "family": "inet", "name": TABLE.name } },
+                { "chain": { "family": "inet", "table": TABLE.name, "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": input_policy } },
+                { "chain": { "family": "inet", "table": TABLE.name, "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop" } },
+                { "rule": { "family": "inet", "table": TABLE.name, "chain": a_in, "expr": [], "comment": "a" } },
+                { "rule": { "family": "inet", "table": TABLE.name, "chain": "forward", "expr": [], "comment": "b" } },
+            ]});
+            nft::parse_ruleset(&json.to_string()).unwrap_or_default()
+        };
+        assert_eq!(chains_drift(&running("drop", "input"), file), None, "as kept");
+        assert!(chains_drift(&running("accept", "input"), file).is_some_and(|d| d.contains("policy accept")), "policy typed in by hand");
+        assert!(chains_drift(&running("drop", "forward"), file).is_some(), "a rule moved to another chain");
+        assert_eq!(nft::drift(&running("accept", "input"), &TABLE, Some(file)), None, "the shared check sees comments only");
     }
 
     #[test]
@@ -1585,17 +1690,12 @@ mod tests {
                 return Answer::Text(file.to_string());
             }
             if look == &nft::ruleset() {
-                let rules: Vec<String> = nft::comments_in(file)
-                    .iter()
-                    .map(|c| format!(r#"{{"rule": {{"family": "inet", "table": "wick_gatekeeper", "chain": "input", "expr": [{{"accept": null}}], "comment": "{c}"}}}}"#))
-                    .collect();
-                let board = include_str!("../../../fixtures/board/nft-ruleset.json").trim_end().trim_end_matches("]}");
-                let mut text = format!("{board},\n{{\"table\": {{\"family\": \"inet\", \"name\": \"wick_gatekeeper\"}}}}");
-                for rule in rules {
-                    text.push_str(",\n");
-                    text.push_str(&rule);
+                let mut root: serde_json::Value =
+                    serde_json::from_str(include_str!("../../../fixtures/board/nft-ruleset.json")).unwrap_or_default();
+                if let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) {
+                    items.extend(running_items(file));
                 }
-                return Answer::Text(text + "\n]}\n");
+                return Answer::Text(root.to_string());
             }
             Simulated::new().look(way, look)
         }
