@@ -22,7 +22,7 @@ is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
 **Coverage, made from the code:** 29 jobs, 41 ways, 301 options on the job pages (117 of them
-numbers; 33 belong to a way, not to the job), 40 shared parameters. Every one has a row
+numbers; 33 belong to a way, not to the job), 41 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
 <!-- end of the coverage -->
@@ -283,6 +283,7 @@ command line. The job pages' parameters are in section 8, with their job.
 | `answer_times_kept` | Answer times kept per kind | answers | 1000 | 100 to 10000 | How many of the newest answer times wickd keeps for each kind of answer (pages, API, MCP, files, logging in), to show the usual and the slowest on the Status page. Each costs 24 bytes: 1000 is 24 KB per kind. | `server/src/config.rs` |
 | `graphs_reload_seconds` | Live graphs reload every | seconds | 10 | 2 to 20 | How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused. | `server/src/graphs.rs` |
 | `helper_requests_at_once` | Root helper requests at once | requests | 8 | 1 to 64 | How many requests the root helper serves at the same time; more are refused until one ends. Looks of different jobs may run side by side. | `server/src/helper.rs` |
+| `answer_send_seconds` | Longest time to send one answer | seconds | 30 | 5 to 600 | An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds. | `server/src/steady.rs` |
 <!-- end of the shared parameters -->
 
 ## 8. Every job, its ways and its options
