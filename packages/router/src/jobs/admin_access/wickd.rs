@@ -166,13 +166,12 @@ impl Way<AdminAccess> for Wickd {
 /// SSH's files, from the answers. The key file read is the one of the
 /// account the drop-in names.
 fn see_ssh(answers: &Answers, notes: &mut Vec<String>) -> SshSeen {
-    let mut ssh = SshSeen::default();
-    ssh.installed = match answers.get(&sshd::main_config()) {
+    let installed = match answers.get(&sshd::main_config()) {
         Some(Answer::Text(_)) => Some(true),
         Some(Answer::NoSuchFile) => Some(false),
         _ => None,
     };
-    ssh.accounts = answers.text(&sshd::passwd()).map(sshd::accounts);
+    let mut ssh = SshSeen { installed, accounts: answers.text(&sshd::passwd()).map(sshd::accounts), ..SshSeen::default() };
     match answers.get(&sshd::drop_in()) {
         Some(Answer::Text(text)) => ssh.drop_in = Some(text.clone()),
         Some(Answer::Failed(why)) => notes.push(format!("wick's SSH rules could not be read: {why}")),
@@ -190,8 +189,7 @@ fn see_ssh(answers: &Answers, notes: &mut Vec<String>) -> SshSeen {
 fn ssh_steps(want: &Ssh, seen: &SshSeen) -> Option<Step> {
     let now_rules = seen.drop_in.as_deref().and_then(sshd::parse_drop_in);
     let mut commands = Vec::new();
-    let says;
-    match (&want.user, want.kept) {
+    let says = match (&want.user, want.kept) {
         (Some(user), true) => {
             let drop_in = sshd::drop_in_text(&Rules { user: user.clone(), passwords: want.passwords });
             let keys = sshd::keys_text(&want.keys);
@@ -206,15 +204,15 @@ fn ssh_steps(want: &Ssh, seen: &SshSeen) -> Option<Step> {
                 commands.push(Command::remove_file(&sshd::keys_file(&old.user)));
             }
             let how = if want.passwords { "keys or a password" } else { "keys only, no passwords" };
-            says = format!("Keep SSH's login rules: {} key(s) for {user}, {how}", want.keys.len());
+            format!("Keep SSH's login rules: {} key(s) for {user}, {how}", want.keys.len())
         }
         _ => {
-            let Some(old) = now_rules.as_ref().filter(|_| seen.drop_in.is_some()) else { return None };
+            let old = now_rules.as_ref().filter(|_| seen.drop_in.is_some())?;
             commands.push(Command::remove_file(sshd::DROP_IN));
             commands.push(Command::remove_file(&sshd::keys_file(&old.user)));
-            says = "Stop keeping SSH's login rules: SSH goes back to Ubuntu's own".to_string();
+            "Stop keeping SSH's login rules: SSH goes back to Ubuntu's own".to_string()
         }
-    }
+    };
     if commands.is_empty() {
         return None;
     }

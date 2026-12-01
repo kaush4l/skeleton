@@ -232,7 +232,7 @@ impl Job for AdminAccess {
                 Err(why) => problems.push(Problem::about("ssh_user", why)),
             },
         }
-        match changes.lines("ssh_keys", |line| SshKey::parse(line)) {
+        match changes.lines("ssh_keys", SshKey::parse) {
             None => {}
             Some(Ok(keys)) => s.ssh.keys = keys,
             Some(Err(mut bad)) => problems.append(&mut bad),
