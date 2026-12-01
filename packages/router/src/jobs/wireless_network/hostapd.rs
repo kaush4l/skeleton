@@ -1961,4 +1961,16 @@ mod tests {
         assert!(fresh.load(&concept.settings()).is_ok());
         assert_eq!(fresh.settings(), concept.settings());
     }
+
+    /// RUN-14: one view of the page (its facts and the numbers under them)
+    /// ranks the channels once, not once per card that shows them.
+    #[test]
+    fn one_page_ranks_the_channels_once() {
+        let concept = adopted();
+        let made = || super::super::channel_plan::RANKINGS_MADE.with(std::cell::Cell::get);
+        let before = made();
+        let page = concept.page().labels().join(" ");
+        assert!(page.contains("Best channel") && page.contains("Hotel-Staff"), "{page}");
+        assert_eq!(made() - before, 1, "the channel ranking is made once for the page");
+    }
 }

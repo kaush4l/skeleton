@@ -517,6 +517,9 @@ pub struct Seen {
     /// `iw phy` and `iw dev` (whether it can serve, how many access points,
     /// its antennas); `None` when not read.
     pub hardware: Option<crate::board::Radio>,
+    /// The channel ranking made from this look, once, when first asked
+    /// ([`channel_plan::rank_seen`], RUN-14).
+    pub ranked: channel_plan::RankedOnce,
 }
 
 /// What a radio in access-point mode is sending.
@@ -1666,7 +1669,7 @@ fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
     if let Some(warning) = channel_plan::off_the_three_warning(s) {
         card.push(Node::row(vec![Node::badge("overlaps the neighbours", Status::Warning), Node::body(warning)]));
     }
-    if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(s, seen).as_ref(), s) {
+    if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(s, seen).as_deref(), s) {
         card.push(Node::row(vec![Node::badge("slows the neighbours", Status::Warning), Node::body(warning)]));
     }
     card.push(Node::anchor("roaming"));
