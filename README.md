@@ -399,6 +399,7 @@ scripts/check.sh
 
 0. the compiler: `rustc` must be exactly the version the gates last passed with
    (`RUST_VERSION` in the script, 1.100.0); any other stops here and says how to get it
+   0b. no tracked file holds a path under someone's home folder (it names their account)
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings` (the workspace also forbids
    `unsafe` code and denies `unwrap` and `expect`)

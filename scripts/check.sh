@@ -2,6 +2,7 @@
 # Every gate, in order, the same on a laptop and in CI (docs/judging DP-01):
 #
 #   0. the compiler         rustc must be RUST_VERSION (rust-toolchain.toml says why)
+#   0b. no local paths      no tracked file holds a path under someone's home folder
 #   1. formatting           cargo fmt --all --check
 #   2. lints                cargo clippy --workspace --all-targets -- -D warnings
 #   3. tests                cargo test --workspace --locked
@@ -53,6 +54,22 @@ if [ "$found" != "$RUST_VERSION" ]; then
     echo "The gates run with rustc $RUST_VERSION, not $found. Use it (rustup toolchain install $RUST_VERSION,"
     echo "then RUSTUP_TOOLCHAIN=$RUST_VERSION), or move RUST_VERSION here on purpose after the gates pass."
     exit 1
+fi
+
+say "0b. no local paths"
+# A path under a home folder names the account of whoever wrote it (DOC-20,
+# and the round-2 privacy fix before it). The fixture sanitizer covers the
+# recordings; this covers every tracked file. Write `<local checkout>` or
+# `scratchpad/` instead. Tests use made-up accounts under /home, which this
+# does not look at.
+if git rev-parse --git-dir >/dev/null 2>&1; then
+    if git grep -nIE '/Users/[A-Za-z]|-Users-[A-Za-z]' -- . ':!scripts/check.sh'; then
+        echo "A tracked file holds a path under someone's home folder."
+        exit 1
+    fi
+    echo "none"
+else
+    echo "NOT CHECKED: this is not a git checkout."
 fi
 
 say "1. formatting"

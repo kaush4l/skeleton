@@ -117,7 +117,7 @@ pages sit on glass or a lens, not on bare air; at night the "On this page" chips
 
 ### Screenshots
 
-All under `/private/tmp/claude-501/-Users-kaush-Downloads-Dev-dry/79b47f11-c5db-4950-92e2-1e570bd5b73e/scratchpad/swarm-ux/`:
+All under `scratchpad/swarm-ux/`:
 
 - `shots/round1-final/`: `<page>-<view>.png` for status, job (Wi-Fi), plan, guide, place-tabs,
   place-sidebar, job-sidebar, simple, graphs, lifecycle, concepts; views desk-light, desk-dark,

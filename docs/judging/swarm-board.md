@@ -142,4 +142,4 @@ Board binary (`aarch64-unknown-linux-musl`, release):
 
 `/c/board` on the simulated machine (`--dev`, port 8324, the default Tabs layout), read back to check
 them: `board-1280.png` and `board-390.png` in the scratch folder
-`/private/tmp/claude-501/-Users-kaush-Downloads-Dev-dry/79b47f11-c5db-4950-92e2-1e570bd5b73e/scratchpad/swarm-board/`.
+`scratchpad/swarm-board/`.
