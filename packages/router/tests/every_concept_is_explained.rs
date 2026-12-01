@@ -1101,3 +1101,130 @@ fn the_road_rules_chapter_counts_tailscales_rules_on_the_board() {
         "docs/manual/road-rules.md says \"Tailscale has {said} on the board\""
     );
 }
+
+/// A lab step the course checks (K-39) is marked at its end with
+/// `<!-- lab: <job> | key=value | key=value -->`: the job's page on the
+/// showcase board, and what the step types into its form (nothing, for a
+/// step that only reads the page).
+const LAB_MARK: &str = "<!-- lab: ";
+
+/// Words a lab step may quote that the server's page adds around a job's
+/// own text, so a job's page and plan cannot hold them.
+const SERVER_WORDS: &[&str] = &["you will notice"];
+
+/// The fewest marked lab steps: the steps DOC-3 and DOC-23 broke and the
+/// steps around them. The count can only grow.
+const LAB_STEPS_CHECKED_LEAST: usize = 19;
+
+/// Every text a JSON value holds, one after another.
+fn strings_in(value: &Value, out: &mut String) {
+    match value {
+        Value::String(text) => {
+            out.push_str(text);
+            out.push(' ');
+        }
+        Value::Array(items) => items.iter().for_each(|v| strings_in(v, out)),
+        Value::Object(map) => map.values().for_each(|v| strings_in(v, out)),
+        _ => {}
+    }
+}
+
+/// Spaces and line ends as one space, so a quote broken over two lines
+/// still matches.
+fn squashed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a reader sees of one job in the lab, as text: its page on the
+/// showcase board (the board `wickd --machine simulated` serves), its form's
+/// labels and help, and the answer to what the step typed (each problem, and
+/// each step of the plan with its commands).
+fn lab_answer(job: &str, typed: &[(String, String)]) -> Option<String> {
+    use wick_router::machine::Machine;
+    let board = wick_router::simulated::Simulated::showcase();
+    let mut concept = registry::built().into_iter().find(|c| c.about().id == job)?;
+    concept.probe(&|thing| board.has(thing));
+    concept.adopt(&mut |way, look| board.look(way, look));
+    concept.look(&mut |way, look| board.look(way, look));
+    let mut text = String::new();
+    strings_in(&serde_json::to_value(concept.page()).ok()?, &mut text);
+    for field in concept.fields() {
+        text.push_str(&format!(" {} {} ", field.label, field.help));
+    }
+    let proposal = concept.propose(typed);
+    for problem in proposal.problems() {
+        text.push_str(&format!(" {} ", problem.says));
+    }
+    for step in &proposal.plan().steps {
+        text.push_str(&format!(" Step: {} {} ", step.says, step.notice.clone().unwrap_or_default()));
+        for command in &step.commands {
+            text.push_str(&format!(" {} ", command.shown()));
+        }
+    }
+    Some(squashed(&text))
+}
+
+/// The phrases a step quotes ("…"), outside its code spans.
+fn quotes_in(step: &str) -> Vec<String> {
+    let prose: String = step.split('`').step_by(2).collect::<Vec<_>>().join(" ");
+    prose.split('"').skip(1).step_by(2).map(squashed).filter(|q| !q.is_empty()).collect()
+}
+
+/// The course's lab steps stay true (K-39): each marked step's quotes are
+/// what the job's page and plan say on the showcase board, after the step's
+/// typing. DOC-3 (a lesson quoting a channel the board no longer chose) and
+/// DOC-23 (a lesson quoting "could not tell" after the lab learned
+/// `modinfo`) both fail it. It checks the job's own words only: the
+/// server's labels, banners and other pages are not in it.
+#[test]
+fn every_marked_lab_step_quotes_what_the_lab_says() {
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    let mut lessons: Vec<String> = std::fs::read_dir(Path::new(ROOT).join("docs/learn"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
+        .collect();
+    lessons.sort();
+    for lesson in lessons {
+        let text = read(&format!("docs/learn/{lesson}"));
+        let mut step_start = 0;
+        let mut at = 0;
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            let numbered = line.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && line.split_once(". ").is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()));
+            if numbered {
+                step_start = at;
+            }
+            if let Some(mark) = trimmed.strip_prefix(LAB_MARK).and_then(|m| m.trim_end().strip_suffix("-->")) {
+                let mut parts = mark.split('|').map(str::trim);
+                let job = parts.next().unwrap_or_default();
+                let typed: Vec<(String, String)> =
+                    parts.filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+                let step = &text[step_start..at];
+                let Some(answer) = lab_answer(job, &typed) else {
+                    wrong.push(format!("{lesson}: no job `{job}`"));
+                    continue;
+                };
+                checked += 1;
+                for quote in quotes_in(step) {
+                    let quote = quote.trim_end_matches(['.', ',', ':', ';']).trim_end_matches('…').trim();
+                    if !SERVER_WORDS.contains(&quote) && !answer.contains(quote) {
+                        let first = step.lines().next().unwrap_or_default();
+                        wrong.push(format!("{lesson}, step \"{first}\": the lab does not say \"{quote}\""));
+                    }
+                }
+            }
+            at += line.len();
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "lab steps the lab no longer bears out (try them on the simulated machine, then mend the lesson):\n{}",
+        wrong.join("\n")
+    );
+    assert!(checked >= LAB_STEPS_CHECKED_LEAST, "{checked} lab steps are marked; at least {LAB_STEPS_CHECKED_LEAST} were");
+}
