@@ -593,6 +593,11 @@
   /* A finger's room: every control in the bar at least 44 px tall. */
   .skin-dark-bar header.top nav.tools a { display: inline-flex; align-items: center; justify-content: center; min-block-size: 44px; min-inline-size: 44px; }
   .skin-dark-bar header.top select, .skin-dark-bar header.top button, .skin-dark-bar header.top nav.menu summary, .skin-dark-bar header.top nav.menu ul.after a { min-block-size: 44px; }
+  /* A finger's room for what a finger presses alone on the page (UI-24,
+     WCAG 2.5.8): chips, folds, parts and sub-tabs 44 px tall, a "?" 24 px. */
+  .skin-dark-bar main .row > a, .skin-dark-bar main .card > a, .skin-dark-bar main .help-head a, .skin-dark-bar nav.menu ul.parts a, .skin-dark-bar .subtabs > li > a { display: flex; align-items: center; min-block-size: 44px; }
+  .skin-dark-bar main details > summary { min-block-size: 44px; padding-block: 12px; box-sizing: border-box; }
+  .skin-dark-bar main details.help > summary { width: 24px; height: 24px; min-block-size: 0; padding: 0; box-sizing: border-box; line-height: 22px; text-align: center; }
   .skin-dark-bar header.top > nav.menu { order: 5; flex: 1 0 100%; border-top: 1px solid rgba(255, 255, 255, 0.07); }
   .skin-dark-bar nav.menu details { position: static; }
   .skin-dark-bar nav.menu details > ul {

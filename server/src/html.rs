@@ -2289,6 +2289,28 @@ mod tests {
         }
     }
 
+    /// UI-24 (WCAG 2.5.8): on a phone a skin's content controls a finger
+    /// presses alone, "On this page" chips, folds, the parts and sub-tabs,
+    /// a card's own links, are 44 px tall, and a "?" note is 24 by 24.
+    #[test]
+    fn a_skins_content_controls_fit_a_finger_on_a_phone() {
+        for skin in [Skin::BlueTabs, Skin::DarkBar] {
+            let class = skin.class();
+            let narrow = skin.css().split("@media (max-width: 720px) {").nth(1).unwrap_or("");
+            for rule in [
+                format!(
+                    ".{class} main .row > a, .{class} main .card > a, .{class} main .help-head a, .{class} nav.menu ul.parts a, .{class} .subtabs > li > a {{ display: flex; align-items: center; min-block-size: 44px; }}"
+                ),
+                format!(".{class} main details > summary {{ min-block-size: 44px; padding-block: 12px; box-sizing: border-box; }}"),
+                format!(
+                    ".{class} main details.help > summary {{ width: 24px; height: 24px; min-block-size: 0; padding: 0; box-sizing: border-box; line-height: 22px; text-align: center; }}"
+                ),
+            ] {
+                assert!(narrow.contains(&rule), "{rule}");
+            }
+        }
+    }
+
     /// UI-8: on a phone every control in a skin's bar is at least 44 px
     /// tall (the desk look stays as it is).
     #[test]
