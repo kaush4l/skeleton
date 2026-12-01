@@ -1394,7 +1394,7 @@ mod tests {
         let agent = Visitor::Agent { token: "t".into(), scope: Scope::Apply };
         let most = 64 * 1024;
         assert_eq!(body_most_for(&owner, &Method::POST, crate::dropin::PATH, most), IMPORT_MOST);
-        assert!(IMPORT_MOST > 1024 * 1024, "a 1 MiB nvram with its form");
+        const { assert!(IMPORT_MOST > 1024 * 1024, "a 1 MiB nvram with its form") };
         assert_eq!(body_most_for(&Visitor::Public, &Method::POST, crate::dropin::PATH, most), most, "not before a login");
         assert_eq!(body_most_for(&agent, &Method::POST, crate::dropin::PATH, most), most);
         assert_eq!(body_most_for(&owner, &Method::POST, "/c/system", most), most);
