@@ -121,6 +121,12 @@ const MESH_VPN: &str = "tailscale0";
 /// `programs/nft.rs`.
 const DOORS_FILE: &str = nft::DOORS.file;
 
+/// How the gatekeeper names a door the owner opened on the router itself
+/// (`gatekeeper/nftables.rs`, the `input` chain): read from the running
+/// rules, a machine fact (A23), to know whether anything on the router can
+/// answer the IPv6 record (round-5 NET-23).
+const ROUTER_DOOR: &str = "a door you opened";
+
 pub const WAY: WayAbout = WayAbout {
     job: "hosting",
     id: "nm-dnsmasq-curl",
@@ -136,6 +142,7 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: NAME_LOOKUP_HOSTS },
         Allow::File { path: NAME_LOOKUP_DROP_IN },
         Allow::File { path: DOORS_FILE },
+        nft::READ_RULESET,
         Allow::File { path: ANSWER },
         Allow::File { path: ANSWER6 },
         Allow::Program { program: "stat", args: &["--format=%Y", ANSWER] },
@@ -210,6 +217,9 @@ pub struct Facts {
     /// The two curl files as they are, the IPv4 request's then the IPv6's.
     pub configs: [Option<String>; 2],
     pub domain: Option<DomainName>,
+    /// The doors the owner opened on the router itself, while wick's guard
+    /// runs (`None`: it does not, so nothing of wick's turns knocks away).
+    pub router_doors: Option<usize>,
 }
 
 impl Way<Hosting> for NmDnsmasqCurl {
@@ -227,7 +237,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
                 .into_iter()
                 .chain([crate::net::ADMIN_NAMES_FILE])
                 .map(Look::file)
-                .chain([ip::routes_v4(), stat::modified(ANSWER), stat::modified(ANSWER6), date::utc_now()]),
+                .chain([ip::routes_v4(), nft::ruleset(), stat::modified(ANSWER), stat::modified(ANSWER6), date::utc_now()]),
         );
         looks
     }
@@ -265,7 +275,12 @@ impl Way<Hosting> for NmDnsmasqCurl {
         seen.admin_names = crate::net::admin_names(answers.text(&Look::file(crate::net::ADMIN_NAMES_FILE)));
         seen.answers = provider_answers(answers);
         uplink(answers, &mut seen);
-        (seen, Facts { home, hosts, configs, domain })
+        let router_doors = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok()).and_then(|rules| {
+            let doors = rules.rules_of("inet", crate::firewall::GUARD_TABLE).filter(|r| r.chain == "input");
+            let opened = doors.filter(|r| r.comment.as_deref().is_some_and(|c| c.starts_with(ROUTER_DOOR))).count();
+            crate::firewall::guards_inbound(&rules).then_some(opened)
+        });
+        (seen, Facts { home, hosts, configs, domain, router_doors })
     }
 
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
@@ -281,7 +296,14 @@ impl Way<Hosting> for NmDnsmasqCurl {
     }
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
-        let mut problems = stop_problems(new, seen, facts);
+        let mut problems = Vec::new();
+        if new.ipv6_record && facts.router_doors == Some(0) {
+            problems.push(Problem::about(
+                "ipv6_record",
+                "The IPv6 record is the router's own IPv6 address, and the gatekeeper opens no door on the router, so nothing would answer there: home services are reached through IPv4 doors, and an IPv6 address does not pass through the router to a device. Leave the IPv6 record off, or open a door on the router (Gatekeeper, Doors open to the internet) for a service the router itself runs.",
+            ));
+        }
+        problems.extend(stop_problems(new, seen, facts));
         if !new.services.is_empty() {
             problems.extend(facts.home.problem().map(Problem::general));
         }
@@ -675,6 +697,40 @@ mod tests {
         assert!(all.contains("url = \"https://update6.dedyn.io/?hostname=myhome.dedyn.io&myipv4=preserve\""), "{all}");
         assert!(all.contains("curl --disable --config /etc/wick-hosting/ddns6.curl --proto =https --tlsv1.2 --ipv6 "), "{all}");
         assert!(!all.contains(TOKEN));
+    }
+
+    /// The running rules with wick's guard on, its input chain holding these
+    /// rules (by comment).
+    fn guarded_with(comments: &[&str]) -> Answer {
+        let chain = |hook: &str| {
+            format!(
+                r#"{{"chain": {{"family": "inet", "table": "wick_gatekeeper", "name": "{hook}", "type": "filter", "hook": "{hook}", "prio": 0, "policy": "drop"}}}}"#
+            )
+        };
+        let mut items = vec![r#"{"table": {"family": "inet", "name": "wick_gatekeeper"}}"#.to_string(), chain("input"), chain("forward")];
+        for comment in comments {
+            items.push(format!(
+                r#"{{"rule": {{"family": "inet", "table": "wick_gatekeeper", "chain": "input", "expr": [{{"accept": null}}], "comment": "{comment}"}}}}"#
+            ));
+        }
+        Answer::Text(format!(r#"{{"nftables": [{}]}}"#, items.join(",")))
+    }
+
+    /// NET-23: the IPv6 record is the router's own address. Behind wick's
+    /// guard with no door opened on the router, nothing answers there over
+    /// IPv6 (home services are reached through IPv4 doors), so the record
+    /// is refused with the reason; with a door on the router it is sent.
+    #[test]
+    fn an_ipv6_record_is_refused_while_the_guard_opens_no_door_on_the_router() {
+        let typed = [("provider", "desec"), ("public_name", "myhome.dedyn.io"), ("token", TOKEN), ("ipv6_record", "on")];
+        let closed = propose(&on(&Simulated::new(), &[(nft::ruleset(), guarded_with(&["strangers: closed"]))]), &typed);
+        let says: Vec<&str> = closed.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().any(|s| s.contains("router's own IPv6 address") && s.contains("no door")), "{says:?}");
+        let open = [(nft::ruleset(), guarded_with(&["a door you opened: tcp 443", "strangers: closed"]))];
+        let proposal = propose(&on(&Simulated::new(), &open), &typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let v4_only = propose(&on(&Simulated::new(), &[(nft::ruleset(), guarded_with(&[]))]), &typed[..3]);
+        assert!(v4_only.is_ready(), "the IPv4 record needs no door on the router: {:?}", v4_only.problems());
     }
 
     #[test]

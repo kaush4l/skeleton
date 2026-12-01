@@ -194,6 +194,14 @@ so the address is never written into the request and a schedule can repeat
 it. Not offered with DuckDNS (see the providers above). Default: off.
 Expert note: AAAA record, from a second update request over IPv6.
 
+The record is the router's own address, not a home device's: IPv4 doors
+lead through the router to a device (NAT), but nothing leads an IPv6
+connection on to a device's address. So it helps only a service the router
+itself runs. While the gatekeeper is on and opens no door on the router
+("Doors open to the internet"), the record is refused with that reason:
+nothing would answer there, and clients that try IPv6 first would find the
+name worse than with no IPv6 record at all.
+
 ### Provider token
 
 The token the provider gave you: 8 to 128 letters, digits, `-`, `.`, `_` or
