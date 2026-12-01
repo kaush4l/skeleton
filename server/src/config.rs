@@ -178,7 +178,7 @@ pub const CONNECTIONS_PER_ADDRESS: Parameter = Parameter {
 pub const CONNECTIONS_KEPT_FREE: Parameter = Parameter {
     key: "connections_kept_free",
     label: "Connections kept for newcomers",
-    help: "The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages.",
+    help: "The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages. It must leave at least two places under Most connections at once; wickd does not start otherwise.",
     unit: "connections",
     default: 4,
     min: 1,
@@ -701,6 +701,9 @@ impl Config {
         if let Some(problem) = config.tuning.check(PARAMETERS).first() {
             return Err(format!("{}: {}", path.display(), problem.says));
         }
+        if let Some(problem) = places_problem(&config.tuning) {
+            return Err(format!("{}: {problem}", path.display()));
+        }
         for (index, token) in config.mcp_tokens.iter().enumerate() {
             if let Some(problem) = token_name_problem(&token.name) {
                 return Err(format!("{}: mcp_tokens: {problem}", path.display()));
@@ -715,6 +718,22 @@ impl Config {
     pub fn get(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
     }
+}
+
+/// Why two connection settings cannot go together, if they cannot (BB-20):
+/// the places kept for newcomers must leave at least two for an address
+/// that already holds a connection (a browser opens one for the page and
+/// one for its stylesheet).
+fn places_problem(tuning: &Tuning) -> Option<String> {
+    let (most, free) = (tuning.get(&MOST_CONNECTIONS), tuning.get(&CONNECTIONS_KEPT_FREE));
+    (free > most - 2).then(|| {
+        format!(
+            "{} (connections_kept_free) is {free} and {} (most_connections) is {most}: at least two places must be left for an address that already holds a connection. Make connections_kept_free at most {}.",
+            CONNECTIONS_KEPT_FREE.label,
+            MOST_CONNECTIONS.label,
+            most - 2
+        )
+    })
 }
 
 /// Move each known tuning key found at the top of `wickd.json` under
@@ -798,6 +817,24 @@ mod tests {
         assert!(write_private(&dir.join("wickd.json"), &format!("{{{advice}}}")).is_ok());
         let loaded = Config::load(&dir);
         assert!(loaded.as_ref().is_ok_and(|c| c.get(&MOST_TOKENS) == 12), "{says}: {:?}", loaded.err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BB-20: places kept for newcomers must leave at least one more for an
+    /// address that holds a connection: the pair is refused, naming both.
+    #[test]
+    fn places_kept_free_at_or_above_most_connections_less_one_are_refused_naming_both() {
+        let dir = folder("kept-free");
+        for (most, free, ok) in [(8, 8, false), (8, 7, false), (8, 64, false), (8, 6, true), (256, 4, true)] {
+            assert!(set_key(&dir, "tuning", serde_json::json!({ "most_connections": most, "connections_kept_free": free })).is_ok());
+            match Config::load(&dir) {
+                Ok(_) => assert!(ok, "{most} and {free} were taken"),
+                Err(said) => {
+                    assert!(!ok, "{most} and {free}: {said}");
+                    assert!(said.contains("connections_kept_free") && said.contains("most_connections"), "{said}");
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
