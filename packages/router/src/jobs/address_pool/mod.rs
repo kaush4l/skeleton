@@ -390,10 +390,6 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![Node::card(now), Node::card(fixed)])
 }
 
-/// Still here only for name lookup, which reads the router's names through
-/// this job (CD-03); the one reader is `programs::hostname`.
-pub use crate::programs::hostname::router_names;
-
 /// The concept: this job with its ways, best first.
 pub fn concept() -> crate::concept::Concept {
     crate::concept::Concept::new(AddressPool).way(nm_shared::NmShared).way(dnsmasq::Dnsmasq).build()

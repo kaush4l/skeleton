@@ -296,10 +296,6 @@ impl Way<Uplink> for Cable {
     }
 }
 
-/// Still here only for load balancing, which checks profile names through
-/// this way (CD-03); the one check is `programs::nmcli::is_safe_profile_name`.
-pub(crate) use crate::programs::nmcli::is_safe_profile_name as wifi_safe_name;
-
 #[cfg(test)]
 mod tests {
     use super::*;

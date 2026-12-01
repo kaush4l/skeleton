@@ -528,16 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn name_lookups_files_and_domain_are_the_ones_named_here() {
-        // Name lookup still keeps its own copies (CD-03); until it uses
-        // these, this test ties them together, so hosting never reads a
-        // file name lookup stopped writing.
-        assert_eq!(crate::jobs::name_lookup::HOSTS_FILE, NAME_LOOKUP_HOSTS);
-        assert_eq!(crate::jobs::name_lookup::DROP_IN, NAME_LOOKUP_DROP_IN);
-        assert_eq!(crate::jobs::name_lookup::HOME_ARPA, HOME_ARPA);
-    }
-
-    #[test]
     fn a_fixed_address_line_reads_back_and_refuses_group_macs() {
         let mac = Mac::parse("02:00:00:00:00:0d").unwrap_or_else(|e| panic!("{e}"));
         let name = HostName::parse("pixel-9").ok();

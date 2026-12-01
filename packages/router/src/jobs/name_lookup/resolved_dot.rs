@@ -39,7 +39,7 @@
 //! What Apply does: write resolved's drop-in and restart systemd-resolved
 //! (high impact: every lookup on the router and at home stops for a moment,
 //! and a wrong server breaks them all); then the dnsmasq part, as the plain
-//! way does it ([`super::dnsmasq_steps`]); and, when it is not there yet,
+//! way does it ([`super::dnsmasq_common::dnsmasq_steps`]); and, when it is not there yet,
 //! write the time servers' drop-in and restart systemd-timesyncd (low
 //! impact: the clock keeps running). Undo puts the old files back and
 //! restarts again.
@@ -50,10 +50,16 @@
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{DnsmasqFacts, Forward, NameLookup, Seen, Server, Settings};
+use super::dnsmasq_common::{self as common, DnsmasqFacts};
+use super::{NameLookup, Seen, Server, Settings};
 use crate::net::DomainName;
 use crate::programs::dnsmasq;
 use crate::programs::{hostapd, ip, iw, nmcli, resolvectl, timedatectl};
+
+/// Where this way's dnsmasq sends what it cannot answer: no lines of its
+/// own, so dnsmasq asks the router's resolver (`/etc/resolv.conf`, the stub
+/// on 127.0.0.53), which asks the servers over TLS.
+const ASK_THE_RESOLVER: &[String] = &[];
 
 /// resolved's drop-in folder, read when systemd-resolved starts.
 const RESOLVED_FILE: &str = "/etc/systemd/resolved.conf.d/wick.conf";
@@ -84,7 +90,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_DROP_IN,
         resolvectl::READ_STATUS,
         timedatectl::READ_SHOW,
-        Allow::File { path: "/etc/hostname" },
+        crate::programs::hostname::READ,
         Allow::File { path: crate::net::ADMIN_NAMES_FILE },
     ],
     changes: &[
@@ -172,13 +178,13 @@ impl Way<NameLookup> for ResolvedDot {
     }
 
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        let mut looks = super::dnsmasq_looks(own.profile());
+        let mut looks = common::dnsmasq_looks(own.profile());
         looks.extend([Look::file(RESOLVED_FILE), Look::file(TIME_FILE), timedatectl::show()]);
         looks
     }
 
     fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
-        let (mut seen, dnsmasq) = super::see_dnsmasq(answers, own.profile());
+        let (mut seen, dnsmasq) = common::see_dnsmasq(answers, own.profile());
         seen.source = format!("NetworkManager profile {}, wick's dnsmasq and resolved files, resolvectl and timedatectl", own.profile());
         let resolved_file = match answers.get(&Look::file(RESOLVED_FILE)) {
             Some(Answer::Text(text)) => Some(text.clone()),
@@ -252,7 +258,7 @@ impl Way<NameLookup> for ResolvedDot {
                     .notice("Name lookups stop for a second or two while the resolver restarts."),
             );
         }
-        steps.extend(super::dnsmasq_steps(new, Forward::ToResolver, &facts.dnsmasq));
+        steps.extend(common::dnsmasq_steps(new, ASK_THE_RESOLVER, &facts.dnsmasq));
         let time = time_text();
         if facts.time_file.as_deref() != Some(time.as_str()) {
             let restart = || Command::program("systemctl", &["restart", "systemd-timesyncd.service"]);
@@ -344,7 +350,7 @@ mod tests {
             Look::File { path } if path == TIME_FILE && time_file => Answer::Text(time_text()),
             Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
             Look::File { path } if path == super::super::DROP_IN => {
-                Answer::Text(super::super::drop_in_text(&Settings::default(), Forward::ToResolver))
+                Answer::Text(super::super::dnsmasq_common::drop_in_text(&Settings::default(), ASK_THE_RESOLVER))
             }
             _ if look == &timedatectl::show() => Answer::Text(format!("Timezone=Etc/UTC\nNTP=yes\nNTPSynchronized={clock}\n")),
             // resolved with this drop-in says so in its status.

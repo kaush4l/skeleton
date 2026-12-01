@@ -32,7 +32,8 @@
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
-use super::{Forward, NameLookup, Seen, Settings};
+use super::dnsmasq_common::{self as common, DnsmasqFacts};
+use super::{NameLookup, Seen, Settings};
 use crate::programs::dnsmasq;
 use crate::programs::{hostapd, ip, iw, nmcli, resolvectl};
 
@@ -47,7 +48,7 @@ pub const WAY: WayAbout = WayAbout {
         iw::READ_DEVICES,
         dnsmasq::READ_DROP_IN,
         resolvectl::READ_STATUS,
-        Allow::File { path: "/etc/hostname" },
+        crate::programs::hostname::READ,
         Allow::File { path: crate::net::ADMIN_NAMES_FILE },
     ],
     changes: &[
@@ -97,40 +98,55 @@ impl Own {
     }
 }
 
+/// Where this way sends what dnsmasq cannot answer itself: the servers in
+/// the settings, as plain DNS (`no-resolv`, then one `server=` line each);
+/// with none, nothing, so dnsmasq asks the router's own resolver as
+/// `/etc/resolv.conf` says.
+pub fn plain_servers(s: &Settings) -> Vec<String> {
+    if s.servers.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec!["no-resolv".to_string()];
+    lines.extend(s.servers.iter().map(|server| format!("server={}", server.address)));
+    lines
+}
+
 impl Way<NameLookup> for Upstream {
     type Own = Own;
-    type Facts = super::DnsmasqFacts;
+    type Facts = DnsmasqFacts;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &super::DnsmasqFacts) -> Vec<Look> {
-        super::dnsmasq_looks(own.profile())
+    fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &DnsmasqFacts) -> Vec<Look> {
+        common::dnsmasq_looks(own.profile())
     }
 
-    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, super::DnsmasqFacts) {
-        let (mut seen, facts) = super::see_dnsmasq(answers, own.profile());
+    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, DnsmasqFacts) {
+        let (mut seen, facts) = common::see_dnsmasq(answers, own.profile());
         seen.source = format!("NetworkManager profile {}, wick's dnsmasq files and resolvectl", own.profile());
         (seen, facts)
     }
 
-    /// In use when NetworkManager runs the home network's dnsmasq and the
-    /// router's resolver does not encrypt (that is the other way).
-    fn in_use(&self, seen: &Seen, facts: &super::DnsmasqFacts) -> bool {
-        facts.home.shared && !seen.encrypted
+    /// In use when wick's name-lookup drop-in is there and forwards to the
+    /// plain servers this way wrote (`server=` lines): what its own file
+    /// shows, never "the other way is not running" (CD-04). With no servers
+    /// written, no way claims the job and the first that can run is used.
+    fn in_use(&self, _seen: &Seen, facts: &DnsmasqFacts) -> bool {
+        facts.drop_in.as_deref().is_some_and(|text| text.lines().any(|line| line.starts_with("server=")))
     }
 
-    fn adopt(&self, seen: &Seen, _facts: &super::DnsmasqFacts) -> (Settings, Own) {
+    fn adopt(&self, seen: &Seen, _facts: &DnsmasqFacts) -> (Settings, Own) {
         (seen.written.clone().unwrap_or_default(), Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
 
-    fn check(&self, _old: &Settings, _new: &Settings, _own: &Own, _seen: &Seen, facts: &super::DnsmasqFacts) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, _new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Vec<Problem> {
         facts.home.problem().map(Problem::general).into_iter().collect()
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &super::DnsmasqFacts) -> Plan {
-        Plan::new(super::dnsmasq_steps(new, Forward::ToServers, facts))
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Plan {
+        Plan::new(common::dnsmasq_steps(new, &plain_servers(new), facts))
     }
 }
 
@@ -141,6 +157,24 @@ mod tests {
     use crate::machine::Machine;
     use crate::simulated::Simulated;
     use wick_core::{Answer, Command, Impact, Proposal};
+
+    /// CD-04: the plain way claims the job only for what its own file
+    /// shows (its drop-in forwards to servers it wrote), so the
+    /// DNS-over-TLS way, or a third, never has to be "not running" for it.
+    #[test]
+    fn the_plain_way_says_it_runs_only_when_its_own_drop_in_names_servers() {
+        let seen = Seen::default();
+        let with = |drop_in: Option<&str>| DnsmasqFacts { drop_in: drop_in.map(str::to_string), ..DnsmasqFacts::default() };
+        assert!(!Upstream.in_use(&seen, &with(None)), "no drop-in of wick's");
+        assert!(!Upstream.in_use(&seen, &with(Some("domain-needed\nlocal=/home.arpa/\n"))), "a drop-in that forwards nowhere of its own");
+        assert!(Upstream.in_use(&seen, &with(Some("domain-needed\nno-resolv\nserver=9.9.9.9\n"))));
+        let s = Settings {
+            servers: vec![super::super::Server { address: "9.9.9.9".parse().unwrap_or(std::net::IpAddr::from([9, 9, 9, 9])), name: None }],
+            ..Settings::default()
+        };
+        assert_eq!(plain_servers(&s), ["no-resolv", "server=9.9.9.9"]);
+        assert!(plain_servers(&Settings::default()).is_empty(), "no servers: dnsmasq asks the router's resolver");
+    }
 
     fn adopted() -> Concept {
         let board = Simulated::new();

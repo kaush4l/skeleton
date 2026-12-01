@@ -175,7 +175,7 @@ impl Way<LoadBalancing> for RouteMetric {
         let defaults: Vec<&ip::Route> = routes.iter().filter(|r| r.is_internet_road()).collect();
         for device in candidates(&devices) {
             let road = defaults.iter().find(|r| r.dev.as_deref() == Some(device.interface.as_str()) && r.nexthops.is_empty());
-            if let Some(profile) = device.profile.clone().filter(|p| crate::jobs::uplink::cable::wifi_safe_name(p)) {
+            if let Some(profile) = device.profile.clone().filter(|p| crate::programs::nmcli::is_safe_profile_name(p)) {
                 facts.profiles.insert(device.interface.clone(), profile);
             }
             if device.state == "connected" {
