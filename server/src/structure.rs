@@ -1347,7 +1347,8 @@ pub fn starts_a_program(lines: &[&str], line: usize) -> bool {
 /// One finding of rule 9 for a file, unless the file is on its list.
 fn lines_finding(source: &Source, lines: &[usize], name: &str, allowed: &[(&str, &str)]) -> Option<Finding> {
     let first = *lines.first()?;
-    if lines.len() <= COMMANDS_RUN_OUTSIDE_THE_APPLIER || allowed.iter().any(|(file, _)| *file == source.path) {
+    let over = lines.len() > COMMANDS_RUN_OUTSIDE_THE_APPLIER;
+    if !over || allowed.iter().any(|(file, _)| *file == source.path) {
         return None;
     }
     Some(Finding {
