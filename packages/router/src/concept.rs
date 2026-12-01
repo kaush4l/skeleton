@@ -185,6 +185,12 @@ impl Concept {
         self.held.look(answer)
     }
 
+    /// What the owner still has to do, in the job's words, after its last
+    /// look ([`wick_core::Job::next_step`], K-71).
+    pub fn next_step(&self) -> Option<String> {
+        self.held.next_step()
+    }
+
     /// The facts part of the page, after the way's note, if there is one,
     /// and the numbers the job measures ([`Concept::metrics`]), if it
     /// measures any.
@@ -254,6 +260,7 @@ trait Held: Send + Sync {
     fn way_note(&self) -> Option<String>;
     fn probe(&mut self, has: &dyn Fn(&Thing) -> bool);
     fn look(&mut self, answer: &mut Ask) -> Answers;
+    fn next_step(&self) -> Option<String>;
     fn page(&self) -> Node<Action>;
     fn fields(&self) -> Vec<Field>;
     fn propose(&self, typed: &[(String, String)]) -> Proposal;
@@ -303,6 +310,9 @@ trait HeldWay<J: Job>: Send + Sync {
     fn seen_beside(&self) -> Option<&J::Seen>;
     /// This way's own fields as it would start (adopted from its look beside).
     fn fields_beside(&self) -> Vec<Field>;
+    /// This way's own checks of values typed for it while it is not in use
+    /// (black-box M1, BB-16): the problems with the settings typed here.
+    fn shapes_beside(&self, settings: &J::Settings, changes: &Changes, typed: &[String]) -> Vec<Problem>;
     /// The steps that take this way's work off the machine ([`Way::stop`]).
     fn stop(&self, settings: &J::Settings, seen: &J::Seen) -> Vec<Step>;
     /// Take the job over: this way's own settings adopted from its look
@@ -503,6 +513,19 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
             return Vec::new();
         }
         self.adopted_beside().map(|own| self.fields_for(&own)).unwrap_or_default()
+    }
+
+    fn shapes_beside(&self, settings: &J::Settings, changes: &Changes, typed: &[String]) -> Vec<Problem> {
+        if !W::HANDOVER {
+            return Vec::new();
+        }
+        let unseen = J::Seen::default();
+        let seen = self.beside.as_ref().unwrap_or(&unseen);
+        let own = self.adopted_beside().unwrap_or_default();
+        // Only what is about a value typed here: the way's other checks (a
+        // device it would need) are for a handover, not for a save.
+        let about_typed = |p: &Problem| p.setting.as_ref().is_some_and(|s| typed.contains(s));
+        self.taken(own, settings, settings, seen, changes).err().unwrap_or_default().into_iter().filter(about_typed).collect()
     }
 
     fn stop(&self, settings: &J::Settings, seen: &J::Seen) -> Vec<Step> {
@@ -725,6 +748,25 @@ impl<J: Job> Holding<J> {
         fields
     }
 
+    /// Each way beside checks the values typed for its own fields, as it
+    /// would if it were in use (BB-16).
+    fn shapes_beside(&self, typed: &[(String, String)]) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for way in self.handover_targets().into_iter().filter_map(|i| self.ways.get(i)) {
+            let fields = way.fields_beside();
+            let mine: Vec<(String, String)> = typed.iter().filter(|(k, _)| fields.iter().any(|f| &f.key == k)).cloned().collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let keys: Vec<String> = mine.iter().map(|(k, _)| k.clone()).collect();
+            match Changes::check(&mine, &fields) {
+                Ok(changes) => problems.extend(way.shapes_beside(&self.settings, &changes, &keys)),
+                Err(more) => problems.extend(more),
+            }
+        }
+        problems
+    }
+
     /// The ways the active one cannot hand the job to, though they could
     /// run here, each with the sentence that says why.
     fn not_offered_notes(&self) -> Vec<String> {
@@ -893,6 +935,10 @@ impl<J: Job> Held for Holding<J> {
         answers
     }
 
+    fn next_step(&self) -> Option<String> {
+        self.job.next_step(&self.settings, &self.seen)
+    }
+
     fn page(&self) -> Node<Action> {
         let mut parts = Vec::new();
         if let Some(note) = self.way_note() {
@@ -983,6 +1029,10 @@ impl<J: Job> Held for Holding<J> {
                 let changed = |(key, value): &&(String, String)| beside.iter().any(|f| &f.key == key && &f.value != value);
                 let typed_beside: Vec<(String, String)> = typed.iter().filter(changed).cloned().collect();
                 if let Err(problems) = Changes::check(&typed_beside, &beside) {
+                    return Proposal::new(String::new(), problems, Plan::empty());
+                }
+                let problems = self.shapes_beside(&typed_beside);
+                if !problems.is_empty() {
                     return Proposal::new(String::new(), problems, Plan::empty());
                 }
                 let beside: Vec<String> = beside.into_iter().map(|f| f.key).collect();

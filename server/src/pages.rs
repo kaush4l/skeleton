@@ -305,7 +305,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         for waiting in life.waiting_for_owner() {
             banners.push(approval_banner(&waiting.id, title_of(&waiting.job), &asker(waiting.by)));
         }
-        if let Some(note) = life.schedule_note() {
+        if let Some(note) = life.standing().note() {
             banners.push(Node::card(vec![Node::row(vec![
                 Node::badge("a schedule did not run", Status::Warning),
                 Node::body(note.to_string()),
@@ -782,9 +782,9 @@ fn wickds_own_card(
                 .filter(|l| l.contains("schedule"))
                 .map(|l| system::change_line(&l))
                 .collect();
-            let card = schedule::status(life.approvals(), &recent, life.schedule_note());
+            let card = schedule::status(life.standing(), &recent);
             if seen {
-                life.clear_schedule_note();
+                life.standing_mut().clear_note();
             }
             Some(card)
         }

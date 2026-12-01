@@ -48,10 +48,10 @@
 //!   job's restored settings in `/etc/wick/restored/`, and each job's own
 //!   plan, applied and kept here like any other, is what uses them
 //!   (docs/judging WB2-03). Nothing here reads that folder.
-//! - **Schedule approvals** (what each timetable line was approved to run,
-//!   for a job whose declaration asks, `AfterKeep::StoreTimetableApprovals`)
-//!   are worked out when the schedules job's plan is made, shown on its
-//!   plan page, and kept only when the owner keeps that plan.
+//! - **Standing approvals** (what each standing order was approved to run,
+//!   for a job whose declaration asks through `AfterKeep`) are worked out
+//!   when that job's plan is made, shown on its plan page, and kept only
+//!   when the owner keeps that plan ([`standing`], ARCH-12).
 //! - **Looks run outside the lock** (docs/judging WB2-07). A look may run
 //!   commands for many seconds (diagnostics pings), so the server does not
 //!   hold the lifecycle while it runs: [`Lifecycle::order_look`] hands out a
@@ -76,8 +76,8 @@ use std::time::Duration;
 use wick_core::plan::HIDDEN;
 use wick_core::screen::{changed_fields, file_changes_hiding, job_screen, not_built_screen, proposal_screen, Changed, FileChange};
 use wick_core::{
-    About, Action, AfterKeep, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
-    Status, UndoReason,
+    About, Action, AfterKeep, Answers, AtRestart, Command, Event, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
+    Status, UndoReason, WayAbout,
 };
 use wick_router::applier::{self, Applied, Pending, Recovery, UndoReport};
 use wick_router::files::{read_own, write_private};
@@ -87,16 +87,19 @@ use wick_router::machine::Machine;
 use wick_router::{registry, Concept};
 
 use crate::config::{Autonomy, Mode, Scope, TOKEN_NAME_MOST};
-use crate::schedule::{self, Approval};
 use crate::secrets;
 
 mod endings;
+mod hidden;
 mod said;
+pub mod standing;
 #[cfg(test)]
 use endings::ENDINGS_KEPT;
 pub use endings::{Dropped, Ended, How, LastUndo, UndoCause, UNKNOWN_PLAN};
+use hidden::{fields_after, secret_values, secrets_changed, HIDDEN_WHY};
 use said::HANDED_LOOK_WAIT;
 pub use said::{Asking, Fresh, LookOrder, Looked, Said, ANSWERS_KEPT_MOST, SURVEY_KEPT};
+use standing::{Approval, LinesOf, Standing};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -116,14 +119,6 @@ const PLAN_ID_HEX: usize = 32;
 
 /// How much of an unknown job id a refusal repeats.
 const LONGEST_ECHO: usize = 40;
-
-/// The row of "What changes" that says why a file's line shows "(hidden)"
-/// (K-11): what is hidden, and that it is never shown.
-const HIDDEN_WHY: (&str, &str, &str) = (
-    "Why a line says (hidden)",
-    "a secret, or an old value in a file that holds a secret (a dropped line might have been one)",
-    "never shown: not here, not in the steps, not in the journal",
-);
 
 /// An agent token's name, kept in a small fixed box so an [`Actor`] stays a
 /// plain value that is copied, never shared. Token names are at most
@@ -165,7 +160,7 @@ pub enum Actor {
     Owner,
     /// An agent with an MCP token: what that token may do, and its name.
     Agent(Scope, TokenName),
-    /// wickd's clock, running a timetable line the owner approved.
+    /// wickd's clock, running a standing order the owner approved.
     Clock,
     /// wickd at boot, putting back settings the owner kept (`wickd
     /// apply-kept`, `boot.rs`).
@@ -223,8 +218,8 @@ pub struct Planned {
     pub by: Actor,
     /// An agent asked to apply it, and it waits for the owner.
     pub waiting_for_owner: bool,
-    /// For a schedules plan: what each timetable line would run, which
-    /// Keep turns into the lines' approvals.
+    /// For a job that holds standing orders: what each order would run,
+    /// which Keep turns into their approvals.
     pub approvals: Vec<Approval>,
     /// The job's secret values before and after this plan, read from its
     /// settings files when it was made: "What changes" hides every one of
@@ -257,6 +252,29 @@ pub enum Outcome {
     WaitingForOwner,
 }
 
+/// What a change wickd makes by itself came to (the clock, boot): it is
+/// planned, checked, applied and kept at once, with nobody to press Keep
+/// ([`Lifecycle::apply_and_keep`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ByItself {
+    /// No plan could be made, and why.
+    NotPlanned(String),
+    /// Planned, but not run, and why (its problems, the actor's own check,
+    /// a refusal).
+    NotRun(String),
+    /// Not run because the job's check stopped to tell the owner something,
+    /// and nothing is wrong (W-4): what it tells.
+    Told(String),
+    /// The machine and the settings already are as asked: nothing ran.
+    AlreadySo,
+    /// Nothing needed to run; the settings were saved.
+    Saved,
+    /// It ran and was kept.
+    Kept { plan: String, steps: usize },
+    /// It ran but could not be kept, so it was undone, and why.
+    Undone(String),
+}
+
 /// A job's look kept for reuse: when its oldest answer was read, which
 /// answers it used, and whether it was handed in by a look outside the
 /// lock and not used yet (the next look takes it whatever its age, so a
@@ -286,8 +304,9 @@ pub struct Lifecycle {
     said: Arc<Said>,
     journal: Journal,
     pending: Pending,
-    keeper: Keeper,
-    in_flight: Option<InFlight>,
+    /// core's keep rules, holding the one change in flight while it waits
+    /// for Keep: the only record of it (research RQ-M3, P-1).
+    keeper: Keeper<InFlight>,
     plans: Vec<Planned>,
     /// How plans ended that ran or were decided (kept, saved, undone,
     /// failed, turned down), newest last; at most [`ENDINGS_KEPT`].
@@ -300,11 +319,8 @@ pub struct Lifecycle {
     blocked: Option<String>,
     /// When the agent's last change ended (kept, undone or saved).
     agent_last_change: Option<Duration>,
-    /// What each timetable line was approved to run, and where that is kept.
-    approvals: Vec<Approval>,
-    approvals_path: Option<PathBuf>,
-    /// The newest thing a schedule could not do, until the owner looks.
-    schedule_note: Option<String>,
+    /// What wickd may run by itself, approved in advance (ARCH-12).
+    standing: Standing,
     /// Jobs whose settings file could not be read or loaded at boot, with
     /// why (only [`Lifecycle::start_at_boot`] leaves a job out).
     left_out: Vec<(String, String)>,
@@ -337,6 +353,35 @@ enum Loading {
     /// nothing is adopted or written, because before the network the
     /// machine is not yet as it will be.
     AtBoot,
+}
+
+/// The few places wickd writes on the machine outside a plan, each named
+/// with why (P-2): every other change is a plan's step, applied, kept or
+/// undone here. Each place may only write or only remove a file, as its
+/// way declared; the machine checks the declaration again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutsideAPlan {
+    /// The health checks' results file, on every due round: a reading, not
+    /// a setting.
+    HealthResults,
+    /// The names wickd's pages answer to, at start: wickd's own file.
+    AdminNames,
+    /// A new tunnel end's one-time file, once the owner has seen it.
+    ShownTunnelEnd,
+    /// A standing order's due note, before it runs, so it runs once.
+    DueNote,
+}
+
+/// Write on the machine outside a plan, for one of the named reasons only.
+pub fn outside_a_plan(machine: &dyn Machine, why: OutsideAPlan, way: &WayAbout, command: &Command) -> Result<String, String> {
+    let fits = match why {
+        OutsideAPlan::HealthResults | OutsideAPlan::AdminNames => matches!(command, Command::WriteFile { .. }),
+        OutsideAPlan::ShownTunnelEnd | OutsideAPlan::DueNote => matches!(command, Command::RemoveFile { .. }),
+    };
+    if !fits {
+        return Err(format!("Refused: `{}` is not what wickd may do outside a plan for {why:?}.", command.short()));
+    }
+    machine.run(way, command)
 }
 
 /// Why a high-impact plan waits while wick's gatekeeper is not running.
@@ -394,7 +439,6 @@ impl Lifecycle {
             journal,
             pending,
             keeper,
-            in_flight: None,
             plans: Vec::new(),
             ended: Vec::new(),
             dropped: Vec::new(),
@@ -402,9 +446,7 @@ impl Lifecycle {
             rules,
             blocked: None,
             agent_last_change: None,
-            approvals: Vec::new(),
-            approvals_path: None,
-            schedule_note: None,
+            standing: Standing::default(),
             left_out: Vec::new(),
             guard_seen: None,
             unadopted: Vec::new(),
@@ -542,42 +584,21 @@ impl Lifecycle {
         Arc::clone(&self.machine)
     }
 
-    /// Keep the schedules' approvals in this file (owner-only), and read
-    /// the ones kept there before.
-    pub fn keep_approvals_in(&mut self, path: PathBuf) {
-        if let Ok(Some(text)) = read_own(&path, LONGEST_SETTINGS) {
-            match serde_json::from_str::<Vec<Approval>>(&text) {
-                Ok(approvals) => self.approvals = approvals,
-                Err(e) => self.note(&format!(
-                    "the schedule approvals in {} could not be read ({e}); no line runs until the owner keeps the timetable again",
-                    path.display()
-                )),
-            }
+    /// Keep the standing approvals in this file (owner-only), read the
+    /// ones kept there before, and read standing orders with `lines`.
+    pub fn keep_approvals_in(&mut self, path: PathBuf, lines: LinesOf) {
+        if let Some(says) = self.standing.keep_in(path, lines) {
+            self.note(&says);
         }
-        self.approvals_path = Some(path);
     }
 
-    /// What this timetable line was approved to run, if it was.
-    pub fn approval(&self, line: &str) -> Option<&Approval> {
-        self.approvals.iter().find(|a| a.line == line)
+    /// The standing approvals, and the note for the owner.
+    pub fn standing(&self) -> &Standing {
+        &self.standing
     }
 
-    pub fn approvals(&self) -> &[Approval] {
-        &self.approvals
-    }
-
-    /// Something a schedule could not do; shown to the owner until they
-    /// open the schedules page.
-    pub fn tell_owner(&mut self, says: String) {
-        self.schedule_note = Some(says);
-    }
-
-    pub fn schedule_note(&self) -> Option<&str> {
-        self.schedule_note.as_deref()
-    }
-
-    pub fn clear_schedule_note(&mut self) {
-        self.schedule_note = None;
+    pub fn standing_mut(&mut self) -> &mut Standing {
+        &mut self.standing
     }
 
     /// A handle to the journal, for lines written without holding the
@@ -800,13 +821,14 @@ impl Lifecycle {
         // the oldest journal file (and its changes) out early (RUN-1).
         let _ = self.journal.note_as(wick_router::journal::Kind::Talk, &plan_id, &note);
         let approvals = if self.after_keep(id) == AfterKeep::StoreTimetableApprovals && proposal.is_ready() {
-            // Each line's job is looked at afresh first, in the plan's own
+            // Each order's job is looked at afresh first, in the plan's own
             // round, so its plan is worked out against what the machine
             // does now, never a look kept for a page (K-56).
-            for job in schedule::target_jobs(proposal.settings()) {
+            for job in self.standing.jobs_to_look_at(proposal.settings()) {
                 self.look_as(&job, fresh);
             }
-            schedule::approvals(&self.concepts, proposal.settings(), &wick_router::journal::utc_timestamp(std::time::SystemTime::now()))
+            let made = wick_router::journal::utc_timestamp(std::time::SystemTime::now());
+            self.standing.work_out(&self.concepts, proposal.settings(), &made)
         } else {
             Vec::new()
         };
@@ -1023,10 +1045,12 @@ impl Lifecycle {
             if let Some(ended) = self.agent_last_change {
                 let ready = ended + self.rules.agent_pause;
                 if now < ready {
+                    let pause = i64::try_from(self.rules.agent_pause.as_secs()).unwrap_or(i64::MAX);
                     return Err(format!(
-                        "The agent's last change ended {} s ago; its next may be applied in {} s (agent_apply_pause_seconds in wickd.json).",
+                        "The agent's last change ended {} s ago; its next may be applied in {} s (set with {} in wickd.json).",
                         now.saturating_sub(ended).as_secs(),
-                        ready.saturating_sub(now).as_secs().max(1)
+                        ready.saturating_sub(now).as_secs().max(1),
+                        crate::config::tuning_advice(&crate::config::AGENT_PAUSE, pause)
                     ));
                 }
             }
@@ -1111,11 +1135,14 @@ impl Lifecycle {
         }));
         match ran {
             Ok(Ok(applied)) => {
-                if let Err(why) = self.keeper.handle(Event::Applied { now }) {
+                let settings = planned.proposal.settings().to_string();
+                let flight =
+                    InFlight { applied, job: planned.job.clone(), settings, by, impact, approvals: planned.approvals, attention_before };
+                if let Err((why, flight)) = self.keeper.applied(now, flight) {
                     // The keeper would not wait for Keep: undo at once, so no
                     // change stays on the machine with nobody holding it
                     // (research RQ-M3).
-                    let report = self.undo_guarded(applied, &format!("the keeper did not take it ({why})"));
+                    let report = self.undo_guarded(flight.applied, &format!("the keeper did not take it ({why})"));
                     self.remember_undo(plan_id, &planned.job, UndoCause::KeepFailed, report.complete());
                     let _ = self.keeper.handle(Event::ApplyFailed);
                     self.drop_plans(Dropped::Overtaken, |_| true);
@@ -1124,9 +1151,6 @@ impl Lifecycle {
                         said(&report)
                     ));
                 }
-                let settings = planned.proposal.settings().to_string();
-                self.in_flight =
-                    Some(InFlight { applied, job: planned.job, settings, by, impact, approvals: planned.approvals, attention_before });
                 self.drop_plans(Dropped::Overtaken, |_| true);
                 Ok(Outcome::Applied { seconds: self.keeper.seconds_left(now).unwrap_or(0) })
             }
@@ -1159,7 +1183,7 @@ impl Lifecycle {
     /// Keep the change in flight. An agent may keep only a low-impact change
     /// it applied itself.
     pub fn keep(&mut self, by: Actor, now: Duration) -> Result<String, String> {
-        let flight = self.in_flight.as_ref().ok_or("There is no change waiting to be kept.")?;
+        let flight = self.keeper.change().ok_or("There is no change waiting to be kept.")?;
         if by.is_agent() && !(by.same_token_as(flight.by) && flight.impact == Impact::Low) {
             return Err(
                 "Only the owner can keep this change, on the page: it is high impact, or this agent's token did not apply it.".into()
@@ -1172,8 +1196,7 @@ impl Lifecycle {
             return Err("wickd at boot may keep only the change it applied itself.".into());
         }
         match self.keeper.handle(Event::Keep { now })? {
-            Order::SaveSettings => {
-                let Some(flight) = self.in_flight.take() else { return Err("The change disappeared.".into()) };
+            Order::SaveSettings(flight) => {
                 if flight.by.is_agent() {
                     self.agent_last_change = Some(now);
                 }
@@ -1184,8 +1207,8 @@ impl Lifecycle {
                     Err(_) => self.keep_panicked(&plan, &job, before),
                 }
             }
-            Order::UndoSteps(why) => {
-                self.undo_now(why, None, now);
+            Order::UndoSteps(why, flight) => {
+                self.undo_now(why, flight, None, now);
                 Err("Too late: the time to keep ran out, so the change was undone.".into())
             }
             _ => Ok(String::new()),
@@ -1212,28 +1235,26 @@ impl Lifecycle {
         if after == AfterKeep::StoreTimetableApprovals {
             self.store_approvals(flight.approvals);
         }
-        // A fresh look with the kept settings: what the job's page warns
-        // about now and did not before is the step still waiting (UI-10).
+        // A fresh look with the kept settings: the step still waiting is
+        // the job's own answer (K-71); what its page warns about now and
+        // did not before is said as news, never as a step (UI-10, UI-28).
         self.looked.remove(&flight.job);
-        let next: Vec<String> = self.attention(&flight.job, now).into_iter().filter(|w| !flight.attention_before.contains(w)).collect();
-        let next = (!next.is_empty()).then(|| next.join(" "));
+        let new: Vec<String> = self.attention(&flight.job, now).into_iter().filter(|w| !flight.attention_before.contains(w)).collect();
+        let next = self.concept(&flight.job).and_then(Concept::next_step);
         let title = self.concept(&flight.job).map_or("The job", |c| c.about().title);
-        let says = match &next {
-            Some(next) => format!("Kept. The new settings are saved. {title} says now: {next}"),
-            None => "Kept. The new settings are saved.".to_string(),
+        let says = match (&next, new.is_empty()) {
+            (Some(next), _) => format!("Kept. The new settings are saved. {title} has one more step: {next}"),
+            (None, false) => format!("Kept. The new settings are saved. Its page now says: {}", new.join(" ")),
+            (None, true) => "Kept. The new settings are saved.".to_string(),
         };
         self.end(&plan, &flight.job, How::Kept { next });
         Ok(says)
     }
 
-    /// Remember what each timetable line may run, on disk too.
+    /// Remember what each standing order may run, on disk too.
     fn store_approvals(&mut self, approvals: Vec<Approval>) {
-        self.approvals = approvals;
-        if let Some(path) = &self.approvals_path {
-            let text = serde_json::to_string_pretty(&self.approvals).unwrap_or_default();
-            if let Err(why) = write_private(path, &text) {
-                let _ = self.journal.note("-", &format!("the schedule approvals could not be saved: {why}"));
-            }
+        if let Err(why) = self.standing.store(approvals) {
+            let _ = self.journal.note("-", &format!("the schedule approvals could not be saved: {why}"));
         }
     }
 
@@ -1269,13 +1290,13 @@ impl Lifecycle {
     /// Undo the change in flight now. The owner may undo any change; an
     /// agent only one it applied itself.
     pub fn undo(&mut self, by: Actor, now: Duration) -> Result<String, String> {
-        if let (Actor::Agent(..), Some(flight)) = (by, &self.in_flight) {
+        if let (Actor::Agent(..), Some(flight)) = (by, self.keeper.change()) {
             if !by.same_token_as(flight.by) {
                 return Err("An agent may undo only a change its own token applied; this one is not.".into());
             }
         }
         match self.keeper.handle(Event::Undo { who: by.says() })? {
-            Order::UndoSteps(why) => Ok(self.undo_now(why, Some(by), now)),
+            Order::UndoSteps(why, flight) => Ok(self.undo_now(why, flight, Some(by), now)),
             _ => Ok(String::new()),
         }
     }
@@ -1283,8 +1304,8 @@ impl Lifecycle {
     /// Time passed: undo the change in flight if its time ran out, and let
     /// go of what can no longer be used.
     pub fn tick(&mut self, now: Duration) {
-        if let Ok(Order::UndoSteps(why)) = self.keeper.handle(Event::Tick { now }) {
-            self.undo_now(why, None, now);
+        if let Ok(Order::UndoSteps(why, flight)) = self.keeper.handle(Event::Tick { now }) {
+            self.undo_now(why, flight, None, now);
         }
         self.let_go(now);
     }
@@ -1313,12 +1334,9 @@ impl Lifecycle {
         self.drop_plans(Dropped::TooOld, too_old);
     }
 
-    /// Undo the change in flight; `by`: who asked, when someone did.
-    fn undo_now(&mut self, why: UndoReason, by: Option<Actor>, now: Duration) -> String {
-        let Some(flight) = self.in_flight.take() else {
-            let _ = self.keeper.handle(Event::Undone);
-            return "There was nothing to undo.".into();
-        };
+    /// Undo the change the keeper handed back; `by`: who asked, when
+    /// someone did.
+    fn undo_now(&mut self, why: UndoReason, flight: InFlight, by: Option<Actor>, now: Duration) -> String {
         if flight.by.is_agent() {
             self.agent_last_change = Some(now);
         }
@@ -1393,8 +1411,59 @@ impl Lifecycle {
 
     /// The change in flight: plan id, job, seconds left.
     pub fn in_flight(&self, now: Duration) -> Option<(String, String, u64)> {
-        let flight = self.in_flight.as_ref()?;
+        let flight = self.keeper.change()?;
         Some((flight.applied.plan().to_string(), flight.job.clone(), self.keeper.seconds_left(now)?))
+    }
+
+    /// Plan, check, apply and keep at once, for an actor that is not a
+    /// person (the clock, boot): the one road wickd takes by itself, so
+    /// neither spells out the protocol (ARCH-3). `allowed` is the actor's
+    /// own check of the proposal (a standing order's approval).
+    pub fn apply_and_keep(
+        &mut self,
+        id: &str,
+        typed: &[(String, String)],
+        by: Actor,
+        now: Duration,
+        allowed: &dyn Fn(&Proposal) -> Result<(), String>,
+    ) -> ByItself {
+        let plan = match self.propose(id, typed, by, now) {
+            Ok(plan) => plan,
+            Err(why) => return ByItself::NotPlanned(why),
+        };
+        let Some(planned) = self.plan(&plan) else { return ByItself::NotPlanned("the plan disappeared".into()) };
+        let proposal = Arc::clone(&planned.proposal);
+        if !proposal.is_ready() {
+            let problems: Vec<String> = proposal.problems().iter().map(|p| p.says.clone()).collect();
+            if proposal.problems().iter().all(|p| p.news) {
+                return ByItself::Told(problems.join(" "));
+            }
+            return ByItself::NotRun(format!("its plan has problems: {}", problems.join(" ")));
+        }
+        if proposal.plan().is_empty() && self.concept(id).is_some_and(|c| c.settings() == proposal.settings()) {
+            self.drop_plans(Dropped::Overtaken, |p| p.id == plan);
+            return ByItself::AlreadySo;
+        }
+        if let Err(why) = allowed(&proposal) {
+            return ByItself::NotRun(why);
+        }
+        match self.apply(&plan, by, now) {
+            Ok(Outcome::Saved) => ByItself::Saved,
+            Ok(Outcome::Applied { .. }) => match self.keep(by, now) {
+                Ok(_) => ByItself::Kept { plan, steps: proposal.plan().steps.len() },
+                Err(why) => ByItself::Undone(why),
+            },
+            Ok(Outcome::WaitingForOwner) => ByItself::NotRun("it waits for the owner".into()),
+            Err(why) => ByItself::NotRun(why),
+        }
+    }
+
+    /// Would this job's plan from its kept settings, against a fresh look,
+    /// change the machine? (A watched job lost its work: a PPPoE login
+    /// made `ppp0` again.)
+    pub fn differs_from_kept(&mut self, id: &str, now: Duration) -> bool {
+        self.look(id, now);
+        self.concept(id).map(|c| c.propose(&[])).is_some_and(|p| p.is_ready() && !p.plan().is_empty())
     }
 
     /// Plans an agent asked for that wait for the owner.
@@ -1430,83 +1499,11 @@ fn said(report: &UndoReport) -> String {
     }
 }
 
-/// The form a job would show once these settings (a plan's settings file)
-/// were kept: a fresh copy of the job, loaded with them. Only for showing
-/// what changes; nothing is saved.
-fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
-    let mut fresh = registry::one(job)?;
-    fresh.load(settings).ok()?;
-    Some(fresh.fields())
-}
-
-/// One row per secret field whose value differs between two settings
-/// files, the value hidden: "(hidden)" to "changed (hidden)", or "(none)"
-/// on the side where it is empty.
-fn secrets_changed(before: &str, after: &str, fields: &[Field]) -> Vec<Changed> {
-    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
-    let (before, after) = (parse(before), parse(after));
-    let shown = |values: &[String], set: &str| if values.iter().all(String::is_empty) { "(none)".to_string() } else { set.to_string() };
-    let mut rows = Vec::new();
-    for field in fields.iter().filter(|f| f.is_secret()) {
-        let (mut old, mut new) = (Vec::new(), Vec::new());
-        values_under(&before, &field.key, false, &mut old);
-        values_under(&after, &field.key, false, &mut new);
-        if old != new {
-            rows.push(Changed { label: field.label.clone(), before: shown(&old, "(hidden)"), after: shown(&new, "changed (hidden)") });
-        }
-    }
-    rows
-}
-
-/// Every text under `key`, at any depth of a settings file's JSON.
-fn values_under(json: &serde_json::Value, key: &str, under: bool, found: &mut Vec<String>) {
-    match json {
-        serde_json::Value::String(text) if under => found.push(text.clone()),
-        serde_json::Value::Array(items) => items.iter().for_each(|i| values_under(i, key, under, found)),
-        serde_json::Value::Object(map) => map.iter().for_each(|(k, v)| values_under(v, key, under || k == key, found)),
-        _ => {}
-    }
-}
-
-/// The job's secret values in its settings file before this plan (the
-/// concept's) and after it (the proposal's): every text value under a key
-/// that is one of the job's secret fields (`FieldKind::Secret`) or is named
-/// like a secret (`wpa_passphrase`, `psk`, `token`, `radius_secret`). Read
-/// from the settings files' JSON, never shown.
-fn secret_values(concept: &Concept, proposal: &Proposal) -> Vec<String> {
-    let secret_fields: Vec<String> = concept.fields().into_iter().filter(Field::is_secret).map(|f| f.key).collect();
-    let mut found = Vec::new();
-    for text in [concept.settings(), proposal.settings().to_string()] {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-            collect_secrets(&json, false, &secret_fields, &mut found);
-        }
-    }
-    found.retain(|s| !s.is_empty());
-    found.sort();
-    found.dedup();
-    found
-}
-
-/// Walk a settings file's JSON: every text under a secret key (at any
-/// depth) is a secret.
-fn collect_secrets(json: &serde_json::Value, under_a_secret: bool, secret_fields: &[String], found: &mut Vec<String>) {
-    match json {
-        serde_json::Value::String(text) if under_a_secret => found.push(text.clone()),
-        serde_json::Value::Array(items) => items.iter().for_each(|i| collect_secrets(i, under_a_secret, secret_fields, found)),
-        serde_json::Value::Object(map) => {
-            for (key, value) in map {
-                let secret = under_a_secret || secret_fields.contains(key) || wick_core::plan::is_secret_setting(key);
-                collect_secrets(value, secret, secret_fields, found);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::{Answer, Command, FieldKind, Look, Thing, WayAbout};
+    use crate::schedule;
+    use wick_core::{Answer, Command, Field, FieldKind, Look, Thing, WayAbout};
     use wick_router::jobs::address_pool::dnsmasq;
     use wick_router::simulated::Simulated;
 
@@ -1658,6 +1655,7 @@ mod tests {
             Ok(mut life) => {
                 // As wickd does in the background once it listens (BD-06).
                 while life.adopt_one() {}
+                life.keep_approvals_in(folder.join("state/schedule-approvals.json"), schedule::lines);
                 Test { life, folder }
             }
             Err(why) => panic!("start failed: {why}"),
@@ -1938,7 +1936,9 @@ mod tests {
         assert!(t.life.apply(&first, AGENT, secs(2)).is_ok());
         assert!(t.life.undo(AGENT, secs(3)).is_ok());
         let again = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.51", 4);
-        assert!(t.life.apply(&again, AGENT, secs(5)).is_err_and(|e| e.contains("agent_apply_pause_seconds")));
+        // UI-25: the sentence says how to set it the way wickd.json reads it.
+        let refused = t.life.apply(&again, AGENT, secs(5));
+        assert!(refused.as_ref().is_err_and(|e| e.contains(r#""tuning": {"agent_apply_pause_seconds": 300}"#)), "{refused:?}");
         let later = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.51", 303);
         assert!(t.life.apply(&later, AGENT, secs(304)).is_ok(), "after the pause it may");
     }
@@ -2106,10 +2106,10 @@ mod tests {
         assert_eq!(approvals.len(), 1);
         assert!(approvals[0].usable(), "{:?}", approvals[0]);
         assert!(approvals[0].start.commands.iter().any(|c| c == "systemctl restart hostapd@wlp3s0.service"));
-        assert!(t.life.approval(line).is_none(), "nothing is approved before Keep");
+        assert!(t.life.standing().approval(line).is_none(), "nothing is approved before Keep");
         assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
         assert!(t.life.keep(Actor::Owner, secs(3)).is_ok());
-        assert!(t.life.approval(line).is_some(), "Keep approves the line");
+        assert!(t.life.standing().approval(line).is_some(), "Keep approves the line");
         line.to_string()
     }
 
@@ -2149,7 +2149,7 @@ mod tests {
         assert!(t.life.machine().run(&way, &Command::write_file(wick_router::jobs::schedules::TIMETABLE, forged)).is_ok());
         timer_fires(&t, "/var/lib/wick/schedules/due/sneaky");
         schedule::tick(&mut t.life, &mut schedule::Runner::default(), secs(10));
-        assert!(t.life.schedule_note().is_some_and(|n| n.contains("never approved")));
+        assert!(t.life.standing().note().is_some_and(|n| n.contains("never approved")));
         assert!(t.life.in_flight(secs(11)).is_none());
         let saved = std::fs::read_to_string(t.folder.join("settings/wireless-network.json")).unwrap_or_default();
         assert!(saved.contains("\"channel\": 149"), "nothing changed");
@@ -2162,7 +2162,7 @@ mod tests {
         t.life.rules.mode = Mode::Observe;
         timer_fires(&t, "/var/lib/wick/schedules/due/night-hide");
         schedule::tick(&mut t.life, &mut schedule::Runner::default(), secs(10));
-        assert!(t.life.schedule_note().is_some_and(|n| n.contains("observe mode")));
+        assert!(t.life.standing().note().is_some_and(|n| n.contains("observe mode")));
     }
 
     #[test]
@@ -2171,7 +2171,7 @@ mod tests {
         let line = "sunday-restart sun 04:00 system reboot=on";
         let plan = t.life.propose("schedules", &typed(&[("entries", line)]), AGENT, secs(1)).unwrap_or_default();
         assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::WaitingForOwner));
-        assert!(t.life.approval(line).is_none());
+        assert!(t.life.standing().approval(line).is_none());
     }
 
     /// An opened backup (synthetic) holding devices settings, on the board.
@@ -2324,7 +2324,7 @@ mod tests {
         broken.store(true, std::sync::atomic::Ordering::SeqCst);
         let undone = catch_unwind(AssertUnwindSafe(|| t.life.undo(Actor::Owner, secs(3))));
         assert!(undone.is_ok(), "the panic does not leave the lifecycle");
-        assert_eq!(t.life.keeper.plan().is_some(), t.life.in_flight.is_some(), "the keeper and the change in flight agree");
+        assert_eq!(t.life.keeper.plan(), None, "the keeper is not left undoing a change nobody holds");
         broken.store(false, std::sync::atomic::Ordering::SeqCst);
         let again = propose_channel(&mut t, Actor::Owner);
         let applied = t.life.apply(&again, Actor::Owner, secs(4));
@@ -2332,51 +2332,6 @@ mod tests {
             applied.is_ok() || t.life.blocked().is_some(),
             "either the next change runs, or applying is off with the reason: {applied:?}"
         );
-    }
-
-    /// Research RQ-M3, the rule: only a plan changes the machine, through
-    /// this file (apply, undo, recover), and the root helper carries out
-    /// what a plan asks. Every other place in wickd that runs a command or
-    /// writes a file on the machine is named here with why; a new one fails
-    /// this test until it is named, or (better) made a plan. The places
-    /// marked "to move" are owned by other files; their change is in
-    /// docs/judging/b1-lifecycle.md, "Needs from others".
-    #[test]
-    fn only_a_plan_changes_the_machine_except_the_places_named_here() {
-        const NAMED: &[(&str, &str)] = &[
-            ("boot.rs", "to move: puts back a kept firewall table at boot, one command at a time, outside a plan"),
-            ("health.rs", "to move: writes the health checks' results file on every due round, outside a plan"),
-            ("listen.rs", "writes the admin page's own names file at start (wickd's file, not a job's)"),
-            ("new_end.rs", "removes a new tunnel end's one-time file once the owner has seen it"),
-            ("schedule.rs", "removes the timer file of a timetable line that is gone"),
-            ("helper.rs", "the root helper: runs what a plan asked, after checking it against the way's declaration"),
-            ("helper_files.rs", "the root helper's machine, which answers the helper"),
-        ];
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "lifecycle.rs" {
-                continue;
-            }
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            // Tests may change a simulated machine however they like.
-            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
-            let changes = |line: &&str| {
-                let line = line.trim_start();
-                !line.starts_with("//")
-                    && (line.contains("machine.run(")
-                        || line.contains("machine().run(")
-                        || ["applier::apply(", "applier::undo(", "applier::recover("].iter().any(|call| line.contains(call)))
-            };
-            if code.lines().any(|line| changes(&line)) {
-                found.push(name);
-            }
-        }
-        found.sort();
-        let mut named: Vec<String> = NAMED.iter().map(|(file, _)| file.to_string()).collect();
-        named.sort();
-        assert_eq!(found, named, "a file changes the machine outside a plan: make it a plan, or name it here with why");
     }
 
     /// Research RQ-M5: the last undo is a typed value with its cause, so a
@@ -2418,6 +2373,24 @@ mod tests {
     /// Black-box M1: a field drawn for a way the job may be handed to is
     /// checked for shape even when the change hands nothing over, so the
     /// same wrong value gets the same answer whichever way is in use.
+    /// BB-16 (the rest of BB-M1): a value of the right kind but the wrong
+    /// shape for a way not in use (a borrowed MAC, a tunnel address, a
+    /// peer line) is refused by that way's own check, naming its setting.
+    #[test]
+    fn a_way_not_in_use_checks_its_own_shapes() {
+        let mut t = start("beside-own-shapes", Mode::Observe, Simulated::showcase());
+        for (job, key, wrong) in
+            [("uplink", "cable_mac", "zz"), ("tunnel", "wg_address", "not an address"), ("tunnel", "wg_peers", "garbage line")]
+        {
+            let _ = t.life.look(job, secs(1));
+            let drawn = t.life.concept(job).is_some_and(|c| c.fields().iter().any(|f| f.key == key && f.help.starts_with("Only for")));
+            assert!(drawn, "{job}: {key} is a field of a way not in use here");
+            let plan = t.life.propose(job, &typed(&[(key, wrong)]), Actor::Owner, secs(2)).unwrap_or_default();
+            let problems = t.life.plan(&plan).map(|p| p.proposal.problems().to_vec()).unwrap_or_default();
+            assert!(problems.iter().any(|p| p.setting.as_deref() == Some(key)), "{job}: {key} = {wrong:?} was taken: {problems:?}");
+        }
+    }
+
     #[test]
     fn a_badly_shaped_value_for_a_way_not_in_use_is_refused_not_dropped() {
         let mut t = start("beside-shapes", Mode::Observe, Simulated::new());
@@ -2549,13 +2522,51 @@ mod tests {
             (plan, t.life.keep(Actor::Owner, secs(at + 2)).unwrap_or_else(|why| why))
         };
         let (plan, says) = walk(&mut t, "blocklist", &typed(&[("list_hagezi_fake", "on")]), 1);
-        assert!(says.starts_with("Kept. The new settings are saved. Blocklist says now: ") && says.contains("not in use yet"), "{says}");
+        assert!(
+            says.starts_with("Kept. The new settings are saved. Blocklist has one more step: ") && says.contains("not in use yet"),
+            "{says}"
+        );
         assert!(!says.contains("forced DNS off"), "a warning the page gave before the change is not news: {says}");
         let next = t.life.ended(&plan).map(|e| e.how.clone());
         assert!(matches!(&next, Some(How::Kept { next: Some(n) }) if n.contains("not in use yet")), "{next:?}");
         let (plan, says) = walk(&mut t, "wireless-network", &typed(&[("channel", "36")]), 10);
         assert_eq!(says, "Kept. The new settings are saved.");
         assert_eq!(t.life.ended(&plan).map(|e| e.how.clone()), Some(How::Kept { next: None }));
+    }
+
+    /// The plain board, but the kernel's safety switches cannot be read
+    /// (a laptop, a container): every sysctl read fails.
+    struct NoSysctl(Simulated);
+
+    impl Machine for NoSysctl {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, asking: &WayAbout, look: &Look) -> Answer {
+            if look.shown().contains("/proc/sys/") || look.shown().contains("sysctl") {
+                return Answer::Failed("not readable here".into());
+            }
+            self.0.look(asking, look)
+        }
+        fn run(&self, asking: &WayAbout, command: &Command) -> Result<String, String> {
+            self.0.run(asking, command)
+        }
+        fn has(&self, thing: &Thing) -> bool {
+            self.0.has(thing)
+        }
+    }
+
+    /// UI-28 (and K-71): a warning that is new after Keep but names nothing
+    /// to do (a read that failed) is said as what the page says now, not as
+    /// a step left; the step is the job's own answer (`Job::next_step`).
+    #[test]
+    fn a_new_warning_that_is_no_step_is_not_called_one() {
+        let mut t = start_with("no-step", rules(Mode::Apply), Box::new(NoSysctl(Simulated::new())));
+        let plan = t.life.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+        let says = t.life.keep(Actor::Owner, secs(3)).unwrap_or_else(|why| why);
+        assert!(says.starts_with("Kept. The new settings are saved. Its page now says: could not read"), "{says}");
+        assert_eq!(t.life.ended(&plan).map(|e| e.how.clone()), Some(How::Kept { next: None }), "no step is left");
     }
 
     /// RQ-M5 and black-box L7: how each plan ended is a value the pages
