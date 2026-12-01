@@ -21,6 +21,8 @@
     "name-lookup.rebinding_exceptions": "Domain whitelist",
     "name-lookup.local_domain": "Local domain",
     "name-lookup.names_remembered": "Size of DNS query cache",
+    "name-lookup.domain_servers": "Forwards",
+    "name-lookup.dnssec": "DNSSEC",
     "system.hostname": "Hostname",
     "system.time_zone": "Timezone",
     "system.ntp": "Enable NTP client",
@@ -469,7 +471,7 @@
         {
           "label": "HTTPS DNS Proxy",
           "job": "name-lookup",
-          "section": "upstream"
+          "section": "doh"
         },
         {
           "label": "Policy Routing",

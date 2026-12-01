@@ -11,8 +11,20 @@
 //!
 //! What is read: the home profile, addresses and radios (to restart the
 //! bridge and its access points), wick's shared drop-in, this job's own two
-//! files, `resolvectl status` (where the router's resolver asks) and
-//! `/etc/hostname`.
+//! files, `resolvectl status` (where the router's resolver asks),
+//! `/etc/hostname`, `dnsmasq --version` (was it built with DNSSEC?),
+//! `timedatectl show` (is the clock set?), the time servers' drop-in and
+//! the forced-DNS table.
+//!
+//! DNSSEC, this way's: dnsmasq checks the signatures itself (`dnssec`, and
+//! one `trust-anchor=` line per root key, [`super::dnsmasq_common::ROOT_ANCHORS`]),
+//! on answers from the servers you choose. With none chosen dnsmasq would
+//! get its answers through the router's own resolver, which this way does
+//! not set up to pass signatures on, so DNSSEC asks for servers.
+//!
+//! Handing over ([`Way::HANDOVER`]): this way leaves nothing of its own on
+//! the machine but lines in the drop-in both ways write, so its stop is
+//! empty and the way taking over rewrites the drop-in.
 //!
 //! What Apply does (the steps are built in the job's
 //! [`super::dnsmasq_steps`], shared with the DNS-over-TLS way): local names
@@ -33,9 +45,9 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::dnsmasq_common::{self as common, DnsmasqFacts};
-use super::{NameLookup, Seen, Settings};
-use crate::programs::dnsmasq;
-use crate::programs::{hostapd, ip, iw, nmcli, resolvectl};
+use super::{forced, NameLookup, Seen, Settings};
+use crate::programs::{dnsmasq, dnsmasq_build, nft};
+use crate::programs::{hostapd, ip, iw, nmcli, resolvectl, timedatectl};
 
 pub const WAY: WayAbout = WayAbout {
     job: "name-lookup",
@@ -50,26 +62,31 @@ pub const WAY: WayAbout = WayAbout {
         resolvectl::READ_STATUS,
         crate::programs::hostname::READ,
         Allow::File { path: crate::net::ADMIN_NAMES_FILE },
+        dnsmasq_build::READ_VERSION,
+        timedatectl::READ_SHOW,
+        nft::READ_RULESET,
+        nft::READ_BOOT_FILE,
     ],
     changes: &[
-        Change::high(
-            Allow::File { path: super::HOSTS_FILE },
-            "writes the local names: a name pointed somewhere else sends everyone at home there, so an agent's change waits for the owner (dnsmasq re-reads them by itself and nobody drops)",
-        ),
-        Change::low(Allow::File { path: super::CHECK_COPY }, "writes a copy of the new settings to check; nothing uses it"),
-        Change::low(
-            Allow::Program { program: "dnsmasq", args: &["--test", "--conf-file=/var/lib/wick-name-lookup/check.conf"] },
-            "checks that copy; changes nothing",
-        ),
+        common::WRITE_HOSTS,
+        common::WRITE_CHECK_COPY,
+        common::CHECK_THE_COPY,
         Change::high(
             Allow::File { path: super::DROP_IN },
-            "sets the servers, the rebinding protection and the cache; a wrong server breaks every lookup at home",
+            "sets the servers, per-domain servers, signature checks, the rebinding protection and the cache; a wrong server breaks every lookup at home",
         ),
         dnsmasq::MAKE_HOSTS_DIR,
         dnsmasq::MAKE_DHCP_HOSTS_DIR,
         dnsmasq::WRITE_DROP_IN,
         nmcli::BRING_UP,
         hostapd::RESTART,
+        forced::WRITE_CHECK,
+        forced::CHECK,
+        forced::WRITE_TABLE,
+        forced::LOAD,
+        forced::REMOVE,
+        common::WRITE_TIME_FILE,
+        common::RESTART_TIMESYNCD,
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the home network's dnsmasq", install: "apt install network-manager" },
@@ -101,19 +118,23 @@ impl Own {
 /// Where this way sends what dnsmasq cannot answer itself: the servers in
 /// the settings, as plain DNS (`no-resolv`, then one `server=` line each);
 /// with none, nothing, so dnsmasq asks the router's own resolver as
-/// `/etc/resolv.conf` says.
+/// `/etc/resolv.conf` says. Then, with DNSSEC on, dnsmasq's own checks.
 pub fn plain_servers(s: &Settings) -> Vec<String> {
-    if s.servers.is_empty() {
-        return Vec::new();
+    let mut lines = Vec::new();
+    if !s.servers.is_empty() {
+        lines.push("no-resolv".to_string());
+        lines.extend(s.servers.iter().map(|server| format!("server={}", server.address)));
     }
-    let mut lines = vec!["no-resolv".to_string()];
-    lines.extend(s.servers.iter().map(|server| format!("server={}", server.address)));
+    if s.dnssec {
+        lines.extend(common::dnssec_lines());
+    }
     lines
 }
 
 impl Way<NameLookup> for Upstream {
     type Own = Own;
     type Facts = DnsmasqFacts;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -134,19 +155,37 @@ impl Way<NameLookup> for Upstream {
     /// shows, never "the other way is not running" (CD-04). With no servers
     /// written, no way claims the job and the first that can run is used.
     fn in_use(&self, _seen: &Seen, facts: &DnsmasqFacts) -> bool {
-        facts.drop_in.as_deref().is_some_and(|text| text.lines().any(|line| line.starts_with("server=")))
+        facts.drop_in.as_deref().is_some_and(common::names_plain_servers)
     }
 
     fn adopt(&self, seen: &Seen, _facts: &DnsmasqFacts) -> (Settings, Own) {
         (seen.written.clone().unwrap_or_default(), Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
 
-    fn check(&self, _old: &Settings, _new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Vec<Problem> {
-        facts.home.problem().map(Problem::general).into_iter().collect()
+    fn check(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Vec<Problem> {
+        let mut problems: Vec<Problem> = facts.home.problem().map(Problem::general).into_iter().collect();
+        problems.extend(forced::problems(new, &facts.table));
+        if new.dnssec {
+            problems.extend(common::dnssec_build_problem(facts));
+            problems.extend(common::clock_problem(facts, "a signature"));
+            if new.servers.is_empty() {
+                problems.push(Problem::about(
+                    "dnssec",
+                    "With this way, signatures are checked on answers from servers you choose; with none chosen, answers come through the router's own resolver, which this way does not set up to pass signatures on. Choose servers, like 9.9.9.9.",
+                ));
+            }
+        }
+        problems
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Plan {
-        Plan::new(common::dnsmasq_steps(new, &plain_servers(new), facts))
+        Plan::new(common::shared_steps(new, &plain_servers(new), facts, new.dnssec))
+    }
+
+    /// Nothing of its own to take off: its lines are in the drop-in both
+    /// ways write, which the way taking over rewrites.
+    fn stop(&self, _settings: &Settings, _own: &Own, _seen: &Seen, _facts: &DnsmasqFacts) -> Vec<wick_core::Step> {
+        Vec::new()
     }
 }
 
@@ -275,6 +314,90 @@ mod tests {
         assert!(short(&proposal).contains(&"nmcli connection up wick-lan".to_string()));
         assert_eq!(proposal.advanced_changes(), ["Names remembered"]);
         assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn dnssec_adds_the_root_keys_and_the_clocks_way_out_and_needs_servers_and_a_dnsmasq_built_with_it() {
+        let proposal = propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let drop_in =
+            proposal.plan().steps[0].commands.iter().map(Command::shown).find(|c| c.contains("wick-name-lookup.conf:")).unwrap_or_default();
+        assert!(drop_in.contains("\nno-resolv\nserver=9.9.9.9\ndnssec\ntrust-anchor=.,20326,8,2,E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D\ntrust-anchor=.,38696,8,2,683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16\n"), "{drop_in}");
+        let last = proposal.plan().steps.last().map(|s| s.commands.iter().map(Command::short).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(
+            last,
+            ["write /etc/systemd/timesyncd.conf.d/wick-name-lookup.conf (4 lines)", "systemctl restart systemd-timesyncd.service"]
+        );
+        assert_eq!(proposal.impact(), Impact::High);
+        let says = |p: Proposal| p.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ");
+        assert!(says(propose(&adopted(), &[("dnssec", "on")])).contains("Choose servers"));
+        let board = Simulated::new();
+        let without = |way: &WayAbout, look: &Look| match look {
+            _ if look == &dnsmasq_build::version() => Answer::Text("Dnsmasq version 2.90\nCompile time options: IPv6 no-DNSSEC\n".into()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { without });
+        concept.look(&mut { without });
+        assert!(says(propose(&concept, &[("servers", "9.9.9.9"), ("dnssec", "on")])).contains("was built without DNSSEC"));
+    }
+
+    #[test]
+    fn forced_dns_loads_its_own_table_for_the_home_bridge_and_tells_firefox() {
+        let proposal = propose(&adopted(), &[("forced_dns", "on"), ("refuse_dns_over_tls", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
+        let at = shown.iter().position(|c| c == "nft -c -f /etc/wick/nftables/wick_names.check").unwrap_or_else(|| panic!("{shown:?}"));
+        assert_eq!(
+            shown[at + 1..at + 3],
+            ["write /etc/wick/nftables/wick_names.nft (16 lines)", "nft -f /etc/wick/nftables/wick_names.nft"]
+        );
+        let table = proposal
+            .plan()
+            .steps
+            .iter()
+            .flat_map(|s| &s.commands)
+            .map(Command::shown)
+            .find(|c| c.starts_with("write /etc/wick/nftables/wick_names.nft"))
+            .unwrap_or_default();
+        assert!(table.contains("iifname \"br-wick\" meta nfproto ipv4 udp dport 53 fib daddr type != local redirect to :53"), "{table}");
+        let undo: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.undo.iter().map(Command::shown)).collect();
+        assert!(undo.contains(&"nft destroy table inet wick_names".to_string()), "a new table is taken away on undo: {undo:?}");
+        assert!(
+            shown.iter().any(|c| c.starts_with("write /etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf")),
+            "the canary goes in the drop-in"
+        );
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn on_the_recorded_board_dns_over_tls_is_one_handover_plan_that_applies_and_undoes() {
+        let concept = adopted();
+        let proposal = propose(&concept, &[("way", "resolved-dot"), ("servers", "9.9.9.9 dns.quad9.net\n149.112.112.112 dns.quad9.net")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.way().map(|w| w.id), Some("resolved-dot"));
+        assert!(proposal.settings().contains("\"way\": \"resolved-dot\""));
+        assert_eq!(proposal.advanced_changes(), ["Way"]);
+        assert_eq!(proposal.impact(), Impact::High);
+        let says: Vec<&str> = proposal.plan().steps.iter().map(|s| s.says.as_str()).collect();
+        assert!(
+            says.iter().all(|s| s.starts_with("New way (systemd-resolved, DNS over TLS upstream): ")),
+            "the plain way has nothing of its own to stop: {says:?}"
+        );
+        let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
+        assert_eq!(shown[..2], ["write /etc/systemd/resolved.conf.d/wick.conf (5 lines)", "systemctl restart systemd-resolved.service"]);
+        assert!(shown.contains(&"write /etc/systemd/timesyncd.conf.d/wick-name-lookup.conf (4 lines)".to_string()));
+        let board = Simulated::new();
+        let journal = crate::journal::Journal::in_memory();
+        let pending = crate::applier::Pending::nowhere();
+        let way = *proposal.way().unwrap_or(&WAY);
+        let applied =
+            crate::applier::apply(&board, &journal, &pending, "p-dot", &way, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
+        assert!(board.file("/etc/systemd/resolved.conf.d/wick.conf").is_some_and(|f| f.contains("DNS=9.9.9.9#dns.quad9.net")));
+        let report = crate::applier::undo(&board, &journal, &pending, applied, "nobody pressed Keep");
+        assert!(report.complete(), "{:?}", report.failures);
+        assert_eq!(board.file("/etc/systemd/resolved.conf.d/wick.conf"), None, "undo puts the plain way back");
     }
 
     #[test]

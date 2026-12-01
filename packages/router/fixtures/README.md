@@ -51,6 +51,7 @@ other recordings give it):
 | `iw-phy.txt` | `iw phy`: every radio's channels with their limits, and its radar widths. phy0 is the access point's radio (it can listen for radar at 20, 40, 80 and 160 MHz); phy1 the uplink's USB radio (it cannot) |
 | `iw-dev.txt` | `iw dev`: which radio serves which interface (`wlp3s0` is on phy0), recorded with `iw phy`; the access point on channel 149, as `hostapd-wlp3s0.conf` says |
 | `hostapd-v.txt` | `hostapd -v` (2>&1): hostapd 2.10; its copyright line, which names its author's e-mail address, is cut (the private-values test refuses e-mail addresses) |
+| `dnsmasq-version.txt` | `dnsmasq --version`: dnsmasq 2.90, built with IPv6, DHCP, DHCPv6, conntrack, ipset, nftset, DNSSEC, TFTP and IDN2 (recorded read-only on 2026-12-01; nothing private in it) |
 
 Not recorded (they need root on the board): the nftables ruleset and the DHCP lease
 file. Files for those, when present, are marked **synthetic** in their first lines.

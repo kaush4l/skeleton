@@ -15,7 +15,11 @@
 //! lookups of private ranges answered locally (RFC 6303), DNS rebinding
 //! protection (dnsmasq `stop-dns-rebind`), and either plain DNS to chosen
 //! servers or DNS over TLS (RFC 7858, usage profiles RFC 8310) through
-//! systemd-resolved.
+//! systemd-resolved. Also: per-domain servers (dnsmasq `server=/domain/addr`,
+//! "split DNS"), DNSSEC validation (RFC 4033 to 4035; dnsmasq `dnssec` with
+//! the root's trust anchors, or resolved's `DNSSEC=yes`), and forced DNS
+//! (home devices' port 53 turned around to the router, port 853 optionally
+//! refused) in this job's own firewall table ([`forced`]).
 //!
 //! This file is the **job**: settings, form, checks and page. Two ways do
 //! it, both through NetworkManager's dnsmasq, which answers the home network
@@ -28,6 +32,11 @@
 //!   asks the servers you choose over TLS, so nobody on the way (the hotel,
 //!   the provider) can read or change them.
 //!
+//! The two ways hand the job to each other ([`wick_core::Way::HANDOVER`]):
+//! choosing the other under Way makes one plan that takes the old way's
+//! work off and puts the new one's on (architecture O6). On the board, where
+//! the plain way runs, that is how DNS over TLS is turned on.
+//!
 //! What both ways write (see "What both ways tell dnsmasq" below):
 //!
 //! - local names: one file in wick's shared hosts folder,
@@ -36,10 +45,15 @@
 //!   everyone at home there, so an agent's change waits for the owner); a
 //!   name the owner uses for the router's own pages (wickd's published
 //!   `hostnames`, [`crate::net::ADMIN_NAMES_FILE`]) is refused;
-//! - everything else (servers, rebinding protection, cache size, the local
-//!   domain): `/etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf`,
-//!   read only when dnsmasq starts, so changing it restarts the home network
-//!   (high impact). The file is checked with `dnsmasq --test` first.
+//! - everything else (servers, per-domain servers, rebinding protection,
+//!   cache size, the local domain, the plain way's DNSSEC):
+//!   `/etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf`, read only
+//!   when dnsmasq starts, so changing it restarts the home network (high
+//!   impact). The file is checked with `dnsmasq --test` first;
+//! - forced DNS: `table inet wick_names` ([`forced`]);
+//! - while answers are checked (DNSSEC) or questions leave encrypted, time
+//!   servers by address for the clock, which needs no name lookup (round-2
+//!   judging NW-14; [`dnsmasq_common::clock_steps`]).
 //!
 //! What is never written: an `interface=`, `listen-address=` or `port=`
 //! line. Where dnsmasq answers stays NetworkManager's choice (the home
@@ -47,6 +61,7 @@
 //! internet (docs/standard.md A-08).
 
 pub mod dnsmasq_common;
+pub mod forced;
 pub mod resolved_dot;
 pub mod upstream;
 
@@ -61,12 +76,17 @@ use crate::programs::dnsmasq;
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "name-lookup",
     title: "Name lookup",
-    expert: "DNS forwarder and cache (dnsmasq): upstream servers, local names (home.arpa, RFC 8375), rebinding protection, DNS over TLS (RFC 7858)",
+    expert: "DNS forwarder and cache (dnsmasq): upstream servers, per-domain servers, local names (home.arpa, RFC 8375), rebinding protection, DNSSEC, forced DNS, DNS over TLS (RFC 7858)",
     summary: "Turns names like example.com into addresses, and remembers answers.",
-    parameters: &[NAMES_REMEMBERED, MOST_SERVERS, MOST_LOCAL_NAMES, MOST_EXCEPTIONS],
+    parameters: &[NAMES_REMEMBERED, MOST_SERVERS, MOST_LOCAL_NAMES, MOST_EXCEPTIONS, MOST_DOMAIN_SERVERS],
     guide: include_str!("../../../../../docs/manual/name-lookup.md"),
     source: file!(),
-    wickd: wick_core::FromWickd::NOTHING,
+    // Forced DNS is a firewall table, which the kernel forgets at a restart:
+    // wickd loads it again from its kept file before the network comes up.
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::FirewallTable { table_file: forced::TABLE.file },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const NAMES_REMEMBERED: Parameter = Parameter {
@@ -109,6 +129,16 @@ pub const MOST_EXCEPTIONS: Parameter = Parameter {
     max: 1_024,
 };
 
+pub const MOST_DOMAIN_SERVERS: Parameter = Parameter {
+    key: "most_domain_servers",
+    label: "Most servers for one domain",
+    help: "How many lines the list of servers for one domain may hold.",
+    unit: "lines",
+    default: 16,
+    min: 1,
+    max: 256,
+};
+
 /// The local domain when the settings name none: `home.arpa`, the
 /// special-use domain for home networks (RFC 8375). Named once, beside
 /// dnsmasq, because hosting reads it too (`programs::dnsmasq`).
@@ -149,8 +179,36 @@ pub struct Settings {
     /// Domains whose answers may point at private addresses (a company VPN,
     /// Tailscale's `ts.net`).
     pub rebinding_exceptions: Vec<DomainName>,
+    /// Domains asked of their own server (a company's, over a tunnel), in
+    /// plain DNS (dnsmasq `server=/domain/address`).
+    #[serde(default)]
+    pub domain_servers: Vec<DomainServer>,
+    /// Check the signatures on answers (DNSSEC) and refuse forged ones.
+    #[serde(default)]
+    pub dnssec: bool,
+    /// Turn home devices' name questions to other servers around to the
+    /// router (forced DNS).
+    #[serde(default)]
+    pub forced_dns: bool,
+    /// Refuse home devices' encrypted DNS on its own port, 853.
+    #[serde(default)]
+    pub refuse_dns_over_tls: bool,
     #[serde(default)]
     pub tuning: Tuning,
+}
+
+/// One domain asked of its own server: `corp.example 10.8.0.53`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DomainServer {
+    pub domain: DomainName,
+    pub address: IpAddr,
+}
+
+impl DomainServer {
+    pub fn line(&self) -> String {
+        format!("{} {}", self.domain, self.address)
+    }
 }
 
 /// One name server: its address and, for DNS over TLS, the name its
@@ -210,6 +268,10 @@ pub struct Seen {
     /// The names browsers use for wickd's pages, as wickd published them
     /// ([`crate::net::ADMIN_NAMES_FILE`]); none when it wrote no file.
     pub admin_names: Vec<String>,
+    /// The forced-DNS table is loaded now.
+    pub forced_running: bool,
+    /// The forced-DNS table runs differently from its file, in a sentence.
+    pub forced_drift: Option<String>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -263,6 +325,39 @@ impl Job for NameLookup {
             )
             .advanced(),
             Field::new(
+                "domain_servers",
+                "Servers for one domain",
+                "per-domain servers, split DNS (dnsmasq server=/domain/address)",
+                "One per line: a domain and the server that answers for it, like a company's over a tunnel. Questions for it go to that server in plain DNS, never to the servers above.",
+                FieldKind::Lines { example: "corp.example 10.8.0.53".into(), max_lines: lines(&MOST_DOMAIN_SERVERS) },
+                s.domain_servers.iter().map(DomainServer::line).collect::<Vec<_>>().join("\n"),
+            ),
+            Field::new(
+                "dnssec",
+                "Check signatures (DNSSEC)",
+                "DNSSEC validation (RFC 4033 to 4035) with the root zone's trust anchors",
+                "Answers from signed domains must carry a valid signature, or they are refused, so nobody on the way can forge them. It needs the right time and servers that pass signatures on; if they do not, every name fails.",
+                FieldKind::Toggle,
+                if s.dnssec { "on" } else { "off" },
+            ),
+            Field::new(
+                "forced_dns",
+                "Send every name question to the router",
+                "forced DNS: home devices' port 53 redirected to the router (nftables dstnat)",
+                "A device that asks its own name server (a television asking 8.8.8.8) gets the router's answer instead, so local names, the blocklist and encrypted DNS apply to it too.",
+                FieldKind::Toggle,
+                if s.forced_dns { "on" } else { "off" },
+            ),
+            Field::new(
+                "refuse_dns_over_tls",
+                "Refuse encrypted DNS on port 853",
+                "reject DNS over TLS (TCP 853) and DNS over QUIC (UDP 853) from home devices",
+                "Devices that try encrypted DNS of their own on port 853 are refused and fall back to the router. Encrypted DNS over HTTPS uses port 443 like every web page and cannot be refused this way.",
+                FieldKind::Toggle,
+                if s.refuse_dns_over_tls { "on" } else { "off" },
+            )
+            .advanced(),
+            Field::new(
                 "local_domain",
                 "Local domain",
                 "local zone (dnsmasq domain= and local=/…/)",
@@ -287,8 +382,18 @@ impl Job for NameLookup {
         if let Some(lines) = changes.get("rebinding_exceptions") {
             s.rebinding_exceptions = read_lines(lines, "rebinding_exceptions", |l| DomainName::parse(l.trim()), &mut problems);
         }
-        if let Some(value) = changes.get("rebinding_protection") {
-            s.rebinding_protection = value == "on";
+        if let Some(lines) = changes.get("domain_servers") {
+            s.domain_servers = read_lines(lines, "domain_servers", parse_domain_server, &mut problems);
+        }
+        for (key, switch) in [
+            ("rebinding_protection", &mut s.rebinding_protection),
+            ("dnssec", &mut s.dnssec),
+            ("forced_dns", &mut s.forced_dns),
+            ("refuse_dns_over_tls", &mut s.refuse_dns_over_tls),
+        ] {
+            if let Some(value) = changes.get(key) {
+                *switch = value == "on";
+            }
         }
         match changes.get("local_domain").map(str::trim) {
             None => {}
@@ -341,6 +446,17 @@ fn parse_server(line: &str) -> Result<Server, String> {
     }
     let address = address.parse::<IpAddr>().map_err(|_| format!("\"{address}\" is not an address like 9.9.9.9 or 2620:fe::fe."))?;
     Ok(Server { address, name })
+}
+
+/// `corp.example 10.8.0.53`.
+fn parse_domain_server(line: &str) -> Result<DomainServer, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let [domain, address] = words.as_slice() else {
+        return Err("write a domain and its server's address, separated by a space.".into());
+    };
+    let domain = DomainName::parse(domain)?;
+    let address = address.parse::<IpAddr>().map_err(|_| format!("\"{address}\" is not an address like 10.8.0.53."))?;
+    Ok(DomainServer { domain, address })
 }
 
 /// `printer 10.77.0.50`.
@@ -427,6 +543,38 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
             format!("{exception} is a whole top-level domain; letting it through would switch the protection off for all of it. Name one domain, like corp.example."),
         ));
     }
+    problems.extend(check_domain_servers(s, &domain));
+    problems
+}
+
+/// Servers for one domain: within the limit, each one machine's address,
+/// never a whole top-level domain (that would send all of `com` to one
+/// server), never the local domain (answered here), each domain once.
+fn check_domain_servers(s: &Settings, local: &DomainName) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let problem = |says: String| Problem::about("domain_servers", says);
+    if s.domain_servers.len() as i64 > s.tuning.get(&MOST_DOMAIN_SERVERS) {
+        problems.push(problem(format!("At most {} lines (Most servers for one domain).", s.tuning.get(&MOST_DOMAIN_SERVERS))));
+    }
+    let internal = DomainName::parse("internal").ok();
+    for (index, entry) in s.domain_servers.iter().enumerate() {
+        let private = internal.as_ref().is_some_and(|i| entry.domain.is_within(i));
+        if entry.domain.labels() < 2 && !private {
+            problems.push(problem(format!(
+                "{} is a whole top-level domain; every name in it would go to one server. Name one domain, like corp.example.",
+                entry.domain
+            )));
+        }
+        if entry.domain.is_within(local) || local.is_within(&entry.domain) {
+            problems.push(problem(format!("{} holds the local domain {local}, which the router answers itself.", entry.domain)));
+        }
+        if !is_one_machine(entry.address) {
+            problems.push(problem(format!("{} is not one server's address.", entry.address)));
+        }
+        if s.domain_servers[..index].iter().any(|other| other.domain == entry.domain) {
+            problems.push(problem(format!("{} is listed twice.", entry.domain)));
+        }
+    }
     problems
 }
 
@@ -461,6 +609,23 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             Node::body(seen.written.as_ref().map_or(NAMES_REMEMBERED.default, |w| w.tuning.get(&NAMES_REMEMBERED)).to_string()),
         ],
         vec![Node::body("Local domain"), Node::muted("local zone"), Node::body(s.domain().to_string())],
+        vec![
+            Node::body("Checks signatures"),
+            Node::muted("DNSSEC"),
+            match seen.written.as_ref().map(|w| w.dnssec) {
+                Some(true) => Node::badge("on: forged answers from signed domains are refused", Status::Ok),
+                _ => Node::badge("off", Status::Neutral),
+            },
+        ],
+        vec![
+            Node::body("Devices that ask their own name server"),
+            Node::muted("forced DNS"),
+            match (seen.written.as_ref().is_some_and(|w| w.forced_dns), seen.forced_running) {
+                (true, true) => Node::badge("answered by the router", Status::Ok),
+                (true, false) => Node::badge("the rules are written but not loaded", Status::Warning),
+                (false, _) => Node::badge("may ask any server", Status::Neutral),
+            },
+        ],
     ];
     let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
     let mut now = vec![
@@ -486,6 +651,9 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             )),
         ]));
     }
+    if let Some(drift) = &seen.forced_drift {
+        now.push(Node::row(vec![Node::badge("drift", Status::Warning), Node::body(drift.clone())]));
+    }
     let mut local = vec![Node::heading("Local names")];
     if s.local_names.is_empty() {
         local.push(Node::muted("None yet. Devices that ask for an address are found by the name they give, too."));
@@ -496,7 +664,70 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         local.push(Node::Table { columns: vec![ColumnName::new("name", "host name"), ColumnName::new("address", "A or AAAA")], rows });
     }
     local.push(Node::link("Give a service at home a name and a door", Action::open("hosting")));
-    Node::column(vec![Node::card(now), Node::card(local)])
+    Node::column(vec![
+        Node::card(now),
+        Node::card(local),
+        domain_servers_card(s),
+        checks_card(s),
+        Node::not_here(&[
+            (
+                "doh",
+                "DNS over HTTPS: not built. Neither dnsmasq nor systemd-resolved speaks it, so it would be a third way that runs a proxy on the router (dnscrypt-proxy, apt install dnscrypt-proxy) and points dnsmasq at it; the guide has the design. DNS over TLS, a way of this page, hides the questions on the way just as well with what the board already has.",
+            ),
+            ("records", "Other records (MX, SRV, CNAME): not built yet; local names give A and AAAA records."),
+            ("log", "A log of the questions asked: not built; it would be personal data about everyone at home."),
+        ]),
+    ])
+}
+
+/// Servers for one domain, and what rebinding protection does to them.
+fn domain_servers_card(s: &Settings) -> Node<Action> {
+    let mut card = vec![Node::anchor("forwards"), Node::heading("Servers for one domain")];
+    if s.domain_servers.is_empty() {
+        card.push(Node::muted("None: every name goes to the servers above."));
+        return Node::card(card);
+    }
+    let rows = s.domain_servers.iter().map(|d| vec![Node::code(d.domain.to_string()), Node::body(d.address.to_string())]).collect();
+    card.push(Node::Table { columns: vec![ColumnName::new("domain", "zone"), ColumnName::new("asked of", "server")], rows });
+    card.push(Node::muted("Asked in plain DNS, and never checked for signatures (dnsmasq leaves a domain with its own server unchecked)."));
+    let open: Vec<&str> = s
+        .domain_servers
+        .iter()
+        .filter(|d| !s.rebinding_exceptions.iter().any(|e| d.domain.is_within(e)))
+        .map(|d| d.domain.as_str())
+        .collect();
+    if s.rebinding_protection && !open.is_empty() {
+        card.push(Node::row(vec![
+            Node::badge("note", Status::Neutral),
+            Node::body(format!(
+                "With the protection on, private addresses in answers for {} are dropped. If that server answers with home or company addresses, add the domain under \"Domains allowed to point inside\".",
+                open.join(", ")
+            )),
+        ]));
+    }
+    Node::card(card)
+}
+
+/// What DNSSEC and forced DNS do, and what they cannot.
+fn checks_card(s: &Settings) -> Node<Action> {
+    let dnssec = if s.dnssec {
+        "On: answers from signed domains must carry valid signatures (the root zone's keys 20326 and 38696, as IANA publishes them). Until the clock is set from the network, signatures cannot be checked, so the clock is given time servers by address, which need no name lookup."
+    } else {
+        "Off: answers are passed on as they come."
+    };
+    let forced = if s.forced_dns {
+        "On: a home device's name question to any other server (port 53, IPv4) is answered by the router. Encrypted DNS over HTTPS cannot be caught by port; Firefox is told to leave its own off (use-application-dns.net does not exist here)."
+    } else {
+        "Off: devices may ask any name server they like."
+    };
+    Node::card(vec![
+        Node::anchor("dnssec"),
+        Node::heading("Signatures (DNSSEC)"),
+        Node::body(dnssec),
+        Node::anchor("forced-dns"),
+        Node::heading("Every question to the router (forced DNS)"),
+        Node::body(forced),
+    ])
 }
 
 /// The concept: this job with its ways, best first.
@@ -508,6 +739,7 @@ pub fn concept() -> crate::concept::Concept {
 mod tests {
     use super::dnsmasq_common::{drop_in_text, hosts_text, read_drop_in, read_hosts};
     use super::*;
+    use std::net::IpAddr;
 
     fn seen() -> Seen {
         Seen { router_names: vec!["wick-board".into()], ..Seen::default() }
@@ -601,6 +833,45 @@ mod tests {
                 assert!(!text.contains(never), "{never}");
             }
         }
+    }
+
+    #[test]
+    fn a_server_for_one_domain_reads_back_and_never_takes_a_whole_top_level_domain_or_the_local_one() {
+        assert_eq!(parse_domain_server("corp.example 10.8.0.53").map(|d| d.line()), Ok("corp.example 10.8.0.53".to_string()));
+        for bad in ["corp.example", "corp.example 10.8.0.53 x", "-corp.example 10.8.0.53", "corp.example nowhere"] {
+            assert!(parse_domain_server(bad).is_err(), "{bad:?}");
+        }
+        let mut problems = Vec::new();
+        let s = Settings {
+            domain_servers: read_lines(
+                "com 10.8.0.53\nlab.home.arpa 10.8.0.53\nvpn.internal 10.8.0.53\ncorp.example 0.0.0.0\ncorp.example 10.8.0.54",
+                "domain_servers",
+                parse_domain_server,
+                &mut problems,
+            ),
+            ..Settings::default()
+        };
+        let all = says(&check_settings(&s, &seen()));
+        assert!(all.contains("com is a whole top-level domain"), "{all}");
+        assert!(all.contains("lab.home.arpa holds the local domain"), "{all}");
+        assert!(!all.contains("vpn.internal"), "a name under internal is private: {all}");
+        assert!(all.contains("0.0.0.0 is not one server's address") && all.contains("corp.example is listed twice"), "{all}");
+    }
+
+    #[test]
+    fn servers_for_one_domain_and_the_firefox_signal_are_written_for_both_ways_and_read_back() {
+        let mut s = settings("9.9.9.9", "");
+        s.domain_servers = vec![DomainServer {
+            domain: DomainName::parse("corp.example").unwrap_or_else(|e| panic!("{e}")),
+            address: "10.8.0.53".parse().unwrap_or(IpAddr::from([0, 0, 0, 0])),
+        }];
+        s.forced_dns = true;
+        let text = drop_in_text(&s, &upstream::plain_servers(&s));
+        assert!(text.contains("\nlocal=/use-application-dns.net/\nserver=/corp.example/10.8.0.53\nno-resolv\nserver=9.9.9.9\n"), "{text}");
+        let back = read_drop_in(&text, None);
+        assert_eq!((back.domain_servers, back.servers.len()), (s.domain_servers.clone(), 1));
+        let dot = drop_in_text(&s, &[]);
+        assert!(!super::dnsmasq_common::names_plain_servers(&dot), "a per-domain server is not the plain way's upstream");
     }
 
     #[test]

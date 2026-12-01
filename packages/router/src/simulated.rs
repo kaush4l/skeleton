@@ -56,6 +56,7 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["ip", "-j", "-s", "link"], include_str!("../fixtures/board/ip-link-stats.json")),
     (&["timedatectl", "show"], include_str!("../fixtures/board/timedatectl.txt")),
     (&["resolvectl", "status"], include_str!("../fixtures/board/resolvectl.txt")),
+    (&["dnsmasq", "--version"], include_str!("../fixtures/board/dnsmasq-version.txt")),
     (&["tc", "-j", "qdisc", "show"], include_str!("../fixtures/board/tc-qdisc.json")),
     // The synthetic ones say so in their first line, or in
     // fixtures/README.md when the format has no comments (JSON).
