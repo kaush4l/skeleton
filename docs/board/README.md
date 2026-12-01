@@ -153,10 +153,9 @@ Nine lanes run now. Each row's lane cell names the lane; the branch and the file
 | UI-10 | Ad block says "Kept" while nothing is blocked; a second Apply is needed | Medium | S | shield (in part, merged `1c28700`), then flow | the rest: the Keep page's own sentence, in the server's `finish_keep` | UI |
 | F-31 | Ad block: add a list by its address | T2 | M | shield, second pass | S-1 | features 8.3 |
 | RQ-M3 | Keep and undo hold by convention, not by types | Medium | M | lifecycle (in part, merged `daa6919`) | the rest: the keeper holding a change by type (core; the builder's P-1); `boot.rs:225` and `health.rs:103` still change the machine outside a plan (its P-2) | research-quality; ARCH-3 is the deepening that closes it |
-| RQ-M5 | Program flow decided by matching English sentences | Medium | M | lifecycle |  | research-quality. Its half here is the typed last undo. The pages that read it wait for this lane's merge, then go to the flow lane. One more place is in `main.rs`, the steady lane's file |
-| UI-9 | A Wi-Fi password change is missing from the plan's "What changes" table | Medium | S | lifecycle (its part merged `daa6919`), then flow and door | `pages.rs` and `mcp.rs` draw the row from `setting_changes` | UI |
+| RQ-M5 | Program flow decided by matching English sentences | Medium | M | lifecycle and flow (merged `daa6919`, `cb51a6b`), then steady | its third place: `apply-kept`'s count in `main.rs` | research-quality. Its half here is the typed last undo. The pages that read it wait for this lane's merge, then go to the flow lane. One more place is in `main.rs`, the steady lane's file |
+| UI-9 | A Wi-Fi password change is missing from the plan's "What changes" table | Medium | S | lifecycle and flow (merged `daa6919`, `cb51a6b`), then door | `mcp.rs` draws the row from `setting_changes` | UI |
 | UI-16 | Door forwarding: a bad address marks all four cells, calls the row a "Line", and protocol is free text | Low | S | pages | `core/src/job.rs` must say which column of a list line failed, and `html.rs` mark only that cell; the firewall builder left it for the lane that holds those files | UI |
-| P-L1 | The Guide links to the course | Low | S | flow |  | swarm-learn P-L1 |
 | UX-1 | A job page is one column of 14 equal boxes, 16 to 70 phone screens long; the form sits ten screens down | High | L | ux |  | UX |
 | UX-2 | Nowhere to go from where you are: the only menu is at the end of the page; a phone has no bar once it scrolls | High | M | ux |  | UX |
 | UX-3 | Tables break words: "-46 dBm" one character to a line at 1280 | High | M | ux |  | UX |
@@ -210,7 +209,6 @@ Nine lanes run now. Each row's lane cell names the lane; the branch and the file
 | BB-3 | "Check now" has no spacing: 200 presses ran 186 full auto checks in one second | Medium | S | door |  | BB; same root as SEC-8: one fix in `auto_check.rs` |
 | SEC-8 | MCP `check` runs the auto check up to 60 times a minute, past the monitor's own spacing | Low | S | door |  | SEC; same root as BB-3 |
 | K-1 | An agent that may only look gets the device list and each device's usage with no consent step | Medium | M | door |  | parity, usage Status (standard D-10) |
-| BB-8 | The login form's token can be used again after a successful login | Low | S | door |  | BB |
 | BB-9 | A POST with no `Origin` and a foreign `Referer` is accepted | Low | S | door |  | BB |
 | BB-M3 | An agent's problem sentence is cut at 300 characters, mid-word | Medium | S | door |  | research-blackbox M3; seen again at `2ee50c7`; the cut is in `text.rs`, a file no running lane holds |
 | BB-L2 | Wrong JSON types are taken instead of refused (`true` becomes "on") | Low | S | door |  | research-blackbox L2; seen again at `2ee50c7` |
@@ -221,18 +219,8 @@ Nine lanes run now. Each row's lane cell names the lane; the branch and the file
 | BB-L9 | Journal lines end "refused: " with no reason | Low | S | door |  | research-blackbox L9 |
 | BB-12 | The self-made TLS certificate is valid from 1975 to 4096 and has no key-usage limits | Low | S | door |  | BB |
 | K-27 | A full DD-WRT settings file can pass the 64 KiB request limit (a 200 KB file got 413) | Low | S | door |  | swarm-dropin needs; BB "Could not test" |
-| UI-2 | The Apply result is a POST page: reload, a double click and the keep timer's reload say "Not done" | High | M | flow |  | UI; same root as BB-10 and as BB-L10's Apply item |
-| BB-10 | "Not done" answers (second Apply, second Keep, late Keep, stale plan) come back 200 OK | Low | S | flow |  | BB; same root as UI-2 |
-| BB-L10 | Apply answers its own POST (the last of a list of small items) | Low | S | flow |  | research-blackbox L10, its last part; same root as UI-2. Its Content-Length part is fixed (`ee61a38`); the rest is K-37 |
-| BB-M4 | A "change undone" banner stays after later changes were kept | Medium | S | flow |  | research-blackbox M4; seen again by BB at `7db7acf`; the typed last undo (RQ-M5) would make it exact |
-| UI-11 | After logging in, the page asked for is lost; logging out says nothing | Low | S | flow |  | UI; one line of it is in `guard.rs`, the door lane's file |
-| UI-5 | Bringing back a backup from a file answers about "the backup pasted", with a parser message | Medium | S | flow |  | UI |
-| UI-6 | The Backup page sends people to a control that does not exist | Medium | S | flow |  | UI |
-| SEC-4 | A DD-WRT backup file can put a working link into the import page | Low | S | flow |  | SEC |
-| UI-12 | DD-WRT import: "6 job(s) have a plan" when 5 have only problems; Back loses the pasted text | Low | S | flow |  | UI |
-| BB-11 | The importer's refusal of a non-multipart post sends people to the backup page | Low | S | flow |  | BB |
-| NET-12 | The DD-WRT importer does not keep the DHCP range inside the LAN, and the refusal names the wrong network | Low | S | flow |  | NET |
-| NET-13 | The importer renames the Wi-Fi but drops its password when the security word is unknown | Low | S | flow |  | NET |
+| UI-11 | After logging in, the page asked for is lost; logging out says nothing | Low | S | flow (its half merged `cb51a6b`), then door | `guard.rs` sends a person to `/login?next=…` | UI; one line of it is in `guard.rs`, the door lane's file |
+| UI-12 | DD-WRT import: "6 job(s) have a plan" when 5 have only problems; Back loses the pasted text | Low | S | flow (in part, merged `cb51a6b`), then door | the rest: Back loses the pasted text because every page is `no-store`; the import form's page as `no-cache` | UI |
 
 Also running, with no ticket here: the **architect**, writing its second set of designs
 (`docs/judging/swarm-architect-2.md`), which F-83, F-84 and F-85 wait for.
@@ -302,6 +290,18 @@ not cover.
 | UI-13 | "On this page" on Wireless network has three links all named "Settings" | Low | S | wifi (wifi, merged `705b380`) | round 5's re-check | UI; the critic saw the same on Devices, Usage and Health checks |
 | W-1 | The channel map on the Wireless network page | T2 | S | wifi (wifi, merged `705b380`) | round 5's re-check | swarm-wifi W-1; A151 |
 | F-12 | A code to scan to join the Wi-Fi | T2 | S | wifi (wifi, merged `705b380`) | round 5's re-check | features 4.25 |
+| UI-2 | The Apply result is a POST page: reload, a double click and the keep timer's reload say "Not done" | High | M | flow (flow, merged `cb51a6b`) | round 5's re-check | UI; same root as BB-10 and as BB-L10's Apply item |
+| BB-10 | "Not done" answers (second Apply, second Keep, late Keep, stale plan) come back 200 OK | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | BB; same root as UI-2 |
+| BB-M4 | A "change undone" banner stays after later changes were kept | Medium | S | flow (flow, merged `cb51a6b`) | round 5's re-check | research-blackbox M4; seen again by BB at `7db7acf`; the typed last undo (RQ-M5) would make it exact |
+| UI-5 | Bringing back a backup from a file answers about "the backup pasted", with a parser message | Medium | S | flow (flow, merged `cb51a6b`) | round 5's re-check | UI |
+| UI-6 | The Backup page sends people to a control that does not exist | Medium | S | flow (flow, merged `cb51a6b`) | round 5's re-check | UI |
+| BB-11 | The importer's refusal of a non-multipart post sends people to the backup page | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | BB |
+| BB-8 | The login form's token can be used again after a successful login | Low | S | door (flow, merged `cb51a6b`) | round 5's re-check | BB |
+| SEC-4 | A DD-WRT backup file can put a working link into the import page | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | SEC |
+| NET-12 | The DD-WRT importer does not keep the DHCP range inside the LAN, and the refusal names the wrong network | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | NET |
+| NET-13 | The importer renames the Wi-Fi but drops its password when the security word is unknown | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | NET |
+| P-L1 | The Guide links to the course | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | swarm-learn P-L1 |
+| BB-L10 | Apply answers its own POST (the last of a list of small items) | Low | S | flow (flow, merged `cb51a6b`) | round 5's re-check | research-blackbox L10, its last part; same root as UI-2. Its Content-Length part is fixed (`ee61a38`); the rest is K-37 |
 
 The same merge closed parts of three tickets that stay open for the rest: BB-H1 (the System
 page checking the whole journal on every view), BB-L4 (an agent's 429 as plain text) and BB-L10
@@ -335,7 +335,7 @@ ticket starts when it merges.
 |---|---|---|---|---|---|---|
 | K-35 | Plain HTTP on the TLS port gets a TLS alert, not a pointer to https | Low | S | door, second round | the door lane | round-3 black box; seen again by BB |
 | K-38 | A bug inside the auto check would leave it marked as running for good: nothing gives the turn back | Low | S | door, second round | the door lane | SEC "Could not test" (`auto_check.rs`); not shown from outside |
-| UI-19 | After the owner turns a plan down, the agent is told the plan was "applied, replaced or too old" | Low | S | flow, after the lifecycle lane | the lifecycle lane | UI; same root as BB-L7's plan sentence |
+| UI-19 | After the owner turns a plan down, the agent is told the plan was "applied, replaced or too old" | Low | S | door (`lifecycle.rs` granted for it) |  | UI; same root as BB-L7's plan sentence |
 | PC-1 | Every program wick starts is waited on for 10 ms too long | Medium | S | machine |  | swarm-compare PC-1; comparison 5.1 |
 | NET-5 | Name lookup accepts the router's own home address as its upstream server | Medium | S | machine |  | NET |
 | SEC-3 | An agent can leave SSH keys waiting in Admin access with a zero-step, low-impact plan | Low | S | machine |  | SEC; the security side of BB-M1 |
