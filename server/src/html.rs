@@ -17,6 +17,11 @@
 //!   while a change waits for Keep, `/keep.js` (a countdown); the content
 //!   security policy forbids anything else. Without JavaScript everything
 //!   still works.
+//! - **Every id once.** A page may draw several jobs' forms (an old page
+//!   that held several jobs), and two of them may have a field with the
+//!   same key. The [`Pen`] remembers every id written on the page and gives
+//!   a repeated one a number (`f-address-2`), so each label names its own
+//!   field (docs/judging UI3-04, WCAG 1.3.1 and 4.1.2).
 //!
 //! Colours and sizes come only from the theme tokens (`wick_core::theme`),
 //! as CSS variables, for light and dark.
@@ -26,7 +31,11 @@
 //! listed on one page, linked at the end of the menu); the item the page
 //! belongs to is marked with `aria-current`; an old page that held several
 //! jobs lists its parts under its item. A "Skip to the page" link comes
-//! first, for keyboards and screen readers.
+//! first, for keyboards and screen readers. The page's own title (its h1)
+//! comes before the banners (a change waiting for Keep, an agent's plan),
+//! so the heading order starts with the page's name.
+
+use std::collections::BTreeSet;
 
 use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, Theme, ThemeName};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
@@ -75,6 +84,8 @@ pub fn target(action: &Action) -> (&'static str, String) {
         Action::Open { job } if job.is_empty() => ("GET", "/".into()),
         Action::Open { job } => ("GET", format!("/c/{}", path_part(job))),
         Action::OpenSection { job, section } => ("GET", format!("/c/{}#section-{}", path_part(job), path_part(section))),
+        Action::ToSection { section } => ("GET", format!("#section-{}", path_part(section))),
+        Action::ToField { key } => ("GET", format!("#f-{}", path_part(key))),
         Action::Suggest { job, key, line } => ("GET", format!("/c/{}?add={}&line={}", path_part(job), query_value(key), query_value(line))),
         Action::Propose { job } => ("POST", format!("/c/{}", path_part(job))),
         Action::OpenPlan { plan } => ("GET", format!("/plans/{}", path_part(plan))),
@@ -102,15 +113,55 @@ pub fn slug(text: &str) -> String {
     slug.trim_end_matches('-').to_string()
 }
 
-/// Draw a view tree. `csrf` goes into every form.
+/// What drawing one page needs to carry along: the CSRF token every form
+/// carries, and every id already written, so none is written twice.
+pub struct Pen<'a> {
+    csrf: &'a str,
+    ids: BTreeSet<String>,
+}
+
+impl<'a> Pen<'a> {
+    pub fn new(csrf: &'a str) -> Pen<'a> {
+        Pen { csrf, ids: BTreeSet::new() }
+    }
+
+    /// An id not yet written on this page: `wanted` itself, or `wanted-2`,
+    /// `wanted-3`... The ids made from it by adding each of `also` (a
+    /// field's `-note`, `-problem`, `-name`) must be free too, and are kept.
+    fn unique(&mut self, wanted: &str, also: &[&str]) -> String {
+        let free = |ids: &BTreeSet<String>, id: &str| !ids.contains(id) && also.iter().all(|end| !ids.contains(&format!("{id}{end}")));
+        let mut id = wanted.to_string();
+        let mut number = 2;
+        while !free(&self.ids, &id) {
+            id = format!("{wanted}-{number}");
+            number += 1;
+        }
+        self.ids.insert(id.clone());
+        for end in also {
+            self.ids.insert(format!("{id}{end}"));
+        }
+        id
+    }
+}
+
+/// The endings added to a field's id for the elements tied to it.
+const FIELD_ID_ENDS: &[&str] = &["-note", "-problem", "-name", "-lines"];
+
+/// Draw a view tree on its own. `csrf` goes into every form.
+#[cfg(test)]
 pub fn node(n: &Node<Action>, csrf: &str, out: &mut String) {
+    draw(n, &mut Pen::new(csrf), out);
+}
+
+/// Draw a view tree with a pen shared by the whole page.
+pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
     match n {
-        Node::Column { gap, children } => children_in(&format!("column {}", gap_class(*gap)), children, csrf, out),
-        Node::Row { gap, children } => children_in(&format!("row {}", gap_class(*gap)), children, csrf, out),
+        Node::Column { gap, children } => children_in(&format!("column {}", gap_class(*gap)), children, pen, out),
+        Node::Row { gap, children } => children_in(&format!("row {}", gap_class(*gap)), children, pen, out),
         Node::Card { children } => {
             out.push_str("<section class=\"card\">");
             for child in children {
-                node(child, csrf, out);
+                draw(child, pen, out);
             }
             out.push_str("</section>");
         }
@@ -125,24 +176,27 @@ pub fn node(n: &Node<Action>, csrf: &str, out: &mut String) {
             out.push_str(&escape(text));
             out.push_str(close);
         }
-        Node::Button { label, on_press, primary } => button(label, on_press, *primary, csrf, out),
+        Node::Button { label, on_press, primary } => button(label, on_press, *primary, pen.csrf, out),
         Node::Link { label, to } => {
             let (_, path) = target(to);
             out.push_str(&format!("<a href=\"{}\">{}</a>", escape(&path), escape(label)));
         }
         Node::Badge { text, status } => out.push_str(&format!("<span class=\"badge {}\">{}</span>", status_class(*status), escape(text))),
         Node::Code { text } => out.push_str(&format!("<pre><code>{}</code></pre>", escape(text))),
-        Node::Table { columns, rows } => table(columns, rows, csrf, out),
-        Node::Form { on_submit, fields, submit } => form(on_submit, fields, submit, csrf, out),
+        Node::Table { columns, rows } => table(columns, rows, pen, out),
+        Node::Form { on_submit, fields, submit } => form(on_submit, fields, submit, pen, out),
         Node::Markdown { text } => out.push_str(&markdown(text)),
-        Node::Anchor { id } => out.push_str(&format!("<span id=\"section-{}\"></span>", path_part(id))),
+        Node::Anchor { id } => {
+            let id = pen.unique(&format!("section-{}", path_part(id)), &[]);
+            out.push_str(&format!("<span id=\"{id}\"></span>"));
+        }
     }
 }
 
-fn children_in(class: &str, children: &[Node<Action>], csrf: &str, out: &mut String) {
+fn children_in(class: &str, children: &[Node<Action>], pen: &mut Pen, out: &mut String) {
     out.push_str(&format!("<div class=\"{class}\">"));
     for child in children {
-        node(child, csrf, out);
+        draw(child, pen, out);
     }
     out.push_str("</div>");
 }
@@ -182,7 +236,7 @@ fn button(label: &str, action: &Action, primary: bool, csrf: &str, out: &mut Str
     }
 }
 
-fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], csrf: &str, out: &mut String) {
+fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out: &mut String) {
     out.push_str("<div class=\"table-wrap\"><table><thead><tr>");
     for column in columns {
         out.push_str(&format!("<th scope=\"col\">{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
@@ -194,7 +248,7 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], csrf: &str, out: &m
             // The first cell names the row: a header for screen readers.
             let (open, close) = if index == 0 { ("<th scope=\"row\">", "</th>") } else { ("<td>", "</td>") };
             out.push_str(open);
-            node(cell, csrf, out);
+            draw(cell, pen, out);
             out.push_str(close);
         }
         out.push_str("</tr>");
@@ -202,16 +256,20 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], csrf: &str, out: &m
     out.push_str("</tbody></table></div>");
 }
 
-fn form(action: &Action, fields: &[Field], submit: &str, csrf: &str, out: &mut String) {
+fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mut String) {
     let (_, path) = target(action);
-    out.push_str(&format!("<form method=\"post\" action=\"{}\" class=\"settings\">{}", escape(&path), csrf_field(csrf)));
+    out.push_str(&format!("<form method=\"post\" action=\"{}\" class=\"settings\">{}", escape(&path), csrf_field(pen.csrf)));
     for f in fields.iter().filter(|f| f.level == Level::Basic) {
-        field(f, out);
+        field(f, pen, out);
     }
-    if fields.iter().any(|f| f.level == Level::Advanced) {
-        out.push_str("<details class=\"advanced\"><summary>Advanced details</summary>");
-        for f in fields.iter().filter(|f| f.level == Level::Advanced) {
-            field(f, out);
+    let advanced: Vec<&Field> = fields.iter().filter(|f| f.level == Level::Advanced).collect();
+    if !advanced.is_empty() {
+        // A problem must be seen where it is (docs/judging UI3-05): the
+        // section opens when a field inside it has one.
+        let open = if advanced.iter().any(|f| f.problem.is_some()) { " open" } else { "" };
+        out.push_str(&format!("<details class=\"advanced\"{open}><summary>Advanced details</summary>"));
+        for f in advanced {
+            field(f, pen, out);
         }
         out.push_str("</details>");
     }
@@ -223,8 +281,13 @@ fn form(action: &Action, fields: &[Field], submit: &str, csrf: &str, out: &mut S
 /// notes under it (format, unit, default) and any problem with what was
 /// typed. Notes and the problem are tied to the input with
 /// `aria-describedby`, so a screen reader reads them with the field.
-fn field(f: &Field, out: &mut String) {
-    let id = format!("f-{}", path_part(&f.key));
+///
+/// A list drawn as rows has no single input to label: its name names the
+/// rows table and the plain-lines box (`aria-labelledby`), and a problem is
+/// tied to every row's inputs, marking the rows it names ("Line 2: ...")
+/// as wrong, not to the folded-away box (docs/judging UI3-05).
+fn field(f: &Field, pen: &mut Pen, out: &mut String) {
+    let id = pen.unique(&format!("f-{}", path_part(&f.key)), FIELD_ID_ENDS);
     let name = escape(&f.key);
     let mut notes: Vec<String> = Vec::new();
     match &f.kind {
@@ -251,13 +314,18 @@ fn field(f: &Field, out: &mut String) {
     if f.problem.is_some() {
         extra.push_str(" aria-invalid=\"true\"");
     }
+    let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
     let class = if f.problem.is_some() { "field has-problem" } else { "field" };
     out.push_str(&format!("<div class=\"{class}\">"));
-    out.push_str(&format!("<label for=\"{id}\">{}", escape(&f.label)));
+    if as_rows {
+        out.push_str(&format!("<span class=\"field-name\" id=\"{id}-name\">{}", escape(&f.label)));
+    } else {
+        out.push_str(&format!("<label for=\"{id}\">{}", escape(&f.label)));
+    }
     if let Some(beside) = &f.beside {
         out.push_str(&format!(" <small class=\"beside\">{}</small>", escape(beside)));
     }
-    out.push_str("</label>");
+    out.push_str(if as_rows { "</span>" } else { "</label>" });
     let guide_link = if f.in_guide { format!("<a href=\"#{}\">More in the guide</a>", slug(&f.label)) } else { String::new() };
     out.push_str(&format!(
         "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><p>{}</p><p class=\"muted\">{}</p>{guide_link}</details>",
@@ -299,10 +367,10 @@ fn field(f: &Field, out: &mut String) {
                 "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\" id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
             ));
         }
-        FieldKind::Lines { max_lines, .. } if !f.columns.is_empty() => {
-            rows_editor(f, &id, *max_lines, out);
+        FieldKind::Lines { max_lines, .. } if as_rows => {
+            rows_editor(f, &id, &described, *max_lines, out);
             out.push_str(&format!(
-                "<details class=\"lines\"><summary>Type the lines instead</summary><textarea id=\"{id}\" name=\"{name}\" rows=\"5\" spellcheck=\"false\"{extra}>{}</textarea></details>",
+                "<details class=\"lines\"><summary>Type the lines instead</summary><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></details>",
                 escape(&f.value)
             ));
         }
@@ -331,22 +399,29 @@ pub const BLANK_ROWS: usize = 3;
 /// A list drawn as rows: one row per line, one text input per word
 /// (`<key>.<row>.<word>`), a remove box per row (`<key>.<row>.remove`), and
 /// blank rows to add new lines; no JavaScript. The server joins the rows
-/// back into lines (`pages::rows_to_lines`).
-fn rows_editor(f: &Field, id: &str, max_lines: usize, out: &mut String) {
+/// back into lines (`pages::rows_to_lines`). Every input is described by
+/// the field's notes and problem (`described`); the rows a problem names
+/// are marked wrong.
+fn rows_editor(f: &Field, id: &str, described: &[String], max_lines: usize, out: &mut String) {
     let key = escape(&f.key);
     let lines: Vec<&str> = f.value.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let blank = BLANK_ROWS.min(max_lines.saturating_sub(lines.len()));
-    out.push_str(&format!("<div class=\"table-wrap\"><table class=\"rows\" aria-label=\"{}\"><thead><tr>", escape(&f.label)));
+    let wrong = f.problem.as_deref().map(lines_named).unwrap_or_default();
+    let tied = if described.is_empty() { String::new() } else { format!(" aria-describedby=\"{}\"", described.join(" ")) };
+    // The table holds the field's id, so a link to the field ("at <setting>"
+    // beside a problem) lands on the rows, not on the folded-away box.
+    out.push_str(&format!("<div class=\"table-wrap\"><table class=\"rows\" id=\"{id}\" aria-labelledby=\"{id}-name\"><thead><tr>"));
     for column in &f.columns {
         out.push_str(&format!("<th scope=\"col\">{}</th>", escape(column)));
     }
     out.push_str("<th scope=\"col\">remove</th></tr></thead><tbody>");
     for (row, line) in lines.iter().copied().chain(std::iter::repeat_n("", blank)).enumerate() {
         let words = split_words(line, f.columns.len());
+        let invalid = if wrong.contains(&(row + 1)) { " aria-invalid=\"true\"" } else { "" };
         out.push_str("<tr>");
         for (word, column) in f.columns.iter().enumerate() {
             out.push_str(&format!(
-                "<td><input type=\"text\" name=\"{key}.{row}.{word}\" value=\"{}\" aria-label=\"{}, row {}\" aria-describedby=\"{id}-note\"></td>",
+                "<td><input type=\"text\" name=\"{key}.{row}.{word}\" value=\"{}\" aria-label=\"{}, row {}\"{tied}{invalid}></td>",
                 escape(words.get(word).map(String::as_str).unwrap_or("")),
                 escape(column),
                 row + 1
@@ -360,6 +435,17 @@ fn rows_editor(f: &Field, id: &str, max_lines: usize, out: &mut String) {
         out.push_str(&format!("<td>{remove}</td></tr>"));
     }
     out.push_str("</tbody></table></div>");
+}
+
+/// The line numbers a problem names: "Line 2: ..." or "line 12 is ...",
+/// counted from 1, as the jobs write them.
+fn lines_named(problem: &str) -> Vec<usize> {
+    let words: Vec<&str> = problem.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|pair| pair[0].eq_ignore_ascii_case("line"))
+        .filter_map(|pair| pair[1].trim_end_matches([':', ',', '.', ';']).parse().ok())
+        .collect()
 }
 
 /// A line's words for `columns` inputs: one each, the last taking the rest.
@@ -692,14 +778,21 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     out.push_str(&format!("<div class=\"frame {}\">", shape_class(shape)));
     menu(frame, &mut out);
     out.push_str("<main id=\"main\">");
+    let mut pen = Pen::new(frame.csrf);
+    pen.ids.insert("main".into());
+    let mut drawn = String::new();
+    draw(body, &mut pen, &mut drawn);
     if !frame.banners.is_empty() {
-        out.push_str("<aside class=\"banners\" aria-label=\"Waiting for you\">");
+        let mut aside = String::from("<aside class=\"banners\" aria-label=\"Waiting for you\">");
         for banner in &frame.banners {
-            node(banner, frame.csrf, &mut out);
+            draw(banner, &mut pen, &mut aside);
         }
-        out.push_str("</aside>");
+        aside.push_str("</aside>");
+        // The page's own title first, then what waits for the owner.
+        let at = drawn.find("</h1>").map_or(0, |end| end + "</h1>".len());
+        drawn.insert_str(at, &aside);
     }
-    node(body, frame.csrf, &mut out);
+    out.push_str(&drawn);
     out.push_str("</main></div></body></html>");
     out
 }
@@ -880,7 +973,7 @@ fn not_here_link(frame: &Frame, current: bool, out: &mut String) {
 pub fn stylesheet() -> String {
     let vars = |t: &Theme| {
         format!(
-            "--background:{};--surface:{};--text:{};--muted:{};--accent:{};--on-accent:{};--border:{};--control:{};--ok:{};--warning:{};--problem:{};",
+            "--background:{};--surface:{};--text:{};--muted:{};--accent:{};--on-accent:{};--border:{};--control:{};--ok:{};--warning:{};--problem:{};--received:{};--sent:{};",
             t.background.hex(),
             t.surface.hex(),
             t.text.hex(),
@@ -891,7 +984,9 @@ pub fn stylesheet() -> String {
             t.control.hex(),
             t.ok.hex(),
             t.warning.hex(),
-            t.problem.hex()
+            t.problem.hex(),
+            t.received.hex(),
+            t.sent.hex()
         )
     };
     let light = ThemeName::Light.tokens();
@@ -924,6 +1019,7 @@ body{margin:0;background:var(--background);color:var(--text);font:var(--body)/1.
 a{color:var(--accent)}\
 h1{font-size:var(--title);margin:0 0 4px}h2{font-size:var(--heading);margin:0 0 8px}\
 h3,h4,h5{margin:16px 0 6px}p{margin:4px 0}.muted,small{color:var(--muted);font-size:var(--small)}\
+h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:anywhere}\
 th small{display:block;font-weight:normal}\
 header.top{display:flex;flex-wrap:wrap;gap:var(--gap-sm);align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--surface)}\
 .brand{font-weight:700;text-decoration:none;color:var(--text);margin-right:8px}\
@@ -944,7 +1040,7 @@ button,.button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid 
 form.inline{display:inline}form.prefs{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}\
 form.settings{display:flex;flex-direction:column;gap:var(--gap-md)}\
 .field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:start}\
-.field label{font-weight:600}.field input,.field select,.field textarea,.field .number,.field>p{grid-column:1/-1}\
+.field label,.field .field-name{font-weight:600}.field input,.field select,.field textarea,.field .number,.field>p{grid-column:1/-1}\
 input,select,textarea{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--control);background:var(--background);color:var(--text);max-width:100%}\
 textarea{width:100%;font-family:ui-monospace,monospace}\
 details.help summary{cursor:pointer;width:24px;height:24px;border-radius:50%;border:1px solid var(--control);text-align:center;list-style:none}\
@@ -960,6 +1056,7 @@ aside.banners{display:grid;gap:var(--gap-md)}\
 nav.sidebar details,nav.simple details{margin-bottom:8px}nav.sidebar li{padding:2px 0 2px 10px}\
 nav.simple{display:flex;flex-wrap:wrap;gap:var(--gap-md)}nav.simple li{display:inline-block;margin-right:10px}\
 .guide h3{font-size:var(--heading)}.guide table{font-size:var(--small)}\
+svg.graph{display:block;max-width:100%}svg.graph .frame-line{stroke:var(--control)}svg.graph .received{stroke:var(--received)}svg.graph .sent{stroke:var(--sent)}\
 @media (max-width:720px){.frame.sidebar{grid-template-columns:minmax(0,1fr)}header.top{padding:10px}nav.tools{margin-left:0}.frame{padding:12px}}\
 ";
 
@@ -1040,7 +1137,8 @@ mod tests {
         assert!(out.contains("name=\"doors.0.3\" value=\"10.77.0.20:3075 extra\""), "the last word takes the rest");
         assert!(out.contains("name=\"doors.0.remove\""));
         assert!(out.contains(&format!("name=\"doors.{BLANK_ROWS}.0\" value=\"\"")), "blank rows to add");
-        assert!(out.contains("Type the lines instead") && out.contains("<textarea id=\"f-doors\" name=\"doors\""));
+        assert!(out.contains("Type the lines instead") && out.contains("<textarea id=\"f-doors-lines\" name=\"doors\""));
+        assert!(out.contains("<table class=\"rows\" id=\"f-doors\" aria-labelledby=\"f-doors-name\">"));
     }
 
     #[test]
@@ -1150,11 +1248,105 @@ mod tests {
         assert!(!markdown("[x](//evil.example)").contains("href"));
     }
 
+    fn field(key: &str, label: &str) -> Field {
+        Field::new(key, label, "", "help", FieldKind::Text { max_len: 18 }, "")
+    }
+
+    #[test]
+    fn two_forms_with_the_same_field_key_get_different_ids_and_each_label_names_its_own() {
+        let form = |job: &str, label: &str| Node::Form {
+            on_submit: Action::Propose { job: job.into() },
+            fields: vec![field("address", label)],
+            submit: "Check".into(),
+        };
+        let out = draw_page(&Node::column(vec![form("uplink", "Fixed address"), form("home-network", "Router address")]));
+        assert!(out.contains("<label for=\"f-address\">Fixed address</label>"), "{out}");
+        assert!(out.contains("<label for=\"f-address-2\">Router address</label>"), "{out}");
+        assert!(out.contains("<input type=\"text\" id=\"f-address-2\" name=\"address\""));
+    }
+
+    #[test]
+    fn a_repeated_anchor_is_numbered_too() {
+        let out = draw_page(&Node::column(vec![Node::anchor("status"), Node::anchor("status")]));
+        assert!(out.contains("id=\"section-status\"") && out.contains("id=\"section-status-2\""));
+    }
+
+    /// Draw a tree with one pen, as a page does.
+    fn draw_page(n: &Node<Action>) -> String {
+        let mut out = String::new();
+        super::draw(n, &mut Pen::new("token123"), &mut out);
+        out
+    }
+
+    #[test]
+    fn advanced_details_open_when_a_field_inside_has_a_problem() {
+        let mut quiet = field("most", "Most devices").advanced();
+        let closed = draw(&Node::Form { on_submit: Action::Keep, fields: vec![quiet.clone()], submit: "Go".into() });
+        assert!(closed.contains("<details class=\"advanced\"><summary>"));
+        quiet.problem = Some("Most devices must be at least 1.".into());
+        let open = draw(&Node::Form { on_submit: Action::Keep, fields: vec![quiet], submit: "Go".into() });
+        assert!(open.contains("<details class=\"advanced\" open><summary>"), "{open}");
+    }
+
+    #[test]
+    fn a_problem_in_a_list_drawn_as_rows_is_tied_to_the_rows_and_marks_the_line_it_names() {
+        let lines = FieldKind::Lines { example: "tv 02:00:00:00:00:01".into(), max_lines: 9 };
+        let mut fixed =
+            Field::new("fixed", "Fixed addresses", "", "help", lines, "tv 02:00:00:00:00:01\nzz zz:00").rows(&["name", "hardware address"]);
+        fixed.problem = Some("Line 2: zz:00 is not a hardware address.".into());
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![fixed], submit: "Go".into() });
+        assert!(out.contains("name=\"fixed.1.1\" value=\"zz:00\" aria-label=\"hardware address, row 2\" aria-describedby=\"f-fixed-note f-fixed-problem\" aria-invalid=\"true\""), "{out}");
+        assert!(out.contains("name=\"fixed.0.1\" value=\"02:00:00:00:00:01\" aria-label=\"hardware address, row 1\" aria-describedby=\"f-fixed-note f-fixed-problem\">"));
+        assert!(
+            out.contains("<span class=\"field-name\" id=\"f-fixed-name\">Fixed addresses"),
+            "the name labels the rows, not a hidden box"
+        );
+        assert!(!out.contains("<label for=\"f-fixed\""));
+        assert_eq!(lines_named("Line 2: x Line 12: y; line 3 is bad"), [2, 12, 3]);
+    }
+
+    #[test]
+    fn links_within_the_page_go_to_a_section_or_a_field() {
+        assert_eq!(target(&Action::to_section("learn")), ("GET", "#section-learn".to_string()));
+        assert_eq!(
+            target(&Action::ToField { key: "lease_seconds".into() }),
+            ("GET", "#f-leaseseconds".to_string()),
+            "the same id the field is drawn with"
+        );
+    }
+
+    #[test]
+    fn the_pages_title_comes_before_the_banners() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let frame = Frame {
+            layout: &layouts[0],
+            layouts: &layouts,
+            current: None,
+            machine: "simulated",
+            mode: Mode::Observe,
+            csrf: "t",
+            logged_in: true,
+            theme: "auto",
+            banners: vec![Node::card(vec![Node::body("An agent asks")])],
+            countdown: false,
+            path: "/",
+        };
+        let out = page("Status", &frame, &Node::column(vec![Node::title("Status"), Node::body("now")]));
+        let (h1, aside) = (out.find("<h1>Status</h1>"), out.find("<aside class=\"banners\""));
+        assert!(h1.is_some() && aside.is_some() && h1 < aside, "{out}");
+    }
+
+    #[test]
+    fn long_words_wrap_instead_of_pushing_the_page_sideways() {
+        assert!(stylesheet().contains("h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:anywhere}"));
+    }
+
     #[test]
     fn the_stylesheet_has_both_palettes_from_the_tokens() {
         let css = stylesheet();
         assert!(css.contains(&format!("--background:{}", ThemeName::Light.tokens().background.hex())));
         assert!(css.contains(&format!("--background:{}", ThemeName::Dark.tokens().background.hex())));
         assert!(css.contains("prefers-color-scheme: dark"));
+        assert!(css.contains(&format!("--sent:{}", ThemeName::Light.tokens().sent.hex())), "the graph lines come from the tokens");
     }
 }

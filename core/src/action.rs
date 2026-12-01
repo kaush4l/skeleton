@@ -16,6 +16,13 @@ pub enum Action {
     /// Go to one section of a job's page (`fixed` on the Address pool): a
     /// fixed word from the code, the same as the page's anchor.
     OpenSection { job: String, section: String },
+    /// Move to a section of the page being read (`learn`), without asking
+    /// the server again: the "On this page" links under a job's title.
+    ToSection { section: String },
+    /// Move to one setting's input on the page being read, by the field's
+    /// key: the "at <setting>" link beside a problem. Nothing is sent, so
+    /// what the owner typed stays in the form.
+    ToField { key: String },
     /// Send a job's settings form: check the changes and make a plan.
     Propose { job: String },
     /// Show a plan again (an agent's plan waiting for the owner, say).
@@ -50,5 +57,10 @@ impl Action {
     /// Open `job` with `line` suggested for its list setting `key`.
     pub fn suggest(job: &str, key: &str, line: &str) -> Action {
         Action::Suggest { job: job.to_string(), key: key.to_string(), line: line.to_string() }
+    }
+
+    /// Move to the section `section` of the page being read.
+    pub fn to_section(section: &str) -> Action {
+        Action::ToSection { section: section.to_string() }
     }
 }
