@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn every_line_a_device_suggests_is_one_the_other_page_reads() {
         let d = living_room_tv();
-        for (label, job, key, line) in suggestions(&d) {
+        for (label, job, key, _) in suggestions(&d) {
             let concept = crate::registry::one(&job).unwrap_or_else(|| panic!("{label}: no job {job}"));
             let lists = concept.fields().into_iter().any(|f| f.key == key && matches!(f.kind, wick_core::FieldKind::Lines { .. }));
             assert!(lists, "{label}: {job} has no list \"{key}\"");
