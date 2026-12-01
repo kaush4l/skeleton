@@ -1255,16 +1255,30 @@ fn the_road_rules_chapter_counts_tailscales_rules_on_the_board() {
 /// A lab step the course checks (K-39) is marked at its end with
 /// `<!-- lab: <job> | key=value | key=value -->`: the job's page on the
 /// showcase board, and what the step types into its form (nothing, for a
-/// step that only reads the page).
+/// step that only reads the page). `\n` in a value starts a new line.
 const LAB_MARK: &str = "<!-- lab: ";
 
 /// Words a lab step may quote that the server's page adds around a job's
-/// own text, so a job's page and plan cannot hold them.
-const SERVER_WORDS: &[&str] = &["you will notice"];
+/// own text, so a job's page and plan cannot hold them. Each must still be
+/// in `core/src/screen.rs` or `server/src/pages.rs`, which draw them.
+const SERVER_WORDS: &[&str] = &[
+    "you will notice",
+    "Runs, in this order",
+    "Undo, if needed",
+    "(nothing to undo)",
+    "nothing to run",
+    "Nothing on the machine needs to change. Applying only saves these settings",
+    "apply is off",
+    "do nothing until it runs",
+    "Problems: nothing was planned",
+];
 
-/// The fewest marked lab steps: the steps DOC-3 and DOC-23 broke and the
-/// steps around them. The count can only grow.
-const LAB_STEPS_CHECKED_LEAST: usize = 19;
+/// The fewest marked lab steps. The course has 137 numbered lab steps;
+/// the 13 left unmarked show the server's own pages (the status page, the
+/// layouts, the live graph, the lifecycle page, MCP), a suggested line, or
+/// development mode, which a job's page cannot show (`docs/judging/b5-docs.md`).
+/// The count can only grow.
+const LAB_STEPS_CHECKED_LEAST: usize = 124;
 
 /// Every text a JSON value holds, one after another.
 fn strings_in(value: &Value, out: &mut String) {
@@ -1286,7 +1300,8 @@ fn squashed(text: &str) -> String {
 }
 
 /// What a reader sees of one job in the lab, as text: its page on the
-/// showcase board (the board `wickd --machine simulated` serves), its form's
+/// showcase board (the board `wickd --machine simulated` serves), its title
+/// and summary, each way's title and trade-off, its form's
 /// labels and help, and the answer to what the step typed (each problem, and
 /// each step of the plan with its commands).
 fn lab_answer(job: &str, typed: &[(String, String)]) -> Option<String> {
@@ -1297,7 +1312,16 @@ fn lab_answer(job: &str, typed: &[(String, String)]) -> Option<String> {
     concept.adopt(&mut |way, look| board.look(way, look));
     concept.look(&mut |way, look| board.look(way, look));
     let mut text = String::new();
-    strings_in(&serde_json::to_value(concept.page()).ok()?, &mut text);
+    let about = concept.about();
+    text.push_str(&format!(" {} {} {} ", about.title, about.expert, about.summary));
+    for way in concept.ways() {
+        text.push_str(&format!(" {} {} ", way.about.title, way.about.trade_off));
+    }
+    // What a person reads, in the page's order; then every string the page
+    // holds (a number's value is not among its labels).
+    let page = concept.page();
+    text.push_str(&format!(" {} ", page.labels().join(" ")));
+    strings_in(&serde_json::to_value(&page).ok()?, &mut text);
     for field in concept.fields() {
         text.push_str(&format!(" {} {} ", field.label, field.help));
     }
@@ -1325,7 +1349,9 @@ fn quotes_in(step: &str) -> Vec<String> {
 /// typing. DOC-3 (a lesson quoting a channel the board no longer chose) and
 /// DOC-23 (a lesson quoting "could not tell" after the lab learned
 /// `modinfo`) both fail it. It checks the job's own words only: the
-/// server's labels, banners and other pages are not in it.
+/// server's labels, banners and other pages are not in it. A step that
+/// tries several things carries one mark for each try, one under another,
+/// and its quotes are looked for in all their answers; it counts once.
 #[test]
 fn every_marked_lab_step_quotes_what_the_lab_says() {
     let mut checked = 0;
@@ -1340,6 +1366,8 @@ fn every_marked_lab_step_quotes_what_the_lab_says() {
     lessons.sort();
     for lesson in lessons {
         let text = read(&format!("docs/learn/{lesson}"));
+        // Each marked step: its text (up to its first mark) and its tries' answers.
+        let mut steps: Vec<(usize, String, String)> = Vec::new();
         let mut step_start = 0;
         let mut at = 0;
         for line in text.split_inclusive('\n') {
@@ -1353,22 +1381,29 @@ fn every_marked_lab_step_quotes_what_the_lab_says() {
                 let mut parts = mark.split('|').map(str::trim);
                 let job = parts.next().unwrap_or_default();
                 let typed: Vec<(String, String)> =
-                    parts.filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
-                let step = &text[step_start..at];
+                    parts.filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().replace("\\n", "\n"))).collect();
                 let Some(answer) = lab_answer(job, &typed) else {
                     wrong.push(format!("{lesson}: no job `{job}`"));
                     continue;
                 };
-                checked += 1;
-                for quote in quotes_in(step) {
-                    let quote = quote.trim_end_matches(['.', ',', ':', ';']).trim_end_matches('…').trim();
-                    if !SERVER_WORDS.contains(&quote) && !answer.contains(quote) {
-                        let first = step.lines().next().unwrap_or_default();
-                        wrong.push(format!("{lesson}, step \"{first}\": the lab does not say \"{quote}\""));
-                    }
+                match steps.last_mut() {
+                    Some((start, _, answers)) if *start == step_start => answers.push_str(&format!(" {answer}")),
+                    _ => steps.push((step_start, text[step_start..at].to_string(), answer)),
                 }
             }
             at += line.len();
+        }
+        for (_, step, answers) in steps {
+            checked += 1;
+            for quote in quotes_in(&step) {
+                let quote = quote.trim_end_matches(['.', ',', ':', ';']).trim_end_matches('…').trim();
+                // A quote cut short with "..." holds each of its pieces.
+                let pieces = quote.split("...").map(str::trim).filter(|p| !p.is_empty());
+                if !SERVER_WORDS.contains(&quote) && !pieces.into_iter().all(|piece| answers.contains(piece)) {
+                    let first = step.lines().next().unwrap_or_default();
+                    wrong.push(format!("{lesson}, step \"{first}\": the lab does not say \"{quote}\""));
+                }
+            }
         }
     }
     assert!(
@@ -1376,5 +1411,8 @@ fn every_marked_lab_step_quotes_what_the_lab_says() {
         "lab steps the lab no longer bears out (try them on the simulated machine, then mend the lesson):\n{}",
         wrong.join("\n")
     );
+    let screen = read("core/src/screen.rs") + &read("server/src/pages.rs");
+    let gone: Vec<&&str> = SERVER_WORDS.iter().filter(|w| !screen.contains(**w)).collect();
+    assert!(gone.is_empty(), "the server no longer draws {gone:?}: mend the lessons that quote them");
     assert!(checked >= LAB_STEPS_CHECKED_LEAST, "{checked} lab steps are marked; at least {LAB_STEPS_CHECKED_LEAST} were");
 }

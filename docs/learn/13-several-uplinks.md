@@ -116,18 +116,22 @@ USB) works exactly like that village.
    "via 192.168.8.1, cost 100"), `end0` and `enx020000000e70` (both "cable,
    unavailable", road "none now"). Below it: "Carrying the traffic now:
    wlx020000000a90." The board has only one working uplink, the hotel's Wi-Fi.
+   <!-- lab: load-balancing -->
 2. Read **How traffic is spread**: "Failover: the uplink with the lowest cost carries
    everything; the others wait as spares." It also says the kernel drops an
    uplink's road "only when its link goes down", and "Roads back: none."
+   <!-- lab: load-balancing -->
 3. In **Uplinks, preferred first** type `wlx020000000a90` and press **Check and show
    the plan**. Step 1 is "Make wlx020000000a90 uplink number 1 (cost 100, IPv4 and
    IPv6)", high impact. The command is
    `nmcli connection modify guest-a9000 ipv4.route-metric 100 ipv6.route-metric 100`,
    then `nmcli device reapply wlx020000000a90`. The undo puts both costs back to
    `''` (NetworkManager's own choice).
+   <!-- lab: load-balancing | uplinks=wlx020000000a90 -->
 4. Add `enx020000000e70` as a second line and check again. The plan is refused:
    "enx020000000e70 has no NetworkManager profile yet (a cable port gets one when a
    cable is first plugged in), so its cost cannot be set." The router never guesses.
+   <!-- lab: load-balancing | uplinks=wlx020000000a90\nenx020000000e70 -->
 5. Open **Health checks** (<http://127.0.0.1:8199/c/health-checks>): "No checks yet."
    It also says "A check is down after 3 failed tests in a row, and up again after 2
    passed tests in a row" and "Tests run every 10 s and wait 4 s for an answer." In
@@ -135,11 +139,15 @@ USB) works exactly like that village.
    "Arm 1 health check(s) for wickd's health tick", high impact, which writes
    `/var/lib/wick/health/checks.json`. Load balancing reads the results of exactly
    such a check.
+   <!-- lab: health-checks -->
+   <!-- lab: health-checks | checks=hotel ping 192.168.8.1 via wlx020000000a90 -->
 6. Open **Uplink**. "Is the internet reachable? not checked." It explains: turn on
    "Check the internet" and the router would ask
    `http://connectivitycheck.gstatic.com/generate_204` once through the uplink each
    time the page is looked at. Turn it on and check the plan: "nothing to run".
    Nothing on the machine changes; only the setting is saved.
+   <!-- lab: uplink -->
+   <!-- lab: uplink | check_internet=on -->
 
 ## Look at the code
 

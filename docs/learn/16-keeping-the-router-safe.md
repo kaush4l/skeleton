@@ -131,17 +131,19 @@ kept somewhere safe (backups).
      network upstream, not to the home network";
    - `172.17.0.1` on `docker0`: "no", it is "not one of the home network's
      interfaces".
+   <!-- lab: admin-access -->
 2. Read the **HTTPS** card: "Every listener that is not loopback speaks HTTPS only
    ... compare the SHA-256 fingerprint it shows with the one wickd printed at start."
+   <!-- lab: admin-access -->
 3. Read the **Admin password** card. In the lab it says "There is no login in
    development mode, so these forms change nothing": that is `--dev`. On the real
    router you set the password with `wickd password`. The card also says wickd asks
    for the password again "unless you logged in within 5 minutes".
 4. Look at **What listens on this machine now**: `tcp port 22 (every address)`,
-   `sshd`, "from every network? yes". The SSH card warns: "It answers on every
-   address, so also on the uplink" and "Keeping SSH off the uplink is the
-   gatekeeper's work". (The lab's SSH card also says "not installed": SSH's settings
-   file was not in the recordings, although `sshd` listens on port 22 on the board.)
+   `sshd`, and in the column "from every network?" a yes. The SSH card warns: "It
+   answers on every address, so also on the uplink" and "Keeping SSH off the uplink
+   is the gatekeeper's work".
+   <!-- lab: admin-access -->
 5. Open **Software and updates**. "Updates waiting (7)", "4 security fixes": for
    example `hostapd` from `2:2.10-21ubuntu0.4` to `2:2.10-21ubuntu0.5`, from
    `noble-updates, noble-security`. The card "Security fixes by themselves" says on,
@@ -150,16 +152,19 @@ kept somewhere safe (backups).
    "wickd, this program": "self-update refused: releases are not signed yet".
    So a newer wickd is put on by hand: the owner copies it to the router and runs
    `sudo ./wickd install --apply`, which replaces the program and starts it again.
+   <!-- lab: software -->
 6. In **Packages to upgrade** type `openssl` and, on the next line, `libssl3t64`, and
    check the plan. Step 1: "Upgrade 2 package(s) in the background: openssl,
    libssl3t64", high impact. You will notice: "This cannot be undone by wickd". The
    command starts `systemd-run --unit=wick-software-upgrade --collect --no-block`
-   (the background unit), and "Undo, if needed: (nothing to undo)".
+   (the background unit), and under "Undo, if needed" it says "(nothing to undo)".
+   <!-- lab: software | upgrade=openssl\nlibssl3t64 -->
 7. Open **Backup**. The way in use is "Sealed with a passphrase (gpg)". The page
    says "Never in a backup and never restored: wickd.json (the admin password, the
-   agents' tokens, where the pages answer)". It also says "No job settings files were
-   found in /etc/wick": the pretend board has kept no settings yet, so there is
-   nothing to copy. Read the **Factory reset** card: "Nothing is wiped blindly."
+   agents' tokens, where the pages answer)". Under **Numbers now** it counts the
+   "job settings files found": one for each job whose settings wickd has kept, 29 in
+   the lab after its first start. A backup copies those files. Read the **Factory reset** card: "Nothing is wiped blindly."
+   <!-- lab: backup -->
 
 ## Look at the code
 

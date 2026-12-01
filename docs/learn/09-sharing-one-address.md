@@ -113,25 +113,30 @@ is one program that can do a job. Lesson 10 says more about all of them.
 
 1. Open **Address sharing** (<http://127.0.0.1:8199/c/address-sharing>). **Sharing
    now** says NetworkManager's shared mode shares `10.77.0.0/24`, in the table
-   `table ip nm-shared-br-wick`, and that "the road to the internet leaves through:
-   wlx020000000a90". Docker and Tailscale share their own networks too.
+   `table ip nm-shared-br-wick`, and that "The road to the internet leaves
+   through: wlx020000000a90". Docker and Tailscale share their own networks too.
+   <!-- lab: address-sharing -->
 2. **How long a shared conversation is remembered** lists the standards (at least
    7440 s for TCP, RFC 5382; at least 120 s, 300 s recommended, for UDP, RFC 4787).
    In the lab the numbers say "unknown": the recording has no connection tracker.
    The page says so instead of guessing.
+   <!-- lab: address-sharing -->
 3. Under **Advanced details**, choose **Way: nftables: wick's own table**, turn on
    **Fix the packet size**, and press **Check and show the plan**. Read the steps:
    the old way keeps sharing meanwhile (low impact), then wick's table is checked
    with `nft -c`, then loaded (high impact). Find the two lines that matter:
    `... iifname "br-wick" oifname "wlx020000000a90" masquerade` and
    `... tcp option maxseg size set rt mtu`.
+   <!-- lab: address-sharing | way=wick-table | fix_packet_size=on -->
 4. Open **Door forwarding** (<http://127.0.0.1:8199/c/door-forwarding>). **Can the
    internet knock here?** says **no: double NAT**: "The uplink's address
    (192.168.10.212) is a private one, so another router ... stands in front of this
    one."
+   <!-- lab: door-forwarding -->
 5. In **Doors**, type `phone tcp 8080 10.77.0.203` and check. Refused: "10.77.0.203
    is not a fixed address yet. Give that device a fixed address on the Address pool
    page first".
+   <!-- lab: door-forwarding | doors=phone tcp 8080 10.77.0.203 -->
 6. Now type `printer tcp 8080 10.77.0.150:80` (the printer has a fixed address) and
    check. Refused again, for another reason: `table ip nm-shared-br-wick` "turns away
    every new connection into br-wick that did not start there", so no door could
@@ -141,9 +146,11 @@ is one program that can do a job. Lesson 10 says more about all of them.
    1. the **address pool** moves to a dnsmasq of its own;
    2. **address sharing** moves to wick's own table;
    3. the **home network** moves to its routed way.
+   <!-- lab: door-forwarding | doors=printer tcp 8080 10.77.0.150:80 -->
 7. Open **Usage** and find **Conversations through the router now**: "4 of at most
    262144 (the kernel's connection tracking table). When it is full, new
    conversations are refused." That is the caretaker's notebook, counted.
+   <!-- lab: usage -->
 
 ## Look at the code
 

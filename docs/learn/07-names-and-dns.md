@@ -88,10 +88,12 @@ a name at an address inside a home, it throws the answer away.
    uplink), it **Asks** "the router's own resolver (127.0.0.53), which asks
    192.168.8.1", **Questions leave the router** "readable on the way", **Names
    remembered** `150`, **Local domain** `home.arpa`, **Checks signatures** off.
+   <!-- lab: name-lookup -->
 2. Read the card **Names that point inside the home (rebinding protection)**: "On (on
    by default)". The table above says "not yet: on with the first plan (wick has written
    no settings yet)": wick has not written its own settings on this router yet, and the
    first plan you apply carries the protection with it.
+   <!-- lab: name-lookup -->
 3. Turn on **Check signatures (DNSSEC)** and press **Check and show the plan**.
    Nothing is planned: with this way, signatures are checked only on answers from
    servers you choose. Go back, type `9.9.9.9` under **Name servers to ask**, and
@@ -101,25 +103,33 @@ a name at an address inside a home, it throws the answer away.
    without a name lookup", is there because signatures are only valid for a time
    window, so the clock must be right, and the clock must not need a name lookup to
    get right.
+   <!-- lab: name-lookup | dnssec=on -->
+   <!-- lab: name-lookup | dnssec=on | servers=9.9.9.9 -->
 4. Back on the form, type `printer 10.77.0.150` under **Local names**. The plan writes
    `10.77.0.150 printer.home.arpa printer`: one line, two names for the printer.
+   <!-- lab: name-lookup | local_names=printer 10.77.0.150 -->
 5. Turn on **Send every name question to the router** (forced DNS). The plan adds
    `local=/use-application-dns.net/` (this tells Firefox to leave its own DNS over
    HTTPS off) and a firewall table `wick_names` with rules like `udp dport 53 ...
    redirect to :53`, each with a comment saying why: "a home device's name question
    (udp) to any other server is answered by the router". Over IPv6 such questions
    are refused instead, so the device asks again over IPv4.
+   <!-- lab: name-lookup | forced_dns=on -->
 6. Open **Hosting** (<http://127.0.0.1:8199/c/hosting>). Type `photos 10.77.0.150
    8080` under **Services at home**. The plan's second step writes
    `10.77.0.150 photos.home.arpa photos`.
+   <!-- lab: hosting | services=photos 10.77.0.150 8080 -->
 7. Still on Hosting, choose **Public name provider** DuckDNS and type the
    **Public name** `myhome.duckdns.org`. Nothing is planned: "The provider's token is
    needed to update the name." The token is a secret, so the page never shows it
    again once saved. Read the card **Reach from outside**: a public name alone does
    not let anyone in; lesson 9 explains doors, lesson 12 tunnels.
+   <!-- lab: hosting | provider=duckdns | public_name=myhome.duckdns.org -->
+   <!-- lab: hosting -->
 8. Open **Diagnostics** (<http://127.0.0.1:8199/c/diagnostics>). The network
    doctor's **Names** row says "Names answer: connectivity-check.ubuntu.com was
    found."
+   <!-- lab: diagnostics -->
 
 ## Look at the code
 
