@@ -44,6 +44,7 @@ use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node
 
 use crate::net::IfName;
 use crate::programs::curl::{self, Internet, ProbeUrl};
+use crate::programs::internet_check;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "load-balancing",
@@ -364,12 +365,7 @@ impl Job for LoadBalancing {
         if let Some(on) = changes.get("check_uplinks") {
             s.check_uplinks = on == "on";
         }
-        if let Some(text) = changes.get("check_address") {
-            match ProbeUrl::parse(text.trim()) {
-                Ok(url) => s.check_address = url,
-                Err(why) => problems.push(Problem::about("check_address", why)),
-            }
-        }
+        internet_check::take(changes, &mut s.check_address, &mut problems);
         s.tuning.apply(changes, ABOUT.parameters);
         problems
     }
