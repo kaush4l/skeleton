@@ -74,7 +74,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     id: "uplink",
     title: "Uplink",
     expert: "WAN: DHCP client or fixed address, PPPoE (RFC 2516), provider VLAN (802.1Q), MAC clone, MTU, someone else's Wi-Fi, USB tethering; IPv6 SLAAC/DHCPv6 client; captive-portal check (RFC 8952, 8910, 8908)",
-    summary: "The router's own road to the internet: a cable, or someone else's Wi-Fi.",
+    summary: "The router's own road to the internet: a cable (with a login, or a phone on USB), or someone else's Wi-Fi.",
     parameters: &[CHECK_SECONDS, JOIN_SECONDS],
     guide: include_str!("../../../../../docs/manual/uplink.md"),
     source: file!(),

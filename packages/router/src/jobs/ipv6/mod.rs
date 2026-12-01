@@ -483,7 +483,7 @@ fn requirements(s: &Settings, seen: &Seen) -> Vec<Requirement> {
         Requirement {
             id: "WPD-1",
             asks: "Ask the uplink for a prefix to hand out (DHCPv6 prefix delegation).",
-            met: Some(shared),
+            met: if shared || upstream { Some(shared) } else { None },
             because: match (shared, upstream) {
                 (true, _) => "NetworkManager asks the uplink for a prefix (ipv6.method shared on the home profile) and hands a /64 of it to the home network.".into(),
                 (false, true) => "The uplink has IPv6: turn on \"Public prefix from the uplink\" to ask it for a prefix.".into(),

@@ -173,10 +173,10 @@ How to read each job below: the bold line under its name gives its tier, status 
 |---|---|---|---|---|
 | Cable, automatic | NM Ethernet profile, `ipv4.method auto` | NM, an Ethernet port | simplest | ports present, no cable now |
 | Cable, fixed address | NM `ipv4.method manual` + gateway + DNS | NM | for fixed-address lines; a typo cuts the internet | yes |
-| Cable, login (PPPoE) | NM PPPoE profile → pppd `pppoe.so`; MTU 1492 + MSS clamp | NM, ppp (unverified on board) | DSL/fibre lines with a username | unverified |
+| Cable, login (PPPoE) | NM `pppoe` profile (`pppoe.parent`, username, password in a 0600 keyfile) → pppd; `ppp.mtu`/`mru` 1492 + MSS clamp; optional provider VLAN | NM, `pppd` (`apt install ppp`, a declared need) | DSL/fibre lines with a username | no line; plans tested with hand-written answers |
 | Someone else's Wi-Fi | NM Wi-Fi client profile on a second radio, routed | NM, a second radio | no cable; often behind a portal and double NAT | yes, running (`guest-a9000`) |
-| Phone over USB | NM sees the phone as Ethernet (USB network drivers, unverified) | NM, USB | quick backup line; metered | unverified |
-| Mobile modem | ModemManager | a modem | — | not planned: no modem on the board |
+| Phone over USB | NM sees the phone as Ethernet (`rndis_host`, `ipheth`, `cdc_ncm`); the cable way drives it, the page names it by its driver | NM, USB | quick backup line; metered | no phone recorded; detection tested with hand-written answers |
+| Mobile modem | ModemManager, NM `gsm` profile | a modem, `modemmanager` | — | designed only: no modem or ModemManager on the board, and a wrong SIM PIN retried by a plan locks the SIM (only the PUK undoes it) |
 
   Sign-in page detection, two ways: NM's connectivity check (`nmcli networking connectivity check` can report `portal`; needs a check URL configured, unverified on board), or wick's own probe over the uplink with no redirects, a configurable URL, and the RFC 8908 API when DHCP option 114 is present (networking §4).
 - **Sections.** kind (way, address, gateway, DNS from the uplink) · wifi (scan, join) · captive-portal · mac-clone · mtu · status · not planned: modem, dsl, pptp/l2tp/pppoa.
@@ -184,7 +184,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** DHCP timeout 45 s (NM default, unverified); MTU 1500, PPPoE 1492 (RFC 2516); probe every 300 s (proposed); route metric per way (NM defaults, unverified).
 - **Impact.** High: switching uplinks drops the internet and any remote admin over a tunnel.
 - **Security.** A-05, A-08, B-07, F-04, F-06, F-07 (Wi-Fi and PPPoE passwords go into a 0600 keyfile, never onto an `nmcli` command line), I-03 (`accept_ra=2` on the uplink only), K-03 (probe URL and DHCP identifiers disclosed), E-07, L-09. Ignore DHCP option 121 routes unless needed (TunnelVision, networking §4). The board's uplink address is private and behind the hotel's NAT, so door-forwarding must say inbound cannot work.
-- **Status.** Built: two ways in `packages/router/src/jobs/uplink/`: cable (NM Ethernet profile, `nmcli connection modify`) and someone else's Wi-Fi (whole NM keyfile, mode 0600, password never on a command line, F-07; `guest-a9000` adopted). Sections kind, wifi (join), captive-portal (internet check through the uplink, off until the owner turns it on, K-03), status (signal, double NAT, DHCP option 121 warning, make-before-break notice). Not yet: PPPoE, mac-clone, MTU, scanning for networks.
+- **Status.** Built: three ways in `packages/router/src/jobs/uplink/`: cable (NM Ethernet profile, `nmcli connection modify`; its own settings are the port's: a borrowed hardware address `802-3-ethernet.cloned-mac-address`, the MTU, and a provider VLAN as its own whole profile `wick-uplink-vlan` on `<port>.<id>`), PPPoE (an NM `pppoe` profile written whole, mode 0600, password never on a command line, MTU 1492 by default and at most 1492, RFC 2516 §7, optional VLAN; adopted where a PPPoE profile runs, A31; needs `pppd`) and someone else's Wi-Fi (whole NM keyfile, mode 0600, F-07; `guest-a9000` adopted). Sections kind, wifi (join), captive-portal (internet check through the uplink, off until the owner turns it on, K-03), status (signal, double NAT, DHCP option 121 warning, make-before-break notice, the uplink's IPv6 address and next router from NM's `ipv6.method auto`), mac-clone, mtu, vlan, tether (a phone over USB named by its driver). Batch 5 (2026-12-01). Not yet: scanning for networks; a mobile modem is designed only (reason on the page).
 
 ### address-pool
 
@@ -360,7 +360,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** auto doors off (A-07); allowed ports 1024–65535 (miniupnpd sample, networking §10); mapping lease at most 3600 s (proposed); 16 mappings per device (proposed; RFC 6887 §17.2 asks for a quota).
 - **Impact.** High: every forward widens exposure.
 - **Security.** A-05, A-07, B-04, B-05, E-07. Refuse forwards to the router's admin page, MCP and SSH; warn on 22, 80, 443; require address-pool › fixed. On the board the uplink is behind the hotel's NAT, so the page must say inbound cannot work and point to tunnel or hosting (networking §1, §10).
-- **Status.** Built: one way, `table inet wick_doors` with forwards (single and ranges), dmz (minus the router's own doors) and hairpin; double NAT is said plainly and points at the tunnel; targets must be fixed addresses, read from the address pool's files with `programs::dnsmasq::fixed_addresses` (A23, A33, NW-04); NetworkManager's shared table refusing new connections into `br-wick` is a problem on the board. auto (UPnP IGD, NAT-PMP, PCP) is now **not planned** (A-07: any home device could open a door to itself unasked). Missing: pinholes (IPv6; needs ipv6), allowed sources per door.
+- **Status.** Built: one way, `table inet wick_doors` with forwards (single and ranges), dmz (minus the router's own doors), hairpin, and pinholes (IPv6 doors, batch 5: a `pinholes` chain at forward priority `filter - 10` sets `firewall::PINHOLE_MARK` on a new connection from the uplink to one device's global address and door; the gatekeeper accepts the mark, and the page reads from its running rules whether it does); double NAT is said plainly and points at the tunnel; targets must be fixed addresses, read from the address pool's files with `programs::dnsmasq::fixed_addresses` (A23, A33, NW-04); NetworkManager's shared table refusing new connections into `br-wick` is a problem on the board. auto (UPnP IGD, NAT-PMP, PCP) is now **not planned** (A-07: any home device could open a door to itself unasked). Missing: allowed sources per door.
 
 ### tunnel
 
@@ -652,7 +652,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** announced preferred lifetime ≤ 2700 s, valid ≤ 5400 s (RFC 9096); ask for a /56 (proposed; RFC 7084 WPD-2 "one /64 per network"); `accept_ra=2` on the uplink only (I-03).
 - **Impact.** High: every home device can get a global address; inbound IPv6 must already be denied (B-08).
 - **Security.** A-05, B-07, B-08, I-01, I-02, I-03, H-09. With no global IPv6 on the board's uplink, announcements must not offer a default router (RFC 7084 G-4, L-4).
-- **Status.** Built: one way, NM address plus NM's dnsmasq announcements (`packages/router/src/jobs/ipv6/`): a ULA /48 made once from random bits and kept, router lifetime 0 (G-4, L-4), lifetimes capped at 2700 s (RFC 9096), the drop-in checked with `dnsmasq --test` first; the page marks each RFC 7084 item met or not. Public IPv6 addresses at home are refused unless the gatekeeper's table runs, read from the machine (A42, WB2-01); the gatekeeper keeps unique local addresses off the uplink and lets home send only from its own prefixes (NW-05). The board's uplink offers no IPv6 prefix. Not yet: prefix delegation (WPD-1), a DHCPv6 server, deprecating an old prefix (L-13), pinholes.
+- **Status.** Built: one way, NM address plus NM's dnsmasq announcements (`packages/router/src/jobs/ipv6/`): a ULA /48 made once from random bits and kept, router lifetime 0 (G-4, L-4), lifetimes capped at 2700 s (RFC 9096), the drop-in checked with `dnsmasq --test` first; the page marks each RFC 7084 item met or not. Batch 5: a public prefix from the uplink (`ipv6.method shared`: NM 1.46 asks the device with the best IPv6 default route for a prefix and announces it itself, WPD-1; to confirm on a line with IPv6) and a DHCPv6 server (stateless `ra-stateless`, or addresses with `slaac`, L-8). Public IPv6 addresses at home, a delegated prefix included, are refused unless the gatekeeper's table runs, read from the machine (A42, WB2-01); the gatekeeper keeps unique local addresses off the uplink and lets home send only from its own prefixes (NW-05). The board's uplink offers no IPv6 prefix. Pinholes are door-forwarding › pinholes. Not yet: deprecating an old prefix (L-13). Designed only, with reasons on the page: tunnels (6in4, 6rd) and NPTv6/NAT66.
 
 ### software
 
@@ -1285,6 +1285,23 @@ pre-shared key), #61 DNS over TLS (time servers by address, NW-14; still cannot 
 the plain way runs, A31), #78 multi-WAN (every road out is zoned and shared, NW-02, and each
 uplink has its own road back, NW-09; a dead upstream still waits for the owner, O19). None of
 this was run on the board.
+
+Batch 5, uplink builder (2026-12-01, `dev/parity-3`; our re-count, not the judge's; nothing run
+on the board):
+
+| # | Feature | Round 2 | Now | Where |
+|---|---|---|---|---|
+| 3 | PPPoE | designed only | built | uplink › kind, `jobs/uplink/pppoe.rs` (adopted where a PPPoE profile runs, A31) |
+| 5 | LTE modem / USB tethering | missing | partial | USB tethering built (uplink › tether, the cable way); a modem designed only (uplink › modem) |
+| 6 | MAC clone | designed only | built | uplink › mac-clone, cable way field `cable_mac` |
+| 7 | WAN MTU | missing | built | uplink › mtu, cable and PPPoE way parameter `mtu` |
+| 8 | 802.1Q-tagged WAN | missing | built | uplink › vlan, way parameter `vlan_id`, profile `wick-uplink-vlan` |
+| 9 | IPv6 on WAN (DHCPv6 and PD client) | designed only | built | NM `ipv6.method auto` on every uplink way, shown on uplink › status; PD asked by ipv6 (to confirm on a line with IPv6) |
+| 49 | DHCPv6 server | missing | built | ipv6 field `dhcpv6` (`ra-stateless`, `slaac` with a range) |
+| 50 | Prefix delegation downstream | designed only | built | ipv6 field `delegated` (`ipv6.method shared`, guarded) |
+| 51 | IPv6 pinholes | designed only | built | door-forwarding › pinholes (needs the gatekeeper's mark rule) |
+| 52 | NPTv6, NAT66 | missing | designed only | ipv6 › nptv6 (RFC 6296 Experimental; conflicts with the ULA boundary) |
+| 53 | 6in4, 6rd | missing | designed only | ipv6 › tunnels (protocol 41 cannot cross the board's double NAT; NM has no 6rd) |
 
 The judge's ten gaps an expert would miss most
 ([Top 10 gaps](judging/round2-networking.md#top-10-gaps-an-expert-would-miss-most)), each with
