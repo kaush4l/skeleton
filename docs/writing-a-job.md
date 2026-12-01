@@ -115,7 +115,15 @@ As you write it:
   `firewall`, `board/`) and its own folder; never another job, the machine, the applier, the
   journal, the registry or a clock (the table is in
   [`docs/lifecycle.md`](lifecycle.md), "The layers"). A program's file names core and the
-  checked value types (`net`, `clock`) only.
+  checked value types (`net`, `clock`) only. The registry's test of this reads every job file
+  to its end, past a test module declared above the code.
+- **Commands and programs.** A command is a step of a plan or a look; the applier hands it to
+  the machine, and the machine starts the program. No other file of the server or the router
+  package hands a command to the machine (`machine.run(`) or starts a program
+  (`std::process::Command`, by any path or `use`). The few that must are listed by name, each
+  with why, in `structure.rs`: `MAY_RUN_COMMANDS` (the applier, the lifecycle, the root
+  helper) and `MAY_START_PROGRAMS` (the Linux machine, `wickd install`, the password prompt's
+  `stty`). A file on a list that no longer does it fails too.
 - **The sizes.** A function at most 100 lines, a file at most 1,500 lines outside its tests,
   nesting at most 6 levels. Split by step first, then by section of the form or card of the
   page. Nothing of 8 lines or more is written twice: move it below both copies.
