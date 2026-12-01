@@ -303,6 +303,14 @@ header.top::before { background: var(--bar-rim) }
 
 .modes { grid-area: modes; display: flex; flex-wrap: wrap; gap: 6px }
 .modes .badge { white-space: normal }
+/* Where the bar is short of room (a phone; the one-row bar of a wide
+   screen) a mode badge is its dot and one word; its sentence stays for
+   screen readers, and in its title. */
+.badge .short { display: none }
+@media (max-width: 719px), (min-width: 1440px) {
+  .modes .badge .short { display: inline }
+  .modes .badge .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+}
 
 .account { grid-area: account; display: flex; align-items: center; gap: 6px; justify-self: end }
 .account form.inline { display: contents }
@@ -433,9 +441,11 @@ nav.tools:not(:has(a[aria-current])) .menu-tab { background: var(--lens); box-sh
 header.top .page-title {
   grid-area: brand;
   align-self: center;
-  justify-self: start;
+  justify-self: stretch;
+  /* It takes the brand's room, never widens it. */
+  contain: inline-size;
+  min-width: 0;
   margin-left: 38px;
-  max-width: calc(100% - 38px);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1385,14 +1395,18 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 @media (min-width: 720px) {
   :root { --gutter: 24px; --bar-h: 76px; --sticky-top: 88px }
   body { padding-bottom: 0 }
+  /* A floating bar: 10 px from the window all round, its ends on the
+     cards' edges (13 px in, plus its 1 px edge). */
   header.top {
     position: sticky;
     top: 10px;
-    max-width: calc(var(--content) + 2 * var(--gutter) - 20px);
+    width: min(calc(100% - 20px), calc(var(--content) + 28px));
+    max-width: none;
     margin: 10px auto 0;
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "brand tools account" "modes modes modes";
-    padding: 8px 8px 8px 14px;
+    padding: 8px 13px;
+    padding-inline: 13px;
     gap: 6px 14px;
     -webkit-backdrop-filter: var(--bar-filter);
     backdrop-filter: var(--bar-filter);
@@ -1400,8 +1414,10 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     view-transition-name: wick-bar;
   }
   .modes .badge { white-space: nowrap }
-  /* Where four tools barely fit, the mark stands for the name (still read out). */
+  /* Where five tools barely fit, the mark stands for the name (still read
+     out) and the tools are a little tighter. */
   @media (max-width: 799px) { .brand { font-size: 0; gap: 0 } }
+  @media (max-width: 1023px) { nav.tools :is(a, .menu-tab) { padding-inline: 9px; font-size: 14px } }
   /* Content scrolling up fades out above the floating bar. */
   header.top ~ .frame::before { content: ""; position: fixed; inset: 0 0 auto; height: 22px; z-index: 19; pointer-events: none; background: linear-gradient(var(--air-color) 40%, transparent) }
   nav.tools {
@@ -1410,8 +1426,9 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     translate: none;
     justify-self: center;
     max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
+    /* The tools never scroll and are never cut: the badges give way first. */
+    overflow: visible;
+    flex: none;
     background: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;

@@ -1078,6 +1078,17 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
     if let Some(glance) = &frame.glance {
         crate::look::draw_glance(glance, out);
     }
+    // Each mode badge is one word where the bar is short of room (a phone,
+    // the one-row bar of a wide screen; style.css), its sentence kept for
+    // screen readers and in its title.
+    let badge = |status: &str, short: &str, long: &str| {
+        format!("<span class=\"badge {status}\" title=\"{long}\"><span class=\"short\" aria-hidden=\"true\">{short}</span><span class=\"long\">{long}</span></span>")
+    };
+    let mode = match frame.mode {
+        Mode::Observe => badge("neutral", "Observe", "observe mode: nothing on the machine is changed"),
+        Mode::Apply => badge("warning", "Apply", "apply mode"),
+    };
+    let machine = if frame.machine == "simulated" { badge("warning", "Simulated", "simulated machine") } else { String::new() };
     out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
     for (path, label) in TOOLS {
         let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
@@ -2076,6 +2087,25 @@ mod tests {
             assert!(rail.contains(wanted), "the menu rail has {wanted}: {rail}");
         }
         assert!(rules_for(".frame.simple").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
+    }
+
+    /// UX-5: the bar floats with the same gap all round, its ends on the
+    /// cards' edges, and never cuts a tool: where room is short a mode badge
+    /// is one word, its sentence kept for screen readers and in its title.
+    #[test]
+    fn the_bar_floats_and_never_cuts_a_tool() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(
+            out.contains("<span class=\"badge neutral\" title=\"observe mode: nothing on the machine is changed\"><span class=\"short\" aria-hidden=\"true\">Observe</span><span class=\"long\">observe mode: nothing on the machine is changed</span></span>"),
+            "{out}"
+        );
+        assert!(out.contains("<span class=\"short\" aria-hidden=\"true\">Simulated</span>"));
+        let bar = rules_for("header.top");
+        for wanted in ["width: min(calc(100% - 20px),calc(var(--content) + 28px))", "padding-inline: 13px", "margin: 10px auto 0"] {
+            assert!(bar.contains(wanted), "the bar has {wanted}: {bar}");
+        }
+        assert!(rules_for("nav.tools").contains("overflow: visible"), "the tools never scroll");
     }
 
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
