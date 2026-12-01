@@ -40,7 +40,7 @@ const REQUEST_LIMIT: usize = 64 * 1024;
 
 /// A wickd on the simulated machine, in its own folder, with one agent
 /// token (scope read).
-fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
+pub(crate) fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
     wick_in(name, true)
 }
 
@@ -86,6 +86,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
     };
     let listen: Vec<SocketAddr> = HOST.parse().into_iter().collect();
     let journal = life.journal();
+    let machine = life.machine();
     let (layouts, pages) = (life.layouts().to_vec(), life.concepts().iter().map(|c| c.about()).collect());
     let guard = Guard::new(&listen, &[], secrets::hash("copper kettle river lamp").ok(), vec![token], false, limits)
         .unwrap_or_else(|why| panic!("{why}"))
@@ -109,12 +110,15 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         wrong_passwords: Mutex::new(Default::default()),
         layout_warnings: Vec::new(),
         graphs: Mutex::new(Default::default()),
+        machine,
+        steady: std::sync::Arc::new(crate::steady::Steady::new(&wick_core::Tuning::default())),
+        chain_checked: Mutex::new(Default::default()),
     };
     (web::Data::new(wick), folder)
 }
 
 /// A logged-in owner: the session cookie, and the CSRF token its forms carry.
-fn owner(wick: &Wick) -> (String, String) {
+pub(crate) fn owner(wick: &Wick) -> (String, String) {
     let session = wick.guard.start_session([127, 0, 0, 1].into()).unwrap_or_default();
     let csrf = wick.guard.csrf_of(&session).unwrap_or_default();
     (format!("{SESSION_COOKIE}={session}"), csrf)

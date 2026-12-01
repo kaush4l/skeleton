@@ -227,7 +227,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     };
     let layout = own.or_else(|| layout_named(wick, asked.layout.clone()))?;
     let theme = asked.theme.clone().filter(|t| ["auto", "light", "dark"].contains(&t.as_str())).unwrap_or_else(|| "auto".into());
-    let mut life = wick.life();
+    let title_of = |job: &str| wick.about(job).map(|a| a.title).unwrap_or("a job");
     let mut banners = Vec::new();
     if wick.guard.dev() {
         banners.push(Node::card(vec![Node::row(vec![
@@ -235,6 +235,10 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
             Node::body("Login and the MCP token are switched off (--dev). This only works with the simulated machine."),
         ])]));
     }
+    // The lifecycle is held only to read the banners' facts; the journal's
+    // tail and the drawing come after it is let go, so other pages do not
+    // wait for this one to be drawn (research RQ-H2).
+    let mut life = wick.life();
     let flight = life.in_flight(wick.now());
     if let (true, Some(blocked)) = (logged_in, life.blocked()) {
         banners.push(Node::card(vec![Node::row(vec![Node::badge("apply is off", Status::Problem), Node::body(blocked)])]));
@@ -250,15 +254,12 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
             Node::link("Gatekeeper", Action::open(life.guard_job().unwrap_or_default())),
         ])]));
     }
-    let mut told_undo = None;
     if logged_in {
         if let Some((_, job, seconds)) = &flight {
-            let title = life.concept(job).map(|c| c.about().title).unwrap_or("a job");
-            banners.push(keep_banner(*seconds, title, job));
+            banners.push(keep_banner(*seconds, title_of(job), job));
         }
         for waiting in life.waiting_for_owner() {
-            let title = life.concept(&waiting.job).map(|c| c.about().title).unwrap_or("a job");
-            banners.push(approval_banner(&waiting.id, title, &asker(waiting.by)));
+            banners.push(approval_banner(&waiting.id, title_of(&waiting.job), &asker(waiting.by)));
         }
         if let Some(note) = life.schedule_note() {
             banners.push(Node::card(vec![Node::row(vec![
@@ -267,11 +268,17 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
                 Node::link("Schedules", Action::open("schedules")),
             ])]));
         }
+    }
+    let (machine, mode) = (life.machine_name(), life.mode());
+    drop(life);
+    let mut told_undo = None;
+    if logged_in {
         let told = asked.undo_seen.clone().unwrap_or_default();
         let since = journal::utc_timestamp(SystemTime::now() - Duration::from_secs(UNDO_NOTICE_HOURS * 3600));
-        if let Some(undone) = last_undo_by_itself(&life.recent(JOURNAL_LINES_SEARCHED)).filter(|u| u.plan != told && u.when >= since) {
-            let title = life.concept(&undone.job).map(|c| c.about().title).unwrap_or("a job");
-            banners.push(undone_banner(title, &undone.job, &undone.when, &undone.why));
+        if let Some(undone) =
+            last_undo_by_itself(&wick.journal.recent(JOURNAL_LINES_SEARCHED)).filter(|u| u.plan != told && u.when >= since)
+        {
+            banners.push(undone_banner(title_of(&undone.job), &undone.job, &undone.when, &undone.why));
             told_undo = Some(undone.plan);
         }
     }
@@ -287,8 +294,8 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         layout,
         layouts,
         current,
-        machine: life.machine_name(),
-        mode: life.mode(),
+        machine,
+        mode,
         csrf: visitor.csrf(),
         logged_in,
         theme: &theme,
@@ -533,7 +540,7 @@ pub(crate) fn layout_mistakes_found(wick: &Wick, life: &mut Lifecycle) -> Vec<St
         let Some(concept) = life.concept(job) else { continue };
         let fields = concept.fields().into_iter().map(|f| f.key).collect();
         let mut page = concept.page();
-        if let Some(own) = wickds_own_card(wick, life, job, "", false) {
+        if let Some(own) = wickds_own_card(wick, life, job, "", false, None) {
             page = Node::column(vec![page, own]);
         }
         let mut anchors: Vec<String> = page.anchors().into_iter().map(str::to_string).collect();
@@ -598,11 +605,12 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
     };
     let body = blocking(move || {
         let now = shared.now();
+        let chain = chain_facts_for(&shared, std::iter::once(lookup.as_str()));
         let mut life = shared.life();
-        let extra = wickds_own_card(&shared, &mut life, &lookup, &session, true);
+        let extra = wickds_own_card(&shared, &mut life, &lookup, &session, true, chain.as_ref());
         let title = life.concept(&lookup).map(|c| c.about().title.to_string());
         let screen = life.screen_with(&lookup, now, extra)?;
-        let screen = match guard_not_running(&life, &lookup, Action::to_section(SETTINGS_ANCHOR)) {
+        let screen = match guard_not_running(&mut life, now, &lookup, Action::to_section(SETTINGS_ANCHOR)) {
             Some(card) => under_title(screen, card),
             None => screen,
         };
@@ -626,13 +634,15 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
 /// gatekeeper's table (`FromWickd::needs_guard`), when that table is not
 /// running on the machine: rules saved meanwhile block, mark and log
 /// nothing (docs/judging UI3-03). The fact is the machine's
-/// (`boot::guard_on_machine`), read only for those jobs. `turn_on` goes
+/// (`boot::guard_on_machine`), read only for those jobs, and at most once
+/// per `GUARD_FACT_REUSE`, the same fact the banner uses
+/// (`Lifecycle::guard_runs`, research RQ-H2). `turn_on` goes
 /// where the guard is turned on on its own page; another job's card links
 /// to the guard's settings.
-fn guard_not_running(life: &Lifecycle, job: &str, turn_on: Action) -> Option<Node<Action>> {
+fn guard_not_running(life: &mut Lifecycle, now: Duration, job: &str, turn_on: Action) -> Option<Node<Action>> {
     let own = life.is_the_guard(job);
     let which = if own { "the rules saved here" } else { life.concept(job)?.about().wickd.needs_guard? };
-    if crate::boot::guard_on_machine(life) != Ok(false) {
+    if life.guard_runs(now) != Ok(false) {
         return None;
     }
     let guard = life.guard_job()?;
@@ -671,21 +681,21 @@ fn suggested(mut body: Node<Action>, job: &str, key: &str, line: &str) -> Node<A
 /// The card of facts only wickd knows, for a job whose declaration asks for
 /// one (`About::wickd.card`): the server names no job itself. `seen`: the
 /// owner reads it now, so a schedule note it shows is cleared (false when
-/// the card is drawn only to check a layout's links).
-fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str, seen: bool) -> Option<Node<Action>> {
+/// the card is drawn only to check a layout's links). `chain`: the journal
+/// chain's facts, checked before the lifecycle was taken
+/// ([`chain_facts_for`]). The System page's card also shows how fast wickd
+/// answers (`steady.rs`, A147).
+fn wickds_own_card(
+    wick: &Wick,
+    life: &mut Lifecycle,
+    job: &str,
+    session: &str,
+    seen: bool,
+    chain: Option<&ChainFacts>,
+) -> Option<Node<Action>> {
     match life.concept(job)?.about().wickd.card? {
         WickdCard::Logins => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
-        WickdCard::JournalChain => {
-            let limit = u64::try_from(bytes_from_kib(wick.parameter(&journal::JOURNAL_MOST))).unwrap_or(u64::MAX);
-            let facts = life.journal_chain(limit).map(|(found, files)| ChainFacts {
-                checked: found.checked,
-                unchained: found.unchained,
-                broken: found.broken,
-                head: found.head,
-                files,
-            });
-            Some(system::chain_card(facts.as_ref()))
-        }
+        WickdCard::JournalChain => Some(Node::column(vec![system::chain_card(chain), crate::steady::card(&wick.steady)])),
         WickdCard::TimetableApprovals => {
             let recent: Vec<String> = life
                 .recent(JOURNAL_LINES_SEARCHED)
@@ -706,6 +716,52 @@ fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str, 
 
 /// How many of the journal's newest lines the own-facts cards search.
 const JOURNAL_LINES_SEARCHED: usize = 200;
+
+/// How long a check of the journal's chain is shown again while the journal
+/// looks the same (its newest hash, and each file's size and time): a page
+/// viewed again within it reuses the check; an edited file, a new line or
+/// this much time means a fresh check.
+const CHAIN_RECHECK: Duration = Duration::from_secs(60);
+
+/// What the journal looked like when its chain was checked: the newest
+/// hash, and each file's size and last change.
+type JournalLooks = (Option<String>, Vec<(u64, Option<SystemTime>)>);
+
+/// The journal chain's facts as last checked ([`chain_facts_for`]).
+#[derive(Default)]
+pub struct ChainChecked {
+    seen: Option<(JournalLooks, std::time::Instant, ChainFacts)>,
+}
+
+/// The journal chain's facts, when one of `jobs` shows them (its card is
+/// [`WickdCard::JournalChain`]). Checked without holding the lifecycle: the
+/// check reads every journal file (about 50 to 110 ms with a full journal),
+/// and every other page waited for it while the lifecycle was held
+/// (research RQ-H2). The result is kept while the journal looks the same,
+/// for at most [`CHAIN_RECHECK`], so viewing the page again does not read
+/// every file again (the black-box research: 58 to 110 ms and memory grown
+/// on each view); two views at once wait for one check. Blocking.
+fn chain_facts_for<'a>(wick: &Wick, mut jobs: impl Iterator<Item = &'a str>) -> Option<ChainFacts> {
+    jobs.any(|job| wick.about(job).is_some_and(|a| a.wickd.card == Some(WickdCard::JournalChain))).then_some(())?;
+    let files = wick.journal.files().iter().map(|f| std::fs::metadata(f).map_or((0, None), |m| (m.len(), m.modified().ok()))).collect();
+    let looks: JournalLooks = (wick.journal.head(), files);
+    let mut kept = crate::lock(&wick.chain_checked);
+    if let Some((was, when, facts)) = &kept.seen {
+        if *was == looks && when.elapsed() < CHAIN_RECHECK {
+            return Some(facts.clone());
+        }
+    }
+    let limit = u64::try_from(bytes_from_kib(wick.parameter(&journal::JOURNAL_MOST))).unwrap_or(u64::MAX);
+    let facts = wick.journal.check(limit).map(|(found, files)| ChainFacts {
+        checked: found.checked,
+        unchained: found.unchained,
+        broken: found.broken,
+        head: found.head,
+        files,
+    })?;
+    kept.seen = Some((looks, std::time::Instant::now(), facts.clone()));
+    Some(facts)
+}
 
 /// What sending a settings form led to.
 enum Sent {
@@ -730,6 +786,7 @@ async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>
     let asked_for = id.clone();
     let made = blocking(move || -> Result<Sent, String> {
         let now = shared.now();
+        let chain = chain_facts_for(&shared, std::iter::once(id.as_str()));
         let mut life = shared.life();
         let fields = life.concept(&id).map(|c| c.fields()).unwrap_or_default();
         let typed = rows_to_lines(typed, &fields);
@@ -738,9 +795,9 @@ async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>
             Some(planned) if !planned.proposal.is_ready() => planned.proposal.problems().to_vec(),
             _ => return Ok(Sent::Plan(plan)),
         };
-        let extra = wickds_own_card(&shared, &mut life, &id, &session, true);
+        let extra = wickds_own_card(&shared, &mut life, &id, &session, true, chain.as_ref());
         let screen = life.screen_with(&id, now, extra).ok_or("The job disappeared.")?;
-        let screen = match guard_not_running(&life, &id, Action::to_section(SETTINGS_ANCHOR)) {
+        let screen = match guard_not_running(&mut life, now, &id, Action::to_section(SETTINGS_ANCHOR)) {
             Some(card) => under_title(screen, card),
             None => screen,
         };
@@ -899,7 +956,7 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
             // for the guard whatever their plan runs.
             if proposal.plan().is_empty() || !life.is_the_guard(&job) {
                 let turn_on = Action::OpenSection { job: job.clone(), section: SETTINGS_ANCHOR.into() };
-                if let Some(card) = guard_not_running(&life, &job, turn_on) {
+                if let Some(card) = guard_not_running(&mut life, now, &job, turn_on) {
                     screen = under_title(screen, card);
                 }
             }
@@ -1002,9 +1059,11 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
             let (shared, session) = (wick.clone(), session.clone());
             let tried = blocking(move || shared.guard.confirm(&session, source, &password)).await.unwrap_or(Login::Wrong);
             match tried {
-                Login::Right => wick.note(&format!("the owner confirmed the password from {source} before a high-impact change")),
+                Login::Right => {
+                    crate::note_off(wick, format!("the owner confirmed the password from {source} before a high-impact change")).await
+                }
                 Login::Wrong => {
-                    wick.wrong_password(source, " (asked again before a high-impact change)");
+                    crate::wrong_password_off(wick, source, " (asked again before a high-impact change)").await;
                     return confirm_page(wick, req, &step, Some("That password is not right.")).await;
                 }
                 Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
@@ -1141,8 +1200,9 @@ async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(Stri
         let (section_label, page_label) = (section.clone(), page.label.clone());
         let body = blocking(move || {
             let now = shared.now();
+            let chain = chain_facts_for(&shared, page.parts().iter().map(|p| p.job.as_str()));
             let mut life = shared.life();
-            let mut own = |life: &mut Lifecycle, job: &str| wickds_own_card(&shared, life, job, &session, true);
+            let mut own = |life: &mut Lifecycle, job: &str| wickds_own_card(&shared, life, job, &session, true, chain.as_ref());
             place_page(&mut life, &mut own, now, &product, &section_label, &page)
         })
         .await;
@@ -1386,24 +1446,32 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     match tried {
         Login::Right => {}
         Login::Wrong => {
-            wick.wrong_password(source, "");
+            crate::wrong_password_off(&wick, source, "").await;
             return login_form(&wick, Some("That password is not right."));
         }
         Login::Paused { seconds, tell } => {
             if tell {
-                wick.note(&format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"));
+                crate::note_off(
+                    &wick,
+                    format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"),
+                )
+                .await;
             }
             return login_form(&wick, Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")));
         }
         Login::Busy { seconds, tell } => {
             if tell {
-                wick.note("too many login attempts from all addresses this minute; logins wait (further refusals are not written)");
+                crate::note_off(
+                    &wick,
+                    "too many login attempts from all addresses this minute; logins wait (further refusals are not written)".into(),
+                )
+                .await;
             }
             return login_form(&wick, Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")));
         }
     }
     let Ok(session) = wick.guard.start_session(source) else { return login_form(&wick, Some("wickd could not start a session.")) };
-    wick.note(&format!("the owner logged in from {source}"));
+    crate::note_off(&wick, format!("the owner logged in from {source}")).await;
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, "/"))
         .append_header((header::SET_COOKIE, set_cookie(SESSION_COOKIE, &session, "/")))
@@ -1827,17 +1895,22 @@ mod tests {
 
     #[test]
     fn rules_saved_while_the_gatekeeper_is_not_running_say_they_do_nothing_yet() {
-        let t = start("guard-off");
-        let guard = t.life.guard_job().unwrap_or_else(|| unreachable!());
-        let card = guard_not_running(&t.life, guard, Action::open(guard)).map(|c| c.labels().join("|"));
+        let mut t = start("guard-off");
+        let guard = t.life.guard_job().unwrap_or_else(|| unreachable!()).to_string();
+        let card = guard_not_running(&mut t.life, Duration::ZERO, &guard, Action::open(&guard)).map(|c| c.labels().join("|"));
         assert!(card.as_deref().is_some_and(|c| c.contains("does nothing yet") && c.contains("not running on the machine")), "{card:?}");
-        assert!(guard_not_running(&t.life, "devices", Action::open("devices")).is_none(), "a job that needs no guard says nothing");
-        let road = guard_not_running(&t.life, "road-rules", Action::open("road-rules")).map(|c| c.labels().join("|"));
+        assert!(
+            guard_not_running(&mut t.life, Duration::ZERO, "devices", Action::open("devices")).is_none(),
+            "a job that needs no guard says nothing"
+        );
+        let road = guard_not_running(&mut t.life, Duration::ZERO, "road-rules", Action::open("road-rules")).map(|c| c.labels().join("|"));
         assert!(
             road.as_deref().is_some_and(|c| c.contains("rules that match mark road 1 to 7") && c.contains("Turn Gatekeeper on")),
             "{road:?}"
         );
-        let link = guard_not_running(&t.life, "road-rules", Action::open("road-rules")).map(|c| format!("{c:?}")).unwrap_or_default();
+        let link = guard_not_running(&mut t.life, Duration::ZERO, "road-rules", Action::open("road-rules"))
+            .map(|c| format!("{c:?}"))
+            .unwrap_or_default();
         assert!(link.contains("job: \"gatekeeper\""), "another job's card links to the gatekeeper's settings: {link}");
     }
 

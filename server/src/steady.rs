@@ -1,0 +1,709 @@
+//! Steady answers: the web server's promise to keep answering (A147).
+//!
+//! In plain words: wickd's pages and its agents' door (MCP) must keep
+//! answering when many ask at once, when someone asks very slowly or sends
+//! far too much, and when a page has a bug. This file is the outermost layer
+//! around every request ([`steady`]), and it does four things:
+//!
+//! 1. **Too big a head.** A request with more header lines than
+//!    `most_headers`, or whose first line and headers together are longer
+//!    than `header_limit_kib`, is refused (431) before the guard or any page
+//!    runs; one whose Content-Length is above `request_limit_kib` is refused
+//!    (413) at once, without waiting for a body it may never send (the
+//!    guard still counts what really arrives).
+//! 2. **Too long an answer.** An answer not ready `answer_time_seconds`
+//!    after its request arrived is cut with 503 ("try again"). Work already
+//!    handed to a blocking thread (a change being applied) goes on; the
+//!    journal says how it ended.
+//! 3. **A bug.** A panic while a page or a tool answers becomes a 500
+//!    answer, with the same hardening headers as every other answer; the
+//!    connection, the worker and every other request go on. Each place in
+//!    the code that panicked is journaled once a minute, by its file and
+//!    line and what was asked (method and path), never with the panic's own
+//!    message, the address's query or the body, which could hold a secret. A
+//!    panic anywhere else (a connection's own task, a blocking thread, a
+//!    background tick) ends only that task: the runtime catches it, and
+//!    [`watch_panics`] journals it the same way.
+//! 4. **How fast.** Each answer's time, from the moment its request reached
+//!    this layer to the moment its answer was ready, is kept by kind (pages,
+//!    API, MCP, files, logging in) in a bounded [`History`] of the newest
+//!    `answer_times_kept`, with counts of refused (4xx) and failed (5xx)
+//!    answers and of connections closed as they opened. The System page
+//!    shows the usual and the slow ones ([`card`]); `GET /api/wickd` gives
+//!    the same numbers as [`Metric`]s.
+//!
+//! The other limits (connections at once and per address, keep-alive, the
+//! time to send a request's head and body, the largest body, agent calls
+//! per minute, threads for slow work, the time to finish when stopping)
+//! are set on the server in `main.rs` (`web_server`) and checked by the
+//! guard (`guard.rs`); every one is a named parameter in `config.rs`.
+//!
+//! Expert terms: middleware (a layer around the request handlers); 431
+//! Request Header Fields Too Large (RFC 6585); 503 Service Unavailable with
+//! Retry-After; unwinding and `catch_unwind` (a panic travels up the stack,
+//! dropping what it passes, until something catches it); a panic hook;
+//! server-side latency (time to the response head: the network's own time
+//! is not in it); nearest-rank percentiles (`wick_core::history`, the one
+//! percentile path).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::task::Poll;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use actix_web::body::{EitherBody, MessageBody};
+use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::http::header::{self, HeaderValue};
+use actix_web::http::StatusCode;
+use actix_web::middleware::Next;
+use actix_web::{web, Error, HttpResponse, ResponseError};
+use wick_core::{Action, ColumnName, History, Metric, Node, Reading, Status, Summary, Tuning};
+use wick_router::journal::{Journal, NO_PLAN};
+use wick_router::machine::bytes_from_kib;
+
+use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
+use crate::Wick;
+
+/// The longest piece of a path written into the journal.
+const LONGEST_PATH_SHOWN: usize = 80;
+
+/// How long a 503 asks the browser or agent to wait before trying again.
+const TRY_AGAIN_SECONDS: &str = "5";
+
+/// The kinds of answer wickd times apart: a page drawn from the jobs is
+/// slower than a stylesheet, so one number for both would hide both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The HTML pages (every path not named below).
+    Pages,
+    /// The JSON API for scripts (`/api/...`).
+    Api,
+    /// The agents' endpoint (`/mcp`).
+    Mcp,
+    /// The stylesheet and the countdown script, the same for everyone.
+    Files,
+    /// Logging in and out (a password hash is slow on purpose).
+    Login,
+}
+
+/// Every kind, in the order the card lists them.
+pub const KINDS: [Kind; 5] = [Kind::Pages, Kind::Api, Kind::Mcp, Kind::Files, Kind::Login];
+
+impl Kind {
+    /// The kind of a request, by its path.
+    pub fn of(path: &str) -> Kind {
+        match path {
+            "/mcp" => Kind::Mcp,
+            "/login" | "/logout" => Kind::Login,
+            "/style.css" | "/keep.js" => Kind::Files,
+            _ if path.starts_with("/api/") => Kind::Api,
+            _ => Kind::Pages,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Kind::Pages => 0,
+            Kind::Api => 1,
+            Kind::Mcp => 2,
+            Kind::Files => 3,
+            Kind::Login => 4,
+        }
+    }
+
+    /// A stable key, in metric ids (`answer_p99_pages`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Pages => "pages",
+            Kind::Api => "api",
+            Kind::Mcp => "mcp",
+            Kind::Files => "files",
+            Kind::Login => "login",
+        }
+    }
+
+    /// Its name for people.
+    pub fn plain(self) -> &'static str {
+        match self {
+            Kind::Pages => "Pages",
+            Kind::Api => "API (scripts)",
+            Kind::Mcp => "MCP (agents)",
+            Kind::Files => "Style and script files",
+            Kind::Login => "Logging in",
+        }
+    }
+}
+
+/// One kind's counts since wickd started.
+#[derive(Default)]
+struct Counts {
+    answered: AtomicU64,
+    /// 4xx: refused (not logged in, not found, too many, too big).
+    refused: AtomicU64,
+    /// 5xx: wickd could not answer (a bug, too slow, an internal error).
+    failed: AtomicU64,
+}
+
+/// The web server's limits on one request, and what it remembers about its
+/// own answers. One for the whole server, shared by every worker.
+pub struct Steady {
+    /// Most header lines in a request (`most_headers`).
+    pub most_headers: usize,
+    /// Most bytes in a request's first line and headers (`header_limit_kib`).
+    pub head_most: usize,
+    /// Longest time for one answer (`answer_time_seconds`).
+    pub answer_time: Duration,
+    /// The largest body (`request_limit_kib`): a request that says in its
+    /// head it is larger is refused at once (413), without waiting for a
+    /// body it may never send.
+    pub body_most: usize,
+    /// How many answer times each kind keeps (`answer_times_kept`).
+    pub kept: usize,
+    /// Each kind's newest answer times, in microseconds.
+    times: Mutex<Vec<History>>,
+    counts: [Counts; 5],
+    /// Connections closed as they opened (an address with too many, or one
+    /// that may not connect at all).
+    closed_at_once: AtomicU64,
+    /// Answers cut at `answer_time`.
+    cut: AtomicU64,
+    /// Panics caught, in requests and outside them.
+    panics: AtomicU64,
+    /// Each place that panicked, and the minute it was last journaled.
+    journaled: Mutex<HashMap<String, u64>>,
+}
+
+/// The most panic places remembered for "once a minute" (a bound on memory:
+/// past it the list starts again, which at worst journals one more line).
+const PLACES_REMEMBERED: usize = 64;
+
+impl Steady {
+    /// The limits from wickd's parameters, with nothing answered yet.
+    pub fn new(tuning: &Tuning) -> Steady {
+        let kept = usize::try_from(tuning.get(&ANSWER_TIMES_KEPT)).unwrap_or(1);
+        Steady {
+            most_headers: usize::try_from(tuning.get(&MOST_HEADERS)).unwrap_or(usize::MAX),
+            head_most: bytes_from_kib(tuning.get(&HEADER_LIMIT)),
+            answer_time: Duration::from_secs(tuning.get(&ANSWER_TIME).unsigned_abs()),
+            body_most: bytes_from_kib(tuning.get(&REQUEST_LIMIT)),
+            kept,
+            times: Mutex::new(KINDS.iter().map(|_| History::new(kept)).collect()),
+            counts: Default::default(),
+            closed_at_once: AtomicU64::new(0),
+            cut: AtomicU64::new(0),
+            panics: AtomicU64::new(0),
+            journaled: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Why this request's head is refused, if it is: too many header lines,
+    /// a first line and headers too long, or a body it says is too large.
+    fn head_problem(&self, req: &ServiceRequest) -> Option<Refused> {
+        let headers = req.headers();
+        if headers.len() > self.most_headers {
+            return Some(Refused::HeadTooBig);
+        }
+        let says = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+        if says.is_some_and(|length| length > u64::try_from(self.body_most).unwrap_or(u64::MAX)) {
+            return Some(Refused::BodyTooBig);
+        }
+        // "METHOD /path?query HTTP/1.1\r\n", then "name: value\r\n" each.
+        let first_line = req.method().as_str().len() + req.uri().path_and_query().map_or(1, |p| p.as_str().len()) + 12;
+        let size = headers.iter().fold(first_line, |sum, (name, value)| sum + name.as_str().len() + value.len() + 4);
+        (size > self.head_most).then_some(Refused::HeadTooBig)
+    }
+
+    /// Keep one answer's time and count its status.
+    pub fn record(&self, kind: Kind, took: Duration, status: StatusCode, at: u64) {
+        let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        if let Some(history) = lock(&self.times).get_mut(kind.index()) {
+            history.push(at, Some(micros));
+        }
+        let counts = &self.counts[kind.index()];
+        counts.answered.fetch_add(1, Ordering::Relaxed);
+        if status.is_client_error() {
+            counts.refused.fetch_add(1, Ordering::Relaxed);
+        } else if status.is_server_error() {
+            counts.failed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A connection was closed as it opened (`guard::Slots`).
+    pub fn closed_at_once(&self) {
+        self.closed_at_once.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How this kind's kept answers went, in microseconds.
+    pub fn summary(&self, kind: Kind) -> Summary {
+        lock(&self.times).get(kind.index()).map(|h| h.summary(0)).unwrap_or_default()
+    }
+
+    /// (answered, refused 4xx, failed 5xx) for one kind since start.
+    pub fn counts(&self, kind: Kind) -> (u64, u64, u64) {
+        let c = &self.counts[kind.index()];
+        (c.answered.load(Ordering::Relaxed), c.refused.load(Ordering::Relaxed), c.failed.load(Ordering::Relaxed))
+    }
+
+    /// (connections closed as they opened, answers cut for time, panics).
+    pub fn troubles(&self) -> (u64, u64, u64) {
+        (self.closed_at_once.load(Ordering::Relaxed), self.cut.load(Ordering::Relaxed), self.panics.load(Ordering::Relaxed))
+    }
+
+    /// Write `line` unless a line for `place` was written this minute.
+    /// Returns whether it was written. Blocking (it writes the journal).
+    fn journal_once(&self, journal: &Journal, place: &str, line: &str) -> bool {
+        let minute = unix_seconds() / 60;
+        {
+            let mut journaled = lock(&self.journaled);
+            if journaled.get(place) == Some(&minute) {
+                return false;
+            }
+            if journaled.len() >= PLACES_REMEMBERED {
+                journaled.clear();
+            }
+            journaled.insert(place.to_string(), minute);
+        }
+        let _ = journal.note(NO_PLAN, line);
+        true
+    }
+
+    /// The numbers as metrics: each kind's p50, p95 and p99 (milliseconds,
+    /// rounded up, so a time is never shown shorter than it was), and the
+    /// counts.
+    pub fn metrics(&self) -> Vec<Metric> {
+        let mut metrics = Vec::new();
+        for kind in KINDS {
+            let s = self.summary(kind);
+            for (which, value, words) in [("p50", s.p50, "usual"), ("p95", s.p95, "slow (1 in 20)"), ("p99", s.p99, "slowest (1 in 100)")] {
+                let reading = match value {
+                    Some(micros) => Reading::Milliseconds(micros.div_ceil(1000)),
+                    None => Reading::Unknown("no answers of this kind yet".into()),
+                };
+                metrics.push(Metric::new(
+                    &format!("answer_{which}_{}", kind.key()),
+                    &format!("{}: {words} answer time", kind.plain()),
+                    &format!("{which} server-side latency, {}", kind.key()),
+                    reading,
+                ));
+            }
+        }
+        let total = |pick: fn((u64, u64, u64)) -> u64| KINDS.iter().map(|k| pick(self.counts(*k))).sum::<u64>();
+        let (closed, cut, panics) = self.troubles();
+        metrics.push(Metric::new("answers", "Answers since wickd started", "HTTP responses", Reading::Count(total(|c| c.0))));
+        metrics.push(Metric::new("answers_refused", "Answers that refused", "4xx responses", Reading::Count(total(|c| c.1))));
+        metrics.push(Metric::new("answers_failed", "Answers that failed", "5xx responses", Reading::Count(total(|c| c.2))));
+        metrics.push(Metric::new(
+            "connections_closed_at_once",
+            "Connections closed as they opened",
+            "connections refused (per-address slots, peer filter)",
+            Reading::Count(closed),
+        ));
+        metrics.push(Metric::new("answers_cut", "Answers cut for taking too long", "503 at answer_time_seconds", Reading::Count(cut)));
+        metrics.push(Metric::new("panics_caught", "Bugs caught without stopping wickd", "panics caught (unwound)", Reading::Count(panics)));
+        metrics
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Why this layer answered itself instead of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    HeadTooBig,
+    BodyTooBig,
+    TooSlow,
+    Bug,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refused::HeadTooBig => "This request has too many header lines, or they are too long, for wickd (most_headers, header_limit_kib). Nothing was done.",
+            Refused::BodyTooBig => "This request says it is larger than wickd reads (request_limit_kib). Nothing was done.",
+            Refused::TooSlow => "wickd did not finish this answer in time (answer_time_seconds). Work it had started, such as a change being applied, goes on; the journal and the page say how it ended. Try again in a moment.",
+            Refused::Bug => "wickd hit a bug while answering this. The journal says where; other pages keep working.",
+        })
+    }
+}
+
+impl ResponseError for Refused {
+    fn status_code(&self) -> StatusCode {
+        match self {
+            Refused::HeadTooBig => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            Refused::BodyTooBig => StatusCode::PAYLOAD_TOO_LARGE,
+            Refused::TooSlow => StatusCode::SERVICE_UNAVAILABLE,
+            Refused::Bug => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// Plain text, with every hardening header (`guard::harden`), as every
+    /// other answer has.
+    fn error_response(&self) -> HttpResponse {
+        let mut response = HttpResponse::build(self.status_code());
+        response.content_type("text/plain; charset=utf-8");
+        if *self == Refused::TooSlow {
+            response.insert_header((header::RETRY_AFTER, HeaderValue::from_static(TRY_AGAIN_SECONDS)));
+        }
+        let mut response = response.body(self.to_string());
+        crate::guard::harden(response.headers_mut());
+        response
+    }
+}
+
+/// How a request's answer ended, seen from this layer.
+enum Ended<T> {
+    Answered(Result<T, Error>),
+    TooSlow,
+    /// A panic, and where it happened ([`catch`]).
+    Panicked(String),
+}
+
+thread_local! {
+    /// This thread is inside [`answer_within`]'s poll of a request: a panic
+    /// here is caught and journaled by the request's own layer.
+    static IN_REQUEST: Cell<bool> = const { Cell::new(false) };
+    /// Where the newest panic on this thread happened (set by the hook).
+    static LAST_PLACE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Marks this thread as polling a request until dropped (also when a panic
+/// unwinds through it).
+struct InRequest;
+
+impl InRequest {
+    fn enter() -> InRequest {
+        let _ = IN_REQUEST.try_with(|inside| inside.set(true));
+        InRequest
+    }
+}
+
+impl Drop for InRequest {
+    fn drop(&mut self) {
+        let _ = IN_REQUEST.try_with(|inside| inside.set(false));
+    }
+}
+
+/// Run `work`, catching a panic: `Err` holds the place it happened
+/// (`file:line`, when [`watch_panics`] installed the hook), never the
+/// panic's message. Used for each poll of a request here, and for each
+/// request of the root helper (`helper.rs`).
+pub fn catch<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    let _inside = InRequest::enter();
+    catch_unwind(AssertUnwindSafe(work))
+        .map_err(|_payload| LAST_PLACE.try_with(|p| p.borrow_mut().take()).ok().flatten().unwrap_or_else(|| "an unknown place".into()))
+}
+
+/// Run the rest of the request within `limit`, catching a panic.
+async fn answer_within<T>(limit: Duration, call: impl Future<Output = Result<T, Error>>) -> Ended<T> {
+    let mut timed = std::pin::pin!(actix_web::rt::time::timeout(limit, call));
+    std::future::poll_fn(move |cx| match catch(|| timed.as_mut().poll(cx)) {
+        Ok(Poll::Pending) => Poll::Pending,
+        Ok(Poll::Ready(Ok(answered))) => Poll::Ready(Ended::Answered(answered)),
+        Ok(Poll::Ready(Err(_elapsed))) => Poll::Ready(Ended::TooSlow),
+        Err(place) => Poll::Ready(Ended::Panicked(place)),
+    })
+    .await
+}
+
+/// A path as the journal may show it: letters, digits and `/ . _ -` only,
+/// at most [`LONGEST_PATH_SHOWN`] of them (no query: it is never shown).
+fn path_shown(path: &str) -> String {
+    path.chars().take(LONGEST_PATH_SHOWN).map(|c| if c.is_ascii_alphanumeric() || "/._-".contains(c) { c } else { '?' }).collect()
+}
+
+/// The middleware, outermost around every route (`main.rs`'s `app`): the
+/// head's limits, the answer's time limit, a panic caught, the time kept.
+pub async fn steady(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<ServiceResponse<EitherBody<impl MessageBody>>, Error> {
+    let arrived = Instant::now();
+    let Some(wick) = req.app_data::<web::Data<Wick>>().cloned() else {
+        return next.call(req).await.map(ServiceResponse::map_into_left_body);
+    };
+    let kind = Kind::of(req.path());
+    let answer = match wick.steady.head_problem(&req) {
+        // Refused before anything else ran: an ordinary answer.
+        Some(refused) => Ok(req.into_response(refused.error_response()).map_into_right_body()),
+        None => {
+            let asked = format!("{} {}", req.method(), path_shown(req.path()));
+            // The request is the rest of the chain's now: what this layer
+            // answers after it is an error, which the server sends as the
+            // error's own response (`Refused::error_response`).
+            match answer_within(wick.steady.answer_time, next.call(req)).await {
+                Ended::Answered(answer) => answer.map(ServiceResponse::map_into_left_body),
+                Ended::TooSlow => {
+                    wick.steady.cut.fetch_add(1, Ordering::Relaxed);
+                    Err(Refused::TooSlow.into())
+                }
+                Ended::Panicked(place) => {
+                    wick.steady.panics.fetch_add(1, Ordering::Relaxed);
+                    let line = format!("a bug: answering {asked} ({}) panicked at {place}; it was answered 500 and wickd went on (more there this minute are only counted)", kind.key());
+                    let shared = wick.clone();
+                    let _ = web::block(move || shared.steady.journal_once(&shared.journal, &place, &line)).await;
+                    Err(Refused::Bug.into())
+                }
+            }
+        }
+    };
+    let status = match &answer {
+        Ok(response) => response.status(),
+        Err(error) => error.as_response_error().status_code(),
+    };
+    wick.steady.record(kind, arrived.elapsed(), status, unix_seconds());
+    answer
+}
+
+static HOOK: Once = Once::new();
+/// The journal and the numbers a panic outside a request is written to
+/// (set once at start; tests leave it unset).
+static OUTSIDE: OnceLock<(Journal, Arc<Steady>)> = OnceLock::new();
+
+/// Install wickd's panic hook (once per process). It notes where each panic
+/// happened for the request layer above, and journals a panic outside a
+/// request (once a minute per place) when `outside` was given. In a release
+/// build it prints only the place, never the panic's message, which could
+/// hold a secret; a debug build (tests) prints what Rust always prints.
+pub fn watch_panics(outside: Option<(Journal, Arc<Steady>)>) {
+    if let Some(outside) = outside {
+        let _ = OUTSIDE.set(outside);
+    }
+    HOOK.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let place = info.location().map_or_else(|| "an unknown place".to_string(), |l| format!("{}:{}", l.file(), l.line()));
+            if cfg!(debug_assertions) {
+                before(info);
+            } else {
+                let thread = std::thread::current();
+                eprintln!(
+                    "wickd: a bug: a panic at {place} (thread {}); its message is left out, as it may hold a secret",
+                    thread.name().unwrap_or("unnamed")
+                );
+            }
+            if IN_REQUEST.try_with(Cell::get).unwrap_or(false) {
+                let _ = LAST_PLACE.try_with(|p| p.replace(Some(place)));
+            } else if let Some((journal, steady)) = OUTSIDE.get() {
+                steady.panics.fetch_add(1, Ordering::Relaxed);
+                let line = format!("a bug: a panic at {place} outside a page's own work (a connection, a slow-work thread or a tick); that task ended and wickd went on");
+                steady.journal_once(journal, &place, &line);
+            }
+        }));
+    });
+}
+
+/// A time in microseconds as people read it: "0.42 ms", "8.7 ms", "153 ms".
+pub fn ms(micros: Option<u64>) -> String {
+    match micros {
+        None => "–".into(),
+        Some(us) if us < 10_000 => format!("{}.{:02} ms", us / 1000, (us % 1000) / 10),
+        Some(us) if us < 100_000 => format!("{}.{} ms", us / 1000, (us % 1000) / 100),
+        Some(us) => format!("{} ms", us / 1000),
+    }
+}
+
+/// wickd's own answers, for the System page: each kind's usual and slow
+/// answer times, and what went wrong. Numbers as text for now; a graph of
+/// each kind's [`History`] (`Steady::times`) comes with the monitor's
+/// drawing of a history (swarm member s9).
+pub fn card(steady: &Steady) -> Node<Action> {
+    let columns = vec![
+        ColumnName::new("Kind", "route group"),
+        ColumnName::new("Answers", "since start"),
+        ColumnName::new("Usual", "p50"),
+        ColumnName::new("Slow, 1 in 20", "p95"),
+        ColumnName::new("Slowest, 1 in 100", "p99"),
+        ColumnName::new("Slowest kept", "max"),
+        ColumnName::new("Refused", "4xx"),
+        ColumnName::new("Failed", "5xx"),
+    ];
+    let rows = KINDS
+        .iter()
+        .map(|kind| {
+            let s = steady.summary(*kind);
+            let (answered, refused, failed) = steady.counts(*kind);
+            vec![
+                Node::body(kind.plain()),
+                Node::body(answered.to_string()),
+                Node::body(ms(s.p50)),
+                Node::body(ms(s.p95)),
+                Node::body(ms(s.p99)),
+                Node::body(ms(s.highest)),
+                Node::body(refused.to_string()),
+                Node::body(failed.to_string()),
+            ]
+        })
+        .collect();
+    let (closed, cut, panics) = steady.troubles();
+    let failed: u64 = KINDS.iter().map(|k| steady.counts(*k).2).sum();
+    let verdict =
+        if panics > 0 || failed > 0 { Node::badge("look at the journal", Status::Warning) } else { Node::badge("steady", Status::Ok) };
+    Node::card(vec![
+        Node::heading("How fast wickd answers"),
+        Node::body(format!(
+            "The newest {} answers of each kind, timed inside wickd from the moment a request reached it to the moment its answer was ready (the network's own time is not in it).",
+            steady.kept
+        )),
+        Node::Table { columns, rows },
+        Node::row(vec![
+            verdict,
+            Node::body(format!(
+                "{closed} connection(s) closed as they opened (an address holding too many, or one that may not connect at all); {cut} answer(s) cut for taking too long; {panics} bug(s) caught, each answered 500 while wickd went on."
+            )),
+        ]),
+        Node::muted("Expert terms: server-side latency to the response head, nearest-rank percentiles over a ring buffer per route group (core::history); 4xx and 5xx status counts; connections refused by the per-address slots. The same numbers, as metrics: GET /api/wickd."),
+    ])
+}
+
+/// `GET /api/wickd`: wickd's own numbers as metrics (a login or a token, as
+/// for every `/api/` path).
+pub fn routes(config: &mut web::ServiceConfig) {
+    config.route("/api/wickd", web::get().to(own_numbers));
+    #[cfg(test)]
+    tests::routes(config);
+}
+
+async fn own_numbers(wick: web::Data<Wick>) -> HttpResponse {
+    HttpResponse::Ok().json(serde_json::json!({ "metrics": wick.steady.metrics(), "answer_times_kept": wick.steady.kept }))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use actix_web::body::BodySize;
+    use std::pin::Pin;
+    use std::task::Context;
+
+    /// A test-only secret, which must never reach the journal.
+    pub const SECRET: &str = "copper-secret-in-a-panic";
+
+    /// Routes only the tests have: a page that panics, a body that panics
+    /// while it is being sent, and a page that takes `?ms=` to answer.
+    pub fn routes(config: &mut web::ServiceConfig) {
+        config
+            .route("/test/panic", web::get().to(panics))
+            .route("/test/panic-in-body", web::get().to(panics_in_body))
+            .route("/test/slow", web::get().to(slow));
+    }
+
+    async fn panics() -> HttpResponse {
+        panic!("a test bug that holds {SECRET}");
+    }
+
+    struct Boom;
+
+    impl MessageBody for Boom {
+        type Error = std::convert::Infallible;
+        fn size(&self) -> BodySize {
+            BodySize::Stream
+        }
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<web::Bytes, Self::Error>>> {
+            panic!("a test bug in a body, holding {SECRET}");
+        }
+    }
+
+    async fn panics_in_body() -> HttpResponse {
+        HttpResponse::Ok().body(Boom)
+    }
+
+    async fn slow(query: web::Query<HashMap<String, u64>>) -> HttpResponse {
+        let wait = query.get("ms").copied().unwrap_or(100);
+        actix_web::rt::time::sleep(Duration::from_millis(wait)).await;
+        HttpResponse::Ok().body(format!("waited {wait} ms"))
+    }
+
+    fn steady() -> Steady {
+        Steady::new(&Tuning::default())
+    }
+
+    #[test]
+    fn each_path_has_its_kind() {
+        assert_eq!(Kind::of("/"), Kind::Pages);
+        assert_eq!(Kind::of("/c/system"), Kind::Pages);
+        assert_eq!(Kind::of("/api/jobs"), Kind::Api);
+        assert_eq!(Kind::of("/api/wickd"), Kind::Api);
+        assert_eq!(Kind::of("/mcp"), Kind::Mcp);
+        assert_eq!(Kind::of("/style.css"), Kind::Files);
+        assert_eq!(Kind::of("/login"), Kind::Login);
+        assert_eq!(KINDS.iter().map(|k| k.index()).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn answer_times_are_kept_by_kind_bounded_and_summarised_by_the_one_percentile_path() {
+        let mut tuning = Tuning::default();
+        assert!(tuning.set(&ANSWER_TIMES_KEPT, 100));
+        let s = Steady::new(&tuning);
+        for n in 0..150u64 {
+            s.record(Kind::Pages, Duration::from_micros(1000 + n), StatusCode::OK, n);
+        }
+        s.record(Kind::Mcp, Duration::from_millis(7), StatusCode::TOO_MANY_REQUESTS, 1);
+        s.record(Kind::Api, Duration::from_millis(9), StatusCode::INTERNAL_SERVER_ERROR, 1);
+        let pages = s.summary(Kind::Pages);
+        assert_eq!(pages.read, 100, "only the newest 100 are kept");
+        assert_eq!(pages.p50, wick_core::history::percentile(&(1050..1150).collect::<Vec<u64>>(), 50));
+        assert_eq!(s.counts(Kind::Pages), (150, 0, 0), "counts are since start, not only what is kept");
+        assert_eq!(s.counts(Kind::Mcp), (1, 1, 0));
+        assert_eq!(s.counts(Kind::Api), (1, 0, 1));
+        assert_eq!(s.summary(Kind::Login).read, 0);
+    }
+
+    #[test]
+    fn the_numbers_are_metrics_with_both_names_and_times_rounded_up() {
+        let s = steady();
+        s.record(Kind::Files, Duration::from_micros(310), StatusCode::OK, 1);
+        s.closed_at_once();
+        let metrics = s.metrics();
+        let find = |id: &str| metrics.iter().find(|m| m.id == id).map(|m| m.reading.clone());
+        assert_eq!(find("answer_p99_files"), Some(Reading::Milliseconds(1)), "0.31 ms is shown as 1 ms, never 0");
+        assert!(matches!(find("answer_p50_pages"), Some(Reading::Unknown(_))), "no answers yet is not a zero");
+        assert_eq!(find("answers"), Some(Reading::Count(1)));
+        assert_eq!(find("connections_closed_at_once"), Some(Reading::Count(1)));
+        assert_eq!(metrics.len(), KINDS.len() * 3 + 6);
+        assert!(metrics.iter().all(|m| !m.plain.is_empty() && !m.term.is_empty()));
+    }
+
+    #[test]
+    fn times_read_the_way_a_person_says_them() {
+        assert_eq!(ms(Some(420)), "0.42 ms");
+        assert_eq!(ms(Some(8_700)), "8.70 ms");
+        assert_eq!(ms(Some(15_900)), "15.9 ms");
+        assert_eq!(ms(Some(512_000)), "512 ms");
+        assert_eq!(ms(None), "–");
+    }
+
+    #[test]
+    fn one_place_is_journaled_once_a_minute() {
+        let s = steady();
+        let journal = Journal::in_memory();
+        assert!(s.journal_once(&journal, "x.rs:1", "first"));
+        assert!(!s.journal_once(&journal, "x.rs:1", "again"));
+        assert!(s.journal_once(&journal, "y.rs:2", "elsewhere"));
+        assert_eq!(journal.recent(10).len(), 2);
+    }
+
+    #[test]
+    fn the_card_says_every_kind_and_the_troubles_in_plain_words() {
+        let s = steady();
+        s.record(Kind::Pages, Duration::from_millis(3), StatusCode::OK, 1);
+        let text = crate::text::render(&card(&s));
+        for words in ["How fast wickd answers", "Pages", "MCP (agents)", "Logging in", "3.00 ms", "steady", "p99"] {
+            assert!(text.contains(words), "{words}: {text}");
+        }
+        s.record(Kind::Pages, Duration::from_millis(3), StatusCode::INTERNAL_SERVER_ERROR, 1);
+        assert!(crate::text::render(&card(&s)).contains("look at the journal"));
+    }
+
+    #[test]
+    fn a_path_in_the_journal_keeps_no_query_and_no_strange_characters() {
+        assert_eq!(path_shown("/c/system"), "/c/system");
+        assert_eq!(path_shown("/c/a b\u{1b}[31m"), "/c/a?b??31m");
+        assert_eq!(path_shown(&"/x".repeat(100)).len(), LONGEST_PATH_SHOWN);
+    }
+}

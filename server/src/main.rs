@@ -15,11 +15,13 @@
 //! 6. [`lifecycle`] starts: it undoes any change a crash left un-kept,
 //!    checks what each way needs, and loads (or adopts) every job's
 //!    settings.
-//! 7. The web server starts with one worker by default. Each new connection
+//! 7. The web server starts with one worker by default ([`web_server`]:
+//!    every limit on it is a named parameter, A147). Each new connection
 //!    must come from an address that may connect at all and takes one of
 //!    its address's few slots (the [`guard`]'s `Peers` and `Slots`); every
-//!    request passes the guard, which also reads its whole body within a
-//!    time limit; then [`pages`] (HTML, drawn by [`html`]), [`api`] (JSON)
+//!    request passes [`steady`] first (head limits, a time limit, a panic
+//!    caught, the answer timed), then the guard, which also reads its whole
+//!    body within a time limit; then [`pages`] (HTML, drawn by [`html`]), [`api`] (JSON)
 //!    or [`mcp`] (agents; text drawn by [`text`]) answer, always through
 //!    the lifecycle. A job's page, the API and MCP look at the job first,
 //!    without holding the lifecycle ([`Wick::look_first`]), so a slow look
@@ -50,6 +52,8 @@ mod helper_files;
 mod html;
 mod lifecycle;
 mod listen;
+#[cfg(test)]
+mod load;
 mod mcp;
 mod new_end;
 mod pages;
@@ -57,13 +61,16 @@ mod places;
 mod reset;
 mod schedule;
 mod secrets;
+mod steady;
 mod text;
 mod tls;
+#[cfg(test)]
+mod web_tests;
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use std::time::{Duration, Instant};
 use wick_router::jobs::health_checks::Monitor;
@@ -134,6 +141,15 @@ pub struct Wick {
     /// The live graphs' last readings, kept only while someone watches
     /// (`graphs.rs`, row 96).
     graphs: Mutex<graphs::Readings>,
+    /// The machine, for reads done without the lifecycle (the live graphs):
+    /// the same one the lifecycle holds, taken once at start (RQ-H2).
+    machine: Arc<dyn Machine>,
+    /// The web server's limits on one request and its own answer times
+    /// (`steady.rs`, A147).
+    steady: Arc<steady::Steady>,
+    /// The journal chain's last check, kept while the journal looks the
+    /// same (`pages::chain_facts_for`, research RQ-H2).
+    chain_checked: Mutex<pages::ChainChecked>,
 }
 
 /// One job's turn to look; dropping it ends the turn and wakes the waiters.
@@ -187,7 +203,8 @@ impl Wick {
     }
 
     /// Write one journal line without holding the lifecycle, so a refusal
-    /// or a login line never waits for a change being applied.
+    /// or a login line never waits for a change being applied. Blocking (a
+    /// file is written): from a request's own async code use [`note_off`].
     fn note(&self, what: &str) {
         let _ = self.journal.note(NO_PLAN, what);
     }
@@ -227,6 +244,22 @@ impl Wick {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Write one journal line from a request's own async code: on a blocking
+/// thread, so a slow disk or a busy journal never stops the worker that
+/// answers every other request (research RQ-M4). The line is written before
+/// this returns, so what the journal says follows the order of the answers.
+async fn note_off(wick: &web::Data<Wick>, what: String) {
+    let shared = wick.clone();
+    let _ = web::block(move || shared.note(&what)).await;
+}
+
+/// A wrong password, journaled ([`Wick::wrong_password`]) on a blocking
+/// thread, as [`note_off`].
+async fn wrong_password_off(wick: &web::Data<Wick>, source: std::net::IpAddr, asked: &'static str) {
+    let shared = wick.clone();
+    let _ = web::block(move || shared.wrong_password(source, asked)).await;
 }
 
 /// Before a job's page (`GET` or `POST /c/<job>`), look at the job without
@@ -525,17 +558,23 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     // rule needs only the machine's addresses, so the doors are open within
     // a moment; a browser that knocks meanwhile waits in the kernel's queue
     // and is answered (through the guard, as always) once the jobs are
-    // loaded.
+    // loaded. Each step's time is said once wickd answers.
+    let mut steps = StartSteps::new();
     let prepared = prepare(&serve, For::Serving)?;
+    steps.done("settings and machine");
     let connections = listen::read(prepared.machine.as_ref());
     let listen = listen_addresses(&serve, &prepared.config, connections.as_ref())?;
+    steps.done("addresses checked");
     let listeners = open_listeners(&listen)?;
+    steps.done("doors opened (web)");
     let Started { settings, state, mode, config, mut life, layout_warnings } = start_prepared(prepared, For::Serving)?;
+    steps.done("jobs loaded");
     if let Err(why) = listen::publish_names(life.machine().as_ref(), &config.hostnames) {
         let says = format!("the names wickd answers to could not be published for name lookup ({why}); name lookup then cannot refuse a local name that takes one");
         eprintln!("wickd: {says}");
         life.note(&says);
     }
+    steps.done("names published");
     let get = |p: &Parameter| config.get(p);
     let seconds = |p: &Parameter| Duration::from_secs(get(p).unsigned_abs());
     let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
@@ -567,9 +606,13 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     } else {
         None
     };
+    steps.done("TLS (web)");
     let guard = Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), tokens(&config), serve.dev, limits)?
         .over_tls(served.is_some())
         .with_journal(journal.clone());
+    let steady = Arc::new(steady::Steady::new(&config.tuning));
+    steady::watch_panics(Some((journal.clone(), Arc::clone(&steady))));
+    let machine = life.machine();
     let wick = web::Data::new(Wick {
         life: Mutex::new(life),
         guard,
@@ -589,7 +632,11 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         wrong_passwords: Mutex::new(pages::WrongPasswords::default()),
         layout_warnings,
         graphs: Mutex::new(graphs::Readings::default()),
+        machine,
+        steady,
+        chain_checked: Mutex::new(pages::ChainChecked::default()),
     });
+    steps.done("guard, stylesheet, panic watch (web)");
     // The owner's layout files checked against the jobs as loaded: in the
     // log once, as well as on the status page (round-3 UI3-08).
     {
@@ -599,46 +646,141 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
             life.note(&format!("layout: {mistake}"));
         }
     }
-    let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
+    steps.done("layout files checked");
+    let web = WebLimits::from(&config.tuning);
     let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS), peers);
-    let workers = count(&config::WORKERS);
-    let most_connections = count(&config::MOST_CONNECTIONS);
-    let (request_timeout, disconnect_timeout, keep_alive) =
-        (seconds(&config::REQUEST_TIMEOUT), seconds(&config::DISCONNECT_TIMEOUT), seconds(&config::KEEP_ALIVE));
+    let tls = served.as_ref().map(|s| s.config.clone());
     actix_web::rt::System::new().block_on(async move {
         actix_web::rt::spawn(tick_forever(wick.clone()));
         actix_web::rt::spawn(health::health_forever(wick.clone()));
         actix_web::rt::spawn(adopt_in_background(wick.clone()));
-        let shared = wick.clone();
-        let mut server = HttpServer::new(move || app(shared.clone(), request_limit))
-            .on_connect(move |io, extensions| slots.on_connect(io, extensions))
-            .workers(workers)
-            .max_connections(most_connections)
-            .client_request_timeout(request_timeout)
-            .client_disconnect_timeout(disconnect_timeout)
-            .keep_alive(keep_alive);
-        for (address, listener) in listen.iter().zip(listeners) {
-            let bound = match &served {
-                Some(served) => server.listen_rustls_0_23(listener, served.config.clone()),
-                None => server.listen(listener),
-            };
-            server = match bound {
-                Ok(bound) => bound,
-                Err(e) => {
-                    let why = format!("Could not listen on {address}: {e}.");
-                    wick.note(&format!("wickd stopped: {why}"));
-                    return Err(why);
-                }
-            };
-        }
+        let server = match web_server(wick.clone(), &web, slots, listen.iter().copied().zip(listeners).collect(), tls) {
+            Ok(server) => server,
+            Err(why) => {
+                wick.note(&format!("wickd stopped: {why}"));
+                return Err(why);
+            }
+        };
+        steps.done("web server started (web)");
         announce(&serve, &settings, &state, &listen, mode, &config, served.as_ref());
-        server.run().await.map_err(|e| format!("The web server stopped: {e}."))
+        let said = steps.said();
+        eprintln!("wickd: started in {said}");
+        wick.note(&format!("wickd started in {said}"));
+        server.await.map_err(|e| format!("The web server stopped: {e}."))
     })
 }
 
+/// How long each step of start-up took, said once wickd answers (BD-06).
+/// The steps marked "(web)" are the web layer's.
+struct StartSteps {
+    began: Instant,
+    last: Instant,
+    steps: Vec<(&'static str, Duration)>,
+}
+
+impl StartSteps {
+    fn new() -> StartSteps {
+        let now = Instant::now();
+        StartSteps { began: now, last: now, steps: Vec::new() }
+    }
+
+    /// The step called `name` ended now.
+    fn done(&mut self, name: &'static str) {
+        let now = Instant::now();
+        self.steps.push((name, now.duration_since(self.last)));
+        self.last = now;
+    }
+
+    /// "123.4 ms (settings and machine 1.2 ms, ...)".
+    fn said(&self) -> String {
+        let ms = |d: Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
+        let each: Vec<String> = self.steps.iter().map(|(name, took)| format!("{name} {}", ms(*took))).collect();
+        format!("{} ({})", ms(self.last.duration_since(self.began)), each.join(", "))
+    }
+}
+
+/// The web server's own limits, each a named parameter (`config.rs`, A147).
+#[derive(Clone, Copy, Debug)]
+struct WebLimits {
+    /// The largest form post or MCP request (`request_limit_kib`).
+    request_limit: usize,
+    /// Threads answering requests (`workers`).
+    workers: usize,
+    /// Connections each worker serves at once (`most_connections`).
+    most_connections: usize,
+    /// Time to send a request's first line and headers (`request_timeout_seconds`).
+    request_timeout: Duration,
+    /// Time a closing connection may take (`disconnect_timeout_seconds`).
+    disconnect_timeout: Duration,
+    /// How long an idle connection is kept (`keep_alive_seconds`).
+    keep_alive: Duration,
+    /// How long answers in flight may take to finish when wickd stops
+    /// (`stop_wait_seconds`).
+    stop_wait: Duration,
+    /// Threads for slow work, per worker (`blocking_threads`).
+    blocking_threads: usize,
+}
+
+impl WebLimits {
+    fn from(tuning: &wick_core::Tuning) -> WebLimits {
+        let seconds = |p: &Parameter| Duration::from_secs(tuning.get(p).unsigned_abs());
+        let count = |p: &Parameter| usize::try_from(tuning.get(p)).unwrap_or(1).max(1);
+        WebLimits {
+            request_limit: bytes_from_kib(tuning.get(&config::REQUEST_LIMIT)),
+            workers: count(&config::WORKERS),
+            most_connections: count(&config::MOST_CONNECTIONS),
+            request_timeout: seconds(&config::REQUEST_TIMEOUT),
+            disconnect_timeout: seconds(&config::DISCONNECT_TIMEOUT),
+            keep_alive: seconds(&config::KEEP_ALIVE),
+            stop_wait: seconds(&config::STOP_WAIT),
+            blocking_threads: count(&config::BLOCKING_THREADS),
+        }
+    }
+}
+
+/// The web server, built with every limit, on listeners already open:
+/// running once awaited, stopped through its handle (SIGTERM stops it
+/// gracefully: no new connections, answers in flight get `stop_wait`).
+/// A connection is closed as it opens when its address may not connect or
+/// holds too many already (`Slots`), and counted. The tests build the very
+/// same server (`web_tests.rs`).
+fn web_server(
+    wick: web::Data<Wick>,
+    limits: &WebLimits,
+    slots: Arc<Slots>,
+    listeners: Vec<(SocketAddr, std::net::TcpListener)>,
+    tls: Option<rustls::ServerConfig>,
+) -> Result<actix_web::dev::Server, String> {
+    let request_limit = limits.request_limit;
+    let (shared, counted) = (wick.clone(), Arc::clone(&wick.steady));
+    let mut server = HttpServer::new(move || app(shared.clone(), request_limit))
+        .on_connect(move |io, extensions| {
+            slots.on_connect(io, extensions);
+            if !extensions.contains::<guard::Slot>() {
+                counted.closed_at_once();
+            }
+        })
+        .workers(limits.workers)
+        .max_connections(limits.most_connections)
+        .client_request_timeout(limits.request_timeout)
+        .client_disconnect_timeout(limits.disconnect_timeout)
+        .keep_alive(limits.keep_alive)
+        .shutdown_timeout(limits.stop_wait.as_secs())
+        .worker_max_blocking_threads(limits.blocking_threads);
+    for (address, listener) in listeners {
+        let bound = match &tls {
+            Some(config) => server.listen_rustls_0_23(listener, config.clone()),
+            None => server.listen(listener),
+        };
+        server = bound.map_err(|e| format!("Could not listen on {address}: {e}."))?;
+    }
+    Ok(server.run())
+}
+
 /// Every route, behind the guard (and, for a job's page, a look outside the
-/// lifecycle first): the web server serves this app, and the handler tests
-/// (`handler_tests.rs`) call the very same one.
+/// lifecycle first), all inside [`steady::steady`]: the web server serves
+/// this app, and the handler tests (`handler_tests.rs`) call the very same
+/// one.
 fn app(
     wick: web::Data<Wick>,
     request_limit: usize,
@@ -649,12 +791,14 @@ fn app(
         .app_data(web::PayloadConfig::new(request_limit))
         .wrap(middleware::from_fn(look_before_job_pages))
         .wrap(middleware::from_fn(guard::gate))
+        .wrap(middleware::from_fn(steady::steady))
         .configure(pages::routes)
         .configure(account::routes)
         .configure(backups::routes)
         .configure(new_end::routes)
         .configure(graphs::routes)
         .configure(api::routes)
+        .configure(steady::routes)
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))
         .route("/mcp", web::delete().to(mcp::not_allowed))

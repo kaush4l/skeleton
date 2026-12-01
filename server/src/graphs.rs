@@ -176,7 +176,8 @@ fn pace_asked(query: &str, in_use: i64) -> Option<i64> {
 /// Read every connection's counters once, through the machine, as the
 /// usage job's link-counters way (its declaration allows exactly this).
 fn read_counters(wick: &Wick) -> Result<Reading, String> {
-    let machine = wick.life().machine();
+    // The machine is kept in Wick itself: no wait for the lifecycle (RQ-H2).
+    let machine = std::sync::Arc::clone(&wick.machine);
     let at = wick.now();
     match machine.look(&link_counters::WAY, &ip::link_stats()) {
         Answer::Text(text) => {

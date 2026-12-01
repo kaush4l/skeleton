@@ -248,6 +248,22 @@ impl Refusal {
             }
         }
     }
+
+    /// The response for a request to `path`: an agent at `/mcp` gets every
+    /// refusal as a JSON-RPC error (its client reads JSON), and a 429 says
+    /// when to try again (`Retry-After`, the rate window's minute), as the
+    /// black-box research found missing.
+    pub fn response_to(&self, path: &str) -> HttpResponse {
+        let mut response = match (self, path) {
+            (Refusal::Plain(status, says), "/mcp") => HttpResponse::build(*status)
+                .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}})),
+            _ => self.response(),
+        };
+        if self.status() == StatusCode::TOO_MANY_REQUESTS {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        }
+        response
+    }
 }
 
 const FOREIGN_HOST: Refusal = Refusal::Plain(StatusCode::MISDIRECTED_REQUEST, "This router answers only to its own addresses.");
@@ -959,15 +975,19 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
             match first {
                 Ok(Admit::Visitor(visitor)) => Ok(visitor),
                 Ok(Admit::Token(token)) => {
+                    // The token's hash and the journal line, if any, on a
+                    // blocking thread (the line too: research RQ-M4).
                     let checking = wick.clone();
-                    let checked = web::block(move || checking.guard.check_token(source, &token)).await;
-                    match checked {
-                        Ok((result, began)) => {
-                            if began {
-                                wick.note(&format!("wrong MCP tokens from {source}: it pauses before trying again"));
-                            }
-                            result
+                    let checked = web::block(move || {
+                        let (result, began) = checking.guard.check_token(source, &token);
+                        if began {
+                            checking.note(&format!("wrong MCP tokens from {source}: it pauses before trying again"));
                         }
+                        result
+                    })
+                    .await;
+                    match checked {
+                        Ok(result) => result,
                         Err(_) => Err(Refusal::Plain(StatusCode::INTERNAL_SERVER_ERROR, "wickd could not check the token.")),
                     }
                 }
@@ -988,7 +1008,8 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
             Ok(response.map_into_left_body())
         }
         Err(refusal) => {
-            let mut response = req.into_response(refusal.response());
+            let answer = refusal.response_to(req.path());
+            let mut response = req.into_response(answer);
             harden(response.headers_mut());
             Ok(response.map_into_right_body())
         }

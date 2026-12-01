@@ -23,6 +23,10 @@ Group=wick
 ExecStart=/usr/local/bin/wickd --settings /etc/wick --helper /run/wick/helper.sock
 Restart=on-failure
 RestartSec=5
+# A stop (systemctl stop or restart, an update) lets the answers in flight
+# finish within stop_wait_seconds (at most 60, wickd.json); systemd waits
+# longer than that before it kills wickd (A147, server/src/web_tests.rs).
+TimeoutStopSec=75
 UMask=0077
 # wickd writes only its settings and its state. It may listen on a port
 # above 1023 (8088 by default) without any capability.
