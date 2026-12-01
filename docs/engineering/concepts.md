@@ -735,7 +735,7 @@ chapter says what each option does in full.
 
 | Key | Label | Kind | Default | Level | From | What it does |
 |---|---|---|---|---|---|---|
-| `doors` | Doors | list, up to 64 lines | (empty) | basic | job | One door per line: a name, tcp, udp or both, the door number outside (or a range), and the device's fixed address (with its own door number if it differs). |
+| `doors` | Doors | list, up to 64 lines | (empty) | basic | job | One door per line: a name, tcp, udp or both, the door number outside (or a range), the device's fixed address (with its own door number if it differs), and, if the door is only for some senders, their address or network. |
 | `dmz` | Everything else to one device | text, up to 15 bytes | (empty) | basic | job | The fixed address of one device that gets every knock no door takes. It then faces the whole internet: leave empty unless you must. |
 | `hairpin` | Reach doors from home by the outside address | on or off | `off` | advanced | job | On: a home device may use a door by the router's outside address too, as a friend outside would. Off: use the device's own address at home. |
 | `pinholes` | IPv6 doors | list, up to 64 lines | (empty) | basic | job | One door per line: a name, tcp, udp or both, the door number (or a range), and the device's own internet IPv6 address. Nothing is rewritten: the device answers on its own address. |

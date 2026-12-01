@@ -160,6 +160,7 @@ learners can look it up.
 | **phone over USB** | USB tethering (`rndis_host`, `ipheth`) | A phone sharing its internet over USB; it is one more Ethernet port. |
 | **public prefix from the uplink** | DHCPv6 prefix delegation (IA_PD) via NM `ipv6.method shared` | The router asks the provider for a block of public IPv6 addresses and hands a piece to the home; its announcements name the router as the only name server. |
 | **IPv6 door** | pinhole (RFC 6092 section 2) | New connections from the internet to one device's own IPv6 address and door may come in; nothing is rewritten. |
+| **door for chosen senders** | source-restricted port forward (`ip saddr` before `dnat`) | A door that passes knocks from one address or network only; anyone else's knock is not passed on. |
 | **counted per sender** | dynamic set with a per-element `limit` or `ct count` (nft(8), "Set statement") | A limit kept for each sender on its own, so one sender over it is slowed and nobody else. |
 | **door mark** | `ct mark` bit `PINHOLE_MARK` (`0x08000000`) | The bit door forwarding puts on a connection it lets in, which the gatekeeper accepts. |
 | **road mark** | firewall mark (`meta mark`, `ip rule fwmark`) in wick's bits `0x07000000` | A road number 1 to 7 the gatekeeper puts on traffic by its kind; a road rule picks its road map. |

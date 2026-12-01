@@ -118,7 +118,8 @@ impl Pinhole {
 }
 
 /// One door: knocks on `outside` (TCP, UDP or both) go to `to`, on
-/// `inside` or, without it, on the same door number.
+/// `inside` or, without it, on the same door number; with `only_from`, only
+/// knocks from those senders (features 6.6).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Door {
@@ -127,16 +128,77 @@ pub struct Door {
     pub outside: Ports,
     pub to: Ipv4Addr,
     pub inside: Option<u16>,
+    /// The only senders this door is for; `None` is everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_from: Option<Senders>,
+}
+
+/// The senders a door is kept for: one IPv4 address or network on the
+/// internet, `198.51.100.7` or `198.51.100.0/24`. Expert: a source-restricted
+/// port forward (`ip saddr` before the `dnat`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Senders(Cidr);
+
+impl Senders {
+    /// Read `198.51.100.0/24` or `198.51.100.7`: IPv4 (the doors are IPv4),
+    /// a network written with its host part zero, and never everyone.
+    pub fn parse(text: &str) -> Result<Senders, String> {
+        let cidr = Cidr::parse(text)
+            .filter(|c| c.address.is_ipv4())
+            .ok_or_else(|| format!("\"{text}\" is not an IPv4 address or network like 198.51.100.0/24."))?;
+        if !cidr.is_network() {
+            return Err(format!("{text} has host bits set; write the network, like {}.", network_of(cidr)));
+        }
+        if cidr.prefix == 0 {
+            return Err("0.0.0.0/0 is everyone: leave the senders out instead.".into());
+        }
+        Ok(Senders(cidr))
+    }
+}
+
+/// The network a range written with host bits names.
+fn network_of(cidr: Cidr) -> String {
+    match cidr.ipv4_bounds() {
+        Some((low, _)) => format!("{}/{}", Ipv4Addr::from(low), cidr.prefix),
+        None => cidr.to_string(),
+    }
+}
+
+impl std::fmt::Display for Senders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.prefix == 32 {
+            write!(f, "{}", self.0.address)
+        } else {
+            write!(f, "{}", self.0)
+        }
+    }
+}
+
+impl TryFrom<String> for Senders {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Senders, String> {
+        Senders::parse(&text)
+    }
+}
+
+impl From<Senders> for String {
+    fn from(senders: Senders) -> String {
+        senders.to_string()
+    }
 }
 
 impl Door {
-    /// As the owner writes it: `console tcp 8080 10.77.0.50:80`.
+    /// As the owner writes it: `console tcp 8080 10.77.0.50:80`, and the
+    /// senders last when the door is only for them.
     pub fn line(&self) -> String {
         let to = match self.inside {
             Some(port) => format!("{}:{port}", self.to),
             None => self.to.to_string(),
         };
-        format!("{} {} {} {to}", self.name, self.protocol.word(), self.outside)
+        let only = self.only_from.map(|f| format!(" {f}")).unwrap_or_default();
+        format!("{} {} {} {to}{only}", self.name, self.protocol.word(), self.outside)
     }
 }
 
@@ -210,12 +272,12 @@ impl Job for DoorForwarding {
             Field::new(
                 "doors",
                 "Doors",
-                "port forwards: <name> <tcp|udp|both> <outside port or range> <address>[:<inside port>]",
-                "One door per line: a name, tcp, udp or both, the door number outside (or a range), and the device's fixed address (with its own door number if it differs).",
+                "port forwards: <name> <tcp|udp|both> <outside port or range> <address>[:<inside port>] [<source address or network>]",
+                "One door per line: a name, tcp, udp or both, the door number outside (or a range), the device's fixed address (with its own door number if it differs), and, if the door is only for some senders, their address or network.",
                 FieldKind::Lines { example: "console tcp 8080 10.77.0.50:80".into(), max_lines: most },
                 lines.join("\n"),
             )
-            .rows(&["name", "tcp, udp or both", "outside door (or range)", "device address (:its door)"]),
+            .rows(&["name", "tcp, udp or both", "outside door (or range)", "device address (:its door)", "only from (optional)"]),
             Field::new(
                 "dmz",
                 "Everything else to one device",
@@ -328,10 +390,14 @@ fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
 /// `console tcp 8080 10.77.0.50:80`, `games udp 3074-3076 10.77.0.50`.
 pub fn parse_door(line: &str) -> Result<Door, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
-    let [name, protocol, outside, to] = words.as_slice() else {
-        return Err(
-            "write a name, tcp, udp or both, the outside door, and the device's address, like: console tcp 8080 10.77.0.50:80".into()
-        );
+    let (name, protocol, outside, to, only_from) = match words.as_slice() {
+        [name, protocol, outside, to] => (name, protocol, outside, to, None),
+        [name, protocol, outside, to, from] => (name, protocol, outside, to, Some(Senders::parse(from)?)),
+        _ => {
+            return Err(
+                "write a name, tcp, udp or both, the outside door, the device's address, and only if the door is for some senders their network, like: console tcp 8080 10.77.0.50:80 198.51.100.0/24".into()
+            )
+        }
     };
     let (address, inside) = match to.split_once(':') {
         Some((address, port)) => (address, Some(Ports::parse(port)?)),
@@ -350,7 +416,7 @@ pub fn parse_door(line: &str) -> Result<Door, String> {
         None => None,
     };
     let to = address.parse::<Ipv4Addr>().map_err(|_| format!("\"{address}\" is not an IPv4 address like 10.77.0.50."))?;
-    Ok(Door { name: Label::parse(name)?, protocol: Protocol::parse(protocol)?, outside, to, inside })
+    Ok(Door { name: Label::parse(name)?, protocol: Protocol::parse(protocol)?, outside, to, inside, only_from })
 }
 
 /// `nas tcp 443 2001:db8:77::50`, `games udp 3074-3076 2001:db8:77::51`.
@@ -700,6 +766,14 @@ mod tests {
         assert!(parse_door("console icmp 1 10.77.0.50").is_err());
         assert!(parse_door("con\"sole tcp 80 10.77.0.50").is_err(), "a name cannot carry a quote into a comment");
         assert!(parse_door("console tcp 80 example.com").is_err_and(|e| e.contains("not an IPv4 address")));
+        let only = parse_door("console tcp 8080 10.77.0.50:80 198.51.100.0/24").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(only.only_from.map(|f| f.to_string()).as_deref(), Some("198.51.100.0/24"));
+        assert_eq!(only.line(), "console tcp 8080 10.77.0.50:80 198.51.100.0/24", "the line reads back as written");
+        assert!(parse_door("console tcp 8080 10.77.0.50 198.51.100.7/24").is_err_and(|e| e.contains("198.51.100.0/24")), "host bits");
+        assert!(parse_door("console tcp 8080 10.77.0.50 0.0.0.0/0").is_err_and(|e| e.contains("everyone")));
+        assert!(parse_door("console tcp 8080 10.77.0.50 2001:db8::/32").is_err_and(|e| e.contains("IPv4")));
+        let kept: Door = serde_json::from_str(&serde_json::to_string(&only).unwrap_or_default()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(kept, only, "the senders are stored and read back");
     }
 
     #[test]
