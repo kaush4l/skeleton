@@ -855,26 +855,46 @@ fn the_pi_pages_safe_order_matches_the_first_guard() {
     }
 }
 
-/// The Pi page's way back from a lock-out (DOC-22) undoes everything that
-/// loads the first guard at a boot, not only the guard's own unit:
-/// - the unit's `[Install]` link (`systemctl disable`);
+/// The Pi page's way back from a lock-out (DOC-22) is one command,
+/// `wickd install --apply --first-guard-off`, and that command reaches
+/// everything that loads the first guard at a boot, not only the guard's
+/// own unit (the guard's hold, b4-install):
+/// - the unit's `[Install]` link (`systemctl disable`): install names the
+///   link its `WantedBy=` makes among the guard's starters;
 /// - every drop-in in `server/systemd/` that `Wants=` the unit, since a
-///   disabled unit is still started by another unit's `Wants=`;
-/// - the guard's files, while `wick-apply-kept.service` loads the first
-///   guard itself when the gatekeeper has no kept rules (`server/src/boot.rs`,
-///   `put_back_guard`).
+///   disabled unit is still started by another unit's `Wants=`: install
+///   names it among the starters too, and takes it away;
+/// - `wick-apply-kept.service`, which loads the first guard's file itself
+///   when the gatekeeper has no kept rules (`server/src/boot.rs`,
+///   `put_back_guard`): it must ask `first_guard_held` first, which reads
+///   the same starters.
+///
+/// The unit tests in `server/src/install.rs` show each on the recorder and
+/// on the simulated machine; this test keeps the page and the code naming
+/// the same places.
 #[test]
 fn the_pi_pages_way_back_undoes_everything_that_loads_the_guard_at_boot() {
     const GUARD_UNIT: &str = "wick-first-guard.service";
+    const THE_COMMAND: &str = "sudo wickd install --apply --first-guard-off";
     let page = read("docs/boards/raspberry-pi.md");
     let Some(order) = part_of(&page, "## 4a.") else { panic!("docs/boards/raspberry-pi.md needs its section \"## 4a.\" (the safe order)") };
     let Some((_, way_back)) = order.split_once("If you are locked out") else {
         panic!("the safe order needs its step \"If you are locked out\"")
     };
+    assert!(way_back.contains(THE_COMMAND), "the Pi page's way back is the one command `{THE_COMMAND}`");
+    let install = read("server/src/install.rs");
+    let starters =
+        install.split_once("pub const GUARD_STARTERS").map(|(_, rest)| rest.lines().next().unwrap_or_default()).unwrap_or_default();
     let unit = read(&format!("server/systemd/{GUARD_UNIT}"));
-    let mut needed = Vec::new();
-    if unit.lines().any(|l| l.starts_with("WantedBy=")) {
-        needed.push(format!("systemctl disable {GUARD_UNIT}"));
+    let mut loaders = Vec::new();
+    if let Some(target) = unit.lines().find_map(|l| l.strip_prefix("WantedBy=")) {
+        let link = format!("/etc/systemd/system/{target}.wants/{GUARD_UNIT}");
+        assert!(
+            install.contains(&format!("\"{link}\"")) && starters.contains("GUARD_LINK"),
+            "install's starters name the unit's link {link}"
+        );
+        assert!(install.contains("\"disable\""), "--first-guard-off disables the unit");
+        loaders.push(link);
     }
     let systemd = Path::new(ROOT).join("server/systemd");
     for folder in std::fs::read_dir(&systemd).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
@@ -882,23 +902,27 @@ fn the_pi_pages_way_back_undoes_everything_that_loads_the_guard_at_boot() {
             let text = std::fs::read_to_string(&drop_in).unwrap_or_default();
             if text.lines().any(|l| l.starts_with("Wants=") && l.contains(GUARD_UNIT)) {
                 let name = drop_in.strip_prefix(&systemd).map(|p| p.display().to_string()).unwrap_or_default();
-                needed.push(format!("rm /etc/systemd/system/{name}"));
+                let path = format!("/etc/systemd/system/{name}");
+                assert!(install.contains(&format!("\"{path}\"")) && starters.contains("DROP_IN.path"), "install's starters name {path}");
+                loaders.push(path);
             }
         }
     }
-    needed.push("systemctl daemon-reload".to_string());
-    if read("server/src/boot.rs").contains("load(first_guard_file)") {
-        for file in
-            unit.lines().filter(|l| l.starts_with("ExecStart=")).filter_map(|l| l.split_once("nft -f ").map(|(_, file)| file.trim()))
-        {
-            needed.push(format!("mv {file} {file}.off"));
-        }
+    let boot = read("server/src/boot.rs");
+    if boot.contains("load(first_guard_file)") {
+        let asks_first = boot.split_once("if first_guard_held(life)").is_some_and(|(_, after)| after.contains("load(first_guard_file)"));
+        assert!(
+            asks_first && boot.contains("GUARD_STARTERS"),
+            "boot asks whether the guard is held, from install's starters, before it loads the first guard"
+        );
+        loaders.push("wick-apply-kept.service".to_string());
     }
-    assert!(needed.len() >= 4, "the guard's unit, its drop-in and its files were found: {needed:?}");
-    for command in needed {
-        assert!(way_back.contains(&command), "the Pi page's way back must run `{command}`, or the next boot loads the first guard again");
+    assert!(loaders.len() >= 3, "the guard's unit, its drop-in and apply-kept were found: {loaders:?}");
+    for place in &loaders {
+        let named = place.rsplit('/').next().unwrap_or_default();
+        assert!(way_back.contains(named), "the Pi page's way back says what `{THE_COMMAND}` does about {place}");
     }
-    assert!(way_back.contains("restart"), "the way back says how to check after a restart");
+    assert!(way_back.contains("reboot"), "the way back says how to check after a restart");
 }
 
 /// Pages that keep history: a number in them was true the day it was

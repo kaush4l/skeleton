@@ -161,7 +161,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | Part | Plain meaning | Expert note | File |
 |---|---|---|---|
 | `main`, `Wick` | starts everything; `Wick` is everything a handler can reach | `web::Data<Wick>` (an `Arc`); `serve_forever`, `apply_kept_once`, `tick_forever`, `adopt_in_background`, `Wick::look_first` | `server/src/main.rs` |
-| command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
+| command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `uninstall`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
 | `wickd.json` | the server's own settings: mode, tokens' hashes, listen addresses, parameters | `Config`, `Mode` (`Observe`, `Apply`), `Scope` (`Read`, `Plan`, `Apply`), `Autonomy`, `TokenEntry` | `server/src/config.rs` |
 | guard | the doors every connection and request passes: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits, body in time | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `guard::gate` | `server/src/guard.rs` |
 | TLS | HTTPS on every listener but loopback; the owner's certificate or a self-signed one kept | `tls::given`, `tls::served`; rustls with graviola | `server/src/tls.rs` |
@@ -189,6 +189,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | skins | the old products' looks drawn over the same pages (A145) | `look::Skin`, `look::stylesheet`, `/skins/{name}` | `server/src/look.rs` |
 | DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
 | install | `wickd install`: the README's dozen commands as one plan, taken with `--apply` (F-55) | `install::plan`, `install::run`, `install::look` | `server/src/install.rs` |
+| uninstall | `wickd uninstall`: install backwards, as one plan taken with `--apply`; keeps wick's stores unless `--erase` and a typed word (F-87) | `uninstall::plan`, `uninstall::main` | `server/src/install/uninstall.rs` |
 | load generator (tests only) | many clients, and slow ones, against wickd's own web server | `load::hammer`, `load::trickle` | `server/src/load.rs` |
 | structure test (tests only) | "no spaghetti" as numbers the gate holds (F-85) | `LONGEST_FUNCTION`, `LONGEST_FILE`, `DEEPEST_NESTING` | `server/src/structure.rs` |
 | boot runs | `wickd apply-kept`: the guard and firewall tables before the network, the rest after | `boot::apply_kept`, `boot::Stage`, `boot::guard_on_machine`, `boot::put_back_watched` | `server/src/boot.rs` |
