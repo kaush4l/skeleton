@@ -490,11 +490,8 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         .collect();
     let invalid = if f.problem.is_some() { " aria-invalid=\"true\"" } else { "" };
     let focus = if f.autofocus { " autofocus" } else { "" };
-    let extra = if described.is_empty() {
-        format!("{invalid}{focus}")
-    } else {
-        format!(" aria-describedby=\"{}\"{invalid}{focus}", described.join(" "))
-    };
+    let tied = if described.is_empty() { String::new() } else { format!(" aria-describedby=\"{}\"", described.join(" ")) };
+    let extra = format!("{tied}{invalid}{focus}");
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
     let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its
