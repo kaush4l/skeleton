@@ -26,7 +26,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use wick_core::{Answer, Answers, WayAbout};
+use wick_core::{Allow, Answer, Answers, Change, Command, WayAbout};
 pub use wick_router::jobs::admin_access::Connections;
 use wick_router::jobs::admin_access::{listen_rule, wickd};
 use wick_router::machine::Machine;
@@ -47,6 +47,37 @@ pub const LOOK: WayAbout = WayAbout {
     needs: &[],
     source: file!(),
 };
+
+/// wickd's own declaration for publishing the names its pages answer to
+/// (`hostnames` in `wickd.json`) where name lookup reads them as a fact of
+/// the machine (`net::ADMIN_NAMES_FILE`, `/run/wick/admin-names`), so no
+/// local name can take one (docs/judging WB2-13). Name lookup never reads
+/// `wickd.json` (A23). On the board the root helper writes the file: this
+/// declaration is in its compiled-in list.
+pub const PUBLISH: WayAbout = WayAbout {
+    job: "admin-access",
+    id: "admin-names",
+    title: "The names wickd answers to",
+    trade_off: "",
+    reads: &[],
+    changes: &[Change::low(
+        Allow::File { path: wick_router::net::ADMIN_NAMES_FILE },
+        "tells name lookup the names wickd's pages use, so no local name can take one",
+    )],
+    needs: &[],
+    source: file!(),
+};
+
+/// Write the names wickd answers to, one a line, at start. An empty list
+/// writes an empty file, so names from an earlier start do not linger.
+pub fn publish_names(machine: &dyn Machine, hostnames: &[String]) -> Result<(), String> {
+    let mut text = String::from("# Written by wickd at start: the names its pages answer to (hostnames in wickd.json).\n");
+    for name in hostnames {
+        text.push_str(name.trim());
+        text.push('\n');
+    }
+    machine.run(&PUBLISH, &Command::write_file(wick_router::net::ADMIN_NAMES_FILE, text)).map(|_| ())
+}
 
 /// Ask the machine, through wickd's own declaration: the addresses by
 /// interface and the uplinks. `None` when the address list cannot be read.
@@ -116,6 +147,16 @@ mod tests {
 
     fn home() -> Vec<String> {
         vec!["br-wick".to_string()]
+    }
+
+    #[test]
+    fn wickds_names_are_published_where_name_lookup_reads_them() {
+        let board = Simulated::new();
+        assert!(publish_names(&board, &["Router.lan".to_string(), "wick".to_string()]).is_ok());
+        let written = board.file(wick_router::net::ADMIN_NAMES_FILE);
+        assert_eq!(wick_router::net::admin_names(written.as_deref()), ["router.lan", "wick"]);
+        let helper = crate::helper::known_ways();
+        assert!(helper.contains(&PUBLISH), "the root helper writes it on the board");
     }
 
     #[test]

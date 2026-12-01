@@ -122,6 +122,9 @@ pub struct Wick {
     pages: Vec<wick_core::About>,
     /// Wrong passwords, one journal line a minute per address.
     wrong_passwords: Mutex<pages::WrongPasswords>,
+    /// Why an owner's layout file was skipped at start: every page says so
+    /// to the owner until it is fixed and wickd starts again.
+    layout_warnings: Vec<String>,
 }
 
 /// One job's turn to look; dropping it ends the turn and wakes the waiters.
@@ -302,6 +305,8 @@ struct Started {
     mode: Mode,
     config: Config,
     life: Lifecycle,
+    /// Why an owner's layout file was skipped, one sentence each.
+    layout_warnings: Vec<String>,
 }
 
 /// How the lifecycle starts: to serve (a settings file that cannot be read
@@ -341,7 +346,10 @@ fn start(serve: &Serve, purpose: For) -> Result<Started, String> {
         }
         MachineKind::Simulated => simulated_machine()?,
     };
-    let layouts = load_layouts(&settings)?;
+    let (layouts, layout_warnings) = load_layouts(&settings)?;
+    for warning in &layout_warnings {
+        eprintln!("wickd: {warning}");
+    }
     let rules = Rules {
         mode,
         keep_window: seconds(&KEEP_WINDOW),
@@ -359,7 +367,10 @@ fn start(serve: &Serve, purpose: For) -> Result<Started, String> {
         For::Boot => Lifecycle::start_at_boot(machine, settings.clone(), journal, pending, layouts, rules)?,
     };
     life.keep_approvals_in(state.join("schedule-approvals.json"));
-    Ok(Started { settings, state, mode, config, life })
+    for warning in &layout_warnings {
+        life.note(warning);
+    }
+    Ok(Started { settings, state, mode, config, life, layout_warnings })
 }
 
 /// The journal in the state folder, its lines chained with the journal's
@@ -408,7 +419,10 @@ fn put_aside_unkeyed(path: &Path) {
 /// start without a login (`--dev` needs the simulated machine).
 #[cfg(any(feature = "simulated", not(target_env = "musl")))]
 fn simulated_machine() -> Result<Box<dyn Machine>, String> {
-    Ok(Box::new(wick_router::simulated::Simulated::new()))
+    // The showcase: the recorded board plus a little synthetic state (a
+    // fixed address, answers to the diagnostics tools), each piece saying
+    // so, so every page's path to a command shows from outside (BB2-04).
+    Ok(Box::new(wick_router::simulated::Simulated::showcase()))
 }
 
 #[cfg(not(any(feature = "simulated", not(target_env = "musl"))))]
@@ -436,7 +450,12 @@ fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
 }
 
 fn serve_forever(serve: Serve) -> Result<(), String> {
-    let Started { settings, state, mode, config, life } = start(&serve, For::Serving)?;
+    let Started { settings, state, mode, config, mut life, layout_warnings } = start(&serve, For::Serving)?;
+    if let Err(why) = listen::publish_names(life.machine().as_ref(), &config.hostnames) {
+        let says = format!("the names wickd answers to could not be published for name lookup ({why}); name lookup then cannot refuse a local name that takes one");
+        eprintln!("wickd: {says}");
+        life.note(&says);
+    }
     let get = |p: &Parameter| config.get(p);
     let seconds = |p: &Parameter| Duration::from_secs(get(p).unsigned_abs());
     let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
@@ -490,6 +509,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         layouts,
         pages,
         wrong_passwords: Mutex::new(pages::WrongPasswords::default()),
+        layout_warnings,
     });
     let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
     let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS), peers);
@@ -631,22 +651,31 @@ fn listen_addresses(serve: &Serve, config: &Config, connections: Option<&listen:
     wanted.iter().map(|text| listen::check(text, &config.home_interfaces, connections)).collect()
 }
 
-/// The built-in layouts, plus any `*.json` in `<settings>/layouts/`.
-fn load_layouts(settings: &Path) -> Result<Vec<Layout>, String> {
+/// The built-in layouts, plus any `*.json` in `<settings>/layouts/`
+/// (docs/judging UI-11). A file that cannot be read or does not pass the
+/// layout check is skipped, with a sentence saying why: one bad file never
+/// stops the admin pages. A broken built-in layout still stops wickd (that
+/// is a bug in this program, not the owner's file).
+fn load_layouts(settings: &Path) -> Result<(Vec<Layout>, Vec<String>), String> {
     let known = registry::all_ids();
-    let mut layouts = layout::built_in(&known)?;
+    let built_in = layout::built_in(&known)?;
     let folder = settings.join("layouts");
-    let Ok(entries) = std::fs::read_dir(&folder) else { return Ok(layouts) };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "json") {
-            let text = files::read_own(&path, layout::LONGEST_LAYOUT)?.unwrap_or_default();
-            let extra = layout::parse(&text, &known).map_err(|e| format!("{}: {e}", path.display()))?;
-            layouts.retain(|l| l.id != extra.id);
-            layouts.push(extra);
+    let mut owners = Vec::new();
+    let mut unreadable = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&folder) {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match files::read_own(&path, layout::LONGEST_LAYOUT) {
+                Ok(text) => owners.push((name, text.unwrap_or_default())),
+                Err(why) => unreadable.push(format!("The layout file {name} was skipped: {why}")),
+            }
         }
     }
-    Ok(layouts)
+    let (layouts, mut warnings) = layout::with_extra(built_in, &owners, &known);
+    warnings.extend(unreadable);
+    Ok((layouts, warnings))
 }
 
 fn announce(
@@ -719,6 +748,23 @@ mod tests {
             assert!(path.starts_with(STATE_FOLDER), "{path}");
         }
         assert_eq!(backup::settings_path("gatekeeper"), format!("{SETTINGS_FOLDER}/gatekeeper.json"));
+    }
+
+    #[test]
+    fn a_bad_owner_layout_file_is_skipped_with_a_sentence_and_wickd_still_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("wickd-layouts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let layouts = folder.join("layouts");
+        std::fs::create_dir_all(&layouts).unwrap_or_else(|e| panic!("{e}"));
+        let bad = layouts.join("broken.json");
+        std::fs::write(&bad, "{ not a layout").unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o600));
+        let (loaded, warnings) = load_layouts(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let built_in = layout::built_in(&registry::all_ids()).unwrap_or_default();
+        assert_eq!(loaded.len(), built_in.len(), "the built-in layouts are all there");
+        assert!(warnings.len() == 1 && warnings[0].contains("broken.json was skipped"), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

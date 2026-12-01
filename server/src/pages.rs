@@ -229,6 +229,9 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     if let (true, Some(blocked)) = (logged_in, life.blocked()) {
         banners.push(Node::card(vec![Node::row(vec![Node::badge("apply is off", Status::Problem), Node::body(blocked)])]));
     }
+    for warning in wick.layout_warnings.iter().filter(|_| logged_in) {
+        banners.push(Node::card(vec![Node::row(vec![Node::badge("layout skipped", Status::Warning), Node::body(warning.clone())])]));
+    }
     if let (true, Some(says)) = (logged_in, life.guard_banner(wick.now())) {
         banners.push(Node::card(vec![Node::row(vec![
             Node::badge("no firewall of wick's", Status::Problem),

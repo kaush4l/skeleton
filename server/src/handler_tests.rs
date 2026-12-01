@@ -105,6 +105,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         layouts,
         pages,
         wrong_passwords: Mutex::new(Default::default()),
+        layout_warnings: Vec::new(),
     };
     (web::Data::new(wick), folder)
 }

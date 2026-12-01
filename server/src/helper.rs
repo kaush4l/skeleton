@@ -86,6 +86,7 @@ impl Default for Options {
 pub fn known_ways() -> Vec<WayAbout> {
     let mut ways: Vec<WayAbout> = registry::built().iter().flat_map(|c| c.ways()).map(|w| w.about).collect();
     ways.push(listen::LOOK);
+    ways.push(listen::PUBLISH);
     ways
 }
 
