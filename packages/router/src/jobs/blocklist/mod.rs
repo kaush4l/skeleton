@@ -565,7 +565,7 @@ impl Job for Blocklist {
                 "exempt_server_ipv6",
                 "IPv6 name server for those devices",
                 "IPv6 address their DNS questions over IPv6 are sent to (dnat ip6)",
-                "When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists.",
+                "When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists. Only when the home has IPv6 addresses from your internet provider: from private ones (fd00::/8) the server could not answer.",
                 FieldKind::Text { max_len: 39 },
                 s.exempt_server_ipv6.map(|a| a.to_string()).unwrap_or_default(),
             ),

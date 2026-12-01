@@ -366,8 +366,13 @@ The IPv6 address the exempt devices' questions over IPv6 go to
 the IPv6 name server, so devices ask it over IPv6 too. Empty: those
 questions still get the lists, and the plan's notice says so. The same
 addresses are refused as above (`::`, `::1`, a group address, `fe80::/10`,
-an address on a home network). Expert note: `dnat ip6 to <server>`, `meta
-nfproto ipv6`.
+an address on a home network). It is also refused while the home networks
+have no IPv6 address from your internet provider (global, `2000::/3`), only
+private ones (`fd00::/8`, a ULA) or none: the rule changes only where a
+question goes, so it would reach the server from a private address that
+nobody routes back (RFC 4193 section 4.1), and the gatekeeper drops such a
+packet on its way out. Expert note: `dnat ip6 to <server>`, `meta
+nfproto ipv6`; no source rewrite (masquerade) is planned.
 
 Default: empty.
 
@@ -641,7 +646,7 @@ If nothing differs from what the machine has, nothing runs.
   so an agent's change waits for you. A list's refresh stays low.
 - Turning off a list in use is **high impact**: the names only that list
   held answer again, so an agent's change waits for you. The plan's build
-  then reads `/usr/local/bin/wickd blocklist-build exact-fewer` (the same
+  then runs `/usr/local/bin/wickd blocklist-build exact-fewer` (the same
   build; the word is what the declaration rates high). Which lists are in
   use is read from the recipe the last build used
   (`/var/lib/wick-blocklist/recipe.json`), so turning a list off while

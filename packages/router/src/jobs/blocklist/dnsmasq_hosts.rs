@@ -869,8 +869,26 @@ fn exempt_problems(s: &Settings, seen: &Seen, facts: &Facts) -> Vec<Problem> {
                 ));
             }
         }
+        // The rule rewrites only where a question goes: from a home with
+        // only private IPv6 (ULA), it reaches the server from an address
+        // nobody routes back (RFC 4193 section 4.1), and the gatekeeper
+        // drops it on the way out (round-5 NET-18).
+        if let (Some(server), false) = (s.exempt_server_ipv6, facts.inside_networks.iter().any(|n| provider_ipv6(n.address))) {
+            problems.push(Problem::about(
+                "exempt_server_ipv6",
+                format!(
+                    "The home networks have no IPv6 address from your internet provider, only private ones (fd00::/8) or none: an exempt device's IPv6 questions would reach {server} from a private address it cannot answer, so they would go unanswered. Leave this empty (those questions then get the lists), or name it once the IPv6 page gives the home a prefix from your provider."
+                ),
+            ));
+        }
     }
     problems
+}
+
+/// Is this an address from the internet (global unicast, 2000::/3), which
+/// a server outside can answer?
+fn provider_ipv6(address: std::net::IpAddr) -> bool {
+    matches!(address, std::net::IpAddr::V6(v6) if (v6.segments()[0] & 0xe000) == 0x2000)
 }
 
 /// The steps that put the exemption table as the settings want it.
@@ -1582,7 +1600,7 @@ mod tests {
     #[test]
     fn an_exemption_covers_ipv6_with_an_ipv6_server_and_says_so_without_one() {
         let both =
-            propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")]);
+            propose(&home_ipv6("2001:db8:5:1::1"), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")]);
         assert!(both.is_ready(), "{:?}", both.problems());
         let shown: Vec<String> = both.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
         let file = shown.iter().find(|c| c.starts_with("write /etc/wick/nftables/wick_blocklist.nft")).cloned().unwrap_or_default();
@@ -1593,6 +1611,44 @@ mod tests {
         assert!(notices.iter().any(|n| n.contains("over IPv6 still get the lists")), "{notices:?}");
         let bad = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "fe80::1")]);
         assert!(bad.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server_ipv6")), "{:?}", bad.problems());
+    }
+
+    /// The recorded board, with this address on the home bridge too (/64).
+    fn home_ipv6(address: &str) -> Concept {
+        let added = address.to_string();
+        let base = move |way: &WayAbout, look: &Look| {
+            let answer = Simulated::new().look(way, look);
+            match (look == &ip::addresses(), &answer) {
+                (true, Answer::Text(text)) => {
+                    let mut interfaces: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+                    for interface in interfaces.as_array_mut().into_iter().flatten().filter(|i| i["ifname"] == "br-wick") {
+                        let ours = serde_json::json!({ "family": "inet6", "local": added, "prefixlen": 64, "scope": "global" });
+                        interface["addr_info"].as_array_mut().into_iter().for_each(|a| a.push(ours.clone()));
+                    }
+                    Answer::Text(interfaces.to_string())
+                }
+                _ => answer,
+            }
+        };
+        board_over(&files(&[]), &base)
+    }
+
+    /// Round-5 NET-18: questions from a home with only its own (ULA)
+    /// addresses, or none, cannot be answered by a server on the internet
+    /// (RFC 4193 section 4.1), so an IPv6 server is refused there.
+    #[test]
+    fn an_ipv6_exempt_server_needs_addresses_from_the_provider() {
+        let typed = [("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")];
+        for concept in [adopted(), home_ipv6("fd4a:7f13:c290::1")] {
+            let refused = propose(&concept, &typed);
+            let at_field =
+                refused.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server_ipv6") && p.says.contains("private"));
+            assert!(at_field && !refused.is_ready(), "{:?}", refused.problems());
+        }
+        let global = propose(&home_ipv6("2001:db8:5:1::1"), &typed);
+        assert!(global.is_ready(), "{:?}", global.problems());
+        let four = propose(&home_ipv6("fd4a:7f13:c290::1"), &typed[..2]);
+        assert!(four.is_ready(), "without an IPv6 server nothing changes: {:?}", four.problems());
     }
 
     /// Round-4 NET-1: a server on the home network would answer the device
