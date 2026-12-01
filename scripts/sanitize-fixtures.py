@@ -21,7 +21,9 @@ What it replaces, in every file of the folder:
 - with --host-name NEW: the board's host name (the first line of
   hostname.txt) becomes NEW, wherever it is a whole word;
 - with --private FILE: each line "real<TAB>stand-in" of FILE is replaced
-  as written. Keep FILE outside the repository: it holds the real values.
+  as written, before anything else (so a radio keeps the stand-in other
+  recordings already give it). Keep FILE outside the repository: it holds
+  the real values.
 
 Global IP addresses and e-mail addresses are not guessed at: they are
 listed at the end, to replace by hand (or to add to the test's list of
@@ -115,6 +117,10 @@ def private_pairs(path):
 
 
 def clean(text, stand_ins, host, pairs):
+    # The owner's own pairs first, so a value whose stand-in is already
+    # chosen (a radio's MAC address, as other recordings show it) keeps it.
+    for real, stand_in in pairs:
+        text = text.replace(real, stand_in)
     text = MAC.sub(lambda m: stand_ins.mac(m.group(0)), text)
     text = MAC_NAME.sub(lambda m: m.group(1) + stand_ins.name_hex(m.group(2)), text)
     text = UUID.sub(lambda m: stand_ins.uuid(m.group(0)), text)
@@ -122,8 +128,6 @@ def clean(text, stand_ins, host, pairs):
     if host:
         real, stand_in = host
         text = re.sub(r"(?<![A-Za-z0-9-])" + re.escape(real) + r"(?![A-Za-z0-9-])", stand_in, text)
-    for real, stand_in in pairs:
-        text = text.replace(real, stand_in)
     return text
 
 

@@ -45,6 +45,7 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["iw", "dev", "wlp3s0", "info"], include_str!("../fixtures/board/iw-wlp3s0-info.txt")),
     (&["iw", "dev", "wlp3s0", "station", "dump"], include_str!("../fixtures/board/iw-wlp3s0-station-dump.txt")),
     (&["iw", "reg", "get"], include_str!("../fixtures/board/iw-reg.txt")),
+    (&["iw", "phy"], include_str!("../fixtures/board/iw-phy.txt")),
     (
         &["nmcli", "-t", "-f", "connection.interface-name,ipv4.method,ipv4.addresses", "connection", "show", "wick-lan"],
         include_str!("../fixtures/board/nmcli-wick-lan.txt"),
@@ -78,6 +79,7 @@ const RECORDED: &[(&[&str], &str)] = &[
         include_str!("../fixtures/board/nmcli-guest-a9000-metric.txt"),
     ),
     (&["od", "-A", "n", "-t", "x1", "-N", "32", "/dev/urandom"], include_str!("../fixtures/board/od-random.txt")),
+    (&["hostapd_cli", "-v"], include_str!("../fixtures/board/hostapd-cli-v.txt")),
     (&["tailscale", "status", "--json"], include_str!("../fixtures/board/tailscale-status.json")),
     (&["tailscale", "debug", "prefs"], include_str!("../fixtures/board/tailscale-prefs.json")),
     (&["ip", "-j", "-6", "rule"], include_str!("../fixtures/board/ip-6-rule.json")),

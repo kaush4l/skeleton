@@ -18,7 +18,8 @@ shows the board's real world.
 | the hotel's network name | `Hotel-Guest` |
 | the Tailscale network name and addresses | `example.ts.net`, `100.64.0.10`, `fd7a:115c:a1e0::10` |
 | NetworkManager connection ids (UUIDs) | `00000000-0000-4000-8000-0000000000NN`, one number per real id, the same everywhere |
-| the board's host name | `wick-board` (pending: see below) |
+| the board's host name | `wick-board` |
+| the access point's network name | `Wick` |
 
 **Cleaning a new recording.** Run `scripts/sanitize-fixtures.py` from the repository root,
 first without `--write` to see what it would change, then with it:
@@ -38,10 +39,18 @@ stand-in, or on an e-mail address. Two public services are named there on purpos
 `ss-tuanp.txt`, Ubuntu's time server in `journalctl-json.txt`): they say nothing about the
 owner.
 
-The host name is not replaced yet: three test lines in the system and tunnel jobs (owned by
-other fixers in round 2) still expect it. After they change, run the script with
-`--host-name wick-board --write` and remove the `#[ignore]` from
-`the_boards_host_name_is_a_stand_in`.
+The host name was replaced with `--host-name wick-board --write` once the test lines that
+spelled it were changed (round-2 integration).
+
+**Recorded later, on 2026-12-01 at about 01:30 UTC** (read-only, then cleaned with the script
+and a private pairs file kept outside the repository, so each radio keeps the stand-ins the
+other recordings give it):
+
+| File | Command |
+|---|---|
+| `iw-phy.txt` | `iw phy`: every radio's channels with their limits, and its radar widths. phy0 is the access point's radio (it can listen for radar at 20, 40, 80 and 160 MHz); phy1 the uplink's USB radio (it cannot) |
+| `iw-dev.txt` | `iw dev`: which radio serves which interface (`wlp3s0` is on phy0), recorded with `iw phy`; the access point on channel 149, as `hostapd-wlp3s0.conf` says |
+| `hostapd-v.txt` | `hostapd -v` (2>&1): hostapd 2.10; its copyright line, which names its author's e-mail address, is cut (the private-values test refuses e-mail addresses) |
 
 Not recorded (they need root on the board): the nftables ruleset and the DHCP lease
 file. Files for those, when present, are marked **synthetic** in their first lines.
@@ -84,7 +93,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `timedatectl-list-timezones.txt` | `timedatectl list-timezones` (system): a short excerpt (the real list has about 600 names) |
 | `date-weekday-time.txt` | `date "+%u %H:%M"` (schedules): the local weekday and time at the recording, Tuesday 00:35 UTC |
 | `ping-uplink-router.txt` | `ping -n -c 1 -w 4 -- 192.168.8.1` (health checks): one reply from the uplink's next router, in iputils' form (a ping from the board was not recorded) |
-| `iw-phy.txt` | `iw phy` (wireless network: the radio's channel rules and radar widths), written in the shape iw 6.7 prints (`info.c`), cut to the lines wick reads; parser test only, not answered by the simulated board (record it on the board to replace it) |
+| `hostapd-cli-v.txt` | `hostapd_cli -v`, which wick asks (it prints to standard output and ends well; `hostapd -v` ends with an error code): the version recorded in `hostapd-v.txt`, as hostapd_cli prints it, since both come from one source package |
 | `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
 
 Recorded, not synthetic: `ip-link-stats.json` (`ip -j -s link`), `timedatectl.txt`

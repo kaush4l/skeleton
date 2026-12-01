@@ -568,11 +568,17 @@ mod tests {
     }
 
     /// The job after a first start on the simulated board, with some
-    /// answers the board did not record (`iw phy`, `hostapd_cli -v`).
+    /// answers other than the board's recordings.
     fn adopted_with(extra: &[(Look, String)]) -> Concept {
+        let answers: Vec<(Look, wick_core::Answer)> = extra.iter().map(|(l, t)| (l.clone(), wick_core::Answer::Text(t.clone()))).collect();
+        adopted_answering(&answers)
+    }
+
+    /// The same, with any answer (a failed look, say).
+    fn adopted_answering(extra: &[(Look, wick_core::Answer)]) -> Concept {
         let board = Simulated::new();
         let mut answer = |way: &WayAbout, look: &Look| match extra.iter().find(|(asked, _)| asked == look) {
-            Some((_, text)) => wick_core::Answer::Text(text.clone()),
+            Some((_, said)) => said.clone(),
             None => board.look(way, look),
         };
         let mut concept = super::super::concept();
@@ -582,10 +588,16 @@ mod tests {
         concept
     }
 
-    /// `iw phy` where the access point's radio (phy0) can listen for radar
-    /// at 20, 40 and 80 MHz.
+    /// `iw phy` as recorded: the access point's radio (phy0) can listen for
+    /// radar at 20, 40, 80 and 160 MHz.
     fn radar_ready_radio() -> String {
-        crate::programs::fixture("iw-phy.txt").replace("Wiphy phy0", "Wiphy phy9").replace("Wiphy phy4", "Wiphy phy0")
+        crate::programs::fixture("iw-phy.txt")
+    }
+
+    /// `iw phy` where the access point's radio is the kind that cannot
+    /// listen for radar: the recorded USB radio (phy1) put in its place.
+    fn client_type_radio() -> String {
+        crate::programs::fixture("iw-phy.txt").replace("Wiphy phy0", "Wiphy phy9").replace("Wiphy phy1", "Wiphy phy0")
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -637,7 +649,7 @@ mod tests {
     fn as_a_normal_user_it_falls_back_to_iw_and_says_so() {
         let text = adopted().page().labels().join("\n");
         assert!(text.contains("Read from: iw, because hostapd's control interface could not be asked"));
-        assert!(text.contains("153 (5765 MHz)"));
+        assert!(text.contains("149 (5745 MHz)"));
     }
 
     #[test]
@@ -762,9 +774,10 @@ mod tests {
 
     #[test]
     fn a_radar_channel_needs_a_radio_that_can_listen_for_radar() {
-        let unread = propose(&adopted(), &[("channel", "100")]);
+        let no_rules = adopted_answering(&[(iw::radios(), wick_core::Answer::Failed("iw is not installed".into()))]);
+        let unread = propose(&no_rules, &[("channel", "100")]);
         assert!(unread.problems().iter().any(|p| p.says.contains("could not be read")), "{:?}", unread.problems());
-        let client_chip = adopted_with(&[(iw::radios(), crate::programs::fixture("iw-phy.txt"))]);
+        let client_chip = adopted_with(&[(iw::radios(), client_type_radio())]);
         let refused = propose(&client_chip, &[("channel", "100")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot listen for radar as an access point at 80 MHz")));
         assert!(propose(&client_chip, &[("channel", "36")]).is_ready(), "channels without radar stay open");
@@ -779,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_channel_the_radio_lists_as_disabled_is_refused() {
-        let radio = radar_ready_radio().replace("[36] (22.0 dBm)", "[36] (disabled)");
+        let radio = radar_ready_radio().replace("5180.0 MHz [36] (24.0 dBm)", "5180.0 MHz [36] (disabled)");
         let proposal = propose(&adopted_with(&[(iw::radios(), radio)]), &[("channel", "36")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("may not use channel 36")));
     }
@@ -793,7 +806,9 @@ mod tests {
         assert!(propose(&old, &[("security", "wpa2"), ("channel", "36")]).is_ready(), "WPA2 only still works with it");
         let current = adopted_with(&[(cli::version(), "hostapd_cli v2.10\n".into())]);
         assert!(!current.page().labels().join(" ").contains("hostapd's version"));
-        assert!(adopted().page().labels().join(" ").contains("hostapd's version could not be read"));
+        assert!(!adopted().page().labels().join(" ").contains("hostapd's version"), "the board's hostapd, 2.10, is read");
+        let unread = adopted_answering(&[(cli::version(), wick_core::Answer::Failed("no hostapd_cli".into()))]);
+        assert!(unread.page().labels().join(" ").contains("hostapd's version could not be read"));
     }
 
     #[test]

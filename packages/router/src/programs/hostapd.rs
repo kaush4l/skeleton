@@ -134,6 +134,16 @@ mod tests {
         assert_eq!(status.get("channel").map(String::as_str), Some("153"));
     }
 
+    /// The simulated board's `hostapd_cli -v` is written from the
+    /// recorded `hostapd -v` (one source package): the two must agree.
+    #[test]
+    fn the_simulated_hostapd_cli_version_is_the_recorded_hostapds() {
+        let recorded = crate::programs::fixture("hostapd-v.txt").replacen("hostapd v", "hostapd_cli v", 1);
+        let simulated = crate::programs::fixture("hostapd-cli-v.txt");
+        assert_eq!(parse_version(&simulated), parse_version(&recorded));
+        assert_eq!(parse_version(&simulated), Some(FIXED_SINCE), "the board's hostapd is 2.10");
+    }
+
     #[test]
     fn the_version_is_read_from_its_first_line() {
         let text = "hostapd_cli v2.10\nCopyright (c) 2004-2022, Jouni Malinen and contributors\n";

@@ -43,8 +43,9 @@
 //!
 //! The iw authors say this output is not meant for scripts and may change;
 //! these readers therefore take only a few well-known lines, ignore the rest,
-//! and are tested against the board's recordings (`iw phy` is not recorded
-//! yet: its fixture is synthetic, written from iw 6.7's `info.c`).
+//! and are tested against the board's recordings (`iw phy` recorded on the
+//! board on 2026-12-01: phy0 is the access point's radio, which can listen
+//! for radar; phy1 the uplink's USB radio, which cannot).
 
 use wick_core::{Allow, Look};
 
@@ -310,8 +311,8 @@ mod tests {
             phy: "phy0".into(),
             kind: "AP".into(),
             ssid: Some("Wick".into()),
-            channel: Some(153),
-            frequency_mhz: Some(5765),
+            channel: Some(149),
+            frequency_mhz: Some(5745),
             width_mhz: Some(80),
             center_mhz: Some(5775),
         };
@@ -349,16 +350,22 @@ mod tests {
     fn a_radio_lists_its_channels_their_limits_and_its_radar_widths() {
         let radios = parse_radios(&fixture("iw-phy.txt"));
         let names: Vec<&str> = radios.iter().map(|r| r.phy.as_str()).collect();
-        assert_eq!(names, ["phy0", "phy4"]);
-        let access_point = &radios[0];
+        assert_eq!(names, ["phy1", "phy0"], "as the board printed them");
+        let access_point = &radios[1];
         let rule = |n: u32| access_point.channel(n, true).copied();
         assert_eq!(rule(36), Some(ChannelRule { number: 36, frequency_mhz: 5180, ..ChannelRule::default() }));
-        assert!(rule(100).is_some_and(|c| c.radar && c.no_ir && !c.disabled));
-        assert!(rule(169).is_some_and(|c| c.disabled));
+        assert!(rule(100).is_some_and(|c| c.radar && !c.no_ir && !c.disabled));
+        assert!(rule(149).is_some_and(|c| !c.radar && !c.disabled));
         assert_eq!(access_point.channel(1, false).map(|c| c.frequency_mhz), Some(2412), "2.4 GHz channel 1, not 6 GHz channel 1");
-        assert_eq!(access_point.radar_widths_mhz, Vec::<u32>::new(), "this radio cannot listen for radar as an access point");
-        assert_eq!(radios[1].radar_widths_mhz, [20, 40, 80]);
-        assert!(radios[1].channel(52, true).is_some_and(|c| c.radar));
+        assert!(access_point.channel(14, false).is_some_and(|c| c.disabled));
+        assert_eq!(
+            access_point.radar_widths_mhz,
+            [20, 40, 80, 160],
+            "the access point's radio can listen for radar (80+80 is not one width)"
+        );
+        let uplink = &radios[0];
+        assert_eq!(uplink.radar_widths_mhz, Vec::<u32>::new(), "the USB radio cannot listen for radar as an access point");
+        assert!(uplink.channel(169, true).is_some_and(|c| c.no_ir));
     }
 
     #[test]
