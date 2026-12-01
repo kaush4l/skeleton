@@ -68,11 +68,14 @@ The second rounds of the lanes (lifecycle, steady, pages) and ARCH-1 start besid
 
 **The hosting study** (the owner, 2026-12-01: "a router with a space and hosting, we can write
 the base infrastructure to host personal stuff, because they can connect to this using their
-own tailscale or their personal mesh. We also want to include a study on that."; A164): two
-researchers and the architect, on `dev/b4-hosting-study`. It says what a machine that only
-routes uses, what the rest can carry, how a hosted service is kept apart from the router's
-work, what storage is asked for, and it ends in choices for the owner. Nothing of it is built
-before those answers.
+own tailscale or their personal mesh. We also want to include a study on that."; A164) is
+written: [research/hosting.md](research/hosting.md), with its two research parts
+([hosting-field.md](research/hosting-field.md), [hosting-load.md](research/hosting-load.md)) and
+the design a builder follows ([swarm-architect-3](judging/swarm-architect-3.md)). By its
+estimates routing alone takes 30 to 120 MB. What is hosted lives in walled rooms whose walls the
+root helper checks, the store is always a file system of its own, and nobody reaches a room
+until the owner says who. Fifteen choices (H1 to H15) wait for the owner, and nothing of it is
+built before those answers.
 
 **Then**, one at a time because each sweeps shared files: ARCH-1 (one module finds the inside
 networks), ARCH-4 (the board in a test becomes a module), ARCH-2 (the monitor becomes a module).
@@ -141,7 +144,7 @@ most files:
 | Memory: small and roomy (about 1 GB) profiles | designed: one `profile` setting that sets 23 caps (F-84); the numbers are the owner's, from the space study | [research/space.md](research/space.md) |
 | Flash-ready binary and service | built: one static arm64 binary, systemd units, and the one-step install (`wickd install` shows the plan, `--apply` takes the steps, a second run upgrades; F-55, A170). Not yet run on Linux or the board; a `.deb` and per-device images follow | `server/systemd/`, `server/src/install.rs` |
 | Every line to the standard | the code rule is a gate test: nine measured numbers whose limits only move down, with a list of known exceptions that each have a ticket and that only shrinks (the count is `KNOWN` in `server/src/structure.rs`; F-85, A161 to A163); the standards pass is the board's wave 3 | `server/src/structure.rs`, [b2-structure](judging/b2-structure.md), research reports |
-| Storage, and the owner's own servers and services hosted on the router, reached over their own mesh | in scope since 2026-12-01 (A164); the study is in work, and nothing is built before the owner's choices | the hosting study, on `dev/b4-hosting-study` |
+| Storage, and the owner's own servers and services hosted on the router, reached over their own mesh | designed (A164): add-ons in walled rooms, a store of its own, reach only by the owner's word. Fifteen choices wait for the owner, and nothing is built before the answers | [research/hosting.md](research/hosting.md), [swarm-architect-3](judging/swarm-architect-3.md) |
 | C libraries where they measurably help (A144) | none linked; the wait loop in `linux.rs` is fixed in plain Rust first | [dd-wrt.md](comparison/dd-wrt.md) |
 
 ## Parity snapshot

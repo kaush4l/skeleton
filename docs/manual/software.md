@@ -321,8 +321,10 @@ If nothing is asked, nothing runs.
   the command line, as separate arguments, never through a shell.
 - **Outbound traffic.** A check and an upgrade talk to Ubuntu's servers
   (listed on this page), which learn the router's address.
-- **wickd itself** is updated by hand today: stop it, replace the binary,
-  start it.
+- **wickd itself** is not updated from this page. Copy the newer wickd to
+  the router and run `sudo ./wickd install --apply`: it replaces the
+  program and starts wickd and its helper again (`server/src/install.rs`;
+  built, not yet run on Linux or the board).
 
 ### wickd updating itself (designed; refused until releases are signed)
 

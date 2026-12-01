@@ -1580,7 +1580,7 @@ Added by the drop-in plan ([dropin/dd-wrt.md](dropin/dd-wrt.md)); nothing above 
 |---|---|---|
 | Settings from DD-WRT (`nvram show` text or `nvrambak.bin`) | backup (a link on its page) → `/import/dd-wrt`; MCP `import_dd_wrt` (scope plan) | built: 47 names plus about 23 per radio fill 54 fields of 13 jobs, one plan per job, never applied unseen; every other name listed with why (dropin/dd-wrt.md 10) |
 | A wick image per router model (flash, keep working, a way back) | the hardware layer, not a job | not built: base, devices and first targets proposed (dropin/dd-wrt.md 4 to 7, 9) |
-| One-step install as a service (`wickd install`, a `.deb`, an image recipe) | wickd, not a job | not built: compared, `wickd install` proposed (dropin/dd-wrt.md 2) |
+| One-step install as a service (`wickd install`, a `.deb`, an image recipe) | wickd, not a job | built: `wickd install` (F-55, A170), not yet run on Linux or the board; a `.deb` and an image recipe come after it (dropin/dd-wrt.md 2) |
 
 The 20 DD-WRT items not planned (2.1) and the checklist's 13 not planned, 11 partial and 5
 designed-only rows (3.3), classified for a drop-in claim: 9 needed (each with a proposal), 7

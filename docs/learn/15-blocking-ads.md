@@ -99,12 +99,14 @@ Then you write that name on your own **allow** list, and the allow list always w
 1. Open **Blocklist** (<http://127.0.0.1:8199/c/blocklist>). **Blocking now** says
    "off: no list is in use". The **Lists** table shows the eight lists, each "not
    chosen" and "not fetched", with its usual size and its licence.
+   <!-- lab: blocklist -->
 2. Turn on **Use StevenBlack unified hosts** and press **Check and show the plan**.
    Step 1: "Download StevenBlack unified hosts (ads and malware) (nothing is blocked
    yet: blocking starts with the next check and Apply)", low impact. You will notice: "The router downloads the list from
    raw.githubusercontent.com; that site learns the router's internet address." The
    command is one `curl` with `--proto =https`, `--max-filesize 4194304` and
    `--max-time 15`: HTTPS only, at most 4 MiB, at most 15 seconds.
+   <!-- lab: blocklist | list_stevenblack=on -->
 3. Go back, clear the list, and in **Names to block** (under **Advanced details**)
    type `ads.example.com`. Check
    the plan. Step 1 (once only) turns on wick's dnsmasq folders and restarts the home
@@ -112,9 +114,12 @@ Then you write that name on your own **allow** list, and the allow list always w
    blocked names with nothing (0.0.0.0 and ::)": it writes a small recipe and runs
    `wickd blocklist-build exact`, which writes the lines `0.0.0.0 ads.example.com`
    and `:: ads.example.com`.
+   <!-- lab: blocklist | block=ads.example.com -->
 4. Now try to block `ntp.ubuntu.com`. Refused: "The router itself needs
    ntp.ubuntu.com (its time, updates, lists or admin path); it cannot be blocked."
+   <!-- lab: blocklist | block=ntp.ubuntu.com -->
 5. Try to block `com`. Refused: it is "a whole top-level domain or a single name".
+   <!-- lab: blocklist | block=com -->
 6. Open **Access rules**. In **Sites kept from one device** type
    `homework 02:00:00:00:00:0d video.example` and check. The plan adds rules like
    `ether saddr 02:00:00:00:00:0d ip daddr @site_homework_v4 reject`, and tells the
