@@ -226,6 +226,8 @@ trait HeldWay<J: Job>: Send + Sync {
     /// Look in rounds; keep this way's facts, return the job's.
     fn look(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen);
     fn in_use(&self, seen: &J::Seen) -> bool;
+    /// Can it do the job here, by what it saw ([`Way::runs_here`])?
+    fn runs_here(&self, seen: &J::Seen) -> bool;
     /// Adopt what runs: keep this way's own settings, return the job's.
     fn adopt(&mut self, seen: &J::Seen) -> J::Settings;
     /// This way's own fields, then one advanced field per parameter.
@@ -380,6 +382,10 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
 
     fn in_use(&self, seen: &J::Seen) -> bool {
         self.way.in_use(seen, &self.facts)
+    }
+
+    fn runs_here(&self, seen: &J::Seen) -> bool {
+        self.way.runs_here(seen, &self.facts)
     }
 
     fn adopt(&mut self, seen: &J::Seen) -> J::Settings {
@@ -920,6 +926,9 @@ impl<J: Job> Held for Holding<J> {
 
     fn adopt(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) {
         let mut first_available = None;
+        // An available way that says it cannot do the job here (a kernel
+        // without its module): adopted only when no other way can.
+        let mut cannot_run = None;
         let mut running = Vec::new();
         for index in 0..self.ways.len() {
             if !self.available(index) {
@@ -929,16 +938,18 @@ impl<J: Job> Held for Holding<J> {
             let (_, seen) = way.look(&self.settings, answer);
             if way.in_use(&seen) {
                 running.push((index, seen));
-            } else {
+            } else if way.runs_here(&seen) {
                 first_available.get_or_insert((index, seen));
+            } else {
+                cannot_run.get_or_insert((index, seen));
             }
         }
         let ids: Vec<&'static str> = running.iter().map(|(index, _)| self.id_of(*index)).collect();
         self.standing = if ids.len() > 1 { Standing::Crowded(ids) } else { Standing::Settled };
         // The way that runs (the first listed, if several do); with none
-        // running, the first available way, adopting what it saw (usually
-        // its defaults).
-        if let Some((index, seen)) = running.into_iter().next().or(first_available) {
+        // running, the first available way that can do the job here,
+        // adopting what it saw (usually its defaults).
+        if let Some((index, seen)) = running.into_iter().next().or(first_available).or(cannot_run) {
             self.active = index;
             if let Some(way) = self.ways.get_mut(index) {
                 self.settings = way.adopt(&seen);

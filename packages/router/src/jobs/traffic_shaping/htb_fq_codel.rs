@@ -80,6 +80,7 @@ pub struct HtbFqCodel;
 impl Way<TrafficShaping> for HtbFqCodel {
     type Own = ();
     type Facts = TableState;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -98,11 +99,17 @@ impl Way<TrafficShaping> for HtbFqCodel {
         (seen, facts)
     }
 
-    /// Wick's HTB queue is on the uplink; or nothing of wick's shapes yet,
-    /// the kernel has no `sch_cake` and has `sch_htb`.
+    /// Wick's HTB queue is on the uplink: a positive claim from its own
+    /// queue (A32), never "the kernel has no CAKE" (round-3 judging,
+    /// CD3-09). Whether the kernel has HTB is this way's check.
     fn in_use(&self, seen: &Seen, _facts: &TableState) -> bool {
-        let fresh = !seen.wick_root && !seen.ingress_device;
-        seen.ours || (fresh && seen.has_module("sch_cake") == Some(false) && seen.has_module("sch_htb") == Some(true))
+        seen.ours
+    }
+
+    /// Unless the kernel says it has no `sch_htb`: then the other way is
+    /// adopted on a first start (a claim about this way's own module).
+    fn runs_here(&self, seen: &Seen, _facts: &TableState) -> bool {
+        seen.has_module("sch_htb") != Some(false)
     }
 
     fn adopt(&self, seen: &Seen, _facts: &TableState) -> (Settings, ()) {
@@ -114,7 +121,7 @@ impl Way<TrafficShaping> for HtbFqCodel {
         if !new.priorities.is_empty() {
             problems.push(Problem::about(
                 "priorities",
-                "This way has one queue, so priority rules would change nothing here; they need CAKE's classes (the kernel's sch_cake), and a handover between these two ways is not written yet.",
+                "This way has one queue, so priority rules would change nothing here; they need CAKE's classes (the kernel's sch_cake): choose CAKE under Way (Advanced details) to hand the job over in one plan.",
             ));
         }
         problems.extend(table::problems(new, facts));
@@ -125,6 +132,18 @@ impl Way<TrafficShaping> for HtbFqCodel {
         let mut steps = super::steps(new, seen, build, None);
         steps.extend(table::steps(new, facts));
         Plan::new(steps)
+    }
+
+    /// Hand the job to CAKE: HTB's queues off, undone exactly.
+    fn stop(&self, settings: &Settings, _own: &(), seen: &Seen, _facts: &TableState) -> Vec<wick_core::Step> {
+        super::stop_steps(settings, seen, build, None)
+    }
+
+    /// Take the job from CAKE: HTB's queues on, as if none were there.
+    fn start(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &TableState) -> Result<Plan, Vec<Problem>> {
+        let mut steps = super::start_steps(new, seen, build, None);
+        steps.extend(table::steps(new, facts));
+        Ok(Plan::new(steps))
     }
 }
 

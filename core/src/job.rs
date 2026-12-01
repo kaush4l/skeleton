@@ -179,6 +179,16 @@ pub trait Way<J: Job>: Send + Sync + 'static {
         false
     }
 
+    /// Can this way do the job on this machine, beyond what its needs
+    /// say (a kernel module, a program's version), by what it saw? Only a
+    /// claim about this way itself, never about another. Used the first
+    /// time, when no way is running: the first available way that says
+    /// yes is adopted, so a kernel without CAKE starts on the queue it has
+    /// (round-3 judging, CD3-09). Most ways: yes.
+    fn runs_here(&self, _seen: &J::Seen, _facts: &Self::Facts) -> bool {
+        true
+    }
+
     /// Settings (the job's and this way's own) from what is running, so
     /// nothing changes until the owner changes it. With nothing running,
     /// the defaults.

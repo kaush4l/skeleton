@@ -144,6 +144,7 @@ pub struct Cake;
 impl Way<TrafficShaping> for Cake {
     type Own = Own;
     type Facts = TableState;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -162,13 +163,19 @@ impl Way<TrafficShaping> for Cake {
         (seen, facts)
     }
 
-    /// Wick's CAKE queue is on the uplink; or nothing of wick's shapes yet
-    /// and the kernel has `sch_cake`, so this is the way to use.
+    /// Wick's CAKE queue is on the uplink: a positive claim from its own
+    /// queue (A32). Whether the kernel has CAKE is this way's check.
     fn in_use(&self, seen: &Seen, _facts: &TableState) -> bool {
-        seen.ours || (!seen.wick_root && !seen.ingress_device && seen.has_module("sch_cake") == Some(true))
+        seen.ours
     }
 
     /// What runs, and its classes; a fresh start chooses four (diffserv4).
+    /// Unless the kernel says it has no `sch_cake`: then the other way is
+    /// adopted on a first start (a claim about this way's own module).
+    fn runs_here(&self, seen: &Seen, _facts: &TableState) -> bool {
+        seen.has_module("sch_cake") != Some(false)
+    }
+
     fn adopt(&self, seen: &Seen, _facts: &TableState) -> (Settings, Own) {
         let applied = seen.applied.and_then(|a| a.upload.or(a.download));
         let tins = match applied.map(|shape| shape.classes) {
@@ -218,12 +225,39 @@ impl Way<TrafficShaping> for Cake {
         steps.extend(table::steps(new, facts));
         Plan::new(steps)
     }
+
+    /// Hand the job to HTB: CAKE's queues off, undone exactly.
+    fn stop(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &TableState) -> Vec<wick_core::Step> {
+        super::stop_steps(settings, seen, build, own.tins.word())
+    }
+
+    /// Take the job from HTB: CAKE's queues on, as if none were there.
+    fn start(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &TableState) -> Result<Plan, Vec<Problem>> {
+        let mut steps = super::start_steps(new, seen, build, own.tins.word());
+        steps.extend(table::steps(new, facts));
+        Ok(Plan::new(steps))
+    }
+}
+
+/// What every packet costs on the line beyond what Linux counts, as CAKE
+/// is told. With an `overhead` word CAKE stops counting the Ethernet header
+/// itself (tc-cake(8)), so 0 on an Ethernet line means its `ethernet`
+/// preset's 38 bytes (header, preamble, gap and checksum), never 0, which
+/// would count every packet short (round-3 judging, NW3-17).
+pub const ETHERNET_OVERHEAD: u32 = 38;
+
+fn cake_overhead(shape: &Shape) -> u32 {
+    if shape.link == LinkLayer::Ethernet && shape.overhead == 0 {
+        ETHERNET_OVERHEAD
+    } else {
+        shape.overhead
+    }
 }
 
 /// One CAKE queue on `dev`. Every value is a checked number or a fixed word.
 fn build(dev: &str, shape: &Shape, direction: Direction) -> Vec<Command> {
     let bandwidth = format!("{}kbit", shape.kbit);
-    let overhead = shape.overhead.to_string();
+    let overhead = cake_overhead(shape).to_string();
     let link = match shape.link {
         LinkLayer::Ethernet => "noatm",
         LinkLayer::Atm => "atm",
@@ -295,6 +329,41 @@ mod tests {
     }
 
     #[test]
+    fn cakes_queues_hand_over_to_htb_in_one_plan_cake_off_then_htb_on_with_exact_undo() {
+        let proposal = propose(&board(true), &[("way", "htb-fq-codel")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.way().map(|w| w.id), Some("htb-fq-codel"));
+        let ways: Vec<Option<&str>> = proposal.plan().steps.iter().map(|s| s.way().map(|w| w.id)).collect();
+        assert_eq!(ways, [Some("cake"), Some("cake"), None, None], "CAKE's queues come off as its way, then HTB's go on");
+        let off: Vec<String> = proposal.plan().steps[..2].iter().flat_map(|s| shown(&s.commands)).collect();
+        assert!(off.contains(&"tc qdisc del dev wlx020000000a90 root".to_string()), "{off:?}");
+        let on = shown(&proposal.plan().steps[2].commands);
+        assert!(on[0].contains("htb default 1") && on.iter().any(|c| c.contains("rate 9000kbit")), "{on:?}");
+        let download = shown(&proposal.plan().steps[3].commands);
+        assert_eq!(download[0], "ip link add name wick-ifb type ifb", "HTB makes the ingress device CAKE's stop removed: {download:?}");
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn a_kernel_without_cake_starts_on_htb_and_each_way_claims_only_its_own_queue() {
+        let sim = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::Command { program, args } if program == "modinfo" && args[2] == "sch_cake" => {
+                Answer::Failed("`modinfo -F filename sch_cake` failed (exit 1): modinfo: ERROR: Module sch_cake not found.".into())
+            }
+            Look::Command { program, args } if program == "modinfo" => {
+                Answer::Text(format!("/lib/modules/6.8.0/kernel/net/sched/{}.ko.zst\n", args[2]))
+            }
+            _ => sim.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| sim.has(thing));
+        concept.adopt(&mut { answer });
+        assert_eq!(concept.way().map(|w| w.id), Some("htb-fq-codel"), "the first way that can run here");
+        assert_eq!(concept.way_note(), None, "neither way claims a queue it did not set");
+    }
+
+    #[test]
     fn with_sch_cake_and_nothing_shaped_this_way_is_adopted_and_off() {
         let concept = board(false);
         assert_eq!(concept.way().map(|w| w.id), Some("cake"));
@@ -310,7 +379,7 @@ mod tests {
         let steps = &proposal.plan().steps;
         assert_eq!(
             shown(&steps[0].commands),
-            ["tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 0 noatm nat dual-srchost diffserv4"],
+            ["tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 38 noatm nat dual-srchost diffserv4"],
             "a fresh start sorts into four classes"
         );
         assert_eq!(shown(&steps[0].undo), ["tc qdisc del dev wlx020000000a90 root"], "undo gives back the kernel's own queue");
@@ -320,7 +389,7 @@ mod tests {
             [
                 "ip link add name wick-ifb type ifb",
                 "ip link set dev wick-ifb up",
-                "tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 0 noatm nat dual-dsthost ingress wash diffserv4",
+                "tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 38 noatm nat dual-dsthost ingress wash diffserv4",
                 "tc qdisc add dev wlx020000000a90 handle ffff: ingress",
                 "tc filter add dev wlx020000000a90 parent ffff: protocol all prio 10 matchall action mirred egress redirect dev wick-ifb",
             ]

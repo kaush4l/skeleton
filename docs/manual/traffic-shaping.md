@@ -65,16 +65,17 @@ firewall table, `table inet wick_shaping` (one `forward` chain at
 
 ## The ways
 
-Two ways build the queue. The one adopted is CAKE when the kernel has the
-`sch_cake` module, otherwise HTB with fq_codel; both ask `modinfo` first, and
-refuse rather than set up half when a module is missing.
+Two ways build the queue. Each says it runs the job only when its own
+queue is on the uplink. On a first start with no queue of wick's, CAKE is
+adopted when the kernel has the `sch_cake` module, otherwise HTB with
+fq_codel; both ask `modinfo` first, and refuse rather than set up half when
+a module is missing.
 
-One way does the job at a time: the one wickd found running when it
-first started (or, when none was running, the first that can run here).
-The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other, architecture A67), which this job's ways do not
-write yet, so it is not offered; a settings file edited by hand to name the
-other way is refused, and the page says why (A31).
+The two hand the job to each other: choose the other under **Way**
+(Advanced details) and one plan takes the old way's queues off the uplink
+and the ingress device, then sets the new way's from nothing; the device
+limits and priority labels are this job's own table and stay. High impact,
+and without Keep it is all undone (architecture A67).
 
 ### CAKE
 
@@ -166,10 +167,14 @@ HTB's size table `linklayer`).
 
 ### Bytes added per packet
 
-What the line adds to every packet on the way: 0 for plain Ethernet or Wi-Fi;
-more for PPPoE (8), a VLAN tag (4), or a DSL line (ask your provider, or see
-the bufferbloat.net pages). A value too small shapes small packets too late.
-Unit: bytes. Default 0, range 0 to 256.
+What the line adds to every packet on the way. 0 means the line type's
+usual: on an Ethernet line CAKE is told 38 bytes (its `ethernet` preset's
+Ethernet header, preamble, gap and checksum), because with any overhead
+word CAKE stops counting the Ethernet header itself (tc-cake(8)) and 0
+would count every packet short. Set it when you know the line's own: a
+DOCSIS cable modem 18, PPPoE over VDSL 30, a DSL line (ask your provider, or
+see the bufferbloat.net pages). A value too small shapes small packets too
+late. Unit: bytes. Default 0, range 0 to 256.
 
 ### Device speed limits
 
@@ -181,7 +186,16 @@ least "Slowest speed allowed". At most 64 lines.
 
 One rule a line: `voice`, `video` or `bulk`, then a device's IPv4 address
 (`bulk 10.77.0.60`) or a protocol and door (`voice udp 3478-3481`). Needs
-the CAKE way. At most 64 lines.
+the CAKE way. **They sort uploads only**: what arrives is queued on the
+ingress device before the router labels it (the labels are set as traffic
+passes through, after the download queue), and CAKE's `wash` clears the
+labels the provider sent. At most 64 lines.
+
+### Way
+
+Which way builds the queue: CAKE, or HTB with fq_codel. Choosing the other
+makes one handover plan (see "The ways"). Always high impact. Expert note:
+a handover plan between two ways of one job (architecture A67).
 
 ### Priority classes
 

@@ -18,7 +18,13 @@
 //!
 //! This file is the **job**: the speeds, the checks, the page, and when a
 //! queue is set, changed or removed (with its undo). Two ways build the
-//! queue itself, picked by whether the kernel has the CAKE module (a look):
+//! queue itself. Each says it runs the job only when its own queue is on the
+//! uplink (a positive claim, A32); whether the kernel has a way's modules is
+//! a check of that way, so a kernel without CAKE says so on the CAKE way and
+//! the owner hands the job to HTB under Way (round-3 judging, CD3-09). The
+//! two hand over ([`wick_core::Way::HANDOVER`]): the old way's stop takes its
+//! queues off ([`stop_steps`]), the new way's start sets its own as if none
+//! were there ([`start_steps`]); the per-device table is shared and stays:
 //!
 //! - [`cake`]: one `cake` qdisc each way. The best result, fewest knobs.
 //! - [`htb_fq_codel`]: an HTB rate limit with `fq_codel` under it, as
@@ -83,7 +89,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const OVERHEAD: Parameter = Parameter {
     key: "overhead_bytes",
     label: "Bytes added per packet",
-    help: "What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0 for plain Ethernet or Wi-Fi. A value too small shapes small packets too late.",
+    help: "What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual (CAKE counts Ethernet's 38 bytes of preamble, gap and checksum on an Ethernet line). Set it only when you know the line's own (DOCSIS 18, PPPoE over VDSL 30). A value too small shapes small packets too late.",
     unit: "bytes",
     default: 0,
     min: 0,
@@ -279,7 +285,7 @@ impl Job for TrafficShaping {
                 "priorities",
                 "Priority rules",
                 "DSCP marks (ef, af41, cs1) for CAKE's diffserv4 tins",
-                "One rule a line: voice, video or bulk, then a device's address or a door (udp 3478-3481). Voice and video go first; bulk waits.",
+                "One rule a line: voice, video or bulk, then a device's address or a door (udp 3478-3481). Voice and video go first; bulk waits. They sort uploads only: downloads are queued as they arrive, before the router labels them.",
                 FieldKind::Lines { example: "voice udp 3478-3481".into(), max_lines: table::MOST_LINES },
                 s.priorities.iter().map(PriorityRule::to_string).collect::<Vec<_>>().join("\n"),
             ),
@@ -513,10 +519,6 @@ pub fn check_queues(new: &Settings, seen: &Seen, root_modules: &[&str], way_titl
             )));
         }
     }
-    if seen.wick_root && !seen.ours {
-        problems
-            .push(Problem::general("The uplink's queue was set up by the other way of this job. Set both speeds to 0 and apply first."));
-    }
     if seen.ingress && !seen.ingress_device {
         problems.push(Problem::general("The uplink already has an ingress queue that wick did not set up; this page will not touch it."));
     }
@@ -524,6 +526,26 @@ pub fn check_queues(new: &Settings, seen: &Seen, root_modules: &[&str], way_titl
 }
 
 // ---- Planning: when to set, change or remove a queue ---------------------
+
+/// A way's stop in a handover: its queues off the uplink and the ingress
+/// device, as if both speeds were 0, built with the way's own `build` so
+/// undo puts them back exactly. The per-device table is the job's, shared
+/// by both ways, and stays for the new way to rewrite.
+pub fn stop_steps(settings: &Settings, seen: &Seen, build: Build, classes: Option<&'static str>) -> Vec<Step> {
+    if !seen.ours {
+        return Vec::new();
+    }
+    let off = Settings { upload_kbit: 0, download_kbit: 0, ..settings.clone() };
+    steps(&off, seen, build, classes)
+}
+
+/// A way's start in a handover: its queues set as if nothing were applied
+/// (the old way's stop, run first, took its own off).
+pub fn start_steps(new: &Settings, seen: &Seen, build: Build, classes: Option<&'static str>) -> Vec<Step> {
+    let bare =
+        Seen { applied: None, ours: false, wick_root: false, ingress: false, ingress_device: false, root_kind: None, ..seen.clone() };
+    steps(new, &bare, build, classes)
+}
 
 /// How a way builds one direction's queue: the commands that set it on a
 /// device (they replace whatever root is there, so they also change it).
