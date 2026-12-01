@@ -523,3 +523,58 @@ fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// Where a redirect sends the browser.
+fn location<B>(answer: &actix_web::dev::ServiceResponse<B>) -> String {
+    answer.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string()
+}
+
+/// UI-2, BB-10: Apply, Keep and Undo answer with 303 to the change's own
+/// page (post, redirect, get), so a reload, a double click or the keep
+/// timer's reload never sends the form again; that page reads the state of
+/// the change; a refusal is 409, not 200.
+#[test]
+fn apply_keep_and_undo_answer_with_the_changes_own_page_and_a_refusal_is_409() {
+    let (wick, folder) = wick("post-redirect-get");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let form = |path: &str, body: String| {
+            post(path)
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(body)
+                .to_request()
+        };
+        let proposed = call_service(&app, form("/c/wireless-network", format!("channel=36&csrf={csrf}"))).await;
+        let plan_page = location(&proposed);
+        assert!(plan_page.starts_with("/plans/p-"), "{plan_page}");
+        let apply = format!("{plan_page}/apply");
+        let applied = call_service(&app, form(&apply, format!("csrf={csrf}"))).await;
+        assert_eq!(applied.status(), StatusCode::SEE_OTHER, "Apply answers with a redirect");
+        assert_eq!(location(&applied), plan_page, "to the change's own page");
+        let shown = call_service(&app, get(&plan_page).insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(shown.status(), StatusCode::OK);
+        let shown = String::from_utf8_lossy(&read_body(shown).await).into_owned();
+        assert!(shown.contains("<title>Applied: waiting for Keep"), "not titled Done: {shown}");
+        assert!(shown.contains("keep.js"), "the countdown runs on the page read by GET");
+        let again = call_service(&app, form(&apply, format!("csrf={csrf}"))).await;
+        assert_eq!((again.status(), location(&again)), (StatusCode::SEE_OTHER, plan_page.clone()), "a second Apply shows the same change");
+        let kept = call_service(&app, form("/keep", format!("csrf={csrf}"))).await;
+        assert_eq!((kept.status(), location(&kept)), (StatusCode::SEE_OTHER, plan_page.clone()));
+        let shown = call_service(&app, get(&plan_page).insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let shown = String::from_utf8_lossy(&read_body(shown).await).into_owned();
+        assert!(shown.contains("<title>Kept") && !shown.contains("Keep the change to"), "{shown}");
+        let late = call_service(&app, form(&apply, format!("csrf={csrf}"))).await;
+        assert_eq!(late.status(), StatusCode::SEE_OTHER, "Back and Apply again after Keep only shows that it was kept");
+        let second_keep = call_service(&app, form("/keep", format!("csrf={csrf}"))).await;
+        assert_eq!(second_keep.status(), StatusCode::CONFLICT, "nothing to keep: refused");
+        let undo = call_service(&app, form("/undo", format!("csrf={csrf}"))).await;
+        assert_eq!(undo.status(), StatusCode::CONFLICT, "nothing to undo: refused");
+        let unknown = call_service(&app, form("/plans/p-00/apply", format!("csrf={csrf}"))).await;
+        assert_eq!(unknown.status(), StatusCode::CONFLICT, "no such plan: refused");
+        let body = String::from_utf8_lossy(&read_body(unknown).await).into_owned();
+        assert!(!body.contains("keep.js"), "a form's answer never runs the countdown");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
