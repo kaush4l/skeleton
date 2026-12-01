@@ -3,9 +3,20 @@
 //! On the board, the home network is a NetworkManager profile (`wick-lan`,
 //! bridge `br-wick`, address 10.77.0.1/24) in "shared" mode: NetworkManager
 //! starts its own dnsmasq for the bridge, and that dnsmasq is the pool.
-//! Fixed addresses go in a dnsmasq file under
-//! `/etc/NetworkManager/dnsmasq-shared.d/`, which every shared profile's
-//! dnsmasq reads when it starts.
+//!
+//! **Fixed addresses** go in one file of wick's shared folder,
+//! `/etc/wick/dnsmasq/dhcp-hosts.d/address-pool`, one
+//! `<mac>,<address>[,<name>]` line each (docs/architecture.md, A24; the
+//! folder and its rules are in [`crate::programs::dnsmasq`]). dnsmasq reads
+//! new lines there by itself, so **adding** a fixed address is one
+//! low-impact file write: nobody drops. Changing or removing one is not:
+//! dnsmasq keeps a record it already read until it restarts (dnsmasq(8),
+//! `--dhcp-hostsdir`), so that plan also restarts the home network (high
+//! impact). The very first plan also turns the shared folders on, which
+//! restarts the home network once. An older wick wrote fixed addresses into
+//! `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`; this
+//! way still reads that file, and removes it (with a restart) the next time
+//! the pool changes.
 //!
 //! **The range and the lease time.** NetworkManager before 1.52 (the board
 //! runs 1.46) has no setting for them: it lends a range it works out from the
@@ -18,19 +29,19 @@
 //!
 //! What only this way has: its own setting, the profile's name ([`Own`],
 //! `wick-lan` unless the settings file says otherwise), and its own facts
-//! ([`Facts`]: the version, the profile's pool fields, the fixed-address file
-//! as it is, the access points in the bridge).
+//! ([`Facts`]: the version, the profile's pool fields, the fixed-address
+//! files as they are, and the shared home network: its bridge, its access
+//! points and wick's drop-in).
 //!
-//! What Apply does, as one step: write the fixed-address file (if it
-//! changes), change the profile's pool fields (1.52 and later, if they
-//! change), bring the profile up again so its dnsmasq restarts, and restart
-//! hostapd for every access point in the bridge. That last part matters: on
-//! the board, hostapd adds the radio to `br-wick` itself, and bringing the
-//! profile up again can rebuild the bridge without the radio. Undo writes the
-//! old file back, sets the old values, and brings everything up again.
-//! Bringing the profile up restarts the whole home network, so every plan of
-//! this way is high impact (the declaration says so, and core rates each step
-//! from it).
+//! What Apply does, in up to two steps: write the fixed-address file (low
+//! impact); then, only when it is needed, one high-impact step that turns
+//! the folders on (the first time), removes the old file, changes the pool
+//! fields (1.52 and later), brings the profile up again so its dnsmasq
+//! restarts, and restarts hostapd for every access point in the bridge.
+//! That last part matters: on the board, hostapd adds the radio to `br-wick`
+//! itself, and bringing the profile up again can rebuild the bridge without
+//! the radio. Undo puts the old files back, sets the old values, and brings
+//! everything up again.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -38,15 +49,17 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{router_names, AddressPool, Fixed, Seen, Settings};
-use crate::net::{is_interface_name, Cidr};
+use crate::net::Cidr;
+use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::nmcli::{self, Version, POOL_FIELDS_SINCE};
-use crate::programs::{dnsmasq, ip, iw};
+use crate::programs::{hostapd, ip, iw};
 
-/// The profile the board's home network uses, when the settings name none.
-const DEFAULT_PROFILE: &str = "wick-lan";
+/// This way's file in wick's shared fixed-address folder.
+const FIXED_FILE: &str = "/etc/wick/dnsmasq/dhcp-hosts.d/address-pool";
 
-/// The file this way keeps fixed addresses in.
-const FIXED_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf";
+/// Where an older wick kept fixed addresses (`dhcp-host=` lines in a
+/// dnsmasq configuration file, read only when dnsmasq starts).
+const OLD_FIXED_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf";
 
 /// How long NetworkManager's shared mode lends an address when it is not
 /// told otherwise: `--dhcp-range=%s,%s,60m` in
@@ -57,7 +70,7 @@ pub const WAY: WayAbout = WayAbout {
     job: "address-pool",
     id: "nm-shared",
     title: "NetworkManager shared mode (dnsmasq)",
-    trade_off: "Nothing extra to install and it follows the home network's profile; every change restarts the home network for a few seconds, and before NetworkManager 1.52 the range and lease are NetworkManager's own.",
+    trade_off: "Nothing extra to install and it follows the home network's profile; a new fixed address needs no restart, but changing or removing one restarts the home network for a few seconds, and before NetworkManager 1.52 the range and lease are NetworkManager's own.",
     reads: &[
         nmcli::READ_VERSION,
         nmcli::READ_PROFILE,
@@ -65,11 +78,22 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
         dnsmasq::READ_LEASES,
-        Allow::File { path: FIXED_FILE },
+        dnsmasq::READ_DROP_IN,
+        Allow::File { path: OLD_FIXED_FILE },
         Allow::File { path: "/etc/hostname" },
     ],
     changes: &[
-        Change::low(Allow::File { path: FIXED_FILE }, "writes the fixed-address list dnsmasq reads when it next starts"),
+        Change::low(
+            Allow::File { path: FIXED_FILE },
+            "writes the fixed-address list; dnsmasq reads new lines by itself and nobody drops (an address another device holds is refused first)",
+        ),
+        Change::high(
+            Allow::File { path: OLD_FIXED_FILE },
+            "removes the fixed-address file an older wick wrote; dnsmasq forgets it when the home network restarts",
+        ),
+        dnsmasq::MAKE_HOSTS_DIR,
+        dnsmasq::MAKE_DHCP_HOSTS_DIR,
+        dnsmasq::WRITE_DROP_IN,
         Change::high(
             Allow::Program {
                 program: "nmcli",
@@ -77,14 +101,8 @@ pub const WAY: WayAbout = WayAbout {
             },
             "changes the range and lease time every device gets",
         ),
-        Change::high(
-            Allow::Program { program: "nmcli", args: &["connection", "up", "*"] },
-            "restarts the home network: every device drops for a few seconds",
-        ),
-        Change::high(
-            Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
-            "restarts the access point: every Wi-Fi device drops and must rejoin",
-        ),
+        nmcli::BRING_UP,
+        hostapd::RESTART,
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the pool", install: "apt install network-manager" },
@@ -106,7 +124,7 @@ pub struct Own {
 impl Own {
     fn profile(&self) -> &str {
         if self.profile.is_empty() {
-            DEFAULT_PROFILE
+            dnsmasq::DEFAULT_PROFILE
         } else {
             &self.profile
         }
@@ -118,15 +136,18 @@ impl Own {
 pub struct Facts {
     /// NetworkManager's version, if `nmcli --version` could be read.
     pub version: Option<Version>,
-    /// The profile is in shared mode (so NetworkManager runs a pool for it).
-    pub shared: bool,
     /// The profile's pool fields (1.52 and later): the range as written
     /// (`first,last` or empty) and the lease (0: the default).
     pub pool: Option<(String, u32)>,
     /// The fixed-address file as it is now (`None`: there is none).
     pub fixed_file: Option<String>,
-    /// Access points that are ports of the bridge (restarted with it).
-    pub access_points: Vec<String>,
+    /// The fixed addresses dnsmasq has read now: this way's file, and the
+    /// old file if it is still there.
+    pub fixed_now: Vec<Fixed>,
+    /// The older wick's fixed-address file, if it is still there.
+    pub old_file: Option<String>,
+    /// The shared home network: profile, bridge, access points, drop-in.
+    pub home: SharedHome,
 }
 
 impl Facts {
@@ -187,14 +208,8 @@ impl Way<AddressPool> for NmShared {
     }
 
     fn looks(&self, _settings: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![
-            nmcli::version(),
-            nmcli::profile(own.profile()),
-            ip::addresses(),
-            iw::devices(),
-            Look::file(FIXED_FILE),
-            Look::file("/etc/hostname"),
-        ];
+        let mut looks = dnsmasq::shared_home_looks(own.profile());
+        looks.extend([nmcli::version(), Look::file(FIXED_FILE), Look::file(OLD_FIXED_FILE), Look::file("/etc/hostname")]);
         if let Some(bridge) = &seen.bridge {
             looks.push(dnsmasq::leases(bridge));
         }
@@ -208,22 +223,18 @@ impl Way<AddressPool> for NmShared {
 
     fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
         let profile = own.profile();
-        let mut seen = Seen { source: format!("NetworkManager profile {profile}"), ..Seen::default() };
-        let mut facts = Facts { version: answers.text(&nmcli::version()).and_then(nmcli::parse_version), ..Facts::default() };
-        match answers.get(&nmcli::profile(profile)) {
-            Some(Answer::Text(text)) => {
-                let fields = nmcli::parse_fields(text);
-                let get = |key: &str| fields.get(key).cloned().unwrap_or_default();
-                facts.shared = get("ipv4.method") == "shared";
-                if !facts.shared {
-                    seen.notes.push(format!("The profile {profile} is not in shared mode, so NetworkManager runs no pool for it."));
-                }
-                seen.home = Cidr::parse(get("ipv4.addresses").split(',').next().unwrap_or_default().trim());
-                seen.bridge = Some(get("connection.interface-name")).filter(|b| is_interface_name(b));
-            }
-            Some(Answer::Failed(why)) => seen.notes.push(format!("The profile could not be read: {why}")),
-            _ => {}
+        let home = dnsmasq::see_shared_home(answers, profile);
+        let mut seen = Seen {
+            source: format!("NetworkManager profile {profile}"),
+            home: home.home,
+            bridge: home.bridge.clone(),
+            notes: home.notes.clone(),
+            ..Seen::default()
+        };
+        if answers.has(&nmcli::profile(profile)) && !home.shared && home.notes.is_empty() {
+            seen.notes.push(format!("The profile {profile} is not in shared mode, so NetworkManager runs no pool for it."));
         }
+        let mut facts = Facts { version: answers.text(&nmcli::version()).and_then(nmcli::parse_version), home, ..Facts::default() };
         if let Some(Answer::Text(text)) = answers.get(&nmcli::pool(profile)) {
             let fields = nmcli::parse_fields(text);
             let range = fields.get("ipv4.shared-dhcp-range").cloned().unwrap_or_default();
@@ -233,21 +244,27 @@ impl Way<AddressPool> for NmShared {
         see_pool(&mut seen, &facts);
         match answers.get(&Look::file(FIXED_FILE)) {
             Some(Answer::Text(text)) => {
-                seen.fixed = text.lines().filter_map(|l| l.trim().strip_prefix("dhcp-host=")).filter_map(Fixed::from_dhcp_host).collect();
+                facts.fixed_now = text.lines().filter_map(Fixed::from_dhcp_host).collect();
                 facts.fixed_file = Some(text.clone());
             }
             Some(Answer::Failed(why)) => seen.notes.push(format!("The fixed-address file could not be read: {why}")),
             _ => {}
         }
+        match answers.get(&Look::file(OLD_FIXED_FILE)) {
+            Some(Answer::Text(text)) => {
+                let old = text.lines().filter_map(|l| l.trim().strip_prefix("dhcp-host=")).filter_map(Fixed::from_dhcp_host);
+                for fixed in old {
+                    if !facts.fixed_now.iter().any(|f| f.mac == fixed.mac) {
+                        facts.fixed_now.push(fixed);
+                    }
+                }
+                facts.old_file = Some(text.clone());
+            }
+            Some(Answer::Failed(why)) => seen.notes.push(format!("The older fixed-address file could not be read: {why}")),
+            _ => {}
+        }
+        seen.fixed = facts.fixed_now.clone();
         seen.router_names = router_names(answers.text(&Look::file("/etc/hostname")));
-        let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
-        let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
-        facts.access_points = radios
-            .iter()
-            .filter(|r| r.is_access_point())
-            .filter(|r| interfaces.iter().any(|i| i.ifname == r.interface && i.master.is_some() && i.master == seen.bridge))
-            .map(|r| r.interface.clone())
-            .collect();
         if let Some(bridge) = &seen.bridge {
             match answers.get(&dnsmasq::leases(bridge)) {
                 Some(Answer::Text(text)) => seen.leases = Some(dnsmasq::parse_leases(text)),
@@ -259,7 +276,7 @@ impl Way<AddressPool> for NmShared {
     }
 
     fn in_use(&self, seen: &Seen, facts: &Facts) -> bool {
-        facts.shared && seen.home.is_some()
+        facts.home.shared && seen.home.is_some()
     }
 
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
@@ -271,15 +288,12 @@ impl Way<AddressPool> for NmShared {
             None => (None, None, 0),
         };
         let settings = Settings { first, last, lease_seconds, fixed: seen.fixed.clone(), tuning: Default::default() };
-        (settings, Own { profile: DEFAULT_PROFILE.to_string() })
+        (settings, Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
-        if !is_interface_name(own.profile()) {
-            return vec![Problem::general("The profile name in address-pool.json (way_settings) must be a plain name like wick-lan.")];
-        }
-        if seen.bridge.is_none() {
-            return vec![Problem::general("The home network's bridge could not be read from its profile, so nothing can be planned.")];
+    fn check(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        if let Some(says) = facts.home.problem() {
+            return vec![Problem::general(says)];
         }
         let wants_own_pool = new.first.is_some() || new.last.is_some() || new.lease_seconds != 0;
         if wants_own_pool && !facts.has_pool_fields() {
@@ -295,42 +309,62 @@ impl Way<AddressPool> for NmShared {
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Plan {
         let profile = own.profile().to_string();
-        let file = fixed_file(&new.fixed);
+        let file = fixed_text(&new.fixed);
         let file_changes = facts.fixed_file.as_deref().map_or(!new.fixed.is_empty(), |current| current != file);
+        // dnsmasq reads new lines by itself, but keeps every line it already
+        // read until it restarts: a change or a removal needs a restart.
+        let only_additions = facts.fixed_now.iter().all(|now| new.fixed.contains(now));
         let new_range = match (new.first, new.last) {
             (Some(first), Some(last)) => format!("{first},{last}"),
             _ => String::new(),
         };
         let (old_range, old_lease) = facts.pool.clone().unwrap_or_default();
         let pool_changes = facts.has_pool_fields() && (new_range != old_range || new.lease_seconds != old_lease);
-        if !file_changes && !pool_changes {
-            return Plan::empty();
-        }
-        let modify = |range: &str, lease: u32| {
-            let args =
-                ["connection", "modify", &profile, "ipv4.shared-dhcp-range", range, "ipv4.shared-dhcp-lease-time", &lease.to_string()]
-                    .map(String::from);
-            Command::program_with("nmcli", args.to_vec())
-        };
-        let mut step = Step::new(format!("Change the address pool and restart the home network ({profile})"));
+        let folders_off = !facts.home.ready();
+        let restart = pool_changes
+            || facts.old_file.is_some()
+            || (file_changes && !only_additions)
+            || (folders_off && (file_changes || !new.fixed.is_empty()));
+        let mut steps = Vec::new();
         if file_changes {
-            step = step.run(Command::write_file(FIXED_FILE, file));
+            steps.push(Step::new("Write the fixed addresses into wick's dnsmasq folder").run(Command::write_file(FIXED_FILE, file)));
         }
-        if pool_changes {
-            step = step.run(modify(&new_range, new.lease_seconds)).undo(modify(&old_range, old_lease));
+        if restart {
+            steps.push(restart_step(&profile, new, &new_range, (&old_range, old_lease), pool_changes, facts));
         }
-        let restarts = restart_commands(&profile, &facts.access_points);
-        for command in &restarts {
-            step = step.run(command.clone());
-        }
-        for command in restarts {
-            step = step.undo(command);
-        }
-        step = step.notice(
-            "The home network restarts: every device drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin the bridge. Devices keep their addresses until their lease ends.",
-        );
-        Plan::new(vec![step])
+        Plan::new(steps)
     }
+}
+
+/// The one high-impact step: whatever needs dnsmasq to start again, then
+/// the restart of the home network and its access points.
+fn restart_step(profile: &str, new: &Settings, new_range: &str, old: (&str, u32), pool_changes: bool, facts: &Facts) -> Step {
+    let modify = |range: &str, lease: u32| {
+        let args = ["connection", "modify", profile, "ipv4.shared-dhcp-range", range, "ipv4.shared-dhcp-lease-time", &lease.to_string()]
+            .map(String::from);
+        Command::program_with("nmcli", args.to_vec())
+    };
+    let mut step = Step::new(format!("Restart the home network ({profile}) so its dnsmasq reads the pool again"));
+    if !facts.home.ready() {
+        for command in dnsmasq::folder_commands() {
+            step = step.run(command);
+        }
+    }
+    if facts.old_file.is_some() {
+        step = step.run(Command::remove_file(OLD_FIXED_FILE));
+    }
+    if pool_changes {
+        step = step.run(modify(new_range, new.lease_seconds)).undo(modify(old.0, old.1));
+    }
+    for command in facts.home.restart_commands() {
+        step = step.run(command);
+    }
+    for command in facts.home.restart_commands() {
+        step = step.undo(command);
+    }
+    step.notice(
+        "The home network restarts: every device drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin the bridge. Devices keep their addresses until their lease ends.",
+    )
 }
 
 /// The range and lease lent now: the profile's own (1.52 and later, when
@@ -363,27 +397,13 @@ fn parse_range(text: &str) -> (Option<Ipv4Addr>, Option<Ipv4Addr>) {
     }
 }
 
-fn restart_commands(profile: &str, access_points: &[String]) -> Vec<Command> {
-    let mut commands = vec![Command::program_with("nmcli", vec!["connection".into(), "up".into(), profile.to_string()])];
-    for ap in access_points {
-        commands.push(Command::program_with("systemctl", vec!["restart".into(), format!("hostapd@{ap}.service")]));
-    }
-    commands
-}
-
-/// The fixed-address file: a header, one `dhcp-host=` line per device, and
-/// two lines that make dnsmasq ignore a device that calls itself `wpad`
-/// (Web Proxy Auto-Discovery: a device with that name could see and change
-/// other devices' web traffic). Every value comes in a checked type (a
-/// unicast MAC, an IPv4 address, a host name that is not reserved), so none
-/// can start a new line or a new option.
-fn fixed_file(fixed: &[Fixed]) -> String {
-    let mut text = String::from("# Written by wick-router (address pool). Fixed addresses for the home network.\n");
-    text.push_str("dhcp-name-match=set:wpad-ignore,wpad\ndhcp-ignore-names=tag:wpad-ignore\n");
-    for f in fixed {
-        text.push_str(&format!("dhcp-host={}\n", f.dhcp_host()));
-    }
-    text
+/// The fixed-address file: one `<mac>,<address>[,<name>]` line per device,
+/// nothing else (the manual page documents no comments in these files).
+/// Every value comes in a checked type (a unicast MAC, an IPv4 address, a
+/// host name that is not reserved), so none can start a new line or a new
+/// option. The `wpad` safety lines live in wick's drop-in, for every job.
+fn fixed_text(fixed: &[Fixed]) -> String {
+    fixed.iter().map(|f| f.dhcp_host() + "\n").collect()
 }
 
 #[cfg(test)]
@@ -403,13 +423,29 @@ mod tests {
         concept
     }
 
+    /// The board after the folders were turned on, with one fixed address
+    /// already in this way's file (synthetic: the board has not applied yet).
+    fn folders_on() -> Concept {
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } if path == FIXED_FILE => Answer::Text("02:00:00:00:00:0d,10.77.0.203,pixel-9\n".into()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         concept.propose(&typed)
     }
 
     fn shown(proposal: &Proposal) -> Vec<String> {
-        proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect()
+        proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect()
     }
 
     fn cidr(text: &str) -> Cidr {
@@ -464,6 +500,8 @@ mod tests {
                 Answer::Text("nmcli tool, version 1.52.0\n".into())
             } else if look == &nmcli::pool("wick-lan") {
                 Answer::Text("ipv4.shared-dhcp-range:\nipv4.shared-dhcp-lease-time:0\n".into())
+            } else if look == &Look::file(dnsmasq::DROP_IN) {
+                Answer::Text(dnsmasq::drop_in())
             } else {
                 board.look(way, look)
             }
@@ -486,21 +524,75 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_address_restarts_the_bridge_so_it_is_high_impact() {
+    fn the_first_fixed_address_on_the_board_also_turns_the_folders_on_once() {
         let proposal = propose(&adopted(), &[("fixed", "02:00:00:00:00:0e 10.77.0.50 tablet")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
-        let step = &proposal.plan().steps[0];
-        assert!(step.commands[0].shown().contains("dhcp-host=02:00:00:00:00:0e,10.77.0.50,tablet"));
-        assert!(step.commands[0].shown().contains("dhcp-ignore-names=tag:wpad-ignore"));
-        assert!(shown(&proposal).contains(&"nmcli connection up wick-lan".to_string()));
-        assert!(step.notice.as_deref().is_some_and(|n| n.contains("Wi-Fi devices too")));
-        assert_eq!(step.impact(), Impact::High, "bringing the bridge up restarts the home network");
+        assert_eq!(
+            shown(&proposal),
+            [
+                "write /etc/wick/dnsmasq/dhcp-hosts.d/address-pool (1 lines)",
+                "write /etc/wick/dnsmasq/hosts.d/wick-folder (0 lines)",
+                "write /etc/wick/dnsmasq/dhcp-hosts.d/wick-folder (0 lines)",
+                "write /etc/NetworkManager/dnsmasq-shared.d/wick.conf (6 lines)",
+                "nmcli connection up wick-lan",
+                "systemctl restart hostapd@wlp3s0.service",
+            ]
+        );
+        assert!(proposal.plan().steps[0].commands[0].shown().ends_with("02:00:00:00:00:0e,10.77.0.50,tablet\n"));
+        assert_eq!(proposal.plan().steps[0].impact(), Impact::Low);
+        let restart = &proposal.plan().steps[1];
+        assert_eq!(restart.impact(), Impact::High, "bringing the bridge up restarts the home network");
+        assert!(restart.notice.as_deref().is_some_and(|n| n.contains("Wi-Fi devices too")));
         assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn once_the_folders_are_on_a_new_fixed_address_is_one_low_impact_write() {
+        let proposal = propose(&folders_on(), &[("fixed", "02:00:00:00:00:0d 10.77.0.203 pixel-9\n02:00:00:00:00:0e 10.77.0.50 tablet")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(shown(&proposal), ["write /etc/wick/dnsmasq/dhcp-hosts.d/address-pool (2 lines)"]);
+        assert!(proposal.plan().steps[0].undo.is_empty(), "the applier puts the old file back; nothing to restart");
+        assert_eq!(proposal.impact(), Impact::Low, "an agent may add a fixed address itself");
+    }
+
+    #[test]
+    fn removing_or_changing_a_fixed_address_restarts_because_dnsmasq_keeps_what_it_read() {
+        for typed in ["", "02:00:00:00:00:0d 10.77.0.204 pixel-9"] {
+            let proposal = propose(&folders_on(), &[("fixed", typed)]);
+            assert!(proposal.is_ready(), "{:?}", proposal.problems());
+            let commands = shown(&proposal);
+            assert_eq!(commands[0], format!("write /etc/wick/dnsmasq/dhcp-hosts.d/address-pool ({} lines)", typed.lines().count()));
+            assert!(commands.contains(&"nmcli connection up wick-lan".to_string()), "{typed:?}: {commands:?}");
+            assert_eq!(proposal.impact(), Impact::High);
+        }
+    }
+
+    #[test]
+    fn an_older_wicks_fixed_file_is_read_and_removed_with_a_restart() {
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } if path == OLD_FIXED_FILE => {
+                Answer::Text("# old\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-host=02:00:00:00:00:0d,10.77.0.203,pixel-9\n".into())
+            }
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        assert!(concept.settings().contains("02:00:00:00:00:0d"), "the old file's fixed address is adopted");
+        let proposal = propose(&concept, &[]);
+        let commands = shown(&proposal);
+        assert_eq!(commands[0], "write /etc/wick/dnsmasq/dhcp-hosts.d/address-pool (1 lines)");
+        assert!(commands.contains(&format!("remove {OLD_FIXED_FILE}")) && commands.contains(&"nmcli connection up wick-lan".to_string()));
     }
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
         let proposal = propose(&adopted(), &[("lease_seconds", "0")]);
+        assert!(proposal.is_ready() && proposal.plan().is_empty());
+        let proposal = propose(&folders_on(), &[("fixed", "02:00:00:00:00:0d 10.77.0.203 pixel-9")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
     }
 
@@ -511,8 +603,9 @@ mod tests {
             address: Ipv4Addr::new(10, 77, 0, 50),
             name: crate::net::HostName::parse("pixel-9").ok(),
         }];
-        let text = fixed_file(&fixed);
-        let back: Vec<Fixed> = text.lines().filter_map(|l| l.strip_prefix("dhcp-host=")).filter_map(Fixed::from_dhcp_host).collect();
+        let text = fixed_text(&fixed);
+        assert_eq!(text, "02:00:00:00:00:0d,10.77.0.50,pixel-9\n");
+        let back: Vec<Fixed> = text.lines().filter_map(Fixed::from_dhcp_host).collect();
         assert_eq!(back, fixed);
     }
 }

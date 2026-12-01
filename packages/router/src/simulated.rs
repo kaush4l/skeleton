@@ -41,6 +41,9 @@ const RECORDED: &[(&[&str], &str)] = &[
         include_str!("../fixtures/board/nmcli-wick-lan.txt"),
     ),
     (&["nmcli", "--version"], include_str!("../fixtures/board/nmcli-version.txt")),
+    (&["resolvectl", "status"], include_str!("../fixtures/board/resolvectl.txt")),
+    (&["timedatectl", "show"], include_str!("../fixtures/board/timedatectl.txt")),
+    (&["tc", "-j", "qdisc", "show"], include_str!("../fixtures/board/tc-qdisc.json")),
 ];
 
 /// Files the pretend board starts with.

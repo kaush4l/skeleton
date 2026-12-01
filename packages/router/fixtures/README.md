@@ -34,3 +34,16 @@ board (and two of them hold private values). Each says **synthetic** in its firs
 | `hostapd-wlp3s0.conf` | `/etc/hostapd/wlp3s0.conf`: the board's working template, with the password `example-passphrase` |
 | `dnsmasq-br-wick.leases` | `/var/lib/NetworkManager/dnsmasq-br-wick.leases`: one lease for the phone seen in `ip-neigh.json`, two for documentation MAC addresses (RFC 7042) |
 | `nmcli-wick-lan.txt` | the `wick-lan` profile's address and pool settings, as `nmcli -t -f ... connection show wick-lan` prints them |
+
+## Hand-written answers inside tests
+
+Some questions were never asked on the board, because they leave the router,
+need root, or show state the board does not have yet: `ping`, `tracepath`,
+`resolvectl query`, `nmcli -t networking connectivity`, `modinfo`, a
+blocklist download, `tc` with wick's own queues in place, and wick's own
+files (the dnsmasq drop-ins, resolved's drop-in). Their tests answer them
+with short texts written in the programs' documented shapes, each marked
+**synthetic** in a comment beside it, on top of the recordings above. The
+jobs that use `resolvectl status`, `timedatectl show` and `tc -j qdisc show`
+read the real recordings `resolvectl.txt`, `timedatectl.txt` and
+`tc-qdisc.json`.

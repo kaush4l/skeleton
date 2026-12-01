@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Look};
+use wick_core::{Allow, Change, Command, Look};
 
 /// The profile fields every NetworkManager this project knows has.
 pub const PROFILE_FIELDS: &str = "connection.interface-name,ipv4.method,ipv4.addresses";
@@ -28,6 +28,20 @@ pub const POOL_FIELDS_SINCE: Version = Version(1, 52, 0);
 pub const READ_PROFILE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", PROFILE_FIELDS, "connection", "show", "*"] };
 pub const READ_POOL: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", POOL_FIELDS, "connection", "show", "*"] };
 pub const READ_VERSION: Allow = Allow::Program { program: "nmcli", args: &["--version"] };
+
+/// What NetworkManager last found when it checked the internet: `full`,
+/// `portal` (a sign-in page is in the way), `limited`, `none` or `unknown`
+/// (its check is off, or has not run). Without `check` nmcli only prints
+/// what NetworkManager already knows, so this question sends nothing out.
+pub const READ_CONNECTIVITY: Allow = Allow::Program { program: "nmcli", args: &["-t", "networking", "connectivity"] };
+
+/// Bringing a profile up again restarts everything on it. On the board that
+/// is the home network: the bridge, its address and NetworkManager's
+/// dnsmasq (the address pool and the name server of the home network).
+pub const BRING_UP: Change = Change::high(
+    Allow::Program { program: "nmcli", args: &["connection", "up", "*"] },
+    "restarts the home network: every device drops for a few seconds",
+);
 
 /// A NetworkManager version: major, minor, micro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +66,16 @@ pub fn pool(name: &str) -> Look {
 /// `nmcli --version`
 pub fn version() -> Look {
     Look::command("nmcli", &["--version"])
+}
+
+/// `nmcli -t networking connectivity`
+pub fn connectivity() -> Look {
+    Look::command("nmcli", &["-t", "networking", "connectivity"])
+}
+
+/// `nmcli connection up <profile>`
+pub fn bring_up(profile: &str) -> Command {
+    Command::program_with("nmcli", vec!["connection".into(), "up".into(), profile.to_string()])
 }
 
 /// Read `nmcli tool, version 1.46.0` (other lines are skipped).
@@ -120,5 +144,11 @@ mod tests {
     fn escaped_colons_come_back() {
         let fields = parse_fields("ipv6.addresses:fd00\\:\\:1/64\n");
         assert_eq!(fields.get("ipv6.addresses").map(String::as_str), Some("fd00::1/64"));
+    }
+
+    #[test]
+    fn bringing_up_the_home_profile_is_one_plain_command_rated_high() {
+        assert_eq!(bring_up("wick-lan").shown(), "nmcli connection up wick-lan");
+        assert_eq!(BRING_UP.impact, wick_core::Impact::High);
     }
 }

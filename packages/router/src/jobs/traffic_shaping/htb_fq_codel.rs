@@ -1,0 +1,195 @@
+//! The HTB + fq_codel way of traffic shaping, for kernels without CAKE.
+//!
+//! The model is sqm-scripts' simplest setup (Høiland-Jørgensen): a
+//! Hierarchical Token Bucket (tc-htb(8)) holds the rate, and one `fq_codel`
+//! queue (RFC 8290: flow queues served in turn, CoDel on each, RFC 8289,
+//! target 5 ms and interval 100 ms by default) sits under it:
+//!
+//! ```text
+//! tc qdisc replace dev <if> root handle 77: stab overhead <bytes> linklayer <ethernet|atm> htb default 1
+//! tc class replace dev <if> parent 77: classid 77:1 htb rate <kbit>kbit ceil <kbit>kbit
+//! tc qdisc replace dev <if> parent 77:1 handle 78: fq_codel
+//! ```
+//!
+//! The size table (`stab`, tc-stab(8)) adds the line's per-packet overhead;
+//! it knows Ethernet and ATM cells, so a PTM (VDSL) line is counted as
+//! Ethernet with the overhead you give. Fair between flows, not between
+//! home devices (CAKE is both). Downloads go through `wick-ifb`, as with
+//! CAKE. Needs `sch_htb` and `sch_fq_codel` (the board runs `fq_codel`
+//! already). It is the way adopted when the kernel has no `sch_cake`.
+
+use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+
+use super::{Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
+use crate::programs::{ip, tc};
+
+/// The modules this way asks about: its two queues, CAKE's (to know which
+/// way to adopt), then the download path.
+const MODULES: [&str; 6] = ["sch_htb", "sch_fq_codel", "sch_cake", "ifb", "act_mirred", "cls_matchall"];
+
+pub const WAY: WayAbout = WayAbout {
+    job: "traffic-shaping",
+    id: "htb-fq-codel",
+    title: "HTB with fq_codel",
+    trade_off: "Works on any kernel with the long-standing HTB and fq_codel modules; fair between connections rather than between home devices, and it cannot count VDSL's PTM overhead exactly.",
+    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE],
+    changes: &[
+        Change::high(
+            Allow::Program {
+                program: "tc",
+                args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "stab", "overhead", "?", "linklayer", "?", "htb", "default", "1"],
+            },
+            "puts a rate limiter in front of an interface",
+        ),
+        Change::high(
+            Allow::Program { program: "tc", args: &["class", "replace", "dev", "*", "parent", "77:", "classid", "77:1", "htb", "rate", "?", "ceil", "?"] },
+            "sets how fast traffic may pass; a speed too low slows every device",
+        ),
+        Change::high(
+            Allow::Program { program: "tc", args: &["qdisc", "replace", "dev", "*", "parent", "77:1", "handle", "78:", "fq_codel"] },
+            "gives each connection its own short queue under the limiter",
+        ),
+        super::DEL_ROOT,
+        super::ADD_INGRESS,
+        super::ADD_REDIRECT,
+        super::DEL_INGRESS,
+        super::ADD_DEVICE,
+        super::DEVICE_UP,
+        super::DEL_DEVICE,
+        super::WRITE_NOTE,
+    ],
+    needs: &[
+        Need { thing: Thing::Program("tc"), why: "sets the queues", install: "apt install iproute2" },
+        Need { thing: Thing::Program("modinfo"), why: "says whether the kernel has the queue modules", install: "apt install kmod" },
+    ],
+    source: file!(),
+};
+
+pub struct HtbFqCodel;
+
+impl Way<TrafficShaping> for HtbFqCodel {
+    type Own = ();
+    type Facts = ();
+
+    fn about(&self) -> WayAbout {
+        WAY
+    }
+
+    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
+        super::looks(&MODULES)
+    }
+
+    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
+        (super::see(answers, &MODULES, "htb"), ())
+    }
+
+    /// Wick's HTB queue is on the uplink; or nothing of wick's shapes yet,
+    /// the kernel has no `sch_cake` and has `sch_htb`.
+    fn in_use(&self, seen: &Seen, _facts: &()) -> bool {
+        let fresh = !seen.wick_root && !seen.ingress_device;
+        seen.ours || (fresh && seen.has_module("sch_cake") == Some(false) && seen.has_module("sch_htb") == Some(true))
+    }
+
+    fn adopt(&self, seen: &Seen, _facts: &()) -> (Settings, ()) {
+        (super::adopt(seen), ())
+    }
+
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Problem> {
+        super::check_queues(new, seen, &MODULES[..2], "HTB with fq_codel")
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Plan {
+        Plan::new(super::steps(new, seen, build))
+    }
+}
+
+/// The limiter, its one class and the fq_codel queue under it, on `dev`.
+/// Both directions are built the same way.
+fn build(dev: &str, shape: &Shape, _direction: Direction) -> Vec<Command> {
+    let rate = format!("{}kbit", shape.kbit);
+    let overhead = shape.overhead.to_string();
+    let linklayer = match shape.link {
+        LinkLayer::Atm => "atm",
+        LinkLayer::Ethernet | LinkLayer::Ptm => "ethernet",
+    };
+    vec![
+        Command::program(
+            "tc",
+            &[
+                "qdisc",
+                "replace",
+                "dev",
+                dev,
+                "root",
+                "handle",
+                tc::OUR_HANDLE,
+                "stab",
+                "overhead",
+                &overhead,
+                "linklayer",
+                linklayer,
+                "htb",
+                "default",
+                "1",
+            ],
+        ),
+        Command::program("tc", &["class", "replace", "dev", dev, "parent", "77:", "classid", "77:1", "htb", "rate", &rate, "ceil", &rate]),
+        Command::program("tc", &["qdisc", "replace", "dev", dev, "parent", "77:1", "handle", "78:", "fq_codel"]),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concept::Concept;
+    use crate::machine::Machine;
+    use crate::simulated::Simulated;
+    use wick_core::{Answer, Impact};
+
+    /// The board's recordings with a kernel that has no `sch_cake`
+    /// (synthetic `modinfo` answers).
+    fn without_cake() -> Concept {
+        let sim = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::Command { program, args } if program == "modinfo" && args[2] == "sch_cake" => {
+                Answer::Failed("`modinfo -F filename sch_cake` failed (exit 1): modinfo: ERROR: Module sch_cake not found.".into())
+            }
+            Look::Command { program, .. } if program == "modinfo" => Answer::Text("(builtin)\n".into()),
+            _ => sim.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| sim.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    #[test]
+    fn without_sch_cake_this_way_is_adopted() {
+        assert_eq!(without_cake().way().map(|w| w.id), Some("htb-fq-codel"));
+    }
+
+    #[test]
+    fn an_upload_limit_is_a_limiter_a_class_and_fq_codel_with_exact_undo() {
+        let proposal = without_cake().propose(&[("upload_kbit".to_string(), "9000".to_string())]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let commands: Vec<String> = step.commands.iter().map(Command::shown).collect();
+        assert_eq!(
+            commands[..3],
+            [
+                "tc qdisc replace dev wlx020000000a90 root handle 77: stab overhead 0 linklayer ethernet htb default 1",
+                "tc class replace dev wlx020000000a90 parent 77: classid 77:1 htb rate 9000kbit ceil 9000kbit",
+                "tc qdisc replace dev wlx020000000a90 parent 77:1 handle 78: fq_codel",
+            ]
+        );
+        assert_eq!(step.undo.iter().map(Command::shown).collect::<Vec<_>>(), ["tc qdisc del dev wlx020000000a90 root"]);
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn ptm_is_counted_as_ethernet_with_the_given_overhead() {
+        let shape = Shape { kbit: 50_000, overhead: 30, link: LinkLayer::Ptm };
+        assert!(build("eth1", &shape, Direction::Upload)[0].shown().contains("stab overhead 30 linklayer ethernet"));
+    }
+}

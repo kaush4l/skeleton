@@ -1,0 +1,530 @@
+//! The one way to run the blocklist today: a hosts file of blocked names in
+//! wick's shared dnsmasq folder, which NetworkManager's dnsmasq reads.
+//!
+//! The file is `/etc/wick/dnsmasq/hosts.d/blocklist`. Each blocked name is
+//! answered with `0.0.0.0` (IPv4) and `::` (IPv6). dnsmasq(8), `--hostsdir`:
+//! new or changed files there are read automatically and records of changed
+//! or removed files dropped, so a new list, a name allowed or a list turned
+//! off takes effect without restarting anything: nobody drops.
+//!
+//! A hosts line may hold several names after its address (hosts(5)); this
+//! way writes [`NAMES_PER_LINE`] per line, which keeps a list of 80,000
+//! names under wickd's default limit for one file (4 MiB). To verify on the
+//! board: that dnsmasq 2.90 reads lines of that length in a hosts folder.
+//!
+//! What is read: the shared home network and wick's drop-in (the folders
+//! must be on), each chosen list's download in `/var/lib/wick-blocklist/`,
+//! the blocklist file now, and name lookup's DNS-over-TLS file (its servers
+//! are never blocked).
+//!
+//! What Apply does:
+//!
+//! - **fetch** (when a chosen list has no download yet, or the owner asked):
+//!   one step per list, `curl` with the list's fixed address, HTTPS only,
+//!   the size cap and the time limit from the parameters, into its download
+//!   file. Low impact: nothing reads that file yet. Undo removes it. The
+//!   list in use stays as it was (last known good); the next plan reads the
+//!   download, checks every line, and only then uses it.
+//! - **use** (when every chosen list is downloaded): write the blocklist
+//!   file from the lists and your own names, the allow list and the
+//!   router's needs taken out (low impact: dnsmasq re-reads it, nobody
+//!   drops, and nothing the router needs can be in it). With no list and no
+//!   name, the file is removed.
+//! - the first time only, wick's shared folders are turned on: one
+//!   high-impact step that restarts the home network
+//!   ([`crate::programs::dnsmasq::turn_on_folders`]).
+
+use serde::{Deserialize, Serialize};
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+
+use super::{read_list, router_needs, Blocklist, Fetched, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD, MOST_NAMES};
+use super::{HAGEZI_LIGHT_URL, OISD_SMALL_URL, STEVENBLACK_URL};
+use crate::net::DomainName;
+use crate::programs::dnsmasq::{self, SharedHome};
+use crate::programs::{hostapd, ip, iw, nmcli};
+
+/// This job's file in wick's shared hosts folder.
+const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/blocklist";
+
+/// Name lookup's DNS-over-TLS file (another job's; read only, A23): the
+/// names of its servers are never blocked.
+const RESOLVED_FILE: &str = "/etc/systemd/resolved.conf.d/wick.conf";
+
+/// How many names follow one address on a line of the blocklist file.
+/// hosts(5) allows several; eight keeps the file small and the lines short.
+const NAMES_PER_LINE: usize = 8;
+
+/// The options every fetch uses, in the order the declaration lists them.
+/// `--disable` must come first (curl(1): then no curlrc file is read);
+/// `--proto =https` allows HTTPS and nothing else; `--fail` makes an HTTP
+/// error a failed step; `--max-filesize` stops a download at the size cap
+/// even while it runs (curl 8.4.0 and later; noble has 8.5.0).
+const FETCH: [&str; 7] = ["--disable", "--proto", "=https", "--tlsv1.2", "--fail", "--silent", "--show-error"];
+
+pub const WAY: WayAbout = WayAbout {
+    job: "blocklist",
+    id: "dnsmasq-hosts",
+    title: "NetworkManager's dnsmasq, a hosts file of blocked names",
+    trade_off: "Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, it matches exact names only (not everything under them), and lists must be fetched again by hand until schedules exist.",
+    reads: &[
+        nmcli::READ_PROFILE,
+        ip::READ_ADDRESSES,
+        iw::READ_DEVICES,
+        dnsmasq::READ_DROP_IN,
+        Allow::File { path: "/var/lib/wick-blocklist/*.download" },
+        Allow::File { path: RESOLVED_FILE },
+    ],
+    changes: &[
+        Change::low(
+            Allow::Program {
+                program: "curl",
+                args: &[
+                    FETCH[0],
+                    FETCH[1],
+                    FETCH[2],
+                    FETCH[3],
+                    FETCH[4],
+                    FETCH[5],
+                    FETCH[6],
+                    "--create-dirs",
+                    "--max-filesize",
+                    "?",
+                    "--max-time",
+                    "?",
+                    "--output",
+                    "/var/lib/wick-blocklist/stevenblack.download",
+                    STEVENBLACK_URL,
+                ],
+            },
+            "downloads StevenBlack's list into a file nothing reads yet",
+        ),
+        Change::low(
+            Allow::Program {
+                program: "curl",
+                args: &[
+                    FETCH[0],
+                    FETCH[1],
+                    FETCH[2],
+                    FETCH[3],
+                    FETCH[4],
+                    FETCH[5],
+                    FETCH[6],
+                    "--create-dirs",
+                    "--max-filesize",
+                    "?",
+                    "--max-time",
+                    "?",
+                    "--output",
+                    "/var/lib/wick-blocklist/oisd-small.download",
+                    OISD_SMALL_URL,
+                ],
+            },
+            "downloads OISD's small list into a file nothing reads yet",
+        ),
+        Change::low(
+            Allow::Program {
+                program: "curl",
+                args: &[
+                    FETCH[0],
+                    FETCH[1],
+                    FETCH[2],
+                    FETCH[3],
+                    FETCH[4],
+                    FETCH[5],
+                    FETCH[6],
+                    "--create-dirs",
+                    "--max-filesize",
+                    "?",
+                    "--max-time",
+                    "?",
+                    "--output",
+                    "/var/lib/wick-blocklist/hagezi-light.download",
+                    HAGEZI_LIGHT_URL,
+                ],
+            },
+            "downloads Hagezi's Light list into a file nothing reads yet",
+        ),
+        Change::low(
+            Allow::File { path: "/var/lib/wick-blocklist/*.download" },
+            "removes a download nothing uses yet (when a fetch is undone)",
+        ),
+        Change::low(
+            Allow::File { path: HOSTS_FILE },
+            "writes the blocked names; dnsmasq re-reads them by itself and nobody drops (the router's own needs and your allowed names are never in it)",
+        ),
+        dnsmasq::MAKE_HOSTS_DIR,
+        dnsmasq::MAKE_DHCP_HOSTS_DIR,
+        dnsmasq::WRITE_DROP_IN,
+        nmcli::BRING_UP,
+        hostapd::RESTART,
+    ],
+    needs: &[
+        Need { thing: Thing::Program("curl"), why: "downloads the lists you choose", install: "apt install curl" },
+        Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the home network's dnsmasq", install: "apt install network-manager" },
+        Need { thing: Thing::Program("dnsmasq"), why: "answers the home network's name questions", install: "apt install dnsmasq-base" },
+    ],
+    source: file!(),
+};
+
+pub struct DnsmasqHosts;
+
+/// This way's own setting: the home network's NetworkManager profile. Kept
+/// in `blocklist.json` under `way_settings`; empty means `wick-lan`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    pub profile: String,
+}
+
+impl Own {
+    fn profile(&self) -> &str {
+        if self.profile.is_empty() {
+            dnsmasq::DEFAULT_PROFILE
+        } else {
+            &self.profile
+        }
+    }
+}
+
+/// What only this way needs: the shared home network, the blocklist file
+/// as it is (only its size and a fingerprint: it can be megabytes), and
+/// the DNS-over-TLS server names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub home: SharedHome,
+    pub live: Option<(usize, u64)>,
+    pub dot_names: Vec<DomainName>,
+}
+
+impl Way<Blocklist> for DnsmasqHosts {
+    type Own = Own;
+    type Facts = Facts;
+
+    fn about(&self) -> WayAbout {
+        WAY
+    }
+
+    fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        let mut looks = dnsmasq::shared_home_looks(own.profile());
+        looks.extend([Look::file(HOSTS_FILE), Look::file(RESOLVED_FILE)]);
+        looks.extend(CATALOGUE.iter().map(|list| Look::file(list.download)));
+        looks
+    }
+
+    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
+        let home = dnsmasq::see_shared_home(answers, own.profile());
+        let mut seen = Seen {
+            source: format!("wick's dnsmasq folder and the downloads in /var/lib/wick-blocklist (profile {})", own.profile()),
+            notes: home.notes.clone(),
+            ..Seen::default()
+        };
+        let mut facts = Facts { home, ..Facts::default() };
+        match answers.get(&Look::file(HOSTS_FILE)) {
+            Some(Answer::Text(text)) => {
+                facts.live = Some(fingerprint(text));
+                seen.blocking = Some(text.lines().filter(|l| l.starts_with("0.0.0.0 ")).map(|l| l.split_whitespace().count() - 1).sum());
+            }
+            Some(Answer::Failed(why)) => seen.notes.push(format!("{HOSTS_FILE} could not be read: {why}")),
+            _ => {}
+        }
+        if let Some(text) = answers.text(&Look::file(RESOLVED_FILE)) {
+            facts.dot_names = text
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("DNS="))
+                .flat_map(str::split_whitespace)
+                .filter_map(|word| word.split_once('#').and_then(|(_, name)| DomainName::parse(name).ok()))
+                .collect();
+        }
+        for list in CATALOGUE {
+            let fetched = match answers.get(&Look::file(list.download)) {
+                Some(Answer::Text(text)) => Some(read_list(text)),
+                Some(Answer::Failed(why)) => {
+                    seen.notes.push(format!("The download of {} could not be read: {why}", list.title));
+                    None
+                }
+                _ => None,
+            };
+            seen.fetched.push((list.id, fetched));
+        }
+        let mut kept: Vec<String> = Vec::new();
+        for (_, fetched) in &seen.fetched {
+            for name in fetched.iter().flat_map(|f| f.names.lines()) {
+                let needed = DomainName::parse(name).is_ok_and(|n| router_needs(&n, &facts.dot_names));
+                if needed && !kept.iter().any(|k| k == name) {
+                    kept.push(name.to_string());
+                }
+            }
+        }
+        seen.kept = kept;
+        (seen, facts)
+    }
+
+    /// The only way: in use wherever NetworkManager runs the shared dnsmasq.
+    fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
+        facts.home.shared
+    }
+
+    /// Nothing to read back from the file (it holds no choices): the lists
+    /// start off, and the owner chooses.
+    fn adopt(&self, _seen: &Seen, _facts: &Facts) -> (Settings, Own) {
+        (Settings::default(), Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
+    }
+
+    fn check(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        let mut problems: Vec<Problem> = facts.home.problem().map(Problem::general).into_iter().collect();
+        if new.fetch_now || waiting(new, seen) {
+            return problems;
+        }
+        for list in CATALOGUE.iter().filter(|l| new.chose(l)) {
+            if seen.fetched(list.id).is_some_and(|f| f.count == 0) {
+                problems.push(Problem::about(
+                    list.key,
+                    format!("The download of {} holds no names that could be read; fetch it again.", list.title),
+                ));
+            }
+        }
+        let count = blocked(new, seen, &facts.dot_names).len();
+        let most = new.tuning.get(&MOST_NAMES);
+        if count as i64 > most {
+            problems.push(Problem::general(format!(
+                "The chosen lists and your own names come to {count} names; this page writes at most {most} (Most blocked names). Choose fewer lists, or raise that limit together with wickd's answer_limit_kib."
+            )));
+        }
+        problems
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Plan {
+        let mut steps = Vec::new();
+        if new.fetch_now || waiting(new, seen) {
+            let bytes = (new.tuning.get(&LARGEST_DOWNLOAD) * 1024).to_string();
+            let seconds = new.tuning.get(&FETCH_TIME).to_string();
+            for list in CATALOGUE.iter().filter(|l| new.chose(l) && (new.fetch_now || seen.fetched(l.id).is_none())) {
+                let mut args: Vec<String> = FETCH.iter().map(|w| w.to_string()).collect();
+                args.extend(
+                    ["--create-dirs", "--max-filesize", &bytes, "--max-time", &seconds, "--output", list.download, list.url]
+                        .map(String::from),
+                );
+                steps.push(
+                    Step::new(format!("Download {} (it is used with the next Apply)", list.title))
+                        .run(Command::program_with("curl", args))
+                        .undo(Command::remove_file(list.download))
+                        .notice(format!(
+                            "The router downloads the list from {}; that site learns the router's internet address.",
+                            list.host
+                        )),
+                );
+            }
+            return Plan::new(steps);
+        }
+        let names = blocked(new, seen, &facts.dot_names);
+        if names.is_empty() {
+            if facts.live.is_some() {
+                steps.push(Step::new("Stop blocking: remove the blocked names").run(Command::remove_file(HOSTS_FILE)));
+            }
+            return Plan::new(steps);
+        }
+        let text = hosts_text(&names);
+        if facts.live != Some(fingerprint(&text)) {
+            if !facts.home.ready() {
+                steps.push(dnsmasq::turn_on_folders(&facts.home));
+            }
+            steps.push(
+                Step::new(format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", names.len()))
+                    .run(Command::write_file(HOSTS_FILE, text)),
+            );
+        }
+        Plan::new(steps)
+    }
+}
+
+/// Is a chosen list still to be downloaded? Then this plan only fetches.
+fn waiting(s: &Settings, seen: &Seen) -> bool {
+    CATALOGUE.iter().any(|l| s.chose(l) && seen.fetched(l.id).is_none())
+}
+
+/// The names to block: every chosen list's and your own, less the allowed
+/// ones (and everything under them) and the router's own needs. Sorted,
+/// each once.
+fn blocked<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) -> Vec<&'a str> {
+    let lists = CATALOGUE.iter().filter(|l| s.chose(l)).filter_map(|l| seen.fetched(l.id)).flat_map(|f: &Fetched| f.names.lines());
+    let mut names: Vec<&str> = lists.chain(s.block.iter().map(DomainName::as_str)).collect();
+    names.sort_unstable();
+    names.dedup();
+    names.retain(|name| match DomainName::parse(name) {
+        Ok(name) => !s.allow.iter().any(|allowed| name.is_within(allowed)) && !router_needs(&name, dot_names),
+        Err(_) => false,
+    });
+    names
+}
+
+/// The blocklist file: a header, then `0.0.0.0` lines and `::` lines with
+/// [`NAMES_PER_LINE`] names each. Every name came through [`DomainName`].
+fn hosts_text(names: &[&str]) -> String {
+    let mut text =
+        String::from("# Written by wick-router (blocklist). Each name is answered with nothing; change the lists on the Blocklist page.\n");
+    for address in ["0.0.0.0", "::"] {
+        for chunk in names.chunks(NAMES_PER_LINE) {
+            text.push_str(address);
+            for name in chunk {
+                text.push(' ');
+                text.push_str(name);
+            }
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// The size and a 64-bit FNV-1a hash of a text: enough to tell whether the
+/// blocklist file would change, without keeping megabytes in memory.
+fn fingerprint(text: &str) -> (usize, u64) {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let hash = text.bytes().fold(OFFSET, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(PRIME));
+    (text.len(), hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concept::Concept;
+    use crate::machine::Machine;
+    use crate::simulated::Simulated;
+    use wick_core::{Impact, Proposal};
+
+    /// A small list in StevenBlack's shape (synthetic: the board has not
+    /// fetched one). It holds a name the router needs.
+    const STEVENBLACK: &str = "# Title: StevenBlack/hosts\n127.0.0.1 localhost\n0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n0.0.0.0 ntp.ubuntu.com\n0.0.0.0 cdn.ads.example.org\n";
+
+    /// The board, with wick's folders on and StevenBlack downloaded
+    /// (synthetic answers on top of the recordings).
+    fn downloaded(live: Option<String>) -> Concept {
+        with_download(STEVENBLACK.into(), live)
+    }
+
+    fn with_download(download: String, live: Option<String>) -> Concept {
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } if path == "/var/lib/wick-blocklist/stevenblack.download" => Answer::Text(download.clone()),
+            Look::File { path } if path == HOSTS_FILE => live.clone().map_or(Answer::NoSuchFile, Answer::Text),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    fn adopted() -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        concept.propose(&typed)
+    }
+
+    #[test]
+    fn nothing_is_on_by_default() {
+        let concept = adopted();
+        assert!(concept.settings().contains("\"lists\": []"));
+        assert!(concept.page().labels().join("\n").contains("off: no list is in use"));
+        assert!(propose(&concept, &[]).plan().is_empty());
+    }
+
+    #[test]
+    fn choosing_a_list_first_fetches_it_with_fixed_options_at_low_impact() {
+        let proposal = propose(&adopted(), &[("list_stevenblack", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        assert_eq!(
+            step.commands[0].shown(),
+            "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --create-dirs --max-filesize 4194304 --max-time 15 --output /var/lib/wick-blocklist/stevenblack.download https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+        );
+        assert_eq!(step.undo[0].shown(), "remove /var/lib/wick-blocklist/stevenblack.download");
+        assert_eq!(proposal.plan().steps.len(), 1, "the list is used with the next Apply, once it was read and checked");
+        assert_eq!(proposal.impact(), Impact::Low);
+    }
+
+    #[test]
+    fn a_downloaded_list_is_written_without_the_routers_needs_and_the_allowed_names() {
+        let proposal =
+            propose(&downloaded(None), &[("list_stevenblack", "on"), ("allow", "ads.example.org"), ("block", "mine.example.com")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.plan().steps.len(), 1, "the folders are on already");
+        let file = proposal.plan().steps[0].commands[0].shown();
+        assert!(
+            file.contains(
+                "\n0.0.0.0 ads.example.com mine.example.com tracker.example.net\n:: ads.example.com mine.example.com tracker.example.net\n"
+            ),
+            "{file}"
+        );
+        assert!(
+            !file.contains("ntp.ubuntu.com") && !file.contains("cdn.ads.example.org"),
+            "needs and allowed names (with what is under them) never appear"
+        );
+        assert_eq!(proposal.impact(), Impact::Low, "dnsmasq re-reads the file; nobody drops");
+    }
+
+    #[test]
+    fn using_the_same_lists_again_runs_nothing() {
+        let live = hosts_text(&["ads.example.com", "cdn.ads.example.org", "tracker.example.net"]);
+        let proposal = propose(&downloaded(Some(live)), &[("list_stevenblack", "on")]);
+        assert!(proposal.is_ready() && proposal.plan().is_empty(), "{:?}", proposal.plan());
+    }
+
+    #[test]
+    fn fetch_now_downloads_again_and_turning_every_list_off_removes_the_file() {
+        let concept = downloaded(Some("# x\n0.0.0.0 ads.example.com\n".into()));
+        let proposal = propose(&concept, &[("list_stevenblack", "on"), ("fetch_now", "on")]);
+        assert!(proposal.plan().steps[0].commands[0].shown().starts_with("curl --disable"));
+        assert!(!proposal.settings().contains("fetch_now"), "the request is never stored");
+        let off = propose(&concept, &[("list_stevenblack", "off")]);
+        assert_eq!(off.plan().steps[0].commands[0].shown(), format!("remove {HOSTS_FILE}"));
+    }
+
+    #[test]
+    fn on_the_board_the_first_use_turns_the_folders_on_once() {
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == "/var/lib/wick-blocklist/stevenblack.download" => Answer::Text(STEVENBLACK.into()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        let proposal = propose(&concept, &[("list_stevenblack", "on")]);
+        let impacts: Vec<Impact> = proposal.plan().steps.iter().map(|s| s.impact()).collect();
+        assert_eq!(impacts, [Impact::High, Impact::Low]);
+    }
+
+    #[test]
+    fn too_many_names_is_a_problem_before_anything_runs() {
+        let big: String = (0..1001).map(|i| format!("0.0.0.0 n{i}.example.com\n")).collect();
+        let proposal =
+            propose(&with_download(big, None), &[("list_stevenblack", "on"), ("most_blocked_names", "1000"), ("block", "a.example.com")]);
+        assert!(
+            proposal.problems().iter().any(|p| p.says.contains("come to 1002 names; this page writes at most 1000")),
+            "{:?}",
+            proposal.problems()
+        );
+    }
+
+    #[test]
+    fn the_file_packs_names_and_reads_like_hosts() {
+        let names: Vec<String> = (0..9).map(|i| format!("n{i}.example.com")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let text = hosts_text(&names);
+        let entries = dnsmasq::parse_hosts(&text);
+        assert_eq!(entries.len(), 4, "two lines for each address");
+        assert_eq!(entries.iter().map(|(_, n)| n.len()).sum::<usize>(), 18);
+    }
+}
