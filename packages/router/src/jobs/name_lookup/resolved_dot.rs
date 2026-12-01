@@ -122,7 +122,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq_build::READ_VERSION,
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
-        dnsmasq::READ_NETWORK_LIST,
+        crate::networks::READ_NETWORK_LIST,
     ],
     changes: &CHANGES,
     needs: &[
