@@ -690,6 +690,9 @@ impl Config {
         }
         let mut file: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
         let misplaced = move_misplaced_tuning(&mut file);
+        if let Some(problem) = tuning_type_problem(&file) {
+            return Err(format!("{}: {problem}", path.display()));
+        }
         let mut config: Config = serde_json::from_value(file).map_err(|e| format!("{}: {e}.", path.display()))?;
         config.misplaced = misplaced;
         if !config.privilege.is_empty() {
@@ -720,6 +723,26 @@ impl Config {
     }
 }
 
+/// Why a value under "tuning" is not a whole number, if one is not (BB-22),
+/// in the words an out-of-range value gets: the setting's label and key,
+/// and what it takes. A key wickd does not know is left for the range
+/// check, which names it.
+fn tuning_type_problem(file: &serde_json::Value) -> Option<String> {
+    let tuning = file.get("tuning")?.as_object()?;
+    tuning.iter().find_map(|(key, value)| {
+        let parameter = PARAMETERS.iter().find(|p| p.key == key)?;
+        if value.as_i64().is_some() {
+            return None;
+        }
+        let shown = match value {
+            serde_json::Value::String(text) => format!("the text {}", serde_json::Value::String(text.clone())),
+            other => other.to_string(),
+        };
+        let range = wick_core::field::range_words(parameter.min, parameter.max, parameter.unit);
+        Some(format!("{} ({key}) must be a whole number {range}; it is {shown}.", parameter.label))
+    })
+}
+
 /// Why two connection settings cannot go together, if they cannot (BB-20):
 /// the places kept for newcomers must leave at least two for an address
 /// that already holds a connection (a browser opens one for the page and
@@ -744,20 +767,21 @@ fn places_problem(tuning: &Tuning) -> Option<String> {
 /// What was moved, one sentence each, for the journal and every page.
 fn move_misplaced_tuning(file: &mut serde_json::Value) -> Vec<String> {
     let Some(top) = file.as_object_mut() else { return Vec::new() };
-    let found: Vec<&str> = PARAMETERS.iter().map(|p| p.key).filter(|key| top.contains_key(*key)).collect();
+    let found: Vec<&Parameter> = PARAMETERS.iter().filter(|p| top.contains_key(p.key)).collect();
     let mut said = Vec::new();
-    for key in found {
+    for parameter in found {
+        let (key, label) = (parameter.key, parameter.label);
         let Some(value) = top.remove(key) else { continue };
         let tuning = top.entry("tuning").or_insert_with(|| serde_json::json!({}));
         let Some(tuning) = tuning.as_object_mut() else { continue };
         let advice = format!("move it to \"tuning\": {{\"{key}\": {value}}}");
         said.push(match tuning.get(key) {
             Some(kept) => format!(
-                "wickd.json sets {key} at the top ({value}) and under \"tuning\" ({kept}): {kept} is used. Remove the one at the top."
+                "{label} ({key}) is set at the top of wickd.json ({value}) and under \"tuning\" ({kept}): {kept} is used. Remove the one at the top."
             ),
             None => {
                 tuning.insert(key.to_string(), value.clone());
-                format!("wickd.json sets {key} at the top: it is used, but {advice}.")
+                format!("{label} ({key}) is set at the top of wickd.json: it is used, but {advice}.")
             }
         });
     }
@@ -834,6 +858,25 @@ mod tests {
                     assert!(said.contains("connections_kept_free") && said.contains("most_connections"), "{said}");
                 }
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BB-22: a tuning value of the wrong type names its setting and what it
+    /// takes, as an out-of-range value does.
+    #[test]
+    fn a_tuning_value_of_the_wrong_type_names_its_setting() {
+        let dir = folder("wrong-type");
+        for (value, shown) in [
+            (serde_json::json!("5"), "the text \"5\""),
+            (serde_json::json!(4.5), "4.5"),
+            (serde_json::Value::Null, "null"),
+            (serde_json::json!(true), "true"),
+        ] {
+            assert!(set_key(&dir, "tuning", serde_json::json!({ "survey_kept_minutes": value })).is_ok());
+            let said = Config::load(&dir).err().unwrap_or_default();
+            assert!(said.contains("Show the last survey for (survey_kept_minutes) must be a whole number from 0 to 30 minutes"), "{said}");
+            assert!(said.contains(shown), "{said}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
