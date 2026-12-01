@@ -16,8 +16,9 @@
 //!   packets dropped; replies accepted; the admin doors dropped from every
 //!   connection but loopback, home and the tunnels chosen for them, before
 //!   anything else; from the uplink, new knocks from addresses that cannot
-//!   come from the internet dropped; home and tunnel accepted; from the
-//!   uplink only a SYN-flood limit, DHCP and DHCPv6 replies, the error
+//!   come from the internet dropped; home (each device holding at most so
+//!   many connections to the router) and tunnel accepted; from the
+//!   uplink only a SYN-flood limit counted per sender, DHCP and DHCPv6 replies, the error
 //!   messages IPv4 and IPv6 need, neighbour discovery, the tunnel's door,
 //!   pings if wanted and doors the owner opened, the rest rejected or
 //!   dropped; from guests only DHCP, DNS and the essential ICMP; containers
@@ -70,7 +71,8 @@ use super::presets;
 use super::rules::{self, Decision, Endpoint};
 use super::{
     first_settings, hardening, uplink_connections, zone_members, FeedSeen, Gatekeeper, Knock, Seen, Settings, WireGuardDoor, Zone,
-    ICMP_RATE, LIST_KIB, LIST_SECONDS, LOG_LINES, LOG_RATE, SYN_BURST, SYN_RATE, TUNNEL_PORT,
+    HOME_CONNECTIONS, ICMP_RATE, LIST_KIB, LIST_SECONDS, LOG_LINES, LOG_RATE, SYN_BURST, SYN_RATE, SYN_SENDERS, SYN_SENDER_SECONDS,
+    TUNNEL_PORT,
 };
 use crate::firewall::{
     self, nft_list, nft_names, Label, NEVER_FROM_THE_INTERNET_V6, NOT_INTERNET_V4, PINHOLE_MARK, ROAD_MARK_MASK, UNIQUE_LOCAL_V6,
@@ -766,7 +768,8 @@ fn with_the_tailnet(mut networks: Vec<Cidr>, tailnet: bool, range: &str) -> Vec<
 /// and prerouting chains for these settings and what the machine shows now.
 pub fn body(s: &Settings, seen: &Seen) -> String {
     let facts = Machine::of(s, seen);
-    let mut text = sets(&facts);
+    let mut text = sender_sets(s);
+    text.push_str(&sets(&facts));
     text.push_str(&input(s, &facts).text());
     text.push_str(&forward(s, &facts).text());
     if let Some(chain) = output(s, &facts) {
@@ -779,6 +782,52 @@ pub fn body(s: &Settings, seen: &Seen) -> String {
         text.push_str(&chain.text());
     }
     text
+}
+
+/// The sets that count each sender on its own, one per family:
+///
+/// - `syn_senders_*`: the SYN-flood shield, so one sender past the limit is
+///   slowed, not everyone (networking NET-11). `timeout` forgets a quiet
+///   sender.
+/// - `home_connections_*`: how many connections each home device holds open
+///   to the router (`ct count`, architecture O16). Elements whose count
+///   falls to nothing are removed by the kernel, so no timeout.
+///
+/// `dynamic` lets a rule add elements; `size` bounds each set (nft(8),
+/// "Sets" and "Set statement"; the nftables wiki, "Meters" and
+/// "Connlimits").
+fn sender_sets(s: &Settings) -> String {
+    let (size, seconds) = (s.tuning.get(&SYN_SENDERS), s.tuning.get(&SYN_SENDER_SECONDS));
+    let mut text = String::new();
+    for (family, kind) in [("v4", "ipv4_addr"), ("v6", "ipv6_addr")] {
+        text.push_str(&format!(
+            "\tset {FLOOD_SENDERS}_{family} {{\n\t\ttype {kind}\n\t\tflags dynamic, timeout\n\t\ttimeout {seconds}s\n\t\tsize {size}\n\t}}\n"
+        ));
+        text.push_str(&format!("\tset {HOME_SENDERS}_{family} {{\n\t\ttype {kind}\n\t\tflags dynamic\n\t\tsize {size}\n\t}}\n"));
+    }
+    text
+}
+
+/// The name both flood sets start with: `syn_senders_v4`, `syn_senders_v6`.
+const FLOOD_SENDERS: &str = "syn_senders";
+
+/// The name both sets of home devices' open connections start with.
+const HOME_SENDERS: &str = "home_connections";
+
+/// Each home device may hold at most so many TCP connections to the router
+/// itself; a new one past that is refused with a reset at once (architecture
+/// O16). Traffic passing through to the internet is in the forward chain
+/// and not counted.
+fn home_connection_limit(c: &mut NewChain, s: &Settings, home: &str) {
+    let most = s.tuning.get(&HOME_CONNECTIONS);
+    for (family, nfproto, address, words) in [("v4", "ipv4", "ip saddr", "IPv4"), ("v6", "ipv6", "ip6 saddr", "IPv6")] {
+        c.rule(
+            &format!(
+                "iifname {home} meta nfproto {nfproto} meta l4proto tcp ct state new add @{HOME_SENDERS}_{family} {{ {address} ct count over {most} }} reject with tcp reset"
+            ),
+            &format!("one home device may hold at most {most} connections to the router ({words})"),
+        );
+    }
 }
 
 /// One interval set per list and family that holds addresses: `set
@@ -1018,6 +1067,7 @@ fn input(s: &Settings, facts: &Machine) -> NewChain {
         preset_rules(&mut c, s, facts, uplink, presets::Toward::In);
     }
     if let Some(home) = zone_match(s, facts, Zone::Home) {
+        home_connection_limit(&mut c, s, &home);
         c.rule(&format!("iifname {home} accept"), "home devices may reach the router");
     }
     if let Some(tunnel) = zone_match(s, facts, Zone::Tunnel) {
@@ -1106,14 +1156,20 @@ fn not_from_the_internet(c: &mut NewChain, facts: &Machine, uplink: &str) {
 /// doors the owner opened, then "closed" or silence.
 fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str, wireguard: &[WireGuardDoor]) {
     let rate = s.tuning.get(&ICMP_RATE);
-    c.rule(
-        &format!(
-            "iifname {uplink} tcp flags & (fin | syn | rst | ack) == syn limit rate over {}/second burst {} packets drop",
-            s.tuning.get(&SYN_RATE),
-            s.tuning.get(&SYN_BURST)
-        ),
-        "slow down a flood of new connections",
-    );
+    // Counted per sender (NET-11): one shared count let a single sender
+    // past the limit turn away every other new connection. SYN cookies
+    // (hardening.rs) still meet a flood from many senders (RFC 4987, 3.6).
+    let (syn_rate, syn_burst) = (s.tuning.get(&SYN_RATE), s.tuning.get(&SYN_BURST));
+    // The family is matched first, so the sender's address is read from the
+    // right header in this inet table.
+    for (family, nfproto, address, words) in [("v4", "ipv4", "ip saddr", "IPv4"), ("v6", "ipv6", "ip6 saddr", "IPv6")] {
+        c.rule(
+            &format!(
+                "iifname {uplink} meta nfproto {nfproto} tcp flags & (fin | syn | rst | ack) == syn update @{FLOOD_SENDERS}_{family} {{ {address} limit rate over {syn_rate}/second burst {syn_burst} packets }} drop"
+            ),
+            &format!("slow down a flood of new connections from one sender ({words})"),
+        );
+    }
     c.rule(&format!("iifname {uplink} udp sport 67 udp dport 68 accept"), "DHCP replies that give the router its own address");
     c.rule(&format!("iifname {uplink} ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"), "DHCPv6 replies for the router itself");
     c.rule(
@@ -1371,7 +1427,8 @@ mod tests {
         for line in file.lines().map(str::trim) {
             if let Some(name) = line.strip_prefix("chain ").and_then(|r| r.strip_suffix(" {")) {
                 chain = name.to_string();
-            } else if let Some(head) = line.strip_prefix("type ") {
+            } else if let Some(head) = line.strip_prefix("type ").filter(|_| !chain.is_empty()) {
+                // A set's `type ipv4_addr` comes before the first chain.
                 let hook = head.split(" hook ").nth(1).and_then(|h| h.split_whitespace().next()).unwrap_or_default();
                 let policy = head.split("policy ").nth(1).map(|p| p.trim_end_matches(';').trim()).unwrap_or_default();
                 items.push(serde_json::json!({ "chain": { "family": "inet", "table": TABLE.name, "name": chain, "type": "filter", "hook": hook, "prio": 0, "policy": policy } }));
@@ -1454,6 +1511,48 @@ mod tests {
         let settings = concept.settings();
         assert!(settings.contains("\"on\": false"), "{settings}");
         assert!(settings.contains("\"wlx020000000a90\"") && settings.contains("\"tailscale0\""));
+    }
+
+    #[test]
+    fn the_syn_flood_limit_counts_each_sender_on_its_own() {
+        // NET-11: one shared count let one sender at 26 new connections a
+        // second turn away every other new connection from the uplink.
+        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        for (family, kind, key) in [("v4", "ipv4_addr", "ip saddr"), ("v6", "ipv6_addr", "ip6 saddr")] {
+            assert!(
+                text.contains(&format!(
+                    "\tset syn_senders_{family} {{\n\t\ttype {kind}\n\t\tflags dynamic, timeout\n\t\ttimeout 60s\n\t\tsize 65535\n\t}}\n"
+                )),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("update @syn_senders_{family} {{ {key} limit rate over 25/second burst 50 packets }} drop comment")),
+                "the limit is keyed on the sender: {text}"
+            );
+        }
+        assert!(!text.contains("== syn limit rate over"), "no limit shared by every sender: {text}");
+    }
+
+    #[test]
+    fn one_home_device_may_hold_only_so_many_connections_to_the_router() {
+        // O16: nothing limited how many connections one home device opened
+        // to the router; each cost the web server an accept.
+        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let input = text.split("chain input").nth(1).and_then(|rest| rest.split("chain forward").next()).unwrap_or_default();
+        for (family, kind, key) in [("v4", "ipv4_addr", "ip saddr"), ("v6", "ipv6_addr", "ip6 saddr")] {
+            assert!(
+                text.contains(&format!("\tset home_connections_{family} {{\n\t\ttype {kind}\n\t\tflags dynamic\n\t\tsize 65535\n\t}}\n")),
+                "{text}"
+            );
+            let limit = format!(
+                "iifname \"br-wick\" meta nfproto ip{} meta l4proto tcp ct state new add @home_connections_{family} {{ {key} ct count over 256 }} reject with tcp reset",
+                if family == "v4" { "v4" } else { "v6" }
+            );
+            let at = input.find(&limit).unwrap_or_else(|| panic!("missing: {limit}\n{input}"));
+            assert!(at < input.find("iifname \"br-wick\" accept").unwrap_or(0), "counted before home is let in");
+        }
+        let fewer = file_of(&propose(&adopted(), &[("on", "on"), ("most_connections_per_home_device", "64")]));
+        assert!(fewer.contains("ct count over 64 }"), "the limit is the owner's parameter");
     }
 
     #[test]

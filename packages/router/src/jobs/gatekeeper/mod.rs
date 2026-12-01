@@ -116,7 +116,20 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Gatekeeper",
     expert: "Stateful zone firewall (nftables, inet family; RFC 6092, RFC 4890)",
     summary: "Decides which traffic may come in, go out, or pass through.",
-    parameters: &[TUNNEL_PORT, ICMP_RATE, SYN_RATE, SYN_BURST, LOG_RATE, LOG_LINES, MOST_LIST_ADDRESSES, LIST_KIB, LIST_SECONDS],
+    parameters: &[
+        TUNNEL_PORT,
+        ICMP_RATE,
+        SYN_RATE,
+        SYN_BURST,
+        SYN_SENDERS,
+        SYN_SENDER_SECONDS,
+        HOME_CONNECTIONS,
+        LOG_RATE,
+        LOG_LINES,
+        MOST_LIST_ADDRESSES,
+        LIST_KIB,
+        LIST_SECONDS,
+    ],
     guide: include_str!("../../../../../docs/manual/gatekeeper.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
@@ -167,6 +180,36 @@ pub const SYN_BURST: Parameter = Parameter {
     default: 50,
     min: 1,
     max: 100_000,
+};
+
+pub const SYN_SENDERS: Parameter = Parameter {
+    key: "senders_counted",
+    label: "Most senders counted at once",
+    help: "The new-connection limit from the uplink, and the open-connection limit for home devices, count each sender on its own, so one sender cannot use up everyone's share. This is how many senders each keeps count of at once; a sender past this many is let through uncounted.",
+    unit: "senders",
+    default: 65_535,
+    min: 1_024,
+    max: 1_000_000,
+};
+
+pub const HOME_CONNECTIONS: Parameter = Parameter {
+    key: "most_connections_per_home_device",
+    label: "Most connections one home device may hold to the router",
+    help: "How many TCP connections one home device may have open to the router itself at once (its pages, names over TCP). More are refused at once, so one device cannot use up the router's room for everyone. A browser opens about six; traffic to the internet is not counted.",
+    unit: "connections",
+    default: 256,
+    min: 16,
+    max: 65_535,
+};
+
+pub const SYN_SENDER_SECONDS: Parameter = Parameter {
+    key: "flood_sender_forgotten_after",
+    label: "Seconds before a quiet sender is forgotten",
+    help: "A sender that opens no new connection for this long leaves the list of senders being counted, so the list never fills with old ones.",
+    unit: "seconds",
+    default: 60,
+    min: 1,
+    max: 3_600,
 };
 
 pub const LOG_RATE: Parameter = Parameter {
