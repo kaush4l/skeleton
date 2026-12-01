@@ -7,7 +7,7 @@
 #   2. lints                cargo clippy --workspace --all-targets -- -D warnings
 #   3. tests                cargo test --workspace --locked
 #   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
-#                           (and its size, against the budget below)
+#                           (and its size, against the budget below; no home folder named in it)
 #   5. supply chain         cargo deny check (advisories, licences, bans, sources)
 #                           cargo audit (RustSec advisories)
 #
@@ -100,7 +100,18 @@ if ! rustup target list --installed 2>/dev/null | grep -qx "$BOARD_TARGET"; then
     echo "Install it once: rustup target add $BOARD_TARGET"
     exit 1
 fi
-cargo build --release --locked -p wickd --target "$BOARD_TARGET"
+# The builder's home folder must not be in the binary (SEC-17): panic
+# locations in dependencies and the standard library name their source
+# files by absolute path (~/.cargo/registry/..., ~/.rustup/...), which
+# names whoever built it. rustc's --remap-path-prefix rewrites them.
+# Cargo's own `trim-paths` profile option is not stable in cargo 1.100, and
+# a config file cannot name $HOME, so the flag is given here, as one more
+# entry of the board target's rustflags (--config arrays join the one in
+# .cargo/config.toml, so +crt-static stays). The last matching prefix wins:
+# the cargo and rustup homes first get short names, then anything else
+# under $HOME becomes ~.
+remap="'--remap-path-prefix=$HOME=~', '--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo', '--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup'"
+cargo build --release --locked -p wickd --target "$BOARD_TARGET" --config "target.$BOARD_TARGET.rustflags = [$remap]"
 binary="target/$BOARD_TARGET/release/wickd"
 size=$(wc -c < "$binary" | tr -d ' ')
 echo "$binary: $size bytes (budget $BOARD_BINARY_MOST, aim $BOARD_BINARY_AIM)"
@@ -110,6 +121,13 @@ if [ "$size" -gt "$BOARD_BINARY_MOST" ]; then
 fi
 if [ "$size" -gt "$BOARD_BINARY_AIM" ]; then
     echo "NOTE: the board binary is above its aim of $BOARD_BINARY_AIM bytes. It passes; what is left of the budget is for what is already planned."
+fi
+homes=$(strings -a "$binary" | grep -cE '/Users/|/home/' || true)
+echo "strings naming a home folder: $homes"
+if [ "$homes" -gt 0 ]; then
+    echo "The board binary names a home folder (SEC-17): the build's --remap-path-prefix missed one."
+    strings -a "$binary" | grep -E '/Users/|/home/' | sed -E 's#(/Users|/home)/[^/]+#\1/<someone>#' | sort -u | head -5
+    exit 1
 fi
 if strings "$binary" 2>/dev/null | grep -q "example-passphrase"; then
     echo "The board binary holds the simulated machine's fixtures; it must not (WB2-16)."

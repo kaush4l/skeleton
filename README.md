@@ -97,9 +97,15 @@ down, not an accident:
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
+cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl \
+  --config "target.aarch64-unknown-linux-musl.rustflags = ['--remap-path-prefix=$HOME=~']"
 scp target/aarch64-unknown-linux-musl/release/wickd board:   # then wickd install, below
 ```
+
+The `--remap-path-prefix` keeps your home folder (and so your account name) out of the
+binary: the libraries' panic messages name their source files by full path. Cargo's
+`trim-paths` would do it by itself but is not stable yet, and a config file cannot name
+`$HOME`; `scripts/check.sh` builds this way and fails if a home folder is left in it.
 
 ### Who runs as what
 
@@ -435,7 +441,8 @@ scripts/check.sh
    `unsafe` code and denies `unwrap` and `expect`)
 3. `cargo test --workspace --locked`
 4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
-   size against the budget (12,000,000 bytes), and no simulated-machine fixture inside it
+   size against the budget (12,000,000 bytes), no home folder named in it (built with
+   `--remap-path-prefix`), and no simulated-machine fixture inside it
 5. `cargo deny check` (`deny.toml`: advisories, licences, no C or OpenSSL crates,
    crates.io only) and `cargo audit`, when they are installed; the script says plainly
    "NOT CHECKED" when they are not (CI installs them and requires them)
