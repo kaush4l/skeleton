@@ -123,13 +123,17 @@ pub fn import(wick: &Wick, nvram: &Nvram, by: Actor) -> Imported {
         left_out: found.left_out.clone(),
         made: Vec::new(),
     };
+    // A part that comes after another job's plan (the pool and the doors,
+    // after the Home network's) waits, with why, while that plan is not kept
+    // (NET-25).
+    let mut changed = std::collections::BTreeSet::new();
     for job in &found.jobs {
         let Some(concept) = life.concept(job.job) else {
             imported.left_out.push(LeftOut::new(job.job, "this job is not built on this router."));
             continue;
         };
         let (title, fields) = (concept.about().title.to_string(), concept.fields());
-        let fit = job.fit(&fields);
+        let fit = job.fit_after(&fields, &mut changed);
         imported.left_out.extend(fit.refused.iter().cloned());
         let label = |key: &str| fields.iter().find(|f| f.key == key).map_or_else(|| key.to_string(), |f| f.label.clone());
         let settings = job
@@ -564,5 +568,24 @@ mod tests {
         let text = crate::text::render(&page(&imported));
         assert!(text.contains("(hidden)") && text.contains("http_passwd") && text.contains("never imported"), "{text}");
         assert!(text.contains("Already the same: Channel"));
+    }
+
+    /// NET-25's page half: on this router's forms, the address pool from
+    /// DD-WRT's own LAN waits for the Home network plan, says why, and
+    /// names no wrong network.
+    #[test]
+    fn the_import_page_says_the_pool_waits_for_the_home_network_plan() {
+        let (wick, folder) = crate::handler_tests::wick("dropin-after");
+        let nvram = Nvram::from_pairs(&[
+            ("lan_ipaddr", "192.168.50.1"),
+            ("lan_netmask", "255.255.255.0"),
+            ("dhcp_start", "100"),
+            ("dhcp_num", "50"),
+        ]);
+        let imported = import(&wick, &nvram, Actor::Owner);
+        let _ = std::fs::remove_dir_all(folder);
+        let text = crate::text::render(&page(&imported));
+        assert!(text.contains("192.168.50.1/24"), "the pool says it waits for the Home network plan: {text}");
+        assert!(!text.contains("10.77.0.1/24"), "and names no wrong network: {text}");
     }
 }
