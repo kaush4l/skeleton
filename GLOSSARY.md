@@ -278,6 +278,9 @@ learners can look it up.
 | **ingress device** | IFB (`wick-ifb`), with an `ingress` qdisc and a `mirred` redirect | Linux can only queue what leaves, so traffic shaping sends what arrives through this device to slow it down there. |
 | **network doctor** | connectivity checks (access point, default route, resolver, connectivity check, double NAT) | The diagnostics page's own checks, each explained in plain words. |
 | **public name** | dynamic DNS (DDNS) host name | A name on the internet (`myhome.duckdns.org`) that a provider keeps pointing at the home's changing internet address. |
+| **dyndns2** | the dyndns2 dynamic DNS update protocol (`/nic/update`, HTTP Basic, return codes) | The one way many public-name providers (No-IP, Dynu, Hurricane Electric) take an update; hosting reads its answers into sentences and stops after one that says stop. |
+| **update address** | custom dynamic DNS update URL | The owner's own HTTPS address a public name is updated at, with `{name}` where the name goes; never a secret in it (the token is sent as the password). |
+| **security fixes by themselves** | unattended upgrades (unattended-upgrades, `APT::Periodic::Unattended-Upgrade`) | Ubuntu installing security fixes once a day without asking; the Software and updates page shows it and switches it, adopted as found at first start. |
 | **address plan** | overlap detection between connected prefixes (standard N-04) | Which address blocks the router already uses; every job asks it before it claims another (`packages/router/src/address_plan.rs`). |
 | **internet check** | connectivity and captive-portal probe (HTTP 204) | One request through one uplink that tells "works", "a sign-in page is in the way" or "no answer". Off until the owner turns it on. |
 | **sign-in page** | captive portal (RFC 8952, 8910, 8908) | A page a hotel or café puts in front of the internet until someone accepts it. |

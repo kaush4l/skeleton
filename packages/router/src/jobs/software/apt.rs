@@ -43,7 +43,15 @@
 //!   installs a package that is not there yet. High impact: programs are
 //!   replaced and may restart.
 //!
-//! Undo: none. wickd cannot put an older version back (apt keeps the old
+//! - the switch for security fixes that install by themselves: Ubuntu's
+//!   own `/etc/apt/apt.conf.d/20auto-upgrades`, written whole
+//!   (`programs::apt::auto_upgrades_text`), only when the wanted state
+//!   differs from the machine's and the old file could be read. High
+//!   impact; undo puts the old file back. Nothing runs: apt's daily timers
+//!   read the file themselves. Turning it on needs the unattended-upgrades
+//!   package (`dpkg-query` says whether it is installed).
+//!
+//! Undo of an upgrade: none. wickd cannot put an older version back (apt keeps the old
 //! package files in `/var/cache/apt/archives`, and a person can reinstall
 //! one by hand); every upgrade step says so in its notice. The page and the
 //! journal show when the background unit has finished; its own log is in
@@ -135,6 +143,7 @@ pub const WAY: WayAbout = WayAbout {
         apt::READ_UPGRADABLE,
         apt::READ_AUTO_UPGRADES,
         apt::READ_SOURCES,
+        apt::READ_UNATTENDED_PACKAGE,
         Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "unattended-upgrades.service"] },
         Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "wick-software-*.service"] },
         Allow::Program { program: "stat", args: &["--format=%Y", LISTS] },
@@ -144,6 +153,10 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: MAIN_SOURCES },
     ],
     changes: &[
+        Change::high(
+            Allow::File { path: apt::AUTO_UPGRADES },
+            "switches Ubuntu's daily security fixes on or off; on, programs are then replaced by themselves once a day and may restart",
+        ),
         Change::high(
             Allow::Program { program: "systemd-run", args: &[
                 "--unit=wick-software-upgrade",
@@ -200,6 +213,9 @@ fn list_sources() -> Look {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     pub source_files: Vec<String>,
+    /// Ubuntu's switch file as it is (`None`: there is none, or it could
+    /// not be read; `Seen::security_by_itself` tells which).
+    pub auto_upgrades: Option<String>,
 }
 
 impl Way<Software> for Apt {
@@ -215,6 +231,7 @@ impl Way<Software> for Apt {
             apt::upgradable(),
             Look::file(apt::AUTO_UPGRADES),
             unit_state("unattended-upgrades"),
+            apt::unattended_package(),
             unit_state(UPGRADE_UNIT),
             unit_state(REFRESH_UNIT),
             lists_changed(),
@@ -254,6 +271,7 @@ impl Way<Software> for Apt {
             None => {}
         }
         seen.automatic_running = systemctl::running(answers.get(&unit_state("unattended-upgrades")));
+        seen.automatic_installed = apt::installed(answers.get(&apt::unattended_package()));
         seen.upgrade_running = systemctl::running(answers.get(&unit_state(UPGRADE_UNIT)));
         seen.refresh_running = systemctl::running(answers.get(&unit_state(REFRESH_UNIT)));
         seen.lists_changed = answers
@@ -264,7 +282,8 @@ impl Way<Software> for Apt {
             Some(Answer::Failed(why)) => seen.notes.push(format!("The list of package servers could not be read: {why}")),
             _ => {}
         }
-        let facts = Facts { source_files: source_files(answers) };
+        let auto_upgrades = answers.text(&Look::file(apt::AUTO_UPGRADES)).map(str::to_string);
+        let facts = Facts { source_files: source_files(answers), auto_upgrades };
         seen.unchecked = unchecked_sources(answers, &facts.source_files);
         (seen, facts)
     }
@@ -273,29 +292,26 @@ impl Way<Software> for Apt {
         seen.upgradable.is_some()
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Problem> {
-        // apt installs only what its signed lists vouch for, unless a
-        // source turns that check off: then an upgrade could install
-        // anything that server sends (standard M-06). A check for new
-        // versions installs nothing, so it may still run.
-        let upgrading = new.upgrade_all || !new.upgrade.is_empty();
-        if !upgrading {
-            return Vec::new();
-        }
-        match &seen.unchecked {
-            None => vec![Problem::general(format!(
-                "Not every package source in {SOURCES_FOLDER} and {MAIN_SOURCES} could be read, so this page cannot tell whether apt checks every server's signature. Nothing is upgraded until it can."
-            ))],
-            Some(unchecked) if !unchecked.is_empty() => vec![Problem::general(format!(
-                "apt would not check the signatures of: {}. Remove \"Trusted: yes\" or \"trusted=yes\" there before upgrading from this page.",
-                unchecked.join("; ")
-            ))],
-            Some(_) => Vec::new(),
-        }
+    /// The switch as the machine has it, so the first start changes
+    /// nothing (wick adopts; it never switches at first start).
+    fn adopt(&self, seen: &Seen, _facts: &Facts) -> (Settings, ()) {
+        (Settings { security_by_itself: seen.security_by_itself, ..Settings::default() }, ())
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Plan {
-        let mut steps = Vec::new();
+    /// A check for new versions installs nothing, so only an upgrade waits
+    /// for every source's signature check; and the switch waits for its file.
+    fn check(&self, old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Problem> {
+        let mut problems = switch_problem(old, new, seen).into_iter().collect::<Vec<_>>();
+        let upgrading = new.upgrade_all || !new.upgrade.is_empty();
+        if !upgrading {
+            return problems;
+        }
+        problems.extend(signature_problem(seen));
+        problems
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
+        let mut steps: Vec<Step> = switch_step(new, seen, facts).into_iter().collect();
         if new.refresh {
             steps.push(
                 Step::new("Check Ubuntu's servers for newer versions, in the background (apt-get update)")
@@ -303,23 +319,83 @@ impl Way<Software> for Apt {
                     .notice("It runs for a minute or so in the background. Nothing is installed. Reload this page afterwards to see what is waiting."),
             );
         }
-        let names = to_upgrade(new, seen);
-        if !names.is_empty() {
-            let mut args: Vec<String> = UPGRADE_WORDS.iter().map(|w| w.to_string()).collect();
-            args.extend(names.iter().map(|n| n.to_string()));
-            let shown: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
-            let mut notice = vec![format!(
-                "This cannot be undone by wickd: Keep, Undo and the end of the keep window do nothing to an upgrade. The old package files stay in /var/cache/apt/archives. It runs in the background; its log is in journalctl -u {UPGRADE_UNIT}."
-            )];
-            notice.extend(names.iter().filter_map(|n| noticeable(n.as_str())).map(|(name, says)| format!("{name}: {says}.")));
-            steps.push(
-                Step::new(format!("Upgrade {} package(s) in the background: {}", names.len(), shown.join(", ")))
-                    .run(Command::program_with("systemd-run", args))
-                    .notice(notice.join(" ")),
-            );
-        }
+        steps.extend(upgrade_step(new, seen));
         Plan::new(steps)
     }
+}
+
+/// apt installs only what its signed lists vouch for, unless a source
+/// turns that check off: then an upgrade could install anything that
+/// server sends (standard M-06).
+fn signature_problem(seen: &Seen) -> Option<Problem> {
+    match &seen.unchecked {
+            None => Some(Problem::general(format!(
+                "Not every package source in {SOURCES_FOLDER} and {MAIN_SOURCES} could be read, so this page cannot tell whether apt checks every server's signature. Nothing is upgraded until it can."
+            ))),
+        Some(unchecked) if !unchecked.is_empty() => Some(Problem::general(format!(
+            "apt would not check the signatures of: {}. Remove \"Trusted: yes\" or \"trusted=yes\" there before upgrading from this page.",
+            unchecked.join("; ")
+        ))),
+        Some(_) => None,
+    }
+}
+
+/// Is the switch file unread (it failed, so its other settings are not
+/// known)? Then it is never written.
+fn switch_unread(seen: &Seen) -> bool {
+    seen.security_by_itself.is_none() || seen.lists_daily.is_none()
+}
+
+/// The switch file is written whole, so the owner's change waits until it
+/// can be read: otherwise its other settings would be lost.
+fn switch_problem(old: &Settings, new: &Settings, seen: &Seen) -> Option<Problem> {
+    let changing = new.security_by_itself.is_some() && new.security_by_itself != old.security_by_itself;
+    (changing && switch_unread(seen)).then(|| {
+        Problem::about(
+            "security_by_itself",
+            format!("{} could not be read, so the switch is not changed (it is written whole).", apt::AUTO_UPGRADES),
+        )
+    })
+}
+
+/// Ubuntu's switch file, written whole when the wanted state differs from
+/// the machine's. Nothing restarts: apt's daily timers read it each time.
+fn switch_step(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
+    let on = new.security_by_itself?;
+    let done = seen.security_by_itself == Some(on) && (!on || seen.lists_daily == Some(true));
+    if done || switch_unread(seen) {
+        return None;
+    }
+    let (title, notice) = if on {
+        ("Switch on security fixes that install by themselves", "From the next daily run (apt-daily-upgrade.timer, in the morning with a random delay), Ubuntu installs security fixes by itself; a program being replaced may restart then. Nothing is upgraded now.")
+    } else {
+        (
+            "Switch off security fixes that install by themselves",
+            "Security fixes are no longer installed by themselves: install them on this page. Nothing is upgraded or removed now.",
+        )
+    };
+    let text = apt::auto_upgrades_text(facts.auto_upgrades.as_deref(), on);
+    Some(Step::new(title).run(Command::write_file(apt::AUTO_UPGRADES, text)).notice(notice))
+}
+
+/// The upgrade, in the background, of exactly the packages asked for.
+fn upgrade_step(new: &Settings, seen: &Seen) -> Option<Step> {
+    let names = to_upgrade(new, seen);
+    if names.is_empty() {
+        return None;
+    }
+    let mut args: Vec<String> = UPGRADE_WORDS.iter().map(|w| w.to_string()).collect();
+    args.extend(names.iter().map(|n| n.to_string()));
+    let shown: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+    let mut notice = vec![format!(
+        "This cannot be undone by wickd: Keep, Undo and the end of the keep window do nothing to an upgrade. The old package files stay in /var/cache/apt/archives. It runs in the background; its log is in journalctl -u {UPGRADE_UNIT}."
+    )];
+    notice.extend(names.iter().filter_map(|n| noticeable(n.as_str())).map(|(name, says)| format!("{name}: {says}.")));
+    Some(
+        Step::new(format!("Upgrade {} package(s) in the background: {}", names.len(), shown.join(", ")))
+            .run(Command::program_with("systemd-run", args))
+            .notice(notice.join(" ")),
+    )
 }
 
 /// The source files in the folder, by path, from its listing: only names
@@ -459,8 +535,68 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_file_holds_only_the_parameters() {
-        assert_eq!(adopted().settings(), "{\n  \"way\": \"apt\",\n  \"settings\": {\n    \"tuning\": {}\n  }\n}");
+    fn the_settings_file_holds_the_switch_as_found_and_the_parameters() {
+        assert_eq!(
+            adopted().settings(),
+            "{\n  \"way\": \"apt\",\n  \"settings\": {\n    \"security_by_itself\": true,\n    \"tuning\": {}\n  }\n}"
+        );
+    }
+
+    /// F-35: the first start adopts what the machine does and changes nothing.
+    #[test]
+    fn the_switch_is_adopted_from_the_machine_and_nothing_changes_at_first_start() {
+        let concept = adopted();
+        assert!(concept.fields().iter().any(|f| f.key == "security_by_itself" && f.value == "on"));
+        assert!(propose(&concept, &[("security_by_itself", "on")]).plan().is_empty());
+        let off = with(vec![(Look::file(apt::AUTO_UPGRADES), Answer::NoSuchFile)]);
+        assert!(off.fields().iter().any(|f| f.key == "security_by_itself" && f.value == "off"));
+    }
+
+    /// F-35: off writes Ubuntu's own switch file, high impact, runs no
+    /// upgrade, and undo puts the old file back.
+    #[test]
+    fn turning_security_fixes_off_writes_ubuntus_switch_file_and_undo_puts_it_back() {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        let proposal = propose(&concept, &[("security_by_itself", "off")]);
+        assert!(proposal.is_ready(), "{}", says(&proposal));
+        let step = &proposal.plan().steps[0];
+        let written = step.commands.iter().map(Command::shown).collect::<Vec<_>>().join("\n");
+        assert!(written.starts_with(&format!("write {}:", apt::AUTO_UPGRADES)), "{written}");
+        assert!(
+            written.contains("APT::Periodic::Unattended-Upgrade \"0\";") && written.contains("APT::Periodic::Update-Package-Lists \"1\";")
+        );
+        assert!(!written.contains("systemd-run") && !written.contains("apt-get"), "the switch never runs an upgrade");
+        assert_eq!(proposal.impact(), Impact::High);
+        let before = board.file(apt::AUTO_UPGRADES);
+        let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
+        let applied =
+            crate::applier::apply(&board, &journal, &pending, "p-software", &WAY, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
+        assert!(board.file(apt::AUTO_UPGRADES).is_some_and(|t| t.contains("Unattended-Upgrade \"0\"")));
+        assert!(crate::applier::undo(&board, &journal, &pending, applied, "nobody pressed Keep").complete());
+        assert_eq!(board.file(apt::AUTO_UPGRADES), before);
+    }
+
+    /// F-35: without the package, the page and the check say how to get it.
+    #[test]
+    fn turning_them_on_without_the_package_says_how_to_install_it() {
+        let concept = with(vec![
+            (Look::file(apt::AUTO_UPGRADES), Answer::NoSuchFile),
+            (apt::unattended_package(), Answer::Failed("dpkg-query: no packages found matching unattended-upgrades".into())),
+        ]);
+        let refused = says(&propose(&concept, &[("security_by_itself", "on")]));
+        assert!(refused.contains("apt install unattended-upgrades"), "{refused}");
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("needs something") && page.contains("apt install unattended-upgrades"), "{page}");
+    }
+
+    #[test]
+    fn a_switch_file_nobody_could_read_is_not_changed() {
+        let concept = with(vec![(Look::file(apt::AUTO_UPGRADES), Answer::Failed("Permission denied".into()))]);
+        assert!(says(&propose(&concept, &[("security_by_itself", "off")])).contains("could not be read"));
     }
 
     #[test]

@@ -1,0 +1,9 @@
+# synthetic: written from the providers' documentation, not recorded: one dyndns2 answer a line, from No-IP's "Interpret Response" page and Dynu's "IP Update Protocol" page; documentation addresses (RFC 5737, RFC 3849).
+good 192.0.2.25
+nochg 2001:db8::25
+badauth
+nohost
+abuse
+badagent
+911
+dnserr
