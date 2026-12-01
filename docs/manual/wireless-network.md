@@ -415,9 +415,11 @@ Unit: devices. Default 32, range 1 to 2007. Expert note: hostapd
 ### Time between name announcements
 
 How often the radio announces the network name. 100 is the usual value;
-longer saves a little power but devices find the network more slowly. Unit:
-time units of 1.024 ms. Default 100, range 15 to 65535. Expert note: hostapd
-`beacon_int`.
+longer saves a little power but devices find the network more slowly. The
+kernel takes at most 10000. Unit: time units of 1.024 ms. Default 100, range
+15 to 10000. Expert note: hostapd `beacon_int`; the ceiling is the kernel's
+(cfg80211 refuses a beacon interval above 10000, and hostapd would not start
+the access point).
 
 ### Wake-up interval for sleeping devices
 

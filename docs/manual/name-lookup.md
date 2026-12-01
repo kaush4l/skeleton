@@ -316,7 +316,11 @@ for it at home would hide theirs. Expert note: local zone (`domain=` and
 ### Names remembered
 
 How many answers the router keeps. 0 remembers nothing. Unit: names.
-Default 150, range 0 to 10000 (dnsmasq's hard limit).
+Default 150, range 0 to 10000 (dnsmasq's hard limit). With "Check
+signatures" on in the plain-DNS way, at least 150: dnsmasq keeps the keys it
+checks with in this cache and refuses to start with less ("cannot reduce
+cache size from default when DNSSEC enabled"), a check `dnsmasq --test` does
+not make, so the page refuses it first.
 
 ### Most servers
 

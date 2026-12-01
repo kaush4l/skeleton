@@ -141,15 +141,18 @@ pub const MOST_DEVICES: Parameter = Parameter {
     max: 2007,
 };
 
-/// hostapd `beacon_int`, in time units of 1.024 ms.
+/// hostapd `beacon_int`, in time units of 1.024 ms. hostapd's own floor
+/// is 15; the kernel's ceiling is 10000 (cfg80211, `beacon_int` checked
+/// between 10 and 10000 in `cfg80211_validate_beacon_int`), and a longer
+/// one stops the access point starting (round-3 judging NW3-14).
 pub const BEACON_INTERVAL: Parameter = Parameter {
     key: "beacon_interval",
     label: "Time between name announcements",
-    help: "How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly.",
+    help: "How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly. The kernel takes at most 10000.",
     unit: "time units (1.024 ms)",
     default: 100,
     min: 15,
-    max: 65_535,
+    max: 10_000,
 };
 
 /// hostapd `dtim_period`.

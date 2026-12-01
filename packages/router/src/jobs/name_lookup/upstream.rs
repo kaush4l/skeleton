@@ -133,6 +133,28 @@ pub fn plain_servers(s: &Settings) -> Vec<String> {
     lines
 }
 
+/// The fewest names dnsmasq remembers while it checks signatures itself:
+/// its own default cache (`CACHESIZ`, 150). dnsmasq keeps the keys it
+/// checks with in that cache, and with less it stops at start ("cannot
+/// reduce cache size from default when DNSSEC enabled", dnsmasq.c), after
+/// `dnsmasq --test` has said the file is fine. Not a choice: dnsmasq's rule.
+pub const DNSSEC_LEAST_CACHE: i64 = 150;
+
+/// Why the cache is too small for dnsmasq's own signature checks, if it is
+/// (round-3 judging NW3-07): refused here, so the home network's dnsmasq
+/// is never stopped by it.
+fn cache_problem(s: &Settings) -> Option<Problem> {
+    let size = s.tuning.get(&super::NAMES_REMEMBERED);
+    (size < DNSSEC_LEAST_CACHE).then(|| {
+        Problem::about(
+            super::NAMES_REMEMBERED.key,
+            format!(
+                "With signature checks on, dnsmasq must remember at least {DNSSEC_LEAST_CACHE} names (it keeps the keys it checks with there); with {size} it would refuse to start, and the home network's names and addresses with it."
+            ),
+        )
+    })
+}
+
 impl Way<NameLookup> for Upstream {
     type Own = Own;
     type Facts = DnsmasqFacts;
@@ -176,6 +198,7 @@ impl Way<NameLookup> for Upstream {
                     "With this way, signatures are checked on answers from servers you choose; with none chosen, answers come through the router's own resolver, which this way does not set up to pass signatures on. Choose servers, like 9.9.9.9.",
                 ));
             }
+            problems.extend(cache_problem(new));
         }
         problems
     }
@@ -343,6 +366,19 @@ mod tests {
         concept.adopt(&mut { without });
         concept.look(&mut { without });
         assert!(says(propose(&concept, &[("servers", "9.9.9.9"), ("dnssec", "on")])).contains("was built without DNSSEC"));
+    }
+
+    /// NW3-07: dnsmasq stops at start with DNSSEC and a cache below its
+    /// default, after `--test` said the file was fine; so it is refused.
+    #[test]
+    fn dnssec_with_fewer_than_150_names_remembered_is_refused_before_it_could_stop_dnsmasq() {
+        let says = |p: Proposal| p.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ");
+        for small in ["0", "149"] {
+            let refused = propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", small)]);
+            assert!(says(refused).contains("must remember at least 150 names"), "{small}");
+        }
+        assert!(propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", "150")]).is_ready());
+        assert!(propose(&adopted(), &[("servers", "9.9.9.9"), ("names_remembered", "0")]).is_ready(), "without DNSSEC, 0 is fine");
     }
 
     #[test]

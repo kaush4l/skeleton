@@ -92,7 +92,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const NAMES_REMEMBERED: Parameter = Parameter {
     key: "names_remembered",
     label: "Names remembered",
-    help: "How many answers the router keeps, so the next device asking gets them at once. 0 remembers nothing. dnsmasq's own default is 150 and its hard limit 10000.",
+    help: "How many answers the router keeps, so the next device asking gets them at once. 0 remembers nothing. dnsmasq's own default is 150 and its hard limit 10000; with its own signature checks (DNSSEC) on, at least 150.",
     unit: "names",
     default: 150,
     min: 0,
