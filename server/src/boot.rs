@@ -1060,42 +1060,21 @@ mod tests {
         let mut files: Vec<_> = std::fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
         files.sort();
         assert!(files.len() > 20, "every server file is read: {files:?}");
-        // The job modules the server still reaches into, each for a card or
-        // a route of wickd's own (CD3-11: to become an interface the job
-        // provides). The list can only shrink.
-        let reaches: &[(&str, &str)] = &[
-            ("account.rs", "admin_access"),
-            ("account.rs", "system"),
-            ("backups.rs", "backup"),
-            ("graphs.rs", "usage"),
-            ("health.rs", "health_checks"),
-            ("listen.rs", "admin_access"),
-            ("new_end.rs", "tunnel"),
-            ("pages.rs", "system"),
-            ("schedule.rs", "schedules"),
-        ];
-        let mut found: Vec<(String, String)> = Vec::new();
+        // Which job modules a server file reaches into is the structure
+        // test's rule 8 (`structure.rs`, KNOWN), which reads every file
+        // whole; this test keeps the job ids (K-52).
         for path in files.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let text = std::fs::read_to_string(path).unwrap_or_default();
-            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-            for module in code.split("wick_router::jobs::").skip(1) {
-                let module: String = module.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
-                if name != "handler_tests.rs" && !module.is_empty() && !found.contains(&(name.clone(), module.clone())) {
-                    found.push((name.clone(), module));
-                }
-            }
-        }
-        found.sort();
-        let pinned: Vec<(String, String)> = reaches.iter().map(|(f, m)| (f.to_string(), m.to_string())).collect();
-        assert_eq!(found, pinned, "a server file reaches into a job module it did not before: give the job an interface instead");
-        for path in files.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if name == "handler_tests.rs" {
+            // A file that is all test code (`#[cfg(test)] mod structure;`).
+            let only_tests = |main: &str| main.contains(&format!("#[cfg(test)]\nmod {};", name.trim_end_matches(".rs")));
+            if name == "handler_tests.rs" || only_tests(&std::fs::read_to_string(folder.join("main.rs")).unwrap_or_default()) {
                 continue;
             }
             let text = std::fs::read_to_string(path).unwrap_or_default();
-            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            // The code before the file's tests: `main.rs` has a
+            // `#[cfg(test)]` module line near its top, so stopping at the
+            // first `#[cfg(test)]` would read none of it (K-52).
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
             for id in &ids {
                 let quoted = format!("\"{id}\"");
                 let links = code.matches(&format!("Action::open({quoted})")).count();
