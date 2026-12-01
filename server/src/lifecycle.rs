@@ -538,8 +538,8 @@ impl Lifecycle {
 
     /// Check the journal's chain over every file kept (docs/standard.md
     /// E-10), and say what was found. `None` for a journal in memory.
-    pub fn journal_chain(&self, limit: u64) -> Option<(wick_router::journal::Verified, usize)> {
-        self.journal.check(limit)
+    pub fn journal_chain(&self) -> Option<(wick_router::journal::Verified, usize)> {
+        self.journal.check()
     }
 
     /// A handle to the journal, for lines written without holding the

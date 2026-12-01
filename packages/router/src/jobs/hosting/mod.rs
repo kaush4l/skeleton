@@ -39,7 +39,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::net::{DomainName, HostName};
 
@@ -313,6 +313,41 @@ impl Job for Hosting {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers hosting measures now: the services named at home, the
+/// names name lookup already gives, the doors open from the internet,
+/// whether another router stands in front (double NAT), and the private
+/// roads in (a mesh VPN, WireGuard).
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let in_front = match seen.uplink_address {
+        Some(_) => Reading::State {
+            words: if seen.behind_another_router { "yes: the uplink's address is private" } else { "no" }.into(),
+            good: Some(!seen.behind_another_router),
+        },
+        None => Reading::Unknown("the uplink's address was not read".into()),
+    };
+    let doors = match &seen.doors {
+        Some(doors) => count(doors.len()),
+        None => Reading::Count(0),
+    };
+    vec![
+        Metric::new("services_named", "Services named at home", "local DNS records for home services", count(s.services.len())),
+        Metric::new("names_taken", "Names already given", "local DNS names (name lookup's file)", count(seen.taken.len())),
+        Metric::new("doors_open", "Doors open from the internet", "port forwards (door forwarding's table)", doors),
+        Metric::new("behind_another_router", "Another router in front", "double NAT", in_front),
+        Metric::new(
+            "private_roads_in",
+            "Private roads in",
+            "mesh VPN and WireGuard interfaces with an address",
+            count(usize::from(seen.mesh_vpn.is_some()) + seen.wireguard.len()),
+        ),
+    ]
 }
 
 /// `photos 10.77.0.20 8080`.
@@ -501,6 +536,19 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("behind_another_router"), Some(Reading::State { good: Some(_), .. })));
+        assert_eq!(on_board("services_named"), Some(Reading::Count(0)));
+    }
+
+    #[test]
+    fn an_uplink_address_nobody_read_says_so() {
+        let metrics = metrics(&Settings::default(), &Seen::default());
+        assert!(metrics.iter().any(|m| m.id == "behind_another_router" && matches!(m.reading, Reading::Unknown(_))));
+    }
 
     fn says(problems: &[Problem]) -> String {
         problems.iter().map(|p| p.says.as_str()).collect::<Vec<_>>().join(" | ")

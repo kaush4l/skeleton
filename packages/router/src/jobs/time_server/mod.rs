@@ -32,7 +32,7 @@
 pub mod chrony;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Field, FieldKind, Job, Node, Problem, Status};
+use wick_core::{Action, Changes, Field, FieldKind, Job, Metric, Node, Problem, Reading, Status};
 
 use crate::firewall::{names_text, parse_names};
 use crate::net::IfName;
@@ -140,6 +140,40 @@ impl Job for TimeServer {
         }
         problems
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers the time server measures now: does it serve the time as
+/// asked, does chrony have the right time, and how many home networks may
+/// ask it.
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let serving = Reading::State {
+        words: match (seen.serving, s.serve) {
+            (true, _) => "yes",
+            (false, true) => "no, but asked to",
+            (false, false) => "no",
+        }
+        .into(),
+        good: Some(seen.serving == s.serve),
+    };
+    let synced = match seen.synced {
+        Some(true) => Reading::State { words: "right".into(), good: Some(true) },
+        Some(false) => Reading::State { words: "not set yet".into(), good: Some(false) },
+        None => Reading::Unknown("chrony could not tell".into()),
+    };
+    vec![
+        Metric::new("serving_time", "Serves the time", "NTP server (chrony allow)", serving),
+        Metric::new("clock_right", "Its own clock", "chrony synchronised", synced),
+        Metric::new(
+            "networks_served",
+            "Home networks that may ask",
+            "subnets in chrony's allow lines",
+            Reading::Count(u64::try_from(if seen.serving { seen.subnets.len() } else { 0 }).unwrap_or(u64::MAX)),
+        ),
+    ]
 }
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -172,4 +206,20 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
 /// The concept: this job with its way.
 pub fn concept() -> crate::concept::Concept {
     crate::concept::Concept::new(TimeServer).way(chrony::Chrony).build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("serving_time"), Some(Reading::State { good: Some(true), .. })), "{:?}", on_board("serving_time"));
+    }
+
+    #[test]
+    fn a_clock_chrony_could_not_tell_is_not_known() {
+        assert!(matches!(metrics(&Settings::default(), &Seen::default())[1].reading, Reading::Unknown(_)));
+    }
 }

@@ -57,6 +57,67 @@ pub fn built() -> Vec<Concept> {
 /// term beside it (the same words as `GLOSSARY.md`).
 pub const PLANNED: &[About] = &[];
 
+/// What a group of jobs looks after, for the concepts page (`/concepts`):
+/// a place on that page, a plain name, one sentence on what the area is
+/// for, and its jobs by id, in the order a person meets them. Every built
+/// job is in exactly one area (a test says so); a job no area names is
+/// still listed, last, under "Not sorted yet".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    /// The page anchor: `area-internet`.
+    pub anchor: &'static str,
+    pub name: &'static str,
+    pub says: &'static str,
+    pub jobs: &'static [&'static str],
+}
+
+/// The areas, in the order the concepts page lists them.
+pub const AREAS: &[Area] = &[
+    Area {
+        anchor: "area-internet",
+        name: "Internet",
+        says: "The road out: the connection to the internet, the roads traffic takes, sharing one address, a private tunnel.",
+        jobs: &["uplink", "address-sharing", "road-map", "road-rules", "tunnel"],
+    },
+    Area {
+        anchor: "area-home",
+        name: "Home network",
+        says: "The network inside the home: the bridge, the addresses it hands out, a network for guests, and IPv6.",
+        jobs: &["home-network", "address-pool", "guest-network", "ipv6"],
+    },
+    Area { anchor: "area-wifi", name: "Wi-Fi", says: "The radio network phones and laptops join.", jobs: &["wireless-network"] },
+    Area {
+        anchor: "area-safety",
+        name: "Safety",
+        says: "What may come in and go out, which devices may use the internet, ads and trackers kept away, and who may change the router.",
+        jobs: &["gatekeeper", "door-forwarding", "access-rules", "blocklist", "admin-access"],
+    },
+    Area {
+        anchor: "area-names",
+        name: "Names",
+        says: "Turning names into addresses, and names for services at home.",
+        jobs: &["name-lookup", "hosting"],
+    },
+    Area {
+        anchor: "area-speed",
+        name: "Speed",
+        says: "Keeping the line quick for everyone, and using two connections at once.",
+        jobs: &["traffic-shaping", "load-balancing"],
+    },
+    Area {
+        anchor: "area-watching",
+        name: "Watching",
+        says: "Who is connected, how much each used, where a connection breaks, and whether everything still works.",
+        jobs: &["devices", "usage", "diagnostics", "health-checks"],
+    },
+    Area {
+        anchor: "area-router",
+        name: "The router itself",
+        says: "Its name, clock and logs, the time it serves, its software, a copy of its settings, and timed changes.",
+        jobs: &["system", "time-server", "software", "backup", "schedules"],
+    },
+];
+
 /// Every job's id, built or planned.
 pub fn all_ids() -> Vec<&'static str> {
     built().iter().map(|c| c.about().id).chain(PLANNED.iter().map(|a| a.id)).collect()
@@ -81,6 +142,42 @@ mod tests {
             let concept = built().into_iter().find(|c| c.about().id == job).unwrap_or_else(|| panic!("{job}"));
             let field = concept.fields().into_iter().find(|f| f.key == key).unwrap_or_else(|| panic!("{job} {key}"));
             assert!(field.columns.len() >= 3, "{job}'s {key} is drawn as rows");
+        }
+    }
+
+    /// Every number a job measures has a key of its own in that job, a
+    /// plain name and an expert term (the metrics card and MCP show all
+    /// three), whatever the board answered.
+    #[test]
+    fn every_jobs_numbers_are_named_twice_and_keyed_once() {
+        for concept in built() {
+            let id = concept.about().id;
+            let metrics = crate::simulated::looked_at(concept).metrics();
+            let mut keys: Vec<&str> = metrics.iter().map(|m| m.id.as_str()).collect();
+            let count = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), count, "{id}: two numbers share a key");
+            for metric in &metrics {
+                assert!(!metric.plain.is_empty() && !metric.term.is_empty(), "{id}: {} needs both names", metric.id);
+                assert!(
+                    metric.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                    "{id}: {} is a plain key",
+                    metric.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_built_job_is_in_exactly_one_area() {
+        let known = all_ids();
+        for id in &known {
+            let areas: Vec<&str> = AREAS.iter().filter(|a| a.jobs.contains(id)).map(|a| a.name).collect();
+            assert_eq!(areas.len(), 1, "place {id} in one area of registry::AREAS (it is in {areas:?})");
+        }
+        for id in AREAS.iter().flat_map(|a| a.jobs.iter()) {
+            assert!(known.contains(id), "{id} is in an area but is not a job");
         }
     }
 

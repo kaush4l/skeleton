@@ -101,6 +101,12 @@ read.
 - The settings form, what this way may read and change, what was read, and
   this guide.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: each rule's number (its priority), and the road map (table) it uses.
+
 ## Settings
 
 ### Your road rules
@@ -190,5 +196,8 @@ at once; connections already open may stop and start again.
 - nftables wiki, "Setting packet metainformation" (`meta mark set`):
   https://wiki.nftables.org/
 - Kernel IP sysctls (`rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
-- RFC 3704, ingress filtering for multihomed networks (reverse-path checks): https://www.rfc-editor.org/rfc/rfc3704.html
+- RFC 3704, ingress filtering for multihomed networks (reverse-path checks):
+  section 2.2 (strict: a packet passes only when it arrives on the road back
+  to its sender) and section 2.4 (loose: a road to the sender is enough):
+  https://www.rfc-editor.org/rfc/rfc3704.html
 - The research notes behind this chapter: `docs/research/networking-sources.md`, section 8.

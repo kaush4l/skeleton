@@ -32,7 +32,7 @@ pub mod tools;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::net::DomainName;
 
@@ -272,6 +272,27 @@ impl Job for Diagnostics {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the network doctor measures now: how many of its checks
+/// pass, warn or fail, and how the last tool run went.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count =
+        |status: Status| Reading::Count(u64::try_from(seen.findings.iter().filter(|f| f.status == status).count()).unwrap_or(u64::MAX));
+    let ran = match &seen.ran {
+        Some(ran) => Reading::State { words: ran.summary.clone(), good: Some(ran.ok) },
+        None => Reading::State { words: "no tool run yet".into(), good: None },
+    };
+    vec![
+        Metric::new("checks_fine", "Checks that pass", "doctor findings: ok", count(Status::Ok)),
+        Metric::new("checks_to_watch", "Checks to watch", "doctor findings: warning", count(Status::Warning)),
+        Metric::new("checks_failing", "Checks that fail", "doctor findings: problem", count(Status::Problem)),
+        Metric::new("last_tool_run", "Last tool run", "ping, tracepath or a name lookup", ran),
+    ]
 }
 
 fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -329,6 +350,13 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("checks_fine"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("checks_fine"));
+        assert_eq!(on_board("last_tool_run"), Some(Reading::State { words: "no tool run yet".into(), good: None }));
+    }
 
     #[test]
     fn a_target_is_an_address_or_a_strict_name_and_never_an_option() {

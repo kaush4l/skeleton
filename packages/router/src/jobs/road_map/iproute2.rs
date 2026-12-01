@@ -64,7 +64,14 @@ impl Way<RoadMap> for Iproute2 {
         for (look, ipv6) in [(ip::routes_v4(), false), (ip::routes_v6(), true)] {
             match answers.get(&look) {
                 Some(Answer::Text(text)) => match ip::parse_routes(text, ipv6) {
-                    Ok(routes) => seen.routes.extend(routes),
+                    Ok(routes) => {
+                        seen.routes.extend(routes);
+                        if ipv6 {
+                            seen.read_v6 = true;
+                        } else {
+                            seen.read_v4 = true;
+                        }
+                    }
                     Err(why) => seen.notes.push(why),
                 },
                 Some(Answer::Failed(why)) => seen.notes.push(why.clone()),

@@ -60,7 +60,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::Cidr;
@@ -395,6 +395,47 @@ impl Job for Ipv6 {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers IPv6 at home measures now: the home bridge's IPv6
+/// addresses, whether devices are told about them, the uplink's public
+/// IPv6 addresses and road, and whether unasked knocks are turned away.
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let home = match seen.bridge {
+        Some(_) => count(seen.home_addresses.len()),
+        None => Reading::Unknown("the home bridge was not found".into()),
+    };
+    let yes_no = |yes: bool| if yes { "yes" } else { "no" }.to_string();
+    let guarded = match seen.inbound_guarded {
+        Some(guarded) => Reading::State { words: yes_no(guarded), good: s.enabled.then_some(guarded) },
+        None => Reading::Unknown("the running firewall rules could not be read (it needs root)".into()),
+    };
+    let road = match &seen.ipv6_road {
+        Some(through) => Reading::State { words: format!("through {through}"), good: None },
+        None => Reading::State { words: "none".into(), good: None },
+    };
+    vec![
+        Metric::new("ipv6_home_addresses", "IPv6 addresses at home", "IPv6 addresses on the home bridge (link-local left out)", home),
+        Metric::new(
+            "ipv6_announcing",
+            "Telling devices",
+            "router advertisements (RA) from the home bridge",
+            Reading::State { words: yes_no(seen.announcing), good: s.enabled.then_some(seen.announcing) },
+        ),
+        Metric::new(
+            "ipv6_public_addresses",
+            "Public IPv6 on the uplink",
+            "global IPv6 addresses on the WAN",
+            count(seen.uplink_global.len()),
+        ),
+        Metric::new("ipv6_road", "IPv6 road out", "IPv6 default route", road),
+        Metric::new("ipv6_inbound_guarded", "Unasked knocks turned away", "gatekeeper drops unsolicited inbound IPv4 and IPv6", guarded),
+    ]
 }
 
 /// Rules for every way: a local prefix when IPv6 is on, no overlap with any
@@ -643,6 +684,22 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert_eq!(on_board("ipv6_public_addresses"), Some(Reading::Count(0)), "the board's provider gives no IPv6");
+        assert_eq!(on_board("ipv6_road"), Some(Reading::State { words: "none".into(), good: None }));
+        assert!(matches!(on_board("ipv6_home_addresses"), Some(Reading::Count(_))));
+    }
+
+    #[test]
+    fn unread_rules_and_a_missing_bridge_are_not_known() {
+        let metrics = metrics(&Settings::default(), &Seen::default());
+        for id in ["ipv6_home_addresses", "ipv6_inbound_guarded"] {
+            assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
+        }
+    }
 
     /// A look that read the profile list and found no other network.
     fn read() -> Seen {

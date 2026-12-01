@@ -81,6 +81,12 @@ Providers:
   WireGuard `wg*`). When doors cannot work or none is open and a tunnel
   runs, the page says the tunnel is the way in.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these as facts: each service's door (port), the provider's last answer, and the doors door forwarding has open.
+
 ## Settings
 
 ### Services at home
@@ -100,8 +106,8 @@ local A and AAAA records (a hosts file), with the service's port.
 ### Public name provider
 
 Who keeps a public name pointing at your home: none, DuckDNS or deSEC. The
-provider learns your home's address every time it is updated. Expert note:
-dynamic DNS service (HTTPS update API).
+provider learns your home's address every time it is updated. Default: none
+(no public name). Expert note: dynamic DNS service (HTTPS update API).
 
 ### Public name
 
@@ -118,7 +124,8 @@ kept in a 0600 file, never on a command line).
 ### Send an update now
 
 On: this plan tells the provider your home's address. It is a request, not a
-setting: it is never stored. A Schedules line can repeat it. Expert note:
+setting: it is never stored. A Schedules line can repeat it. Default: off.
+Expert note:
 dynamic DNS update (one request; a schedule can repeat it).
 
 ### Most services
@@ -190,11 +197,17 @@ keeps pointing at your home until the next update.
 
 ## Sources
 
-- RFC 8375 (`home.arpa`), RFC 2136 (DNS UPDATE), RFC 8945 (TSIG), RFC 1918,
-  RFC 6598.
+- RFC 8375 (`home.arpa`), section 3 (names for the home, answered at home
+  only); RFC 2136 (DNS UPDATE), section 2 (the update message); RFC 8945
+  (TSIG), section 1.1 (signing DNS update requests with a shared key);
+  RFC 1918, section 3 (the private ranges); RFC 6598, section 4 (shared
+  space for carrier-grade NAT) and section 7 (`100.64.0.0/10`).
 - [curl(1) on Ubuntu 24.04](https://manpages.ubuntu.com/manpages/noble/man1/curl.1.html):
   `--config`, `--disable`, `--proto`.
-- [DuckDNS spec](https://www.duckdns.org/spec.jsp);
-  [deSEC dynDNS](https://desec.readthedocs.io/en/latest/dyndns/update-api.html).
+- [DuckDNS spec](https://www.duckdns.org/spec.jsp), "HTTP API
+  Specification" (the update address; `OK` or `KO`);
+  [deSEC dynDNS](https://desec.readthedocs.io/en/latest/dyndns/update-api.html),
+  "Update Request", "IP Update Authentication" (the token as the password)
+  and "Update Response" (`good`).
 - `docs/research/networking-sources.md`, section 15; docs/standard.md O-07,
   O-08, K-03.

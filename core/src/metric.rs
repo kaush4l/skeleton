@@ -75,12 +75,36 @@ impl Reading {
             Reading::PerMille(n) => format!("{}.{} %", n / 10, n % 10),
             Reading::Dbm(n) => format!("{n} dBm"),
             Reading::Milliseconds(n) => format!("{n} ms"),
-            Reading::Seconds(n) => format!("{n} s"),
+            Reading::Seconds(n) => longer_time(*n),
             Reading::Megahertz(n) => format!("{n} MHz"),
             Reading::State { words, .. } => words.clone(),
             Reading::Unknown(why) => format!("not known: {why}"),
         }
     }
+}
+
+/// A longer time the way a person says it, the two largest units first, with
+/// the exact seconds after for an expert: "21 h 3 min (75816 s)". Under a
+/// minute it is just the seconds: "45 s".
+fn longer_time(seconds: u64) -> String {
+    const UNITS: [(u64, &str); 4] = [(86_400, "d"), (3_600, "h"), (60, "min"), (1, "s")];
+    if seconds < 60 {
+        return format!("{seconds} s");
+    }
+    let mut left = seconds;
+    let mut parts = Vec::new();
+    for (size, name) in UNITS {
+        let whole = left / size;
+        left %= size;
+        if whole > 0 || !parts.is_empty() {
+            parts.push(format!("{whole} {name}"));
+        }
+        if parts.len() == 2 {
+            break;
+        }
+    }
+    let said: Vec<String> = parts.into_iter().filter(|p| !p.starts_with("0 ")).collect();
+    format!("{} ({seconds} s)", said.join(" "))
 }
 
 /// A whole number of some unit with an SI prefix and one decimal:
@@ -114,6 +138,11 @@ mod tests {
         assert_eq!(Reading::PerMille(425).text(), "42.5 %");
         assert_eq!(Reading::Dbm(-41).text(), "-41 dBm");
         assert_eq!(Reading::Megahertz(5745).text(), "5745 MHz");
+        assert_eq!(Reading::Seconds(45).text(), "45 s");
+        assert_eq!(Reading::Seconds(75_816).text(), "21 h 3 min (75816 s)");
+        assert_eq!(Reading::Seconds(3_600).text(), "1 h (3600 s)");
+        assert_eq!(Reading::Seconds(432_000).text(), "5 d (432000 s)");
+        assert_eq!(Reading::Seconds(90_061).text(), "1 d 1 h (90061 s)");
         assert_eq!(Reading::Unknown("it needs root".into()).text(), "not known: it needs root");
     }
 

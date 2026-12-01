@@ -107,6 +107,12 @@ Both sides use one typed word (`Verdict` in `core/src/health.rs`): this job
 writes it, and a reader such as load balancing refuses a file holding any
 other word, so a misspelt verdict can never count as `up`.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: each check's last answer time in milliseconds, and the share of its newest results that passed.
+
 ## Settings
 
 ### Checks
@@ -241,7 +247,8 @@ shared road from these results.
 
 ## Sources
 
-- RFC 792, ICMP (echo and echo reply): https://www.rfc-editor.org/rfc/rfc792.html
+- RFC 792, ICMP: "Echo or Echo Reply Message":
+  https://www.rfc-editor.org/rfc/rfc792.html
 - RFC 4443, ICMPv6: §4.1 and §4.2 (echo request and reply):
   https://www.rfc-editor.org/rfc/rfc4443.html
 - RFC 9110, HTTP semantics: §15 (status codes; 204 is §15.3.5):
@@ -250,6 +257,11 @@ shared road from these results.
   reads): https://www.rfc-editor.org/rfc/rfc1035.html
 - ping(8), iputils (`-I`, `-c`, `-W`, `-w`):
   https://man7.org/linux/man-pages/man8/ping.8.html
-- RFC 5880, BFD: https://www.rfc-editor.org/rfc/rfc5880.html
-- mwan3track: https://github.com/openwrt/packages/blob/master/net/mwan3/files/usr/sbin/mwan3track
-- watchcat: https://github.com/openwrt/packages/tree/master/utils/watchcat
+- RFC 5880, BFD: section 6.8.4 (Detect Mult: the packets missed in a row
+  before a session is down): https://www.rfc-editor.org/rfc/rfc5880.html
+- mwan3track, `main()` (the `up` and `down` counts, and the defaults
+  `interval` 10 and `timeout` 4):
+  https://github.com/openwrt/packages/blob/master/net/mwan3/files/usr/sbin/mwan3track
+- watchcat, `files/watchcat.sh` (the modes `ping_reboot` and
+  `restart_iface`: a reboot, or a connection restarted, after pings fail
+  for a while): https://github.com/openwrt/packages/tree/master/utils/watchcat

@@ -198,6 +198,12 @@ sharing, then the address pool.
 - Links to the address pool, the devices and IPv6 pages; the settings form;
   what this way may read and change; what was read; this guide.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how many devices fit on each home network (its room).
+
 ## Settings
 
 ### Router address and network size
@@ -215,7 +221,7 @@ prefix length.
 Spanning tree: when on, the router switches off one path if cables make a
 loop. It makes every port wait about 30 s before it carries anything, which
 can make devices give up asking for an address. Leave it off unless you plug
-switches into each other. Expert note: STP, `bridge.stp`.
+switches into each other. Default: off. Expert note: STP, `bridge.stp`.
 
 ### Other networks
 
@@ -264,15 +270,17 @@ parameter "Most VLAN ports".
 Which way runs the home networks: NetworkManager's shared mode, or a plain
 routed bridge with wick's own pool and sharing. Choosing the other makes one
 handover plan (see "Leaving shared mode, in order"). Always high impact.
-Expert note: a handover plan between two ways of one job (architecture
-A67).
+Default: the way found running when wickd first started; on a machine where
+none runs yet, the first that can run here, `nm-bridge` (NetworkManager
+bridges, shared mode). Expert note: a handover plan between two ways of one
+job (architecture A67).
 
 ### Widest home network
 
-The largest home network this page accepts, as a prefix length (8 to 24, 16
-unless you change it: up to 65,534 devices). Wider networks overlap other
-networks easily and make every broadcast reach more devices. Expert note:
-parameter `widest_home_prefix`.
+The largest home network this page accepts, as a prefix length: 16 allows
+up to 65,534 devices. Wider networks overlap other networks easily and make
+every broadcast reach more devices. Unit: prefix length. Default 16, range 8
+to 24. Expert note: parameter `widest_home_prefix`.
 
 ### Most other networks
 
@@ -371,10 +379,18 @@ window ends.
 
 ## Sources
 
-- RFC 1918, private address space: https://www.rfc-editor.org/rfc/rfc1918.html
-- RFC 6598, shared address space: https://www.rfc-editor.org/rfc/rfc6598.html
-- RFC 4632, CIDR: https://www.rfc-editor.org/rfc/rfc4632.html
-- Linux kernel, Ethernet bridging: https://docs.kernel.org/networking/bridge.html
+- RFC 1918, private address space: section 3 (the three private ranges):
+  https://www.rfc-editor.org/rfc/rfc1918.html
+- RFC 6598, shared address space: section 4 (it is for carrier-grade NAT)
+  and section 7 (the range `100.64.0.0/10`):
+  https://www.rfc-editor.org/rfc/rfc6598.html
+- RFC 4632, CIDR: section 3.1 (an address with its prefix length):
+  https://www.rfc-editor.org/rfc/rfc4632.html
+- Linux kernel, Ethernet bridging: "Introduction" and the FAQ "What does a
+  bridge do?" (frames forwarded by hardware address), "STP" with "Bridge
+  Ports and STP States" (listening, learning, forwarding), and the bridge
+  netlink attribute `IFLA_BR_FORWARD_DELAY` (15 s in each of listening and
+  learning by default): https://docs.kernel.org/networking/bridge.html
 - IEEE 802.1Q-2018, Bridges and Bridged Networks: clause 9.6, the VLAN tag
   control information (the 12-bit VID), and its table of reserved VID
   values (0 and FFF).

@@ -50,7 +50,9 @@ pub mod wickd_clock;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Answer, Answers, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{
+    Action, Answer, Answers, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning,
+};
 
 use crate::clock::{Days, TimeOfDay, DAY_WORDS, MINUTES_PER_DAY};
 use crate::programs::{date, timedatectl};
@@ -508,6 +510,41 @@ impl Job for Schedules {
         problems.extend(check_sizes(settings));
         problems
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers schedules measure now: the lines in the timetable and how
+/// many are armed on the machine, when the next one starts, and whether
+/// the clock they run by is right. Without the router's clock, the next
+/// start is not known.
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let armed = seen.armed.as_deref().unwrap_or_default();
+    let next = match seen.now {
+        None => Reading::Unknown("the router's clock could not be read".into()),
+        Some((weekday, minute)) => {
+            match armed.iter().filter_map(|e| next_start(e, weekday, minute).map(|n| (n.2, e))).min_by_key(|(m, _)| *m) {
+                Some((minutes, entry)) => Reading::State { words: format!("{} in {minutes} min", entry.name), good: None },
+                None => Reading::State { words: "nothing armed".into(), good: None },
+            }
+        }
+    };
+    let clock = match seen.synced {
+        Some(synced) => Reading::State {
+            words: if synced { "set from a time server" } else { "not set from a time server" }.into(),
+            good: Some(synced),
+        },
+        None => Reading::Unknown("timedatectl could not be read".into()),
+    };
+    vec![
+        Metric::new("timetable_lines", "Lines in the timetable", "schedule entries (settings)", count(s.entries.len())),
+        Metric::new("lines_armed", "Lines armed", "entries in the timetable file wickd runs", count(armed.len())),
+        Metric::new("next_start", "Next to start", "next scheduled change (local time)", next),
+        Metric::new("clock_for_schedules", "The clock they run by", "system clock synchronised (NTP)", clock),
+    ]
 }
 
 /// The rules for every way: sizes, unique names, a real window, and a job
@@ -707,6 +744,22 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert_eq!(on_board("lines_armed"), Some(Reading::Count(0)));
+        assert!(matches!(on_board("clock_for_schedules"), Some(Reading::State { .. })), "{:?}", on_board("clock_for_schedules"));
+    }
+
+    #[test]
+    fn the_next_start_is_the_soonest_armed_line_and_not_known_without_the_clock() {
+        let Ok(entry) = parse_entry("lights mon 21:00-07:00 wireless-network hidden=on/off") else { panic!("a good line") };
+        let seen = Seen { armed: Some(vec![entry]), now: Some((1, 20 * 60)), ..Seen::default() };
+        let next = metrics(&Settings::default(), &seen).remove(2).reading;
+        assert_eq!(next, Reading::State { words: "lights in 60 min".into(), good: None });
+        assert!(matches!(metrics(&Settings::default(), &Seen::default()).remove(2).reading, Reading::Unknown(_)));
+    }
 
     fn entry(line: &str) -> Entry {
         parse_entry(line).unwrap_or_else(|e| panic!("{line}: {e}"))

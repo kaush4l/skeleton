@@ -501,6 +501,16 @@ mod tests {
     fn it_tells_an_owner_only_file_from_one_everyone_may_read() {
         const PRIVATE: WayAbout = WayAbout { reads: &[Allow::File { path: "/tmp/wick-linux-private-test/*" }], ..TEST };
         let folder = Path::new("/tmp/wick-linux-private-test");
+        // The folder's name is fixed (the declaration above must name it), so
+        // two test runs at once (two worktrees) take turns: the lock is let
+        // go when this test ends or its process stops.
+        let turn = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open("/tmp/wick-linux-private-test.lock")
+            .and_then(|f| f.lock().map(|()| f));
+        assert!(turn.is_ok(), "the test's turn: {turn:?}");
         let _ = fs::remove_dir_all(folder);
         let write = |name: &str, mode| no_links::write_without_links(&folder.join(name), b"k", mode).is_ok();
         assert!(write("key", 0o600) && write("list", 0o644));

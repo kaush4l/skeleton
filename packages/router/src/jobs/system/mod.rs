@@ -40,7 +40,7 @@
 pub mod systemd;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::journal::utc_timestamp;
 use crate::net::HostName;
@@ -334,6 +334,53 @@ impl Job for System {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the router measures about itself now: how long it has run,
+/// how busy it is, its memory, the problems in its log, and whether its
+/// clock was set from a time server. A file that could not be read makes
+/// its number not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let unread = |what: &str| Reading::Unknown(format!("{what} could not be read"));
+    let uptime = seen.uptime.map_or_else(|| unread("/proc/uptime"), Reading::Seconds);
+    let busy = seen.load.as_ref().map_or_else(
+        || unread("/proc/loadavg"),
+        |l| Reading::State { words: format!("{:.2}, {:.2}, {:.2}", l.averages[0], l.averages[1], l.averages[2]), good: None },
+    );
+    let tasks = seen.load.as_ref().map_or_else(|| unread("/proc/loadavg"), |l| Reading::Count(l.tasks));
+    let (free, used) = match &seen.memory {
+        Some(m) if m.total_kib > 0 => (
+            Reading::Bytes(m.available_kib.saturating_mul(1024)),
+            Reading::PerMille(
+                u16::try_from((m.total_kib.saturating_sub(m.available_kib).saturating_mul(1000) / m.total_kib).min(1000)).unwrap_or(1000),
+            ),
+        ),
+        _ => (unread("/proc/meminfo"), unread("/proc/meminfo")),
+    };
+    let problems = seen.logs.as_ref().map_or_else(
+        || unread("the journal"),
+        |logs| Reading::Count(u64::try_from(logs.iter().filter(|e| e.priority.is_some_and(|p| p <= 3)).count()).unwrap_or(u64::MAX)),
+    );
+    let clock = seen.clock.as_ref().map_or_else(
+        || unread("timedatectl"),
+        |c| Reading::State {
+            words: if c.synchronized { "set from a time server" } else { "not set from a time server" }.into(),
+            good: Some(c.synchronized),
+        },
+    );
+    vec![
+        Metric::new("uptime", "Running for", "uptime", uptime),
+        Metric::new("busy", "How busy (1, 5 and 15 minutes)", "load average", busy),
+        Metric::new("tasks", "Tasks", "processes and threads", tasks),
+        Metric::new("memory_free", "Memory programs can still get", "MemAvailable", free),
+        Metric::new("memory_used", "Memory in use", "1 - MemAvailable / MemTotal", used),
+        Metric::new("log_problems", "Problems in the recent log", "journal entries at priority err or worse", problems),
+        Metric::new("clock_set", "Clock", "system clock synchronised (NTP)", clock),
+    ]
 }
 
 /// The new name, when it differs from the machine's name as read.
@@ -687,6 +734,19 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("uptime"), Some(Reading::Seconds(n)) if n > 0), "{:?}", on_board("uptime"));
+        assert!(matches!(on_board("memory_used"), Some(Reading::PerMille(n)) if n > 0 && n < 1000));
+        assert!(matches!(on_board("busy"), Some(Reading::State { .. })));
+    }
+
+    #[test]
+    fn files_nobody_could_read_are_not_known_never_zero() {
+        assert!(metrics(&Seen::default()).iter().all(|m| matches!(m.reading, Reading::Unknown(_))));
+    }
 
     fn seen() -> Seen {
         Seen {

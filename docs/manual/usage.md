@@ -135,6 +135,12 @@ only, never per device.
 - Not built: a period that starts on a chosen day (months are calendar
   months, UTC), and per-flow counting by application (the nlbwmon model).
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: each connection's bytes received and sent since it came up, each device's bytes when counting is on, and how full the connection table is.
+
 ## Settings
 
 ### Way
@@ -142,12 +148,16 @@ only, never per device.
 Which way counts: the per-device counters (nftables) or the connection
 counters (`ip -s link`). Choosing the other makes one handover plan (see
 "The ways"); moving to the per-device counters needs Count each device on.
-Expert note: a handover plan between two ways of one job (architecture A67).
+Default: the way found running when wickd first started; on a machine where
+none runs yet, the first that can run here, `nft-counters` (Per-device
+counters (nftables)). Expert note: a handover plan between two ways of one
+job (architecture A67).
 
 ### Count each device
 
 On: the router keeps one counter per device address, in its memory only.
-Off removes the counting table and forgets every count. Expert: nftables
+Off removes the counting table and forgets every count. Default: off.
+Expert: nftables
 dynamic sets with per-element counters.
 
 ### Counted networks
@@ -167,7 +177,7 @@ it is high impact: an agent may propose it, but it waits for your approval
 ### Add the counters to the history now
 
 A request, never stored: Apply adds every connection's counters to the
-monthly history once. A timetable line asks for it each night.
+monthly history once. A timetable line asks for it each night. Default: off.
 
 ### Most device addresses counted
 
@@ -240,7 +250,9 @@ declaration. Showing or hiding the connection list runs nothing.
 - nftables wiki, Counters and Sets: https://wiki.nftables.org/
 - nft(8), sets and the `update` statement, Ubuntu 24.04:
   https://manpages.ubuntu.com/manpages/noble/man8/nft.8.html
-- nlbwmon, the OpenWrt flow-counting model: https://github.com/jow-/nlbwmon
+- nlbwmon, the OpenWrt flow-counting model, `README.md`, "Description"
+  (counts from conntrack entries, by address, hardware address and port
+  numbers, one database per monthly interval): https://github.com/jow-/nlbwmon
 - proc(5), `/proc/net/dev`: https://man7.org/linux/man-pages/man5/proc_pid_net.5.html
 - The kernel's connection tracking: Documentation/networking/nf_conntrack-sysctl.rst
   (`nf_conntrack_count`, `nf_conntrack_max`, `nf_conntrack_acct`) and

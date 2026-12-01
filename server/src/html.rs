@@ -192,7 +192,36 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
             let id = pen.unique(&format!("section-{}", path_part(id)), &[]);
             out.push_str(&format!("<span id=\"{id}\"></span>"));
         }
+        Node::Metrics { items } => metrics(items, out),
+        Node::Fold { summary, children } => {
+            out.push_str(&format!("<details class=\"fold\"><summary>{}</summary>", escape(summary)));
+            for child in children {
+                draw(child, pen, out);
+            }
+            out.push_str("</details>");
+        }
     }
+}
+
+/// A job's numbers as a description list, one group per number: its plain
+/// name with the expert term beside it (small print, and on hover), then
+/// its value with the unit. Good or bad news is a class on the group
+/// (`ok`, `problem`, `warning` for a number nobody could read); the value's
+/// own words say it too ("up", "not known: ..."), so colour is never the
+/// only sign.
+fn metrics(items: &[wick_core::Metric], out: &mut String) {
+    out.push_str("<dl class=\"metrics\">");
+    for metric in items {
+        out.push_str(&format!(
+            "<div class=\"metric {}\"><dt title=\"{}\">{} <small>{}</small></dt><dd>{}</dd></div>",
+            status_class(metric.status()),
+            escape(&metric.term),
+            escape(&metric.plain),
+            escape(&metric.term),
+            escape(&metric.reading.text())
+        ));
+    }
+    out.push_str("</dl>");
 }
 
 fn children_in(class: &str, children: &[Node<Action>], pen: &mut Pen, out: &mut String) {

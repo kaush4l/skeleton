@@ -70,7 +70,8 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::{
-    Action, Allow, Answer, Answers, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning,
+    Action, Allow, Answer, Answers, Changes, Choice, ColumnName, Command, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading,
+    Status, Tuning,
 };
 
 use crate::address_plan::{self, Claim, Prefix};
@@ -377,6 +378,74 @@ impl Job for Uplink {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers the uplink measures now, from its look: is it connected,
+/// how many addresses it holds, does the internet answer, how long its
+/// address is lent, the signal of someone else's Wi-Fi, and how many other
+/// roads lead out. What a failed look would have said is not known,
+/// never zero (BD-05).
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    // State, addresses and the lease come from one answer of
+    // NetworkManager's about the uplink's device.
+    let device_read = seen.state.is_some();
+    let not_read = || {
+        Reading::Unknown(match &seen.interface {
+            Some(interface) => format!("NetworkManager did not say what {interface} holds"),
+            None => "no uplink is active, so there was nothing to read".to_string(),
+        })
+    };
+    let connected = match (&seen.interface, device_read) {
+        (None, _) => Reading::State { words: "no uplink".into(), good: Some(false) },
+        (Some(_), false) => not_read(),
+        (Some(_), true) => {
+            Reading::State { words: if seen.connected { "connected" } else { "not connected" }.into(), good: Some(seen.connected) }
+        }
+    };
+    let internet = match &seen.internet {
+        Internet::Works => Reading::State { words: "works".into(), good: Some(true) },
+        Internet::SignIn { .. } => Reading::State { words: "a sign-in page is in the way".into(), good: Some(false) },
+        Internet::NoAnswer(_) => Reading::State { words: "no answer".into(), good: Some(false) },
+        Internet::NotChecked(why) => Reading::Unknown(format!("not checked: {}", why.trim_end_matches('.'))),
+    };
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let mut metrics = vec![
+        Metric::new("uplink_connected", "Connected", "WAN link state", connected),
+        Metric::new("internet", "The internet answers", "connectivity check (HTTP 204)", internet),
+        Metric::new(
+            "uplink_addresses",
+            "Addresses on the uplink",
+            "IPv4 addresses",
+            if device_read { count(seen.addresses.len()) } else { not_read() },
+        ),
+        Metric::new(
+            "uplink_ipv6_addresses",
+            "IPv6 addresses on the uplink",
+            "global IPv6 addresses (2000::/3)",
+            count(seen.ipv6_addresses.len()),
+        ),
+        Metric::new("other_uplinks", "Other roads out", "other interfaces with a default route", count(seen.other_uplinks.len())),
+    ];
+    if seen.fixed != Some(true) {
+        let lease = match seen.lease_seconds {
+            Some(seconds) => Reading::Seconds(u64::from(seconds)),
+            None if device_read => Reading::Unknown("the network's DHCP answer named no lease time".into()),
+            None => not_read(),
+        };
+        metrics.push(Metric::new("lease_seconds", "Address lent for", "DHCP lease time", lease));
+    }
+    if seen.medium == "Wi-Fi" {
+        let signal = match seen.signal_dbm {
+            Some(dbm) => Reading::Dbm(dbm),
+            None => Reading::Unknown("iw did not say how well the router hears the network".into()),
+        };
+        metrics.push(Metric::new("uplink_signal", "Signal from the network", "RSSI", signal));
+    }
+    metrics
 }
 
 /// Rules for every way: a fixed address must be whole and must not collide
@@ -736,6 +805,27 @@ pub fn concept() -> crate::concept::Concept {
 mod tests {
     use super::*;
     use crate::programs::fixture;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert_eq!(on_board("uplink_connected"), Some(Reading::State { words: "connected".into(), good: Some(true) }));
+        assert_eq!(on_board("uplink_addresses"), Some(Reading::Count(1)));
+        assert_eq!(on_board("uplink_signal"), Some(Reading::Dbm(-63)), "the board's uplink is someone else's Wi-Fi");
+        assert_eq!(on_board("lease_seconds"), Some(Reading::Seconds(3600)));
+        assert!(matches!(on_board("internet"), Some(Reading::Unknown(why)) if why.contains("the check is off")));
+    }
+
+    #[test]
+    fn what_nobody_could_read_is_not_known_never_zero() {
+        let seen = Seen { interface: Some("end0".into()), medium: "a cable".into(), ..Seen::default() };
+        let metrics = metrics(&seen);
+        for id in ["uplink_connected", "uplink_addresses", "lease_seconds"] {
+            let reading = metrics.iter().find(|m| m.id == id).map(|m| &m.reading);
+            assert!(matches!(reading, Some(Reading::Unknown(why)) if why.contains("end0")), "{id}: {reading:?}");
+        }
+        assert!(!metrics.iter().any(|m| m.id == "uplink_signal"), "a cable has no signal");
+    }
 
     fn seen() -> Seen {
         let interfaces = ip::parse_interfaces(&fixture("ip-addr.json")).unwrap_or_default();

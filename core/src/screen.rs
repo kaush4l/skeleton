@@ -4,11 +4,13 @@
 //! them is the same for every job, so it is built once here:
 //!
 //! - [`job_screen`]: the title; how the job can be done (its ways, which
-//!   one is active, what each needs and costs); the facts; the settings form
-//!   (basic fields first, advanced ones and parameters below); what the
-//!   active way may read and change on the machine (from its declaration,
-//!   each change with its impact); what was read just now; and the job's
-//!   chapter of the guide.
+//!   one is active, what each needs and costs); the facts (with the numbers
+//!   the job measures, [`metrics_card`], which the concept adds); the
+//!   settings form (basic fields first, advanced ones and parameters
+//!   below); every option explained ([`options_card`]: unit, default,
+//!   range, what it does); what the active way may read and change on the
+//!   machine (from its declaration, each change with its impact); what was
+//!   read just now; and the job's chapter of the guide.
 //! - [`proposal_screen`]: the problems, or the plan: each step's sentence,
 //!   its impact and, under it, the exact commands and how they are undone;
 //!   then what may be done with it ([`Offer`]: apply, approve, or why not).
@@ -33,9 +35,10 @@
 use serde::Serialize;
 
 use crate::action::Action;
-use crate::field::{Field, FieldKind};
+use crate::field::{Field, FieldKind, Level};
 use crate::job::{About, Answer, Answers, Proposal, WayAbout, WayStatus};
 use crate::keep::Stage;
+use crate::metric::Metric;
 use crate::node::{ColumnName, Node, Status};
 use crate::parameter::Parameter;
 use crate::plan::{hide_secret_settings, setting_name, setting_of, Command, Impact, Plan, Step, HIDDEN};
@@ -45,7 +48,8 @@ use crate::reach::{Allow, Change};
 pub const SOURCE: &str = file!();
 
 /// A job's page: who it is, a row of links to each part of the page, its
-/// ways, what it sees, its form, its reach, what was read, and its guide.
+/// ways, what it sees (and measures), its form, every option explained,
+/// its reach, what was read, and its guide.
 /// Each shared card starts with an anchor (`page-ways`, `page-settings`,
 /// `page-reach`, `page-read`, `learn`), so the guide's contents can link to
 /// a chapter (`/c/<job>#section-learn`) and the row can link to each part.
@@ -59,6 +63,7 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
             Node::body("No way of doing this job can run on this machine yet: each needs something that is not installed (listed above). The rest of the router keeps working."),
         ])),
     }
+    let options = (!fields.is_empty()).then(|| options_card(&fields, &[]));
     if active.is_some() && !fields.is_empty() {
         cards.push(Node::card(vec![
             Node::anchor(SETTINGS_ANCHOR),
@@ -67,6 +72,7 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
             Node::Form { on_submit: Action::Propose { job: about.id.to_string() }, fields, submit: "Check and show the plan".into() },
         ]));
     }
+    cards.extend(options);
     if let Some(way) = active {
         cards.push(declaration(&way.about));
     }
@@ -94,7 +100,129 @@ pub const GUIDE_ANCHOR: &str = "learn";
 
 /// The anchors every job's page has, whatever the job draws: a layout may
 /// link to these too.
-pub const SHARED_ANCHORS: &[&str] = &["page-ways", SETTINGS_ANCHOR, "page-reach", "page-read", GUIDE_ANCHOR];
+pub const SHARED_ANCHORS: &[&str] = &["page-ways", SETTINGS_ANCHOR, OPTIONS_ANCHOR, "page-reach", "page-read", GUIDE_ANCHOR];
+
+/// The anchor of a job's metrics card ([`metrics_card`]).
+pub const METRICS_ANCHOR: &str = "page-metrics";
+
+/// The anchor of a job's options card ([`options_card`]).
+pub const OPTIONS_ANCHOR: &str = "page-options";
+
+/// The numbers a job measures now ([`crate::Job::metrics`]), as one card
+/// with a compact grid. The concept puts it after the job's own facts, so
+/// it is drawn from the same look as the page, never a second one.
+pub fn metrics_card<M>(metrics: Vec<Metric>) -> Node<M> {
+    Node::card(vec![
+        Node::anchor(METRICS_ANCHOR),
+        Node::heading("Numbers now"),
+        Node::muted("Measured from what was read for the facts above. A number that could not be read says why, never zero."),
+        Node::Metrics { items: metrics },
+    ])
+}
+
+/// Every option of a job, as a card: what each does, its value now, its
+/// default and what it may be, basic and advanced alike, folded under one
+/// line so the page stays short. `fields` is the job's form as it is now
+/// (the job's settings, its parameters, the way's own settings and
+/// parameters); `other_ways` are the parameters of ways that are not doing
+/// the job, by way title, shown at their defaults.
+pub fn options_card<M>(fields: &[Field], other_ways: &[(&str, &[Parameter])]) -> Node<M> {
+    let count = fields.len() + other_ways.iter().map(|(_, p)| p.len()).sum::<usize>();
+    let noun = if count == 1 { "option" } else { "options" };
+    Node::card(vec![
+        Node::anchor(OPTIONS_ANCHOR),
+        Node::heading("Every option"),
+        Node::muted("Each setting this job has, from its code: what it does, its value now, its default and what it may be. Change them in the settings form."),
+        Node::Fold { summary: format!("Show all {count} {noun}"), children: vec![options_table(fields, other_ways)] },
+    ])
+}
+
+/// The options table: one row per option ([`options_card`]).
+pub fn options_table<M>(fields: &[Field], other_ways: &[(&str, &[Parameter])]) -> Node<M> {
+    let columns = vec![
+        ColumnName::new("Option", "setting key"),
+        ColumnName::new("What it does", "help"),
+        ColumnName::new("Now", "current value"),
+        ColumnName::new("Default", "default value"),
+        ColumnName::new("May be", "type and range"),
+        ColumnName::new("Where", "level"),
+    ];
+    let mut rows: Vec<Vec<Node<M>>> = fields.iter().map(|f| option_row(f, None)).collect();
+    for (way, parameters) in other_ways {
+        for parameter in *parameters {
+            let field = parameter.field(parameter.default, Level::Advanced);
+            rows.push(option_row(&field, Some(way)));
+        }
+    }
+    Node::Table { columns, rows }
+}
+
+/// The most lines of a list setting the options table shows; the rest
+/// are counted.
+const LINES_SHOWN: usize = 3;
+
+/// One option's row: its name and key, what it does (with its expert
+/// term), its value now and its default (with the unit), what it may be,
+/// and whether it is basic or advanced (and, for another way's own
+/// parameter, which way).
+fn option_row<M>(field: &Field, way: Option<&str>) -> Vec<Node<M>> {
+    let unit = match &field.kind {
+        FieldKind::Number { unit, .. } if !unit.is_empty() => format!(" {unit}"),
+        _ => String::new(),
+    };
+    let now = match way {
+        Some(_) => "not in use".to_string(),
+        None => option_value(field, &field.value, &unit),
+    };
+    let default = field.default.as_deref().map_or_else(|| "none".to_string(), |d| option_value(field, d, &unit));
+    let level = match (way, field.level) {
+        (Some(way), _) => format!("advanced, only when {way} does the job"),
+        (None, Level::Basic) => "basic".to_string(),
+        (None, Level::Advanced) => "advanced".to_string(),
+    };
+    vec![
+        Node::column(vec![Node::body(field.label.clone()), Node::muted(field.key.clone())]),
+        Node::column(vec![Node::body(field.help.clone()), Node::muted(field.expert.clone())]),
+        Node::body(now),
+        Node::body(default),
+        Node::body(may_be(&field.kind)),
+        Node::badge(level, Status::Neutral),
+    ]
+}
+
+/// A value of an option as a person reads it: a choice's words, a list's
+/// first lines, a number with its unit; a secret never.
+fn option_value(field: &Field, value: &str, unit: &str) -> String {
+    match &field.kind {
+        FieldKind::Secret { .. } => "secret, never shown".to_string(),
+        FieldKind::Choice { options } => options.iter().find(|o| o.value == value).map_or(value.to_string(), |o| o.label.clone()),
+        FieldKind::Lines { .. } => {
+            let lines: Vec<&str> = value.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            match lines.len() {
+                0 => "none".to_string(),
+                n if n <= LINES_SHOWN => lines.join("; "),
+                n => format!("{}; and {} more", lines[..LINES_SHOWN].join("; "), n - LINES_SHOWN),
+            }
+        }
+        _ if value.is_empty() => "empty".to_string(),
+        _ => format!("{value}{unit}"),
+    }
+}
+
+/// What an option may be, from its kind: a range with its unit, the
+/// choices, a length.
+fn may_be(kind: &FieldKind) -> String {
+    match kind {
+        FieldKind::Text { max_len } => format!("text, at most {max_len} characters"),
+        FieldKind::Secret { max_len } => format!("a secret, at most {max_len} characters"),
+        FieldKind::Number { min, max, unit } => format!("a whole number from {min} to {max} {unit}").trim_end().to_string(),
+        FieldKind::Choice { options } => {
+            format!("one of: {}", options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", "))
+        }
+        FieldKind::Toggle => "on or off".to_string(),
+        FieldKind::Lines { example, max_lines } => format!("one per line, at most {max_lines} lines, like: {example}"),
+    }
+}
 
 /// "On this page": one link per named section of a long page (an anchor
 /// followed by a heading), so nobody scrolls through a whole page to find
@@ -1071,5 +1199,56 @@ mod tests {
         assert!(shown.starts_with("Status"));
         assert!(shown.contains("The road to the internet now") && shown.contains("80 s left") && shown.contains("Every page"));
         assert!(!shown.contains("built\n"), "no badge says built when every job is");
+    }
+    #[test]
+    fn every_option_is_listed_with_its_unit_default_range_and_help() {
+        let parameter = Parameter {
+            key: "lease_seconds",
+            label: "Lend an address for",
+            help: "How long a device keeps its address.",
+            unit: "seconds",
+            default: 3600,
+            min: 120,
+            max: 86_400,
+        };
+        let fields = vec![
+            Field::new("name", "Name", "SSID", "What phones see.", FieldKind::Text { max_len: 32 }, "Home"),
+            Field::new("password", "Password", "WPA2 passphrase", "Never shown.", FieldKind::Secret { max_len: 63 }, "hunter2"),
+            parameter.field(7200, Level::Advanced),
+        ];
+        let other = Parameter { key: "most_stations", label: "Most devices at once", ..parameter };
+        let card: Node<Action> = options_card(&fields, &[("hostapd", &[other])]);
+        let shown = text(&card);
+        for words in [
+            "Every option",
+            "Show all 4 options",
+            "lease_seconds",
+            "How long a device keeps its address.",
+            "7200 seconds",
+            "3600 seconds",
+            "a whole number from 120 to 86400 seconds",
+            "advanced",
+            "basic",
+            "text, at most 32 characters",
+            "secret, never shown",
+            "most_stations",
+            "not in use",
+            "advanced, only when hostapd does the job",
+        ] {
+            assert!(shown.contains(words), "the options card says {words:?}:\n{shown}");
+        }
+        assert!(!shown.contains("hunter2"), "a secret never shows");
+        assert_eq!(card.anchors(), [OPTIONS_ANCHOR]);
+    }
+
+    #[test]
+    fn a_job_page_has_its_options_card_and_a_link_to_it() {
+        let fields = vec![Field::new("name", "Name", "SSID", "", FieldKind::Text { max_len: 32 }, "Home")];
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
+        let metrics = metrics_card(vec![Metric::new("devices", "Devices", "hosts", crate::metric::Reading::Count(2))]);
+        let screen = job_screen(&ABOUT, &ways, metrics, fields, &Answers::new());
+        assert!(screen.anchors().contains(&OPTIONS_ANCHOR) && screen.anchors().contains(&METRICS_ANCHOR));
+        let sections: Vec<&str> = screen.sections().into_iter().map(|(id, _)| id).collect();
+        assert!(sections.contains(&OPTIONS_ANCHOR) && sections.contains(&METRICS_ANCHOR), "{sections:?}");
     }
 }

@@ -47,7 +47,7 @@
 pub mod apt;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::journal::utc_timestamp;
 use crate::programs::apt::{is_package_name, Package, Source, LONGEST_PACKAGE_NAME};
@@ -260,6 +260,38 @@ impl Job for Software {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers software measures now: the fixes waiting (and how many are
+/// security fixes), whether security fixes install by themselves, and the
+/// package sources whose signatures nobody checks. A list that could not
+/// be read is not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let no_list = || Reading::Unknown("apt's list of waiting fixes could not be read".into());
+    let waiting = seen.upgradable.as_ref().map_or_else(no_list, |p| count(p.len()));
+    let security = seen
+        .upgradable
+        .as_ref()
+        .map_or_else(no_list, |p| count(p.iter().filter(|p| p.suites.iter().any(|s| s.ends_with("-security"))).count()));
+    let by_itself = match seen.security_by_itself {
+        Some(on) => Reading::State { words: if on { "yes" } else { "no" }.into(), good: Some(on) },
+        None => Reading::Unknown("the automatic updates' settings could not be read".into()),
+    };
+    let unchecked = match &seen.unchecked {
+        Some(list) => Reading::State { words: list.len().to_string(), good: Some(list.is_empty()) },
+        None => Reading::Unknown("not every package source file could be read".into()),
+    };
+    vec![
+        Metric::new("fixes_waiting", "Fixes waiting", "upgradable packages", waiting),
+        Metric::new("security_fixes_waiting", "Security fixes waiting", "upgradable packages from a -security suite", security),
+        Metric::new("security_by_itself", "Security fixes install by themselves", "unattended-upgrades", by_itself),
+        Metric::new("sources_unchecked", "Sources nobody checks", "apt sources with the signature check off", unchecked),
+    ]
 }
 
 /// The packages a plan would upgrade, in order: every waiting one, or the
@@ -566,6 +598,18 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("fixes_waiting"), Some(Reading::Count(_))), "{:?}", on_board("fixes_waiting"));
+        assert!(matches!(on_board("security_fixes_waiting"), Some(Reading::Count(_))));
+    }
+
+    #[test]
+    fn lists_nobody_could_read_are_not_known() {
+        assert!(metrics(&Seen::default()).iter().all(|m| matches!(m.reading, Reading::Unknown(_))));
+    }
 
     fn package(name: &str, suites: &[&str]) -> Package {
         Package {
