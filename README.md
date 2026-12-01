@@ -364,6 +364,7 @@ page:
 | `request_timeout_seconds` | 3 | 1 to 60 | A connection that has not sent its first line and headers by then is closed. |
 | `body_timeout_seconds` | 5 | 1 to 60 | A request whose body has not arrived whole by then is refused (408). |
 | `disconnect_timeout_seconds` | 2 | 1 to 60 | How long a closing connection may take. |
+| `answer_send_seconds` | 30 | 5 to 600 | An answer not taken this long after it was ready (a client that stopped reading) has its connection closed. |
 | `keep_alive_seconds` | 5 | 1 to 300 | How long an idle connection is kept. |
 | `workers` | 1 | 1 to 16 | Threads answering requests. |
 | `look_cache_seconds` | 2 | 0 to 60 | How long a look is reused. |

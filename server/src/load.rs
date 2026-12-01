@@ -15,7 +15,7 @@
 //! (RSS, the memory a process really uses).
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -89,43 +89,43 @@ pub fn get(target: &Target, path: &str) -> Vec<u8> {
     format!("GET {path} HTTP/1.1\r\nHost: {}\r\n{cookie}\r\n", target.host).into_bytes()
 }
 
-/// Read one answer from `stream`: the head, then a body by its
+/// Read one answer from `reader`: the head, then a body by its
 /// Content-Length or in chunks. `None` when the connection ended first.
-pub fn read_answer(stream: &mut TcpStream) -> Option<Answer> {
+/// The reader is buffered and kept for the connection's life (RUN-10:
+/// reading a byte per call made the client slower than the server).
+pub fn read_answer(reader: &mut impl BufRead) -> Option<Answer> {
     let mut head = Vec::with_capacity(1024);
-    let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        if stream.read(&mut byte).ok()? == 0 || head.len() > 256 * 1024 {
+        if reader.read_until(b'\n', &mut head).ok()? == 0 || head.len() > 256 * 1024 {
             return None;
         }
-        head.push(byte[0]);
     }
     let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
     let status = head.split(' ').nth(1)?.parse().ok()?;
     let header = |name: &str| head.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()));
     let closes = header("connection:").is_some_and(|v| v == "close");
     if let Some(length) = header("content-length:") {
-        let mut body = vec![0u8; length.parse().ok()?];
-        stream.read_exact(&mut body).ok()?;
+        skip(reader, length.parse().ok()?)?;
     } else if header("transfer-encoding:").is_some_and(|v| v.contains("chunked")) {
-        read_chunks(stream)?;
+        read_chunks(reader)?;
     }
     Some(Answer { status, closes })
 }
 
-fn read_chunks(stream: &mut TcpStream) -> Option<()> {
+/// Read and throw away `length` bytes.
+fn skip(reader: &mut impl BufRead, length: u64) -> Option<()> {
+    let skipped = std::io::copy(&mut reader.take(length), &mut std::io::sink()).ok()?;
+    (skipped == length).then_some(())
+}
+
+fn read_chunks(reader: &mut impl BufRead) -> Option<()> {
     loop {
         let mut line = Vec::new();
-        let mut byte = [0u8; 1];
-        while !line.ends_with(b"\r\n") {
-            if stream.read(&mut byte).ok()? == 0 {
-                return None;
-            }
-            line.push(byte[0]);
+        if reader.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
         }
-        let size = usize::from_str_radix(String::from_utf8_lossy(&line).trim(), 16).ok()?;
-        let mut chunk = vec![0u8; size + 2];
-        stream.read_exact(&mut chunk).ok()?;
+        let size = u64::from_str_radix(String::from_utf8_lossy(&line).trim(), 16).ok()?;
+        skip(reader, size + 2)?;
         if size == 0 {
             return Some(());
         }
@@ -169,21 +169,21 @@ type ClientResult = (u64, u64, BTreeMap<u16, u64>, Vec<u64>);
 
 fn one_client(target: &Target, paths: &[String], client: usize, until: Instant) -> ClientResult {
     let (mut answered, mut broken, mut statuses, mut times) = (0, 0, BTreeMap::new(), Vec::new());
-    let mut stream = None;
+    let mut stream: Option<(TcpStream, BufReader<TcpStream>)> = None;
     let mut turn = client;
     while Instant::now() < until {
         let Some(path) = paths.get(turn % paths.len().max(1)) else { break };
         turn += 1;
         if stream.is_none() {
-            stream = connect(target.address);
+            stream = connect(target.address).and_then(|s| Some((s.try_clone().ok()?, BufReader::new(s))));
         }
-        let Some(open) = stream.as_mut() else {
+        let Some((open, reader)) = stream.as_mut() else {
             broken += 1;
             std::thread::sleep(Duration::from_millis(10));
             continue;
         };
         let sent = Instant::now();
-        let answer = open.write_all(&get(target, path)).ok().and_then(|()| read_answer(open));
+        let answer = open.write_all(&get(target, path)).ok().and_then(|()| read_answer(reader));
         match answer {
             Some(a) => {
                 times.push(u64::try_from(sent.elapsed().as_micros()).unwrap_or(u64::MAX));
@@ -266,6 +266,42 @@ fn slow_client(address: SocketAddr, host: &str, every: Duration, stop: &AtomicBo
     (opened, closed, longest)
 }
 
+/// `connections` clients that each ask for `path` `pipelined` times at once
+/// and never read an answer (BB-1, RUN-3). They are handed back open, so
+/// the caller decides how long they stay; [`closed_by_server`] says which
+/// the server closed meanwhile.
+pub fn never_read(target: &Target, path: &str, connections: usize, pipelined: usize) -> Vec<TcpStream> {
+    let asks: Vec<u8> = (0..pipelined).flat_map(|_| get(target, path)).collect();
+    (0..connections)
+        .filter_map(|_| {
+            let mut stream = connect(target.address)?;
+            stream.write_all(&asks).ok()?;
+            Some(stream)
+        })
+        .collect()
+}
+
+/// How many of `streams` the server has closed: each is read to its end,
+/// quickly, now (what it was sent meanwhile is thrown away).
+pub fn closed_by_server(streams: &mut [TcpStream]) -> usize {
+    let mut buffer = vec![0u8; 64 * 1024];
+    streams
+        .iter_mut()
+        .map(|stream| {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) => return true,
+                    Ok(_) => continue,
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return false,
+                    Err(_) => return true,
+                }
+            }
+        })
+        .filter(|closed| *closed)
+        .count()
+}
+
 /// Send `bytes` on a new connection and read one answer's status: `None`
 /// when the server closed the connection without one.
 pub fn send_raw(address: SocketAddr, bytes: &[u8]) -> Option<u16> {
@@ -273,11 +309,44 @@ pub fn send_raw(address: SocketAddr, bytes: &[u8]) -> Option<u16> {
     // The server may answer (413, 431) before it has read everything sent:
     // a failed write is fine, the answer is what counts.
     let _ = stream.write_all(bytes);
-    read_answer(&mut stream).map(|a| a.status)
+    read_answer(&mut BufReader::new(stream)).map(|a| a.status)
 }
 
 /// A process's resident memory in KiB, as `ps` says (macOS and Linux).
 pub fn rss_kib(pid: u32) -> Option<u64> {
     let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader that counts how often it is asked for bytes.
+    struct Counting<R>(R, usize);
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            self.0.read(into)
+        }
+    }
+
+    /// RUN-10: reading an answer must cost the client a few reads, not one
+    /// a byte, or the tables measure the client instead of wickd.
+    #[test]
+    fn an_answer_is_read_in_a_few_reads_not_one_a_byte() {
+        let body = "x".repeat(3000);
+        let chunked = "5\r\nhello\r\n0\r\n\r\n";
+        let answers = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\n\r\n{body}HTTP/1.1 303 See Other\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{chunked}",
+            body.len()
+        );
+        let mut reader = std::io::BufReader::new(Counting(std::io::Cursor::new(answers.into_bytes()), 0));
+        assert_eq!(read_answer(&mut reader), Some(Answer { status: 200, closes: false }));
+        assert_eq!(read_answer(&mut reader), Some(Answer { status: 303, closes: true }));
+        assert_eq!(read_answer(&mut reader), None, "the stream ended");
+        let reads = reader.get_ref().1;
+        assert!(reads <= 4, "{reads} reads for two answers");
+    }
 }

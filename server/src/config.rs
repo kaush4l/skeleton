@@ -381,6 +381,7 @@ pub const PARAMETERS: &[Parameter] = &[
     BLOCKING_THREADS,
     ANSWER_TIMES_KEPT,
     AUTO_CHECK_SPACING,
+    crate::steady::ANSWER_SEND,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).

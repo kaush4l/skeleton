@@ -480,16 +480,45 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
         without_wicks_firewall: config.without_wicks_firewall,
     };
     let journal = open_journal(&state, &get)?;
+    let half_written = remove_half_written(&[&settings, &state]);
     let pending = Pending::in_file(state.join("pending-apply.json"), answer_limit);
     let mut life = match purpose {
         For::Serving => Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?,
         For::Boot => Lifecycle::start_at_boot(machine, settings.clone(), journal, pending, layouts, rules)?,
     };
     life.keep_approvals_in(state.join("schedule-approvals.json"));
+    for said in &half_written {
+        life.note(said);
+    }
     for warning in &layout_warnings {
         life.note(warning);
     }
     Ok(Started { settings, state, mode, config, life, layout_warnings })
+}
+
+/// What a write that was cut short (a power cut between writing a file and
+/// renaming it into place, `no_links::write_without_links`) leaves behind.
+const HALF_WRITTEN: &str = ".wick-new";
+
+/// Remove the half-written files in `folders` (not their subfolders): the
+/// finished file beside each is what wickd uses, and nothing else would
+/// ever remove them (RUN-11). A sentence for the journal about each.
+fn remove_half_written(folders: &[&Path]) -> Vec<String> {
+    let mut said = Vec::new();
+    for folder in folders {
+        let Ok(entries) = std::fs::read_dir(folder) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(HALF_WRITTEN) || !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            said.push(match std::fs::remove_file(entry.path()) {
+                Ok(()) => format!("removed {name}, a file a write cut short left behind (the finished file beside it is the one in use)"),
+                Err(why) => format!("could not remove {name}, a file a write cut short left behind ({why})"),
+            });
+        }
+    }
+    said
 }
 
 /// The journal in the state folder, its lines chained with the journal's
@@ -557,13 +586,20 @@ fn simulated_machine() -> Result<Box<dyn Machine>, String> {
 fn apply_kept_once(serve: Serve, stage: boot::Stage) -> Result<(), String> {
     let kept = boot::kept_jobs(&settings_folder(serve.settings.clone(), serve.machine));
     let mut started = start(&serve, For::Boot)?;
+    // The start itself may undo a change the stop left un-kept: that is
+    // not a job that failed to come back.
+    let undone_at_start = started.life.last_undo().cloned();
     let said = boot::apply_kept(&mut started.life, &kept, Duration::ZERO, stage);
     for line in &said {
         println!("{line}");
     }
-    let failed = said.iter().filter(|line| line.contains("not put back") || line.contains("undone") || line.contains("could not")).count();
-    if failed > 0 {
-        return Err(format!("{failed} job(s) were not put back; the journal says why."));
+    // A change undone while putting back is read from the lifecycle's own
+    // record (RQ-M5), not from the words of a line.
+    let undone = started.life.last_undo().is_some_and(|last| Some(last) != undone_at_start.as_ref());
+    let failed = said.iter().filter(|line| line.contains("not put back") || line.contains("could not")).count();
+    if undone || failed > 0 {
+        let undone = if undone { "a change was undone while putting back; " } else { "" };
+        return Err(format!("{undone}{failed} job(s) were not put back; the journal says why."));
     }
     Ok(())
 }
@@ -812,20 +848,25 @@ fn web_server(
 ) -> Result<actix_web::dev::Server, String> {
     let request_limit = limits.request_limit;
     let (shared, counted) = (wick.clone(), Arc::clone(&wick.steady));
-    let mut server = HttpServer::new(move || app(shared.clone(), request_limit))
-        .on_connect(move |io, extensions| {
-            slots.on_connect(io, extensions);
-            if !extensions.contains::<guard::Slot>() {
-                counted.closed_at_once();
-            }
-        })
-        .workers(limits.workers)
-        .max_connections(limits.most_connections)
-        .client_request_timeout(limits.request_timeout)
-        .client_disconnect_timeout(limits.disconnect_timeout)
-        .keep_alive(limits.keep_alive)
-        .shutdown_timeout(limits.stop_wait.as_secs())
-        .worker_max_blocking_threads(limits.blocking_threads);
+    let mut server = HttpServer::new(move || {
+        steady::watch_worker(&shared.steady);
+        app(shared.clone(), request_limit)
+    })
+    .on_connect(move |io, extensions| {
+        slots.on_connect(io, extensions);
+        if extensions.contains::<guard::Slot>() {
+            steady::on_connect(io, extensions, &counted);
+        } else {
+            counted.closed_at_once();
+        }
+    })
+    .workers(limits.workers)
+    .max_connections(limits.most_connections)
+    .client_request_timeout(limits.request_timeout)
+    .client_disconnect_timeout(limits.disconnect_timeout)
+    .keep_alive(limits.keep_alive)
+    .shutdown_timeout(limits.stop_wait.as_secs())
+    .worker_max_blocking_threads(limits.blocking_threads);
     for (address, listener) in listeners {
         let bound = match &tls {
             Some(config) => server.listen_rustls_0_23(listener, config.clone()),
@@ -1181,6 +1222,28 @@ mod tests {
         assert_eq!((later, again), (0, 0), "with every settings file in place, start-up asks the machine nothing");
         let listener = open_listeners(&["127.0.0.1:0".parse().unwrap_or_else(|e| panic!("{e}"))]).unwrap_or_else(|e| panic!("{e}"));
         assert!(listener[0].local_addr().is_ok(), "a listener is open before start_prepared runs");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// RUN-11: a power cut between a settings write and its rename leaves
+    /// `<file>.wick-new`; the next start removes it and says so.
+    #[test]
+    fn a_start_removes_half_written_files_and_journals_each() {
+        let folder = std::env::temp_dir().join(format!("wickd-half-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let state = folder.join("state");
+        std::fs::create_dir_all(&state).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(folder.join("time-server.json.wick-new"), "{\"way\":\"chr").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(state.join("pending-apply.json.wick-new"), "{").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(folder.join("notes.wick-new.txt"), "the owner's own").unwrap_or_else(|e| panic!("{e}"));
+        let config = Config::load(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let machine = Box::new(wick_router::simulated::Simulated::new());
+        let prepared = Prepared { settings: folder.clone(), state: state.clone(), mode: Mode::Observe, config, machine };
+        let life = start_prepared(prepared, For::Serving).map(|s| s.life).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!folder.join("time-server.json.wick-new").exists() && !state.join("pending-apply.json.wick-new").exists());
+        assert!(folder.join("notes.wick-new.txt").exists(), "only wickd's own half-written files");
+        let said = life.recent(50).join("\n");
+        assert!(said.contains("time-server.json.wick-new") && said.contains("pending-apply.json.wick-new"), "{said}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
