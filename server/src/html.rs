@@ -2183,7 +2183,6 @@ mod tests {
             "position:fixed",
             "inset:auto8pxcalc(8px+env(safe-area-inset-bottom))",
             "border-radius:var(--radius-sheet)",
-            "backdrop-filter:var(--bar-filter)",
             "var(--sheet-fill)",
         ] {
             assert!(sheet.contains(part), "{part} in {sheet}");
@@ -2730,6 +2729,17 @@ mod tests {
     fn the_sheets_segments_are_the_forms() {
         assert!(rules_for("form.prefs label").is_empty(), "a choice's words are not muted");
         assert!(rules_for("form.prefs > label").contains("color: var(--muted)"));
+    }
+
+    /// UX-36: glass only where something passes under it: the bars blur;
+    /// the rail (nothing passes under it) and the two sheets (86 % solid)
+    /// do not.
+    #[test]
+    fn only_a_layer_with_something_under_it_blurs() {
+        for idle in [".frame.simple > nav.menu.simple", "form.prefs[popover]", "nav.menu.simple[popover]"] {
+            assert!(!rules_for(idle).contains("backdrop-filter"), "{idle} has no blur: {}", rules_for(idle));
+        }
+        assert!(rules_for("nav.tools").contains("backdrop-filter: var(--bar-filter)"), "the tab bar keeps its glass");
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the

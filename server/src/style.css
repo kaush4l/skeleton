@@ -371,9 +371,8 @@ header.top::before { background: var(--bar-rim) }
     border: 1px solid var(--bar-edge);
     border-radius: var(--radius-card);
     corner-shape: var(--corner);
+    /* 86 % solid: a blur under it would change nothing to see (UX-36). */
     background: var(--bar-sheen), var(--sheet-fill);
-    -webkit-backdrop-filter: var(--bar-filter);
-    backdrop-filter: var(--bar-filter);
     box-shadow: var(--float-shadow);
     transform-origin: top right;
     opacity: 0;
@@ -740,8 +739,7 @@ nav.simple ul.after:empty { display: none }
       border-radius: var(--radius-sheet);
       corner-shape: var(--corner);
       background: var(--bar-sheen), var(--sheet-fill);
-      -webkit-backdrop-filter: var(--bar-filter);
-      backdrop-filter: var(--bar-filter);
+      /* 86 % solid: a blur under it would change nothing to see (UX-36). */
       box-shadow: var(--float-shadow);
       opacity: 0;
       translate: 0 24px;
@@ -1806,9 +1804,8 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     border: 1px solid var(--bar-edge);
     border-radius: var(--radius-card);
     corner-shape: var(--corner);
+    /* Nothing ever passes under the rail: no blur (UX-36). */
     background: var(--bar-sheen), var(--bar-fill);
-    -webkit-backdrop-filter: var(--bar-filter);
-    backdrop-filter: var(--bar-filter);
     box-shadow: var(--bar-shadow);
   }
   nav.tools .menu-tab { display: none }
