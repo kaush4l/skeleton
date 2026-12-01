@@ -8,8 +8,11 @@
 //!
 //! In plain words: a history is a line through the readings, oldest on the
 //! left, newest on the right, with two flat lines across: the usual value
-//! (p50, dashed) and the bad moments (p99, dotted). A reading that could
-//! not be taken is a small mark on the floor. Beside the picture the same
+//! (p50, dashed) and the bad moments (dotted): the p99 of a number where
+//! lower is better (an answer time), the p1 of one where higher is better
+//! (a signal, a link rate, a speed), whose bad moments are its low
+//! readings ([`Better`]). A reading that could not be taken is a small
+//! mark on the floor. Beside the picture the same
 //! numbers are written out, so the words say everything the picture shows
 //! and a screen reader reads them.
 //!
@@ -29,7 +32,7 @@
 
 use std::fmt::Write as _;
 
-use wick_core::history::{History, Summary};
+use wick_core::history::{Better, History, Summary};
 use wick_core::metric::Reading;
 use wick_router::monitoring::{drops, Event, Kind};
 
@@ -46,14 +49,16 @@ const LANE: f64 = 18.0;
 const THINNEST: f64 = 2.0;
 
 /// A history drawn from `from` to `until` (seconds since 1970), with its
-/// p50, p95 and p99 (over the readings in the window) written beside it.
-/// `title` names it ("internet, answer times"); `show` writes one value
-/// with its unit ([`Reading::Milliseconds`] for answer times).
-pub fn history_svg(history: &History, from: u64, until: u64, title: &str, show: &dyn Fn(u64) -> Reading) -> String {
+/// usual value and its bad end (over the readings in the window) written
+/// beside it: p50, p95, p99 and the highest when lower is `better`; p50,
+/// p5, p1 and the lowest when higher is. `title` names it ("internet,
+/// answer times"); `show` writes one value with its unit
+/// ([`Reading::Milliseconds`] for answer times).
+pub fn history_svg(history: &History, from: u64, until: u64, title: &str, better: Better, show: &dyn Fn(u64) -> Reading) -> String {
     let until = until.max(from + 1);
     let shown: Vec<_> = history.samples().filter(|s| s.at >= from && s.at <= until).collect();
     let summary = Summary::of(shown.iter().map(|s| s.value));
-    let words = numbers_in_words(&summary, show);
+    let words = numbers_in_words(&summary, better, show);
     let top = summary.highest.unwrap_or(1).max(1) as f64;
     let x = |at: u64| (at - from) as f64 / (until - from) as f64 * WIDTH;
     let y = |v: u64| HEIGHT - v as f64 / top * (HEIGHT - 4.0);
@@ -62,7 +67,7 @@ pub fn history_svg(history: &History, from: u64, until: u64, title: &str, show: 
         escape(title),
         escape(&words)
     );
-    for (class, value) in [("p50", summary.p50), ("p99", summary.p99)] {
+    for (class, value) in [("p50", summary.p50), ("tail", summary.tail(better).one_in_100)] {
         if let Some(v) = value {
             let _ = write!(svg, "<line class=\"{class}\" x1=\"0\" x2=\"{WIDTH}\" y1=\"{0:.1}\" y2=\"{0:.1}\"/>", y(v));
         }
@@ -93,10 +98,12 @@ pub fn history_svg(history: &History, from: u64, until: u64, title: &str, show: 
     format!("<figure class=\"history\">{svg}<figcaption><strong>{}</strong>: {}</figcaption></figure>", escape(title), escape(&words))
 }
 
-/// The numbers beside a history, plain words first: "usually 12 ms · 1 in
-/// 20 is 30 ms or more · 1 in 100 is 380 ms or more · highest 900 ms · 2
-/// missed of 360 (p50, p95, p99, max)".
-pub fn numbers_in_words(summary: &Summary, show: &dyn Fn(u64) -> Reading) -> String {
+/// The numbers beside a history, plain words first, the bad end by
+/// `better`: "usually 12 ms · 1 in 20 is 30 ms or more · 1 in 100 is 380
+/// ms or more · highest 900 ms · 2 missed of 360 (p50, p95, p99, max)", or
+/// "usually -63 dBm · 1 in 20 is -70 dBm or less · 1 in 100 is -80 dBm or
+/// less · lowest -82 dBm · 0 missed of 1440 (p50, p5, p1, min)".
+pub fn numbers_in_words(summary: &Summary, better: Better, show: &dyn Fn(u64) -> Reading) -> String {
     let text = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| show(v).text());
     let all = summary.read + summary.missed;
     if summary.read == 0 {
@@ -105,12 +112,17 @@ pub fn numbers_in_words(summary: &Summary, show: &dyn Fn(u64) -> Reading) -> Str
             n => format!("{n} missed of {n}: nothing could be read"),
         };
     }
+    let tail = summary.tail(better);
+    let (beyond, worst, terms) = match better {
+        Better::Lower => ("or more", "highest", "p50, p95, p99, max"),
+        Better::Higher => ("or less", "lowest", "p50, p5, p1, min"),
+    };
     format!(
-        "usually {} · 1 in 20 is {} or more · 1 in 100 is {} or more · highest {} · {} missed of {all} (p50, p95, p99, max)",
+        "usually {} · 1 in 20 is {} {beyond} · 1 in 100 is {} {beyond} · {worst} {} · {} missed of {all} ({terms})",
         text(summary.p50),
-        text(summary.p95),
-        text(summary.p99),
-        text(summary.highest),
+        text(tail.one_in_20),
+        text(tail.one_in_100),
+        text(tail.worst),
         summary.missed
     )
 }
@@ -195,9 +207,9 @@ mod tests {
     fn a_history_is_drawn_with_its_p50_p95_and_p99_written_beside_it() {
         let mut values = vec![Some(12); 98];
         values.extend([Some(380), Some(900), None]);
-        let html = history_svg(&history(&values), 1_000, 2_000, "internet, answer times", &Reading::Milliseconds);
+        let html = history_svg(&history(&values), 1_000, 2_000, "internet, answer times", Better::Lower, &Reading::Milliseconds);
         assert!(html.contains("usually 12 ms · 1 in 20 is 12 ms or more · 1 in 100 is 380 ms or more · highest 900 ms · 1 missed of 101"));
-        assert!(html.contains("<line class=\"p50\"") && html.contains("<line class=\"p99\""));
+        assert!(html.contains("<line class=\"p50\"") && html.contains("<line class=\"tail\""));
         assert_eq!(html.matches("<polyline").count(), 1, "the miss is the last reading: one line");
         assert!(html.contains("<rect class=\"missed\""));
         assert!(!html.contains("style=\"") && !html.contains("<script") && !html.contains("stroke=\"#"), "theme classes only");
@@ -205,10 +217,27 @@ mod tests {
 
     #[test]
     fn a_miss_in_the_middle_breaks_the_line_and_names_are_escaped() {
-        let html = history_svg(&history(&[Some(1), None, Some(2)]), 0, 2_000, "<b>x</b>", &Reading::Count);
+        let html = history_svg(&history(&[Some(1), None, Some(2)]), 0, 2_000, "<b>x</b>", Better::Lower, &Reading::Count);
         assert_eq!(html.matches("<polyline").count(), 2);
         assert!(!html.contains("<b>") && html.contains("&lt;b&gt;"));
-        assert!(history_svg(&History::new(3), 0, 10, "empty", &Reading::Count).contains("nothing read yet"));
+        assert!(history_svg(&History::new(3), 0, 10, "empty", Better::Lower, &Reading::Count).contains("nothing read yet"));
+    }
+
+    #[test]
+    fn a_higher_is_better_history_shows_its_low_tail() {
+        // A signal kept as decibels above -100 dBm: 37 is -63 dBm, 20 is -80.
+        let mut values = vec![Some(37); 99];
+        values.push(Some(20));
+        let dbm = |v: u64| Reading::Dbm(i32::try_from(v).unwrap_or(0) - 100);
+        let html = history_svg(&history(&values), 1_000, 2_000, "signal", Better::Higher, &dbm);
+        assert!(
+            html.contains("usually -63 dBm · 1 in 20 is -63 dBm or less · 1 in 100 is -80 dBm or less · lowest -80 dBm · 0 missed of 100 (p50, p5, p1, min)"),
+            "{html}"
+        );
+        assert!(!html.contains("or more") && !html.contains("highest"));
+        let tail_at =
+            |svg: &str| svg.split("<line class=\"tail\"").nth(1).and_then(|l| l.split("y1=\"").nth(1)).map(|y| y[..4].to_string());
+        assert_eq!(tail_at(&html), Some("29.7".into()), "the tail line sits at the low reading (-80 dBm: 60 - 20 / 37 x 56), not the top");
     }
 
     #[test]

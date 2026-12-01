@@ -763,6 +763,8 @@ pub struct Number {
     /// Its plain name ("Signal from the network").
     pub plain: String,
     pub unit: drops::Unit,
+    /// Which way it is good, from its [`drops::WATCHED`] row.
+    pub better: wick_core::history::Better,
     /// `None`: the job could not read it then.
     pub history: History,
     kept: usize,
@@ -897,6 +899,7 @@ impl Monitor {
                         id: metric.id.clone(),
                         plain: metric.plain.clone(),
                         unit,
+                        better: watched.better,
                         history: History::new(kept),
                         kept,
                     });

@@ -1155,7 +1155,8 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
 .readings .received-text { color: var(--received) }
 
 /* The monitor's pictures (server/src/pictures.rs): a history with its
-   p50 (dashed) and p99 (dotted) lines, misses on the floor; the drops
+   p50 (dashed) and bad-tail (dotted: p99, or p1 where higher is better)
+   lines, misses on the floor; the drops
    timeline, lane names and time marks in HTML beside it. */
 figure.history { margin: 0 }
 figure.history figcaption { font-size: var(--small); color: var(--muted) }
@@ -1163,7 +1164,7 @@ svg.history { display: block; width: 100%; overflow: visible }
 svg.history .frame-line, svg.timeline .lane { stroke: var(--hairline); fill: none }
 svg.history .reading { stroke: var(--accent); stroke-linejoin: round; stroke-linecap: round }
 svg.history .p50 { stroke: var(--muted); stroke-dasharray: 6 3 }
-svg.history .p99 { stroke: var(--warning); stroke-dasharray: 2 3 }
+svg.history .tail { stroke: var(--warning); stroke-dasharray: 2 3 }
 svg.history .missed { fill: var(--problem) }
 div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; font-size: var(--small); color: var(--muted) }
 div.timeline ul.lanes { list-style: none; margin: 0; padding: 0 }
