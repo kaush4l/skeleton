@@ -49,7 +49,8 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 
 use super::nm_bridge::{self, NmBridge, Own};
 use super::{HomeNetwork, Seen, Settings};
-use crate::programs::{self, nmcli};
+use crate::networks;
+use crate::programs;
 
 /// NetworkManager's IPv4 method for a plain routed bridge.
 pub const MANUAL: &str = "manual";
@@ -157,8 +158,9 @@ impl Way<HomeNetwork> for Routed {
 fn leaving_problems(own: &Own, seen: &Seen) -> Vec<Problem> {
     let bridge = seen.bridge.clone().unwrap_or_default();
     let mut problems = Vec::new();
-    if own.profile() != nmcli::HOME_PROFILE {
-        problems.push(Problem::general(format!("Only the home profile wick makes ({}) leaves shared mode this way.", nmcli::HOME_PROFILE)));
+    if own.profile() != networks::MAIN.profile {
+        problems
+            .push(Problem::general(format!("Only the home profile wick makes ({}) leaves shared mode this way.", networks::MAIN.profile)));
     }
     if seen.own_pool_runs != Some(true) {
         problems.push(Problem::general(format!(
@@ -205,7 +207,7 @@ mod tests {
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
-    use crate::programs::{dnsmasq, nft};
+    use crate::programs::{dnsmasq, nft, nmcli};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 

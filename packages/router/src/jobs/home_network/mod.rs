@@ -68,6 +68,7 @@ use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node
 
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::{Cidr, IfName};
+use crate::networks;
 use crate::programs::nmcli;
 
 pub const ABOUT: wick_core::About = wick_core::About {
@@ -689,7 +690,7 @@ fn check_vlans(s: &Settings, seen: &Seen) -> Vec<Problem> {
     if i64::try_from(s.vlans.len()).unwrap_or(i64::MAX) > most {
         problems.push(problem(format!("At most {most} VLAN ports (the parameter Most VLAN ports).")));
     }
-    let main_bridge = seen.bridge.clone().unwrap_or_else(|| nmcli::HOME_BRIDGE.to_string());
+    let main_bridge = seen.bridge.clone().unwrap_or_else(|| networks::MAIN.bridge.to_string());
     for (index, vlan) in s.vlans.iter().enumerate() {
         if s.vlans[..index].iter().any(|v| v.id == vlan.id) {
             problems.push(problem(format!(
@@ -943,7 +944,7 @@ fn leaving_card(seen: &Seen) -> Node<Action> {
         Some(false) => Node::badge("to do", Status::Neutral),
         None => Node::badge("not known", Status::Warning),
     };
-    let bridge = seen.bridge.clone().unwrap_or_else(|| nmcli::HOME_BRIDGE.to_string());
+    let bridge = seen.bridge.clone().unwrap_or_else(|| networks::MAIN.bridge.to_string());
     let routed = seen.method.as_deref() == Some(routed::MANUAL);
     let mut card = vec![Node::anchor("leave-shared-mode"), Node::heading("Out of NetworkManager's shared mode")];
     if routed {
