@@ -28,6 +28,9 @@
 //! - [`clock`]: a time of day and days of the week, for every timed job.
 //! - [`address_plan`]: which address blocks the router already uses, and
 //!   the one overlap check every job calls before it claims another.
+//! - [`networks`]: the inside networks as read from the machine, the
+//!   same for every job: their names, the other networks, what restarts
+//!   with each.
 //! - [`board`]: what machine this is and the parts it was built with
 //!   (radios and antennas, cable ports, lights, heat sensors), for every
 //!   page and plan that must know the board's limits.
@@ -52,6 +55,7 @@ pub mod linux;
 pub mod machine;
 pub mod monitoring;
 pub mod net;
+pub mod networks;
 pub mod no_links;
 pub mod probe;
 pub mod programs;

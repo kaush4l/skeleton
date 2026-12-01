@@ -83,7 +83,7 @@ pub const TAILSCALE_INTERFACE: &str = "tailscale0";
 const LOOPBACK: &[&str] = &["127.0.0.0/8", "::1/128"];
 
 /// The home network's interface when `wickd.json` names none.
-pub const DEFAULT_HOME: &str = "br-wick";
+pub const DEFAULT_HOME: &str = crate::networks::MAIN.bridge;
 
 /// How many characters of a token name the forms take.
 pub const TOKEN_NAME_MOST: usize = 32;
@@ -682,7 +682,7 @@ pub fn account_page(account: &Account) -> Node<Action> {
     });
     password.push(Node::anchor("sessions"));
     password.push(Node::muted(format!(
-        "Before a high-impact change runs from a page, wickd asks for the password again unless you logged in within {} minutes (reauth_window_minutes in wickd.json).",
+        "Before a high-impact change runs from a page, wickd asks for the password again unless you logged in within {0} minutes (to change it, set \"tuning\": {{\"reauth_window_minutes\": {0}}} in wickd.json).",
         account.fresh_minutes
     )));
     let listening = account.listening.iter().map(|(at, why)| vec![Node::code(at.clone()), Node::muted(why.clone())]).collect();

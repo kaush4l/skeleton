@@ -67,8 +67,8 @@ pub const ABOUT: wick_core::About = wick_core::About {
 };
 
 /// The guest bridge's name when the settings name none (named once, in
-/// `programs/hostapd.rs`, for the three jobs that use it).
-pub const DEFAULT_BRIDGE: &str = crate::programs::hostapd::GUEST_BRIDGE;
+/// the networks module, for the three jobs that use it).
+pub const DEFAULT_BRIDGE: &str = crate::networks::GUEST.bridge;
 
 /// The router's address on the guest network when the settings name none
 /// (proposed in docs/parity.md, guest-network; next to the board's home

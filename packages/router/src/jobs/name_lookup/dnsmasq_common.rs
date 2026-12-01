@@ -29,14 +29,52 @@
 
 use std::net::IpAddr;
 
+use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Step};
 
 use super::{forced, DomainServer, LocalName, Seen, Server, Settings, CHECK_COPY, DROP_IN, HOME_ARPA, HOSTS_FILE, NAMES_REMEMBERED};
 use crate::net::{DomainName, HostName};
-use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
+use crate::networks::{self, OtherNetwork};
+use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::dnsmasq_build::{self, Build};
 use crate::programs::nft::{self, TableState};
-use crate::programs::{hostname, ip, resolvectl, timedatectl};
+use crate::programs::{hostapd, hostname, ip, nmcli, resolvectl, timedatectl};
+
+/// What every dnsmasq way of this job changes after its own drop-in line:
+/// wick's folders and the drop-in, the bridge and its access points brought
+/// up again, the pool's own dnsmasq, and forced DNS (ARCH-18: named once).
+pub const DNSMASQ_CHANGES: &[Change] = &[
+    dnsmasq::MAKE_HOSTS_DIR,
+    dnsmasq::MAKE_DHCP_HOSTS_DIR,
+    dnsmasq::WRITE_DROP_IN,
+    nmcli::BRING_UP,
+    hostapd::RESTART,
+    dnsmasq::RESTART_POOL_UNIT,
+    forced::WRITE_CHECK,
+    forced::CHECK,
+    forced::WRITE_TABLE,
+    forced::LOAD,
+    forced::REMOVE,
+];
+
+/// A dnsmasq way's own setting: the home network's NetworkManager profile.
+/// Kept in `name-lookup.json` under `way_settings`; empty means `wick-lan`.
+/// Both ways have it (ARCH-18: named once).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    pub profile: String,
+}
+
+impl Own {
+    pub fn profile(&self) -> &str {
+        if self.profile.is_empty() {
+            dnsmasq::DEFAULT_PROFILE
+        } else {
+            &self.profile
+        }
+    }
+}
 
 /// The root zone's trust anchors (key tag, and the SHA-256 digest of the
 /// key; algorithm 8, RSA/SHA-256, digest type 2), as IANA publishes them in
@@ -235,7 +273,7 @@ impl DnsmasqFacts {
     /// The inside bridges forced DNS covers: none when the home bridge
     /// could not be read.
     pub fn inside_bridges(&self) -> Vec<String> {
-        self.home.bridge.as_deref().map(|home| forced::inside_bridges(home, &self.others)).unwrap_or_default()
+        self.home.bridge.as_deref().map(|home| networks::inside_bridges(home, &self.others)).unwrap_or_default()
     }
 }
 
@@ -253,7 +291,7 @@ pub fn dnsmasq_looks(profile: &str) -> Vec<Look> {
         dnsmasq_build::version(),
         timedatectl::show(),
         Look::file(TIME_FILE),
-        dnsmasq::other_networks_look(),
+        networks::other_networks_look(),
     ]);
     looks.extend(nft::table_looks(&forced::TABLE));
     looks
@@ -286,7 +324,7 @@ pub fn see_dnsmasq(answers: &Answers, profile: &str) -> (Seen, DnsmasqFacts) {
     let build = answers.text(&dnsmasq_build::version()).and_then(|text| dnsmasq_build::parse_version(text).ok());
     let clock_set = answers.text(&timedatectl::show()).and_then(|text| timedatectl::parse_show(text).ok()).map(|c| c.is_set());
     let time_file = answers.text(&Look::file(TIME_FILE)).map(String::from);
-    let (others, others_unread) = match dnsmasq::see_other_networks(answers) {
+    let (others, others_unread) = match networks::see_other_networks(answers) {
         Ok(others) => (others, None),
         Err(why) => {
             seen.notes.push(why.clone());
@@ -432,7 +470,7 @@ pub fn dnsmasq_steps(new: &Settings, upstream: &[String], facts: &DnsmasqFacts) 
     // reads the file.
     let folders_needed = !facts.home.ready() && (hosts_changes || !new.local_names.is_empty());
     if drop_in_changes || folders_needed {
-        let networks = dnsmasq::networks_words(&facts.others);
+        let networks = networks::networks_words(&facts.others);
         let mut step = Step::new(format!("Check and write the name server's settings, then restart {networks} ({})", facts.home.profile))
             .run(Command::write_file(CHECK_COPY, drop_in.clone()))
             .run(Command::program("dnsmasq", &["--test", &format!("--conf-file={CHECK_COPY}")]));
@@ -442,7 +480,7 @@ pub fn dnsmasq_steps(new: &Settings, upstream: &[String], facts: &DnsmasqFacts) 
             }
         }
         step = step.run(Command::write_file(DROP_IN, drop_in));
-        let restarts = dnsmasq::restart_every_network(&facts.home, &facts.others);
+        let restarts = networks::restart_every_network(&facts.home, &facts.others);
         for command in &restarts {
             step = step.run(command.clone());
         }
@@ -451,7 +489,7 @@ pub fn dnsmasq_steps(new: &Settings, upstream: &[String], facts: &DnsmasqFacts) 
         }
         steps.push(step.notice(format!(
             "{} so every network's name server reads the new settings: every device on it drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin its bridge. Names are not answered for those seconds.",
-            dnsmasq::restart_sentence(&facts.others),
+            networks::restart_sentence(&facts.others),
         )));
     }
     steps

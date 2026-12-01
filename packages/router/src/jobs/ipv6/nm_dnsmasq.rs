@@ -76,10 +76,11 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{Dhcpv6, Ipv6, LocalPrefix, Seen, Settings, ADDRESS_LIFETIME, ANNOUNCE_EVERY, SITE_PREFIX};
 use crate::address_plan::{self, Prefix};
 use crate::net::Cidr;
+use crate::networks;
 use crate::programs::{dnsmasq, hostapd, ip, iw, nft, nmcli, od};
 
 /// The profile the board's home network uses, when the settings name none.
-const DEFAULT_PROFILE: &str = "wick-lan";
+const DEFAULT_PROFILE: &str = networks::MAIN.profile;
 
 /// The announcement settings NetworkManager's dnsmasq reads at start
 /// (named in `programs/dnsmasq.rs`, where the home network job reads it
@@ -113,7 +114,7 @@ pub const WAY: WayAbout = WayAbout {
         od::READ_RANDOM,
         Allow::File { path: DROP_IN },
         nft::READ_RULESET,
-        dnsmasq::READ_NETWORK_LIST,
+        networks::READ_NETWORK_LIST,
     ],
     changes: &[
         Change::low(Allow::File { path: CHECK_COPY }, "writes a copy of the announcement settings for dnsmasq to check; nothing uses it"),
@@ -174,7 +175,7 @@ pub struct Facts {
     pub pool_runs: bool,
     /// The other shared networks: turning IPv6 off brings them up again
     /// too, so a dnsmasq the old drop-in stopped starts again.
-    pub others: Vec<dnsmasq::OtherNetwork>,
+    pub others: Vec<networks::OtherNetwork>,
 }
 
 /// The profile's IPv6 fields as read and checked, so undo puts them back
@@ -290,7 +291,7 @@ impl Way<Ipv6> for NmDnsmasq {
             iw::devices(),
             Look::file(DROP_IN),
             nft::ruleset(),
-            dnsmasq::other_networks_look(),
+            networks::other_networks_look(),
         ];
         if settings.local_prefix.is_none() {
             looks.push(od::random());
@@ -344,8 +345,8 @@ impl Way<Ipv6> for NmDnsmasq {
             answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok()).map(|r| crate::firewall::guards_inbound(&r));
         let named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
         seen.claims = address_plan::seen_claims(&interfaces, &named);
-        facts.pool_runs = seen.bridge.as_deref() == Some(nmcli::HOME_BRIDGE) && dnsmasq::pool_runs(answers, own.profile());
-        seen.other_networks = match dnsmasq::see_other_networks(answers) {
+        facts.pool_runs = seen.bridge.as_deref() == Some(networks::MAIN.bridge) && dnsmasq::pool_runs(answers, own.profile());
+        seen.other_networks = match networks::see_other_networks(answers) {
             Ok(others) => {
                 facts.others = others.into_iter().filter(|o| Some(&o.bridge) != seen.bridge.as_ref()).collect();
                 Some(facts.others.iter().map(|o| o.bridge.clone()).collect())
@@ -443,7 +444,7 @@ impl Way<Ipv6> for NmDnsmasq {
             ..dnsmasq::SharedHome::default()
         };
         let others = if new.enabled { &[][..] } else { facts.others.as_slice() };
-        let restarts = dnsmasq::restart_networks(Some(&home), others);
+        let restarts = networks::restart_networks(Some(&home), others);
         let step = if new.enabled {
             let Some(router) = new.local_prefix.and_then(|p| p.router()) else { return Plan::empty() };
             let text = announcement(bridge, new);
@@ -480,7 +481,7 @@ impl Way<Ipv6> for NmDnsmasq {
             Step::new("Stop announcing IPv6 on the home network and take the bridge's IPv6 address away")
                 .run(Command::remove_file(DROP_IN))
                 .run(modify("disabled", &[], &(Vec::new(), false)))
-                .notice(format!("{}: every device on it drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.", dnsmasq::restart_sentence(others)))
+                .notice(format!("{}: every device on it drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.", networks::restart_sentence(others)))
         };
         let mut step = step;
         for command in &restarts {

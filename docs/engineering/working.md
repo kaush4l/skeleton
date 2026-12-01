@@ -153,7 +153,8 @@ handler runs:
 1. **The connection opens.** `Slots::on_connect` (`server/src/guard.rs`) finds the peer's
    address, `Slots::take` checks `Peers::allows` (loopback, the home networks wickd listens
    on, Tailscale when wickd listens there) and the address's free slots
-   (`connections_per_address`). Otherwise the socket is shut at once (`close_now`). The
+   (`connections_per_address`), and once all but `connections_kept_free` of
+   `most_connections` are open, gives an address that already holds one no more (BB-14). Otherwise the socket is shut at once (`close_now`). The
    `Slot` is put in the connection's extensions; when the connection ends, the `Slot` is
    dropped and `Drop for Slot` gives the place back.
 2. **TLS** (when on): rustls with the graviola provider, TLS 1.3 and 1.2 only.

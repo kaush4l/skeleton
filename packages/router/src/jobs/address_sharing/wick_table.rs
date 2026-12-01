@@ -124,8 +124,12 @@ impl Way<AddressSharing> for WickTable {
     }
 
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, ()) {
-        let home: Vec<IfName> =
-            seen.networks_now.iter().filter(|(_, dev)| dev == "br-wick").filter_map(|(_, dev)| IfName::parse(dev).ok()).collect();
+        let home: Vec<IfName> = seen
+            .networks_now
+            .iter()
+            .filter(|(_, dev)| dev == crate::networks::MAIN.bridge)
+            .filter_map(|(_, dev)| IfName::parse(dev).ok())
+            .collect();
         (Settings { share: facts.running(), networks: home, fix_packet_size: true, ..Settings::default() }, ())
     }
 

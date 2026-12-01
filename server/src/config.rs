@@ -175,6 +175,16 @@ pub const CONNECTIONS_PER_ADDRESS: Parameter = Parameter {
     max: 256,
 };
 
+pub const CONNECTIONS_KEPT_FREE: Parameter = Parameter {
+    key: "connections_kept_free",
+    label: "Connections kept for newcomers",
+    help: "The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages.",
+    unit: "connections",
+    default: 4,
+    min: 1,
+    max: 64,
+};
+
 pub const REQUEST_TIMEOUT: Parameter = Parameter {
     key: "request_timeout_seconds",
     label: "Time to send a request",
@@ -264,6 +274,33 @@ pub const LOOK_CACHE: Parameter = Parameter {
     min: 0,
     max: 60,
 };
+
+pub const ANSWERS_KEPT_MOST: Parameter = Parameter {
+    key: "answers_kept_most_kib",
+    label: "Keep what the machine said up to",
+    help: "What wickd keeps of the machine's answers, one per question, for the pages to reuse. Past it the oldest are let go first.",
+    unit: "KiB",
+    default: 2048,
+    min: 64,
+    max: 65_536,
+};
+
+pub const SURVEY_KEPT: Parameter = Parameter {
+    key: "survey_kept_minutes",
+    label: "Show the last survey for",
+    help: "How long a page still shows the networks a radio's last survey heard, after the kernel has forgotten them. 0 shows only what the kernel still knows.",
+    unit: "minutes",
+    default: 5,
+    min: 0,
+    max: 30,
+};
+
+// The lifecycle's own defaults (`lifecycle/said.rs`, which its tests use)
+// are these parameters' defaults: checked when wickd is built.
+const _: () = assert!(
+    ANSWERS_KEPT_MOST.default * 1024 == crate::lifecycle::ANSWERS_KEPT_MOST as i64
+        && SURVEY_KEPT.default * 60 == crate::lifecycle::SURVEY_KEPT.as_secs() as i64
+);
 
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
@@ -360,12 +397,15 @@ pub const PARAMETERS: &[Parameter] = &[
     AGENT_PAUSE,
     MOST_CONNECTIONS,
     CONNECTIONS_PER_ADDRESS,
+    CONNECTIONS_KEPT_FREE,
     REQUEST_TIMEOUT,
     BODY_TIMEOUT,
     DISCONNECT_TIMEOUT,
     KEEP_ALIVE,
     WORKERS,
     LOOK_CACHE,
+    ANSWERS_KEPT_MOST,
+    SURVEY_KEPT,
     JOURNAL_MOST,
     JOURNAL_KEPT,
     JOURNAL_KEEP_DAYS,
@@ -383,6 +423,13 @@ pub const PARAMETERS: &[Parameter] = &[
     AUTO_CHECK_SPACING,
     crate::steady::ANSWER_SEND,
 ];
+
+/// Where a tuning value is set, as a page tells the owner: the key under
+/// `"tuning"`, with its value, so the words can be copied into wickd.json
+/// as they are (UI-25: a key put at the top stops wickd from starting).
+pub fn tuning_advice(parameter: &Parameter, value: i64) -> String {
+    format!("\"tuning\": {{\"{}\": {value}}}", parameter.key)
+}
 
 /// Observe (look and plan only) or apply (plans may run).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -655,6 +702,22 @@ mod tests {
     fn no_file_means_defaults_and_no_password() {
         let config = Config::load(&folder("none"));
         assert!(config.as_ref().is_ok_and(|c| c.admin_password_hash.is_none() && c.mode == Mode::Observe));
+    }
+
+    /// UI-25: the words a page says when the tokens are full name the place
+    /// in wickd.json; written there as they say, wickd starts with them.
+    #[test]
+    fn the_tokens_full_advice_can_be_followed_and_wickd_starts() {
+        let dir = folder("advice");
+        let says = crate::account::tokens_full(12);
+        // The advice: from the first quoted key to " in wickd.json".
+        let advice = says.find('"').and_then(|at| says[at..].split_once(" in wickd.json")).map(|(advice, _)| advice);
+        let advice = advice.unwrap_or_default();
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        assert!(write_private(&dir.join("wickd.json"), &format!("{{{advice}}}")).is_ok());
+        let loaded = Config::load(&dir);
+        assert!(loaded.as_ref().is_ok_and(|c| c.get(&MOST_TOKENS) == 12), "{says}: {:?}", loaded.err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

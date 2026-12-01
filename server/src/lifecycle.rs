@@ -73,10 +73,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use wick_core::plan::HIDDEN;
 use wick_core::screen::{changed_fields, file_changes_hiding, job_screen, not_built_screen, proposal_screen, Changed, FileChange};
 use wick_core::{
-    About, Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal,
-    Stage, Status, UndoReason,
+    About, Action, AfterKeep, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
+    Status, UndoReason,
 };
 use wick_router::applier::{self, Applied, Pending, Recovery, UndoReport};
 use wick_router::files::{read_own, write_private};
@@ -90,9 +91,12 @@ use crate::schedule::{self, Approval};
 use crate::secrets;
 
 mod endings;
+mod said;
 #[cfg(test)]
 use endings::ENDINGS_KEPT;
 pub use endings::{Dropped, Ended, How, LastUndo, UndoCause, UNKNOWN_PLAN};
+use said::HANDED_LOOK_WAIT;
+pub use said::{Asking, Fresh, LookOrder, Looked, Said, ANSWERS_KEPT_MOST, SURVEY_KEPT};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -112,6 +116,14 @@ const PLAN_ID_HEX: usize = 32;
 
 /// How much of an unknown job id a refusal repeats.
 const LONGEST_ECHO: usize = 40;
+
+/// The row of "What changes" that says why a file's line shows "(hidden)"
+/// (K-11): what is hidden, and that it is never shown.
+const HIDDEN_WHY: (&str, &str, &str) = (
+    "Why a line says (hidden)",
+    "a secret, or an old value in a file that holds a secret (a dropped line might have been one)",
+    "never shown: not here, not in the steps, not in the journal",
+);
 
 /// An agent token's name, kept in a small fixed box so an [`Actor`] stays a
 /// plain value that is copied, never shared. Token names are at most
@@ -197,6 +209,8 @@ pub struct Rules {
     /// firewall guards this router, so high-impact plans need not wait for
     /// wick's gatekeeper.
     pub without_wicks_firewall: bool,
+    pub answers_kept_most: usize,
+    pub survey_kept: Duration,
 }
 
 /// A plan that was shown and may be applied.
@@ -243,13 +257,14 @@ pub enum Outcome {
     WaitingForOwner,
 }
 
-/// A look kept for reuse: when, what was read, and whether it was handed in
-/// by a look outside the lock and not used yet (the next look takes it
-/// whatever its age, so a page drawn right after its look never looks
-/// twice).
+/// A job's look kept for reuse: when its oldest answer was read, which
+/// answers it used, and whether it was handed in by a look outside the
+/// lock and not used yet (the next look takes it whatever its age, so a
+/// page drawn right after its look never looks twice).
 struct Cached {
     when: Duration,
-    /// Shared with every page drawn from it, never copied (research RQ-H4).
+    /// Shared with every page drawn from it, never copied (research RQ-H4);
+    /// each answer is the one [`Said`] keeps for its question (P-24).
     answers: Arc<Answers>,
     handed: bool,
     /// The first card of the job's page drawn from this look, kept with it
@@ -257,50 +272,18 @@ struct Cached {
     first_card: Option<Node<Action>>,
 }
 
-/// How long a look handed in by [`Lifecycle::take_look`] waits for the page
-/// that ordered it, whatever `look_cache_seconds` says; after that the tick
-/// lets it go (research RQ-H4). The page takes it at once, so this only
-/// bounds a look nobody came back for.
-const HANDED_LOOK_WAIT: Duration = Duration::from_secs(30);
-
-/// A look to run without holding the lifecycle: a copy of one job, with
-/// the same settings and the same ways available, and the machine.
-pub struct LookOrder {
-    copy: Concept,
-    machine: Arc<dyn Machine>,
-    /// Which forgetting of looks it was ordered after ([`Lifecycle::forget_looks`]).
-    generation: u64,
-}
-
-/// What a look outside the lock read: the answers, and the settings they
-/// were read with (so answers read for older settings are never used).
-pub struct Looked {
-    job: String,
-    settings: String,
-    answers: Answers,
-    generation: u64,
-}
-
-impl LookOrder {
-    /// Run the look. This may take as long as the job's commands take; no
-    /// lock is held.
-    pub fn run(mut self) -> Looked {
-        let machine = self.machine;
-        let answers = self.copy.look(&mut |way, look| machine.look(way, look));
-        Looked { job: self.copy.about().id.to_string(), settings: self.copy.settings(), answers, generation: self.generation }
-    }
-}
-
 pub struct Lifecycle {
     machine: Arc<dyn Machine>,
     concepts: Vec<Concept>,
     layouts: Vec<Layout>,
     looked: BTreeMap<String, Cached>,
-    /// How many times every look was forgotten (after each change): a look
-    /// ordered before the latest forgetting read the machine as it was
-    /// before that change, so [`Lifecycle::take_look`] drops it (research
-    /// RQ-M2). The settings alone cannot tell: they change only on Keep.
-    looks_forgotten: u64,
+    /// What the machine said, once per question, shared by every job's look
+    /// (P-24). It counts how many times everything was forgotten (after
+    /// each change): a look ordered before the latest forgetting read the
+    /// machine as it was before that change, so [`Lifecycle::take_look`]
+    /// drops it (research RQ-M2). The settings alone cannot tell: they
+    /// change only on Keep.
+    said: Arc<Said>,
     journal: Journal,
     pending: Pending,
     keeper: Keeper,
@@ -407,7 +390,7 @@ impl Lifecycle {
             concepts: registry::built(),
             layouts,
             looked: BTreeMap::new(),
-            looks_forgotten: 0,
+            said: Arc::new(Said::new(rules.answers_kept_most).keeping_surveys(rules.survey_kept)),
             journal,
             pending,
             keeper,
@@ -697,11 +680,38 @@ impl Lifecycle {
                 return Some(Arc::clone(&cached.answers));
             }
         }
-        let machine = self.machine.as_ref();
+        let asking = self.said.asking(now, Fresh::Within(self.rules.look_cache));
+        self.look_as(id, asking)
+    }
+
+    /// Look at one job now, on these terms: each question is answered by
+    /// what the machine said lately when that is fresh enough, else asked.
+    fn look_as(&mut self, id: &str, asking: Asking) -> Option<Arc<Answers>> {
+        self.adopt_now(id);
+        let (machine, said) = (self.machine.as_ref(), &self.said);
         let concept = self.concepts.iter_mut().find(|c| c.about().id == id)?;
-        let answers = Arc::new(concept.look(&mut |way, look| machine.look(way, look)));
-        self.looked.insert(id.to_string(), Cached { when: now, answers: Arc::clone(&answers), handed: false, first_card: None });
+        let job = concept.about().id;
+        let mut when = asking.now;
+        let answers = Arc::new(concept.look_shared(&mut |way, look| {
+            let (answer, read) = said.ask(machine, way, look, job, asking);
+            when = when.min(read);
+            answer
+        }));
+        self.looked.insert(id.to_string(), Cached { when, answers: Arc::clone(&answers), handed: false, first_card: None });
         Some(answers)
+    }
+
+    /// What the machine said, with a page's terms for how fresh an answer
+    /// must be: for reads made after the lifecycle is let go (the glance).
+    pub fn said_for_a_page(&self, now: Duration) -> (Arc<Said>, Asking) {
+        (Arc::clone(&self.said), self.said.asking(now, Fresh::Within(self.rules.look_cache)))
+    }
+
+    /// What the machine said, once per question, for the state view: read
+    /// under its own lock, never the lifecycle's.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the state view (ST-4) reads it"))]
+    pub fn said(&self) -> Arc<Said> {
+        Arc::clone(&self.said)
     }
 
     /// A look to run without holding the lifecycle (docs/judging WB2-07),
@@ -721,26 +731,28 @@ impl Lifecycle {
         let mut copy = registry::one(id)?;
         copy.probe(&|thing| !missing.contains(thing));
         copy.load(&concept.settings()).ok()?;
-        Some(LookOrder { copy, machine: Arc::clone(&self.machine), generation: self.looks_forgotten })
+        let asking = self.said.asking(now, Fresh::Within(self.rules.look_cache));
+        Some(LookOrder { copy, machine: Arc::clone(&self.machine), said: Arc::clone(&self.said), asking })
     }
 
-    /// Give a look made outside the lock back to its job. The job reads the
-    /// recorded answers (nothing runs on the machine), and the next
-    /// [`Lifecycle::look`] of this job uses them. Answers read for settings
+    /// Give a look made outside the lock back to its job: the copy that
+    /// looked takes the job's place, with what it saw, so nothing is read
+    /// or worked out again under the lock, and the next
+    /// [`Lifecycle::look`] of this job uses it. A look made with settings
     /// that changed in the meantime, or ordered before a change was
-    /// applied, kept or undone, are dropped.
+    /// applied, kept or undone, is dropped.
     pub fn take_look(&mut self, looked: Looked, now: Duration) {
-        if looked.generation != self.looks_forgotten {
+        if looked.generation != self.said.generation() {
             return;
         }
-        let Some(concept) = self.concepts.iter_mut().find(|c| c.about().id == looked.job) else { return };
-        if concept.settings() != looked.settings {
+        let job = looked.copy.about().id;
+        let Some(concept) = self.concepts.iter_mut().find(|c| c.about().id == job) else { return };
+        if concept.settings() != looked.copy.settings() {
             return;
         }
-        let recorded = &looked.answers;
-        let not_asked = || Answer::Failed("This question was not asked in the look just made; look again.".into());
-        let answers = concept.look(&mut |_, look| recorded.get(look).cloned().unwrap_or_else(not_asked));
-        self.looked.insert(looked.job, Cached { when: now, answers: Arc::new(answers), handed: true, first_card: None });
+        *concept = looked.copy;
+        let when = looked.when.min(now);
+        self.looked.insert(job.to_string(), Cached { when, answers: Arc::new(looked.answers), handed: true, first_card: None });
     }
 
     /// A job's page (after a fresh look), or the honest page of a planned
@@ -768,11 +780,15 @@ impl Lifecycle {
             return Err(format!("There is no built job called \"{}\".", id.chars().take(LONGEST_ECHO).collect::<String>()));
         }
         // A plan is made against a fresh look: one handed in just now by a
-        // look outside the lock, or one made here.
-        if !self.looked.get(id).is_some_and(|c| c.handed) {
-            self.looked.remove(id);
+        // look outside the lock, or one made here, in a round of its own:
+        // no answer read before this plan is used, and a question the
+        // plan's jobs share is asked once.
+        let fresh = self.said.asking(now, Fresh::Round(self.said.round()));
+        if self.looked.get(id).is_some_and(|c| c.handed) {
+            self.look(id, now);
+        } else {
+            self.look_as(id, fresh);
         }
-        self.look(id, now);
         let proposal = self.concept(id).map(|c| c.propose(typed)).ok_or("The job disappeared.")?;
         let plan_id = format!("p-{}", secrets::token()?.get(..PLAN_ID_HEX).unwrap_or_default());
         let note = if proposal.is_ready() {
@@ -784,10 +800,11 @@ impl Lifecycle {
         // the oldest journal file (and its changes) out early (RUN-1).
         let _ = self.journal.note_as(wick_router::journal::Kind::Talk, &plan_id, &note);
         let approvals = if self.after_keep(id) == AfterKeep::StoreTimetableApprovals && proposal.is_ready() {
-            // Each line's job is looked at first, so its plan is worked out
-            // against what the machine does now.
+            // Each line's job is looked at afresh first, in the plan's own
+            // round, so its plan is worked out against what the machine
+            // does now, never a look kept for a page (K-56).
             for job in schedule::target_jobs(proposal.settings()) {
-                self.look(&job, now);
+                self.look_as(&job, fresh);
             }
             schedule::approvals(&self.concepts, proposal.settings(), &wick_router::journal::utc_timestamp(std::time::SystemTime::now()))
         } else {
@@ -845,6 +862,14 @@ impl Lifecycle {
         let after = fields_after(&planned.job, planned.proposal.settings()).unwrap_or_else(|| before.clone());
         let mut changed = changed_fields(&before, &after);
         changed.extend(secrets_changed(&concept.settings(), planned.proposal.settings(), &after));
+        // A line of a file shown as "(hidden)" is not always a password: in
+        // a file that holds one, every old value it drops is hidden too.
+        // Say so once, under the rows (K-11).
+        let files = self.looked.get(&planned.job).map(|c| self.file_changes(plan_id, &c.answers)).unwrap_or_default();
+        if files.iter().flat_map(|f| f.gone.iter().chain(&f.added)).any(|line| line.contains(HIDDEN)) {
+            let (label, before, after) = HIDDEN_WHY;
+            changed.push(Changed { label: label.into(), before: before.into(), after: after.into() });
+        }
         changed
     }
 
@@ -969,7 +994,7 @@ impl Lifecycle {
     /// next page reads the machine again.
     fn forget_looks(&mut self) {
         self.looked.clear();
-        self.looks_forgotten = self.looks_forgotten.wrapping_add(1);
+        self.said.forget();
         self.guard_seen = None;
     }
 
@@ -1048,7 +1073,8 @@ impl Lifecycle {
             Actor::Agent(_, name) => format!("the agent \"{}\"", name.as_str()),
             other => other.says().to_string(),
         };
-        let says = format!("The owner turned down {asker}'s plan to change {}. Nothing ran.", planned.job);
+        let title = self.concept(&planned.job).map_or(planned.job.as_str(), |c| c.about().title);
+        let says = format!("The owner turned down {asker}'s plan to change {title}. Nothing ran.");
         let _ = self.journal.note(plan_id, &says);
         Ok(says)
     }
@@ -1274,6 +1300,7 @@ impl Lifecycle {
             let age = now.saturating_sub(c.when);
             age < cache || (c.handed && age < HANDED_LOOK_WAIT)
         });
+        self.said.let_go(now, cache);
         let lifetime = self.rules.plan_lifetime;
         let too_old = |p: &Planned| now.saturating_sub(p.made) > lifetime;
         let expired: Vec<(String, String)> =
@@ -1612,6 +1639,8 @@ mod tests {
             agent_pause: Duration::from_secs(300),
             // Most tests are not about the guard; its own tests set this false.
             without_wicks_firewall: true,
+            answers_kept_most: crate::lifecycle::ANSWERS_KEPT_MOST,
+            survey_kept: crate::lifecycle::SURVEY_KEPT,
         }
     }
 
@@ -1868,7 +1897,7 @@ mod tests {
         let page = t.life.plan_screen(&plan, secs(2)).map(|n| n.labels().join("\n")).unwrap_or_default();
         assert!(page.contains("Turn it down"), "{page}");
         let says = t.life.decline(&plan).unwrap_or_default();
-        assert!(says.contains("turned down the agent \"desk-agent\"'s plan to change wireless-network"), "{says}");
+        assert!(says.contains("turned down the agent \"desk-agent\"'s plan to change Wireless network"), "{says}");
         assert_eq!(t.life.waiting_for_owner().count(), 0);
         assert!(t.life.plan(&plan).is_none() && t.life.in_flight(secs(3)).is_none(), "dropped, and nothing ran");
         assert!(t.life.approve(&plan, secs(3)).is_err(), "a plan turned down cannot be approved after");
@@ -2437,10 +2466,28 @@ mod tests {
         let password = "Canary0SecretXyzzy42";
         let plan = t.life.propose("wireless-network", &typed(&[("password", password)]), Actor::Owner, secs(1)).unwrap_or_default();
         assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready()), "the new password plans");
-        let rows = t.life.setting_changes(&plan);
+        let rows: Vec<Changed> = t.life.setting_changes(&plan).into_iter().filter(|r| r.label != HIDDEN_WHY.0).collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows.first().map(|r| (r.before.as_str(), r.after.as_str())), Some(("(hidden)", "changed (hidden)")));
         assert!(!format!("{rows:?}").contains(password), "the value never shows");
+    }
+
+    /// K-11: when a line of "What changes" shows "(hidden)", the change
+    /// list says why, once; a plan that hides nothing says nothing of it.
+    #[test]
+    fn a_plan_that_hides_a_line_says_why_once() {
+        let mut t = start("hidden-why", Mode::Observe, Simulated::new());
+        let plan =
+            t.life.propose("wireless-network", &typed(&[("password", "Canary0SecretXyzzy42")]), Actor::Owner, secs(1)).unwrap_or_default();
+        let answers = t.life.look("wireless-network", secs(1)).unwrap_or_default();
+        let files = format!("{:?}", t.life.file_changes(&plan, &answers));
+        assert!(files.contains(HIDDEN), "the passphrase's line is hidden in the file: {files}");
+        let why: Vec<Changed> = t.life.setting_changes(&plan).into_iter().filter(|r| r.label == HIDDEN_WHY.0).collect();
+        assert_eq!(why.len(), 1, "one row says why");
+        assert!(why[0].before.contains("secret") && why[0].after.contains("never shown"), "{why:?}");
+        let plan = propose_channel(&mut t, Actor::Owner);
+        let rows = t.life.setting_changes(&plan);
+        assert!(!rows.iter().any(|r| r.label == HIDDEN_WHY.0), "nothing hidden, nothing to explain: {rows:?}");
     }
 
     /// RUN-1 (the lifecycle's line): a proposal changes nothing, so it is
@@ -2538,5 +2585,106 @@ mod tests {
         assert!(t.life.undo(Actor::Owner, secs(302)).is_ok());
         assert_eq!(t.life.ended(&undone).map(|e| e.how.clone()), Some(How::Undone(UndoCause::Asked(Actor::Owner))));
         assert_eq!(t.life.apply("p-0000", Actor::Owner, secs(303)), Err(UNKNOWN_PLAN.to_string()));
+    }
+
+    /// The recorded board, writing down every question it is asked for a
+    /// look, so a test can say what a page or a refresh costs.
+    struct CountedBoard {
+        board: Simulated,
+        asked: Arc<std::sync::Mutex<Vec<Look>>>,
+    }
+
+    impl CountedBoard {
+        fn new(board: Simulated) -> (CountedBoard, Arc<std::sync::Mutex<Vec<Look>>>) {
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            (CountedBoard { board, asked: Arc::clone(&asked) }, asked)
+        }
+    }
+
+    impl Machine for CountedBoard {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, asking: &WayAbout, look: &Look) -> Answer {
+            self.asked.lock().unwrap_or_else(|p| p.into_inner()).push(look.clone());
+            self.board.look(asking, look)
+        }
+        fn run(&self, asking: &WayAbout, command: &Command) -> Result<String, String> {
+            self.board.run(asking, command)
+        }
+        fn has(&self, thing: &Thing) -> bool {
+            self.board.has(thing)
+        }
+    }
+
+    /// Every program asked since the last call, and empty the list.
+    fn programs_asked(asked: &std::sync::Mutex<Vec<Look>>) -> Vec<Look> {
+        let mut asked = asked.lock().unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut *asked).into_iter().filter(|l| matches!(l, Look::Command { .. })).collect()
+    }
+
+    /// ARCH-17 (P-24): on the recorded board, a look at every job (a full
+    /// refresh) runs each different program once, and what is kept is one
+    /// answer per question, far under the cap. Before: 192 program runs for
+    /// 83 different programs, and 619,910 bytes kept for 134,974 different.
+    #[test]
+    fn a_full_refresh_runs_each_program_once_and_keeps_each_answer_once() {
+        let (board, asked) = CountedBoard::new(Simulated::showcase());
+        let mut t = start_with("one-answer", Rules { look_cache: secs(2), ..rules(Mode::Observe) }, Box::new(board));
+        let ids: Vec<String> = t.life.concepts().iter().map(|c| c.about().id.to_string()).collect();
+        programs_asked(&asked);
+        for id in &ids {
+            t.life.look(id, secs(10));
+        }
+        let runs = programs_asked(&asked);
+        let mut different = runs.clone();
+        different.sort();
+        different.dedup();
+        eprintln!("a full refresh: {} program runs, {} different; {} bytes kept", runs.len(), different.len(), t.life.said().bytes());
+        assert_eq!(runs.len(), different.len(), "a program asked twice in one refresh");
+        assert!(t.life.said().bytes() < 140 * 1024, "{} bytes kept", t.life.said().bytes());
+        // One page of the Wi-Fi a moment later asks nothing at all.
+        t.life.looked.clear();
+        let _ = t.life.screen_with("wireless-network", secs(11), None);
+        assert_eq!(programs_asked(&asked), Vec::new(), "the page took what the refresh read");
+    }
+
+    /// The glance at the top of a skinned page reads what the looks read
+    /// lately instead of asking the machine four more times (ARCH-17).
+    #[test]
+    fn the_glance_asks_nothing_a_look_read_lately() {
+        let mut t = start_with("glance", Rules { look_cache: secs(2), ..rules(Mode::Observe) }, Box::new(Simulated::showcase()));
+        let ids: Vec<String> = t.life.concepts().iter().map(|c| c.about().id.to_string()).collect();
+        for id in &ids {
+            t.life.look(id, secs(10));
+        }
+        let (board, asked) = CountedBoard::new(Simulated::showcase());
+        let glance = crate::look::glance_with(&crate::look::glance_ways(&t.life, secs(11)), &board);
+        assert!(glance.uplink.is_some() && glance.name.is_some(), "{glance:?}");
+        assert_eq!(programs_asked(&asked), Vec::new(), "nothing asked again");
+        let later = crate::look::glance_with(&crate::look::glance_ways(&t.life, secs(13)), &board);
+        assert_eq!(later.uplink, glance.uplink);
+        assert_eq!(programs_asked(&asked).len(), 2, "two seconds on, the glance reads its two programs itself");
+    }
+
+    /// K-56 (and 2.7 of the architect's second record): with answers reused
+    /// for a whole minute, a plan is still made from what the machine says
+    /// now, both for its own job and for each job a timetable line names.
+    #[test]
+    fn a_plan_is_made_from_a_fresh_look() {
+        let (board, asked) = CountedBoard::new(Simulated::new());
+        let mut t = start_with("fresh-plan", Rules { look_cache: secs(60), ..rules(Mode::Apply) }, Box::new(board));
+        t.life.look("wireless-network", secs(1));
+        programs_asked(&asked);
+        let _ = propose_channel(&mut t, Actor::Owner);
+        assert!(!programs_asked(&asked).is_empty(), "the plan's own job read the machine again");
+        t.life.look("wireless-network", secs(2));
+        programs_asked(&asked);
+        let line = "night-hide daily 23:00-07:00 wireless-network hidden=on/off";
+        let plan = t.life.propose("schedules", &typed(&[("entries", line)]), Actor::Owner, secs(3)).unwrap_or_default();
+        assert!(t.life.plan(&plan).is_some_and(|p| p.approvals.len() == 1));
+        let asked_for_the_line = programs_asked(&asked);
+        let wifi_only = Look::command("iw", &["dev"]);
+        assert!(asked_for_the_line.contains(&wifi_only), "the line's job was looked at afresh: {asked_for_the_line:?}");
     }
 }

@@ -62,60 +62,64 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{CablePort, HomeNetwork, HomeNetworkName, Joins, Member, Network, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
 use crate::address_plan::{self, Prefix};
 use crate::net::IfName;
+use crate::networks;
 use crate::programs::nmcli::Profile;
 use crate::programs::{dnsmasq, hostapd, ip, iw, nft, nmcli, systemctl};
 
 /// The profile the board's home network uses, when the settings name none.
-const DEFAULT_PROFILE: &str = nmcli::HOME_PROFILE;
+const DEFAULT_PROFILE: &str = networks::MAIN.profile;
+
+/// What both NetworkManager ways read; the routed way adds whether Linux
+/// forwards (ARCH-18: named once). The address pool's fixed-address files
+/// and its unit's state are read only, so a new address never strands a
+/// fixed address and a rebuilt bridge gets its pool back (A23: jobs meet on
+/// the machine, never in each other's settings).
+pub const READS: &[Allow] = &[
+    nmcli::READ_HOME,
+    nmcli::READ_LIST,
+    nmcli::READ_VLAN,
+    nmcli::READ_PARENT,
+    nmcli::READ_DEVICE_LIST,
+    ip::READ_ADDRESSES,
+    ip::READ_ROUTES_V4,
+    iw::READ_DEVICES,
+    dnsmasq::READ_FIXED_ADDRESSES,
+    dnsmasq::READ_OLD_FIXED_ADDRESSES,
+    dnsmasq::READ_OWN_FIXED_ADDRESSES,
+    dnsmasq::READ_POOL_UNIT,
+    dnsmasq::READ_IPV6_DROP_IN,
+    nft::READ_RULESET,
+];
+
+/// What both NetworkManager ways change; the routed way adds forwarding.
+pub const CHANGES: &[Change] = &[
+    nmcli::SET_HOME_METHOD,
+    Change::high(
+        Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"] },
+        "changes the router's home address or loop protection: every device must ask for a new address",
+    ),
+    nmcli::BRING_UP,
+    hostapd::RESTART,
+    dnsmasq::RESTART_POOL_UNIT,
+    nmcli::ADD_NETWORK,
+    nmcli::CHANGE_NETWORK,
+    nmcli::REMOVE_NETWORK,
+    nmcli::ADD_VLAN,
+    nmcli::REMOVE_VLAN,
+];
 
 pub const WAY: WayAbout = WayAbout {
     job: "home-network",
     id: "nm-bridge",
     title: "NetworkManager bridges, shared mode",
     trade_off: "One setting gives each network its bridge, address pool, local names and a share of the uplink, with nothing extra to install, and VLAN ports are NetworkManager profiles too; NetworkManager chooses dnsmasq's options and its own NAT rules, and every change to a network brings its whole bridge down and up (its devices drop for a few seconds).",
-    // The address pool's fixed-address files and its unit's state are read
-    // only, so a new address never strands a fixed address and a rebuilt
-    // bridge gets its pool back (A23: jobs meet on the machine, never in
-    // each other's settings).
-    reads: &[
-        nmcli::READ_HOME,
-        nmcli::READ_LIST,
-        nmcli::READ_VLAN,
-        nmcli::READ_PARENT,
-        nmcli::READ_DEVICE_LIST,
-        ip::READ_ADDRESSES,
-        ip::READ_ROUTES_V4,
-        iw::READ_DEVICES,
-        dnsmasq::READ_FIXED_ADDRESSES,
-        dnsmasq::READ_OLD_FIXED_ADDRESSES,
-        dnsmasq::READ_OWN_FIXED_ADDRESSES,
-        dnsmasq::READ_POOL_UNIT,
-        dnsmasq::READ_IPV6_DROP_IN,
-        nft::READ_RULESET,
-    ],
-    changes: &[
-        nmcli::SET_HOME_METHOD,
-        Change::high(
-            wick_core::Allow::Program {
-                program: "nmcli",
-                args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"],
-            },
-            "changes the router's home address or loop protection: every device must ask for a new address",
-        ),
-        nmcli::BRING_UP,
-        hostapd::RESTART,
-        dnsmasq::RESTART_POOL_UNIT,
-        nmcli::ADD_NETWORK,
-        nmcli::CHANGE_NETWORK,
-        nmcli::REMOVE_NETWORK,
-        nmcli::ADD_VLAN,
-        nmcli::REMOVE_VLAN,
-    ],
+    reads: READS,
+    changes: CHANGES,
     needs: &[Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the bridges", install: "apt install network-manager" }],
     source: file!(),
 };
@@ -208,7 +212,7 @@ impl Facts {
 /// networks' (by their profile names, so their looks go in the same round).
 fn bridges(seen: &Seen, facts: &Facts) -> Vec<String> {
     let mut bridges: Vec<String> = seen.bridge.iter().cloned().collect();
-    for profile in nmcli::network_profiles(&facts.list) {
+    for profile in networks::network_profiles(&facts.list) {
         if let Some(name) = profile.name.strip_prefix(nmcli::NETWORK_PROFILE_PREFIX) {
             bridges.push(nmcli::network_bridge(name));
         }
@@ -239,7 +243,7 @@ impl Way<HomeNetwork> for NmBridge {
         // bridge once it is known, and whether its own dnsmasq runs there.
         looks.extend(dnsmasq::fixed_address_looks(&bridges));
         looks.extend(bridges.iter().filter(|b| crate::net::is_interface_name(b)).map(|b| dnsmasq::pool_unit_state(b)));
-        looks.extend(nmcli::network_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::HOME_FIELDS, &p.name)));
+        looks.extend(networks::network_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::HOME_FIELDS, &p.name)));
         looks.extend(nmcli::vlan_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::VLAN_FIELDS, &p.name)));
         looks.extend(uplink_profiles(&facts.list).iter().map(|p| nmcli::parent(&p.name)));
         looks.push(nft::ruleset());
@@ -353,11 +357,11 @@ pub(super) const SHARED: &str = "shared";
 /// undo puts the old method back the same way. `None` when it is already.
 pub(super) fn method_step(method: &str, own: &Own, seen: &Seen, facts: &Facts) -> Option<Step> {
     let (Some(bridge), Some(before)) = (seen.bridge.as_deref(), seen.method.as_deref()) else { return None };
-    if before == method || own.profile() != nmcli::HOME_PROFILE {
+    if before == method || own.profile() != networks::MAIN.profile {
         return None;
     }
     let set = |method: &str| {
-        let args = ["connection", "modify", nmcli::HOME_PROFILE, "ipv4.method", method];
+        let args = ["connection", "modify", networks::MAIN.profile, "ipv4.method", method];
         Command::program_with("nmcli", args.map(String::from).to_vec())
     };
     let restarts = restarts(own.profile(), bridge, &facts.access_points, facts);
@@ -528,7 +532,7 @@ struct Ports {
 }
 
 fn see_networks(seen: &mut Seen, facts: &mut Facts, answers: &Answers, ports: &dyn Fn(&str) -> Ports) {
-    for profile in nmcli::network_profiles(&facts.list.clone()) {
+    for profile in networks::network_profiles(&facts.list.clone()) {
         let Some(name) = profile.name.strip_prefix(nmcli::NETWORK_PROFILE_PREFIX) else { continue };
         let fields = match answers.get(&nmcli::show(nmcli::HOME_FIELDS, &profile.name)) {
             Some(Answer::Text(text)) => nmcli::parse_fields(text),

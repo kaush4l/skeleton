@@ -90,7 +90,7 @@ use super::{
     WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
 };
 use crate::net::{is_interface_name, parse_mac};
-use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_BRIDGE, GUEST_SUFFIX};
+use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_SUFFIX};
 use crate::programs::iw::{self, BandAbilities};
 use crate::programs::wpa::Passphrase;
 use crate::programs::{ip, nft};
@@ -229,7 +229,7 @@ impl Default for Own {
 }
 
 fn guest_bridge() -> String {
-    GUEST_BRIDGE.to_string()
+    crate::networks::GUEST.bridge.to_string()
 }
 
 /// What only this way knows from the machine.
@@ -447,8 +447,10 @@ impl Way<WirelessNetwork> for Hostapd {
             return vec![Problem::about("password", "Set a password: without one, anyone nearby could join.")];
         }
         if !is_interface_name(&own.bridge) {
-            let says =
-                "The hostapd way needs the home bridge's name, like br-wick (\"bridge\" under \"way_settings\" in wireless-network.json).";
+            let main = crate::networks::MAIN.bridge;
+            let says = format!(
+                "The hostapd way needs the home bridge's name, like {main} (\"bridge\" under \"way_settings\" in wireless-network.json)."
+            );
             return vec![Problem::general(says)];
         }
         let mut problems = check_country_change(old, new);

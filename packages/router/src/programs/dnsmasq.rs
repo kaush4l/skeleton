@@ -437,122 +437,6 @@ pub fn see_shared_home(answers: &Answers, profile: &str) -> SharedHome {
     home
 }
 
-/// **The other networks whose dnsmasq reads the shared folder.**
-/// NetworkManager starts one dnsmasq for each profile in shared mode and
-/// hands each the same folder (`--conf-dir=/etc/NetworkManager/dnsmasq-shared.d`,
-/// NetworkManager 1.46 `nm-dnsmasq-manager.c`; there is no folder per
-/// network). So every line wick writes there is read by the guest
-/// network's dnsmasq and every other network's too, and a change reaches
-/// one only when that one restarts (round-3 judging NW3-03, NW3-11). The
-/// home network job makes those networks as `wick-net-<name>` bridge
-/// profiles on `br-<name>`, always shared (A72, named in `programs/nmcli.rs`),
-/// so they are found by name in the profile list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OtherNetwork {
-    /// Its profile (`wick-net-guest`).
-    pub profile: String,
-    /// Its bridge (`br-guest`).
-    pub bridge: String,
-    /// NetworkManager has it up now, so its dnsmasq runs.
-    pub active: bool,
-    /// Access points that are ports of its bridge (restarted with it).
-    pub access_points: Vec<String>,
-}
-
-/// Reading the profile list, to find the other shared networks.
-pub const READ_NETWORK_LIST: Allow = nmcli::READ_LIST;
-
-/// The question behind [`see_other_networks`]; the bridges' ports and the
-/// radios come from [`shared_home_looks`] (`ip -j addr`, `iw dev`).
-pub fn other_networks_look() -> Look {
-    nmcli::list()
-}
-
-/// The other shared networks wick made, from the answers to
-/// [`other_networks_look`] and [`shared_home_looks`]. `Err` with why when
-/// the profile list could not be read: then nobody can say no other
-/// dnsmasq reads the folder.
-pub fn see_other_networks(answers: &Answers) -> Result<Vec<OtherNetwork>, String> {
-    let list = match answers.get(&other_networks_look()) {
-        Some(Answer::Text(text)) => nmcli::parse_list(text),
-        Some(Answer::Failed(why)) => return Err(format!("The profile list could not be read ({why}).")),
-        _ => return Err("The profile list was not read.".into()),
-    };
-    let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
-    let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
-    let networks = nmcli::network_profiles(&list).into_iter().filter_map(|profile| {
-        let name = profile.name.strip_prefix(nmcli::NETWORK_PROFILE_PREFIX)?;
-        let bridge = profile.device.clone().unwrap_or_else(|| nmcli::network_bridge(name));
-        is_interface_name(&bridge).then(|| OtherNetwork {
-            profile: profile.name.clone(),
-            access_points: iw::access_points_in(&bridge, &interfaces, &radios),
-            bridge,
-            active: profile.active,
-        })
-    });
-    Ok(networks.collect())
-}
-
-/// Bring the home profile and every other active shared network up again,
-/// so each network's dnsmasq reads the shared folder as it is now; see
-/// [`restart_networks`].
-pub fn restart_every_network(home: &SharedHome, others: &[OtherNetwork]) -> Vec<Command> {
-    restart_networks(Some(home), others)
-}
-
-/// Bring these networks' profiles up again (the home one when `home` is
-/// given, then each active other one), so their dnsmasq reads the shared
-/// folder as it is now; then restart hostapd once for each radio with an
-/// access point in any of them (it puts each one back into its bridge),
-/// and the address pool's own dnsmasq where it runs. Every profile comes
-/// up before any radio, so a radio serving two networks (the home's and
-/// the guest's names) is restarted once, after both bridges are back.
-pub fn restart_networks(home: Option<&SharedHome>, others: &[OtherNetwork]) -> Vec<Command> {
-    let active: Vec<&OtherNetwork> = others.iter().filter(|o| o.active).collect();
-    let profiles = home.map(|h| h.profile.as_str()).into_iter().chain(active.iter().map(|o| o.profile.as_str()));
-    let mut commands: Vec<Command> = profiles.flat_map(|profile| nmcli::bring_up_bridge(profile, &[])).collect();
-    let home_points = home.map(|h| h.access_points.as_slice()).unwrap_or_default();
-    let access_points = home_points.iter().chain(active.iter().flat_map(|o| o.access_points.iter()));
-    for restart in access_points.map(|ap| crate::programs::hostapd::restart(ap)) {
-        if !commands.contains(&restart) {
-            commands.push(restart);
-        }
-    }
-    if let Some(SharedHome { pool_runs: true, bridge: Some(bridge), .. }) = home {
-        commands.push(restart_pool_unit(bridge));
-    }
-    commands
-}
-
-/// The words for a step that restarts the home network and every other
-/// active one, for its sentence and notice: `the home network` or `the
-/// home network and br-guest, br-iot`.
-pub fn networks_words(others: &[OtherNetwork]) -> String {
-    some_networks_words(true, others)
-}
-
-/// The start of a notice for a step that restarts the home network and
-/// every other active one: `The home network restarts` or `The home
-/// network and br-guest restart`.
-pub fn restart_sentence(others: &[OtherNetwork]) -> String {
-    let words = networks_words(others);
-    let verb = if others.iter().any(|o| o.active) { "restart" } else { "restarts" };
-    let mut letters = words.chars();
-    let capital: String = letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default();
-    format!("{capital} {verb}")
-}
-
-/// The words for the networks [`restart_networks`] restarts: `the home
-/// network`, `br-guest`, or `the home network and br-guest`.
-pub fn some_networks_words(home: bool, others: &[OtherNetwork]) -> String {
-    let active: Vec<&str> = others.iter().filter(|o| o.active).map(|o| o.bridge.as_str()).collect();
-    match (home, active.is_empty()) {
-        (true, true) => "the home network".to_string(),
-        (true, false) => format!("the home network and {}", active.join(", ")),
-        (false, _) => active.join(", "),
-    }
-}
-
 /// The one step that turns the shared folders on (A24): make both folders
 /// (an empty file in each), write the drop-in, bring the home profile up
 /// again and restart its access points. Undo: the applier puts the old
@@ -691,7 +575,7 @@ pub fn parse_dhcp_host_line(line: &str) -> Option<(Mac, Ipv4Addr, Option<HostNam
 pub fn with_guest_network(way: &wick_core::WayAbout, look: &Look) -> Answer {
     use crate::machine::Machine;
     let fixture = crate::programs::fixture;
-    if look == &other_networks_look() {
+    if look == &nmcli::list() {
         let guest = "wick-net-guest:00000000-0000-4000-8000-000000000021:bridge:br-guest:yes:/etc/NetworkManager/system-connections/wick-net-guest.nmconnection\n";
         return Answer::Text(fixture("nmcli-connections-files.txt") + guest);
     }
@@ -778,45 +662,6 @@ mod tests {
             "the pool's own dnsmasq was bound to the old bridge"
         );
         assert!(pool_unit_look("wick-net-iot").is_none(), "no other profile has the pool's own dnsmasq");
-    }
-
-    /// The home network as [`board_home`], read from the answers of
-    /// [`with_guest_network`], with the other networks beside it.
-    fn home_and_guest() -> (SharedHome, Vec<OtherNetwork>) {
-        let mut answers = Answers::new();
-        for look in shared_home_looks(DEFAULT_PROFILE).into_iter().chain([other_networks_look()]) {
-            answers.insert(look.clone(), with_guest_network(&crate::jobs::name_lookup::upstream::WAY, &look));
-        }
-        let others = see_other_networks(&answers).unwrap_or_else(|why| panic!("{why}"));
-        (see_shared_home(&answers, DEFAULT_PROFILE), others)
-    }
-
-    #[test]
-    fn the_other_shared_networks_are_found_with_their_bridges_and_access_points() {
-        let (home, others) = home_and_guest();
-        assert_eq!(home.access_points, ["wlp3s0"]);
-        let guest = OtherNetwork {
-            profile: "wick-net-guest".into(),
-            bridge: "br-guest".into(),
-            active: true,
-            access_points: vec!["wlp3s0-guest".into()],
-        };
-        assert_eq!(others, [guest]);
-        assert!(see_other_networks(&Answers::new()).is_err(), "not read is not none");
-    }
-
-    /// NW3-11: every network's dnsmasq reads the shared folder, so each
-    /// comes up again, then the radio once, after both bridges are back.
-    #[test]
-    fn restarting_every_network_brings_each_profile_up_then_restarts_each_radio_once() {
-        let (home, others) = home_and_guest();
-        let shown: Vec<String> = restart_every_network(&home, &others).iter().map(Command::shown).collect();
-        assert_eq!(
-            shown,
-            ["nmcli connection up wick-lan", "nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]
-        );
-        assert_eq!(networks_words(&others), "the home network and br-guest");
-        assert_eq!(restart_every_network(&home, &[]), home.restart_commands(), "alone, the home network restarts as before");
     }
 
     #[test]
