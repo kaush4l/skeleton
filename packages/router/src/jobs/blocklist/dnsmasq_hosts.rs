@@ -101,7 +101,7 @@ use super::{
 use crate::net::Cidr;
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
 use crate::programs::nft::{self, Loaded, NewChain, OwnTable, TableState};
-use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, stat, wickd};
+use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, resolvectl, stat, wickd};
 
 /// The tables of other jobs this way looks for in the running rules (read
 /// only, never changed): name lookup's forced DNS and the gatekeeper's.
@@ -208,6 +208,8 @@ pub const WAY: WayAbout = WayAbout {
         SUMMARY,
         Allow::File { path: RESOLVED_FILE },
         Allow::File { path: WILDCARD_FILE },
+        Allow::File { path: RECIPE_FILE },
+        resolvectl::READ_QUERY,
         Allow::Program { program: "stat", args: &["--format=%Y", "/var/lib/wick-blocklist/*.download"] },
         date::READ_UTC_NOW,
         dnsmasq_log::READ_TODAY,
@@ -243,6 +245,8 @@ pub const WAY: WayAbout = WayAbout {
                     "?",
                     "--max-time",
                     "?",
+                    "--resolve",
+                    "?",
                     "--output",
                     "/var/lib/wick-blocklist/own-*.download",
                     "?",
@@ -254,14 +258,10 @@ pub const WAY: WayAbout = WayAbout {
             Allow::File { path: "/var/lib/wick-blocklist/*.download" },
             "removes a download nothing uses (when a fetch is undone, or its list was turned off)",
         ),
-        Change::low(
-            Allow::File { path: HOSTS_FILE },
-            "writes the blocked names; dnsmasq re-reads them by itself and nobody drops (the router's own needs and your allowed names are never in it)",
-        ),
-        Change::low(
-            Allow::File { path: HOSTS6_FILE },
-            "writes the same names for IPv6 questions; dnsmasq re-reads them by itself and nobody drops",
-        ),
+        // Only ever removed by a plan (the build writes them): every name
+        // they held answers again, so an agent's removal waits (SEC-10).
+        Change::high(Allow::File { path: HOSTS_FILE }, "removes the blocked names: every name the lists held answers again"),
+        Change::high(Allow::File { path: HOSTS6_FILE }, "removes the same names for IPv6 questions"),
         Change::low(
             Allow::File { path: RECIPE_FILE },
             "writes the recipe the build reads (which downloads, your own names, the router's needs); nothing else reads it",
@@ -269,6 +269,10 @@ pub const WAY: WayAbout = WayAbout {
         Change::low(
             Allow::Program { program: wickd::PATH, args: &["blocklist-build", "exact"] },
             "writes the blocked names from the downloads, in a process of its own; dnsmasq re-reads them by itself and nobody drops",
+        ),
+        Change::high(
+            Allow::Program { program: wickd::PATH, args: &["blocklist-build", build::EXACT_FEWER] },
+            "writes the blocked names without a list now in use: the names only that list held answer again",
         ),
         Change::low(
             Allow::Program { program: wickd::PATH, args: &["blocklist-build", "restore-exact"] },
@@ -358,6 +362,14 @@ pub struct Facts {
     /// network's, IPv4 and IPv6 but not link-local): an exempt device's
     /// server may not be on one (round-4 NET-1).
     pub inside_networks: Vec<Cidr>,
+    /// The lists in the recipe the exact names were last built from: one
+    /// left out takes a protection away (round-5 SEC-10).
+    pub in_use: Vec<String>,
+    /// Each list of your own's site, and the addresses its name had when
+    /// the router looked (round-5 SEC-15).
+    pub own_sites: Vec<(String, Vec<std::net::IpAddr>)>,
+    /// Every address on the router's own interfaces.
+    pub router_addresses: Vec<std::net::IpAddr>,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -370,8 +382,9 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), dnsmasq::other_networks_look()]);
+        looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), Look::file(RECIPE_FILE), dnsmasq::other_networks_look()]);
         looks.extend(nft::table_looks(&EXEMPT_TABLE));
+        looks.extend(settings.own_lists.iter().map(|l| resolvectl::query(l.host())));
         looks.push(date::utc_now());
         // Round two: when each download that is there was made, and, while
         // counting, today's lines.
@@ -423,6 +436,9 @@ impl Way<Blocklist> for DnsmasqHosts {
         if let Some(text) = answers.text(&Look::file(RESOLVED_FILE)) {
             facts.dot_names = build::dot_names(text);
         }
+        if let Some(recipe) = answers.text(&Look::file(RECIPE_FILE)).and_then(|t| serde_json::from_str::<Recipe>(t).ok()) {
+            facts.in_use = recipe.exact.lists.into_iter().map(|l| l.id).collect();
+        }
         seen.now = answers.text(&date::utc_now()).and_then(stat::seconds_since_1970);
         for list in CATALOGUE {
             let fetched = summary.download(list.id).map(|d| Fetched { count: d.count, refused: d.refused, bytes: d.bytes, hash: d.hash });
@@ -448,6 +464,12 @@ impl Way<Blocklist> for DnsmasqHosts {
         let wildcard_text = answers.text(&Look::file(WILDCARD_FILE));
         seen.turned_away = settings.count_turned_away.then(|| turned_away(settings, answers, wildcard_text));
         facts.inside_networks = inside_networks(&facts, answers);
+        let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+        facts.router_addresses = interfaces.iter().flat_map(|i| &i.addr_info).filter_map(|a| a.local.parse().ok()).collect();
+        for host in settings.own_lists.iter().map(OwnList::host) {
+            let found = answers.text(&resolvectl::query(host)).map(resolvectl::parse_query).unwrap_or_default();
+            facts.own_sites.push((host.to_string(), found));
+        }
         facts.exempt_table = nft::see_table(&EXEMPT_TABLE, answers);
         seen.paused_until = facts.exempt_table.file.as_deref().and_then(paused_until_in);
         seen.exemptions_running = facts.exempt_table.running();
@@ -478,6 +500,13 @@ impl Way<Blocklist> for DnsmasqHosts {
             problems.push(Problem::general("The blocklist's own files could not be read, so what is blocked now is not known and a change could not be compared. Nothing can be planned until they can."));
         }
         problems.extend(exempt_problems(new, seen, facts));
+        // A name not looked up yet, or with no answer, is simply not fetched.
+        let looked = |l: &&OwnList| facts.own_sites.iter().any(|(host, found)| host == l.host() && !found.is_empty());
+        for list in new.own_lists.iter().filter(looked) {
+            if let Err(why) = own_site(facts, list) {
+                problems.push(Problem::about("own_lists", why));
+            }
+        }
         for list in CATALOGUE.iter().filter(|l| !new.fetch_now && new.chose(l) && seen.unreadable.contains(&l.id)) {
             problems.push(Problem::about(
                 list.key,
@@ -529,11 +558,18 @@ impl Way<Blocklist> for DnsmasqHosts {
                         )),
                 );
             }
-            for list in new.own_lists.iter().filter(|l| new.fetch_now || seen.fetched(&l.id()).is_none()) {
+            // Only from the address checked at the last look (SEC-15): a
+            // list added just now is looked up first, so its fetch waits.
+            let pinned = |l: &OwnList| own_site(facts, l).ok();
+            for (list, pin) in
+                new.own_lists.iter().filter(|l| new.fetch_now || seen.fetched(&l.id()).is_none()).filter_map(|l| Some((l, pinned(l)?)))
+            {
                 let download = list.download();
+                let mut args = fetch_args(new, &download, list.url());
+                args.splice(args.len() - 3..args.len() - 3, ["--resolve".to_string(), pin]);
                 steps.push(
                     Step::new(format!("Download your list {} (nothing is blocked yet: blocking starts with the next check and Apply)", list.url()))
-                        .run(Command::program_with("curl", fetch_args(new, &download, list.url())))
+                        .run(Command::program_with("curl", args))
                         .undo(Command::remove_file(&download))
                         .notice(format!(
                             "The router downloads the list from {}; that site learns the router's internet address, and wick reads only the names in it.",
@@ -590,10 +626,12 @@ impl Way<Blocklist> for DnsmasqHosts {
                         exact_names(new, seen)
                     )
                 };
+                // A list in use left out takes a protection away (SEC-10).
+                let fewer = facts.in_use.iter().any(|id| !recipe.exact.lists.iter().any(|l| &l.id == id));
                 steps.push(
                     Step::new(says)
                         .run(Command::write_file(RECIPE_FILE, recipe_text.clone()))
-                        .run(build_command(Mode::Exact.word()))
+                        .run(build_command(if fewer { build::EXACT_FEWER } else { Mode::Exact.word() }))
                         .undo(build_command("restore-exact")),
                 );
             }
@@ -602,6 +640,13 @@ impl Way<Blocklist> for DnsmasqHosts {
         steps.extend(exempt_steps(new, seen, facts));
         Plan::new(steps)
     }
+}
+
+/// The `--resolve` pin for a list of your own, from the addresses its
+/// name had at the last look; why not, when it has none or a wrong one.
+fn own_site(facts: &Facts, list: &OwnList) -> Result<String, String> {
+    let found = facts.own_sites.iter().find(|(host, _)| host == list.host()).map(|(_, a)| a.as_slice()).unwrap_or_default();
+    list.pinned(found, &facts.router_addresses, &facts.inside_networks)
 }
 
 /// What the build is asked for: the chosen downloads with the fingerprints
@@ -860,8 +905,26 @@ fn exempt_problems(s: &Settings, seen: &Seen, facts: &Facts) -> Vec<Problem> {
                 ));
             }
         }
+        // The rule rewrites only where a question goes: from a home with
+        // only private IPv6 (ULA), it reaches the server from an address
+        // nobody routes back (RFC 4193 section 4.1), and the gatekeeper
+        // drops it on the way out (round-5 NET-18).
+        if let (Some(server), false) = (s.exempt_server_ipv6, facts.inside_networks.iter().any(|n| provider_ipv6(n.address))) {
+            problems.push(Problem::about(
+                "exempt_server_ipv6",
+                format!(
+                    "The home networks have no IPv6 address from your internet provider, only private ones (fd00::/8) or none: an exempt device's IPv6 questions would reach {server} from a private address it cannot answer, so they would go unanswered. Leave this empty (those questions then get the lists), or name it once the IPv6 page gives the home a prefix from your provider."
+                ),
+            ));
+        }
     }
     problems
+}
+
+/// Is this an address from the internet (global unicast, 2000::/3), which
+/// a server outside can answer?
+fn provider_ipv6(address: std::net::IpAddr) -> bool {
+    matches!(address, std::net::IpAddr::V6(v6) if (v6.segments()[0] & 0xe000) == 0x2000)
 }
 
 /// The steps that put the exemption table as the settings want it.
@@ -1050,7 +1113,7 @@ mod tests {
                 Command::WriteFile { path, content, .. } => files.write(path, content),
                 Command::RemoveFile { path } => files.remove(path),
                 Command::Run { program, args, .. } if program == wickd::PATH => match args.get(1).map(String::as_str) {
-                    Some("exact") => build::build(Mode::Exact, files).map(|_| ()),
+                    Some("exact" | build::EXACT_FEWER) => build::build(Mode::Exact, files).map(|_| ()),
                     Some("wildcard") => build::build(Mode::Wildcard, files).map(|_| ()),
                     _ => Ok(()),
                 },
@@ -1112,16 +1175,19 @@ mod tests {
     #[test]
     fn a_list_of_your_own_is_fetched_by_its_address_then_used_and_forgotten() {
         const ADDRESS: &str = "https://lists.example.org/ads.txt";
+        const SITE: &[(&str, &str)] = &[("lists.example.org", "192.0.2.10")];
         let files = files(&[]);
-        let mut concept = board(&files);
-        let fetch = propose(&concept, &[("own_lists", ADDRESS)]);
+        let mut concept = resolving(&files, SITE);
+        let added = propose(&concept, &[("own_lists", ADDRESS)]);
+        assert_eq!(added.impact(), Impact::High, "the router fetches from a site someone named: the owner's word");
+        assert!(concept.load(added.settings()).is_ok(), "{:?}", added.problems());
+        board_over_into(&mut concept, &files, &|way, look| resolved(way, look, SITE));
+        let fetch = propose(&concept, &[]);
         assert!(fetch.is_ready(), "{:?}", fetch.problems());
-        assert_eq!(fetch.impact(), Impact::High, "the router fetches from a site someone named: the owner's word");
         let id = OwnList::parse(ADDRESS).map(|l| l.id()).unwrap_or_default();
         let download = format!("/var/lib/wick-blocklist/{id}.download");
         let curl = fetch.plan().steps[0].commands[0].shown();
         assert!(curl.starts_with("curl --disable --proto =https") && curl.ends_with(&format!("--output {download} {ADDRESS}")), "{curl}");
-        assert!(concept.load(fetch.settings()).is_ok());
         files.0.borrow_mut().insert(download.clone(), "# mine\n0.0.0.0 ads.mine.example\nplain.mine.example\nlists.example.org\n".into());
         board_over_into(&mut concept, &files, &|way, look| Simulated::new().look(way, look));
         assert!(concept.page().labels().join("\n").contains("3 names, 0 lines refused"), "the page shows your list's download");
@@ -1134,6 +1200,54 @@ mod tests {
         let off = propose(&concept, &[("own_lists", "")]);
         let shown: Vec<String> = off.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
         assert!(shown.contains(&format!("remove {download}")), "{shown:?}");
+    }
+
+    /// The recorded board, whose resolver answers each name with these
+    /// addresses (synthetic).
+    fn resolving(files: &Memory, answers: &'static [(&'static str, &'static str)]) -> Concept {
+        board_over(files, &|way, look| resolved(way, look, answers))
+    }
+
+    fn resolved(way: &WayAbout, look: &Look, answers: &[(&str, &str)]) -> Answer {
+        match answers.iter().find(|(name, _)| *look == crate::programs::resolvectl::query(name)) {
+            Some((name, address)) => Answer::Text(format!("{name}: {address}                      -- link: wlx020000000a90\n")),
+            None => Simulated::new().look(way, look),
+        }
+    }
+
+    /// Round-5 SEC-15: a list of your own is fetched only from the public
+    /// address its name had when the router looked, pinned with curl's
+    /// `--resolve`, never from the router or a device at home.
+    #[test]
+    fn a_list_of_your_own_is_fetched_only_from_an_address_on_the_internet() {
+        const ANSWERS: &[(&str, &str)] = &[
+            ("lists.example.org", "192.0.2.10"),
+            ("127.0.0.1.nip.io", "127.0.0.1"),
+            ("192-168-1-1.sslip.io", "192.168.1.1"),
+            ("home.example.net", "10.77.0.20"),
+            ("wan.example.net", "192.168.10.212"),
+            ("ula.example.net", "fd4a:7f13:c290::5"),
+        ];
+        let files = files(&[]);
+        let first = propose(&resolving(&files, ANSWERS), &[("own_lists", "https://lists.example.org/ads.txt")]);
+        assert!(first.is_ready() && first.plan().is_empty(), "the name is looked up before anything is fetched: {:?}", first.plan());
+        let mut concept = resolving(&files, ANSWERS);
+        assert!(concept.load(first.settings()).is_ok());
+        board_over_into(&mut concept, &files, &|way, look| resolved(way, look, ANSWERS));
+        let fetch = propose(&concept, &[]);
+        assert!(fetch.is_ready(), "{:?}", fetch.problems());
+        let curl = fetch.plan().steps[0].commands[0].shown();
+        assert!(curl.contains("--resolve lists.example.org:443:192.0.2.10 "), "{curl}");
+        for (name, _) in &ANSWERS[1..] {
+            let address = format!("https://{name}/x");
+            let mut concept = resolving(&files, ANSWERS);
+            let saved = propose(&concept, &[("own_lists", &address)]);
+            assert!(concept.load(saved.settings()).is_ok(), "{:?}", saved.problems());
+            board_over_into(&mut concept, &files, &|way, look| resolved(way, look, ANSWERS));
+            let refused = propose(&concept, &[]);
+            let at_field = refused.problems().iter().any(|p| p.setting.as_deref() == Some("own_lists") && p.says.contains(name));
+            assert!(at_field && !refused.is_ready(), "{name}: {:?}", refused.problems());
+        }
     }
 
     #[test]
@@ -1572,8 +1686,10 @@ mod tests {
     /// it is not.
     #[test]
     fn an_exemption_covers_ipv6_with_an_ipv6_server_and_says_so_without_one() {
-        let both =
-            propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")]);
+        let both = propose(
+            &home_ipv6("2001:db8:5:1::1"),
+            &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")],
+        );
         assert!(both.is_ready(), "{:?}", both.problems());
         let shown: Vec<String> = both.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
         let file = shown.iter().find(|c| c.starts_with("write /etc/wick/nftables/wick_blocklist.nft")).cloned().unwrap_or_default();
@@ -1584,6 +1700,44 @@ mod tests {
         assert!(notices.iter().any(|n| n.contains("over IPv6 still get the lists")), "{notices:?}");
         let bad = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "fe80::1")]);
         assert!(bad.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server_ipv6")), "{:?}", bad.problems());
+    }
+
+    /// The recorded board, with this address on the home bridge too (/64).
+    fn home_ipv6(address: &str) -> Concept {
+        let added = address.to_string();
+        let base = move |way: &WayAbout, look: &Look| {
+            let answer = Simulated::new().look(way, look);
+            match (look == &ip::addresses(), &answer) {
+                (true, Answer::Text(text)) => {
+                    let mut interfaces: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+                    for interface in interfaces.as_array_mut().into_iter().flatten().filter(|i| i["ifname"] == "br-wick") {
+                        let ours = serde_json::json!({ "family": "inet6", "local": added, "prefixlen": 64, "scope": "global" });
+                        interface["addr_info"].as_array_mut().into_iter().for_each(|a| a.push(ours.clone()));
+                    }
+                    Answer::Text(interfaces.to_string())
+                }
+                _ => answer,
+            }
+        };
+        board_over(&files(&[]), &base)
+    }
+
+    /// Round-5 NET-18: questions from a home with only its own (ULA)
+    /// addresses, or none, cannot be answered by a server on the internet
+    /// (RFC 4193 section 4.1), so an IPv6 server is refused there.
+    #[test]
+    fn an_ipv6_exempt_server_needs_addresses_from_the_provider() {
+        let typed = [("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")];
+        for concept in [adopted(), home_ipv6("fd4a:7f13:c290::1")] {
+            let refused = propose(&concept, &typed);
+            let at_field =
+                refused.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server_ipv6") && p.says.contains("private"));
+            assert!(at_field && !refused.is_ready(), "{:?}", refused.problems());
+        }
+        let global = propose(&home_ipv6("2001:db8:5:1::1"), &typed);
+        assert!(global.is_ready(), "{:?}", global.problems());
+        let four = propose(&home_ipv6("fd4a:7f13:c290::1"), &typed[..2]);
+        assert!(four.is_ready(), "without an IPv6 server nothing changes: {:?}", four.problems());
     }
 
     /// Round-4 NET-1: a server on the home network would answer the device
@@ -1642,6 +1796,38 @@ mod tests {
         assert!(shown.contains(&"remove /var/lib/wick-blocklist/oisd-small.download".to_string()), "{shown:?}");
         let step = off.plan().steps.iter().find(|s| s.says.contains("no longer chosen")).unwrap_or_else(|| panic!("{shown:?}"));
         assert_eq!(step.impact(), Impact::Low);
+    }
+
+    /// Round-5 SEC-10 (the rest of SEC-1): a list in use turned off is a
+    /// protection taken away, so an agent's change waits for the owner;
+    /// turning one on and a refresh of the same lists stay low.
+    #[test]
+    fn turning_a_list_in_use_off_waits_for_the_owner_and_turning_one_on_does_not() {
+        const ARMY: &str = "# Title: Phishing Army\nlogin-bank.example.com\n";
+        let two = files(&[(SB, STEVENBLACK), (PHISHING_ARMY.download, ARMY)]);
+        let both = used(&two, &[("list_stevenblack", "on"), ("list_phishing_army", "on")]);
+        let army_off = propose(&both, &[("list_stevenblack", "on"), ("list_phishing_army", "off")]);
+        assert!(army_off.is_ready(), "{:?}", army_off.problems());
+        assert_eq!(army_off.impact(), Impact::High, "{:?}", army_off.plan());
+        let all_off = propose(&both, &[("list_stevenblack", "off"), ("list_phishing_army", "off")]);
+        assert_eq!(all_off.impact(), Impact::High, "{:?}", all_off.plan());
+        let refresh = propose(&both, &[("list_stevenblack", "on"), ("list_phishing_army", "on"), ("use_downloaded", "on")]);
+        assert_eq!(refresh.impact(), Impact::Low, "{:?}", refresh.plan());
+
+        // Turned off while another list is fetched: the download goes, the
+        // names stay until the next build, and that build waits.
+        let one = files(&[(PHISHING_ARMY.download, ARMY)]);
+        let army = used(&one, &[("list_phishing_army", "on")]);
+        let swap = propose(&army, &[("list_phishing_army", "off"), ("list_stevenblack", "on")]);
+        assert!(swap.plan().steps.iter().any(|s| s.says.starts_with("Download StevenBlack")), "{:?}", swap.plan());
+        apply(&swap, &one);
+        one.0.borrow_mut().insert(SB.to_string(), STEVENBLACK.to_string());
+        let later = propose(&board(&one), &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
+        assert!(later.is_ready(), "{:?}", later.problems());
+        assert_eq!(later.impact(), Impact::High, "Phishing Army's names leave the built file now: {:?}", later.plan());
+        apply(&later, &one);
+        let after = propose(&board(&one), &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
+        assert_eq!(after.impact(), Impact::Low, "once built without it, a refresh is low again");
     }
 
     /// Not a gate, a measurement (round-4 research RQ-H4): what the

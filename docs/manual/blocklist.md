@@ -57,7 +57,12 @@ device would reach the tracker over IPv6. `0.0.0.0` rather than
   refused and counted, never guessed at. A hosts list's own header, which
   maps the machine's names to loopback and group addresses
   (`127.0.0.1 localhost.localdomain`, `ff02::1 ip6-allnodes`), is refused
-  too: those names are not on the list.
+  too: those names are not on the list. It is the name that marks a header
+  line, not its address: a list that sends its names to `127.0.0.1` or `::1`
+  (Peter Lowe's and Dan Pollock's hosts files do) is read whole, and only
+  `localhost`, the names under it, `localhost.localdomain` and
+  `localhost6.localdomain6` are refused. Every name on a broadcast or group
+  line (`255.255.255.255`, `ff02::1`) is refused.
 - **The address column of a hosts list is ignored.** A list could map
   `bank.example` to a stranger's address; this page only ever answers
   `0.0.0.0` and `::`.
@@ -303,12 +308,21 @@ where the id is the address's fingerprint, never the address itself), read
 with the same strict rules, and its names are blocked exactly. Its site is
 never blocked, so it can be fetched again. Only an address of a name on the
 internet is taken: no `http://`, no bare address, port or user, no name
-inside the home (`home.arpa`, `.local`, `.lan`, `.internal`, `ts.net`). It
-sits under Advanced details: a change is high impact, so an AI agent's
+inside the home (`home.arpa`, `.local`, `.lan`, `.internal`, `ts.net`).
+A name can still point anywhere (`127.0.0.1.nip.io`), so the router looks
+the name up first (`resolvectl query`) and fetches only when every address
+it got is on the internet: never loopback, a private or shared
+(`100.64.0.0/10`) address, link-local, a ULA, an address of the router's
+own, or one on a home network. curl is then pinned to that address
+(`--resolve <name>:443:<address>`), so the check and the fetch see the same
+address however the name answers later. A list added just now is looked up
+at the next look: the Apply that adds it saves it, and the next Check and
+Apply fetches it. A name that points at home is refused at this field and
+says where it points. It sits under Advanced details: a change is high impact, so an AI agent's
 change waits for your approval (the router fetches from the site named, and
 that site learns its address). Taking an address off removes its download.
 Its terms are its site's: read them before you add it. Expert note: custom
-adlist; `curl ... --output /var/lib/wick-blocklist/own-*.download <address>`.
+adlist; `curl ... --resolve <name>:443:<address> --output /var/lib/wick-blocklist/own-*.download <address>`.
 
 Default: empty.
 
@@ -361,8 +375,13 @@ The IPv6 address the exempt devices' questions over IPv6 go to
 the IPv6 name server, so devices ask it over IPv6 too. Empty: those
 questions still get the lists, and the plan's notice says so. The same
 addresses are refused as above (`::`, `::1`, a group address, `fe80::/10`,
-an address on a home network). Expert note: `dnat ip6 to <server>`, `meta
-nfproto ipv6`.
+an address on a home network). It is also refused while the home networks
+have no IPv6 address from your internet provider (global, `2000::/3`), only
+private ones (`fd00::/8`, a ULA) or none: the rule changes only where a
+question goes, so it would reach the server from a private address that
+nobody routes back (RFC 4193 section 4.1), and the gatekeeper drops such a
+packet on its way out. Expert note: `dnat ip6 to <server>`, `meta
+nfproto ipv6`; no source rewrite (masquerade) is planned.
 
 Default: empty.
 
@@ -634,6 +653,15 @@ If nothing differs from what the machine has, nothing runs.
 - Changing your own names to allow or to block is **high impact**: a name
   blocked cuts everyone at home off it, and a name allowed lets it through,
   so an agent's change waits for you. A list's refresh stays low.
+- Turning off a list in use is **high impact**: the names only that list
+  held answer again, so an agent's change waits for you. The plan's build
+  then runs `/usr/local/bin/wickd blocklist-build exact-fewer` (the same
+  build; the word is what the declaration rates high). Which lists are in
+  use is read from the recipe the last build used
+  (`/var/lib/wick-blocklist/recipe.json`), so turning a list off while
+  another is fetched still waits at the build that leaves it out.
+  Removing the exact names altogether is high impact too. Turning a list
+  on, and a refresh of the same lists, stay low.
 - Changing a parameter is high impact for an agent too.
 
 ## Safety notes

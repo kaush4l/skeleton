@@ -98,25 +98,44 @@ still finishes almost as fast, and your call never waits behind it.
    now** says: Uplink `wlx020000000a90`, Its queue now `noqueue`, Shaping `off`,
    Uploads "not shaped", Downloads "not shaped". Two ways are listed: **CAKE** (in
    use) and **HTB with fq_codel** (available).
+   <!-- lab: traffic-shaping -->
 2. Look at **What the kernel has**: `sch_cake`, `ifb`, `act_mirred` and
-   `cls_matchall` all say "could not tell". The board's kernel modules were not
-   recorded, so the pretend router honestly does not know.
+   `cls_matchall` all say "present". The board's kernel modules were not recorded.
+   So the lab answers as a stock Ubuntu 24.04 kernel would, which has all four. That
+   answer is made up for the lab: a real router finds out with `modinfo`.
+   <!-- lab: traffic-shaping -->
 3. Type **Download speed** `90000` and **Upload speed** `18000` (90 and 18 Mbit/s)
-   and press **Check and show the plan**. Nothing is planned. Four problems, the
-   first: "Could not tell whether the kernel has the sch_cake module (modinfo), so
-   nothing can be planned." wick refuses rather than set up half a shaper.
+   and press **Check and show the plan**. The plan has two steps, both high impact:
+   - Step 1: "Shape uploads leaving through wlx020000000a90 to 18000 kbit/s". It runs
+     `tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 18000kbit
+     overhead 38 noatm nat dual-srchost diffserv4`.
+   - Step 2: "Shape downloads arriving on wlx020000000a90 to 90000 kbit/s, through
+     wick-ifb". It makes the pretend interface `wick-ifb`, sends what arrives through
+     it (`matchall action mirred egress redirect dev wick-ifb`), and puts a second CAKE
+     queue there.
+
+   Find `overhead 38` and `nat` in step 1: the 38 bytes each Ethernet packet adds, and
+   counting each home device, not the router's one shared address.
+   <!-- lab: traffic-shaping | download_kbit=90000 | upload_kbit=18000 -->
 4. Clear the speeds. In **Priority rules** type `bulk 10.77.0.150` and check again.
    Now there is a plan: step 1 checks the new rules for `table inet wick_shaping`
    (low impact), step 2 loads them (high impact). The rule reads
    `ip saddr 10.77.0.150 ip dscp set cs1 comment "bulk: what 10.77.0.150 sends"`:
    what the printer sends is labelled bulk.
-5. Instead, in **Device speed limits** type `10.77.0.150 20000 5000` and check. The
+   <!-- lab: traffic-shaping | priorities=bulk 10.77.0.150 -->
+5. Keep that rule. Under **Advanced details**, choose **Way**: **HTB with fq_codel**,
+   and check again. Nothing is planned. The problem says: "This way has one queue, so
+   priority rules would change nothing here; they need CAKE's classes". wick refuses
+   rather than set up half a shaper. Choose **CAKE** again.
+   <!-- lab: traffic-shaping | way=htb-fq-codel | priorities=bulk 10.77.0.150 -->
+6. Instead, in **Device speed limits** type `10.77.0.150 20000 5000` and check. The
    rules say `ip daddr 10.77.0.150 limit rate over 2500000 bytes/second burst 250000
    bytes drop`, with the comment "at most 20000 kbit/s to 10.77.0.150". Do the sum:
    20000 kbit/s is 20,000,000 bits a second; divided by 8 bits in a byte, that is
    2,500,000 bytes a second, and the burst is a tenth of that. The upload line says
    625000 bytes/second for 5000 kbit/s.
-6. Open **Diagnostics**: under **Not here**, "A speed test: not built." It would send
+   <!-- lab: traffic-shaping | limits=10.77.0.150 20000 5000 -->
+7. Open **Diagnostics**: under **Not here**, "A speed test: not built." It would send
    tens of megabytes to a stranger's server, even on a metered or hotel line; this
    page asks you for the line's speed instead.
 
@@ -161,9 +180,8 @@ with its words (`tc qdisc replace dev ... cake bandwidth ...`), never a shell li
 ## What wick cannot do
 
 - Measure your line: there is no speed test. Measure it yourself and type it in.
-- Plan queues in the lab: the board's kernel modules were not recorded, so the
-  simulated board says "could not tell" and plans nothing. Neither way has run on the
-  board yet.
+- Know the board's own modules: they were not recorded, so the lab's "present" is
+  made up (a stock Ubuntu kernel's list). Neither way has run on the board yet.
 - Label what arrives: priority rules sort uploads only.
 - Limit a device by IPv6: device limits are IPv4 only, because a device's IPv6
   addresses change by themselves. Give the device a fixed address first.

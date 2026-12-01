@@ -75,7 +75,7 @@ pub mod build;
 pub mod catalogue;
 pub mod dnsmasq_hosts;
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
@@ -85,7 +85,7 @@ pub use catalogue::{
     OISD_SMALL_URL, PHISHING_ARMY_URL, STEVENBLACK_URL,
 };
 
-use crate::net::{DomainName, Mac};
+use crate::net::{Cidr, DomainName, Mac};
 use crate::programs::dnsmasq_log::TurnedAway;
 use crate::programs::stat::age_words;
 
@@ -346,6 +346,29 @@ impl OwnList {
         rest.split('/').next().unwrap_or(rest)
     }
 
+    /// Where to fetch it from (round-5 SEC-15): the first address its name
+    /// had when the router looked, as curl's `--resolve` pins it, so the
+    /// check and the fetch see the same address. Refused (and why) when any
+    /// answer is not on the internet, is the router's own, or is on a home
+    /// network: a site's name can point anywhere (127.0.0.1.nip.io).
+    pub fn pinned(&self, addresses: &[IpAddr], router: &[IpAddr], inside: &[Cidr]) -> Result<String, String> {
+        let first = addresses.first().ok_or_else(|| format!("{} has no address the router could find.", self.host()))?;
+        for address in addresses {
+            let home = inside.iter().find(|n| n.contains(*address)).map(|n| format!(" (a home network, {}/{})", n.address, n.prefix));
+            let why = home.or_else(|| router.contains(address).then(|| " (the router's own)".to_string()));
+            if let Some(why) = why.or_else(|| (!on_the_internet(*address)).then(|| " (not on the internet)".to_string())) {
+                return Err(format!(
+                    "{} points at {address}{why}: lists are fetched from the internet only, never from the router or a device at home.",
+                    self.host()
+                ));
+            }
+        }
+        Ok(match first {
+            IpAddr::V4(v4) => format!("{}:443:{v4}", self.host()),
+            IpAddr::V6(v6) => format!("{}:443:[{v6}]", self.host()),
+        })
+    }
+
     /// Its id: `own-` and the address's fingerprint, so the download's
     /// name never comes from the address itself.
     pub fn id(&self) -> String {
@@ -512,7 +535,7 @@ impl Job for Blocklist {
                 "own_lists",
                 "Lists of your own (by address)",
                 "custom adlists: HTTPS addresses of hosts-format or plain-domain lists, names blocked exactly",
-                "One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address.",
+                "One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name: the name is looked up first, and the list is fetched only from an address on the internet (never the router or a device at home), so a list added now is fetched at the next Apply. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address.",
                 FieldKind::Lines {
                     example: "https://lists.example.org/ads.txt".into(),
                     max_lines: usize::try_from(s.tuning.get(&MOST_OWN_LISTS)).unwrap_or(0),
@@ -565,7 +588,7 @@ impl Job for Blocklist {
                 "exempt_server_ipv6",
                 "IPv6 name server for those devices",
                 "IPv6 address their DNS questions over IPv6 are sent to (dnat ip6)",
-                "When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists.",
+                "When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists. Only when the home has IPv6 addresses from your internet provider: from private ones (fd00::/8) the server could not answer.",
                 FieldKind::Text { max_len: 39 },
                 s.exempt_server_ipv6.map(|a| a.to_string()).unwrap_or_default(),
             ),
@@ -859,17 +882,22 @@ pub fn read_list(text: &str) -> ListText {
             refused += 1;
             continue;
         }
-        // A hosts list's own header maps the machine's names to loopback
-        // and group addresses (hosts(5): `127.0.0.1 localhost.localdomain`):
-        // those names are not on the list (round-4 NET-9), so they are
-        // refused and counted like every other line that is not a name.
-        if address && first.parse::<std::net::IpAddr>().is_ok_and(header_address) {
+        // A broadcast or group address is never a sink: such a line is the
+        // header's (`255.255.255.255 broadcasthost`), whatever names it holds.
+        if address && first.parse::<std::net::IpAddr>().is_ok_and(group_address) {
             refused += std::iter::once(second).flatten().chain(words).count();
             continue;
         }
         // A hosts line's names follow its address; a plain line is its name.
         let candidates = std::iter::once(if address { second } else { Some(first) }).flatten().chain(words);
         for word in candidates {
+            // Loopback is a common sink (round-5 NET-19), so it is the
+            // header's own names that are refused, never the address
+            // (round-4 NET-9: `127.0.0.1 localhost.localdomain`).
+            if header_name(word) {
+                refused += 1;
+                continue;
+            }
             if already_plain(word) {
                 names.push(std::borrow::Cow::Borrowed(word));
                 continue;
@@ -893,15 +921,44 @@ pub fn read_list(text: &str) -> ListText {
     ListText { count: names.len(), names: joined, refused, bytes: text.len() }
 }
 
-/// Is this a hosts file header's address rather than a list entry's?
-/// Loopback (`127.0.0.1`, `::1`), broadcast and group addresses: a list
-/// sends its names to `0.0.0.0` (or any other address, which this job
-/// ignores), never to those.
-fn header_address(address: std::net::IpAddr) -> bool {
+/// Is this a broadcast or group address? A hosts file's header puts its
+/// own names there; a list sends its names to `0.0.0.0`, loopback or any
+/// other address (which this job ignores), never to those.
+fn group_address(address: std::net::IpAddr) -> bool {
     match address {
-        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_broadcast() || v4.is_multicast(),
-        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_multicast(),
+        std::net::IpAddr::V4(v4) => v4.is_broadcast() || v4.is_multicast(),
+        std::net::IpAddr::V6(v6) => v6.is_multicast(),
     }
+}
+
+/// Is this address one a site on the internet may have? Not private,
+/// shared (100.64.0.0/10), loopback, link-local, unspecified, broadcast,
+/// multicast or reserved (IPv4); for IPv6 only global unicast, 2000::/3
+/// (so no ULA, link-local, loopback or IPv4-mapped address).
+fn on_the_internet(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            let shared = first == 100 && (64..128).contains(&second);
+            let special = v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast();
+            !(special || v4.is_multicast() || shared || first == 0 || first >= 240)
+        }
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xe000) == 0x2000,
+    }
+}
+
+/// The names a hosts file's header gives the machine itself, with a dot
+/// (those without one are refused anyway): no list means to block them.
+const HEADER_NAMES: &[&str] = &["localhost.localdomain", "localhost6.localdomain6"];
+
+/// Is `word` one of the machine's own names: a header name, or
+/// `localhost` and every name under it (RFC 6761 section 6.3)?
+fn header_name(word: &str) -> bool {
+    let name = word.trim_end_matches('.');
+    let under_localhost = name.len().checked_sub(".localhost".len()).and_then(|start| name.get(start..));
+    HEADER_NAMES.iter().any(|header| name.eq_ignore_ascii_case(header))
+        || name.eq_ignore_ascii_case("localhost")
+        || under_localhost.is_some_and(|end| end.eq_ignore_ascii_case(".localhost"))
 }
 
 /// Is this word a name exactly as [`DomainName`] would write it, with at
@@ -1247,7 +1304,22 @@ mod tests {
         let header = "127.0.0.1 localhost\n127.0.0.1 localhost.localdomain\n127.0.0.1 local\n255.255.255.255 broadcasthost\n::1 localhost\n::1 ip6-localhost\n::1 ip6-loopback\nfe80::1%lo0 localhost\nff00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\nff02::3 ip6-allhosts\n0.0.0.0 0.0.0.0\n";
         let fetched = read_list(header);
         assert_eq!((fetched.count, fetched.names.as_str()), (0, ""), "refused: {}", fetched.refused);
-        assert_eq!(read_list("127.0.0.2 ads.example.com\n0.0.0.0 ads.example.net\n").names, "ads.example.net");
+        let header_names = "0.0.0.0 localhost.localdomain\n0.0.0.0 localhost6.localdomain6 a.localhost\n";
+        assert_eq!(read_list(header_names).count, 0, "a header's names are refused whatever their address");
+    }
+
+    /// Round-5 NET-19: a hosts list may sink its names to loopback
+    /// (Peter Lowe's list in hosts form, Dan Pollock's hosts file); it is
+    /// the header's names that are not entries, not its address.
+    #[test]
+    fn a_list_that_sinks_to_loopback_is_read_whole() {
+        let sunk = "127.0.0.1 ads.doubleclick.net\n127.0.0.1 ad.example.com tracker.example.com\n";
+        assert_eq!(read_list(sunk).count, 3);
+        assert_eq!(read_list("::1 ads.example.org\n").names, "ads.example.org");
+        let mixed = "127.0.0.1 localhost\n127.0.0.1 localhost.localdomain\n::1 localhost ip6-localhost\n255.255.255.255 broadcasthost\n127.0.0.1 ads.example.com\n0.0.0.0 ads.example.net\nads.plain.example\n255.255.255.255 broadcast.example.com\nff02::1 group.example.com\n";
+        let fetched = read_list(mixed);
+        assert_eq!(fetched.names, "ads.example.com\nads.example.net\nads.plain.example");
+        assert_eq!(fetched.refused, 7, "the header's five names and the two on a broadcast or group line: {}", fetched.refused);
     }
 
     #[test]

@@ -275,7 +275,7 @@ pub fn tools(scope: Scope) -> Value {
     Value::Array(allowed.cloned().collect())
 }
 
-/// All six tools.
+/// All seven tools, in the order `tools/list` gives them.
 fn every_tool() -> Value {
     let job = json!({ "type": "string", "maxLength": LONGEST_NAME, "pattern": "^[a-z0-9-]+$", "description": "A job's id, like wireless-network." });
     let plan =

@@ -161,12 +161,13 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | Part | Plain meaning | Expert note | File |
 |---|---|---|---|
 | `main`, `Wick` | starts everything; `Wick` is everything a handler can reach | `web::Data<Wick>` (an `Arc`); `serve_forever`, `apply_kept_once`, `tick_forever`, `adopt_in_background`, `Wick::look_first` | `server/src/main.rs` |
-| command line | `wickd`, `wickd password`, `token`, `helper`, `apply-kept`, `reset`, `version`, `wake`, `usage-snapshot` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
+| command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
 | `wickd.json` | the server's own settings: mode, tokens' hashes, listen addresses, parameters | `Config`, `Mode` (`Observe`, `Apply`), `Scope` (`Read`, `Plan`, `Apply`), `Autonomy`, `TokenEntry` | `server/src/config.rs` |
 | guard | the doors every connection and request passes: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits, body in time | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `guard::gate` | `server/src/guard.rs` |
 | TLS | HTTPS on every listener but loopback; the owner's certificate or a self-signed one kept | `tls::given`, `tls::served`; rustls with graviola | `server/src/tls.rs` |
 | listen rule | where wickd may answer: loopback, a private address on a home interface, Tailscale; never an uplink | `listen::read`, `listen::peers`, `listen::why_allowed` | `server/src/listen.rs` |
 | lifecycle | the one object every page and tool goes through; one change at a time | `Lifecycle`, `Actor` (`Owner`, `Agent`, `Clock`, `Boot`), `TokenName`, `Rules`, `Planned`, `Outcome`, `LookOrder`, `Looked` | `server/src/lifecycle.rs` |
+| how a change ended | the last undo and its cause, and how each plan ended: values kept in memory, never journal sentences read back (A169) | `Ended`, `LastUndo`, `UndoCause`, `endings::by_itself` | `server/src/lifecycle/endings.rs` |
 | places | where each stage happens in the code, for `/lifecycle` and `docs/lifecycle.md` | `PLACES`, `Spot`, `Part`, `places::markdown` | `server/src/places.rs` |
 | pages | the HTML routes: overview, job pages, plans, guide, lifecycle, old menus, login | `pages::routes`, `pages::job_page`, `pages::propose`, `pages::act` | `server/src/pages.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw`, `html::escape` | `server/src/html.rs` |
@@ -179,26 +180,46 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::approvals`, `Runner`, `Approval` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
 | live graphs | the speed page, read only while someone watches | `/graphs`, `Readings` | `server/src/graphs.rs` |
+| steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
+| auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `auto_check::run_in_server`, `auto_check::Reports` | `server/src/auto_check.rs` |
+| monitor | the Status page's cards of how the network has been, and the owner's "run the auto check" button | `monitor::status_cards`, `/admin/auto-check` | `server/src/monitor.rs` |
+| pictures | a history with its p50, p95 and p99, and a timeline of drops, drawn as SVG with no JavaScript | `pictures::history_svg`, `pictures::timeline_svg` | `server/src/pictures.rs` |
+| concepts page | every job on one page, with its ways, options and numbers | `concepts::concepts_screen`, `/concepts` | `server/src/concepts.rs` |
+| skins | the old products' looks drawn over the same pages (A145) | `look::Skin`, `look::stylesheet`, `/skins/{name}` | `server/src/look.rs` |
+| DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
+| install | `wickd install`: the README's dozen commands as one plan, taken with `--apply` (F-55) | `install::plan`, `install::run`, `install::look` | `server/src/install.rs` |
+| load generator (tests only) | many clients, and slow ones, against wickd's own web server | `load::hammer`, `load::trickle` | `server/src/load.rs` |
+| structure test (tests only) | "no spaghetti" as numbers the gate holds (F-85) | `LONGEST_FUNCTION`, `LONGEST_FILE`, `DEEPEST_NESTING` | `server/src/structure.rs` |
 | boot runs | `wickd apply-kept`: the guard and firewall tables before the network, the rest after | `boot::apply_kept`, `boot::Stage`, `boot::guard_on_machine`, `boot::put_back_watched` | `server/src/boot.rs` |
-| root helper | the small root service that runs what a way declared, faces no network | `helper::serve`, `helper::answer`, `helper::known_ways`; `helper_content::content_problem`, `helper_content::command_problem`; `helper_files.rs` | `server/src/helper.rs` |
+| root helper | the small root service that runs what a way declared, faces no network | `helper::serve`, `helper::answer`, `helper::known_ways` | `server/src/helper.rs` |
+| what the helper refuses | the content checks: no file or command that would give away root | `helper_content::content_problem`, `helper_content::command_problem` | `server/src/helper_content.rs` |
+| how the helper touches files | never through a link someone else made | `RootFiles` | `server/src/helper_files.rs` |
 | reset | erases wick's own stores after the owner types the word | `reset::erase` | `server/src/reset.rs` |
 | secrets | random bytes, tokens, Argon2id hashes, the journal's key and chain | `secrets::token`, `secrets::hash`, `secrets::verify`, `secrets::journal_key`, `secrets::keyed_chain` | `server/src/secrets.rs` |
 
-**The MCP tools.**
+**The MCP tools.** A token's scope lets it call its own tools and those of the scopes
+below it (`mcp::scope_needed`). So a `read` token may also run the auto check, which
+sends a ping and a name lookup: `read` means "changes nothing", not "sends nothing".
 
 | Tool | Scope needed | Does | Lifecycle call |
 |---|---|---|---|
 | `look` | read | lists the jobs, or one job's page as text, its form keys, its ways and what was read | `Wick::look_first`, `Lifecycle::look` |
+| `check` | read | runs the auto check once: read-only tests, one ping to the next router and one name lookup; journaled; one run at a time | `auto_check::run_in_server` |
 | `propose` | plan | the same checks and plan as a person; the reply lists each step's impact and commands | `Lifecycle::propose` |
+| `import_dd_wrt` | plan | reads DD-WRT's `nvram show` text and makes one plan per job, as if `propose` were called for each; nothing runs | `dropin::for_agent` |
 | `apply` | apply | runs a low-impact plan the same token proposed; a high-impact one waits for the owner | `Lifecycle::apply` |
 | `keep` | apply | keeps a low-impact change the same token applied | `Lifecycle::keep` |
 | `undo` | apply | undoes a change the same token applied | `Lifecycle::undo` |
 
 **The routes.** `/` overview; `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
-and its `/apply`, `/approve`, `/decline`; `/keep`, `/undo`; `/old/{layout}` and
-`/old/{layout}/{n}` an old product's menu and its pages; `/guide` and `/guide/{page}` the
-manual; `/lifecycle` the stages; `/graphs`; `/backups`; `/admin/...`; `/api/jobs`; `/mcp`;
-`/login`, `/logout`, `/prefs`, `/style.css`, `/keep.js`.
+and `/plans/{plan}/apply`, `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
+`/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
+`/guide` and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the
+stages; `/graphs`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
+`/tunnel/new-end` a new tunnel end; `/admin/password`, `/admin/token`, `/admin/revoke`,
+`/admin/sign-out-everywhere`, `/admin/auto-check`; `/api/jobs`, `/api/jobs/{id}` and
+`/api/wickd` (the web server's own answer times); `/mcp`; `/login`, `/logout`, `/prefs`,
+`/style.css`, `/skins/{name}` (a skin's stylesheet), `/keep.js`.
 
 ## 5. Metrics
 
@@ -565,12 +586,12 @@ chapter says what each option does in full.
 | `list_oisd_nsfw_small` | Use OISD NSFW small (adult sites) | on or off | `off` | as default | basic | job | Blocks adult sites. Kept by Stephan van Ruth (oisd.nl). Usually about 17343 names (243 KiB). Licence: GPL-3.0 (linked from the list's own header; the web site states no other terms). Fetched from nsfw-small.oisd.nl when you apply. |
 | `list_hagezi_gambling_mini` | Use Hagezi Gambling mini | on or off | `off` | as default | basic | job | Blocks gambling. Kept by HaGeZi (github.com/hagezi/dns-blocklists). Usually about 54164 names (931 KiB). Licence: GPL-3.0 (the repository's LICENSE, linked from every list's header). Fetched from cdn.jsdelivr.net when you apply. |
 | `list_hagezi_doh` | Use Hagezi Encrypted DNS servers (DoH bypass) | on or off | `off` | as default | basic | job | Blocks encrypted DNS servers (a way around the blocklist). Kept by HaGeZi (github.com/hagezi/dns-blocklists). Usually about 3609 names (70 KiB). Licence: GPL-3.0 (the repository's LICENSE, linked from every list's header). Fetched from cdn.jsdelivr.net when you apply. |
-| `own_lists` | Lists of your own (by address) | list, up to 4 lines | (empty) | as default | advanced | job | One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address. |
+| `own_lists` | Lists of your own (by address) | list, up to 4 lines | (empty) | as default | advanced | job | One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name: the name is looked up first, and the list is fetched only from an address on the internet (never the router or a device at home), so a list added now is fetched at the next Apply. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address. |
 | `allow` | Names to allow | list, up to 500 lines | (empty) | as default | advanced | job | One name per line. It, and every name under it, is never blocked. Changing it is high impact, so an agent's change waits for your approval. |
 | `block` | Names to block | list, up to 500 lines | (empty) | as default | advanced | job | One name per line, blocked whatever the lists say (unless it is also allowed). Changing it is high impact, so an agent's change waits for your approval. |
 | `exempt` | Devices that skip the blocklist | list, up to 500 lines | (empty) | as default | basic | job | One device per line, by its hardware address (02:00:00:00:00:0d). Its name questions to the router go to the servers below instead, so nothing is blocked for it. Its IPv6 questions skip the lists only when an IPv6 server is named too; its local names (printer.home.arpa) then do not answer. |
 | `exempt_server` | Name server for those devices | text, up to 15 bytes | (empty) | as default | basic | job | Where a device that skips the blocklist gets its answers (9.9.9.9 is Quad9). Needed when a device is listed above. |
-| `exempt_server_ipv6` | IPv6 name server for those devices | text, up to 39 bytes | (empty) | as default | basic | job | When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists. |
+| `exempt_server_ipv6` | IPv6 name server for those devices | text, up to 39 bytes | (empty) | as default | basic | job | When the router hands out IPv6, devices ask it for names over IPv6 too. Name an IPv6 server (2620:fe::fe is Quad9) and those questions skip the lists as well; leave it empty and they still get the lists. Only when the home has IPv6 addresses from your internet provider: from private ones (fd00::/8) the server could not answer. |
 | `count_turned_away` | Count what is turned away | on or off | `off` | as default | basic | job | On: dnsmasq writes every name question every device asks into the router's system journal, and this page counts the ones the blocklist turned away today. That diary says who asked for what: anyone who can read the journal (root, the adm group) can see it until the journal rotates. Turning it on or off restarts the home network. |
 | `top_names` | Show the names turned away most | on or off | `off` | as default | basic | job | On (with counting on): the page lists the ten names turned away most today. Never which device asked. |
 | `pause` | Pause blocking | choice: `keep`, `5`, `30`, `60`, `resume` | `keep` | as default | basic | job | Lets every name through for a while, for a site the lists break. Every device's name questions go to the name server below instead of the router, so it must be set; local names (printer.home.arpa) do not answer meanwhile. Blocking comes back by itself. Changing it is high impact. |
@@ -604,7 +625,7 @@ chapter says what each option does in full.
 | `user_name` | Provider user name | text, up to 128 bytes | (empty) | as default | basic | job | The user name the provider gave you (No-IP: your account's e-mail; Hurricane Electric: the name itself). Only for a dyndns2 server or your own update address. |
 | `update_server` | Update server | text, up to 253 bytes | (empty) | as default | basic | job | Only for a dyndns2 server: its name, like dynupdate.no-ip.com, api.dynu.com or dyn.dns.he.net. |
 | `update_address` | Update address | text, up to 200 bytes | (empty) | as default | basic | job | Only for your own update address: https://, then the provider's address with {name} where the public name goes. Never a secret in it: the token is sent as the password. |
-| `ipv6_record` | IPv6 record | on or off | `off` | as default | basic | job | Also point the name at the router's IPv6 address: a second request goes over IPv6, and the provider takes the address it came from. |
+| `ipv6_record` | IPv6 record | on or off | `off` | as default | basic | job | Also point the name at the router's own IPv6 address: a second request goes over IPv6, and the provider takes the address it came from. Only for a service the router itself runs, behind a door you opened on the gatekeeper: home devices are reached through IPv4 doors. |
 | `token` | Provider token | secret, up to 128 bytes, never shown | (none) | (none) | basic | job | The token the provider gave you. Leave empty to keep the one saved. |
 | `update_now` | Send an update now | on or off | `off` | as default | basic | job | Tells the provider your home's address in this plan. |
 | `most_services` | Most services | number, from 1 to 1024 services | `64` | as default | advanced | job | How many named services the list may hold. |

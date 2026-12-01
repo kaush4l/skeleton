@@ -157,6 +157,7 @@ Open <http://127.0.0.1:8199/c/wireless-network>.
 1. **On the air now** shows: network name `Wick`, channel `149 (5745 MHz)`, width
    `80 MHz`, devices joined `1`, radio `wlp3s0`, sending power `15 dBm`. Check the
    formula: 5000 + 5 x 149 = 5745.
+   <!-- lab: wireless-network -->
 2. **The air around** lists what the radio heard in its last survey: `Hotel-Guest`
    on 36 to 40 at -63 dBm, `Hotel-Staff` on 40 at -64 dBm, a hidden network on 36
    at -81 dBm, `Cafe` on 52 at -85 dBm, and `Hotel-Guest` again on 149, this
@@ -168,30 +169,37 @@ Open <http://127.0.0.1:8199/c/wireless-network>.
    the noise is -111 dBm, and there is no radar check. The 36-48 block has two loud
    neighbours (-63 and -64 dBm), and channels 52 to 144 are radar channels: the
    radar column says the radio must listen for 60 s before it sends.
+   <!-- lab: wireless-network -->
 3. In the form, set **Survey the air now** to on and press **Check and show the
    plan**. The plan runs `iw dev wlp3s0 scan ap-force`, and "you will notice" warns
    that devices may pause while the radio leaves its channel to listen.
+   <!-- lab: wireless-network | survey=on -->
 4. Go back, set **Channel** to `36` and check the plan. **What changes** shows the
    channel going from 149 to 36, and in the file `/etc/hostapd/wlp3s0.conf` the
    centre of the 80 MHz block moving from 155 to 42
    (`vht_oper_centr_freq_seg0_idx=42`). The step is **high impact**: "Wi-Fi devices
    drop for about 5 s while the access point restarts."
+   <!-- lab: wireless-network | channel=36 -->
 5. Try channel `52`. The plan adds: "Channel 52 is shared with radar: the radio
    listens for 60 s before it sends, so the Wi-Fi is off for that long." In some
    countries a few channels (120 to 128 in Europe) wait ten minutes; the radio's
-   own list says so, and the plan then says "10 minutes (600 s)".
+   own list says so, and the plan then names 10 minutes (600 s).
+   <!-- lab: wireless-network | channel=52 -->
 6. Try channel `165` with width `80 MHz`. Nothing is planned: "Channel 165 has no
    neighbour to pair with; it can only be 20 MHz wide."
+   <!-- lab: wireless-network | channel=165 | width=80 -->
 7. Try band `2.4 GHz`, channel `6`, width `80 MHz`: "80 MHz only exists on 5 GHz;
    use 20 or 40 MHz on 2.4 GHz." With `20 MHz`, the file gets `hw_mode=g` and
    `channel=6`. With channel `9` and `40 MHz`, the file says `[HT40-]`: the partner
    channel is *below* (5): wick pairs channels from 8 up with the one below, so a pair
    never needs 12 or 13, which the US does not allow. (Lines taken out of a
    file that holds the password show as `(hidden)`: the router plays safe.)
+   <!-- lab: wireless-network | band=2.4 | channel=6 | width=80 -->
 8. Under **Advanced details**, set **Transmit power** to 10 dBm: the plan runs
    `iw phy phy0 set txpower limit 1000` (the number is in hundredths of a dBm). Now
    choose channel 36 with 25 dBm: "On channel 36 this radio may send at most 24 dBm
    (iw phy); choose that or less."
+   <!-- lab: wireless-network | channel=36 | transmit_power=25 -->
 9. Open <http://127.0.0.1:8199/c/devices>. The phone `pixel-9` shows **strong**
    `-46 dBm`. On the **Uplink** page, the hotel's Wi-Fi is heard at `-63 dBm`.
 10. Back on the Wi-Fi page, read **Not here**: no list of allowed hardware addresses

@@ -22,6 +22,7 @@ Contents:
 8. [The journal](#8-the-journal)
 9. [The background tasks](#9-the-background-tasks)
 10. [Boot: putting back what was kept](#10-boot-putting-back-what-was-kept)
+11. [Install: `wickd install`](#11-install-wickd-install)
 
 ## 1. Who runs what
 
@@ -36,9 +37,11 @@ One binary, `wickd`, is started in four ways on the board (architecture A44, A63
 
 `main` (`server/src/main.rs`) reads the words with `cli::parse` (`server/src/cli.rs`) and
 picks one: `Command::Serve` goes to `serve_forever`, `Command::ApplyKept` to `apply_kept_once`,
-`Command::Helper` to `helper::serve`; `wickd password`, `wickd token`, `wickd reset`,
-`wickd version`, `wickd wake` and `wickd usage-snapshot` do one thing and stop
-(`set_password`, `make_token`, `reset_everything`). An error is one sentence on standard
+`Command::Helper` to `helper::serve`; `wickd password`, `wickd token`, `wickd check`,
+`wickd install`, `wickd reset`, `wickd version`, `wickd wake` and `wickd usage-snapshot` do
+one thing and stop (`set_password`, `make_token`, `reset_everything`; `install::main`,
+section 11). A word a job adds (`registry::JOB_COMMANDS`: `blocklist-summary`,
+`blocklist-build`) goes to that job's own command. An error is one sentence on standard
 error and exit code 1.
 
 On a laptop, with `--machine simulated`, there is no helper and no boot run: the
@@ -102,7 +105,8 @@ handler may reach is put in one `Wick` value inside `web::Data` (an `Arc`, see
 **Then the runtime:** `actix_web::rt::System::new().block_on(...)` starts the async
 runtime on this thread and spawns three tasks: `tick_forever` (once a second),
 `health::health_forever` (when an armed check is due) and `adopt_in_background` (a first
-start only). `HttpServer::new(move || app(shared.clone(), request_limit))` builds the routes
+start only). More are spawned later, each small: a lateness sampler per worker, a send
+watcher per connection, and an auto check when the health tick asks for one (section 9). `HttpServer::new(move || app(shared.clone(), request_limit))` builds the routes
 (`app`), with `on_connect` calling `Slots::on_connect` for every new connection; the
 listeners are attached (with rustls when TLS is on), `announce` prints where wickd serves,
 and `server.run()` serves until wickd is stopped. One worker thread by default
@@ -154,7 +158,15 @@ handler runs:
    `Slot` is put in the connection's extensions; when the connection ends, the `Slot` is
    dropped and `Drop for Slot` gives the place back.
 2. **TLS** (when on): rustls with the graviola provider, TLS 1.3 and 1.2 only.
-3. **The request.** `guard::gate` is the outermost middleware. It calls `Guard::admit`:
+3. **The steady layer.** `steady::steady` (`server/src/steady.rs`, A147) is the
+   outermost middleware: `app` wraps it last. It refuses too big a head at once (414 or
+   431) and a Content-Length over `request_limit_kib` (413), before anyone is known. It
+   cuts an answer not ready in `answer_time_seconds` with 503, turns a panic in a handler
+   into a 500 with the same headers, and keeps each answer's time by kind (pages, API, MCP,
+   files, logging in). `Sent` then closes a connection whose answer is not taken within
+   `answer_send_seconds`.
+4. **The request.** `guard::gate` is the next middleware, inside the steady layer. It calls
+   `Guard::admit`:
    a foreign `Host` is 421, a foreign or `null` `Origin` 403, a cross-site POST 403; a page
    needs a login session (cookie), MCP and the API need the bearer token
    (`Guard::check_token`: the token's first characters pick its entry, then the token is verified against that entry's Argon2id hash), counted per address and
@@ -169,12 +181,13 @@ handler runs:
    `/api/`, and for a person a page (`pages::bare_refusal`), never a bare line. The visitor
    (`Visitor::Owner` with its session and CSRF token, or the agent) goes into the request's
    extensions, and every response gets the hardening headers.
-4. **A job's page looks first.** `look_before_job_pages` (the next middleware) runs only
+5. **A job's page looks first.** `look_before_job_pages` (the next middleware) runs only
    for `/c/<job>` and only for the owner: it calls `Wick::look_first` on the blocking pool
    (section 4, Look), so the page's own handler finds a fresh look and runs no command while
    it holds the lifecycle.
-5. **The handler**: `pages` (HTML), `api` (JSON, read-only), `mcp` (agents), `account`,
-   `backups`, `new_end`, `graphs`. Every handler that touches a job goes through the one
+6. **The handler**: `pages` (HTML), `api` (JSON, read-only), `mcp` (agents), `account`,
+   `backups`, `new_end`, `graphs`, `concepts`, `dropin`, `monitor`, `steady` (`/api/wickd`)
+   and `look` (`/skins/{name}`). Every handler that touches a job goes through the one
    `Lifecycle`, so a person and an agent meet exactly the same rules.
 
 A handler is an `async fn`, run by the one worker thread. It must never wait for the
@@ -526,14 +539,18 @@ helper (every change it runs, first: nothing runs if its line cannot be written)
 
 ## 9. The background tasks
 
-Three tasks are spawned on the async runtime in `serve_forever`. Each sleeps between its
-turns and does its work on the blocking pool, so the worker thread is never held:
+Three tasks are spawned on the async runtime in `serve_forever`, and three kinds more
+later (the last rows). Each sleeps between its turns, and slow work goes to the blocking
+pool, so the worker thread is never held for long:
 
 | Task | When | What, and which lock |
 |---|---|---|
 | `tick_forever` | every second (`TICK`) | `Lifecycle::tick` (the keep deadline), then `schedule::tick` (a due timetable line, as the clock actor, only within its approval), under the lifecycle lock; once a minute `boot::put_back_watched` (traffic shaping's queues on a new `ppp0`); then, after the lifecycle lock is dropped, `Wick::wrong_password_minutes_over` |
 | `health::health_forever` | when an armed check is due (10 s when none is) | `health::round`: takes the lifecycle lock only to copy the `Arc` of the machine, reads the armed list, runs the due probes (`Look::Probe`) with no lifecycle lock, counts them with the up/down rule in the `Monitor` (its own `Mutex`), writes the results file |
 | `adopt_in_background` | once, at a first start | `Lifecycle::adopt_one` until none is left, one job per turn of the lock |
+| the lateness sampler (`steady::watch_worker`) | one per worker, as it builds its app; wakes every `wait_every` | measures how late the worker turned to it, into `Steady`'s `waits` (its own `Mutex`); no lifecycle lock |
+| the send watcher (`steady.rs`, `watch`) | one per connection, when its first answer is ready | closes the connection when an answer is not taken within `answer_send_seconds`; it holds the connection by a weak link, so it ends with it |
+| the auto check | when `health::round` says one is due | `auto_check::run_in_server` on the blocking pool, while the tick sleeps on (`Wick::checks`, its own `Mutex`) |
 
 ## 10. Boot: putting back what was kept
 
@@ -552,3 +569,28 @@ Before wickd starts, systemd runs `wickd apply-kept` twice (`apply_kept_once`):
 
 Each job says what a restart does to its work in its own declaration
 (`About::wickd.at_restart`); the server keeps no list of job names.
+
+## 11. Install: `wickd install`
+
+`wickd install` (`server/src/install.rs`, F-55) is the README's dozen commands as one
+plan. It runs as root, by hand, before wick's own root helper exists, so it runs its
+programs itself.
+
+1. `install::look` reads the machine into `Facts`: the account, the folders, the files
+   in place and whether each is the same as the one built in, which units are enabled
+   and active, whether `nft` and `br-wick` exist. It changes nothing.
+2. `install::plan` is a pure function from the facts to the steps: the group and user
+   `wick`, `/etc/wick` and `/var/lib/wick` (0700), the binary, the first guard's two files
+   (checked with `nft -c -f`), NetworkManager's drop-in, the five units, then
+   `systemctl daemon-reload`, `enable`, `start` and `restart`. A step already true is
+   `Todo::Already`; the first guard is held (`Todo::Held`, with why) on a machine with no
+   `br-wick`, and its drop-in with it, unless `--first-guard-anyway`.
+3. `install::run` takes each step's actions through `Hands` (`RealHands` on the machine,
+   a recording pair in the tests): a program with its argument list, never a shell, or a
+   file written beside its place and moved in. It stops at the first that fails.
+
+Run again with a newer wickd, it writes only what changed and starts again only the
+services that changed: that is the upgrade. The units and the guard files are built in
+with `include_str!` from `server/systemd/`, and a test keeps them byte for byte equal.
+Not yet run on Linux or the board. The way back from the first guard on a Raspberry Pi is
+in [docs/boards/raspberry-pi.md](../boards/raspberry-pi.md), section 4a.

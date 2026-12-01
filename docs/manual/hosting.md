@@ -194,6 +194,14 @@ so the address is never written into the request and a schedule can repeat
 it. Not offered with DuckDNS (see the providers above). Default: off.
 Expert note: AAAA record, from a second update request over IPv6.
 
+The record is the router's own address, not a home device's: IPv4 doors
+lead through the router to a device (NAT), but nothing leads an IPv6
+connection on to a device's address. So it helps only a service the router
+itself runs. While the gatekeeper is on and opens no door on the router
+("Doors open to the internet"), the record is refused with that reason:
+nothing would answer there, and clients that try IPv6 first would find the
+name worse than with no IPv6 record at all.
+
 ### Provider token
 
 The token the provider gave you: 8 to 128 letters, digits, `-`, `.`, `_` or
@@ -246,12 +254,32 @@ restarts the home network once (see Name lookup).
 A public name is one high-impact step per record:
 
 ```
-write /etc/wick/hosting/ddns.curl      (mode 0600: it holds the token)
-curl --disable --config /etc/wick/hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt
+write /etc/wick-hosting/ddns.curl      (mode 0600: it holds the token)
+curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
 ```
 
-and, with an IPv6 record, the same with `/etc/wick/hosting/ddns6.curl`,
-`--ipv6` and `/var/lib/wick-hosting/ddns6-answer.txt`.
+and, with an IPv6 record, the same with `/etc/wick-hosting/ddns6.curl`,
+`--ipv6`, `/var/lib/wick-hosting/ddns6-answer.txt` and `ddns6-status.txt`.
+
+`--write-out` keeps the answer's HTTP status in a file of its own (curl 8.3
+or newer; Ubuntu 24.04 has 8.5). A provider that refuses by status alone,
+with no word in its answer (deSEC's 401 for a wrong token), is read as
+stop too: any 4xx but 408 and 429. A 408, a 429 or a 5xx is the
+provider's own trouble, so wick waits. A word in the answer decides over
+the status. An older curl writes no status file (it prints the words it
+does not know), and only the answer's words are read.
+
+curl runs as root, and an option in its file wins over the command line
+(an `output` line would send the answer anywhere root may write). So the
+root helper writes a curl file only when it holds exactly these lines: the
+header, one `url` over HTTPS, at most one `user`, the user agent; any other
+option, however curl could spell it, is refused. The files live in
+`/etc/wick-hosting`, root's folder (mode 0700), not inside `/etc/wick`,
+which wickd's own user owns. `wickd install` makes that folder, and on an
+upgrade removes the curl files an older wick kept in `/etc/wick/hosting`;
+the next apply writes them anew and sends one update. The helper runs curl
+with an empty environment: no proxy, `CURL_HOME` or certificate variable
+reaches it.
 
 The curl file holds the update address (and for every provider but DuckDNS,
 `user = "<user>:<token>"`, the token as the password) and the user agent;

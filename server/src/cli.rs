@@ -133,9 +133,10 @@ wickd: router software you can read.
   wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply] [--people]
       Make a new named MCP token, show it once, and store only its hash
       (mcp_tokens in wickd.json). The name defaults to \"agent\"; the scope
-      is read (look only) unless you say plan or apply. With --people it
-      may also see who is at home (the Devices and Usage pages;
-      people_tokens). The Admin access page lists, makes and revokes tokens too.
+      is read (look and run the auto check) unless you say plan or
+      apply. With --people it may also see who is at home (the Devices
+      and Usage pages; people_tokens). The Admin access page lists,
+      makes and revokes tokens too.
 
   wickd apply-kept [--stage before-network|after-network] [--settings DIR]
         [--machine linux|simulated] [--mode observe|apply] [--helper SOCKET]
@@ -191,10 +192,13 @@ wickd: router software you can read.
       refused lines and fingerprint, and the same for the files dnsmasq
       reads: a few hundred bytes, so wickd never holds a list (a look).
 
-  wickd blocklist-build exact|wildcard|restore-exact|restore-wildcard
+  wickd blocklist-build
+        exact|exact-fewer|wildcard|restore-exact|restore-wildcard
       Write the blocklist's files from the recipe the plan wrote
       (/var/lib/wick-blocklist/recipe.json), keeping the files it replaces;
-      restore-* puts those back. The Blocklist page's plan runs it.
+      restore-* puts those back. exact-fewer is exact after a list in use
+      was turned off, which waits for the owner. The Blocklist page's plan
+      runs it.
 
   wickd install [--apply] [--first-guard-anyway]
       Put wick on this Linux machine in one step (install.rs): the group and
