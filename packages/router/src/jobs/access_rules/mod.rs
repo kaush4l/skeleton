@@ -25,15 +25,26 @@
 //! address (`ether saddr`, IPv4 and IPv6 alike), with nftables time matching
 //! (`meta day`, `meta hour`; nft(8) of the board's nftables 1.0.9 documents
 //! both).
-//! The kernel compares times in UTC; nft turns the local times written in
-//! the file into UTC when the file loads, using the router's time zone.
+//!
+//! **Time zones.** The owner writes windows on the router's clock. The
+//! kernel compares `meta hour` in UTC (nft turns the times written in the
+//! file into UTC when it loads it, with the router's offset at that moment),
+//! but `meta day` on its own clock, which is UTC unless the battery clock
+//! keeps local time (Linux `nft_meta.c`: the weekday uses `sys_tz`, which
+//! systemd sets only then). So a window is cut where a day ends on either
+//! clock and each piece names the kernel's days
+//! ([`crate::clock::week_spans`]): "Monday to Friday, 21:00-07:00" in New
+//! York becomes UTC's Tuesday to Saturday. The offset comes from
+//! `date +%z`; a time window needs it unless the router keeps UTC. After a
+//! daylight-saving change the offset is stale until the rules are applied
+//! again (the plan says so).
 
 pub mod nftables;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
-use crate::clock::{Days, TimeOfDay, MINUTES_PER_DAY};
+use crate::clock::{week_spans, DaySpan, Days, TimeOfDay, UtcOffset, MINUTES_PER_DAY};
 use crate::firewall::Label;
 use crate::net::Mac;
 use crate::programs::nft::Ruleset;
@@ -106,34 +117,44 @@ fn nft_days(days: Days) -> String {
     crate::firewall::nft_list(days.full_names().iter().map(|name| format!("\"{name}\"")).collect())
 }
 
-/// A time as nftables' `meta hour` reads it: `21:00:00`.
-fn nft_time(time: TimeOfDay) -> String {
-    format!("{time}:00")
+/// A minute of the day as nftables' `meta hour` reads it: `21:00:00`.
+fn nft_time(minute: u16) -> String {
+    format!("{:02}:{:02}:00", minute / 60, minute % 60)
 }
 
-/// The last second before this time, as nftables reads it: the end of a
-/// window is not part of it. 00:00 is the end of the day before.
-fn last_second_before(time: TimeOfDay) -> String {
-    let minutes = if time.minute() == 0 { MINUTES_PER_DAY } else { time.minute() } - 1;
-    format!("{:02}:{:02}:59", minutes / 60, minutes % 60)
+/// The last second before this minute (1 to 1440), as nftables reads it:
+/// the end of a window is not part of it. 1440 (midnight) gives 23:59:59.
+fn last_second_before(minute: u16) -> String {
+    let last = minute.clamp(1, MINUTES_PER_DAY) - 1;
+    format!("{:02}:{:02}:59", last / 60, last % 60)
+}
+
+/// The two clocks a time window is matched on: the router's (whose times
+/// nft turns into UTC) and the kernel's day clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clocks {
+    /// How far the router's clock is from UTC now.
+    pub local: UtcOffset,
+    /// The clock the kernel judges the weekday on: UTC, or the router's
+    /// when the battery clock keeps local time.
+    pub day: UtcOffset,
+}
+
+impl Clocks {
+    /// A router that keeps UTC: both clocks are UTC.
+    pub const UTC: Clocks = Clocks { local: UtcOffset::UTC, day: UtcOffset::UTC };
 }
 
 impl Window {
-    /// The window as nftables time matches, one per piece: a window that
-    /// crosses midnight is two pieces, the second on the next days.
-    /// `meta day { "Sunday" } meta hour "21:00:00"-"23:59:59"`.
-    pub fn nft_pieces(&self) -> Vec<String> {
-        let piece = |days: Days, from: TimeOfDay, until: TimeOfDay| {
-            format!("meta day {} meta hour \"{}\"-\"{}\"", nft_days(days), nft_time(from), last_second_before(until))
+    /// The window as nftables time matches, one per piece (see the file
+    /// header): `meta day { "Tuesday", "Wednesday" } meta hour
+    /// "21:00:00"-"23:59:59"`, the days the kernel's, the times the
+    /// router's.
+    pub fn nft_pieces(&self, clocks: Clocks) -> Vec<String> {
+        let piece = |span: &DaySpan| {
+            format!("meta day {} meta hour \"{}\"-\"{}\"", nft_days(span.days), nft_time(span.from), last_second_before(span.until))
         };
-        if self.from < self.until {
-            return vec![piece(self.days, self.from, self.until)];
-        }
-        let mut pieces = vec![piece(self.days, self.from, TimeOfDay::MIDNIGHT)];
-        if self.until.minute() > 0 {
-            pieces.push(piece(self.days.next_days(), TimeOfDay::MIDNIGHT, self.until));
-        }
-        pieces
+        week_spans(self.days, self.from, self.until, clocks.local, clocks.day).iter().map(piece).collect()
     }
 }
 
@@ -142,6 +163,9 @@ impl Window {
 pub struct Seen {
     /// The router's clock, if `timedatectl` could be read.
     pub clock: Option<Clock>,
+    /// How far the router's clock is from UTC now (`date +%z`), asked only
+    /// when it does not keep UTC.
+    pub utc_offset: Option<UtcOffset>,
     /// Devices heard from recently: (hardware address, address).
     pub online: Vec<(String, String)>,
     /// Hardware addresses of devices talking to an admin door right now.
@@ -212,6 +236,11 @@ impl Job for AccessRules {
             }
         }
         let timed = s.rules.iter().any(|r| r.window.is_some());
+        if timed && seen.clock.is_some() && clocks(seen).is_none() {
+            problems.push(Problem::general(
+                "The router's offset from UTC (date +%z) could not be read, so time windows cannot be put on the right days (the kernel judges the day in UTC). Try again; the System page shows the time zone.",
+            ));
+        }
         if timed && seen.clock.as_ref().is_some_and(|c| !c.is_set()) {
             problems.push(Problem::general(
                 "The router's clock has not been set from the network yet (it has no battery clock, so until then it may think it is 1970). Time windows would start at the wrong time; wait until the clock is set (System page), then plan again.",
@@ -243,18 +272,30 @@ pub fn parse_rule(line: &str) -> Result<Rule, String> {
     Ok(Rule { name: Label::parse(name)?, device: Mac::parse(device)?, window })
 }
 
+/// The clocks time windows are matched on, when they are known: a router
+/// that keeps UTC needs nothing more; otherwise its offset from UTC now.
+pub fn clocks(seen: &Seen) -> Option<Clocks> {
+    let clock = seen.clock.as_ref()?;
+    if clock.is_utc() {
+        return Some(Clocks::UTC);
+    }
+    let local = seen.utc_offset?;
+    Some(Clocks { local, day: if clock.local_rtc { local } else { UtcOffset::UTC } })
+}
+
 /// What the plan says: times and the router's clock, and the owner's own
 /// device.
 pub fn notices(s: &Settings, seen: &Seen) -> Vec<String> {
     let mut said = Vec::new();
-    match seen.clock.as_ref().map(|c| c.time_zone.clone()) {
-        Some(zone) if seen.clock.as_ref().is_some_and(Clock::is_utc) => {
-            said.push(format!("Times are the router's clock ({zone}): exactly as written, all year."))
+    match (seen.clock.as_ref(), clocks(seen)) {
+        (Some(clock), _) if clock.is_utc() => {
+            said.push(format!("Times are the router's clock ({}): exactly as written, all year.", clock.time_zone))
         }
-        Some(zone) => said.push(format!(
-            "Times are the router's clock ({zone}). nftables turns them into UTC when the rules load, so after a daylight-saving change they are an hour off until the rules are applied again."
+        (Some(clock), Some(clocks)) => said.push(format!(
+            "Times are the router's clock ({}, {} now). The kernel judges the day in {}, so each window is written on the days it falls on there. After a daylight-saving change the windows are an hour off until the rules are applied again.",
+            clock.time_zone, clocks.local, clocks.day
         )),
-        None => said.push("The router's time zone could not be read; nftables uses whatever zone the router has when the rules load.".into()),
+        _ => said.push("The router's time zone could not be read; times are written as on a router that keeps UTC.".into()),
     }
     for rule in s.rules.iter().filter(|r| seen.admins.contains(&r.device.to_string())) {
         said.push(format!(
@@ -376,14 +417,29 @@ mod tests {
     fn a_window_across_midnight_is_two_pieces_the_second_on_the_next_days() {
         let w = rule("bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00").window.unwrap_or_else(|| panic!("a window"));
         assert_eq!(
-            w.nft_pieces(),
+            w.nft_pieces(Clocks::UTC),
             [
                 "meta day { \"Monday\", \"Tuesday\", \"Wednesday\", \"Thursday\", \"Sunday\" } meta hour \"21:00:00\"-\"23:59:59\"",
                 "meta day { \"Monday\", \"Tuesday\", \"Wednesday\", \"Thursday\", \"Friday\" } meta hour \"00:00:00\"-\"06:59:59\"",
             ]
         );
         let until_midnight = rule("x 02:00:00:00:00:0e sat 20:00-00:00").window.unwrap_or_else(|| panic!("a window"));
-        assert_eq!(until_midnight.nft_pieces(), ["meta day \"Saturday\" meta hour \"20:00:00\"-\"23:59:59\""]);
+        assert_eq!(until_midnight.nft_pieces(Clocks::UTC), ["meta day \"Saturday\" meta hour \"20:00:00\"-\"23:59:59\""]);
+    }
+
+    #[test]
+    fn west_of_utc_a_window_is_written_on_the_days_the_kernel_judges() {
+        let w = rule("bedtime 02:00:00:00:00:0e mon-fri 21:00-07:00").window.unwrap_or_else(|| panic!("a window"));
+        let new_york = Clocks { local: UtcOffset::parse("-0500").unwrap_or_default(), day: UtcOffset::UTC };
+        let weekdays_after = "{ \"Tuesday\", \"Wednesday\", \"Thursday\", \"Friday\", \"Saturday\" }";
+        assert_eq!(
+            w.nft_pieces(new_york),
+            [
+                format!("meta day {weekdays_after} meta hour \"21:00:00\"-\"23:59:59\""),
+                format!("meta day {weekdays_after} meta hour \"00:00:00\"-\"06:59:59\""),
+            ],
+            "Monday 21:00 in New York is Tuesday 02:00 in UTC"
+        );
     }
 
     #[test]
