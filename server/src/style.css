@@ -907,6 +907,10 @@ details.fold[open] > summary { margin-bottom: 4px }
 .column > details.fold > summary { min-height: 48px; padding-inline: calc(var(--card-pad) + 1px); color: var(--text); font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600 }
 .column > details.fold > summary::before { color: var(--muted) }
 .column > details.fold[open] > .folded > .card { margin-bottom: var(--gap-md) }
+/* Rows that fold, each in a column with its anchor (Concepts' jobs): one
+   line between two rows, as in a grouped list (UX-35). */
+.card > .column > details.fold:last-child { border-bottom: 0 }
+.card > .column:has(> details.fold) + .column:has(> details.fold) { margin-top: -10px }
 
 /* A job's numbers: tiles of one size, with the plain name, the expert term
    in small print on one line, and the value large at the bottom; good or

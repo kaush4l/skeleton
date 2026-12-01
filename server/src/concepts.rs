@@ -113,17 +113,15 @@ fn in_order<'a>(concepts: &'a [Concept], ids: &[&str]) -> Vec<&'a Concept> {
     ids.iter().filter_map(|id| concepts.iter().find(|c| c.about().id == *id)).collect()
 }
 
-/// One job: its names and the issue it solves, its ways, its numbers,
-/// every option (folded), and where to read more.
+/// One job, as a shut row named by its title (UX-35: 29 jobs open were 46
+/// phone screens): inside, its expert name and the issue it solves, its
+/// ways, its numbers, every option (folded), and where to read more. Its
+/// anchor stays outside the fold, so a link to it lands on its row.
 fn concept_card(concept: &Concept) -> Node<Action> {
     let about = concept.about();
     let ways = concept.ways();
-    let mut card = vec![
-        Node::anchor(&format!("concept-{}", about.id)),
-        Node::row(vec![Node::heading(about.title), Node::muted(about.expert)]),
-        Node::body(format!("The issue it solves: {}", about.summary)),
-        Node::body(ways_line(&ways)),
-    ];
+    let mut card =
+        vec![Node::muted(about.expert), Node::body(format!("The issue it solves: {}", about.summary)), Node::body(ways_line(&ways))];
     let metrics = concept.metrics();
     if metrics.is_empty() {
         card.push(Node::muted("Numbers: this job measures none yet."));
@@ -164,7 +162,7 @@ fn concept_card(concept: &Concept) -> Node<Action> {
     card.push(Node::Markdown {
         text: format!("[Open its page](/c/{id}) · [Its chapter of the manual](/guide/{id}) · Code: {}", code.join(", "), id = about.id),
     });
-    Node::card(card)
+    Node::column(vec![Node::anchor(&format!("concept-{}", about.id)), Node::Fold { summary: about.title.to_string(), children: card }])
 }
 
 /// The ways in one sentence: which does the job here, which it can move
@@ -246,6 +244,23 @@ mod tests {
                 assert!(labels.contains(&metric.plain.as_str()), "{}: its number {} is shown", about.id, metric.id);
             }
         }
+    }
+
+    #[test]
+    fn each_job_is_a_shut_row_named_by_its_title() {
+        let concepts = every_concept();
+        let mut html = String::new();
+        crate::html::node(&concepts_screen(&concepts, false), "t", &mut html);
+        for concept in &concepts {
+            let about = concept.about();
+            let row = format!(
+                "<span id=\"section-concept-{}\"></span><details class=\"fold\"><summary>{}</summary>",
+                about.id,
+                crate::html::escape(about.title)
+            );
+            assert!(html.contains(&row), "{} is a shut row after its anchor", about.id);
+        }
+        assert!(!html.contains("<details class=\"fold\" open"), "every job is shut");
     }
 
     #[test]
