@@ -195,7 +195,9 @@ where port 853 is blocked.
 - **Name lookup now**: where the home network's name server answers, which
   servers it asks (the ones you chose, or what the router's resolver asks
   now), whether questions leave the router encrypted, whether rebinding
-  protection is on, how many names are remembered, and the local domain.
+  protection is on (before wick has written its file: "not yet: on with the
+  first plan", since it is on by default), how many names are remembered,
+  and the local domain.
   "Read from" says where these facts came from, and anything that could not
   be read is listed.
 - A note when protection is on and the router sends some domains to their

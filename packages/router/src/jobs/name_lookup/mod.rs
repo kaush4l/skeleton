@@ -678,6 +678,11 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     let rebinding = match seen.written.as_ref().map(|w| w.rebinding_protection) {
         Some(true) => Node::badge("on", Status::Ok),
         Some(false) => Node::badge("off: a web page could use a name to reach your devices", Status::Warning),
+        // Nothing written yet: off on the machine now, and on with the first
+        // plan when the settings say so (round-4 LN-4).
+        None if s.rebinding_protection => {
+            Node::badge("not yet: on with the first plan (wick has written no settings yet)", Status::Warning)
+        }
         None => Node::badge("off (wick has written no settings yet)", Status::Warning),
     };
     let rows = vec![
@@ -912,6 +917,16 @@ mod tests {
             assert!(says(&check_settings(&s, &seen)).contains("the router's own address"), "{own} for one domain");
         }
         assert!(check_settings(&settings("9.9.9.9", ""), &seen).is_empty());
+    }
+
+    /// LN-4: before wick writes its file the protection is off on the
+    /// machine, but on in the settings; the now card says when it starts,
+    /// so it does not read as the opposite of the "On (on by default)" below.
+    #[test]
+    fn before_the_first_plan_the_now_card_says_the_protection_starts_with_it() {
+        let words = crate::simulated::looked_at(concept()).page().labels().join(" | ");
+        assert!(words.contains("not yet: on with the first plan"), "{words}");
+        assert!(!words.contains("off (wick has written no settings yet)"), "{words}");
     }
 
     #[test]
