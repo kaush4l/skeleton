@@ -406,3 +406,5 @@ The basic networking words the course for young learners uses, each explained in
 | **self-managed radio** | self-managed regulatory (`iw reg get`: `phy#0 (self-managed)`) | A radio whose own firmware or driver decides its country; a country asked from outside may not change it. |
 | **the usual three** (2.4 GHz) | non-overlapping channels 1, 6, 11 | The only three 2.4 GHz channels that do not overlap each other; the planner ranks only these, and a setting on another channel is warned about. |
 | **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
+| **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
+| **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |

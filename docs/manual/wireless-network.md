@@ -325,14 +325,25 @@ password safely from here.
   forgets what it heard after about 30 seconds, so look soon after a
   survey. Without a survey, what one does and what it costs; on a radio
   that cannot listen while serving, that it is not offered.
-- **The channel map** (drawn, not shown yet): the band's frequencies from
-  left to right with the channel numbers, each network heard as a bar over
-  the frequencies it uses, as tall as it is loud, this network's block
-  shaded, the planner's best block dashed when it recommends a move, and a
-  strip showing how busy each channel was; it describes itself to screen
-  readers and needs no JavaScript. The router draws it already, but a page
-  cannot show a picture yet; until it can, the table under The air around
-  holds the same networks.
+- **The channel map**, at the top of The air around: the band's
+  frequencies from left to right with the channel numbers, each network
+  heard as a bar over the frequencies it uses, as tall as it is loud, this
+  network's block shaded, the planner's best block dashed when it
+  recommends a move, and a strip showing how busy each channel was; it
+  describes itself to screen readers and needs no JavaScript. The page
+  leaves a mark (`picture-wifi-channel-map`) and wickd draws the picture
+  there after the page (architecture A151), from this job's settings file
+  and what the radio reports at that moment; the table under it holds the
+  same networks in words.
+- **Join with a code**: a square code (a QR code) a phone's camera reads to
+  join without typing the password, and one for the guest network while it
+  is on (an open guest network's code has no password). It holds the
+  password, so it is never part of the page's facts: plans, the journal,
+  the API and an agent's answers are made from those, and none ever holds
+  it. wickd draws it after the mark (`picture-wifi-join-code`) in the
+  logged-in owner's page only, which is sent with `Cache-Control:
+  no-store`. With Enterprise security there is no code (each person logs
+  in), nor while the Wi-Fi is off or wickd does not know the password.
 - **Not here**, with the reason: a list of devices that may join (a MAC
   address is easy to copy); one-button pairing (WPS: its eight-digit PIN is
   checked in two halves, so about 11,000 guesses find it, US-CERT
@@ -873,6 +884,9 @@ a minute while the radio listens.
 
 ## Safety notes
 
+- **The join code is the password.** Anyone who sees the code on your
+  screen, or a photo of it, can join. It is drawn only on this page for the
+  logged-in owner. For visitors, show the guest network's code instead.
 - **Keep or undo.** After Apply you have the keep window (90 seconds unless changed; the server parameter
   `keep_window_seconds`) to press Keep. If you are on this Wi-Fi and the
   change cut you off, join the network again (with the new name or password)
@@ -959,6 +973,10 @@ a minute while the radio listens.
 - nmcli(1) and nm-settings-nmcli(5), NetworkManager 1.46
   (`802-11-wireless-security.pmf`, `802-11-wireless.ap-isolation`):
   https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html
+- ZXing, "Barcode Contents", the Wi-Fi network config section (the
+  `WIFI:T:WPA;S:...;P:...;H:true;;` text and its backslash escapes):
+  https://github.com/zxing/zxing/wiki/Barcode-Contents; ISO/IEC 18004 (QR
+  code).
 - Linux `include/uapi/linux/nl80211.h` (`NL80211_FEATURE_SAE`,
   `NL80211_EXT_FEATURE_SAE_OFFLOAD_AP`) and iw's `info.c`, which prints
   them as "Device supports SAE with AUTHENTICATE command" and

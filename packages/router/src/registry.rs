@@ -131,6 +131,16 @@ pub fn find_way(job: &str, way: &str) -> Option<WayAbout> {
     built().iter().filter(|c| c.about().id == job).flat_map(Concept::ways).map(|w| w.about).find(|w| w.id == way)
 }
 
+/// A picture a job's page asked for with a mark (`picture-<name>`), drawn
+/// by wickd after the page for the logged-in owner (architecture A151):
+/// the job whose names start the mark draws it from its settings file in
+/// `settings` and what `machine` reports now. `None`: no job draws it, or
+/// there is nothing to draw.
+pub fn picture(name: &str, machine: &dyn crate::machine::Machine, settings: &std::path::Path) -> Option<String> {
+    use crate::jobs::wireless_network::pictures;
+    name.starts_with(pictures::PREFIX).then(|| pictures::draw(name, machine, settings)).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

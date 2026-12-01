@@ -56,6 +56,7 @@ pub mod channel_map;
 pub mod channel_plan;
 pub mod hostapd;
 pub mod nm_hotspot;
+pub mod pictures;
 
 use std::fmt;
 use std::net::IpAddr;
@@ -1567,6 +1568,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(card),
         Node::card(settings_card(s, seen)),
         Node::card(guest_card(s)),
+        Node::card(join_card(s)),
         Node::card(planner_card(s, seen)),
         Node::card(survey_card(s, seen)),
         not_here(seen.radio.as_ref()),
@@ -1738,7 +1740,8 @@ fn guest_card(s: &Settings) -> Vec<Node<Action>> {
 }
 
 fn survey_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
-    let mut card = vec![Node::anchor("scan"), Node::heading("The air around")];
+    // wickd draws the channel map here, after the page (A151, W-1).
+    let mut card = vec![Node::anchor("scan"), Node::heading("The air around"), Node::anchor(&format!("picture-{}", pictures::CHANNEL_MAP))];
     let heard = seen.survey.as_deref().unwrap_or_default();
     if heard.is_empty() {
         let can = seen.radio.as_ref().map(|r| r.scans_as_access_point);
@@ -1756,6 +1759,31 @@ fn survey_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
             )));
         }
     }
+    card
+}
+
+/// The join code's card (F-12): words only. The code holds the password,
+/// so it is never in this tree; wickd draws it after the marks, in the
+/// logged-in owner's page alone ([`pictures`]).
+fn join_card(s: &Settings) -> Vec<Node<Action>> {
+    let mut card = vec![Node::anchor("join"), Node::heading("Join with a code")];
+    if pictures::join_text(s).is_none() {
+        card.push(Node::body(match (s.on, s.security) {
+            (false, _) => "The Wi-Fi is off, so there is nothing to join.",
+            (_, Security::Enterprise) => {
+                "With Enterprise security each person logs in with their own name, so there is no one code to share."
+            }
+            _ => "wickd does not know the password (set it on this page once), so it cannot draw the code.",
+        }));
+        return card;
+    }
+    card.push(Node::body("Point a phone's camera at the code to join without typing the password."));
+    card.push(Node::anchor(&format!("picture-{}", pictures::JOIN_CODE)));
+    if pictures::guest_join_text(s).is_some() {
+        card.push(Node::body(format!("For visitors, the guest network \"{}\":", s.guest.name.as_str())));
+        card.push(Node::anchor(&format!("picture-{}", pictures::GUEST_JOIN_CODE)));
+    }
+    card.push(Node::muted("The code holds the password: anyone who sees it or photographs it can join. It is drawn only on this page, for the logged-in owner; never in a plan, the journal or an answer to an agent."));
     card
 }
 
