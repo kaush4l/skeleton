@@ -316,6 +316,8 @@ places check) and the record-size limit (CD-07).
 
 Fixed on `dev/firmware` (not committed), 2026-11-30. `cargo test`: 321 pass; clippy clean.
 
+(Status on 2026-12-01: committed in `8c3cfef`; places, tests and later changes are in "Status on 2026-12-01" at the end of this section.)
+
 | ID | Status | Where | Tests |
 |---|---|---|---|
 | CD-01 | Fixed. `Way` has two associated types, `Own` (settings only this way has, stored under `"way_settings"`, left out when default) and `Facts` (what only it needs from the machine, made by `see`), plus optional `Way::fields`/`Way::take` for own settings on the form. `Concept` holds each way with its own state behind a private object-safe trait (`Kept`); `Concept::new(job).way(a).way(b).build()`. The wireless job's types hold nothing of a way (bridge, hostapd file, NM profile moved into the ways); the address pool's too (profile, fixed file, access points). The trait's "why" (point 1) and `docs/architecture.md` A14 say so. A second address-pool way (`dnsmasq`) was added as one file plus one `.way(...)`. | `core/src/job.rs:129`, `packages/router/src/concept.rs:188`, `:293`, `packages/router/src/jobs/wireless_network/hostapd.rs:74` | `a_ways_own_settings_are_kept_apart_from_the_jobs`, `a_way_without_own_settings_writes_no_way_section`, `the_board_runs_the_hostapd_way_and_it_is_adopted` (asserts `way_settings.bridge` and no `settings.bridge`), `without_networkmanager_this_way_is_adopted_with_its_range` |
@@ -339,3 +341,31 @@ Fixed on `dev/firmware` (not committed), 2026-11-30. `cargo test`: 321 pass; cli
 | CD-19 | Fixed: the fixed-in-range rule is reworded (dnsmasq never lends a reserved address to another device) in the guide and manual; the machine header says "an argument that does not fit its pattern"; the lifecycle example's look rounds are described correctly. |
 
 **The blocklist dry run's 14 gaps**: all answered in `docs/writing-a-job.md` section 15 ("Questions the first writers hit, answered"), items 1-14, with supporting changes in sections 6 (checked types, way settings and facts), 7 (rated changes), 8 (version-gated looks, one family per question), 9 (required functions, one spelling, advanced fields), 10 (undo exactly what was seen; checker before going live) and 13 (closure boards, seeding the simulated board).
+
+### Status on 2026-12-01
+
+Added in the round-2 docs pass (DP-04 in `round2-docs-process.md`). The text and the table
+above are left as they were. These fixes were committed in `8c3cfef`, so "not committed"
+above no longer holds. Line numbers have moved since. Each row below gives the place again,
+by function name as well, and says where round 2 changed the claim (the round-2 re-check is
+in `round2-code.md`, "Round-1 re-check"). Every test named above still exists
+(`git grep -n "fn <name>"`).
+
+| ID | Now | Test that pins it now | Note |
+|---|---|---|---|
+| CD-01 | `core/src/job.rs:131` `Way::Own`; `packages/router/src/concept.rs:230` `Kept`, the struct that holds one way with its state, behind the private traits `Held` (`:188`) and `HeldWay` (`:205`); `concept.rs:385` `SettingsFile` (`way_settings` at `:389`); `packages/router/src/jobs/wireless_network/hostapd.rs:143` `Own` | as listed | Lines moved. The text above calls `Kept` a trait; it is the struct, and the traits are `Held` and `HeldWay`. Round 2 also lets a way have numbers of its own (A30, `Way::PARAMETERS`). |
+| CD-02 | `server/src/places.rs:84` `PLACES` | as listed | Line moved only. The prose of `docs/lifecycle.md` outside its two markers is not checked by these tests (round 2 CD-09). |
+| CD-03 | `core/src/keep.rs:112` (unchanged); `core/src/screen.rs:78` `Offer` | as listed | `screen.rs` line moved only. |
+| CD-05 | `packages/router/src/concept.rs:397` `NO_SWITCH`, `:353` `Standing`, `:446` `check_standing` | `switching_ways_is_refused_until_handover_plans_exist` | The Way field is gone (A31; round 2 CD-05, UI-09; `151a3e8`, `940531f`). The form offers no way choice; a typed `way` naming another way is refused; a settings file naming another way is refused when loaded, or named on the page at start with nothing planned. Handover plans are still not built (O6). |
+| CD-07 | `packages/router/src/applier.rs:159` `RECORD_ANSWERS`, `:201` `save` (the refusal at `:212`), `:75` `DoneStep` | as listed | Lines moved only. |
+| CD-08 | `server/src/lifecycle.rs:916` `Lifecycle::finish_keep` | as listed | Line moved only. |
+| CD-10 | `packages/router/src/programs/nmcli.rs:174` `bring_up_bridge`; the home-network job, `packages/router/src/jobs/home_network/` | - | No longer "not fixed in code": round 2 rates it partly fixed. The home-network job exists and the bridge's restart step lives once. `"wick-lan"` and `"br-wick"` are still spelled in several jobs (round 2 CD-06; open in `round2-integration.md`, section 7). |
+| CD-11 | `server/src/handler_tests.rs` (`actix_web::test`, added in `e2feb2c`) | for example `every_form_that_changes_something_is_refused_without_its_csrf_token`, `the_web_servers_thread_never_waits_for_the_lifecycle` | "No `actix_web::test` handler tests yet" no longer holds. |
+| CD-16 | `core/src/health.rs` (used by `packages/router/src/jobs/health_checks/` and `server/src/health.rs`) | - | Round 2 rates it partly fixed: the health rule has callers. `Node<M>` is still generic and `admit_look` (`packages/router/src/machine.rs:94`) is still a pass-through. |
+| CD-17 | `core/src/screen.rs:78` `Offer` | as listed | Line moved only. |
+| CD-18 | - | - | Round 2 rates it regressed in breadth: 15 job `mod.rs` files now have a free `fn page`, `fn check` or `fn fields` beside the trait method. |
+
+Every other row was checked and still points at its code (CD-12, `core/src/keep.rs:52`) or
+names no line.
+
+A commit that deletes a test named in a Fixes table updates that table.

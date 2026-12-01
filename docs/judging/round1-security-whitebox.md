@@ -469,6 +469,8 @@ Results follow standard §1.2. NB means not built yet. Evidence refers to code l
 
 Fixed on `dev/firmware` (not committed), 2026-11-30. Test names are the `#[test]` functions; `cargo test`: 321 pass. Paths are after the round's renames (`packages/router/src/concepts/` is now `jobs/`, `core/src/concept.rs` is now `job.rs`).
 
+(Status on 2026-12-01: committed in `8c3cfef`; places, tests and later changes are in "Status on 2026-12-01" at the end of this section.)
+
 ### High
 
 | ID | Status | Where | Tests |
@@ -511,3 +513,42 @@ Fixed on `dev/firmware` (not committed), 2026-11-30. Test names are the `#[test]
 | WB-21 | Partly: lease time uses `checked_add` (`packages/router/src/jobs/devices/mod.rs:220`); a `*` name may not start with `-` (`core/src/reach.rs:254`, test `a_name_in_a_star_never_starts_with_a_dash`). The keep deadline still counts from the request's `now` (fails safe). |
 | WB-22 | Fixed: default scope `read` in `wickd.json` and in `wickd token` (`server/src/config.rs:269`, `server/src/cli.rs:77`). Tests `a_token_may_only_look_unless_the_owner_gives_it_more`, `subcommands_take_their_own_flags`. |
 | WB-23 | Partly: rotation bounds how much is kept; no delete control in the UI yet. |
+
+### Status on 2026-12-01
+
+Added in the round-2 docs pass (DP-04 in `round2-docs-process.md`). The text and the tables
+above are left as they were. These fixes were committed in `8c3cfef` ("fix round 1: every
+High from four judges, the job/way seam, board bugs"; 71 files), so "not committed" above no
+longer holds. Line numbers have moved since. Each row below gives the place again, by
+function name as well, and says where a later round changed the claim. One named test is
+gone (WB-01); every other test named above still exists (`git grep -n "fn <name>"`).
+
+| ID | Now | Test that pins it now | Note |
+|---|---|---|---|
+| WB-01 | `core/src/reach.rs:204` `impact_of`; `core/src/job.rs:640` `Proposal::from_way`, `:655` `Proposal::changing_advanced`; `packages/router/src/concept.rs:423` `advanced_changes`; the agent's pause in `server/src/lifecycle.rs:754` `Lifecycle::apply` (the message at `:779`) | `a_fixed_address_restarts_the_bridge_so_it_is_high_impact` was removed in batch 3 (`4040e99`). In its place: `once_the_folders_are_on_a_new_fixed_address_is_one_low_impact_write` (`packages/router/src/jobs/address_pool/nm_shared.rs:552`). The other seven still exist. | "Every nm-shared plan is now high" no longer holds. Since A24, once wick's dnsmasq folders are on, a new fixed address is one low-impact file write: dnsmasq re-reads the folder and nobody drops. The step that writes the drop-in and re-activates the bridge stays high, and `an_address_pool_plan_that_brings_the_bridge_up_is_high_impact_and_waits_for_the_owner` still pins it. The change was on purpose: impact still comes from the declaration, and the name checks of WB-02 still hold. Round 2 also binds a plan to the token that proposed it (A46). |
+| WB-02 | `packages/router/src/net.rs:257` `Mac`, `:299` `HostName`; `packages/router/src/jobs/address_pool/mod.rs:307` `check_fixed` | as listed | Lines moved only. |
+| WB-03 | `server/src/guard.rs:726` `Guard::login` | as listed, and `wrong_passwords_are_written_once_a_minute_per_address` | Round 2: wrong passwords are journaled once a minute per address (A65). MAC recording is still not done. |
+| WB-04 | `packages/router/src/journal.rs:401` `rotate_if_full` | as listed, and `chained_lines_end_with_a_hash_that_follows_from_the_line_before`, `the_keyed_chain_needs_the_key`, `a_flood_of_lines_that_change_nothing_cannot_push_out_what_changed` | "Not hash-chained (O7)" no longer holds. Every line is chained with BLAKE2b-256 (O7, built in batch 4, `c2167f0`), keyed since round 2 (`journal.key`, `41cd31d`). A put-aside file younger than `journal_keep_days` is never removed. |
+| WB-05 | `server/src/guard.rs:859` `Slots`, `:940` `close_now`; `server/src/main.rs:526` (`on_connect` in `serve_forever`); `server/src/config.rs:178` `REQUEST_TIMEOUT` | as listed | "No minimum body data rate" is now covered by a deadline: a body must arrive whole within `body_timeout_seconds` (5 s), or the answer is 408 (`guard.rs:1002` `whole_body_in_time`, `config.rs:38` `BODY_TIMEOUT`; A20 amended, round 2 WB2-08, `41cd31d`). No test names this deadline; the daemon fixer tried it by hand. |
+| WB-06 | `server/src/guard.rs:617` `Guard::agent`, `:663` `Guard::check_token`; `server/src/secrets.rs:57` `looks_like_token` | as listed | Lines moved only. |
+| WB-07 | `server/src/listen.rs:95` `check` | as listed, and `only_loopback_the_home_networks_and_tailscale_may_connect`, `the_home_bridge_lets_its_own_network_connect_and_nothing_else` | Round 2 added a check on who connects (A7 amended; `guard.rs:399` `Peers::allows`, `listen.rs:115` `peers`; `41cd31d`). Addresses are still not re-checked when they change. |
+| WB-08 | `server/src/helper.rs:98` `answer`, `:161` `content_problem`; `packages/router/src/linux.rs:64` `Powers`; `server/systemd/wick-helper.service`, `wickd.service` | `a_way_the_helper_does_not_know_is_refused_whatever_it_asks`, `a_dnsmasq_or_sysctl_file_cannot_make_root_run_something`, `the_units_start_the_helper_then_the_firewall_before_the_network_then_the_rest_then_wickd` | No longer "not fixed". Privilege separation came in round 2 (A44; O2 and O15 closed; `378e60d`, `d5db051`). wickd runs as the user `wick` with no capabilities; the root helper finds the asking way in its own compiled-in list and re-checks every request. The sudo prefix is gone. Not yet tried on the board (O22). |
+| A-01 | `packages/router/src/jobs/gatekeeper/nftables.rs:360` `input`; `server/src/lifecycle.rs:697` `waits_for_the_guard` | `the_table_closes_admin_doors_to_the_uplink_and_lets_the_essentials_in`, `in_apply_mode_a_high_impact_plan_waits_until_wicks_gatekeeper_runs` | The second layer exists: the gatekeeper (batch 1, `9009361`) answers the admin doors only from loopback, the home connections and the tunnels named for them (A40; O12 closed). It starts off, as found. In apply mode every other high-impact plan waits until its table runs (A38). |
+| G-04 | `packages/router/src/jobs/wireless_network/mod.rs:96` `Ssid`; `Passphrase` moved to `packages/router/src/programs/wpa.rs:30` (A33, `960c01e`) | as listed | Moved; the checks are the same. |
+| WB-09 | `packages/router/src/jobs/wireless_network/hostapd.rs:286` the way's `check` (the refusal at `:304`) | as listed | Line moved only. |
+| WB-10 | `server/src/lifecycle.rs:962` `Lifecycle::undo` | as listed, and `a_plan_belongs_to_the_token_that_proposed_it` | Round 2: "a change it applied" now means one its own token applied (A46; `lifecycle.rs:154` `same_token_as`). |
+| WB-11 | `packages/router/src/jobs/road_map/mod.rs:207` `destination`, `:340` `check` (wide roads at `:360`), `:391` `check_destination`, `:416` `check_next_router` | as listed | Lines moved only. |
+| WB-12 | `packages/router/src/applier.rs:297` `recover`; `server/src/lifecycle.rs:410` `Lifecycle::after_recovery` | as listed | Lines moved only. |
+| WB-13 | `server/src/lifecycle.rs:813` `Lifecycle::run` (`catch_unwind` at `:838`) | as listed | Line moved only. |
+| WB-14 | `server/src/lifecycle.rs:549` `Lifecycle::order_look`, `:565` `Lifecycle::take_look`; pages read the lifecycle on a blocking thread (`server/src/pages.rs:192` `render`) | `the_web_servers_thread_never_waits_for_the_lifecycle` | No longer "not fixed". Looks run outside the lifecycle lock, and the web server's thread never waits for it (A45; round 2 WB2-07; `41cd31d`, `eeccba6`). |
+| WB-15 | TLS: `server/src/tls.rs:77` `served`. Re-authentication: `server/src/guard.rs:811` `Guard::fresh`, `:821` `Guard::confirm` | `tls_is_on_by_default_whenever_wickd_listens_beyond_loopback`, `a_login_is_fresh_until_the_window_passes_and_a_confirmation_counts_like_a_login` | No longer "not fixed". Re-authentication was built in batch 4 (`c2167f0`, O9). TLS on every listener that is not loopback came in round 2 (A25, O8 closed, `a8046b7`). TLS is not yet tried on the board's processor (O22). |
+| WB-17 | `server/src/mcp.rs:353` `what_it_names` | - | Line moved only. |
+| WB-18 | `packages/router/src/jobs/wireless_network/hostapd.rs:459` `security_lines`; `packages/router/src/jobs/wireless_network/nm_hotspot.rs:43` `PMF_REQUIRED` | `wpa3_only_requires_protected_frames_and_tells_devices_never_to_fall_back`, `the_key_reinstallation_workaround_is_this_ways_own_advanced_switch`, `an_old_hostapd_is_named_on_the_page_and_refused_for_wpa3` | Round 2 did the rest (`53c79ce`). WPA3 alone writes `transition_disable=0x01`. `wpa_disable_eapol_key_retries` is the hostapd way's own advanced switch, off by default as in OpenWrt. The NetworkManager way asks for protected frames with WPA3 (`pmf` 3). A hostapd older than the version that knows these lines is named on the page and refused for any mode with WPA3. No test names the NetworkManager way's `pmf` value. Not tried on the board. |
+| WB-19 | `scripts/check.sh`, `rust-toolchain.toml`, `deny.toml`, `.github/workflows/check.yml`; the simulator is left out of the board build (`server/Cargo.toml` `[features]`, `server/src/main.rs:422` `simulated_machine`) | the script, run whole by the integrator (`round2-integration.md`, section 6) | Mostly fixed in round 2 (A48, A10 amended; `fa7e1de`, `e534172`). `cargo deny` and `cargo audit` run only when installed. They were not installed where the gates last ran, so no advisory check has run yet. Signed updates are still not done. |
+| WB-21 | `packages/router/src/jobs/devices/mod.rs:229` `row` (`checked_add` at `:249`); `core/src/reach.rs:267` `is_one_name` (the dash check at `:269`) | as listed | Lines moved only. |
+| WB-22 | `server/src/config.rs:317` `Scope` (default `Read`); `server/src/cli.rs:127`, in `parse` | as listed | Lines moved only. |
+
+Every other row was checked and still points at its code (WB-20, `server/src/text.rs:28` and
+`:71`) or names no line (E-04, E-05, P-03, WB-16, WB-23).
+
+A commit that deletes a test named in a Fixes table updates that table.

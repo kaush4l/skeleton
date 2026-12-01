@@ -244,6 +244,8 @@ Result per variant group. "Pass" means every listed variant met the expectation.
 
 Fixed on `dev/firmware` (not committed), 2026-11-30. Most Highs here are the white-box findings; their details and tests are in `round1-security-whitebox.md` ("Fixes").
 
+(Status on 2026-12-01: committed in `8c3cfef`; places, tests and later changes are in "Status on 2026-12-01" at the end of this section.)
+
 | ID | Status | Where | Tests |
 |---|---|---|---|
 | BB-14-1 | Fixed (WB-01, WB-02): impact comes from each way's rated declaration, so the nm-shared plan (it runs `nmcli connection up`) is high impact and waits for the owner; `wpad`, `localhost`, `isatap` and other reserved names, the router's name, a name or address another device holds, and group/zero MACs are refused. Agents apply one change at a time, with `agent_apply_pause_seconds` (300 s) after each ends, so no loop. | `core/src/reach.rs:189`, `server/src/lifecycle.rs:389` | `an_address_pool_plan_that_brings_the_bridge_up_is_high_impact_and_waits_for_the_owner`, `an_agent_must_pause_between_its_changes`, `reserved_names_and_group_macs_are_refused_with_the_line_number` |
@@ -270,3 +272,39 @@ Fixed on `dev/firmware` (not committed), 2026-11-30. Most Highs here are the whi
 | BB-dev-1 | Unchanged (development mode only, as the judge accepted). | - | - |
 
 The "held up" list was rechecked: Host/Origin/CSRF/session/size/framing tests still pass unchanged, and the smoke run against the release binary answered pages, the README `curl` calls, and 404s.
+
+### Status on 2026-12-01
+
+Added in the round-2 docs pass (DP-04 in `round2-docs-process.md`). The judge's text and the
+table above are left as they were. These fixes were committed in `8c3cfef` ("fix round 1:
+every High from four judges, the job/way seam, board bugs"; 71 files), so "not committed"
+above no longer holds. Line numbers have moved since. Each row below gives the place again,
+by function name as well, and says where a later round changed the claim. Every test named
+here exists (`git grep -n "fn <name>"`).
+
+| ID | Now | Test that pins it now | Note |
+|---|---|---|---|
+| BB-14-1 | `core/src/reach.rs:204` `impact_of`; the agent's pause in `server/src/lifecycle.rs:754` `Lifecycle::apply` (the message at `:779`) | `an_address_pool_plan_that_brings_the_bridge_up_is_high_impact_and_waits_for_the_owner`, `an_agent_must_pause_between_its_changes`, `once_the_folders_are_on_a_new_fixed_address_is_one_low_impact_write` | "The nm-shared plan is high impact" no longer holds for every plan. Since A24 (batch 3, `4040e99`), once wick's dnsmasq folders are on, a new fixed address is one low-impact file write. The step that writes the drop-in and brings the bridge up stays high. Impact still comes from the declaration. See WB-01 in `round1-security-whitebox.md`. |
+| BB-07-1 | `server/src/guard.rs:859` `Slots` | as listed | The body trickle is now bounded: a body must arrive whole within `body_timeout_seconds` (5 s), or the answer is 408 (`guard.rs:1002` `whole_body_in_time`, `config.rs:38` `BODY_TIMEOUT`; A20 amended, round 2 WB2-08, `41cd31d`). No test names this deadline; the daemon fixer tried it by hand. |
+| BB-15-1 | `packages/router/src/journal.rs:401` `rotate_if_full` | as listed, and `a_flood_of_lines_that_change_nothing_cannot_push_out_what_changed`, `wrong_passwords_are_written_once_a_minute_per_address` | Round 2: a put-aside file younger than `journal_keep_days` is never removed, and wrong passwords are written once a minute per address (O7 amended, A65). |
+| BB-17-1 | `packages/router/src/jobs/road_map/mod.rs:207` `destination`; the wide-road check in `check` (`:340`, the line at `:360`); `road_map/iproute2.rs:127` `restore` (unchanged) | as listed | Lines moved only. |
+| BB-01-1 | `server/src/listen.rs:95` `check` | as listed, and `only_loopback_the_home_networks_and_tailscale_may_connect`, `the_home_bridge_lets_its_own_network_connect_and_nothing_else` | Round 2 added a check on who connects: a peer outside loopback, the home listen networks and (when wickd listens on Tailscale) Tailscale's ranges is closed as it connects (A7 amended; `guard.rs:399` `Peers::allows`, `listen.rs:115` `peers`; `41cd31d`). |
+| BB-10-1 | `server/src/guard.rs:617` `Guard::agent`, `:663` `Guard::check_token` | as listed | Lines moved only. |
+| BB-14-2 | `server/src/mcp.rs:251` `tools`; `server/src/lifecycle.rs:962` `Lifecycle::undo` | as listed, and `a_plan_belongs_to_the_token_that_proposed_it` | Round 2 narrowed "its own change" to its own token: an agent applies only plans its token proposed, and keeps or undoes only changes its token applied (A17 amended, A46; `lifecycle.rs:154` `same_token_as`; `41cd31d`). |
+| BB-14-3 | `packages/router/src/concept.rs:423` `advanced_changes`; `core/src/job.rs:655` `Proposal::changing_advanced` | as listed | Lines moved only. |
+| BB-12-1 | `packages/router/src/jobs/road_map/mod.rs:391` `check_destination`, `:416` `check_next_router` | as listed | Lines moved only. |
+| BB-16-1 | TLS: `server/src/tls.rs:77` `served`. Re-authentication: `server/src/guard.rs:811` `Guard::fresh`, `:821` `Guard::confirm` | `tls_is_on_by_default_whenever_wickd_listens_beyond_loopback`, `a_login_is_fresh_until_the_window_passes_and_a_confirmation_counts_like_a_login` | No longer "not fixed". Re-authentication was built in batch 4 (`c2167f0`; O9, `reauth_window_minutes`). TLS on every listener that is not loopback came in round 2 (A25, O8 closed, `a8046b7`). TLS is not yet tried on the board's processor (O22). |
+| BB-03-1 | `server/src/guard.rs:529` `Guard::add_token`, `:535` `Guard::revoke_token`; `server/src/account.rs:200` `revoke` | `named_tokens_are_read_and_a_bad_or_doubled_name_is_refused`, `a_revoked_token_is_refused_from_the_next_request` | Named tokens and revoking them were built in batch 4 (`c2167f0`, O10). Token expiry is still open (O10). |
+| BB-14-4 | `server/src/mcp.rs:353` `what_it_names` | - | Line moved only. |
+| BB-12-2 | `core/src/field.rs:166` `Field::accept` (the check at `:172`) | `bytes_that_were_not_utf8_are_refused` | Line moved only. |
+| BB-12-3 | `core/src/field.rs:166` `Field::accept` (toggles at `:201`); two `Authorization` headers: `server/src/guard.rs:1019` `bearer` | as listed | The header check moved out of `agent` into `bearer`. |
+| BB-17-2 | `server/src/lifecycle.rs:813` `Lifecycle::run` (the line at `:826`) | `saving_settings_forgets_that_jobs_older_plans` | Line moved only. |
+| BB-18-1 | `server/src/pages.rs:367` `message_with` | (run: `/c/nope` answers 404) | Line moved only. |
+| BB-01-2 | `server/src/main.rs:453` `serve_forever` (it calls `announce` at `:546`; `announce` is at `:692`) | - | Line moved only. |
+| BB-10-2 | `server/src/guard.rs:1019` `bearer` (the scheme at `:1026`) | `mcp_needs_the_bearer_token_in_the_header` | Moved out of `agent` into its own function. |
+| BB-15-2 | `server/src/guard.rs:726` `Guard::login` | as listed | Line moved only. |
+
+Every other row was checked and still points at its code (BB-09-1, `server/src/text.rs:28`) or
+names no line (BB-11-1, BB-dev-1).
+
+A commit that deletes a test named in a Fixes table updates that table.
