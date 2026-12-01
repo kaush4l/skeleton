@@ -495,7 +495,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `syslogd_enable`, `syslogd_rem_ip` | system › log_server | when on [N1] |
 | `lan_ipaddr`, `lan_netmask` | home-network › address | `a.b.c.d/nn`; a mask whose ones do not come first is refused [N1] |
 | `lan_stp` | home-network › spanning_tree | [N3] |
-| `dhcp_start`, `dhcp_num` | address-pool › first, last | `dhcp_start` is the last number (`100`) in older builds and a whole address in newer ones; both are read [N1, N2, N3] |
+| `dhcp_start`, `dhcp_num` | address-pool › first, last | `dhcp_start` is the last number (`100`) in older builds and a whole address in newer ones; both are read [N1, N2, N3]; a range that runs past the last address of DD-WRT's own home network (`lan_ipaddr`, `lan_netmask`) is left out, with why |
 | `dhcp_lease` | address-pool › lease_seconds | minutes × 60; 0 is left out (its meaning is not described) [N3, K1] |
 | `static_leases` | address-pool › fixed | entries separated by spaces, `MAC=name=address[=minutes]`; a name that is not a host name is dropped, per-address lease times are left out [K1] |
 | `lan_proto` | (address pool) | `static` means DD-WRT's DHCP server was off: left out, wick's pool has no off switch [N1, K10] |
@@ -506,7 +506,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `…_ssid` | name | at most 32 bytes |
 | `…_channel` | band, channel | MHz on mac80211 (`5180` → 36), a number on Broadcom; `0` (automatic) is left out: wick has no automatic channel [N3, N1] |
 | `…_channelbw` (mac80211), `…_nbw` (Broadcom) | width | `20`, `40`/`2040` → 40 [N3]; `80` [inferred]; others left out |
-| `…_akm`, `…_security_mode`, `…_psk`/`_psk2`/`_psk3`/`_sae` | security | `psk2 psk3` → WPA2/WPA3; `psk3`/`sae` → WPA3 [inferred]; `psk2` → WPA2; WPA1 alone → WPA2 with a note; `wpa`/`wpa2`/`wpa3` → Enterprise; open or WEP → left out [N1, N3] |
+| `…_akm`, `…_security_mode`, `…_psk`/`_psk2`/`_psk3`/`_sae` | security | `psk2 psk3` → WPA2/WPA3; `psk3`/`sae` → WPA3 [inferred]; `psk2` → WPA2; WPA1 alone → WPA2 with a note; `wpa`/`wpa2`/`wpa3` → Enterprise; open or WEP → left out; a word wick does not know, with a pass phrase → WPA2 with that pass phrase and a note (the name and its password move together) [N1, N3] |
 | `…_wpa_psk` | password (secret) | 8–63 plain characters; a raw 64-digit key is left out [N1] |
 | `…_radius_ipaddr`, `_radius_port`, `_radius_key` | radius_server, radius_port, radius_secret (secret) | Enterprise only [inferred from Broadcom names] |
 | `…_closed`, `…_ap_isolate` | hidden, isolation | [N3, K10] |
