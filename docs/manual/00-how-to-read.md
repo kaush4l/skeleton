@@ -3,7 +3,8 @@
 This manual has one chapter per router job. Each chapter is also built into
 the program: open a job's page and scroll to **Learn**, and the same chapter
 is there. When you press the `?` beside a setting, it takes you to that
-setting's part of the chapter.
+setting's part of the chapter. This page and the glossary are in the program
+too: **Guide** in the header.
 
 ## How each chapter is laid out
 
@@ -72,6 +73,9 @@ flight has got to.
 
 ## How to read a plan page
 
+- **What changes** comes first: each setting with its value now and after
+  Apply, then each file the plan writes, with the lines taken out (`-`) and
+  added (`+`). Secrets show as `(hidden)`, before and after.
 - Each step starts with a sentence: "Write the new Wi-Fi settings to
   /etc/hostapd/wlp3s0.conf and restart the access point".
 - A badge says **high impact** or **low impact**.
@@ -84,6 +88,24 @@ flight has got to.
   back first, then the undo commands run.
 - Secrets, like the Wi-Fi password, are never shown. You see `(hidden)` in
   their place, in the plan, the journal and every page.
+
+If something you typed has a problem, nothing is planned: the page comes
+back with what you typed still in the form and each problem under its
+setting.
+
+If a change is undone without you asking (the keep window ran out, or the
+router started again before Keep), the next page you open says which change,
+when and why, once.
+
+## Old menus
+
+If you know DD-WRT or OpenWrt (LuCI), choose their layout at the top of any
+page: the menu then follows that product's menu, in its order and with its
+names, and settings show that product's name for them beside the plain one
+("DD-WRT: WAN Connection Type"). An old page that held several jobs (DD-WRT's
+Basic Setup) opens as one page with each job's part in the old order. The
+old menu items wick-router does not do are not in the menu; one list, **Not
+in wick-router**, at the end of the menu, gives each with its reason.
 
 ## Agents
 

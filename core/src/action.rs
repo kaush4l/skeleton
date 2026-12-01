@@ -13,6 +13,9 @@ use serde::Serialize;
 pub enum Action {
     /// Go to a job's page.
     Open { job: String },
+    /// Go to one section of a job's page (`fixed` on the Address pool): a
+    /// fixed word from the code, the same as the page's anchor.
+    OpenSection { job: String, section: String },
     /// Send a job's settings form: check the changes and make a plan.
     Propose { job: String },
     /// Show a plan again (an agent's plan waiting for the owner, say).
@@ -31,10 +34,21 @@ pub enum Action {
     /// offered to an agent; the server checks the password again where it
     /// matters.
     Admin { act: String },
+    /// Open a job's page with one line suggested for one of its list
+    /// settings, for the owner to read, check and apply like any change
+    /// ("pause this device" on the Devices page opens Access rules with the
+    /// device's line added). Nothing changes until the owner sends the form:
+    /// one job never changes another job's settings.
+    Suggest { job: String, key: String, line: String },
 }
 
 impl Action {
     pub fn open(job: &str) -> Action {
         Action::Open { job: job.to_string() }
+    }
+
+    /// Open `job` with `line` suggested for its list setting `key`.
+    pub fn suggest(job: &str, key: &str, line: &str) -> Action {
+        Action::Suggest { job: job.to_string(), key: key.to_string(), line: line.to_string() }
     }
 }
