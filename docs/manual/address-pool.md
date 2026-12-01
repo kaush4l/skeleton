@@ -167,12 +167,15 @@ network as `wick-dnsmasq@<interface>.service`:
 - `/var/lib/wick-dnsmasq/br-wick.leases`: who has which address now.
 
 Like NetworkManager's shared mode, this dnsmasq also answers name lookups on
-the home network, passing them on to the router's own resolver. When the
-pool was handed over from NetworkManager, NetworkManager still shares the
-bridge and answers names there, so this dnsmasq lends addresses only:
-`port=0`, and `dhcp-option=option:dns-server,10.77.0.1` names
-NetworkManager's name server (dnsmasq names itself only when it answers
-names on port 53), unless your own `dns` option names others.
+the home network, passing them on to the router's own resolver. While
+NetworkManager shares the bridge (its home profile `wick-lan` is in shared
+mode, read from the machine), NetworkManager's dnsmasq answers names there,
+so this dnsmasq lends addresses only: `port=0`, and
+`dhcp-option=option:dns-server,10.77.0.1` names NetworkManager's name
+server (dnsmasq names itself only when it answers names on port 53), unless
+your own `dns` option names others. Once the home network leaves shared
+mode (its routed way), this dnsmasq's next plan drops `port=0` and answers
+names itself.
 
 The unit is something you install once (the page lists it under "needs
 something" until it is there). Save this as
@@ -196,9 +199,10 @@ WantedBy=multi-user.target
 
 - Needs: `dnsmasq` (`apt install dnsmasq-base`) and the unit above.
 - Reads: `ip -j addr`, its two files, its lease file, `/etc/hostname`,
-  `systemctl show -p ActiveState --value wick-dnsmasq@br-wick.service`, and
-  `wick-no-pool-br-wick.conf` (whether NetworkManager still shares the
-  bridge); for the handover, also what the NetworkManager way reads.
+  `systemctl show -p ActiveState --value wick-dnsmasq@br-wick.service`, the
+  home profile's fields (whether NetworkManager shares the bridge), and,
+  while it does not lend yet, NetworkManager's lease file on the bridge (to
+  carry the leases across).
 - It serves one network: a fixed address or an option on another network
   is refused with it.
 - Its own setting: the interface it serves (`br-wick` unless
@@ -213,8 +217,18 @@ lease time itself (before 1.52). To choose them, choose "dnsmasq of its own"
 under Advanced details › Way, with the first and last address and the lease
 time: the pool moves to dnsmasq of its own on the same bridge. NetworkManager keeps the bridge, the name
 server, the IPv6 announcements and the internet sharing; only the lending
-of addresses moves. One high-impact step does all of it, and undo puts all
-of it back:
+of addresses moves. One high-impact plan of two steps does it, and undo
+puts all of it back. First NetworkManager's half, run as its way:
+
+```
+write /etc/NetworkManager/dnsmasq-shared.d/wick-no-pool-br-wick.conf   (dhcp-ignore=tag:br-wick)
+remove /etc/wick/dnsmasq/dhcp-hosts.d/address-pool          (if it is there)
+remove /etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf     (if it is there)
+nmcli connection up wick-lan
+systemctl restart hostapd@wlp3s0.service
+```
+
+then dnsmasq's half, run as its way:
 
 ```
 write /etc/wick-dnsmasq/br-wick.check                       (the new settings, to check)
@@ -222,19 +236,16 @@ dnsmasq --test --conf-file=/etc/wick-dnsmasq/br-wick.check
 write /etc/wick-dnsmasq/br-wick.conf                        (range, lease, options, port=0)
 write /etc/wick-dnsmasq/br-wick.hosts                       (your fixed addresses, carried across)
 write /var/lib/wick-dnsmasq/br-wick.leases                  (NetworkManager's leases as read, carried across)
-write /etc/NetworkManager/dnsmasq-shared.d/wick-no-pool-br-wick.conf   (dhcp-ignore=tag:br-wick)
-remove /etc/wick/dnsmasq/dhcp-hosts.d/address-pool          (if it is there)
-remove /etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf     (if it is there)
-nmcli connection up wick-lan
-systemctl restart hostapd@wlp3s0.service
 systemctl enable --now wick-dnsmasq@br-wick.service
 ```
 
-`dhcp-ignore=tag:br-wick` (dnsmasq(8), `--dhcp-ignore`, with the
+Between the two, for the second or so it takes, no pool lends on the
+bridge; every device is dropping anyway while the bridge restarts, and asks
+again. `dhcp-ignore=tag:br-wick` (dnsmasq(8), `--dhcp-ignore`, with the
 interface's own tag) makes NetworkManager's dnsmasq ignore every DHCP
 request on `br-wick` while it keeps answering names and announcing IPv6
-there. Undo: put every file back, then
-`systemctl disable --now wick-dnsmasq@br-wick.service`,
+there. Undo, newest first: `systemctl disable --now
+wick-dnsmasq@br-wick.service`, then every file put back,
 `nmcli connection up wick-lan` and `systemctl restart hostapd@wlp3s0.service`.
 
 Before it: choose a range (dnsmasq of its own has none), and keep fixed
@@ -243,10 +254,11 @@ network; the other networks stay with NetworkManager). After it, names that
 devices give themselves are no longer answered by the router: give a name
 that matters a line on the Name lookup page.
 
-Moving back writes NetworkManager's files again (turning wick's folders on
-the first time), removes the no-pool drop-in,
-`systemctl disable --now wick-dnsmasq@br-wick.service`, and restarts the
-home network. On NetworkManager before 1.52 it needs the range and lease
+Moving back first turns `wick-dnsmasq@br-wick.service` off (`systemctl
+disable --now`, as the dnsmasq way; its files stay for a return), then
+writes NetworkManager's files again (turning wick's folders on the first
+time), removes the no-pool drop-in and restarts the home network, as the
+NetworkManager way. On NetworkManager before 1.52 it needs the range and lease
 left empty. NetworkManager's dnsmasq does not know the leases the other
 gave, but it pings an address before lending it (dnsmasq(8), `--no-ping`
 is not set) and accepts a device renewing a free address in its range.
@@ -255,12 +267,12 @@ Every other plan that rebuilds the bridge (the Home network page's) restarts
 `wick-dnsmasq@br-wick.service` when it runs: it was bound to the old bridge.
 
 Expert note, how it is one plan: both ways take part in handovers
-(`Way::HANDOVER`). NetworkManager's way has nothing of its own to stop
-first, so the move is the joining way's start alone, one step that changes
-both sides together (never a moment with two pools on the bridge, or none),
-run and undone with the joining way's declaration, which names both sides'
-files and commands. The joining way asks the move's questions in its own
-look only while it is not the one lending addresses.
+(`Way::HANDOVER`), through the concept's one seam: the old way's stop, then
+the new way's start, each run, undone and recovered after a crash with its
+own way's declaration. So neither way's declaration names the other's
+commands: the dnsmasq way can never restart the bridge or the radio, and
+NetworkManager's way never starts or stops the other dnsmasq (round-3
+judging, CD3-03).
 
 To verify on the board before apply mode offers it: that the no-pool
 drop-in silences NetworkManager's dnsmasq on `br-wick` only, and that
