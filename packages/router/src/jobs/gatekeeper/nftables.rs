@@ -565,12 +565,18 @@ struct FileChain {
 
 /// The chains a table file writes: `chain input {`, its
 /// `type filter hook input priority filter; policy drop;` line, its rules.
+/// A set's block is the table's, wherever it stands: its `type ipv4_addr`
+/// is never read as a chain's (K-50).
 fn chains_in(file: &str) -> Vec<FileChain> {
     let mut chains: Vec<FileChain> = Vec::new();
+    let mut in_chain = false;
     for line in file.lines().map(str::trim) {
         if let Some(name) = line.strip_prefix("chain ").and_then(|rest| rest.strip_suffix(" {")) {
             chains.push(FileChain { name: name.to_string(), hook: None, policy: None, comments: Vec::new() });
-        } else if let Some(chain) = chains.last_mut() {
+            in_chain = true;
+        } else if line.starts_with("set ") || line.starts_with("map ") {
+            in_chain = false;
+        } else if let Some(chain) = chains.last_mut().filter(|_| in_chain) {
             if let Some(head) = line.strip_prefix("type ") {
                 chain.hook = head.split(" hook ").nth(1).and_then(|h| h.split_whitespace().next()).map(String::from);
                 chain.policy = head.split("policy ").nth(1).map(|p| p.trim_end_matches(';').trim().to_string());
@@ -833,6 +839,16 @@ fn sender_sets(s: &Settings) -> String {
     }
     text
 }
+
+/// One IPv6 sender for the flood limit is its whole /64, the mask that
+/// keeps an address's first 64 bits (NET-27). An interface identifier is
+/// 64 bits (RFC 4291 section 2.5.1, the /64 boundary of RFC 7421), and one
+/// host may send from any address of its /64 (temporary addresses, RFC
+/// 8981; a site gets a /48 or /56, RFC 6177): keyed on the address, each
+/// new one would get a fresh bucket. nft(8) writes the key as `ip6 saddr
+/// and <mask>` (binary operations, "Set statement"); the nftables wiki's
+/// "Meters" page keys an IPv6 meter the same way.
+const IPV6_SENDER_MASK: &str = "ffff:ffff:ffff:ffff::";
 
 /// The name both flood sets start with: `syn_senders_v4`, `syn_senders_v6`.
 const FLOOD_SENDERS: &str = "syn_senders";
@@ -1187,8 +1203,9 @@ fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str, wireguard: &[WireG
     // (hardening.rs) still meet a flood from many senders (RFC 4987, 3.6).
     let (syn_rate, syn_burst) = (s.tuning.get(&SYN_RATE), s.tuning.get(&SYN_BURST));
     // The family is matched first, so the sender's address is read from the
-    // right header in this inet table.
-    for (family, nfproto, address, words) in [("v4", "ipv4", "ip saddr", "IPv4"), ("v6", "ipv6", "ip6 saddr", "IPv6")] {
+    // right header in this inet table. An IPv6 sender is its /64 (NET-27).
+    let v6_sender = format!("ip6 saddr and {IPV6_SENDER_MASK}");
+    for (family, nfproto, address, words) in [("v4", "ipv4", "ip saddr", "IPv4"), ("v6", "ipv6", v6_sender.as_str(), "IPv6")] {
         c.rule(
             &format!(
                 "iifname {uplink} meta nfproto {nfproto} tcp flags & (fin | syn | rst | ack) == syn update @{FLOOD_SENDERS}_{family} {{ {address} limit rate over {syn_rate}/second burst {syn_burst} packets }} drop"
@@ -1536,7 +1553,7 @@ mod tests {
         // NET-11: one shared count let one sender at 26 new connections a
         // second turn away every other new connection from the uplink.
         let text = file_of(&propose(&adopted(), &[("on", "on")]));
-        for (family, kind, key) in [("v4", "ipv4_addr", "ip saddr"), ("v6", "ipv6_addr", "ip6 saddr")] {
+        for (family, kind, key) in [("v4", "ipv4_addr", "ip saddr"), ("v6", "ipv6_addr", "ip6 saddr and ffff:ffff:ffff:ffff::")] {
             assert!(
                 text.contains(&format!(
                     "\tset syn_senders_{family} {{\n\t\ttype {kind}\n\t\tflags dynamic, timeout\n\t\ttimeout 60s\n\t\tsize 65535\n\t}}\n"
@@ -1549,6 +1566,17 @@ mod tests {
             );
         }
         assert!(!text.contains("== syn limit rate over"), "no limit shared by every sender: {text}");
+    }
+
+    /// K-50: a set written after a chain is the table's, not the chain's:
+    /// its `type ipv4_addr` line is not read as the chain's hook line.
+    #[test]
+    fn a_set_written_after_a_chain_is_not_read_as_the_chains_own() {
+        let file = "table inet wick_gatekeeper {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"lo\" accept comment \"a\"\n\t}\n\tset late_v4 {\n\t\ttype ipv4_addr\n\t\tflags dynamic\n\t}\n}\n";
+        let chains = chains_in(file);
+        assert_eq!(chains.len(), 1);
+        assert_eq!((chains[0].hook.as_deref(), chains[0].policy.as_deref()), (Some("input"), Some("drop")));
+        assert_eq!(chains[0].comments, vec!["a".to_string()]);
     }
 
     #[test]

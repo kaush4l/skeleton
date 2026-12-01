@@ -87,7 +87,11 @@ rules (`docs/standard.md` A-05).
   counted for each sender on its own in a dynamic set per family
   (`update @syn_senders_v4 { ip saddr limit rate over 25/second burst 50
   packets } drop`), so one sender past the limit is slowed and nobody
-  else; firewall4 counts every sender together. A flood from many senders
+  else; firewall4 counts every sender together. An IPv6 sender is its
+  whole /64 (`ip6 saddr and ffff:ffff:ffff:ffff::`): a host may send from
+  any address of its /64 (an interface identifier is 64 bits, RFC 4291
+  section 2.5.1; temporary addresses, RFC 8981), so keyed on the address
+  each new one would get a fresh count (networking NET-27). A flood from many senders
   meets the kernel's SYN cookies (below; RFC 4987, section 3.6). Each home
   device may hold at most 256 TCP connections to the router itself at once
   (`ct count`, counted per device in a dynamic set); more are reset.
