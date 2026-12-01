@@ -1,19 +1,55 @@
 # wickd: the pages, the JSON API and the MCP endpoint (server/src/main.rs).
-# Install:
+# It faces the network, so it runs as the unprivileged user wick and has no
+# root powers at all: everything that needs root it asks the root helper
+# (wick-helper.service) for, over /run/wick/helper.sock. wickd.json must
+# say "helper": "/run/wick/helper.sock". Install (after wick-helper.service):
+#   install -d -o wick -g wick -m 0700 /etc/wick /var/lib/wick
+#   chown wick:wick /etc/wick/*.json && chmod 600 /etc/wick/wickd.json
 #   cp wickd.service /etc/systemd/system/
 #   systemctl enable --now wickd.service
 # The settings folder is /etc/wick (wickd.json, one file per job); the
-# state folder (journal, undo record) is /var/lib/wick. It runs as root
-# today; how wickd gets only the powers it needs is architecture O2.
+# state folder (journal, undo record) is /var/lib/wick. Not yet tried on
+# the board.
 [Unit]
 Description=wick-router: the router's pages, API and MCP endpoint
-After=wick-apply-kept.service NetworkManager.service network-online.target
+After=wick-helper.service wick-apply-kept.service NetworkManager.service network-online.target
+Requires=wick-helper.service
 Wants=network-online.target
 
 [Service]
+User=wick
+Group=wick
 ExecStart=/usr/local/bin/wickd --settings /etc/wick
 Restart=on-failure
 RestartSec=5
+UMask=0077
+# wickd writes only its settings and its state. It may listen on a port
+# above 1023 (8088 by default) without any capability.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/wick /var/lib/wick
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Its pages and MCP (IP), the helper's socket (Unix). Reading addresses
+# and routes goes through the helper too.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
 
 [Install]
 WantedBy=multi-user.target

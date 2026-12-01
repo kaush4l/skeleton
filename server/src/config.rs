@@ -3,8 +3,8 @@
 //! It lives in the settings folder (`/etc/wick` on the board), next to one
 //! JSON file per job. It holds where to listen, the mode (observe or apply),
 //! the admin password's hash, the MCP token's hash and what that token may
-//! do, the privilege prefix for changing commands, and the server's
-//! parameters. Every key is optional; an unknown key is an error (a typo must
+//! do, the root helper's socket (when wickd runs unprivileged, `helper.rs`),
+//! and the server's parameters. Every key is optional; an unknown key is an error (a typo must
 //! not be quietly ignored). Because it holds hashes, wickd refuses to start
 //! when other users could read it, and writes it owner-only.
 //!
@@ -297,6 +297,7 @@ pub const PARAMETERS: &[Parameter] = &[
     REAUTH_WINDOW,
     MOST_TOKENS,
     LOGINS_SHOWN,
+    crate::helper::AT_ONCE,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).
@@ -419,7 +420,13 @@ pub struct Config {
     pub mcp_tokens: Vec<TokenEntry>,
     #[serde(default)]
     pub mcp_autonomy: Autonomy,
-    /// Put before every changing command, e.g. `["sudo", "-n"]`.
+    /// The root helper's socket (`/run/wick/helper.sock` on the board):
+    /// wickd runs unprivileged and asks the helper for everything that
+    /// needs root. Unset: wickd does it itself.
+    #[serde(default)]
+    pub helper: Option<PathBuf>,
+    /// The old privilege prefix (`["sudo", "-n"]`), gone: only read so a
+    /// wickd.json that still sets it gets a plain sentence.
     #[serde(default)]
     pub privilege: Vec<String>,
     /// Folder for the journal and the pending-apply record.
@@ -449,6 +456,7 @@ impl Default for Config {
             mcp_scope: Scope::default(),
             mcp_tokens: Vec::new(),
             mcp_autonomy: Autonomy::default(),
+            helper: None,
             privilege: Vec::new(),
             state: None,
             layout: None,
@@ -472,6 +480,12 @@ impl Config {
             ));
         }
         let config: Config = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
+        if !config.privilege.is_empty() {
+            return Err(format!(
+                "{}: \"privilege\" is gone. A privilege prefix like sudo gave wickd root's power over any file; wickd now runs as its own user and asks the root helper (wick-helper.service). Remove \"privilege\" and set \"helper\": \"/run/wick/helper.sock\" (README, \"Run it on the board\").",
+                path.display()
+            ));
+        }
         if let Some(problem) = config.tuning.check(PARAMETERS).first() {
             return Err(format!("{}: {}", path.display(), problem.says));
         }
@@ -565,6 +579,14 @@ mod tests {
         assert!(Config::load(&dir).is_err_and(|e| e.contains("small letters")));
         assert!(set_key(&dir, "mcp_tokens", serde_json::json!([token("a"), token("a")])).is_ok());
         assert!(Config::load(&dir).is_err_and(|e| e.contains("used twice")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_privilege_prefix_is_refused_with_a_sentence() {
+        let dir = folder("privilege");
+        assert!(set_key(&dir, "privilege", serde_json::json!(["sudo", "-n"])).is_ok());
+        assert!(Config::load(&dir).is_err_and(|e| e.contains("\"privilege\" is gone") && e.contains("helper")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,0 +1,54 @@
+# The root helper (wickd helper, server/src/helper.rs): the only part of
+# wick-router that runs as root. wickd (wickd.service) runs as the user
+# wick and asks it, over /run/wick/helper.sock (mode 0660, group wick), to
+# run each program and change each file its plans need. The helper acts
+# only for the ways compiled into it, checks every request against that
+# way's declaration, runs argument lists (never a shell), and journals
+# every change in /var/lib/wick-helper. Install (once):
+#   groupadd --system wick
+#   useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick
+#   cp wick-helper.service wickd.service /etc/systemd/system/
+#   systemctl enable --now wick-helper.service
+# Not yet tried on the board (rule: nothing here runs there yet).
+[Unit]
+Description=wick-router: the root helper (runs only what the ways declare)
+After=NetworkManager.service
+Before=wickd.service wick-apply-kept.service
+
+[Service]
+ExecStart=/usr/local/bin/wickd helper --settings /etc/wick --socket /run/wick/helper.sock --group wick --state /var/lib/wick-helper
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=wick
+RuntimeDirectoryMode=0755
+StateDirectory=wick-helper
+StateDirectoryMode=0700
+UMask=0022
+# What root may touch: every folder a way declares a file in (worked out
+# from the declarations; server/src/helper.rs has a test that keeps this
+# line equal to them), and the helper's own journal. Everything else is
+# read-only.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/hostapd /etc/systemd/resolved.conf.d /etc/systemd/system /etc/wick /etc/wick-dnsmasq /var/lib/wick-blocklist /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules /var/lib/wick-helper
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=no
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+# ip, nft, tc and iw speak netlink; nmcli, systemctl, hostnamectl and
+# timedatectl speak D-Bus (a Unix socket); ping and the probes speak IP.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+# Changing links, addresses, routes, queues and firewall tables needs
+# CAP_NET_ADMIN; ping needs CAP_NET_RAW; writing and reading root's files in
+# folders it does not own needs the DAC and owner powers. Nothing else (no
+# CAP_SYS_ADMIN, no module loading, no raw disk).
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
+
+[Install]
+WantedBy=multi-user.target

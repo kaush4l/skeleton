@@ -40,6 +40,7 @@ mod cli;
 mod config;
 mod guard;
 mod health;
+mod helper;
 mod html;
 mod lifecycle;
 mod listen;
@@ -66,7 +67,7 @@ use wick_core::{Parameter, KEEP_WINDOW, LOOK_ROUNDS};
 use wick_router::applier::Pending;
 use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST, NO_PLAN};
 use wick_router::layout::{self, Layout};
-use wick_router::linux::Linux;
+use wick_router::linux::{Linux, Powers};
 use wick_router::machine::{bytes_from_kib, Machine, ANSWER_LIMIT, TIME_LIMIT};
 use wick_router::simulated::Simulated;
 use wick_router::{files, registry};
@@ -207,6 +208,7 @@ fn main() {
         Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name),
         Ok(Command::Serve(serve)) => serve_forever(serve),
         Ok(Command::ApplyKept(serve)) => apply_kept_once(serve),
+        Ok(Command::Helper(options)) => helper::serve(&options),
         Err(why) => Err(why),
     };
     if let Err(why) = outcome {
@@ -289,7 +291,10 @@ fn start(serve: &Serve) -> Result<Started, String> {
     let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
     let answer_limit = bytes_from_kib(get(&ANSWER_LIMIT));
     let machine: Box<dyn Machine> = match serve.machine {
-        MachineKind::Linux => Box::new(Linux::new(config.privilege.clone(), seconds(&TIME_LIMIT), answer_limit, state.join("staging"))?),
+        MachineKind::Linux => {
+            let powers = config.helper.clone().map_or(Powers::Own, Powers::Helper);
+            Box::new(Linux::new(powers, seconds(&TIME_LIMIT), answer_limit))
+        }
         MachineKind::Simulated => Box::new(Simulated::new()),
     };
     let layouts = load_layouts(&settings)?;
