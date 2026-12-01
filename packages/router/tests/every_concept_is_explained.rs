@@ -68,6 +68,21 @@ const SHARED_END: &str = "<!-- end of the shared parameters -->";
 /// The heading every chapter gives its metrics.
 const MEASURES: &str = "## What this job measures";
 
+/// The markers around a chapter's table of the numbers its job reports
+/// (DOC-21): made by `numbers_part()`, so a chapter cannot say its job
+/// measures nothing while the page shows numbers.
+const NUMBERS_START: &str =
+    "<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->\n";
+const NUMBERS_END: &str = "<!-- end of the numbers -->";
+
+/// Chapters another lane changes this wave whose "What this job measures"
+/// part does not yet name every number (door forwarding, address sharing,
+/// access rules say "Nothing yet"); the three others already do and are
+/// checked the same way once they leave this list. Listed in `docs/judging/b1-docs.md` under "Needs from others";
+/// this list can only shrink.
+const NUMBERS_BY_OTHERS_NOW: &[&str] =
+    &["blocklist", "gatekeeper", "door-forwarding", "address-sharing", "access-rules", "wireless-network"];
+
 /// How many choices of a choice field the index names before it says how
 /// many there are in all.
 const CHOICES_NAMED: usize = 6;
@@ -260,7 +275,9 @@ fn jobs_part() -> String {
         out.push_str(&format!("- **Expert term:** {}\n", cell(about.expert)));
         out.push_str(&format!("- **Issue it solves:** {}\n", cell(about.summary)));
         out.push_str(&format!("- **Code:** `{}`; **chapter:** [{id}.md](../manual/{id}.md)\n", about.source, id = about.id));
-        out.push_str(&format!("- **From wickd:** {}\n\n", from_wickd(&concept)));
+        out.push_str(&format!("- **From wickd:** {}\n", from_wickd(&concept)));
+        let keys: Vec<String> = numbers_on_board(about.id).iter().map(|m| format!("`{}`", m.id)).collect();
+        out.push_str(&format!("- **Numbers it reports:** {}\n\n", if keys.is_empty() { "none".to_string() } else { keys.join(", ") }));
         out.push_str("| Way | Id | Trade-off | Hands over | File |\n|---|---|---|---|---|\n");
         for way in concept.ways() {
             out.push_str(&format!(
@@ -293,6 +310,48 @@ fn jobs_part() -> String {
             ));
         }
         out.push('\n');
+    }
+    out
+}
+
+/// A job as its page first shows it on the recorded board: its ways
+/// probed, the running way adopted, one look; then the numbers it reports.
+fn numbers_on_board(job: &str) -> Vec<wick_core::Metric> {
+    use wick_router::machine::Machine;
+    let board = wick_router::simulated::Simulated::new();
+    let Some(mut concept) = registry::built().into_iter().find(|c| c.about().id == job) else { return Vec::new() };
+    concept.probe(&|thing| board.has(thing));
+    concept.adopt(&mut |way, look| board.look(way, look));
+    concept.look(&mut |way, look| board.look(way, look));
+    concept.metrics()
+}
+
+/// A reading's unit in words, from its own name (`bits_per_second`), or
+/// why it could not be read on the recorded board.
+fn unit_of(reading: &wick_core::Reading) -> String {
+    if let wick_core::Reading::Unknown(why) = reading {
+        return format!("not known on the recorded board: {}", cell(why));
+    }
+    let tagged = serde_json::to_value(reading).unwrap_or(Value::Null);
+    match tagged["unit"].as_str().unwrap_or("?") {
+        "per_mille" => "a share, in tenths of a percent".to_string(),
+        "state" => "a state, in words".to_string(),
+        "dbm" => "dBm".to_string(),
+        "megahertz" => "MHz".to_string(),
+        "milli_celsius" => "degrees Celsius (in thousandths)".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// The table of numbers a job reports, for its chapter.
+fn numbers_part(job: &str) -> String {
+    let numbers = numbers_on_board(job);
+    if numbers.is_empty() {
+        return "This job reports no number.\n".to_string();
+    }
+    let mut out = String::from("| Key | Plain name | Expert term | Unit |\n|---|---|---|---|\n");
+    for m in numbers {
+        out.push_str(&format!("| `{}` | {} | {} | {} |\n", m.id, cell(&m.plain), cell(&m.term), unit_of(&m.reading)));
     }
     out
 }
@@ -466,6 +525,17 @@ fn the_concepts_index_matches_the_code() {
         }
         let path = Path::new(ROOT).join(INDEX);
         assert!(std::fs::write(&path, &doc).is_ok(), "could not write {}", path.display());
+        for concept in registry::built() {
+            let id = concept.about().id;
+            let chapter = format!("docs/manual/{id}.md");
+            let text = read(&chapter);
+            if let Some((head, rest)) = text.split_once(NUMBERS_START) {
+                let tail = rest.split_once(NUMBERS_END).map_or("", |(_, tail)| tail);
+                let made = format!("{head}{NUMBERS_START}{}{NUMBERS_END}{tail}", numbers_part(id));
+                let path = Path::new(ROOT).join(&chapter);
+                assert!(std::fs::write(&path, made).is_ok(), "could not write {}", path.display());
+            }
+        }
         return;
     }
     for (start, end, made) in &parts {
@@ -602,6 +672,36 @@ fn every_job_way_and_option_is_explained() {
     assert!(gaps.is_empty(), "{} gap(s) in the manual:\n{}", gaps.len(), gaps.join("\n"));
 }
 
+/// Every chapter names each number its job reports (DOC-21). A chapter
+/// with the numbers markers holds exactly the made table; any other names
+/// every number's key in its "What this job measures" part (board and name
+/// lookup keep richer lists by hand, with where each is read from).
+#[test]
+fn every_chapter_names_each_number_its_job_reports() {
+    let mut wrong = Vec::new();
+    for concept in registry::built() {
+        let id = concept.about().id;
+        let chapter = read(&format!("docs/manual/{id}.md"));
+        let measures = part_of(&chapter, MEASURES).unwrap_or_default();
+        if measures.contains(NUMBERS_START) {
+            let made = numbers_part(id);
+            if between(measures, NUMBERS_START, NUMBERS_END) != Some(made.as_str()) {
+                wrong.push(format!("{id}: \"{MEASURES}\" must hold, between the numbers markers, exactly:\n{made}"));
+            }
+            continue;
+        }
+        if NUMBERS_BY_OTHERS_NOW.contains(&id) {
+            continue;
+        }
+        for m in numbers_on_board(id) {
+            if !measures.contains(&format!("`{}`", m.id)) {
+                wrong.push(format!("{id}: \"{MEASURES}\" does not name `{}` ({})", m.id, m.plain));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n(run with WICK_WRITE_DOCS=1 to write the made tables)", wrong.join("\n"));
+}
+
 #[test]
 fn every_chapter_says_what_its_job_measures() {
     let mut missing = Vec::new();
@@ -622,7 +722,7 @@ fn every_chapter_says_what_its_job_measures() {
 #[test]
 fn the_exceptions_name_real_jobs() {
     let ids = registry::all_ids();
-    for id in CHANGED_BY_OTHERS_NOW.iter().chain(FIRST_START_BY_OTHERS_NOW) {
+    for id in CHANGED_BY_OTHERS_NOW.iter().chain(FIRST_START_BY_OTHERS_NOW).chain(NUMBERS_BY_OTHERS_NOW) {
         assert!(ids.contains(id), "{id} is not a job");
     }
 }

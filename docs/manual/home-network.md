@@ -200,9 +200,25 @@ sharing, then the address pool.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: how many devices fit on each home network (its room).
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `home_networks` | Home networks | LAN bridges (the main one and wick's others) | count |
+| `home_networks_up` | Home networks up | active bridge profiles | count |
+| `bridge_ports` | Ports in the home network | bridge ports (main bridge) | count |
+| `bridge_ports_up` | Ports up | bridge ports in state UP | count |
+| `cables_plugged_in` | Cables plugged in | Ethernet ports with carrier (connected) | count |
+| `home_vlans` | Home VLANs | 802.1Q VLAN ports | count |
+| `home_room` | Room for devices | usable IPv4 host addresses on the main network | count |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: how many devices fit on each home network (its room).
 
 ## Settings
 

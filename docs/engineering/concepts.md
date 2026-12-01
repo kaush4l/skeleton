@@ -212,11 +212,11 @@ a radio's noise. Each is named twice (plain words, and the expert term) and carr
 | `Job::metrics` | the numbers a job measures, from its settings and what it saw | default: none; a number it could not read is `Reading::Unknown` with the reason, never a zero | `core/src/job.rs` |
 
 `Reading::text` writes a value the way a person says it ("12.3 MB", "-41 dBm", "42.5 %"),
-with SI prefixes (k = 1000). In this branch no job reports a metric yet, and `Concept` has no
-method that hands a job's metrics to the server; each chapter's "What this job measures"
-section says so and names the numbers its page already shows. When a job adds metrics, list
-them in its chapter (key, what it counts, unit, where it is read from), and give `Concept`
-a method that hands them to the server, so the pages, MCP and this index can read them.
+with SI prefixes (k = 1000). Every job reports numbers now (`Concept::metrics` hands them to the
+server): each job's page draws them in its **Numbers now** card, MCP's `look` returns them, and
+section 8 lists each job's keys under "Numbers it reports". Each chapter's "What this job
+measures" names every one; for most chapters the table is made from the code
+(`every_chapter_names_each_number_its_job_reports`).
 
 ## 6. Pages as data, and the theme
 
@@ -301,6 +301,7 @@ chapter says what each option does in full.
 - **Issue it solves:** The router's own road to the internet: a cable (with a login, or a phone on USB), or someone else's Wi-Fi.
 - **Code:** `packages/router/src/jobs/uplink/mod.rs`; **chapter:** [uplink.md](../manual/uplink.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `uplink_connected`, `internet`, `uplink_addresses`, `uplink_ipv6_addresses`, `other_uplinks`, `lease_seconds`, `uplink_signal`, `uplink_rate`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -335,6 +336,7 @@ chapter says what each option does in full.
 - **Issue it solves:** The private networks behind the router; every home device is on one of them.
 - **Code:** `packages/router/src/jobs/home_network/mod.rs`; **chapter:** [home-network.md](../manual/home-network.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `home_networks`, `home_networks_up`, `bridge_ports`, `bridge_ports_up`, `cables_plugged_in`, `home_vlans`, `home_room`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -358,6 +360,7 @@ chapter says what each option does in full.
 - **Issue it solves:** The radio network phones and laptops join.
 - **Code:** `packages/router/src/jobs/wireless_network/mod.rs`; **chapter:** [wireless-network.md](../manual/wireless-network.md)
 - **From wickd:** at restart: planned again after the network is up (whether the access point is on: hostapd's unit may not start by itself)
+- **Numbers it reports:** `channel`, `channel_width`, `frequency`, `devices_joined`, `busy_share`, `noise_floor`, `best_signal`, `networks_on_our_channel`, `better_channel`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -416,6 +419,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Visitors get the internet, but not the family's computers or the router's settings.
 - **Code:** `packages/router/src/jobs/guest_network/mod.rs`; **chapter:** [guest-network.md](../manual/guest-network.md)
 - **From wickd:** at restart: firewall table `/etc/wick/nftables/wick_guest.nft` loaded again at boot
+- **Numbers it reports:** `guest_wall`, `guest_room`, `guest_pool`, `guest_wifi`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -433,6 +437,7 @@ chapter says what each option does in full.
 - **Issue it solves:** The newer, longer addresses, handed out to each home network and guarded like the old ones.
 - **Code:** `packages/router/src/jobs/ipv6/mod.rs`; **chapter:** [ipv6.md](../manual/ipv6.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `ipv6_home_addresses`, `ipv6_announcing`, `ipv6_public_addresses`, `ipv6_road`, `ipv6_inbound_guarded`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -453,6 +458,7 @@ chapter says what each option does in full.
 - **Issue it solves:** A private, encrypted road between two places over the internet.
 - **Code:** `packages/router/src/jobs/tunnel/mod.rs`; **chapter:** [tunnel.md](../manual/tunnel.md)
 - **From wickd:** at restart: kept by the machine across a restart; card from wickd: NewTunnelEnd
+- **Numbers it reports:** `tunnel_up`, `tunnel_peers`, `tunnel_addresses`, `tunnel_carries`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -480,6 +486,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Hands each device a free address when it joins, for a while.
 - **Code:** `packages/router/src/jobs/address_pool/mod.rs`; **chapter:** [address-pool.md](../manual/address-pool.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `leases_in_use`, `pool_size`, `pool_full`, `fixed_addresses`, `lease_seconds`, `other_pools`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -505,6 +512,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Turns names like example.com into addresses, and remembers answers.
 - **Code:** `packages/router/src/jobs/name_lookup/mod.rs`; **chapter:** [name-lookup.md](../manual/name-lookup.md)
 - **From wickd:** at restart: firewall table `/etc/wick/nftables/wick_names.nft` loaded again at boot
+- **Numbers it reports:** `forced_dns`, `encrypted_upstream`, `dnssec`, `networks_answered`, `servers_asked`, `local_names`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -535,6 +543,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Names on a list get "no such place", so ads, trackers and dangerous sites don't load.
 - **Code:** `packages/router/src/jobs/blocklist/mod.rs`; **chapter:** [blocklist.md](../manual/blocklist.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `names_blocked`, `lists_in_use`, `turned_away_today`, `blocklist_bytes`, `allowed_names`, `exempt_devices`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -571,6 +580,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Give a service at home a name and a way to reach it.
 - **Code:** `packages/router/src/jobs/hosting/mod.rs`; **chapter:** [hosting.md](../manual/hosting.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `services_named`, `names_taken`, `doors_open`, `behind_another_router`, `private_roads_in`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -592,6 +602,7 @@ chapter says what each option does in full.
 - **Issue it solves:** For each destination, which way out a packet goes.
 - **Code:** `packages/router/src/jobs/road_map/mod.rs`; **chapter:** [road-map.md](../manual/road-map.md)
 - **From wickd:** at restart: planned again after the network is up (roads added with ip route live in the kernel)
+- **Numbers it reports:** `roads`, `roads_out`, `road_maps`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -610,6 +621,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Pick a different road map by who is sending or what kind of traffic it is.
 - **Code:** `packages/router/src/jobs/road_rules/mod.rs`; **chapter:** [road-rules.md](../manual/road-rules.md)
 - **From wickd:** at restart: planned again after the network is up (ip rules live in the kernel); needs the guard for: rules that match mark road 1 to 7 (the gatekeeper marks that traffic)
+- **Numbers it reports:** `rules_on_machine`, `rules_owned`, `road_maps_with_roads`, `roads_marked`, `source_check`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -628,6 +640,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Spread traffic over several uplinks, and stop using one that fails.
 - **Code:** `packages/router/src/jobs/load_balancing/mod.rs`; **chapter:** [load-balancing.md](../manual/load-balancing.md)
 - **From wickd:** at restart: planned again after the network is up (the shared road, each uplink's road back and the multipath hash setting live in the kernel)
+- **Numbers it reports:** `possible_uplinks`, `uplinks_connected`, `uplinks_with_road`, `road_in_use`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -652,6 +665,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Keeps the line from clogging so calls and games stay smooth while big downloads run.
 - **Code:** `packages/router/src/jobs/traffic_shaping/mod.rs`; **chapter:** [traffic-shaping.md](../manual/traffic-shaping.md)
 - **From wickd:** at restart: planned again after the network is up (tc queues live in the kernel); watched once a minute
+- **Numbers it reports:** `uplink_queue`, `shaping`, `upload_shaped_to`, `download_shaped_to`, `device_caps`, `kernel_parts_missing`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -676,6 +690,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Decides which traffic may come in, go out, or pass through.
 - **Code:** `packages/router/src/jobs/gatekeeper/mod.rs`; **chapter:** [gatekeeper.md](../manual/gatekeeper.md)
 - **From wickd:** at restart: the router's guard: `/etc/wick/nftables/wick_gatekeeper.nft` loaded over the first guard at boot
+- **Numbers it reports:** `addresses_turned_away`, `presets_on`, `preset_drops_smb_stays_home`, `preset_drops_no_telnet_out`, `preset_drops_no_mail_from_devices`, `preset_drops_discovery_stays_home`, `preset_drops_names_only_through_router`, `preset_drops_no_ipv6_tunnels_out`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -728,6 +743,7 @@ chapter says what each option does in full.
 - **Issue it solves:** A knock on one of the router's doors from outside is passed to one home device.
 - **Code:** `packages/router/src/jobs/door_forwarding/mod.rs`; **chapter:** [door-forwarding.md](../manual/door-forwarding.md)
 - **From wickd:** at restart: firewall table `/etc/wick/nftables/wick_doors.nft` loaded again at boot
+- **Numbers it reports:** `doors_table`, `doors_open`, `ipv6_doors_open`, `every_other_knock`, `router_doors`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -747,6 +763,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Many home devices share the uplink's one address.
 - **Code:** `packages/router/src/jobs/address_sharing/mod.rs`; **chapter:** [address-sharing.md](../manual/address-sharing.md)
 - **From wickd:** at restart: firewall table `/etc/wick/nftables/wick_nat.nft` loaded again at boot
+- **Numbers it reports:** `sharing_tables`, `uplinks_now`, `home_networks_now`, `tcp_remembered_for`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -768,6 +785,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Which devices may use the internet, and when.
 - **Code:** `packages/router/src/jobs/access_rules/mod.rs`; **chapter:** [access-rules.md](../manual/access-rules.md)
 - **From wickd:** at restart: firewall table `/etc/wick/nftables/wick_access.nft` loaded again at boot
+- **Numbers it reports:** `rules_table`, `access_rules`, `sites_kept`, `devices_heard`, `at_an_admin_door`, `clock_for_rules`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -786,6 +804,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Who is connected, how, and how well.
 - **Code:** `packages/router/src/jobs/devices/mod.rs`; **chapter:** [devices.md](../manual/devices.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `devices`, `devices_on_wifi`, `devices_on_cable`, `devices_private_address`, `devices_named`, `weakest_signal`, `neighbours_elsewhere`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -804,6 +823,7 @@ chapter says what each option does in full.
 - **Issue it solves:** How much each device or link sent and received.
 - **Code:** `packages/router/src/jobs/usage/mod.rs`; **chapter:** [usage.md](../manual/usage.md)
 - **From wickd:** at restart: firewall table `/etc/wick/nftables/wick_usage.nft` loaded again at boot
+- **Numbers it reports:** `uplink_received`, `uplink_sent`, `devices_counted`, `most_by_one_device`, `conversations`, `conversation_table_full`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -827,6 +847,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Tools to find out where a connection breaks.
 - **Code:** `packages/router/src/jobs/diagnostics/mod.rs`; **chapter:** [diagnostics.md](../manual/diagnostics.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `checks_fine`, `checks_to_watch`, `checks_failing`, `last_tool_run`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -846,6 +867,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Repeated small tests that say whether a link or a service is up.
 - **Code:** `packages/router/src/jobs/health_checks/mod.rs`; **chapter:** [health-checks.md](../manual/health-checks.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `checks_armed`, `checks_up`, `checks_down`, `checks_undecided`, `slowest_last_answer`, `results_written`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -881,6 +903,7 @@ chapter says what each option does in full.
 - **Issue it solves:** The router's own housekeeping: its name, the time, how it is feeling, what happened.
 - **Code:** `packages/router/src/jobs/system/mod.rs`; **chapter:** [system.md](../manual/system.md)
 - **From wickd:** at restart: kept by the machine across a restart; card from wickd: JournalChain
+- **Numbers it reports:** `uptime`, `busy`, `tasks`, `memory_free`, `memory_used`, `log_problems`, `clock_set`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -903,6 +926,7 @@ chapter says what each option does in full.
 - **Issue it solves:** What machine this is and the parts it was built with: radios and antennas, cable ports, lights and heat sensors.
 - **Code:** `packages/router/src/jobs/board/mod.rs`; **chapter:** [board.md](../manual/board.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `board_name`, `radios`, `radios_able_to_serve`, `most_access_points`, `antennas`, `ethernet_ports`, `ethernet_ports_with_cable`, `fastest_link`, `leds`, `temperature_sensors`, `hottest_temperature`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -918,6 +942,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Home devices set their clocks from the router, and nobody's question leaves the house.
 - **Code:** `packages/router/src/jobs/time_server/mod.rs`; **chapter:** [time-server.md](../manual/time-server.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `serving_time`, `clock_right`, `networks_served`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -934,6 +959,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Which programs have fixes waiting, and installing them when you say so.
 - **Code:** `packages/router/src/jobs/software/mod.rs`; **chapter:** [software.md](../manual/software.md)
 - **From wickd:** at restart: kept by the machine across a restart
+- **Numbers it reports:** `fixes_waiting`, `security_fixes_waiting`, `security_by_itself`, `sources_unchecked`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -954,6 +980,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Keep a copy of the settings, and put it back.
 - **Code:** `packages/router/src/jobs/backup/mod.rs`; **chapter:** [backup.md](../manual/backup.md)
 - **From wickd:** at restart: kept by the machine across a restart; card from wickd: BackupFiles
+- **Numbers it reports:** `copies_kept`, `settings_files`, `settings_unreadable`, `restores_waiting`, `copies_sealed`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -978,6 +1005,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Do something at set times (Wi-Fi hidden at night, a restart on Sunday at 4), as a change you approved once.
 - **Code:** `packages/router/src/jobs/schedules/mod.rs`; **chapter:** [schedules.md](../manual/schedules.md)
 - **From wickd:** at restart: kept by the machine across a restart; card from wickd: TimetableApprovals; after Keep: StoreTimetableApprovals
+- **Numbers it reports:** `timetable_lines`, `lines_armed`, `next_start`, `clock_for_schedules`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
@@ -996,6 +1024,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Only the owner may change the router: a strong password, and a page that answers only at home.
 - **Code:** `packages/router/src/jobs/admin_access/mod.rs`; **chapter:** [admin-access.md](../manual/admin-access.md)
 - **From wickd:** at restart: kept by the machine across a restart; card from wickd: Logins
+- **Numbers it reports:** `doors_listening`, `doors_on_uplink_side`, `remote_shell`, `pages_over_https`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
