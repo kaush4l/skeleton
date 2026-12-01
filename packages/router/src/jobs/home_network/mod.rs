@@ -122,8 +122,7 @@ pub struct HomeNetwork;
 /// letters, digits and `-`, starting with a letter, at most
 /// [`NETWORK_NAME_MOST`] long; `home` is the main network's word and is
 /// refused. A checked type: a hand-edited file with a bad one does not load.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NetworkName(String);
 
 impl NetworkName {
@@ -165,23 +164,11 @@ impl fmt::Display for NetworkName {
     }
 }
 
-impl TryFrom<String> for NetworkName {
-    type Error = String;
-    fn try_from(text: String) -> Result<NetworkName, String> {
-        NetworkName::parse(&text)
-    }
-}
-
-impl From<NetworkName> for String {
-    fn from(name: NetworkName) -> String {
-        name.0
-    }
-}
-
 /// Another home network: its name and the router's address on it, with its
-/// size. As the owner writes it: `guest 10.78.0.1/24`.
+/// size. As the owner writes it, and as the settings file keeps it (one
+/// spelling, read back through the same checks): `guest 10.78.0.1/24`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct Network {
     pub name: NetworkName,
     pub address: Prefix,
@@ -193,10 +180,22 @@ impl Network {
     }
 }
 
+impl TryFrom<String> for Network {
+    type Error = String;
+    fn try_from(line: String) -> Result<Network, String> {
+        parse_network(&line)
+    }
+}
+
+impl From<Network> for String {
+    fn from(network: Network) -> String {
+        network.line()
+    }
+}
+
 /// Which network a VLAN port joins: the main one (`home`) or another one by
 /// name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Joins {
     Main,
     Other(NetworkName),
@@ -221,22 +220,8 @@ impl fmt::Display for Joins {
     }
 }
 
-impl TryFrom<String> for Joins {
-    type Error = String;
-    fn try_from(text: String) -> Result<Joins, String> {
-        Joins::parse(&text)
-    }
-}
-
-impl From<Joins> for String {
-    fn from(joins: Joins) -> String {
-        joins.to_string()
-    }
-}
-
 /// An 802.1Q VLAN id, 1 to 4094 ([`VLAN_IDS`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "u16", into = "u16")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VlanId(u16);
 
 impl VlanId {
@@ -262,12 +247,6 @@ impl TryFrom<u16> for VlanId {
     }
 }
 
-impl From<VlanId> for u16 {
-    fn from(id: VlanId) -> u16 {
-        id.0
-    }
-}
-
 impl fmt::Display for VlanId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -275,9 +254,9 @@ impl fmt::Display for VlanId {
 }
 
 /// A VLAN port: frames tagged `id` on the cable `port` join a network. As
-/// the owner writes it: `20 end0 cameras`.
+/// the owner writes it, and as the settings file keeps it: `20 end0 cameras`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct Vlan {
     pub id: VlanId,
     pub port: IfName,
@@ -287,6 +266,19 @@ pub struct Vlan {
 impl Vlan {
     pub fn line(&self) -> String {
         format!("{} {} {}", self.id, self.port, self.joins)
+    }
+}
+
+impl TryFrom<String> for Vlan {
+    type Error = String;
+    fn try_from(line: String) -> Result<Vlan, String> {
+        parse_vlan(&line)
+    }
+}
+
+impl From<Vlan> for String {
+    fn from(vlan: Vlan) -> String {
+        vlan.line()
     }
 }
 
@@ -1055,7 +1047,13 @@ mod tests {
         let old = r#"{"address": "10.77.0.1/24", "spanning_tree": true}"#;
         let s: Settings = serde_json::from_str(old).unwrap_or_else(|e| panic!("{e}"));
         assert!(s.networks.is_empty() && s.vlans.is_empty());
-        let bad = r#"{"address": "10.77.0.1/24", "spanning_tree": true, "vlans": [{"id": 5000, "port": "end0", "joins": "home"}]}"#;
-        assert!(serde_json::from_str::<Settings>(bad).is_err(), "a hand-edited VLAN id out of range does not load");
+        let good = r#"{"address": "10.77.0.1/24", "spanning_tree": true, "networks": ["guest 10.78.0.1/24"], "vlans": ["20 end0 guest"]}"#;
+        let s: Settings = serde_json::from_str(good).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((s.networks[0].line(), s.vlans[0].line()), ("guest 10.78.0.1/24".to_string(), "20 end0 guest".to_string()));
+        for bad in [r#"["5000 end0 home"]"#, r#"["20 -end0 home"]"#, r#"["20 end0 home
+x"]"#] {
+            let text = format!(r#"{{"address": "10.77.0.1/24", "spanning_tree": true, "vlans": {bad}}}"#);
+            assert!(serde_json::from_str::<Settings>(&text).is_err(), "a hand-edited bad VLAN line does not load: {bad}");
+        }
     }
 }

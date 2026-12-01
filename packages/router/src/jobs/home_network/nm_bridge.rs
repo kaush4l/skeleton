@@ -782,8 +782,7 @@ mod tests {
     fn another_network_and_its_vlan_are_seen_and_adopted() {
         let concept = guest_board();
         let settings = concept.settings();
-        assert!(settings.contains("\"name\": \"guest\"") && settings.contains("\"address\": \"10.78.0.1/24\""), "{settings}");
-        assert!(settings.contains("\"port\": \"end0\"") && settings.contains("\"joins\": \"guest\""), "{settings}");
+        assert!(settings.contains("\"guest 10.78.0.1/24\"") && settings.contains("\"20 end0 guest\""), "{settings}");
         let page = concept.page().labels().join("\n");
         for expected in ["br-guest", "10.78.0.1/24", "vlan20", "VLAN port"] {
             assert!(page.contains(expected), "{expected} in {page}");
