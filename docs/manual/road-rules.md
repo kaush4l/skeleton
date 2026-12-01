@@ -17,7 +17,8 @@ instead. That is a kill switch: the TV's traffic never slips out the normal
 way when the tunnel is down.
 
 Other programs keep rules too. The kernel has three of its own (numbers 0,
-32766, 32767), and Tailscale has five on the board (5210 to 5270). This page
+32766, 32767; for IPv6 only 0 and 32766), and Tailscale has four on the board (5210, 5230,
+5250 and 5270), the same for IPv4 and IPv6. This page
 shows them all and never touches them: wick's rules live only in their own
 range of numbers, 10000 to 19999.
 
@@ -103,9 +104,23 @@ read.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: each rule's number (its priority), and the road map (table) it uses.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `rules_on_machine` | Rules on the machine | policy routing rules (ip rule, both families) | count |
+| `rules_owned` | Your rules | road rules in this job's settings | count |
+| `road_maps_with_roads` | Road maps with roads | routing tables holding routes | count |
+| `roads_marked` | Roads the gatekeeper marks | fwmark rules in table inet wick_gatekeeper | count |
+| `source_check` | Where-from check | reverse path filter (rp_filter, all) | a state, in words |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: each rule's number (its priority), and the road map (table) it uses.
 
 ## Settings
 

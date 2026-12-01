@@ -50,10 +50,10 @@ job and way follows.
 | [`docs/manual/`](../manual/) | one chapter per job, built into the program (each job's **Learn** link) | what a job does, every option with its unit, default and range, what Apply runs on the board, the sources |
 | [`docs/learn/`](../learn/README.md) | the networking course for children (18 lessons) | the ideas behind the jobs, from zero |
 | [`docs/lifecycle.md`](../lifecycle.md) | the six stages with the function and file of each, made from `server/src/places.rs` | a quick map of the stages; this folder tells the same path as a story, with the order of calls |
-| [`docs/architecture.md`](../architecture.md) | the decisions (A1 to A143) and the open questions (O1 to O28), with why | why the code is shaped this way; this folder says how it works now |
+| [`docs/architecture.md`](../architecture.md) | the decisions (A1 on) and the open questions (O1 on), with why | why the code is shaped this way; this folder says how it works now |
 | [`docs/writing-a-job.md`](../writing-a-job.md) | the standard for a job and its ways | writing or changing a job |
 | [`docs/standard.md`](../standard.md) | the security and quality standard every part is judged against | what "safe" means here, with the test for each rule |
-| [`GLOSSARY.md`](../../GLOSSARY.md) | the words, plain first, expert beside | every word in bold in these pages |
+| [`GLOSSARY.md`](../../GLOSSARY.md) | the words, plain first, expert beside | every term in bold in these pages (a bold lead-in that starts a sentence is not a term) |
 | [`CONTRIBUTING.md`](../../CONTRIBUTING.md) | how to send a change | the gates, the commit rules |
 
 When this folder and the code disagree, the code is right and this folder is wrong: fix
@@ -70,7 +70,7 @@ flowchart LR
     subgraph wickd["wickd (user wick, no root)"]
         guard["guard: Peers, Slots, guard::gate"] --> handlers["pages / api / mcp"]
         handlers --> life["Lifecycle (one Mutex)"]
-        life --> concepts["28 Concepts (job + ways + settings)"]
+        life --> concepts["Concepts, one per job (job + ways + settings)"]
         life --> applier["applier + Pending record"]
         life --> journal["Journal (hash chain)"]
         concepts --> machine["Machine (linux or simulated)"]
@@ -85,7 +85,7 @@ The three crates:
 - **core** (`core/`, crate `wick-core`): the shapes every job shares (`Job`, `Way`, `Plan`,
   `Proposal`, `Keeper`, `Metric`, pages as data). No input or output, no clock: every rule
   is a pure function, tested with plain values.
-- **router package** (`packages/router/`, crate `wick-router`): the 28 jobs and their ways,
+- **router package** (`packages/router/`, crate `wick-router`): every job and its ways,
   `Concept` (one job with its ways), the `Machine` seam with its two adapters, the applier,
   the journal, the layouts.
 - **server** (`server/`, crate `wickd`): the one program. It holds the `Lifecycle`, serves

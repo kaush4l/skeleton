@@ -1,11 +1,12 @@
-# Raspberry Pi out of the box
+# Raspberry Pi: what "out of the box" takes
 
 The owner's words: "It should work out of the box on raspberry as well. Some board can have
 fixed items like the antenna and we should be able to read them accordingly."
 
 This page says, for each Raspberry Pi that has Wi-Fi or a cable port, what wick needs, what
 the Pi's own operating system already has, the one line to install the rest, what the Pi's
-Wi-Fi chip can do as an access point, and the one real obstacle: TLS on chips without the
+Wi-Fi chip can do as an access point, the safe order of the first start (section 4a: wick's
+first guard closes SSH on a fresh Pi), and the one real obstacle: TLS on chips without the
 ARMv8 cryptography instructions. **Nothing here was tried on a Pi**: no Pi has been recorded
 for wick. Every fact names the source it was read from; a fact marked **(unverified)** could
 not be checked in a source, and says what was tried.
@@ -22,9 +23,20 @@ repository at the commit of this page.
 | Pi 3 Model B+ | yes (unverified: a 64-bit OS on a 3B+ was not checked) | yes, as above | **no** (section 6) | as above |
 | Pi Zero 2 W | yes (unverified, as the 3B+) | 2.4 GHz only | **no** (section 6) | as above; no cable port, so the uplink must be Wi-Fi or USB |
 
-On **Raspberry Pi OS Lite (64-bit)** wick works out of the box with the ways it has today:
-NetworkManager, nftables, dnsmasq, iw and iproute2 are all in the image [rpios-info]. On
-**Ubuntu Server for Raspberry Pi** it does not: that image has no NetworkManager, no dnsmasq and
+On **Raspberry Pi OS Lite (64-bit)** the programs wick's ways need are in the image:
+NetworkManager, nftables, dnsmasq, iw and iproute2 [rpios-info] (unverified: not tried on a
+Pi). That is not yet "out of the box", for two reasons:
+
+- **The first guard closes SSH.** wick's first guard lets new connections in only from
+  loopback, the home bridge `br-wick` and Tailscale (`server/systemd/first-guard.nft`). A fresh
+  Pi has no `br-wick`: you reach it over `eth0` or `wlan0`. So the moment the guard starts, and
+  at every boot after, SSH stops answering. Follow the safe order in section 4a.
+- **A Pi 4 or older has no HTTPS.** On the Pi 4, 400, CM4, 3B+ and Zero 2 W wickd refuses to
+  serve TLS (section 6; open item O30 in `docs/architecture.md`). Its pages are then reachable
+  only on loopback (through `ssh -L`) or over Tailscale, never from the home network.
+
+So today the nearest thing to out of the box is a **Pi 5 or CM5**, set up in the order of
+section 4a. On **Ubuntu Server for Raspberry Pi** it does not: that image has no NetworkManager, no dnsmasq and
 no iw [ubuntu-manifest], so most jobs say "needs something" until they are installed and
 NetworkManager is given the network (section 4).
 
@@ -101,25 +113,35 @@ wick needs no `wireguard-tools`: its WireGuard way drives NetworkManager's own W
 kernel's `sch_cake` or `sch_htb` and `sch_fq_codel` modules, which they check with `modinfo`;
 whether the Pi kernels ship them was not checked (unverified).
 
-**On Raspberry Pi OS (Trixie or Bookworm), 64-bit Lite**, every job has a way that can run except
-the time server, whose one way needs chrony. Three other ways need an install: hostapd's Wi-Fi
+**On Raspberry Pi OS (Trixie or Bookworm), 64-bit Lite**, by the package lists above, every job
+has a way that can run except the time server, whose one way needs chrony (unverified: not
+tried on a Pi). Three other ways need an install: hostapd's Wi-Fi
 way, DNS over TLS (systemd-resolved) and the Tailscale tunnel; their jobs run with their other
 ways meanwhile. Traffic shaping's ways depend on the kernel's queue modules (above). The Wi-Fi runs through
 NetworkManager's hotspot way; Raspberry Pi's own tutorial makes a hotspot the same way, `sudo
 nmcli device wifi hotspot ssid <hotspot name> password <hotspot password> ifname wlan1`
-[rpi-hotspot, "Create hotspot network"]. The owner's line, for the hostapd way (channel width,
-WPA2 and WPA3 together, a guest network on the same radio) and the two optional ways:
+[rpi-hotspot, "Create hotspot network"]. That tutorial's `wlan1` is a second, USB Wi-Fi
+adapter. Do not run it on `wlan0` while you are connected to the Pi over `wlan0`: the radio
+leaves your network to become the hotspot, and your connection drops. The owner's line, for the
+hostapd way (channel width, a guest network on the same radio) and the two optional ways:
 
 ```sh
 sudo apt install hostapd chrony systemd-resolved
 ```
+
+The hostapd way's default security is WPA2 and WPA3 together. Whether the Pi's own radio can
+serve WPA3 as an access point is **not known** (unverified): the Pi's driver, brcmfmac, leaves
+WPA3's handshake (SAE) to the chip's firmware, and wick does not yet read whether the radio
+offers it (ticket NET-8). Until it does, choose WPA2 on a Pi if WPA3 devices fail to join.
 
 Each is optional and changes something of its own: chrony replaces systemd-timesyncd (Debian's
 packaging; unverified for Pi OS), and systemd-resolved takes over `/etc/resolv.conf`
 (unverified for Pi OS). Install only the ones whose way you want. On **Bookworm**,
 NetworkManager is 1.42.4: like the board's 1.46 it cannot set the address pool's range or lease
 time (that arrived in 1.52, `programs/nmcli.rs`), so the address pool's page points to its
-dnsmasq way for those. Trixie's 1.52.1 can.
+dnsmasq way for those. That way also needs one file the image does not have: the unit
+`/etc/systemd/system/wick-dnsmasq@.service`, copied from the address pool chapter
+([dnsmasq of its own](../manual/address-pool.md#dnsmasq-of-its-own)). Trixie's 1.52.1 can.
 
 **On Ubuntu Server for Raspberry Pi** (24.04 or 26.04):
 
@@ -132,9 +154,39 @@ and then NetworkManager must be given the network, by setting netplan's renderer
 over SSH: the network restarts. Not tried on a Pi (unverified).
 
 **wickd itself** is one static arm64 binary (`aarch64-unknown-linux-musl`, the target already
-installed here), with its two services and first guard as in the README ("Run it on the
+installed here), with its five services and first guard as in the README ("Run it on the
 board"). Nothing in it is Pi-specific. A one-command installer is proposed in
 `docs/dropin/dd-wrt.md` (route (a), `wickd install`), not built.
+
+## 4a. The safe order on a fresh Pi
+
+The README's steps were written for a board whose home side is already the bridge `br-wick`. A
+fresh Pi is not. Do these in this order (unverified: not tried on a Pi).
+
+1. **Keep a way in that the first guard lets through.** Choose one before anything else:
+   - the Pi's own keyboard and screen, or a serial console; or
+   - Tailscale, installed and logged in (`tailscale0` passes the guard): from now on, connect
+     to the Pi's Tailscale address, not its home address.
+
+   A home bridge named `br-wick` also passes the guard, but a fresh Pi has none, and making one
+   by hand moves the Pi's own address. Leave it to the home network's page.
+2. **Install wickd** and make its account, folders and password: README, "Run it on the
+   board", up to the `wickd.json` step.
+3. **Choose the listen address by model** (`listen` and `tls` in `/etc/wick/wickd.json`).
+   - **Pi 5 or CM5:** the Tailscale address (or a home address, once `br-wick` exists), with
+     `"tls": "auto"`. The pages are served over HTTPS.
+   - **Pi 4, 400, CM4, 3B+, Zero 2 W:** wickd refuses HTTPS on these chips (section 6). Listen
+     on `127.0.0.1:8088` only and reach the pages with `ssh -L 8088:127.0.0.1:8088` over your
+     way in; or listen on the Tailscale address with `"tls": "off"` (Tailscale encrypts that
+     path). Never `"tls": "off"` with a home address: the password would cross the home network
+     in clear.
+4. **Check the two guard files** with `nft -c -f` (README), then enable and start the units.
+5. **Check you are still in**: open a new SSH session over the way in from step 1 before you
+   close the old one. A session already open keeps working (the guard lets replies through),
+   so an open session proves nothing.
+6. **If you are locked out**, at the console: `sudo systemctl disable --now
+   wick-first-guard.service`, then `sudo nft delete table inet wick_gatekeeper`. The Pi is then
+   back to no firewall of wick's, and the next boot does not load the guard.
 
 ## 5. The antenna on a Compute Module
 

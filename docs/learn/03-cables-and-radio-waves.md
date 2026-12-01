@@ -130,6 +130,12 @@ Two more words belong to the cable roads:
 6. Go back and set **Protect against cable loops** to off. The plan says the home
    network restarts: "every device drops for a few seconds". Turning spanning tree
    on or off is a real restart, so it is high impact.
+7. Open **This board** (<http://127.0.0.1:8199/c/board>). It only reads; it changes
+   nothing. **Cable ports (2)** lists `end0` ("on the board") and `enx020000000e70`
+   ("named after its hardware address (often USB)"), both with no cable in the
+   recording. **Wi-Fi radios (2)** lists `phy0`, which runs the home Wi-Fi
+   (`wlp3s0`, as an access point), and `phy1`, which joins the hotel's Wi-Fi
+   (`wlx020000000a90`). That second radio is the answer to quiz question 5.
 
 ## Look at the code
 

@@ -119,11 +119,11 @@ are called stations.
   every 10 dBm more is ten times as much: 20 dBm is 100 mW). Each channel
   has a legal limit the radio knows (`iw phy`, for example 24 dBm on
   channels 36 to 144 and 30 dBm on 149 to 165 on the board's radio). A cap
-  is set with `iw dev <radio> set txpower limit <mBm>` (mBm is hundredths
-  of a dBm); the kernel takes whole dBm only and never goes above the legal
+  is set with `iw phy <phy> set txpower limit <mBm>` (mBm is hundredths
+  of a dBm; `iw dev <radio> ...` only when the radio's name could not be
+  read); the kernel takes whole dBm only and never goes above the legal
   limit. The kernel reports how loud the radio sends now, not whether a cap
-  was set. wick sets the cap on the radio (`iw phy <phy> set txpower limit
-  <mBm>`), not on one interface: the kernel then holds every interface of
+  was set. wick sets the cap on the radio, not on one interface: the kernel then holds every interface of
   that radio to it, the guest network's too, including the one hostapd
   makes again at each restart.
 - **Listening to the neighbours (site survey).** To hear the other
@@ -441,7 +441,7 @@ three it overlaps and suggest them instead. Expert note: the 802.11
 channel number; 2.4 GHz 1 to 13 and 5 GHz 36 to 165 are offered, each
 country allows some of them.
 
-Default: 36 (5 GHz) for a fresh copy; the board's adopted settings keep 149, as hostapd runs it.
+Default: 36 (5 GHz) for a fresh copy. First start on the recorded board: 149, as hostapd runs it.
 
 ### Channel width
 
@@ -873,9 +873,11 @@ nothing at all (its check stops with the note).
 
 ### Impact and what you will notice
 
-Every Wi-Fi step is **high impact**: a radio or security change can cut off
-every Wi-Fi device, including yours. An agent's Wi-Fi plan waits for you to
-approve it.
+Every step that changes the radio or its security is **high impact**: it can
+cut off every Wi-Fi device, including yours, and an agent's plan with one
+waits for you to approve it. One step only reads and is **low impact**:
+the schedule's check for a better channel, which reads `iw dev <radio>
+survey dump` again and is refused when mixed with any other change.
 
 You will notice: Wi-Fi devices drop for about 5 s while the access point
 restarts. If the name, password, security or hiding changed, devices must

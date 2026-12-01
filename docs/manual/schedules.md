@@ -158,9 +158,22 @@ Monday, and the time) and runs the lines that are due.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these times as facts: the router's local day and time, and when each timetable line next starts and ends.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `timetable_lines` | Lines in the timetable | schedule entries (settings) | count |
+| `lines_armed` | Lines armed | entries in the timetable file wickd runs | count |
+| `next_start` | Next to start | next scheduled change (local time) | a state, in words |
+| `clock_for_schedules` | The clock they run by | system clock synchronised (NTP) | a state, in words |
+<!-- end of the numbers -->
+
+Beside them, the page shows these times as facts: the router's local day and time, and when each timetable line next starts and ends.
 
 ## Settings
 

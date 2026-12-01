@@ -816,7 +816,7 @@ fn fields(s: &Settings) -> Vec<Field> {
         Field::new(
             "transmit_power",
             "Transmit power",
-            "tx power cap: iw dev <radio> set txpower limit <mBm> (or auto)",
+            "tx power cap: iw phy <phy> set txpower limit <mBm> (or auto)",
             "How loud the radio may send. As the radio decides is the most its legal limit allows on this channel. Lower reaches less far: fewer neighbours hear it, and devices at the far end may lose the Wi-Fi.",
             FieldKind::Choice { options: power_choices() },
             s.most_power_dbm.map_or("auto".to_string(), |dbm| dbm.to_string()),

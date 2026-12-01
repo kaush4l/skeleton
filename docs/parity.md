@@ -70,8 +70,9 @@ nftables 1.0.9, iproute2 6.1, dnsmasq, tc; no `wireguard-tools`; no `conntrack` 
 
 ### 1.0 Index
 
-28 jobs: the 22 ids the layouts list, plus 5 added from the research (`guest-network`, `ipv6`,
-`software`, `backup`, `admin-access`), and `time-server` (batch 5). The glossary's **system** row ("hostname, time/NTP, logs,
+29 jobs: the 22 ids the layouts list, plus 5 added from the research (`guest-network`, `ipv6`,
+`software`, `backup`, `admin-access`), `time-server` (batch 5) and `board` (the swarm). The
+count the code holds today is in [concepts.md](engineering/concepts.md), made from the registry. The glossary's **system** row ("hostname, time/NTP, logs,
 backup, reboot, admin") is split here: backup, updates and admin access get their own jobs
 because their impact and machinery differ (restore, updates and credentials are high-impact
 changes in the standard's definition; hostname is not). GLOSSARY.md should follow.
@@ -1194,14 +1195,15 @@ is missing (legend); a built job may still lack a part, which its Status line an
 
 | Tier | Built | Partly built | Planned | Total |
 |---|---|---|---|---|
-| T1 | 7 | 0 | 0 | 7 |
+| T1 | 8 | 0 | 0 | 8 |
 | T2 | 15 | 0 | 0 | 15 |
 | T3 | 6 | 0 | 0 | 6 |
-| **All** | **28** | **0** | **0** | **28** |
+| **All** | **29** | **0** | **0** | **29** |
 
 Round 2 had 24 built and 3 partly built of 27; batch 5 finished the three (usage's monthly
 history, access rules' sites for one device, the guest network's own bridge, pool and Wi-Fi name)
-and added the time server. Round 3 changed no job's status.
+and added the time server. Round 3 changed no job's status. The swarm added `board` (This
+board, T1), built.
 
 **The expert checklist (3.3), the headline number.** After the round-3 fixes the integration
 counts **80 % against DD-WRT (95 rows) and 80 % against OpenWrt (102 rows)** on the same 109
@@ -1249,8 +1251,9 @@ Routing as parts of places already counted. Earlier counts (round 2: 61, 40, 13,
 11, 44; batch 5: 68, 48, 15, 20 and 144, 101, 12, 43) are in git history. The Services modules
 row was not recounted.
 
-Ways: in the code (`packages/router/src/jobs/*/mod.rs`, `concept()`), the 28 jobs have 40 built
-ways after round 3: the uplink has three (cable, Wi-Fi client, PPPoE); ten jobs have two (address
+Ways: in the code (`packages/router/src/jobs/*/mod.rs`, `concept()`), the 28 jobs had 40 built
+ways after round 3 (the swarm's `board` brought one more, `kernel-files`; today's counts, made
+from the code, are in [concepts.md](engineering/concepts.md)): the uplink has three (cable, Wi-Fi client, PPPoE); ten jobs have two (address
 pool, address sharing, backup, home network, name lookup, schedules, traffic shaping, tunnel,
 usage, wireless network; the home network's second, `nm-routed`, is new in round 3); the rest
 one. One way does a job at a time. Eight jobs hand over between their ways in one plan (the

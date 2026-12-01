@@ -121,7 +121,8 @@ Signals that arrive are tiny, so they are negative numbers: -40 dBm is 0.0001 mW
 noise in the air is far weaker still, often around -90 dBm or lower: a survey
 recorded on the board on 2026-12-01 heard -111 dBm of noise on channel 149. A phone
 heard at -60 dBm with noise at -95 dBm has an SNR of 35 dB; the bigger that gap, the
-faster and steadier the link. wick shows signal; it does not read the noise yet.
+faster and steadier the link. wick shows both: the signal of each network it hears,
+and the noise and how busy the air is on each channel (the radio's own survey).
 
 **Transmit power.** The board's radio sends at 15 dBm (about 32 mW). The law sets a
 limit per channel, and the radio knows it: on this radio 24 dBm on channels 36 to
@@ -156,12 +157,17 @@ Open <http://127.0.0.1:8199/c/wireless-network>.
 1. **On the air now** shows: network name `Wick`, channel `149 (5745 MHz)`, width
    `80 MHz`, devices joined `1`, radio `wlp3s0`, sending power `15 dBm`. Check the
    formula: 5000 + 5 x 149 = 5745.
-2. **The air around** shows what the radio heard in its last survey: channel 36, one
-   network at -81 dBm; channel 40, two networks, the strongest at -63 dBm; channel
-   52, one at -85 dBm; channel 149 (this network's), one at -78 dBm. Then:
-   "Quietest channel this radio may use at 80 MHz: 100 (radar check ...)". Why 100?
-   The 36-48 block has neighbours on 36 and 40, the 52-64 block has one on 52, and
-   the 100-112 block is empty.
+2. **The air around** lists what the radio heard in its last survey: `Hotel-Guest`
+   on 36 to 40 at -63 dBm, `Hotel-Staff` on 40 at -64 dBm, a hidden network on 36
+   at -81 dBm, `Cafe` on 52 at -85 dBm, and `Hotel-Guest` again on 149, this
+   network's own channel, at -78 dBm. Now read the **Best channel** card just above
+   it: "Stay on channel 149 at 80 MHz: it is the best this radio may use for a
+   balance of speed and stability." Its table gives every channel points against
+   it; fewer is better. Why does 149 win, when another network shares it? Read its
+   row: that neighbour is faint (-78 dBm), the air is busy only 2.6 % of the time,
+   the noise is -111 dBm, and there is no radar check. The 36-48 block has two loud
+   neighbours (-63 and -64 dBm), and channels 52 to 144 are radar channels: the
+   radar column says the radio must listen for 60 s before it sends.
 3. In the form, set **Survey the air now** to on and press **Check and show the
    plan**. The plan runs `iw dev wlp3s0 scan ap-force`, and "you will notice" warns
    that devices may pause while the radio leaves its channel to listen.
@@ -171,13 +177,16 @@ Open <http://127.0.0.1:8199/c/wireless-network>.
    (`vht_oper_centr_freq_seg0_idx=42`). The step is **high impact**: "Wi-Fi devices
    drop for about 5 s while the access point restarts."
 5. Try channel `52`. The plan adds: "Channel 52 is shared with radar: the radio
-   listens for at least 60 s before it sends, so Wi-Fi is off for over a minute."
+   listens for 60 s before it sends, so the Wi-Fi is off for that long." In some
+   countries a few channels (120 to 128 in Europe) wait ten minutes; the radio's
+   own list says so, and the plan then says "10 minutes (600 s)".
 6. Try channel `165` with width `80 MHz`. Nothing is planned: "Channel 165 has no
    neighbour to pair with; it can only be 20 MHz wide."
 7. Try band `2.4 GHz`, channel `6`, width `80 MHz`: "80 MHz only exists on 5 GHz;
    use 20 or 40 MHz on 2.4 GHz." With `20 MHz`, the file gets `hw_mode=g` and
    `channel=6`. With channel `9` and `40 MHz`, the file says `[HT40-]`: the partner
-   channel is *below* (5), because 13 is not allowed in the US. (Lines taken out of a
+   channel is *below* (5): wick pairs channels from 8 up with the one below, so a pair
+   never needs 12 or 13, which the US does not allow. (Lines taken out of a
    file that holds the password show as `(hidden)`: the router plays safe.)
 8. Under **Advanced details**, set **Transmit power** to 10 dBm: the plan runs
    `iw phy phy0 set txpower limit 1000` (the number is in hundredths of a dBm). Now
@@ -195,21 +204,23 @@ The channel rules are named numbers at the top of
 [`packages/router/src/jobs/wireless_network/mod.rs`](../../packages/router/src/jobs/wireless_network/mod.rs):
 
 ```rust
-/// 2.4 GHz channels allowed in the US.
-pub const CHANNELS_2_4: std::ops::RangeInclusive<u32> = 1..=11;
+/// The 2.4 GHz channels wick offers (IEEE 802.11-2020 Annex E: 5 MHz
+/// apart from 2412 MHz). Channel 14 (2484 MHz, Japan, 802.11b only) is
+/// not offered.
+pub const CHANNELS_2_4: std::ops::RangeInclusive<u32> = 1..=13;
 
-/// 5 GHz channels allowed in the US.
-pub const CHANNELS_5: &[u32] =
-    &[36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
-
-/// 5 GHz channels shared with radar (DFS): 5250-5330 and 5490-5730 MHz, as
-/// `iw reg get` on the board lists them.
-pub const RADAR_CHANNELS: std::ops::RangeInclusive<u32> = 52..=144;
+/// The 2.4 GHz channels wick allows when the radio's rules cannot be read:
+/// 1 to 11 are allowed in every country; 12 and 13 are not (the US and
+/// Canada, for one, refuse them).
+pub const CHANNELS_2_4_EVERYWHERE: std::ops::RangeInclusive<u32> = 1..=11;
 ```
 
-- `const` means a value that never changes. `1..=11` is "1 to 11, both included".
-- `&[36, 40, ...]` is a fixed list. Notice the gap: no 68 to 96. Those frequencies
-  are not for Wi-Fi in the US.
+- `const` means a value that never changes. `1..=13` is "1 to 13, both included".
+- These are the channels that *exist*. Which of them a country allows is not
+  written in wick at all: the radio says it, channel by channel, for the country
+  it is set to (`iw phy`), and a channel that country does not allow is refused
+  with a sentence that names the country. On the board (set to the US), 12 and 13
+  are refused; on a radio set to Germany they are allowed.
 - The `///` lines are comments for people: they say where the numbers come from.
 
 The same file knows the 80 MHz blocks and the lonely channel:
@@ -219,7 +230,9 @@ The same file knows the 80 MHz blocks and the lonely channel:
 pub const LONE_CHANNEL: u32 = 165;
 
 /// How long a radio listens on a radar channel before sending (DFS channel
-/// availability check, at least 60 s in ETSI EN 301 893 and FCC rules).
+/// availability check, at least 60 s in ETSI EN 301 893 and FCC rules),
+/// when its list does not say (`DFS CAC time`). Some countries ask for
+/// ten minutes on some channels; the radio's list says so where it does.
 pub const RADAR_LISTEN_SECONDS: u32 = 60;
 
 /// The first channel of each 80 MHz block of four 20 MHz channels (US).
@@ -261,12 +274,13 @@ signal at or above the strong cut-off (-60 unless changed) is strong. `<` means
 
 ## What wick cannot do
 
-- It knows only the US channel rules, because the board's radio is set to the US
-  (`iw reg get` says `country US: DFS-FCC`).
+- It keeps no list of countries: it plans with the rules of the country the radio
+  follows (`iw reg get` says `country US: DFS-FCC` on the board). A new country
+  is chosen on its own (Advanced details, "Country"); its channels show once the
+  radio follows it.
 - It offers 20, 40 and 80 MHz, not 160 MHz, and only 2.4 and 5 GHz, not 6 GHz.
-- It does not read the noise or how busy each channel is, only the signals it hears.
-- It allows 40 MHz on 2.4 GHz without warning that this covers two of the three
-  clean channels.
+- For every channel but its own, the noise and how busy the air is come from the
+  last time the radio listened there, not from this moment.
 - With NetworkManager's hotspot (the other way of running the radio) it cannot set
   the width, mix WPA2 with WPA3, run a guest Wi-Fi or a survey.
 

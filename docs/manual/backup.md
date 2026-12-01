@@ -182,9 +182,23 @@ lost ones.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: how many copies are kept out of "Most backups kept", how many other files are in the folder, and how many secrets a restore would keep from the router.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `copies_kept` | Copies kept on the router | backup archives in the backups folder | count |
+| `settings_files` | Settings files a copy holds | job settings files found | count |
+| `settings_unreadable` | Settings files that cannot be read | settings files that are not a JSON object | a state, in words |
+| `restores_waiting` | Restored settings waiting | restored job settings awaiting a plan | count |
+| `copies_sealed` | Copies are sealed | encrypted with a passphrase (gpg) | a state, in words |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: how many copies are kept out of "Most backups kept", how many other files are in the folder, and how many secrets a restore would keep from the router.
 
 ## Settings
 

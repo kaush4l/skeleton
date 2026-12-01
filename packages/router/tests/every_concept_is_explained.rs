@@ -53,6 +53,13 @@ const JOBS_START: &str =
     "<!-- jobs: made by jobs_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->\n";
 const JOBS_END: &str = "<!-- end of the jobs -->";
 
+/// The markers around the coverage line of the index: how many jobs, ways,
+/// options and parameters the code has (DOC-6), so no count in its header
+/// is typed by hand.
+const COVERAGE_START: &str =
+    "<!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->\n";
+const COVERAGE_END: &str = "<!-- end of the coverage -->";
+
 /// The markers around the shared parameters part of the index.
 const SHARED_START: &str =
     "<!-- shared parameters: made by shared_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->\n";
@@ -60,6 +67,20 @@ const SHARED_END: &str = "<!-- end of the shared parameters -->";
 
 /// The heading every chapter gives its metrics.
 const MEASURES: &str = "## What this job measures";
+
+/// The markers around a chapter's table of the numbers its job reports
+/// (DOC-21): made by `numbers_part()`, so a chapter cannot say its job
+/// measures nothing while the page shows numbers.
+const NUMBERS_START: &str =
+    "<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->\n";
+const NUMBERS_END: &str = "<!-- end of the numbers -->";
+
+/// Chapters another lane changes this wave whose "What this job measures"
+/// part does not yet name every number (door forwarding, address sharing,
+/// access rules say "Nothing yet"); the three others already do and are
+/// checked the same way once they leave this list. Listed in `docs/judging/b1-docs.md` under "Needs from others";
+/// this list can only shrink.
+const NUMBERS_BY_OTHERS_NOW: &[&str] = &["blocklist", "gatekeeper", "door-forwarding", "address-sharing", "access-rules"];
 
 /// How many choices of a choice field the index names before it says how
 /// many there are in all.
@@ -73,6 +94,11 @@ const DEFAULT_SHOWN: usize = 48;
 /// lookup). Their gaps are listed in `docs/judging/swarm-engineer.md`
 /// under "Needs from others"; this list can only shrink.
 const CHANGED_BY_OTHERS_NOW: &[&str] = &[];
+
+/// Chapters whose "first start: ..." sentences another lane writes this
+/// wave (DOC-5): their gaps are listed under "Needs from others" in
+/// `docs/judging/b1-docs.md`. This list can only shrink.
+const FIRST_START_BY_OTHERS_NOW: &[&str] = &["blocklist", "gatekeeper", "door-forwarding", "address-sharing", "access-rules"];
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(Path::new(ROOT).join(path)).unwrap_or_default()
@@ -165,18 +191,52 @@ fn kind(field: &Field) -> String {
     }
 }
 
-/// The default of a field, as the index shows it.
-fn default_of(field: &Field) -> String {
+/// The default of a field: the value in a fresh settings file, the same on
+/// every machine (the meaning `docs/manual/00-how-to-read.md` gives the word).
+fn default_value(field: &Field) -> String {
+    field.default.clone().unwrap_or_else(|| field.value.clone())
+}
+
+/// A value as the index shows it: cut short, in code quotes.
+fn shown(field: &Field, value: &str) -> String {
     if field.is_secret() {
         return "(none)".to_string();
     }
-    let value = field.default.clone().unwrap_or_else(|| field.value.clone());
     if value.is_empty() {
         return "(empty)".to_string();
     }
-    let shown: String = value.chars().take(DEFAULT_SHOWN).collect();
+    let cut: String = value.chars().take(DEFAULT_SHOWN).collect();
     let more = if value.chars().count() > DEFAULT_SHOWN { " ..." } else { "" };
-    format!("`{}`{more}", shown.replace('`', "'"))
+    format!("`{}`{more}", cut.replace('`', "'"))
+}
+
+/// The default of a field, as the index shows it.
+fn default_of(field: &Field) -> String {
+    shown(field, &default_value(field))
+}
+
+/// What the first start gives each option of a job on the recorded board:
+/// the job's ways probed, the way that runs adopted with the settings it
+/// runs with (as wickd does with no settings file), then its form read.
+/// Only the way in use has values; the other ways' own options are absent.
+fn first_start(job: &str) -> Vec<Field> {
+    use wick_router::machine::Machine;
+    let board = wick_router::simulated::Simulated::new();
+    let Some(mut concept) = registry::built().into_iter().find(|c| c.about().id == job) else { return Vec::new() };
+    concept.probe(&|thing| board.has(thing));
+    concept.adopt(&mut |way, look| board.look(way, look));
+    concept.fields()
+}
+
+/// The first start's value of one option, as the index shows it: "as
+/// default" when it is the same, so a difference stands out.
+fn first_start_of(field: &Field, adopted: &[Field]) -> String {
+    match adopted.iter().find(|f| f.key == field.key) {
+        None => "(way not in use)".to_string(),
+        Some(_) if field.is_secret() => "(none)".to_string(),
+        Some(f) if f.value == default_value(field) => "as default".to_string(),
+        Some(f) => shown(field, &f.value),
+    }
 }
 
 /// What wickd does for a job beyond the lifecycle, in a few words.
@@ -213,7 +273,9 @@ fn jobs_part() -> String {
         out.push_str(&format!("- **Expert term:** {}\n", cell(about.expert)));
         out.push_str(&format!("- **Issue it solves:** {}\n", cell(about.summary)));
         out.push_str(&format!("- **Code:** `{}`; **chapter:** [{id}.md](../manual/{id}.md)\n", about.source, id = about.id));
-        out.push_str(&format!("- **From wickd:** {}\n\n", from_wickd(&concept)));
+        out.push_str(&format!("- **From wickd:** {}\n", from_wickd(&concept)));
+        let keys: Vec<String> = numbers_on_board(about.id).iter().map(|m| format!("`{}`", m.id)).collect();
+        out.push_str(&format!("- **Numbers it reports:** {}\n\n", if keys.is_empty() { "none".to_string() } else { keys.join(", ") }));
         out.push_str("| Way | Id | Trade-off | Hands over | File |\n|---|---|---|---|---|\n");
         for way in concept.ways() {
             out.push_str(&format!(
@@ -230,15 +292,17 @@ fn jobs_part() -> String {
             out.push_str("\nNo options: this job has nothing to set.\n\n");
             continue;
         }
-        out.push_str("\n| Key | Label | Kind | Default | Level | From | What it does |\n|---|---|---|---|---|---|---|\n");
+        let adopted = first_start(about.id);
+        out.push_str("\n| Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |\n|---|---|---|---|---|---|---|---|\n");
         for o in options {
             let level = if o.field.level == Level::Advanced { "advanced" } else { "basic" };
             out.push_str(&format!(
-                "| `{}` | {} | {} | {} | {level} | {} | {} |\n",
+                "| `{}` | {} | {} | {} | {} | {level} | {} | {} |\n",
                 o.field.key,
                 cell(&o.field.label),
                 cell(&kind(&o.field)),
                 default_of(&o.field),
+                first_start_of(&o.field, &adopted),
                 o.from.join(", "),
                 cell(&o.field.help)
             ));
@@ -246,6 +310,73 @@ fn jobs_part() -> String {
         out.push('\n');
     }
     out
+}
+
+/// A job as its page first shows it on the recorded board: its ways
+/// probed, the running way adopted, one look; then the numbers it reports.
+fn numbers_on_board(job: &str) -> Vec<wick_core::Metric> {
+    use wick_router::machine::Machine;
+    let board = wick_router::simulated::Simulated::new();
+    let Some(mut concept) = registry::built().into_iter().find(|c| c.about().id == job) else { return Vec::new() };
+    concept.probe(&|thing| board.has(thing));
+    concept.adopt(&mut |way, look| board.look(way, look));
+    concept.look(&mut |way, look| board.look(way, look));
+    concept.metrics()
+}
+
+/// A reading's unit in words, from its own name (`bits_per_second`), or
+/// why it could not be read on the recorded board.
+fn unit_of(reading: &wick_core::Reading) -> String {
+    if let wick_core::Reading::Unknown(why) = reading {
+        return format!("not known on the recorded board: {}", cell(why));
+    }
+    let tagged = serde_json::to_value(reading).unwrap_or(Value::Null);
+    match tagged["unit"].as_str().unwrap_or("?") {
+        "per_mille" => "a share, in tenths of a percent".to_string(),
+        "state" => "a state, in words".to_string(),
+        "dbm" => "dBm".to_string(),
+        "megahertz" => "MHz".to_string(),
+        "milli_celsius" => "degrees Celsius (in thousandths)".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// The table of numbers a job reports, for its chapter.
+fn numbers_part(job: &str) -> String {
+    let numbers = numbers_on_board(job);
+    if numbers.is_empty() {
+        return "This job reports no number.\n".to_string();
+    }
+    let mut out = String::from("| Key | Plain name | Expert term | Unit |\n|---|---|---|---|\n");
+    for m in numbers {
+        out.push_str(&format!("| `{}` | {} | {} | {} |\n", m.id, cell(&m.plain), cell(&m.term), unit_of(&m.reading)));
+    }
+    out
+}
+
+/// The coverage line of the index: every count made from the code.
+fn coverage_part() -> String {
+    let concepts = registry::built();
+    let ways: usize = concepts.iter().map(|c| c.ways().len()).sum();
+    let mut options_count = 0;
+    let mut numbers = 0;
+    let mut one_way = 0;
+    for concept in &concepts {
+        for o in options(concept) {
+            options_count += 1;
+            if matches!(o.field.kind, FieldKind::Number { .. }) {
+                numbers += 1;
+            }
+            if o.from != ["job"] {
+                one_way += 1;
+            }
+        }
+    }
+    format!(
+        "**Coverage, made from the code:** {} jobs, {ways} ways, {options_count} options on the job pages ({numbers} of them\nnumbers; {one_way} belong to a way, not to the job), {} shared parameters. Every one has a row\nhere with the code's own explanation; every job has its chapter, every way a heading, every\noption a heading with its default and, for a number, its unit and range.\n",
+        concepts.len(),
+        shared_parameters().len()
+    )
 }
 
 /// One `Parameter { ... }` declared in the code, read from its text.
@@ -381,7 +512,8 @@ fn between<'a>(doc: &'a str, start: &str, end: &str) -> Option<&'a str> {
 #[test]
 fn the_concepts_index_matches_the_code() {
     let mut doc = read(INDEX);
-    let parts = [(JOBS_START, JOBS_END, jobs_part()), (SHARED_START, SHARED_END, shared_part())];
+    let parts =
+        [(COVERAGE_START, COVERAGE_END, coverage_part()), (JOBS_START, JOBS_END, jobs_part()), (SHARED_START, SHARED_END, shared_part())];
     if std::env::var_os("WICK_WRITE_DOCS").is_some() {
         for (start, end, made) in &parts {
             if let Some((head, rest)) = doc.split_once(start) {
@@ -391,6 +523,17 @@ fn the_concepts_index_matches_the_code() {
         }
         let path = Path::new(ROOT).join(INDEX);
         assert!(std::fs::write(&path, &doc).is_ok(), "could not write {}", path.display());
+        for concept in registry::built() {
+            let id = concept.about().id;
+            let chapter = format!("docs/manual/{id}.md");
+            let text = read(&chapter);
+            if let Some((head, rest)) = text.split_once(NUMBERS_START) {
+                let tail = rest.split_once(NUMBERS_END).map_or("", |(_, tail)| tail);
+                let made = format!("{head}{NUMBERS_START}{}{NUMBERS_END}{tail}", numbers_part(id));
+                let path = Path::new(ROOT).join(&chapter);
+                assert!(std::fs::write(&path, made).is_ok(), "could not write {}", path.display());
+            }
+        }
         return;
     }
     for (start, end, made) in &parts {
@@ -457,6 +600,7 @@ fn gaps_of(concept: &Concept) -> Vec<String> {
         return vec![format!("{}: no chapter docs/manual/{}.md", about.id, about.id)];
     }
     let mut gaps = Vec::new();
+    let adopted = first_start(about.id);
     let headings: Vec<&str> = chapter.lines().filter(|l| l.starts_with('#')).collect();
     for way in concept.ways() {
         let named = headings.iter().any(|h| h.contains(way.about.title) || h.contains(&format!("`{}`", way.about.id)));
@@ -478,6 +622,21 @@ fn gaps_of(concept: &Concept) -> Vec<String> {
         if let Some(default) = stated_default(&o.field) {
             if !text.to_lowercase().contains("default") || !mentions(text, &default) {
                 gaps.push(format!("{}: \"### {label}\" does not say its default ({})", about.id, default.join(" or ")));
+            }
+        }
+        // A first start that sets another value than the default is said
+        // beside the default, so a reader of the chapter is not surprised by
+        // the page (DOC-5).
+        let first = adopted.iter().find(|f| f.key == o.field.key);
+        if let (Some(_), Some(first)) = (stated_default(&o.field), first) {
+            let differs = first.value != default_value(&o.field) && !first.value.is_empty();
+            if differs && !FIRST_START_BY_OTHERS_NOW.contains(&about.id) && !text.to_lowercase().contains("first start") {
+                gaps.push(format!(
+                    "{}: \"### {label}\" does not say that the first start sets it to {} (its default is {})",
+                    about.id,
+                    first.value,
+                    default_value(&o.field)
+                ));
             }
         }
         if text.trim().len() < EFFECT_LEAST {
@@ -511,6 +670,36 @@ fn every_job_way_and_option_is_explained() {
     assert!(gaps.is_empty(), "{} gap(s) in the manual:\n{}", gaps.len(), gaps.join("\n"));
 }
 
+/// Every chapter names each number its job reports (DOC-21). A chapter
+/// with the numbers markers holds exactly the made table; any other names
+/// every number's key in its "What this job measures" part (board and name
+/// lookup keep richer lists by hand, with where each is read from).
+#[test]
+fn every_chapter_names_each_number_its_job_reports() {
+    let mut wrong = Vec::new();
+    for concept in registry::built() {
+        let id = concept.about().id;
+        let chapter = read(&format!("docs/manual/{id}.md"));
+        let measures = part_of(&chapter, MEASURES).unwrap_or_default();
+        if measures.contains(NUMBERS_START) {
+            let made = numbers_part(id);
+            if between(measures, NUMBERS_START, NUMBERS_END) != Some(made.as_str()) {
+                wrong.push(format!("{id}: \"{MEASURES}\" must hold, between the numbers markers, exactly:\n{made}"));
+            }
+            continue;
+        }
+        if NUMBERS_BY_OTHERS_NOW.contains(&id) {
+            continue;
+        }
+        for m in numbers_on_board(id) {
+            if !measures.contains(&format!("`{}`", m.id)) {
+                wrong.push(format!("{id}: \"{MEASURES}\" does not name `{}` ({})", m.id, m.plain));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n(run with WICK_WRITE_DOCS=1 to write the made tables)", wrong.join("\n"));
+}
+
 #[test]
 fn every_chapter_says_what_its_job_measures() {
     let mut missing = Vec::new();
@@ -531,7 +720,7 @@ fn every_chapter_says_what_its_job_measures() {
 #[test]
 fn the_exceptions_name_real_jobs() {
     let ids = registry::all_ids();
-    for id in CHANGED_BY_OTHERS_NOW {
+    for id in CHANGED_BY_OTHERS_NOW.iter().chain(FIRST_START_BY_OTHERS_NOW).chain(NUMBERS_BY_OTHERS_NOW) {
         assert!(ids.contains(id), "{id} is not a job");
     }
 }
@@ -629,4 +818,240 @@ fn every_function_the_engineering_manual_names_is_in_the_code() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(checked >= 60, "the engineering manual names the functions it walks through; found only {checked}");
+}
+
+/// The part of a page from the heading that starts with `heading` to the
+/// next heading of the same level or higher.
+fn part_of<'a>(page: &'a str, heading: &str) -> Option<&'a str> {
+    let (_, rest) = page.split_once(&format!("\n{heading}"))?;
+    Some(rest.split("\n## ").next().unwrap_or(rest))
+}
+
+/// The Raspberry Pi page's safe order (DOC-2) keeps up with the first guard:
+/// it names every interface the guard lets in, its way back from a lock-out
+/// deletes the very table the guard loads, and it says what a Pi 4 does
+/// without HTTPS.
+#[test]
+fn the_pi_pages_safe_order_matches_the_first_guard() {
+    let guard = read("server/systemd/first-guard.nft");
+    let page = read("docs/boards/raspberry-pi.md");
+    let Some(order) = part_of(&page, "## 4a.") else { panic!("docs/boards/raspberry-pi.md needs its section \"## 4a.\" (the safe order)") };
+    let table = guard.lines().find_map(|l| l.strip_prefix("table inet ")).map(|t| t.trim_end_matches('{').trim()).unwrap_or_default();
+    assert!(!table.is_empty(), "the first guard loads a table");
+    assert!(order.contains(&format!("nft delete table inet {table}")), "the safe order's way back deletes `{table}`");
+    let let_in = guard.lines().find(|l| l.contains("iifname {")).unwrap_or_default();
+    let inside = let_in.split_once('{').and_then(|(_, r)| r.split_once('}')).map(|(names, _)| names).unwrap_or_default();
+    let names: Vec<&str> = inside.split('"').skip(1).step_by(2).collect();
+    assert!(!names.is_empty(), "the first guard names the interfaces it lets in");
+    for name in names {
+        let plain = name.trim_end_matches(char::is_numeric);
+        assert!(
+            order.contains(name) || order.to_lowercase().contains(plain),
+            "the safe order names `{name}`, which the first guard lets in"
+        );
+    }
+    for word in ["Pi 4", "\"tls\": \"off\"", "ssh -L"] {
+        assert!(order.contains(word), "the safe order says what a Pi 4 does without HTTPS ({word})");
+    }
+}
+
+/// Pages that keep history: a number in them was true the day it was
+/// written, so it stays (the judging records, the board, the research, the
+/// lead's plan and decisions, the changelog).
+const HISTORY: &[&str] = &["docs/judging/", "docs/board/", "docs/research/", "docs/architecture.md", "docs/plan.md", "CHANGELOG.md"];
+
+/// Every Markdown page that says how things are today: the front pages and
+/// everything under `docs/` but the history.
+fn current_pages() -> Vec<(String, String)> {
+    fn walk(folder: &Path, found: &mut Vec<(String, String)>) {
+        let Ok(entries) = std::fs::read_dir(folder) else { return };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let name = path.strip_prefix(Path::new(ROOT)).unwrap_or(&path).to_string_lossy().into_owned();
+                found.push((name, text));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for page in ["README.md", "CONTRIBUTING.md", "GLOSSARY.md", "SECURITY.md"] {
+        found.push((page.to_string(), read(page)));
+    }
+    walk(&Path::new(ROOT).join("docs"), &mut found);
+    found.retain(|(name, _)| !HISTORY.iter().any(|h| name.starts_with(h)));
+    found
+}
+
+/// Lines of current pages that report a measurement with the count of its
+/// day, and say so.
+const COUNTED_THEN: &[&str] = &[
+    "when there were 28 jobs",
+    "all 27 jobs were looked at",
+    "the 28 jobs had 40",
+    "first start (no settings: all 28 jobs adopted",
+    "the three layouts' menus, all 28 job pages",
+    "after 10 more rounds of all 28 job pages",
+];
+
+/// The words before a number that make it a claim about every job, not a
+/// count of some of them ("13 jobs' form fields" is not one).
+const ALL_JOBS: &[&str] = &["all ", "the ", "There are ", "every one of the "];
+
+/// The numbers written right before `word` in `line` ("29 jobs" gives 29).
+fn numbers_before(line: &str, word: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    for (at, _) in line.match_indices(word) {
+        let before = line.get(..at).unwrap_or_default().trim_end_matches(' ');
+        let digits: String = before.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+        let starts_word = before.len() == digits.len()
+            || !before
+                .get(..before.len() - digits.len())
+                .unwrap_or_default()
+                .ends_with(|c: char| c.is_ascii_alphanumeric() || c == '.' || c == ',');
+        if !digits.is_empty() && starts_word && before.len() < line.len() {
+            if let Ok(n) = digits.parse() {
+                found.push(n);
+            }
+        }
+    }
+    found
+}
+
+/// Every "N jobs" a current page writes is the registry's count (DOC-6,
+/// K-7): a page that needs the count says it, or points at the coverage
+/// line of `concepts.md`.
+#[test]
+fn every_count_of_jobs_in_the_docs_is_the_registrys() {
+    let count = registry::built().len();
+    let mut wrong = Vec::new();
+    for (name, text) in current_pages() {
+        for (number, line) in text.lines().enumerate() {
+            if COUNTED_THEN.iter().any(|then| line.contains(then)) {
+                continue;
+            }
+            let said: Vec<usize> = [" jobs", " job pages", " Concepts", ", in six groups"]
+                .iter()
+                .flat_map(|w| numbers_before(line, w))
+                .filter(|n| ALL_JOBS.iter().any(|before| line.contains(&format!("{before}{n}"))))
+                .collect();
+            for n in said {
+                if n != count {
+                    wrong.push(format!("{name}:{}: says {n} jobs; the registry has {count}", number + 1));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The tools of MCP and the scope each needs, read from `scope_needed` in
+/// `server/src/mcp.rs`: (tool, scope).
+fn mcp_tools() -> Vec<(String, String)> {
+    let code = read("server/src/mcp.rs");
+    let body = code.split("fn scope_needed").nth(1).and_then(|b| b.split("\n}").next()).unwrap_or_default();
+    let mut found = Vec::new();
+    for line in body.lines().filter(|l| l.contains("=> Some(Scope::")) {
+        let scope = line.split("Scope::").nth(1).unwrap_or_default().trim_end_matches(['(', ')', ',', ' ']).to_lowercase();
+        let (tools, _) = line.split_once("=>").unwrap_or_default();
+        for tool in tools.split('"').skip(1).step_by(2) {
+            found.push((tool.to_string(), scope.clone()));
+        }
+    }
+    found
+}
+
+/// The glossary's MCP row, the one place the tools and scopes are listed
+/// (DOC-4), names every tool and scope `scope_needed` knows, with the
+/// right count; and no current page counts five or six tools.
+#[test]
+fn the_glossary_lists_every_mcp_tool_and_scope() {
+    let tools = mcp_tools();
+    assert!(tools.len() >= 5, "scope_needed in server/src/mcp.rs lists the tools; found {tools:?}");
+    let glossary = read("GLOSSARY.md");
+    let row = glossary.lines().find(|l| l.starts_with("| **MCP** |")).unwrap_or_default();
+    for (tool, scope) in &tools {
+        assert!(row.contains(&format!("`{tool}`")), "GLOSSARY.md's MCP row names the tool `{tool}`");
+        assert!(row.contains(&format!("`{scope}`")), "GLOSSARY.md's MCP row names the scope `{scope}`");
+    }
+    let words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let said = words.get(tools.len()).copied().unwrap_or("many");
+    assert!(row.to_lowercase().contains(&format!("{said} tools")), "GLOSSARY.md's MCP row says \"{said} tools\"");
+    let mut stale = Vec::new();
+    for (name, text) in current_pages() {
+        for wrong in words.iter().filter(|w| **w != said).map(|w| format!("{w} tools")) {
+            for line in text.lines() {
+                let lower = line.to_lowercase();
+                if lower.contains(&wrong) && (line.contains("MCP") || lower.contains("tools/list")) {
+                    stale.push(format!("{name} says \"{wrong}\" about MCP, which has {said}: {line}"));
+                }
+            }
+        }
+    }
+    assert!(stale.is_empty(), "{}", stale.join("\n"));
+}
+
+/// Every fenced Rust block in the course quotes its file exactly (DOC-12):
+/// each of its lines is in the file the lesson last linked to before it.
+#[test]
+fn every_rust_block_in_the_course_is_in_its_file() {
+    let folder = Path::new(ROOT).join("docs/learn");
+    let mut lessons: Vec<_> = std::fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    lessons.retain(|p| p.extension().is_some_and(|e| e == "md"));
+    lessons.sort();
+    let mut wrong = Vec::new();
+    let mut checked = 0;
+    for lesson in lessons {
+        let text = std::fs::read_to_string(&lesson).unwrap_or_default();
+        let name = lesson.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let parts: Vec<&str> = text.split("```").collect();
+        for (index, block) in parts.iter().enumerate().skip(1).step_by(2) {
+            let Some(code) = block.strip_prefix("rust\n") else { continue };
+            // The file: the last `packages/…`, `core/…` or `server/…` path ending in .rs before the block.
+            let before = parts.get(..index).map(|p| p.concat()).unwrap_or_default();
+            let file = before
+                .split(['`', '(', ')', '[', ']', ' ', '\n'])
+                .rfind(|w| w.ends_with(".rs") && (w.contains("packages/") || w.contains("core/") || w.contains("server/")))
+                .map(|w| w.trim_start_matches("../").trim_start_matches("../").to_string());
+            let Some(file) = file else {
+                wrong.push(format!("{name}: a Rust block names no file before it"));
+                continue;
+            };
+            let source = read(&file);
+            if source.is_empty() {
+                wrong.push(format!("{name}: the Rust block's file {file} does not exist"));
+                continue;
+            }
+            for line in code.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "...") {
+                checked += 1;
+                if !source.contains(line) {
+                    wrong.push(format!("{name}: `{line}` is not in {file}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(checked >= 50, "the course quotes the code; found only {checked} lines");
+}
+
+/// The road rules chapter counts Tailscale's rules as the board's recording
+/// has them (LN-1): the rules Tailscale keeps in its own range, 5200 to 5299.
+#[test]
+fn the_road_rules_chapter_counts_tailscales_rules_on_the_board() {
+    let recording: Value = serde_json::from_str(&read("packages/router/fixtures/board/ip-rule.json")).unwrap_or(Value::Null);
+    let rules = recording
+        .as_array()
+        .map(|r| r.iter().filter(|r| r["priority"].as_u64().is_some_and(|p| (5200..5300).contains(&p))).count())
+        .unwrap_or(0);
+    assert!(rules > 0, "the board's recording has Tailscale's rules");
+    let words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+    let said = words.get(rules).copied().unwrap_or("many");
+    let chapter = read("docs/manual/road-rules.md").replace('\n', " ");
+    assert!(
+        chapter.contains(&format!("Tailscale has {said} on the board")),
+        "docs/manual/road-rules.md says \"Tailscale has {said} on the board\""
+    );
 }
