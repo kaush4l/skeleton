@@ -260,13 +260,6 @@ pub enum UndoCause {
 
 impl UndoCause {
     /// Undone without the owner asking: the pages tell the owner about it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and main.rs read it, off the journal's words (RQ-M5); this goes when they do"
-        )
-    )]
     pub fn by_itself(self) -> bool {
         !matches!(self, UndoCause::Asked(Actor::Owner))
     }
@@ -681,13 +674,6 @@ impl Lifecycle {
     /// The last change that was undone, and why (research RQ-M5): what the
     /// pages' "undone by itself" notice and `wickd apply-kept` read, instead
     /// of matching the journal's sentences.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and main.rs read it, off the journal's words (RQ-M5); this goes when they do"
-        )
-    )]
     pub fn last_undo(&self) -> Option<&LastUndo> {
         self.last_undo.as_ref()
     }
@@ -856,13 +842,6 @@ impl Lifecycle {
     /// it changes as one more row with the value hidden on both sides (UI-9:
     /// a secret's field never holds its value, so the form alone cannot
     /// tell). The plan page and MCP both show this, never their own.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the door lane's pages.rs and mcp.rs call it in place of their own changed_fields (UI-9); this goes when they do"
-        )
-    )]
     pub fn setting_changes(&self, plan_id: &str) -> Vec<Changed> {
         let Some(planned) = self.plan(plan_id) else { return Vec::new() };
         let Some(concept) = self.concept(&planned.job) else { return Vec::new() };

@@ -172,7 +172,10 @@ lost ones.
   works only for you, logged in (`/backups/<name>`).
 - **Backup files**: a "Download" link for each kept copy written as text
   (sealed `.json.asc`, or plain `.json`), and the link "Bring back a backup
-  from a file on this computer". A copy sealed as raw bytes (`.json.gpg`)
+  from a file on this computer". That form takes a name and the file; a
+  file that is not a backup (or a name already taken) is answered on the
+  same form, the problem under its field and the name kept, before any plan
+  is made. A copy sealed as raw bytes (`.json.gpg`)
   can be opened here, not downloaded. wickd draws this card itself (the
   backup job's `About::wickd` card; `server/src/backups.rs`).
 - **Factory reset**: which jobs' settings differ from their defaults, and
