@@ -109,8 +109,9 @@ Then you write that name on your own **allow** list, and the allow list always w
    type `ads.example.com`. Check
    the plan. Step 1 (once only) turns on wick's dnsmasq folders and restarts the home
    network: "Every device drops for a few seconds". Step 2, low impact: "Answer 1
-   blocked names with nothing (0.0.0.0 and ::)", writing the lines
-   `0.0.0.0 ads.example.com` and `:: ads.example.com`.
+   blocked names with nothing (0.0.0.0 and ::)": it writes a small recipe and runs
+   `wickd blocklist-build exact`, which writes the lines `0.0.0.0 ads.example.com`
+   and `:: ads.example.com`.
 4. Now try to block `ntp.ubuntu.com`. Refused: "The router itself needs
    ntp.ubuntu.com (its time, updates, lists or admin path); it cannot be blocked."
 5. Try to block `com`. Refused: it is "a whole top-level domain or a single name".
