@@ -53,8 +53,8 @@ itself.
 
 Trade-off: every device at home is covered at once and nothing extra runs;
 it cannot see devices that use their own encrypted DNS or fixed addresses,
-it matches exact names only (not everything under them), and lists must be
-fetched again by hand until schedules exist.
+it matches exact names only (not everything under them), and lists are
+fetched again only when the owner, or a schedule the owner approved, asks.
 
 - Needs: `curl` (`apt install curl`), `nmcli` and `dnsmasq`.
 - Reads: the home profile, `ip -j addr` and `iw dev` (to restart the bridge
@@ -82,8 +82,7 @@ they are fetched when you choose them.
   "off". "Read from" says where this came from.
 - **Lists**: each list, whether you chose it, its download (names, lines
   refused, size) or "not fetched yet", and its licence.
-- "needs schedules": fetching again on a timer needs the schedules job,
-  which is not built yet.
+- How to fetch the lists again on a timer: two Schedules lines (below).
 - The names the lists held that were kept reachable because the router
   needs them, and how many names are on your own two lists.
 
@@ -120,7 +119,23 @@ refused, and so is a name the router needs. Expert note: own blocklist.
 
 On: this plan downloads every chosen list again. The new copies are used
 with the next Apply, after they were read and checked. It is a request, not
-a setting: it is never stored. Expert note: refresh (until schedules exist).
+a setting: it is never stored. Expert note: refresh, download again.
+
+### Use the downloaded lists now
+
+On: this plan writes the blocked names from the lists downloaded last, even
+when the file looks the same. With the switch above it makes a refresh the
+Schedules page can drive, in two lines (each plan has the same shape every
+time, so you approve it once when you keep the timetable):
+
+```
+lists-fetch sun 04:00 blocklist fetch_now=on
+lists-use sun 04:15 blocklist use_downloaded=on
+```
+
+A failed download leaves the last good copy in use. It is a request, never
+stored, low impact (dnsmasq re-reads the file; nobody drops). Expert note:
+rebuild the blocklist from the last download.
 
 ### Largest list download
 

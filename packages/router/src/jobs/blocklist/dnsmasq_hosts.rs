@@ -65,7 +65,7 @@ pub const WAY: WayAbout = WayAbout {
     job: "blocklist",
     id: "dnsmasq-hosts",
     title: "NetworkManager's dnsmasq, a hosts file of blocked names",
-    trade_off: "Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, it matches exact names only (not everything under them), and lists must be fetched again by hand until schedules exist.",
+    trade_off: "Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, it matches exact names only (not everything under them), and lists are fetched again only when the owner, or a schedule the owner approved, asks.",
     reads: &[
         nmcli::READ_PROFILE,
         ip::READ_ADDRESSES,
@@ -324,7 +324,7 @@ impl Way<Blocklist> for DnsmasqHosts {
             return Plan::new(steps);
         }
         let text = hosts_text(&names);
-        if facts.live != Some(fingerprint(&text)) {
+        if new.use_downloaded || facts.live != Some(fingerprint(&text)) {
             if !facts.home.ready() {
                 steps.push(dnsmasq::turn_on_folders(&facts.home));
             }
@@ -490,6 +490,20 @@ mod tests {
         assert!(!proposal.settings().contains("fetch_now"), "the request is never stored");
         let off = propose(&concept, &[("list_stevenblack", "off")]);
         assert_eq!(off.plan().steps[0].commands[0].shown(), format!("remove {HOSTS_FILE}"));
+    }
+
+    #[test]
+    fn using_the_downloaded_lists_writes_the_file_even_when_it_looks_the_same() {
+        let live = hosts_text(&["ads.example.com", "cdn.ads.example.org", "tracker.example.net"]);
+        let concept = downloaded(Some(live));
+        let proposal = propose(&concept, &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.plan().steps.len(), 1);
+        assert!(proposal.plan().steps[0].commands[0].shown().starts_with(&format!("write {HOSTS_FILE}")));
+        assert_eq!(proposal.impact(), Impact::Low, "a schedule may run it at night");
+        assert!(!proposal.settings().contains("use_downloaded"), "the request is never stored");
+        let both = propose(&concept, &[("list_stevenblack", "on"), ("use_downloaded", "on"), ("fetch_now", "on")]);
+        assert!(both.problems().iter().any(|p| p.says.contains("one at a time")));
     }
 
     #[test]

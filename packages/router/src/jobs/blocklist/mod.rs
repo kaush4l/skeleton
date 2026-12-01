@@ -37,8 +37,10 @@
 //! - **Last known good**: a fetch writes only a download file nothing reads;
 //!   the list dnsmasq reads changes only when a later plan has read and
 //!   checked the download.
-//! - **Refreshing on a timer needs the schedules job** (not built yet): the
-//!   page says so, and offers "Fetch the chosen lists again now".
+//! - **Refreshing on a timer** is two one-shot requests a schedule can
+//!   drive: "Fetch the chosen lists again now" (`fetch_now`), then "Use the
+//!   downloaded lists now" (`use_downloaded`). Each plan has the same shape
+//!   every time, so the owner approves the timetable once.
 
 pub mod dnsmasq_hosts;
 
@@ -191,6 +193,13 @@ pub struct Settings {
     /// Never stored, so it is off again after Keep.
     #[serde(skip)]
     pub fetch_now: bool,
+    /// A request, not a setting: write the blocked names from the lists
+    /// downloaded last, even when the file looks the same. With
+    /// `fetch_now`, it makes a refresh that schedules can drive: one line
+    /// fetches, a later one uses what was fetched (each plan is the same
+    /// shape every time, so the owner approves it once).
+    #[serde(skip)]
+    pub use_downloaded: bool,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -311,8 +320,16 @@ impl Job for Blocklist {
             Field::new(
                 "fetch_now",
                 "Fetch the chosen lists again now",
-                "refresh (until schedules exist)",
-                "Downloads every chosen list again in this plan. Use the new copies with the next Apply.",
+                "refresh: download again (staging copies, last-known-good kept)",
+                "Downloads every chosen list again in this plan. Use the new copies with the next Apply, or with \"Use the downloaded lists now\".",
+                FieldKind::Toggle,
+                "off",
+            ),
+            Field::new(
+                "use_downloaded",
+                "Use the downloaded lists now",
+                "rebuild the blocklist from the last download",
+                "Writes the blocked names from the lists downloaded last, even if nothing seems to have changed. A schedule can fetch with one line and use what it fetched with a later one.",
                 FieldKind::Toggle,
                 "off",
             ),
@@ -342,6 +359,7 @@ impl Job for Blocklist {
             }
         }
         s.fetch_now = changes.get("fetch_now") == Some("on");
+        s.use_downloaded = changes.get("use_downloaded") == Some("on");
         s.tuning.apply(changes, ABOUT.parameters);
         problems
     }
@@ -374,6 +392,9 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
             "block",
             format!("The router itself needs {name} (its time, updates, lists or admin path); it cannot be blocked."),
         ));
+    }
+    if s.fetch_now && s.use_downloaded {
+        problems.push(Problem::about("use_downloaded", "Fetch first, then use what was fetched in a later plan: one at a time."));
     }
     if s.fetch_now && s.lists.is_empty() {
         problems.push(Problem::about("fetch_now", "No list is chosen, so there is nothing to fetch."));
@@ -459,10 +480,10 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("licence", "terms"),
     ];
     let mut lists = vec![Node::anchor("lists"), Node::heading("Lists"), Node::Table { columns, rows }];
-    lists.push(Node::row(vec![
-        Node::badge("needs schedules", Status::Neutral),
-        Node::body("Fetching the lists again on a timer needs the schedules job, which is not built yet. Until then, tick \"Fetch the chosen lists again now\" and apply."),
-    ]));
+    lists.push(Node::body(
+        "To fetch the lists again on a timer, give the Schedules page two lines: \"lists-fetch sun 04:00 blocklist fetch_now=on\", then \"lists-use sun 04:15 blocklist use_downloaded=on\". A failed download leaves the last good copy in use.",
+    ));
+    lists.push(Node::link("Schedules", Action::open("schedules")));
     if !seen.kept.is_empty() {
         lists.push(Node::muted(format!("Kept reachable because the router needs them: {}.", seen.kept.join(", "))));
     }

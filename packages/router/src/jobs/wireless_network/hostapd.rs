@@ -41,10 +41,9 @@ pub const WAY: WayAbout = WayAbout {
     reads: &[cli::READ_STATUS, cli::READ_STATIONS, iw::READ_DEVICES, iw::READ_STATIONS, Allow::File { path: "/etc/hostapd/*.conf" }],
     changes: &[
         Change::high(Allow::File { path: "/etc/hostapd/*.conf" }, "sets the radio, the network name and its security"),
-        Change::high(
-            Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
-            "restarts the access point: every Wi-Fi device drops and must rejoin",
-        ),
+        cli::RESTART,
+        cli::STOP,
+        cli::START,
     ],
     needs: &[
         Need { thing: Thing::Program("hostapd"), why: "runs the access point", install: "apt install hostapd" },
@@ -160,10 +159,13 @@ impl Way<WirelessNetwork> for Hostapd {
     fn adopt(&self, seen: &Seen, file: &FileState) -> (Settings, Own) {
         let interface =
             seen.on_air.as_ref().map(|a| a.interface.clone()).or_else(|| seen.access_points.first().cloned()).unwrap_or_default();
-        match file {
+        let (mut settings, own) = match file {
             FileState::Text(text) => from_file(text, &interface),
             _ => (from_radio(seen.on_air.as_ref(), &interface), Own::default()),
-        }
+        };
+        // Adopt what runs: a stopped access point stays off.
+        settings.on = seen.on_air.is_some();
+        (settings, own)
     }
 
     fn check(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, _file: &FileState) -> Vec<Problem> {
@@ -184,11 +186,30 @@ impl Way<WirelessNetwork> for Hostapd {
         Vec::new()
     }
 
-    fn plan(&self, old: &Settings, new: &Settings, own: &Own, _seen: &Seen, current: &FileState) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, own: &Own, seen: &Seen, current: &FileState) -> Plan {
+        let sending = seen.on_air.is_some();
+        if !new.on {
+            // Off: stop the access point if it sends; its file waits for on.
+            if !sending {
+                return Plan::empty();
+            }
+            let step = Step::new(format!("Switch the Wi-Fi off ({})", new.interface))
+                .run(cli::stop(&new.interface))
+                .undo(cli::start(&new.interface))
+                .notice("Every Wi-Fi device drops until the Wi-Fi is switched on again. If you are on this Wi-Fi, you lose this page: without Keep, it comes back by itself.");
+            return Plan::new(vec![step]);
+        }
         let file = hostapd_file(new, own);
         let unchanged = matches!(current, FileState::Text(current) if meaningful(current) == meaningful(&file));
         if unchanged {
-            return Plan::empty();
+            if sending {
+                return Plan::empty();
+            }
+            let step = Step::new(format!("Switch the Wi-Fi on ({})", new.interface))
+                .run(cli::start(&new.interface))
+                .undo(cli::stop(&new.interface))
+                .notice("The access point starts sending; devices join again by themselves.");
+            return Plan::new(vec![step]);
         }
         let path = file_path(&new.interface);
         let service = format!("hostapd@{}.service", new.interface);
@@ -400,6 +421,17 @@ mod tests {
             Some(Command::WriteFile { content, .. }) => content.clone(),
             _ => String::new(),
         }
+    }
+
+    #[test]
+    fn switching_the_wifi_off_stops_the_access_point_and_undo_starts_it_again() {
+        let proposal = adopted().propose(&[("on".to_string(), "off".to_string())]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        assert_eq!(step.commands.iter().map(Command::shown).collect::<Vec<_>>(), ["systemctl stop hostapd@wlp3s0.service"]);
+        assert_eq!(step.undo.iter().map(Command::shown).collect::<Vec<_>>(), ["systemctl start hostapd@wlp3s0.service"]);
+        assert_eq!(step.impact(), wick_core::Impact::High);
+        assert!(adopted().settings().contains("\"on\": true"), "the board's access point sends, so it is adopted on");
     }
 
     #[test]

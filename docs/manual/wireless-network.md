@@ -105,6 +105,15 @@ password safely from here.
 Which program runs the radio: hostapd or NetworkManager's hotspot. Expert
 note: the implementation. Changing it is refused until handover plans exist.
 
+### Wi-Fi on
+
+On: the access point sends. Off stops it: every Wi-Fi device drops, and the
+other settings are kept for when it is switched on again. The Schedules page
+can switch it at set times, for example Wi-Fi off at night:
+`night daily 23:00-07:00 wireless-network on=off/on`. Expert note: hostapd's
+unit stopped or started, or the NetworkManager profile brought down or up.
+A file from before this switch means on.
+
 ### Network name
 
 The name devices show in their Wi-Fi list. Expert note: the SSID, 1 to 32
@@ -195,6 +204,12 @@ hostapd only through this file, never through a command line.
 Undo: put back the old `/etc/hostapd/wlp3s0.conf`, then
 `systemctl restart hostapd@wlp3s0.service`.
 
+Switching it off is one step, `systemctl stop hostapd@wlp3s0.service`
+(undo: `systemctl start hostapd@wlp3s0.service`); switching it on again when
+nothing else changed is `systemctl start hostapd@wlp3s0.service` (undo:
+`stop`). While it is off, other changes wait in the settings and are written
+when it is switched on.
+
 ### With the NetworkManager hotspot
 
 One step: "Change the NetworkManager profile wick-ap-wlp3s0 and bring it up
@@ -207,6 +222,9 @@ nmcli connection up wick-ap-wlp3s0
 
 Undo: the same `modify` with the values read before, then
 `nmcli connection up wick-ap-wlp3s0`.
+
+Off is `nmcli connection down wick-ap-wlp3s0` (undo: `up`); on again is
+`nmcli connection up wick-ap-wlp3s0` (undo: `down`).
 
 ### Impact and what you will notice
 

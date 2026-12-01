@@ -468,7 +468,7 @@ impl Job for Schedules {
             "Timetable",
             "timed changes: <name> <days> <HH:MM>[-<HH:MM>] <job> <key>=<value>[/<end value>]",
             "One change per line: a name, the days (daily, weekdays, weekends or mon,tue,...), a time or a window like 23:00-07:00, the page's job id, and the settings to change, as that page's form keys. A window needs the value to put back at its end after a /.",
-            FieldKind::Lines { example: "night-hide daily 23:00-07:00 wireless-network hidden=on/off".into(), max_lines: most },
+            FieldKind::Lines { example: "wifi-off daily 23:00-07:00 wireless-network on=off/on".into(), max_lines: most },
             lines.join("\n"),
         )];
         fields.extend(s.tuning.fields(ABOUT.parameters));
@@ -578,13 +578,13 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(vec![
             Node::anchor("device-bedtime"),
             Node::heading("A device off the internet at bedtime"),
-            Node::body("That is a rule about one device, not a change to a whole page, so it belongs to the access rules job (its hours section), which is not built yet."),
+            Node::body("That is a rule about one device, not a change to a whole page, so it belongs to the access rules job: a rule with a time window, like \"tablet 02:00:00:00:00:0e sun-thu 21:00-07:00\", which the kernel follows by itself."),
             Node::link("Access rules", Action::open("access-rules")),
         ]),
     ])
 }
 
-const WIFI_OFF_SAYS: &str = "A window like \"night-hide daily 23:00-07:00 wireless-network hidden=on/off\" hides the network at night and shows it again in the morning. Switching the radio fully off needs an on/off setting on the Wireless network page, which it does not have yet.";
+const WIFI_OFF_SAYS: &str = "A window like \"wifi-off daily 23:00-07:00 wireless-network on=off/on\" switches the Wi-Fi off at night and on again in the morning, through the Wireless network page's own \"Wi-Fi on\" switch. \"hidden=on/off\" instead only hides its name.";
 const REBOOT_SAYS: &str = "A line like \"sunday-restart sun 04:00 system reboot=on\" restarts the router every Sunday at 04:00, through the System page's own restart.";
 
 fn clock_card(seen: &Seen) -> Node<Action> {
@@ -785,6 +785,14 @@ mod tests {
     fn a_window_that_ends_when_it_starts_is_a_problem() {
         let s = with(&["n daily 23:00-23:00 wireless-network hidden=on/off"]);
         assert!(says(&check_settings(&s, BUILT)).contains("ends at the moment it starts"));
+    }
+
+    #[test]
+    fn wifi_off_at_night_is_a_window_on_the_wireless_networks_own_switch() {
+        let s = with(&["wifi-off daily 23:00-07:00 wireless-network on=off/on"]);
+        assert!(check_settings(&s, BUILT).is_empty(), "{:?}", check_settings(&s, BUILT));
+        let wifi = crate::jobs::wireless_network::concept();
+        assert!(wifi.fields().iter().any(|f| f.key == "on" && f.kind == FieldKind::Toggle), "the switch the line names exists");
     }
 
     #[test]

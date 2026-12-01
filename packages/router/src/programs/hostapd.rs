@@ -34,6 +34,28 @@ pub fn restart(interface: &str) -> Command {
     Command::program_with("systemctl", vec!["restart".into(), format!("hostapd@{interface}.service")])
 }
 
+/// Switching the access point off: the radio stops sending.
+pub const STOP: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["stop", "hostapd@*.service"] },
+    "switches the Wi-Fi off: every Wi-Fi device drops until it is switched on again",
+);
+
+/// Switching the access point on again.
+pub const START: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["start", "hostapd@*.service"] },
+    "switches the Wi-Fi on: the access point starts sending",
+);
+
+/// `systemctl stop hostapd@<interface>.service`
+pub fn stop(interface: &str) -> Command {
+    Command::program_with("systemctl", vec!["stop".into(), format!("hostapd@{interface}.service")])
+}
+
+/// `systemctl start hostapd@<interface>.service`
+pub fn start(interface: &str) -> Command {
+    Command::program_with("systemctl", vec!["start".into(), format!("hostapd@{interface}.service")])
+}
+
 pub fn status(interface: &str) -> Look {
     Look::command("hostapd_cli", &["-i", interface, "status"])
 }

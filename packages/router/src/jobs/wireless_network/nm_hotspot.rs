@@ -64,6 +64,10 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "nmcli", args: &["connection", "up", "wick-ap-*"] },
             "restarts the access point: every Wi-Fi device drops and must rejoin",
         ),
+        Change::high(
+            Allow::Program { program: "nmcli", args: &["connection", "down", "wick-ap-*"] },
+            "switches the Wi-Fi off: every Wi-Fi device drops until it is switched on again",
+        ),
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager", install: "apt install network-manager" },
@@ -141,7 +145,7 @@ impl Way<WirelessNetwork> for NmHotspot {
     fn adopt(&self, seen: &Seen, profile: &Option<Profile>) -> (Settings, ()) {
         let interface =
             seen.on_air.as_ref().map(|a| a.interface.clone()).or_else(|| seen.access_points.first().cloned()).unwrap_or_default();
-        let mut s = Settings { interface, ..Settings::default() };
+        let mut s = Settings { interface, on: seen.on_air.is_some(), ..Settings::default() };
         if let Some(p) = profile {
             s.name = Ssid::parse(&p.ssid).unwrap_or_default();
             s.band = if p.band == "bg" { Band::TwoPointFour } else { Band::Five };
@@ -181,8 +185,22 @@ impl Way<WirelessNetwork> for NmHotspot {
         problems
     }
 
-    fn plan(&self, old: &Settings, new: &Settings, _own: &(), _seen: &Seen, profile: &Option<Profile>) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, _own: &(), seen: &Seen, profile: &Option<Profile>) -> Plan {
         let Some(current) = profile else { return Plan::empty() };
+        let name = profile_name(&new.interface);
+        let up = Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]);
+        let down = Command::program_with("nmcli", vec!["connection".into(), "down".into(), name.clone()]);
+        let sending = seen.on_air.is_some();
+        if !new.on {
+            if !sending {
+                return Plan::empty();
+            }
+            let step = Step::new(format!("Switch the Wi-Fi off (bring the profile {name} down)"))
+                .run(down)
+                .undo(up)
+                .notice("Every Wi-Fi device drops until the Wi-Fi is switched on again. If you are on this Wi-Fi, you lose this page: without Keep, it comes back by itself.");
+            return Plan::new(vec![step]);
+        }
         let wanted = values(new);
         let before = [
             current.ssid.clone(),
@@ -193,9 +211,15 @@ impl Way<WirelessNetwork> for NmHotspot {
             current.key_mgmt.clone(),
         ];
         if wanted == before {
-            return Plan::empty();
+            if sending {
+                return Plan::empty();
+            }
+            let step = Step::new(format!("Switch the Wi-Fi on (bring the profile {name} up)"))
+                .run(up)
+                .undo(down)
+                .notice("The access point starts sending; devices join again by themselves.");
+            return Plan::new(vec![step]);
         }
-        let name = profile_name(&new.interface);
         let step = Step::new(format!("Change the NetworkManager profile {name} and bring it up again"))
             .run(modify(&name, &wanted))
             .run(Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]))

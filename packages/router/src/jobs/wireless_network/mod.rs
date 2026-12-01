@@ -203,6 +203,11 @@ impl From<Passphrase> for String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// The Wi-Fi is on (the access point sends). Off keeps every other
+    /// setting for when it is switched on again; schedules switch it at set
+    /// times ("Wi-Fi off at night": `on=off/on`).
+    #[serde(default = "switched_on")]
+    pub on: bool,
     /// The radio's interface, e.g. `wlp3s0`. Adopted; changed by editing the
     /// settings file, not the page (moving an access point to another radio
     /// is a bigger job than one plan).
@@ -245,9 +250,15 @@ pub enum Security {
     Wpa3,
 }
 
+/// A settings file from before the on/off switch means "on".
+fn switched_on() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            on: true,
             interface: String::new(),
             country: "US".into(),
             name: Ssid::default(),
@@ -335,6 +346,14 @@ pub fn interface(settings: &Settings, seen: &Seen) -> Option<String> {
 fn fields(s: &Settings) -> Vec<Field> {
     let toggle = |on: bool| if on { "on" } else { "off" };
     vec![
+        Field::new(
+            "on",
+            "Wi-Fi on",
+            "access point enabled (hostapd running, or the profile up)",
+            "Off stops the Wi-Fi: every Wi-Fi device drops, and the other settings are kept for when it is on again. Schedules can switch it at set times (Wi-Fi off at night).",
+            FieldKind::Toggle,
+            toggle(s.on),
+        ),
         Field::new(
             "name",
             "Network name",
@@ -465,6 +484,9 @@ fn take_changes(s: &mut Settings, changes: &Changes) -> Vec<Problem> {
     if let Some(width) = changes.get("width").and_then(|w| w.parse().ok()) {
         s.width = width;
     }
+    if let Some(on) = changes.get("on") {
+        s.on = on == "on";
+    }
     if let Some(hidden) = changes.get("hidden") {
         s.hidden = hidden == "on";
     }
@@ -591,6 +613,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ("Password", "passphrase", if s.password.is_empty() { "not known to wickd".into() } else { "set (never shown)".into() }),
         ("Security", "key management", security_label(s.security).into()),
         ("Band and channel", "hw_mode / channel", format!("{} GHz, channel {}, {} MHz", band_label(s.band), s.channel, s.width)),
+        ("Wi-Fi on", "access point enabled", yes_no(s.on)),
         ("Name hidden", "ignore_broadcast_ssid", yes_no(s.hidden)),
         ("Devices kept apart", "ap_isolate", yes_no(s.isolation)),
     ]));

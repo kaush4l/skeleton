@@ -178,9 +178,13 @@ One timed change per line, words separated by spaces:
 Examples:
 
 ```
+wifi-off daily 23:00-07:00 wireless-network on=off/on
 night-hide daily 23:00-07:00 wireless-network hidden=on/off
 sunday-restart sun 04:00 system reboot=on
 ```
+
+The first switches the Wi-Fi off at night with the Wireless network page's
+own "Wi-Fi on" switch; the second only hides its name.
 
 Expert note: timed changes, in systemd calendar terms `OnCalendar=`.
 
