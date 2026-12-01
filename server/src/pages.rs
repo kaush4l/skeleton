@@ -40,6 +40,14 @@
 //! was told. In apply mode, while wick's gatekeeper is not running, every
 //! page says so in a banner (docs/judging WB2-01, NW-06).
 //!
+//! Rules saved while wick's gatekeeper is not running do nothing; the
+//! gatekeeper's page and every plan for it say so, with a link to turn it
+//! on (docs/judging UI3-03). A plan that moves a job to another way says
+//! what stops, what starts and what you will notice (UI3-11). An agent's
+//! waiting plan names the agent's token (UI3-06). An owner's layout file is
+//! checked against the loaded jobs on the status page: every wrong section,
+//! field or word is listed there (UI3-08).
+//!
 //! Wrong passwords are written to the journal once a minute per address:
 //! the first as it happens, the rest of that minute counted in one line
 //! ([`WrongPasswords`], docs/judging WB2-10).
@@ -51,12 +59,12 @@ use std::time::{Duration, SystemTime};
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
-    approval_banner, changed_fields, changes_card, file_changes, keep_banner, lifecycle_screen, message_screen, overview_screen,
-    under_title, undone_banner,
+    approval_banner, changed_fields, changes_card, does_nothing_yet, file_changes, handover_card, keep_banner, lifecycle_screen,
+    message_screen, overview_screen, under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
 };
 use wick_core::{About, Action, Field, FieldKind, Impact, Look, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
-use wick_router::layout::{Layout, Page, Shows};
+use wick_router::layout::{self, Layout, Offers, Page, Shows};
 use wick_router::machine::bytes_from_kib;
 use wick_router::{journal, registry};
 
@@ -230,7 +238,8 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         banners.push(Node::card(vec![Node::row(vec![Node::badge("apply is off", Status::Problem), Node::body(blocked)])]));
     }
     for warning in wick.layout_warnings.iter().filter(|_| logged_in) {
-        banners.push(Node::card(vec![Node::row(vec![Node::badge("layout skipped", Status::Warning), Node::body(warning.clone())])]));
+        let badge = if warning.contains("was skipped") { "layout skipped" } else { "layout file" };
+        banners.push(Node::card(vec![Node::row(vec![Node::badge(badge, Status::Warning), Node::body(warning.clone())])]));
     }
     if let (true, Some(says)) = (logged_in, life.guard_banner(wick.now())) {
         banners.push(Node::card(vec![Node::row(vec![
@@ -247,7 +256,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         }
         for waiting in life.waiting_for_owner() {
             let title = life.concept(&waiting.job).map(|c| c.about().title).unwrap_or("a job");
-            banners.push(approval_banner(&waiting.id, title, "An agent"));
+            banners.push(approval_banner(&waiting.id, title, &asker(waiting.by)));
         }
         if let Some(note) = life.schedule_note() {
             banners.push(Node::card(vec![Node::row(vec![
@@ -288,19 +297,35 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     Some(Drawn { html: html::page(title, &frame, &body), told_undo })
 }
 
-/// Show, beside each field's label, the old product's name for it (from
-/// the layout's words) or, in a layout that follows a product, its expert
-/// term: so an old-UI user finds "WAN Connection Type" without opening the
-/// "?". A parameter (a field with a default) already says its expert name,
-/// unit and range under the input, so only an old name goes beside it.
+/// Who asked for a plan that waits for the owner: the agent's token by
+/// name, so an owner with several tokens knows which one asks.
+fn asker(by: Actor) -> String {
+    match by {
+        Actor::Agent(_, name) => format!("The agent \"{}\"", name.as_str()),
+        // Only an agent's plan waits for the owner; any other asker is named
+        // by what it is.
+        other => format!("Asked by {}", other.says()),
+    }
+}
+
+/// Show, beside each field's label, the old name for it from the layout's
+/// words (after the product it follows, or else the layout's own title)
+/// or, in a layout that follows a product, its expert term: so an old-UI
+/// user finds "WAN Connection Type" without opening the "?". A parameter
+/// (a field with a default) already says its expert name, unit and range
+/// under the input, so only an old name goes beside it.
 fn with_old_words(body: &mut Node<Action>, layout: &Layout) {
-    let Some(product) = layout.follows.clone() else { return };
+    if layout.follows.is_none() && layout.words.is_empty() {
+        return;
+    }
+    let source = layout.follows.clone().unwrap_or_else(|| layout.title.clone());
+    let experts = layout.follows.is_some();
     body.each_form(&mut |sent_to, fields| {
         let Action::Propose { job } = sent_to else { return };
         for field in fields.iter_mut() {
             field.beside = match layout.word(job, &field.key) {
-                Some(word) => Some(format!("{product}: {word}")),
-                None if !field.expert.is_empty() && field.default.is_none() => Some(field.expert.clone()),
+                Some(word) => Some(format!("{source}: {word}")),
+                None if experts && !field.expert.is_empty() && field.default.is_none() => Some(field.expert.clone()),
                 None => None,
             };
         }
@@ -448,7 +473,11 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
         let mut recent: Vec<String> = life.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
-        overview_screen(states, &waiting_lines(&life, now), &every_page(&life, &layout), &recent)
+        let screen = overview_screen(states, &waiting_lines(&life, now), &every_page(&life, &layout), &recent);
+        match layout_mistakes(&shared, &mut life) {
+            Some(card) => under_title(screen, card),
+            None => screen,
+        }
     })
     .await;
     match body {
@@ -465,9 +494,45 @@ fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
         lines.push(format!("A change to {} waits for Keep: {seconds} s left.", title(&job)));
     }
     for waiting in life.waiting_for_owner() {
-        lines.push(format!("An agent asks to change {}; read its plan from the banner above.", title(&waiting.job)));
+        lines.push(format!("{} asks to change {}; read its plan from the banner under the title.", asker(waiting.by), title(&waiting.job)));
     }
     lines
+}
+
+/// The owner's layout files checked against the jobs as they are loaded
+/// (`layout::mistakes`): a card listing every section, field or word that
+/// names nothing, or `None` when there is no owner's layout or nothing is
+/// wrong. Only the jobs' held facts are drawn; nothing is read from the
+/// machine.
+fn layout_mistakes(wick: &Wick, life: &mut Lifecycle) -> Option<Node<Action>> {
+    let known = registry::all_ids();
+    let owners: Vec<&Layout> = wick.layouts.iter().filter(|l| !layout::is_built_in(l, &known)).collect();
+    if owners.is_empty() {
+        return None;
+    }
+    let mut offered: Vec<(String, Offers)> = Vec::new();
+    for job in life.concepts().iter().map(|c| c.about().id).collect::<Vec<_>>() {
+        let Some(concept) = life.concept(job) else { continue };
+        let fields = concept.fields().into_iter().map(|f| f.key).collect();
+        let mut page = concept.page();
+        if let Some(own) = wickds_own_card(wick, life, job, "", false) {
+            page = Node::column(vec![page, own]);
+        }
+        let mut anchors: Vec<String> = page.anchors().into_iter().map(str::to_string).collect();
+        anchors.extend(SHARED_ANCHORS.iter().map(|a| a.to_string()));
+        offered.push((job.to_string(), Offers { fields, anchors }));
+    }
+    let find = |job: &str| offered.iter().find(|(id, _)| id == job).map(|(_, o)| o.clone());
+    let found: Vec<String> = owners.iter().flat_map(|l| layout::mistakes(l, &find)).collect();
+    if found.is_empty() {
+        return None;
+    }
+    let mut card = vec![Node::row(vec![
+        Node::badge("layout file", Status::Warning),
+        Node::body("Your layout files name things the jobs here do not have. The pages still work; fix these in <settings>/layouts/ and start wickd again."),
+    ])];
+    card.extend(found.into_iter().map(Node::body));
+    Some(Node::card(card))
 }
 
 /// Every job, by the layout's sections, each once: a job an item opens
@@ -499,7 +564,8 @@ fn every_page(life: &Lifecycle, layout: &Layout) -> Vec<(String, Vec<(About, boo
     let rest: Vec<(About, bool)> =
         life.concepts().iter().map(|c| c.about()).filter(|a| !listed.iter().any(|l| l == a.id)).map(|a| (a, true)).collect();
     if !rest.is_empty() {
-        sections.push(("Other pages".to_string(), rest));
+        let label = if layout.hidden.is_empty() { "Other pages" } else { "Not in this layout's menu (left out on purpose)" };
+        sections.push((label.to_string(), rest));
     }
     sections
 }
@@ -524,9 +590,14 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
     let body = blocking(move || {
         let now = shared.now();
         let mut life = shared.life();
-        let extra = wickds_own_card(&shared, &mut life, &lookup, &session);
+        let extra = wickds_own_card(&shared, &mut life, &lookup, &session, true);
         let title = life.concept(&lookup).map(|c| c.about().title.to_string());
-        life.screen_with(&lookup, now, extra).map(|screen| (screen, title))
+        let screen = life.screen_with(&lookup, now, extra)?;
+        let screen = match guard_not_running(&life, &lookup, Action::to_section(SETTINGS_ANCHOR)) {
+            Some(card) => under_title(screen, card),
+            None => screen,
+        };
+        Some((screen, title))
     })
     .await
     .flatten();
@@ -539,6 +610,19 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
         }
         None => message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no job with that name.").await,
     }
+}
+
+/// The "does nothing yet" card for the gatekeeper's own page and plans,
+/// when its table is not running on the machine: rules saved meanwhile
+/// block, mark and log nothing (docs/judging UI3-03). The fact is the
+/// machine's (`boot::guard_on_machine`), read only for the guard's job.
+/// `turn_on` goes where it is turned on.
+fn guard_not_running(life: &Lifecycle, job: &str, turn_on: Action) -> Option<Node<Action>> {
+    if !life.is_the_guard(job) || crate::boot::guard_on_machine(life) != Ok(false) {
+        return None;
+    }
+    let title = life.concept(job)?.about().title;
+    Some(does_nothing_yet(title, turn_on))
 }
 
 /// Add a line another page suggested (`?add=<setting>&line=<line>`, from
@@ -569,8 +653,10 @@ fn suggested(mut body: Node<Action>, job: &str, key: &str, line: &str) -> Node<A
 }
 
 /// The card of facts only wickd knows, for a job whose declaration asks for
-/// one (`About::wickd.card`): the server names no job itself.
-fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) -> Option<Node<Action>> {
+/// one (`About::wickd.card`): the server names no job itself. `seen`: the
+/// owner reads it now, so a schedule note it shows is cleared (false when
+/// the card is drawn only to check a layout's links).
+fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str, seen: bool) -> Option<Node<Action>> {
     match life.concept(job)?.about().wickd.card? {
         WickdCard::Logins => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
         WickdCard::JournalChain => {
@@ -592,7 +678,9 @@ fn wickds_own_card(wick: &Wick, life: &mut Lifecycle, job: &str, session: &str) 
                 .map(|l| system::change_line(&l))
                 .collect();
             let card = schedule::status(life.approvals(), &recent, life.schedule_note());
-            life.clear_schedule_note();
+            if seen {
+                life.clear_schedule_note();
+            }
             Some(card)
         }
         WickdCard::BackupFiles => Some(crate::backups::card(life, job, wick.now())),
@@ -634,8 +722,12 @@ async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>
             Some(planned) if !planned.proposal.is_ready() => planned.proposal.problems().to_vec(),
             _ => return Ok(Sent::Plan(plan)),
         };
-        let extra = wickds_own_card(&shared, &mut life, &id, &session);
+        let extra = wickds_own_card(&shared, &mut life, &id, &session, true);
         let screen = life.screen_with(&id, now, extra).ok_or("The job disappeared.")?;
+        let screen = match guard_not_running(&life, &id, Action::to_section(SETTINGS_ANCHOR)) {
+            Some(card) => under_title(screen, card),
+            None => screen,
+        };
         let pages: Vec<About> = life.concepts().iter().map(|c| c.about()).collect();
         let title = life.concept(&id).map(|c| c.about().title.to_string()).unwrap_or_else(|| id.clone());
         Ok(Sent::Again(as_typed(screen, &id, &typed, &problems, &pages), title))
@@ -738,10 +830,10 @@ fn as_typed(screen: Node<Action>, job: &str, typed: &[(String, String)], problem
         Node::muted("What you typed is still in the form below, with each problem under its setting. Fix them and check again."),
     ];
     for problem in problems {
-        let label = problem.setting.as_deref().and_then(|key| labels.iter().find(|(k, _)| k == key)).map(|(_, l)| l.as_str());
+        let at = problem.setting.as_deref().and_then(|key| labels.iter().find(|(k, _)| k == key));
         let mut line = vec![Node::badge("problem", Status::Problem), Node::body(problem.says.clone())];
-        if let Some(label) = label {
-            line.push(Node::muted(format!("at \"{label}\"")));
+        if let Some((key, label)) = at {
+            line.push(Node::link(format!("at \"{label}\""), Action::ToField { key: key.clone() }));
         }
         for about in named_pages(&problem.says, pages) {
             line.push(Node::link(format!("Open {}", about.title), Action::open(about.id)));
@@ -777,6 +869,18 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
             let answers = life.look(&job, now).unwrap_or_default();
             let files = file_changes(proposal.plan(), &|path| answers.text(&Look::file(path)).map(str::to_string));
             screen = under_title(screen, changes_card(&changed_fields(&before, &after), &files));
+            let from = life.concept(&job).and_then(|c| c.way());
+            if let (Some(from), Some(to)) = (from, proposal.way()) {
+                if from.id != to.id {
+                    screen = under_title(screen, handover_card(&from, to, &proposal.plan().steps));
+                }
+            }
+            if proposal.plan().is_empty() {
+                let turn_on = Action::OpenSection { job: job.clone(), section: SETTINGS_ANCHOR.into() };
+                if let Some(card) = guard_not_running(&life, &job, turn_on) {
+                    screen = under_title(screen, card);
+                }
+            }
         }
         Some((screen, job))
     })
@@ -912,7 +1016,7 @@ async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, pr
     let field = Field::new(
         "password",
         "Your password",
-        "re-authentication (docs/standard.md C-12)",
+        "re-authentication: the password again before a high-impact change, once the login is older than the reauth_window_minutes parameter",
         "This change is high impact and your login is not fresh, so the password is asked again.",
         FieldKind::Secret { max_len: 256 },
         "",
@@ -970,6 +1074,12 @@ async fn old_list(req: HttpRequest, wick: web::Data<Wick>, layout: web::Path<Str
                 children.push(Node::card(card));
             }
         }
+        if layout.not_planned_count() == 0 {
+            children = vec![
+                Node::title("Not in wick-router"),
+                Node::body("Every item of this layout's menu leads to a page here; none is left out."),
+            ];
+        }
         let first = layout.items().find(|(_, _, p)| p.not_planned.is_some()).map(|(n, _, _)| n);
         (Node::column(children), first)
     };
@@ -1004,7 +1114,7 @@ async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(Stri
         let body = blocking(move || {
             let now = shared.now();
             let mut life = shared.life();
-            let mut own = |life: &mut Lifecycle, job: &str| wickds_own_card(&shared, life, job, &session);
+            let mut own = |life: &mut Lifecycle, job: &str| wickds_own_card(&shared, life, job, &session, true);
             place_page(&mut life, &mut own, now, &product, &section_label, &page)
         })
         .await;
@@ -1035,9 +1145,12 @@ async fn old_item(req: HttpRequest, wick: web::Data<Wick>, path: web::Path<(Stri
 
 /// One old page that held several jobs: each part in the old page's order,
 /// under the old page's words, with its job's settings form (only the
-/// fields the old page showed, when the layout lists them) or its state
-/// now, and a link to the job's whole page. Each form makes its own plan.
-/// `own` gives the card of facts only wickd knows, for the item's own job.
+/// fields the old page showed, when the layout lists them), its state now,
+/// or only the card of its section, and a link to the job's whole page.
+/// Each form makes its own plan. `own` gives the card of facts only wickd
+/// knows, for the item's own job: it comes first in that job's part (the
+/// admin password before the SSH settings on DD-WRT's Management), and its
+/// fields link to no guide (the guide is not on this page).
 fn place_page(
     life: &mut Lifecycle,
     own: &mut dyn FnMut(&mut Lifecycle, &str) -> Option<Node<Action>>,
@@ -1053,9 +1166,11 @@ fn place_page(
         )),
     ];
     for (index, part) in page.parts().iter().enumerate() {
-        if page.shows == Shows::State {
+        let shows = part.shows_on(page);
+        if shows != Shows::Settings {
             life.look(&part.job, now);
         }
+        let own_card = if index == 0 && shows == Shows::Settings { own(life, &part.job) } else { None };
         let Some(concept) = life.concept(&part.job) else { continue };
         let about = concept.about();
         let mut card =
@@ -1068,10 +1183,18 @@ fn place_page(
             Node::muted(format!("Here: {}, {}", about.title, about.summary)),
             Node::link(format!("All of {}", about.title), whole),
         ]));
-        match page.shows {
+        if let Some(mut own_card) = own_card {
+            own_card.each_form(&mut |_, fields| fields.iter_mut().for_each(|f| f.in_guide = false));
+            card.push(own_card);
+        }
+        match shows {
             Shows::State => match concept.page().first_card() {
                 Some(Node::Card { children }) => card.extend(children.iter().cloned()),
                 _ => card.push(Node::muted("This job shows nothing right now; its page says why.")),
+            },
+            Shows::Section => match part.section.as_deref().and_then(|s| concept.page().card_with_anchor(s).cloned()) {
+                Some(Node::Card { children }) => card.extend(children.into_iter().filter(|c| !matches!(c, Node::Anchor { .. }))),
+                _ => card.push(Node::muted("This part of the job's page is not shown right now; its page says why.")),
             },
             Shows::Settings if concept.way().is_none() => {
                 card.push(Node::muted("No way of doing this job can run on this machine yet; its page lists what each way needs."));
@@ -1092,29 +1215,77 @@ fn place_page(
             }
         }
         children.push(Node::card(card));
-        if index == 0 && page.shows == Shows::Settings {
-            if let Some(card) = own(life, &part.job) {
-                children.push(card);
-            }
-        }
     }
     Node::column(children)
 }
 
-/// The guide's front page: how to read it, and where everything else is.
+/// The guide's front page: where everything is, every chapter (one per
+/// job, each at the end of its job's page under "Learn"), what is built and
+/// what is not as the program itself says it (so no count or list here can
+/// go stale, docs/judging CD3-04), and how to read the guide (UI3-12).
 async fn guide(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- Each job's chapter is on its own page, under **Learn**: open any page from the menu or the status page.\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n");
+    let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n");
     for layout in wick.layouts.iter().filter(|l| l.follows.is_some() && l.not_planned_count() > 0) {
         let product = layout.follows.clone().unwrap_or_default();
         index.push_str(&format!("- [{product} menu items wick-router does not do, and why](/old/{})\n", layout.id));
     }
+    let shared = wick.clone();
+    let not_here = blocking(move || {
+        let life = shared.life();
+        let mut parts = Vec::new();
+        for concept in life.concepts() {
+            let title = concept.about().title;
+            parts.extend(concept.page().not_here_parts().into_iter().map(|says| (title.to_string(), says.to_string())));
+        }
+        parts
+    })
+    .await
+    .unwrap_or_default();
     let (_, how_to_read) = GUIDE_PAGES[0];
     let body = Node::column(vec![
         Node::title("Guide"),
         Node::card(vec![Node::heading("Where to read"), Node::Markdown { text: index }]),
+        Node::card(vec![
+            Node::heading("The chapters, one per job"),
+            Node::muted("Each chapter is also at the end of its job's page, under \"Learn\"."),
+            Node::Markdown { text: chapters(&wick.pages) },
+        ]),
+        Node::card(vec![
+            Node::heading("What is built, as the program says now"),
+            Node::Markdown { text: built_now(&wick.pages, &not_here) },
+        ]),
         Node::card(vec![Node::heading("How to read this guide"), Node::Markdown { text: how_to_read.to_string() }]),
     ]);
     render(&wick, &req, "Guide", Here::Nowhere, body).await
+}
+
+/// One line per job, by title: a link to its chapter on its page, and its
+/// summary.
+fn chapters(pages: &[About]) -> String {
+    let mut sorted: Vec<&About> = pages.iter().collect();
+    sorted.sort_by_key(|a| a.title);
+    sorted.iter().map(|a| format!("- [{}](/c/{}#section-{GUIDE_ANCHOR}): {}\n", a.title, a.id, a.summary)).collect()
+}
+
+/// How many jobs are built and planned, from the registry, and every part
+/// a job's page says it does not do ("Not here"), from the pages as drawn.
+fn built_now(pages: &[About], not_here: &[(String, String)]) -> String {
+    let mut text = format!("wick-router has {} jobs, and each has a page with its chapter of this guide.", pages.len());
+    match registry::PLANNED.len() {
+        0 => text.push_str(" No job is planned and not built.\n\n"),
+        planned => text.push_str(&format!(
+            " {planned} more are planned and not built yet; their pages say where other router software keeps them.\n\n"
+        )),
+    }
+    if not_here.is_empty() {
+        text.push_str("No job's page has a \"Not here\" card now.\n");
+        return text;
+    }
+    text.push_str("Parts the old menus have that a job here does not do; each job's page says so on a **Not here** card:\n\n");
+    for (title, says) in not_here {
+        text.push_str(&format!("- {says} (on the {title} page)\n"));
+    }
+    text
 }
 
 async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
@@ -1122,11 +1293,12 @@ async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<Str
     let Some((_, text)) = GUIDE_PAGES.iter().find(|(n, _)| *n == name) else {
         return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such page in the guide.").await;
     };
-    let title = if name == "glossary" { "Glossary" } else { "How to read this guide" };
-    let body = Node::column(vec![
-        Node::title(title),
-        Node::card(vec![Node::heading("The words, plain first and expert beside"), Node::Markdown { text: text.to_string() }]),
-    ]);
+    let (title, heading) = if name == "glossary" {
+        ("Glossary", "The words, plain first and expert beside")
+    } else {
+        ("How to read this guide", "How each chapter is laid out, and the words it uses")
+    };
+    let body = Node::column(vec![Node::title(title), Node::card(vec![Node::heading(heading), Node::Markdown { text: text.to_string() }])]);
     render(&wick, &req, title, Here::Nowhere, body).await
 }
 
@@ -1545,6 +1717,177 @@ mod tests {
         assert_eq!(back_to("https://evil.example"), "/");
         assert_eq!(back_to("/c/<script>"), "/");
         assert_eq!(back_to("/old/tabs/0"), "/", "an old item's page belongs to the layout left behind");
+    }
+
+    /// Every ` id="..."` written in a piece of HTML.
+    fn ids_in(html: &str) -> Vec<String> {
+        html.split(" id=\"").skip(1).filter_map(|rest| rest.split('"').next()).map(str::to_string).collect()
+    }
+
+    /// Each `<label for="x">` must name an input, select or textarea with
+    /// that id: a label that names nothing, or another kind of element, is
+    /// a label without its field.
+    fn labels_without_their_field(html: &str) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for target in html.split("<label for=\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+            let at = html.find(&format!(" id=\"{target}\""));
+            let tag = at.and_then(|at| html[..at].rfind('<').map(|open| &html[open + 1..at]));
+            if !tag.is_some_and(|t| t.starts_with("input") || t.starts_with("select") || t.starts_with("textarea")) {
+                wrong.push(target.to_string());
+            }
+        }
+        wrong
+    }
+
+    /// Over every old page that held several jobs, in every layout, drawn
+    /// with its frame (docs/judging UI3-04), and every job's page: no id is
+    /// written twice, and every label names its own field.
+    #[test]
+    fn no_place_page_or_job_page_repeats_an_id_and_every_label_names_its_own_field() {
+        let mut t = start("ids");
+        let layouts = t.life.layouts().to_vec();
+        let mut found = Vec::new();
+        let mut check = |name: String, html: &str| {
+            let ids = ids_in(html);
+            let mut seen = std::collections::BTreeSet::new();
+            for id in &ids {
+                if !seen.insert(id.clone()) {
+                    found.push(format!("{name}: id {id} twice"));
+                }
+            }
+            found.extend(labels_without_their_field(html).into_iter().map(|l| format!("{name}: label for {l} names no field")));
+        };
+        let mut places = 0;
+        for layout in &layouts {
+            for (number, section, page) in layout.items().filter(|(_, _, p)| p.is_place()) {
+                let frame = Frame {
+                    layout,
+                    layouts: &layouts,
+                    current: Some(number),
+                    machine: "simulated",
+                    mode: Mode::Observe,
+                    csrf: "t",
+                    logged_in: true,
+                    theme: "auto",
+                    banners: vec![wick_core::screen::keep_banner(60, "Gatekeeper", "gatekeeper")],
+                    countdown: false,
+                    path: "/",
+                };
+                let mut own = |life: &mut Lifecycle, job: &str| {
+                    life.concept(job)?.about().wickd.card.map(|_| {
+                        Node::card(vec![Node::Form {
+                            on_submit: Action::Admin { act: "password".into() },
+                            fields: vec![Field::new("address", "Own card's address", "", "", FieldKind::Text { max_len: 9 }, "")],
+                            submit: "Go".into(),
+                        }])
+                    })
+                };
+                let place = place_page(&mut t.life, &mut own, Duration::ZERO, "Old", &section.label, page);
+                check(format!("{} › {}", layout.id, page.label), &html::page("x", &frame, &place));
+                places += 1;
+            }
+        }
+        assert!(places >= 25, "the old layouts hold many place pages; drew {places}");
+        for id in registry::all_ids() {
+            let screen = t.life.screen_with(id, Duration::ZERO, None).unwrap_or_else(|| Node::column(Vec::new()));
+            let mut html = String::new();
+            html::node(&screen, "t", &mut html);
+            check(format!("job page {id}"), &html);
+        }
+        assert!(found.is_empty(), "{} problems:\n{}", found.len(), found.join("\n"));
+    }
+
+    #[test]
+    fn rules_saved_while_the_gatekeeper_is_not_running_say_they_do_nothing_yet() {
+        let t = start("guard-off");
+        let guard = t.life.guard_job().unwrap_or_else(|| unreachable!());
+        let card = guard_not_running(&t.life, guard, Action::open(guard)).map(|c| c.labels().join("|"));
+        assert!(card.as_deref().is_some_and(|c| c.contains("does nothing yet") && c.contains("not running on the machine")), "{card:?}");
+        assert!(guard_not_running(&t.life, "devices", Action::open("devices")).is_none(), "only the guard's own rules wait for it");
+    }
+
+    /// Every job whose form offers Way on the simulated board: moving it
+    /// to the other way makes a plan, and its card names both ways.
+    #[test]
+    fn a_plan_that_moves_a_job_to_another_way_says_what_stops_and_starts() {
+        let mut t = start("handover");
+        let mut moved = Vec::new();
+        for id in registry::all_ids() {
+            let Some(from) = t.life.concept(id).and_then(|c| c.way()) else { continue };
+            let fields = t.life.concept(id).map(|c| c.fields()).unwrap_or_default();
+            let Some(Field { kind: FieldKind::Choice { options }, value, .. }) = fields.iter().find(|f| f.key == "way") else { continue };
+            let Some(other) = options.iter().find(|o| &o.value != value) else { continue };
+            let plan = t.life.propose(id, &[("way".to_string(), other.value.clone())], Actor::Owner, Duration::ZERO);
+            let Some(proposal) = plan.ok().and_then(|p| t.life.plan(&p).map(|p| p.proposal.clone())) else { continue };
+            let Some(to) = proposal.way().filter(|_| proposal.is_ready()) else { continue };
+            assert_ne!(from.id, to.id, "{id}: the plan is done by the new way");
+            let shown = handover_card(&from, to, &proposal.plan().steps).labels().join("|");
+            assert!(shown.contains(&format!("Moving this job from {} to {}", from.title, to.title)), "{shown}");
+            moved.push(id);
+        }
+        assert!(!moved.is_empty(), "at least one job hands over on the simulated board");
+    }
+
+    #[test]
+    fn an_agents_waiting_plan_names_its_token() {
+        let agent = Actor::Agent(crate::config::Scope::Apply, crate::lifecycle::TokenName::new("home-bot"));
+        assert_eq!(asker(agent), "The agent \"home-bot\"");
+    }
+
+    #[test]
+    fn the_guide_lists_every_chapter_and_counts_from_the_program() {
+        let pages: Vec<About> = registry::built().iter().map(|c| c.about()).collect();
+        let list = chapters(&pages);
+        for about in &pages {
+            assert!(list.contains(&format!("](/c/{}#section-learn)", about.id)), "{} has no line", about.id);
+        }
+        let built = built_now(&pages, &[("Tunnel".into(), "OpenVPN: not planned.".into())]);
+        assert!(built.contains(&format!("wick-router has {} jobs", pages.len())));
+        assert!(built.contains("- OpenVPN: not planned. (on the Tunnel page)"));
+    }
+
+    /// The guide's intro chapter is the first page a reader opens in the
+    /// app (docs/judging CD3-04): it types no count of jobs (the guide's
+    /// front page counts them from the program), and names no part as not
+    /// built (the front page lists those from the job pages).
+    #[test]
+    fn the_guide_intro_types_no_count_and_lists_no_part_as_not_built() {
+        let (_, intro) = GUIDE_PAGES[0];
+        let words: Vec<&str> = intro.split_whitespace().collect();
+        let counted = words.windows(2).any(|w| w[0].chars().all(|c| c.is_ascii_digit()) && w[1].starts_with("job"));
+        assert!(!counted, "a typed count of jobs goes stale");
+        let flat = intro.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(!flat.contains("not built ("), "a list of unbuilt parts goes stale");
+        assert!(!intro.contains("Switching from one way to another is not offered yet"), "three jobs hand over");
+    }
+
+    #[test]
+    fn dd_wrts_language_and_styles_shows_only_how_the_pages_look() {
+        let mut t = start("styles");
+        let layouts = t.life.layouts().to_vec();
+        let tabs = layouts.iter().find(|l| l.id == "tabs").unwrap_or_else(|| unreachable!());
+        let (_, section, page) = tabs.items().find(|(_, _, p)| p.label == "Management").unwrap_or_else(|| unreachable!());
+        let own = |_: &mut Lifecycle, _: &str| Some(Node::card(vec![Node::heading("Change the admin password")]));
+        let mut place = place_page(&mut t.life, &mut { own }, Duration::ZERO, "DD-WRT", &section.label, page);
+        let text = place.labels().join("|");
+        assert!(text.contains("How these pages look"), "{text}");
+        let (password, ssh) = (text.find("Change the admin password"), text.find("Router Password"));
+        assert!(password.is_some() && ssh < password, "the password card is inside the first part, before its form: {text}");
+        let mut forms = Vec::new();
+        place.each_form(&mut |sent_to, _| forms.push(sent_to.clone()));
+        assert!(!forms.contains(&Action::Propose { job: "system".into() }), "no System form, so no Restart box, under Language and Styles");
+    }
+
+    #[test]
+    fn words_in_a_layout_that_follows_no_product_are_shown_with_its_title() {
+        let text = r#"{"id":"family","title":"Family","frame":"simple","words":{"devices.wake":"Wake the PC"},"sections":[{"label":"A","pages":[{"label":"D","job":"devices","also":["road-map","uplink"]}]}]}"#;
+        let known = ["devices", "road-map", "uplink"];
+        let layout = wick_router::layout::parse(text, &known).unwrap_or_else(|e| panic!("{e}"));
+        let field = Field::new("wake", "Wake", "Wake-on-LAN", "", FieldKind::Text { max_len: 9 }, "");
+        let mut body = Node::Form { on_submit: Action::Propose { job: "devices".into() }, fields: vec![field], submit: "Go".into() };
+        with_old_words(&mut body, &layout);
+        let Node::Form { fields, .. } = &body else { unreachable!() };
+        assert_eq!(fields[0].beside.as_deref(), Some("Family: Wake the PC"));
     }
 
     #[test]

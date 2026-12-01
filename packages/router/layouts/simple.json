@@ -99,6 +99,27 @@
           "job": "road-rules"
         },
         {
+          "label": "Send traffic another way (games over line 2, VPN kill switch)",
+          "job": "road-rules",
+          "section": "by-device",
+          "part": "Which road each device or mark takes",
+          "also": [
+            {
+              "job": "gatekeeper",
+              "label": "Mark traffic by port or protocol (\"only wg0\" makes a kill switch)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
+            },
+            {
+              "job": "road-map",
+              "label": "The roads (line 2, the tunnel)",
+              "section": "routes"
+            }
+          ]
+        },
+        {
           "label": "Tunnel",
           "job": "tunnel"
         },

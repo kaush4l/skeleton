@@ -268,6 +268,16 @@ the rest by hand (and keep the file `chmod 600`).
 | `layout` | The layout pages start in: `tabs`, `sidebar` or `simple`. |
 | `tuning` | Server parameters that differ from their defaults (below). |
 
+Your own layouts: copy one of `packages/router/layouts/*.json` into `<settings>/layouts/`,
+give it a new `id` and change it; wickd reads that folder when it starts and adds each file
+to the layout picker. A layout must reach every job, or name the ones it leaves out on
+purpose in `"hidden": [...]` (a kiosk or a kids' layout; hidden jobs stay on the status
+page's "Every page" list). A file that breaks a rule is skipped, and every page says which
+rule and every job it missed; a file whose `id` is a built-in one replaces it, and every
+page says so; a section, field or word that names nothing a job has is listed on the status
+page. `words` show beside the labels after `follows` (the old product) or, without it, the
+layout's title.
+
 Server parameters (`tuning`), each shown with its help on the "How a change happens"
 page:
 

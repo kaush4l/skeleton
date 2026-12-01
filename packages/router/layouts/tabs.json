@@ -174,6 +174,14 @@
               "job": "road-rules",
               "label": "Routing Policies",
               "section": "by-device"
+            },
+            {
+              "job": "gatekeeper",
+              "label": "Policy Routing by port or protocol (games over line 2: mark the traffic, then pick its road above)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
             }
           ]
         },
@@ -235,6 +243,14 @@
               "job": "road-rules",
               "label": "Source Routing (PBR)",
               "section": "by-device"
+            },
+            {
+              "job": "gatekeeper",
+              "label": "Kill Switch: keep a device off the internet when the tunnel is down (a mark rule ending in only wg0)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
             },
             {
               "job": "name-lookup",
@@ -576,7 +592,7 @@
           "label": "Management",
           "job": "admin-access",
           "section": "password",
-          "part": "Router Password",
+          "part": "Router Password (and Remote Access: SSH)",
           "also": [
             {
               "job": "schedules",
@@ -586,7 +602,8 @@
             {
               "job": "system",
               "label": "Language and Styles",
-              "section": "look"
+              "section": "look",
+              "shows": "section"
             }
           ]
         },

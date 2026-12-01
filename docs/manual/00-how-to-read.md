@@ -1,10 +1,12 @@
 # How to read this manual
 
 This manual has one chapter per router job. Each chapter is also built into
-the program: open a job's page and scroll to **Learn**, and the same chapter
-is there. When you press the `?` beside a setting, it takes you to that
-setting's part of the chapter. This page and the glossary are in the program
-too: **Guide** in the header.
+the program: open a job's page and choose **Learn** in the **On this page**
+links under its title, and the same chapter is there. The `?` beside a
+setting says in one sentence what it does, and its **More in the guide**
+link goes to that setting's part of the chapter. This page, the list of
+every chapter and the glossary are in the program too: **Guide** in the
+header.
 
 ## How each chapter is laid out
 
@@ -33,9 +35,10 @@ Every chapter follows the same order, so you always know where to look.
   hostapd or by NetworkManager's hotspot. The page lists every way, says
   which one is in use, and what each one needs to be installed. One way
   does a job at a time: the one found running when wickd first started.
-  Switching from one way to another is not offered yet (it needs a
-  handover plan: stop one program, start the other), so the form has no
-  way choice.
+  Where two ways can hand the job over, the form has **Way** under
+  **Advanced details**, and one plan moves the job (a handover: stop one
+  program, start the other); the plan says what stops, what starts and
+  what you will notice. Where they cannot, the form has no way choice.
 - **Root** is the user allowed to change anything on a Linux machine.
   wickd, the program behind these pages, is not root: it runs as the user
   `wick`. When a way needs root's power (to read the firewall's rules, to
@@ -127,10 +130,11 @@ with the same checks and plans. It may apply low-impact plans itself. A plan
 with any high-impact step waits on the page until you approve it, and then
 gets the usual keep window to keep or undo.
 
-## What is not built yet
+## What is built, and what is not
 
-All 27 jobs have a page. Some old menu items lead to a part of a job that
-is not built (a second Wi-Fi name, OpenVPN, Wake-on-LAN, IPv6 doors): the
-link lands on a **Not here** card on that job's page that says so, and why,
-instead of nowhere. A part that waits for another job says what it waits
-for ("needs a second network").
+The guide's front page (**Guide** in the header) counts the jobs and lists
+every part of a job that is not built, read from the program itself each
+time it is opened, so it stays true as jobs grow. An old menu item that
+leads to a part that is not built lands on a **Not here** card on that
+job's page, which says so and why, instead of nowhere. A part that waits
+for another job says what it waits for ("needs a second network").

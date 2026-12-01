@@ -643,6 +643,11 @@
               "section": "kind"
             },
             {
+              "job": "tunnel",
+              "label": "Interface wg0: WireGuard (peers)",
+              "section": "wireguard"
+            },
+            {
               "job": "ipv6",
               "label": "Interface wan6 and lan IPv6",
               "section": "uplink-v6"
@@ -723,7 +728,13 @@
             },
             {
               "job": "address-pool",
-              "label": "Interface lan: DHCP range"
+              "label": "Interface lan: DHCP range",
+              "fields": [
+                "first",
+                "last",
+                "lease_seconds",
+                "options"
+              ]
             }
           ]
         },
@@ -895,6 +906,27 @@
     {
       "label": "VPN",
       "pages": [
+        {
+          "label": "WireGuard (added: peers, kill switch, policy routing)",
+          "job": "tunnel",
+          "section": "wireguard",
+          "part": "WireGuard: interface and peers",
+          "also": [
+            {
+              "job": "gatekeeper",
+              "label": "Kill switch (pbr: strict enforcement; here a mark rule with only wg0)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
+            },
+            {
+              "job": "road-rules",
+              "label": "Policy Routing: which devices use the tunnel",
+              "section": "by-device"
+            }
+          ]
+        },
         {
           "label": "Cloudflare Zero Trust Tunnel (Configuration, Tunnels, Log)",
           "not_planned": "Not planned now; the Hosting page compares ways to reach a home service from outside."
