@@ -252,8 +252,9 @@ declaration. Showing or hiding the connection list runs nothing.
 
 - Per-device usage is personal data (K-01, K-02): kept only in the kernel's
   memory, never written to disk by wick, no per-device history. An agent
-  reading this page through MCP sees it too; asking the owner's consent
-  first is not built yet (D-10).
+  sees this page (through MCP or the API) only with a token you let see who
+  is at home when you made it (`people_tokens` in `wickd.json`); any other
+  token is refused, and every such read is written in the journal (D-10).
 - The monthly history is per connection, never per device, and owner-only
   on disk. The connection list is off until you turn it on, and never
   written down.

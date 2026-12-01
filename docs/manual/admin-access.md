@@ -301,8 +301,11 @@ came from:
   0600), use it at once, and end every other login.
 - **Make a token**: check your password, make 32 random bytes, hash them,
   add `{"name", "id", "hash", "scope", "created"}` to `mcp_tokens` in
-  `wickd.json`, use it at once, and show the token once.
-- **Revoke**: remove that token from `mcp_tokens` and from memory.
+  `wickd.json`, use it at once, and show the token once. When the form says
+  the token may see who is at home (`people` on), its name goes into
+  `people_tokens` too: only such a token is shown the Devices and Usage
+  pages (A99, D-10).
+- **Revoke**: remove that token from `mcp_tokens`, `people_tokens` and memory.
 - **Sign out everywhere**: end every login, this browser's too.
 
 On the router itself, `wickd password` sets the password and

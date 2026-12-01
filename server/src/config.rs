@@ -503,6 +503,12 @@ pub struct Config {
     pub mcp_tokens: Vec<TokenEntry>,
     #[serde(default)]
     pub mcp_autonomy: Autonomy,
+    /// The tokens the owner let see who is at home: the device list and
+    /// each device's usage (decision A99, docs/standard.md D-10). Set when
+    /// a token is made, gone when it is revoked; any other token is
+    /// refused those pages.
+    #[serde(default)]
+    pub people_tokens: Vec<String>,
     /// The owner's word that another firewall guards this router, so apply
     /// mode may run high-impact plans while wick's gatekeeper is not
     /// running (docs/judging WB2-01). Owner-only: no agent writes this
@@ -556,6 +562,7 @@ impl Default for Config {
             mcp_scope: Scope::default(),
             mcp_tokens: Vec::new(),
             mcp_autonomy: Autonomy::default(),
+            people_tokens: Vec::new(),
             without_wicks_firewall: false,
             helper: None,
             tls: crate::tls::Tls::default(),
@@ -607,6 +614,12 @@ impl Config {
     pub fn get(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
     }
+}
+
+/// The tokens the owner let see who is at home ([`Config::people_tokens`]),
+/// read from `wickd.json` now; none when it cannot be read.
+pub fn people_tokens(folder: &Path) -> Vec<String> {
+    Config::load(folder).map(|c| c.people_tokens).unwrap_or_default()
 }
 
 /// Set one top-level key of `wickd.json` (creating the file if needed),

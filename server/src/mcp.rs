@@ -47,7 +47,7 @@ use wick_core::screen::{Changed, FileChange, MOST_CHANGED_LINES};
 use wick_core::{Answer, Reading};
 use wick_router::journal::{Kind, NO_PLAN};
 
-use crate::config::Scope;
+use crate::config::{self, Scope};
 use crate::guard::Visitor;
 use crate::lifecycle::{Actor, Outcome, TokenName};
 use crate::text::{clean, render};
@@ -369,6 +369,14 @@ fn result(text: String, data: Value, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "structuredContent": data, "isError": is_error })
 }
 
+/// Does this job's look show who is at home ([`wick_router::registry::SHOWS_PEOPLE`],
+/// decision A99, docs/standard.md D-10)?
+pub fn is_personal(job: &str) -> bool {
+    wick_router::registry::SHOWS_PEOPLE.contains(&job)
+}
+
+pub const PEOPLE_REFUSED: &str = "That page shows who is at home (each device, and how much it used): personal data. The owner has not let this token see it; the owner can make a token that may (Admin access, \"may see who is at home\").";
+
 fn refused(says: &str) -> Value {
     result(clean(says), json!({ "refused": clean(says) }), true)
 }
@@ -418,6 +426,18 @@ async fn call(
     let agent = Actor::Agent(scope, TokenName::new(token));
     let result = match name.as_str() {
         "look" => match args::<LookArgs>(params) {
+            Ok(a) if a.job.as_deref().is_some_and(is_personal) => {
+                let (shared, asked) = (wick.clone(), token.to_string());
+                let granted = web::block(move || shared.guard.dev() || config::people_tokens(&shared.settings).contains(&asked))
+                    .await
+                    .unwrap_or(false);
+                if !granted {
+                    journal_call(wick, Kind::Door, note("refused: the owner has not let this token see who is at home")).await;
+                    return Ok(refused(PEOPLE_REFUSED));
+                }
+                journal_call(wick, Kind::Door, note("allowed: personal data, the owner let this token see who is at home")).await;
+                Ok(look(wick, a.job).await)
+            }
             Ok(a) => Ok(look(wick, a.job).await),
             Err(e) => Err(e),
         },
@@ -882,6 +902,38 @@ mod tests {
             assert_eq!(check_headers(&headers(&pairs), method, &modern(method, name)).ok(), Some(true), "{method}");
         }
         assert!(readme.contains(&format!("\"_meta\":{{\"{VERSION_KEY}\":\"{CURRENT}\"}}")));
+    }
+
+    /// K-1 (decision A99, standard D-10): an agent that may only look got
+    /// the device list and each device's usage with no consent step. Now
+    /// those two pages need the owner's word for that token, and each read
+    /// is written in the journal.
+    #[test]
+    fn who_is_at_home_is_shown_only_to_a_token_the_owner_let_see_it() {
+        let (wick, folder) = crate::handler_tests::wick("people");
+        let here: IpAddr = [127, 0, 0, 1].into();
+        let look_at = |job: &str| {
+            let mut params = Map::new();
+            params.insert("name".into(), json!("look"));
+            params.insert("arguments".into(), json!({ "job": job }));
+            params
+        };
+        let ask = |job: &'static str| {
+            let (wick, params) = (wick.clone(), look_at(job));
+            actix_web::rt::System::new().block_on(async move { call(&wick, &params, here, "reader", Scope::Read).await })
+        };
+        for job in wick_router::registry::SHOWS_PEOPLE {
+            let answer = ask(job).unwrap_or_default();
+            assert_eq!(answer["isError"], json!(true), "{job}: {answer}");
+            assert!(answer["structuredContent"]["refused"].as_str().unwrap_or_default().contains("who is at home"));
+        }
+        assert_eq!(ask("system").unwrap_or_default()["isError"], json!(false), "other pages are not personal");
+        assert!(config::set_key(&wick.settings, "people_tokens", json!(["reader"])).is_ok());
+        assert_eq!(ask("devices").unwrap_or_default()["isError"], json!(false), "the owner let this token see it");
+        let lines = wick.journal.recent(20).join("\n");
+        assert!(lines.contains("refused: the owner has not let this token see who is at home"), "{lines}");
+        assert!(lines.contains("allowed: personal data"), "{lines}");
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

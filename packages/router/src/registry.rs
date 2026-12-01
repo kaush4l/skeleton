@@ -159,6 +159,11 @@ pub const AREAS: &[Area] = &[
     },
 ];
 
+/// The jobs whose page shows who is at home: the device list, and each
+/// device's usage (decision A99, docs/standard.md D-10). An agent's token
+/// sees them only with the owner's word (`server/src/mcp.rs`, K-1).
+pub const SHOWS_PEOPLE: &[&str] = &["devices", "usage"];
+
 /// Every job's id, built or planned.
 pub fn all_ids() -> Vec<&'static str> {
     built().iter().map(|c| c.about().id).chain(PLANNED.iter().map(|a| a.id)).collect()
