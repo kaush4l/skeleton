@@ -31,7 +31,8 @@ use wick_core::{Action, ColumnName, Node, Status, WayStatus};
 use wick_router::concept::Concept;
 use wick_router::registry::{Area, AREAS};
 
-use crate::{pages, Wick};
+use crate::pages;
+use crate::wick::Wick;
 
 /// The area a job no entry of [`AREAS`] names is listed under, so it is
 /// still on the page.

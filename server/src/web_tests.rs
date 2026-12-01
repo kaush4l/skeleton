@@ -34,7 +34,8 @@ use crate::guard::{Peers, Slots};
 use crate::handler_tests::{owner, wick as test_wick};
 use crate::load::{self, Target};
 use crate::steady::{self, Kind, Steady};
-use crate::{web_server, WebLimits, Wick};
+use crate::wick::Wick;
+use crate::{web_server, WebLimits};
 
 /// The Host the test wickd answers to (`handler_tests.rs`).
 const HOST: &str = "127.0.0.1:8088";

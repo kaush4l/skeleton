@@ -20,7 +20,7 @@
 //!    is full it is counted, not written);
 //! 5. when due, reads the watched numbers ([`drops::WATCHED`]: the uplink's
 //!    Wi-Fi signal and link rate) from the jobs that measure them, by the
-//!    same look their pages use ([`crate::Wick::look_first`], lifecycle not
+//!    same look their pages use ([`crate::wick::Wick::look_first`], lifecycle not
 //!    held while the machine answers), even when nothing is armed;
 //! 6. writes a journal line for every drop that starts or ends (an outage,
 //!    a slowdown, a speed drop), and, when one starts, has the auto check
@@ -42,7 +42,7 @@ use wick_router::journal::{Journal, Kind, NO_PLAN};
 use wick_router::monitoring::{drops, News};
 
 use crate::auto_check::unix_now;
-use crate::Wick;
+use crate::wick::Wick;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -71,7 +71,7 @@ pub async fn health_forever(wick: web::Data<Wick>) {
         if let Some(why) = round.auto_check {
             let shared = wick.clone();
             actix_web::rt::spawn(async move {
-                let _ = web::block(move || crate::auto_check::run_in_server(&shared, &why)).await;
+                let _ = web::block(move || shared.run_auto_check(&why)).await;
             });
         }
     }

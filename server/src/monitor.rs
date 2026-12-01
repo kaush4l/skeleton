@@ -35,10 +35,10 @@ use wick_core::metric::Reading;
 use wick_core::{Action, ColumnName, Node, Status};
 use wick_router::monitoring::{self, drops, Event, Kind};
 
-use crate::auto_check::{self, unix_now};
+use crate::auto_check::unix_now;
 use crate::guard::{Guard, Visitor};
 use crate::pictures;
-use crate::Wick;
+use crate::wick::Wick;
 
 /// The most drops listed on the Status page (the timeline draws them all).
 const EVENTS_LISTED: usize = 12;
@@ -65,7 +65,7 @@ async fn run_by_owner(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> Ht
         return crate::pages::message_with(&wick, &req, actix_web::http::StatusCode::FORBIDDEN, "Refused", says).await;
     }
     let shared = wick.clone();
-    let _ = web::block(move || auto_check::run_in_server(&shared, "the owner pressed the button")).await;
+    let _ = web::block(move || shared.run_auto_check("the owner pressed the button")).await;
     HttpResponse::SeeOther().insert_header((header::LOCATION, "/#section-auto-check")).finish()
 }
 

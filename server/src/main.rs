@@ -80,20 +80,19 @@ mod text;
 mod tls;
 #[cfg(test)]
 mod web_tests;
+mod wick;
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 
 use std::time::{Duration, Instant};
-use wick_router::jobs::health_checks::Monitor;
 
 use actix_web::body::MessageBody;
 use actix_web::dev::{ServiceFactory, ServiceRequest, ServiceResponse};
-use actix_web::middleware::Next;
-use actix_web::{middleware, web, App, Error, HttpMessage, HttpServer};
-use wick_core::{Parameter, KEEP_WINDOW, LOOK_ROUNDS};
+use actix_web::{middleware, web, App, Error, HttpServer};
+use wick_core::{Parameter, KEEP_WINDOW};
 use wick_router::applier::Pending;
 use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST, NO_PLAN};
 use wick_router::layout::{self, Layout};
@@ -105,11 +104,9 @@ use wick_router::{files, registry};
 
 use cli::{Command, MachineKind, Serve};
 use config::{Config, Mode, Scope, TokenEntry};
-use guard::{Guard, Limits, Slots, Token, Visitor, FIRST_TOKEN, TOKEN_ID_LENGTH};
+use guard::{Guard, Limits, Slots, Token, FIRST_TOKEN, TOKEN_ID_LENGTH};
 use lifecycle::{Lifecycle, Rules};
-
-/// This file, for the lifecycle view.
-pub const SOURCE: &str = file!();
+use wick::Wick;
 
 // The lifecycle's own defaults (`lifecycle/said.rs`, which its tests use)
 // are these parameters' defaults: checked when wickd is built.
@@ -123,182 +120,6 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:8088";
 
 /// How often the keep deadline is checked: its resolution.
 const TICK: Duration = Duration::from_secs(1);
-
-/// Everything a request handler can reach.
-pub struct Wick {
-    life: Mutex<Lifecycle>,
-    /// Shared with the gate, which reaches it as the app's own data.
-    guard: Arc<Guard>,
-    started: Instant,
-    css: String,
-    default_layout: String,
-    tuning: wick_core::Tuning,
-    /// The settings folder (`wickd.json` is rewritten here by the owner's
-    /// forms).
-    settings: PathBuf,
-    /// Where wickd listens, and why the listen rule allowed each address.
-    listening: Vec<(String, String)>,
-    /// The health checks' running tally (the health tick's memory): the
-    /// monitor's histories and drops, under their own lock, never the
-    /// lifecycle's.
-    health: Mutex<Monitor>,
-    /// The auto check's newest reports, and whether one runs now.
-    checks: Mutex<auto_check::Reports>,
-    /// The schedules runner's memory between ticks.
-    clock: Mutex<schedule::Runner>,
-    /// A handle to the journal, for lines written without holding the
-    /// lifecycle.
-    journal: Journal,
-    /// The jobs being looked at right now, outside the lifecycle: one look
-    /// per job at a time.
-    looking: Mutex<BTreeSet<String>>,
-    /// Wakes whoever waits for a look of the same job to finish.
-    look_done: Condvar,
-    /// The layouts (built in and the owner's), fixed at start: the pages
-    /// read them without waiting for the lifecycle.
-    layouts: Vec<Layout>,
-    /// Every built job's declaration, fixed at start (titles and links for
-    /// pages drawn without the lifecycle).
-    pages: Vec<wick_core::About>,
-    /// Wrong passwords, one journal line a minute per address.
-    wrong_passwords: Mutex<pages::WrongPasswords>,
-    /// What was wrong in the settings files at start (a skipped layout
-    /// file, a tuning key at the top of wickd.json): every page says so to
-    /// the owner, (badge, words), until it is fixed and wickd starts again.
-    warnings: Vec<(String, String)>,
-    /// The live graphs' last readings, kept only while someone watches
-    /// (`graphs.rs`, row 96).
-    graphs: Mutex<graphs::Readings>,
-    /// The machine, for reads done without the lifecycle (the live graphs):
-    /// the same one the lifecycle holds, taken once at start (RQ-H2).
-    machine: Arc<dyn Machine>,
-    /// The web server's limits on one request and its own answer times
-    /// (`steady.rs`, A147).
-    steady: Arc<steady::Steady>,
-}
-
-/// One job's turn to look; dropping it ends the turn and wakes the waiters.
-struct LookTurn<'a> {
-    wick: &'a Wick,
-    job: String,
-}
-
-impl Drop for LookTurn<'_> {
-    fn drop(&mut self) {
-        lock(&self.wick.looking).remove(&self.job);
-        self.wick.look_done.notify_all();
-    }
-}
-
-impl Wick {
-    /// Time since wickd started: the clock the keep deadline runs on
-    /// (monotonic, so a wall-clock jump cannot cut or stretch it).
-    fn now(&self) -> Duration {
-        self.started.elapsed()
-    }
-
-    fn life(&self) -> MutexGuard<'_, Lifecycle> {
-        self.life.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn parameter(&self, parameter: &Parameter) -> i64 {
-        self.tuning.get(parameter)
-    }
-
-    /// A built job's declaration, without the lifecycle.
-    fn about(&self, job: &str) -> Option<wick_core::About> {
-        self.pages.iter().find(|a| a.id == job).copied()
-    }
-
-    /// A wrong password from `source`: journaled once a minute per
-    /// address, the rest of the minute counted (`pages::WrongPasswords`).
-    fn wrong_password(&self, source: std::net::IpAddr, asked: &str) {
-        let line = lock(&self.wrong_passwords).wrong(source, asked, self.now());
-        if let Some(line) = line {
-            self.note(&line);
-        }
-    }
-
-    /// Write the summary of every wrong-password minute that is over.
-    fn wrong_password_minutes_over(&self) {
-        let lines = lock(&self.wrong_passwords).due(self.now());
-        for line in lines {
-            self.note(&line);
-        }
-    }
-
-    /// Write one journal line without holding the lifecycle, so a refusal
-    /// or a login line never waits for a change being applied. Blocking (a
-    /// file is written): from a request's own async code use [`note_off`].
-    fn note(&self, what: &str) {
-        let _ = self.journal.note(NO_PLAN, what);
-    }
-
-    /// Look at a job without holding the lifecycle (docs/judging WB2-07):
-    /// take a copy of the job under the lock, look with the copy while
-    /// nothing is held, and hand the answers back under the lock. The page
-    /// or tool that asks next uses them. Blocking: call it off the web
-    /// server's thread. When another look of the same job is running, wait
-    /// for it and use its answers instead of starting a second one.
-    fn look_first(&self, job: &str) {
-        let Some(_turn) = self.turn_to_look(job) else { return };
-        let order = self.life().order_look(job, self.now());
-        if let Some(order) = order {
-            let looked = order.run();
-            self.life().take_look(looked, self.now());
-        }
-    }
-
-    /// This job's turn to look, or `None` after waiting for another look of
-    /// the same job (at most as long as that look may take).
-    fn turn_to_look(&self, job: &str) -> Option<LookTurn<'_>> {
-        let longest = Duration::from_secs(self.parameter(&TIME_LIMIT).unsigned_abs()).saturating_mul(LOOK_ROUNDS as u32 + 1);
-        let started = Instant::now();
-        let mut looking = lock(&self.looking);
-        if !looking.contains(job) {
-            looking.insert(job.to_string());
-            return Some(LookTurn { wick: self, job: job.to_string() });
-        }
-        while looking.contains(job) && started.elapsed() < longest {
-            looking =
-                self.look_done.wait_timeout(looking, longest.saturating_sub(started.elapsed())).map_or_else(|p| p.into_inner().0, |r| r.0);
-        }
-        None
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Write one journal line from a request's own async code: on a blocking
-/// thread, so a slow disk or a busy journal never stops the worker that
-/// answers every other request (research RQ-M4). The line is written before
-/// this returns, so what the journal says follows the order of the answers.
-async fn note_off(wick: &web::Data<Wick>, what: String) {
-    let shared = wick.clone();
-    let _ = web::block(move || shared.note(&what)).await;
-}
-
-/// A wrong password, journaled ([`Wick::wrong_password`]) on a blocking
-/// thread, as [`note_off`].
-async fn wrong_password_off(wick: &web::Data<Wick>, source: std::net::IpAddr, asked: &'static str) {
-    let shared = wick.clone();
-    let _ = web::block(move || shared.wrong_password(source, asked)).await;
-}
-
-/// Before a job's page (`GET` or `POST /c/<job>`), look at the job without
-/// holding the lifecycle ([`Wick::look_first`]), so the page's own handler
-/// finds a fresh look and runs no command while it holds the lifecycle.
-/// Runs after the guard, so only a logged-in owner's request looks.
-async fn look_before_job_pages(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<ServiceResponse<impl MessageBody>, Error> {
-    let job = req.path().strip_prefix("/c/").filter(|id| !id.is_empty() && !id.contains('/')).map(str::to_string);
-    let owner = req.extensions().get::<Visitor>().is_some_and(|v| matches!(v, Visitor::Owner { .. }));
-    if let (Some(job), true, Some(wick)) = (job, owner, req.app_data::<web::Data<Wick>>().cloned()) {
-        let _ = web::block(move || wick.look_first(&job)).await;
-    }
-    next.call(req).await
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -761,9 +582,9 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         look_done: Condvar::new(),
         layouts,
         pages,
-        wrong_passwords: Mutex::new(pages::WrongPasswords::default()),
+        wrong_passwords: Mutex::new(wick::logins::WrongPasswords::default()),
         warnings,
-        graphs: Mutex::new(graphs::Readings::default()),
+        graphs: Mutex::new(wick::speeds::Readings::default()),
         machine,
         steady,
     });
@@ -934,7 +755,7 @@ fn app(
         .app_data(wick)
         .app_data(web::FormConfig::default().limit(request_limit))
         .app_data(web::PayloadConfig::new(request_limit))
-        .wrap(middleware::from_fn(look_before_job_pages))
+        .wrap(middleware::from_fn(wick::look_before_job_pages))
         .wrap(middleware::from_fn(gate::gate))
         .wrap(middleware::from_fn(steady::steady))
         .configure(pages::routes)

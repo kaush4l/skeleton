@@ -30,7 +30,8 @@ use wick_router::simulated::Simulated;
 use crate::config::{Autonomy, Mode, Scope};
 use crate::guard::{Guard, Limits, Token, SESSION_COOKIE, TOKEN_ID_LENGTH};
 use crate::lifecycle::{Actor, Lifecycle, Rules};
-use crate::{app, health, html, schedule, secrets, Wick};
+use crate::wick::Wick;
+use crate::{app, health, html, schedule, secrets};
 
 const HOST: &str = "127.0.0.1:8088";
 const HERE: &str = "127.0.0.1:50000";

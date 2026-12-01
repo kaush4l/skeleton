@@ -64,7 +64,6 @@
 //! the first as it happens, the rest of that minute counted in one line
 //! ([`WrongPasswords`], docs/judging WB2-10).
 
-use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
@@ -82,7 +81,8 @@ use wick_router::{journal, registry};
 use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
 use crate::html::{self, escape, theme_of, Frame};
 use crate::lifecycle::{Actor, Ended, How, Lifecycle, UNKNOWN_PLAN};
-use crate::{account, schedule, secrets, Wick};
+use crate::wick::Wick;
+use crate::{account, schedule, secrets};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -121,10 +121,6 @@ const UNDO_SEEN_COOKIE: &str = "wick_undo_seen";
 
 /// The longest suggested line (`?line=`) a page takes.
 const LONGEST_SUGGESTED_LINE: usize = 200;
-
-/// How long the wrong passwords from one address are summed into one
-/// journal line.
-const WRONG_PASSWORD_MINUTE: Duration = Duration::from_secs(60);
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config
@@ -446,50 +442,6 @@ pub(crate) const FORGED: &str =
 /// says so.
 async fn forged(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
     message_with(wick, req, StatusCode::FORBIDDEN, "Refused", FORGED).await
-}
-
-/// Wrong passwords, written to the journal once a minute per address
-/// (docs/judging WB2-10): the first one of a minute as it happens; the
-/// rest of that minute counted, and written as one line when the minute
-/// is over (the keep tick asks every second, [`WrongPasswords::due`]).
-#[derive(Default)]
-pub struct WrongPasswords {
-    /// Per address: when its minute began, and the wrong passwords since
-    /// the line that opened it.
-    minutes: BTreeMap<IpAddr, (Duration, u32)>,
-}
-
-impl WrongPasswords {
-    /// A wrong password from `source` at `now` (time since wickd started),
-    /// `asked` saying where it was typed. The line to write now, if any.
-    pub fn wrong(&mut self, source: IpAddr, asked: &str, now: Duration) -> Option<String> {
-        let mut said = self.closed(source, now);
-        match self.minutes.get_mut(&source) {
-            Some((_, more)) => *more += 1,
-            None => {
-                self.minutes.insert(source, (now, 0));
-                said = Some(said.map_or(String::new(), |line| format!("{line}; ")) + &format!("wrong password from {source}{asked}"));
-            }
-        }
-        said
-    }
-
-    /// The summary lines of every minute that is over.
-    pub fn due(&mut self, now: Duration) -> Vec<String> {
-        let sources: Vec<IpAddr> = self.minutes.keys().copied().collect();
-        sources.into_iter().filter_map(|source| self.closed(source, now)).collect()
-    }
-
-    /// End this address's minute if it is over: its summary line, if more
-    /// wrong passwords came after the first.
-    fn closed(&mut self, source: IpAddr, now: Duration) -> Option<String> {
-        let (began, more) = *self.minutes.get(&source)?;
-        if now.saturating_sub(began) < WRONG_PASSWORD_MINUTE {
-            return None;
-        }
-        self.minutes.remove(&source);
-        (more > 0).then(|| format!("{more} more wrong password(s) from {source} in the minute after the first"))
-    }
 }
 
 /// Run blocking work (anything that may run a command) off the async
@@ -1177,10 +1129,10 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
             let tried = blocking(move || shared.guard.confirm(&session, source, &password)).await.unwrap_or(Login::Wrong);
             match tried {
                 Login::Right => {
-                    crate::note_off(wick, format!("the owner confirmed the password from {source} before a high-impact change")).await
+                    crate::wick::note_off(wick, format!("the owner confirmed the password from {source} before a high-impact change")).await
                 }
                 Login::Wrong => {
-                    crate::wrong_password_off(wick, source, " (asked again before a high-impact change)").await;
+                    crate::wick::wrong_password_off(wick, source, " (asked again before a high-impact change)").await;
                     return confirm_page(wick, req, &step, Some("That password is not right.")).await;
                 }
                 Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
@@ -1725,12 +1677,12 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     match tried {
         Login::Right => {}
         Login::Wrong => {
-            crate::wrong_password_off(&wick, source, "").await;
+            crate::wick::wrong_password_off(&wick, source, "").await;
             return form_again("That password is not right.");
         }
         Login::Paused { seconds, tell } => {
             if tell {
-                crate::note_off(
+                crate::wick::note_off(
                     &wick,
                     format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"),
                 )
@@ -1740,7 +1692,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         }
         Login::Busy { seconds, tell } => {
             if tell {
-                crate::note_off(
+                crate::wick::note_off(
                     &wick,
                     "too many login attempts from all addresses this minute; logins wait (further refusals are not written)".into(),
                 )
@@ -1755,7 +1707,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let Ok(session) = wick.guard.start_session(source) else {
         return form_again("wickd could not start a session.");
     };
-    crate::note_off(&wick, format!("the owner logged in from {source}")).await;
+    crate::wick::note_off(&wick, format!("the owner logged in from {source}")).await;
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, next.as_str()))
         .append_header((header::SET_COOKIE, set_cookie(SESSION_COOKIE, &session, "/")))
@@ -1878,24 +1830,6 @@ mod tests {
             }
             Err(why) => panic!("start failed: {why}"),
         }
-    }
-
-    #[test]
-    fn wrong_passwords_are_written_once_a_minute_per_address() {
-        let mut wrong = WrongPasswords::default();
-        let (here, there) = (IpAddr::from([10, 77, 0, 20]), IpAddr::from([10, 77, 0, 21]));
-        let at = Duration::from_secs;
-        assert_eq!(wrong.wrong(here, "", at(1)).as_deref(), Some("wrong password from 10.77.0.20"));
-        assert_eq!(wrong.wrong(here, "", at(2)), None, "counted, not written");
-        assert_eq!(wrong.wrong(here, "", at(30)), None);
-        assert!(
-            wrong.wrong(there, " (asked again)", at(31)).is_some_and(|l| l.ends_with("10.77.0.21 (asked again)")),
-            "each address its own"
-        );
-        assert!(wrong.due(at(59)).is_empty(), "the minute is not over");
-        assert_eq!(wrong.due(at(62)), ["2 more wrong password(s) from 10.77.0.20 in the minute after the first"]);
-        assert!(wrong.due(at(200)).is_empty(), "one wrong password alone needs no summary");
-        assert_eq!(wrong.wrong(here, "", at(300)).as_deref(), Some("wrong password from 10.77.0.20"), "a new minute starts");
     }
 
     /// Every `href` in a piece of HTML.

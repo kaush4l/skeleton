@@ -44,7 +44,7 @@ use wick_router::monitoring::{drops, Event, Kind};
 use crate::auto_check::unix_now;
 use crate::html::escape;
 use crate::steady::Steady;
-use crate::Wick;
+use crate::wick::Wick;
 
 /// A history picture's size, in SVG units: 120 px tall at a desk (96 on a
 /// phone, by the stylesheet).

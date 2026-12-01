@@ -50,7 +50,7 @@ use crate::guard::{Guard, Visitor};
 use crate::html::escape;
 use crate::lifecycle::{Actor, Lifecycle};
 use crate::text::clean;
-use crate::Wick;
+use crate::wick::Wick;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();

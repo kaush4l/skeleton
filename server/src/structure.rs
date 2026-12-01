@@ -278,7 +278,6 @@ pub const KNOWN: &[Known] = &[
     known(LayerCrossing, "server/src/graphs.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/health.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/listen.rs", SERVER_JOB, 2, "ARCH-9"),
-    known(LayerCrossing, "server/src/main.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/new_end.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/pages.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/schedule.rs", SERVER_JOB, 1, "ARCH-9"),

@@ -74,7 +74,7 @@ const ROUTER_JOURNAL: &str = wick_router::journal::SOURCE;
 const SERVER_LIFECYCLE: &str = crate::lifecycle::SOURCE;
 const SERVER_PAGES: &str = crate::pages::SOURCE;
 const SERVER_MCP: &str = crate::mcp::SOURCE;
-const SERVER_MAIN: &str = crate::SOURCE;
+const SERVER_MAIN: &str = "server/src/main.rs";
 const SERVER_GUARD: &str = crate::guard::SOURCE;
 const SERVER_HEALTH: &str = crate::health::SOURCE;
 const SERVER_SCHEDULE: &str = crate::schedule::SOURCE;
@@ -120,7 +120,7 @@ pub const PLACES: &[Spot] = &[
         Part::Server,
         &["look_first"],
         "before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time",
-        SERVER_MAIN,
+        crate::wick::SOURCE,
     ),
     spot(
         Stage::Look,

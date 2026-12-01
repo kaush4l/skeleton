@@ -24,7 +24,7 @@
 //! page, and each one's summary goes to the journal as talk (counted, not
 //! written, when the journal is full). No lock is held while the machine
 //! answers: the machine is taken from the lifecycle, each job's numbers
-//! come from a look made outside it ([`crate::Wick::look_first`]), and the
+//! come from a look made outside it ([`crate::wick::Wick::look_first`]), and the
 //! monitor's usual values are copied out of its own lock first.
 //!
 //! Expert terms: runbook, read-only diagnostics, bounded report ring.
@@ -32,11 +32,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use wick_core::metric::Reading;
-use wick_router::journal::{Kind, NO_PLAN};
-use wick_router::monitoring::{self, drops, Inputs, Itself, Report};
-
-use crate::Wick;
+use wick_router::monitoring::Report;
 
 /// How many reports wickd keeps in memory for the Status page (the journal
 /// keeps every one's summary).
@@ -114,57 +110,26 @@ pub fn own_memory_kb() -> Option<u64> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// Run inside wickd: kept in memory and written to the journal. `None`
-/// when another run is going on (one at a time); within
-/// `auto_check_spacing_seconds` of the last run's end, that run's report,
-/// with nothing run and nothing written. The rule is here, so every way a
-/// check is started (the button, an agent's `check`, the monitor) meets
-/// it. Blocking: call it off the web server's thread.
-pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
-    run_with(wick, why, monitoring::report)
-}
-
 /// One turn at the auto check: given back when dropped, also when a bug in
 /// the check unwinds through it (K-38), so one panic cannot leave the check
 /// marked as running for good.
-struct Turn<'a> {
+pub struct Turn<'a> {
     reports: &'a std::sync::Mutex<Reports>,
-    report: Option<Report>,
+    /// The report to keep, once the check has made one.
+    pub report: Option<Report>,
+}
+
+impl<'a> Turn<'a> {
+    /// The turn of a check that [`Reports::begin`] let run.
+    pub fn taken(reports: &'a std::sync::Mutex<Reports>) -> Turn<'a> {
+        Turn { reports, report: None }
+    }
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.reports.lock().unwrap_or_else(|p| p.into_inner()).finish(self.report.take());
     }
-}
-
-/// [`run_in_server`] with the check itself handed in (`make`), so a test
-/// can make it fail.
-fn run_with(wick: &Wick, why: &str, make: impl FnOnce(&Inputs, &str) -> Report) -> Option<Report> {
-    let spacing = Duration::from_secs(wick.parameter(&crate::config::AUTO_CHECK_SPACING).unsigned_abs());
-    match wick.checks.lock().unwrap_or_else(|p| p.into_inner()).begin(spacing) {
-        Begin::Run => {}
-        Begin::Running => return None,
-        Begin::Recent(report) => return Some(report),
-    }
-    let mut turn = Turn { reports: &wick.checks, report: None };
-    let machine = wick.life().machine();
-    let numbers = |job: &str| {
-        wick.look_first(job);
-        wick.life().concept(job).map(|c| c.metrics()).unwrap_or_default()
-    };
-    let usual: Vec<(&str, &str, Reading)> = {
-        let monitor = wick.health.lock().unwrap_or_else(|p| p.into_inner());
-        drops::WATCHED.iter().filter_map(|w| monitor.usual(w.job, w.metric).map(|r| (w.job, w.metric, r))).collect()
-    };
-    let usual = |job: &str, id: &str| usual.iter().find(|(j, i, _)| *j == job && *i == id).map(|(_, _, r)| r.clone());
-    let itself = Itself::Inside { rss_kb: own_memory_kb(), up: wick.now() };
-    let inputs = Inputs { machine: machine.as_ref(), numbers: &numbers, usual: &usual, itself, unix: unix_now() };
-    let report = make(&inputs, why);
-    // Talk: when the journal is full a report is counted, not written.
-    let _ = wick.journal.note_as(Kind::Talk, NO_PLAN, &report.journal_line());
-    turn.report = Some(report.clone());
-    Some(report)
 }
 
 #[cfg(test)]
@@ -192,23 +157,6 @@ mod tests {
         assert_eq!(runs, 1, "one check for 200 presses");
         assert!(matches!(reports.begin(Duration::ZERO), Begin::Run), "past the spacing a check runs again");
         assert!(matches!(reports.begin(Duration::ZERO), Begin::Running), "and only one at a time");
-    }
-
-    /// K-38: a bug inside one auto check (a panic) gives the turn back, so
-    /// the next check still runs; before, every later check answered
-    /// "running" until wickd restarted.
-    #[test]
-    fn after_one_auto_check_panics_the_next_one_still_runs() {
-        let (wick, folder) = crate::handler_tests::wick("auto-check-panic");
-        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_with(&wick, "a bug", |_, _| panic!("a test bug inside the auto check"))
-        }));
-        assert!(crashed.is_err(), "the first check panicked");
-        assert!(!wick.checks.lock().unwrap_or_else(|p| p.into_inner()).is_running(), "its turn was given back");
-        let report = Report { at: "x".into(), why: "again".into(), findings: Vec::new(), took: Duration::ZERO };
-        let again = run_with(&wick, "again", |_, _| report.clone());
-        assert!(again.is_some_and(|r| r.why == "again"), "the next check ran");
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

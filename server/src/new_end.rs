@@ -37,7 +37,7 @@ use wick_router::jobs::tunnel::{self, new_end, wireguard_nm};
 use crate::guard::{Guard, Login, Visitor};
 use crate::html::{bare_page_start, escape, theme_of};
 use crate::lifecycle::Lifecycle;
-use crate::Wick;
+use crate::wick::Wick;
 
 /// Where the one-time page lives.
 const PATH: &str = "/tunnel/new-end";
@@ -128,7 +128,7 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
         let problem = match tried {
             Login::Right => None,
             Login::Wrong => {
-                crate::wrong_password_off(&wick, source, " (asked again before a new tunnel end's config was shown)").await;
+                crate::wick::wrong_password_off(&wick, source, " (asked again before a new tunnel end's config was shown)").await;
                 Some("That password is not right.".to_string())
             }
             Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
