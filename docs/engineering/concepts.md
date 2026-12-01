@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 305 options on the job pages (119 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 306 options on the job pages (119 of them
 numbers; 33 belong to a way, not to the job), 42 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -981,6 +981,7 @@ chapter says what each option does in full.
 | `refresh` | Check for new versions now | on or off | `off` | as default | basic | job | Download the newest lists of versions from Ubuntu's servers. Nothing is installed. Do this before choosing what to upgrade. |
 | `upgrade_all` | Upgrade everything listed | on or off | `off` | as default | basic | job | Install the newer version of every package in the list above. Programs being replaced may restart. |
 | `upgrade` | Packages to upgrade | list, up to 64 lines | (empty) | as default | basic | job | One package name per line, from the list above. Only packages that already have a newer version waiting can be chosen. |
+| `security_by_itself` | Security fixes install by themselves | choice: `as-found`, `on`, `off` | `as-found` | `on` | basic | job | Once a day, Ubuntu fetches the lists and installs security fixes by itself, without asking. A program being replaced may restart then. Off: only what you upgrade here is installed. |
 | `update_wickd` | Update wickd itself | on or off | `off` | as default | basic | job | Fetch the newest wickd release, check its signature against the key built into this wickd, and install it with the old one kept. Refused until releases are signed. |
 | `most_packages_per_upgrade` | Most packages in one upgrade | number, 1 to 2000 packages | `64` | as default | advanced | job | How many packages one upgrade may replace. Fewer at a time make it easier to see which one caused a problem. |
 | `most_upgradable_shown` | Most waiting packages listed | number, 10 to 5000 packages | `200` | as default | advanced | job | The page lists at most this many packages with a newer version; the rest are counted. |

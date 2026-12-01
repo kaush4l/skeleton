@@ -65,6 +65,9 @@ upgrade cannot be undone by wickd, and a program being replaced may restart.
   - `apt list --upgradable`: what is waiting;
   - `/etc/apt/apt.conf.d/20auto-upgrades`: the automatic-update switches;
   - `systemctl show -p ActiveState --value unattended-upgrades.service`;
+  - `dpkg-query --show --showformat=${db:Status-Abbrev} unattended-upgrades`:
+    whether the package that installs security fixes by itself is there
+    (`ii` means installed);
   - `systemctl show -p ActiveState --value wick-software-upgrade.service` and
     `wick-software-refresh.service`: whether an upgrade or a check started
     from this page still runs;
@@ -77,7 +80,9 @@ upgrade cannot be undone by wickd, and a program being replaced may restart.
     check off.
 - Changes: it starts `apt-get update` or `apt-get install --only-upgrade` in
   the background (see below), each saying on its command line that nothing
-  unsigned may be fetched or installed. It changes no file itself.
+  unsigned may be fetched or installed. The one file it writes is Ubuntu's
+  switch, `/etc/apt/apt.conf.d/20auto-upgrades`, when you change "Security
+  fixes install by themselves".
 - Cannot: undo an upgrade; update wickd itself (wickd is not an Ubuntu
   package).
 
@@ -97,7 +102,9 @@ done.
   package lists last changed (in UTC), and a **running** badge while an
   upgrade or a check started from this page still runs.
 - **Security fixes by themselves**: on, off, or unknown, with each
-  automatic-update switch and whether its service runs.
+  automatic-update switch and whether its service runs. When the
+  unattended-upgrades package is missing, a **needs something** badge says
+  so, with the command that installs it (`apt install unattended-upgrades`).
 - **wickd, this program**: its version, the processor it was built for, and
   whether it is a release or a development build. wickd cannot update
   itself yet: a release must be signed and checked before it is installed,
@@ -140,6 +147,23 @@ Beside them, the page shows these facts: how many packages have a newer version 
 
 None of the first three settings is stored. Each asks for one plan; after
 it, the form is empty again.
+
+### Security fixes install by themselves
+
+On: once a day Ubuntu refreshes the package lists and installs security
+fixes by itself, without asking (unattended-upgrades, run by
+`apt-daily-upgrade.timer`); a program being replaced may restart then. Off:
+only what you upgrade on this page is installed. "As the router has it"
+changes nothing. Default: as-found ("As the router has it (not read)"): the
+first start sets it to what the router already does (on, on the board), so
+the first start changes nothing; it stays "as found" only when the switch
+file could not be read. Turning it on is refused while the unattended-upgrades
+package is not installed (`apt install unattended-upgrades`; wick never
+installs it), or while dpkg cannot be asked. A change is refused while
+`20auto-upgrades` cannot be read, because the file is written whole. Stored
+in `software.json`. Expert note: `APT::Periodic::Unattended-Upgrade` (and
+`APT::Periodic::Update-Package-Lists`, which it needs) in
+`/etc/apt/apt.conf.d/20auto-upgrades`.
 
 ### Check for new versions now
 
@@ -207,6 +231,26 @@ so a file there that allows unsigned ones cannot turn the check off.
 
 Low impact: it downloads lists and installs nothing. There is nothing to
 undo. Reload the page after a minute to see what is waiting.
+
+### Security fixes install by themselves
+
+One step, "Switch on (or off) security fixes that install by themselves",
+when the wanted state differs from what the router does:
+
+```
+write /etc/apt/apt.conf.d/20auto-upgrades:
+// Written by wick-router (software). Switch it on the Software and updates page; the router's own helper refuses any other kind of line here.
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Update-Package-Lists "1";
+```
+
+Off writes `APT::Periodic::Unattended-Upgrade "0";` and keeps the lists'
+switch as it was. Every other `APT::Periodic` setting with a number in the
+old file is kept; any other line is left out, and the root helper refuses to
+write any line but these (a hook such as `DPkg::Pre-Invoke` would make root
+run a program). Nothing restarts and nothing is upgraded now: apt's daily
+timers read the file each time they run. High impact: on, programs are later
+replaced by themselves. Undo puts the old file back.
 
 ### Upgrade
 
@@ -325,6 +369,9 @@ will update itself only like this (docs/standard.md M-05, M-06):
   `APT::Periodic` switches, daily at "1") and "Where to pick updates from"
   (the security suite by default):
   https://documentation.ubuntu.com/server/how-to/software/automatic-updates/
+- dpkg-query(1), `--show` and `--showformat` with `${db:Status-Abbrev}`
+  (the two state letters, `ii` installed):
+  https://manpages.ubuntu.com/manpages/noble/man1/dpkg-query.1.html
 - Debian Policy §5.6.1 (package names) and §5.6.12 (versions: epoch,
   upstream version, revision):
   https://www.debian.org/doc/debian-policy/ch-controlfields.html

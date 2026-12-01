@@ -25,10 +25,22 @@
 //! - `/etc/apt/sources.list.d/ubuntu.sources`: the package servers, in the
 //!   deb822 format (blocks of `Key: value` lines separated by blank lines),
 //!   each with the key file that signs it (`Signed-By:`).
+//! - `dpkg-query --show --showformat=${db:Status-Abbrev} unattended-upgrades`:
+//!   whether the package that installs security fixes by itself is there.
+//!   dpkg-query(1) prints the package's state in two letters and a space
+//!   (`ii ` installed; `rc ` removed, its settings left), and exits 1 with
+//!   "no packages found matching" when dpkg has never heard of it.
+//!
+//! And one file is written, by the software job's switch: the same
+//! `20auto-upgrades`, whole, from [`auto_upgrades_text`]. Only
+//! `APT::Periodic::<name> "<number>";` lines are written (a `//` comment
+//! first), so the file can never make apt run a program (`DPkg::Pre-Invoke`)
+//! or read another file (`#include`); the root helper refuses any other
+//! line there.
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Look};
+use wick_core::{Allow, Answer, Look};
 
 /// Ubuntu's own switch file for automatic updates.
 pub const AUTO_UPGRADES: &str = "/etc/apt/apt.conf.d/20auto-upgrades";
@@ -43,6 +55,68 @@ pub const LONGEST_PACKAGE_NAME: usize = 63;
 pub const READ_UPGRADABLE: Allow = Allow::Program { program: "apt", args: &["list", "--upgradable"] };
 pub const READ_AUTO_UPGRADES: Allow = Allow::File { path: AUTO_UPGRADES };
 pub const READ_SOURCES: Allow = Allow::File { path: UBUNTU_SOURCES };
+
+/// The package that installs security fixes by itself every day.
+pub const UNATTENDED_PACKAGE: &str = "unattended-upgrades";
+
+pub const READ_UNATTENDED_PACKAGE: Allow =
+    Allow::Program { program: "dpkg-query", args: &["--show", "--showformat=${db:Status-Abbrev}", UNATTENDED_PACKAGE] };
+
+/// The switch for daily package lists (apt's periodic settings, read by
+/// `apt.systemd.daily` from `apt-daily.timer`).
+pub const LISTS_DAILY: &str = "APT::Periodic::Update-Package-Lists";
+
+/// The switch for security fixes installed by themselves
+/// (`apt-daily-upgrade.timer` runs unattended-upgrade when it is on).
+pub const SECURITY_DAILY: &str = "APT::Periodic::Unattended-Upgrade";
+
+/// The first line wick writes into [`AUTO_UPGRADES`].
+const AUTO_UPGRADES_HEADER: &str =
+    "// Written by wick-router (software). Switch it on the Software and updates page; the router's own helper refuses any other kind of line here.";
+
+/// `dpkg-query --show --showformat=${db:Status-Abbrev} unattended-upgrades`
+pub fn unattended_package() -> Look {
+    Look::command("dpkg-query", &["--show", "--showformat=${db:Status-Abbrev}", UNATTENDED_PACKAGE])
+}
+
+/// Is the package installed? `ii` is; any other state, or dpkg never
+/// having heard of it, is not; any other failure cannot tell.
+pub fn installed(answer: Option<&Answer>) -> Option<bool> {
+    match answer? {
+        Answer::Text(text) => {
+            let state = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
+            Some(state.starts_with("ii"))
+        }
+        Answer::Failed(why) if why.contains("no packages found") => Some(false),
+        _ => None,
+    }
+}
+
+/// Is this one of apt's periodic settings with a whole number, the only
+/// lines wick keeps and writes in [`AUTO_UPGRADES`]?
+pub fn is_periodic(name: &str, value: &str) -> bool {
+    let switch = name
+        .strip_prefix("APT::Periodic::")
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    switch && !value.is_empty() && value.len() <= 6 && value.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The whole `20auto-upgrades` for the switch: security fixes on means the
+/// lists are refreshed daily too (unattended-upgrade installs only what the
+/// lists offer); off keeps the lists as they were. Every other periodic
+/// setting of the old file is kept; anything else in it is left out.
+pub fn auto_upgrades_text(old: Option<&str>, on: bool) -> String {
+    let mut settings: BTreeMap<String, String> =
+        parse_settings(old.unwrap_or_default()).into_iter().filter(|(name, value)| is_periodic(name, value)).collect();
+    let lists = settings.get(LISTS_DAILY).cloned().unwrap_or_else(|| "0".into());
+    settings.insert(LISTS_DAILY.into(), if on { "1".into() } else { lists });
+    settings.insert(SECURITY_DAILY.into(), if on { "1" } else { "0" }.into());
+    let mut text = format!("{AUTO_UPGRADES_HEADER}\n");
+    for (name, value) in settings {
+        text.push_str(&format!("{name} \"{value}\";\n"));
+    }
+    text
+}
 
 /// `apt list --upgradable`
 pub fn upgradable() -> Look {
@@ -286,6 +360,27 @@ mod tests {
         assert!(sources.iter().all(|s| s.signed_by.as_deref() == Some("/usr/share/keyrings/ubuntu-archive-keyring.gpg")));
         assert!(sources[1].suites.contains("noble-security"));
         assert!(sources.iter().all(|s| !s.trusted && s.enabled));
+    }
+
+    #[test]
+    fn the_switch_file_keeps_the_other_periodic_settings_and_nothing_else() {
+        let old = "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::AutocleanInterval \"7\";\nDPkg::Pre-Invoke \"x\";\n";
+        let off = auto_upgrades_text(Some(old), false);
+        assert!(off.ends_with("APT::Periodic::AutocleanInterval \"7\";\nAPT::Periodic::Unattended-Upgrade \"0\";\nAPT::Periodic::Update-Package-Lists \"1\";\n"), "{off}");
+        assert!(!off.contains("Pre-Invoke"));
+        let on = auto_upgrades_text(None, true);
+        let read = parse_settings(&on);
+        assert!(read.get(SECURITY_DAILY).is_some_and(|v| switched_on(v)) && read.get(LISTS_DAILY).is_some_and(|v| switched_on(v)));
+        assert!(!parse_settings(&auto_upgrades_text(None, false)).get(SECURITY_DAILY).is_some_and(|v| switched_on(v)));
+    }
+
+    #[test]
+    fn the_package_is_installed_only_when_dpkg_says_ii() {
+        assert_eq!(installed(Some(&Answer::Text(fixture("dpkg-query-unattended-upgrades.txt")))), Some(true));
+        assert_eq!(installed(Some(&Answer::Text("rc \n".into()))), Some(false));
+        let never = Answer::Failed("`dpkg-query ...` failed (exit 1): dpkg-query: no packages found matching unattended-upgrades".into());
+        assert_eq!(installed(Some(&never)), Some(false));
+        assert_eq!(installed(Some(&Answer::Failed("Could not start dpkg-query".into()))), None);
     }
 
     #[test]

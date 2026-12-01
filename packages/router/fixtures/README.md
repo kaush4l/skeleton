@@ -95,6 +95,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `systemctl-activestate-unattended-upgrades.txt` | `systemctl show -p ActiveState --value unattended-upgrades.service` (software) |
 | `systemctl-activestate-inactive.txt` | `systemctl show -p ActiveState --value` for a unit that is not running (software's background upgrade and list check) |
 | `stat-apt-lists.txt` | `stat --format=%Y /var/lib/apt/lists` (software): when the package lists last changed |
+| `dpkg-query-unattended-upgrades.txt` | `dpkg-query --show --showformat=${db:Status-Abbrev} unattended-upgrades` (software, F-35): **synthetic**, written by hand from dpkg-query(1); the service runs on the board, its package state was not recorded |
 | `journalctl-json.txt` | `journalctl -o json --no-pager -n 200` (system): eight system-log entries in systemd 255's JSON form (reading the system journal needs root or the `adm` group); one carries a forged second line and a terminal escape, one a message that is not UTF-8 (a byte array), one no message |
 | `journalctl-kernel-drops.txt` | `journalctl -k -o json --no-pager -n 200` (gatekeeper, logged drops): three lines wick's `log prefix "wick-drop ..."` rules would write, in the kernel's nf_log form (Linux 6.8), and one kernel line that is not wick's; the gatekeeper has never run on the board |
 | `timedatectl-list-timezones.txt` | `timedatectl list-timezones` (system): a short excerpt (the real list has about 600 names) |
