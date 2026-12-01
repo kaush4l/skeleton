@@ -4,7 +4,8 @@
   "frame": "tabs",
   "follows": "DD-WRT",
   "words": {
-    "uplink.addressing": "WAN Connection Type",
+    "uplink.way": "WAN Connection Type (cable, PPPoE, wireless client)",
+    "uplink.addressing": "Automatic Configuration - DHCP / Static IP",
     "uplink.address": "WAN IP Address / Subnet Mask",
     "uplink.gateway": "Gateway",
     "uplink.name_servers": "Static DNS 1-3",

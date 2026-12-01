@@ -4,7 +4,8 @@
   "frame": "sidebar",
   "follows": "OpenWrt",
   "words": {
-    "uplink.addressing": "Protocol (DHCP client / Static address)",
+    "uplink.way": "Protocol (DHCP or static on the cable, PPPoE, client Wi-Fi)",
+    "uplink.addressing": "Protocol: DHCP client / Static address",
     "uplink.address": "IPv4 address / netmask",
     "uplink.gateway": "IPv4 gateway",
     "uplink.name_servers": "Use custom DNS servers",
