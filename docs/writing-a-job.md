@@ -792,7 +792,7 @@ meanwhile.
    |---|---|---|
    | `const HANDOVER: bool = true;` | the way takes part | declared as data; most ways keep the default `false` |
    | `fn stop(&self, settings, own, seen, facts) -> Vec<Step>` | the way is the old one | the steps that take this way's own work off the machine (its own files removed, the programs that read them restarted), built from what it saw, so undo puts back exactly what was there; work both ways share (a file both write) is left to the new way; empty when nothing of its own is there |
-   | `fn start(&self, old, new, own, seen, facts) -> Plan` | the way is the new one | optional: by default its usual `plan`, which compares the wanted settings with what is on the machine and so starts it from whatever the old way left; override only when it must plan as if the old way had already stopped |
+   | `fn start(&self, old, new, own, seen, facts) -> Result<Plan, Vec<Problem>>` | the way is the new one | optional: by default `Ok` of its usual `plan`, which compares the wanted settings with what is on the machine and so starts it from whatever the old way left; override only when it must plan as if the old way had already stopped, and return the reasons when what it saw cannot carry the job across (the address pool: leases it could not read). Never an empty plan for a move that cannot be made: an empty plan would only rename the way in the settings file |
 
    What the concept does (`packages/router/src/concept.rs`), so you never do it:
 
@@ -826,8 +826,13 @@ meanwhile.
    check the steps (`Step::way` on the old way's), the impact and the settings file, then apply
    and undo the plan on the simulated machine with `applier::apply` and `applier::undo`
    (`jobs/name_lookup/resolved_dot.rs`, `jobs/tunnel/wireguard_nm.rs`). Built for name lookup
-   (plain DNS and DNS over TLS) and the tunnel (WireGuard and Tailscale; Tailscale's stop is
-   empty, because it may carry the owner's own way in). A way that makes something new for
+   (plain DNS and DNS over TLS), the tunnel (WireGuard and Tailscale; Tailscale's stop is
+   empty, because it may carry the owner's own way in, and a test fails if any handover step
+   names `tailscale` or `tailscaled` with a stopping or changing word), and the address pool
+   (NetworkManager's pool and dnsmasq of its own: both stops are empty and each `start` is one
+   step that changes both sides together, run with the joining way's declaration, which names
+   both sides' files; the joining way asks the move's questions in its own look only while it
+   is not the one doing the job, `jobs/address_pool/handover.rs`). A way that makes something new for
    the owner's entries from what it read (a new tunnel end's key from fresh random bytes) fills
    it into its own settings in `Way::make`, after `Way::take` and before the checks.
 10. **Nothing running at first start.** `adopt` is then called on the first available way with

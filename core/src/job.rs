@@ -244,9 +244,18 @@ pub trait Way<J: Job>: Send + Sync + 'static {
     /// [`Way::plan`]: a plan compares the wanted settings with what is on
     /// the machine, not with `old`, so it starts the way from whatever is
     /// there. Write this only when the way must plan as if the old way had
-    /// already stopped.
-    fn start(&self, old: &J::Settings, new: &J::Settings, own: &Self::Own, seen: &J::Seen, facts: &Self::Facts) -> Plan {
-        self.plan(old, new, own, seen, facts)
+    /// already stopped. It may refuse, with the reasons, when what it saw
+    /// cannot carry the job across (the address pool: leases it could not
+    /// read); its [`Way::check`] has already passed.
+    fn start(
+        &self,
+        old: &J::Settings,
+        new: &J::Settings,
+        own: &Self::Own,
+        seen: &J::Seen,
+        facts: &Self::Facts,
+    ) -> Result<Plan, Vec<Problem>> {
+        Ok(self.plan(old, new, own, seen, facts))
     }
 }
 
@@ -404,6 +413,8 @@ pub struct WayStatus {
     pub missing: Vec<Need>,
     /// The way doing the job now.
     pub active: bool,
+    /// The way takes part in handovers ([`Way::HANDOVER`]).
+    pub hands_over: bool,
 }
 
 /// One read-only question for the machine.

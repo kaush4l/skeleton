@@ -86,8 +86,10 @@ no battery clock it is only right after the clock was set from the network.
   compares the backup's settings with the settings kept now, place by
   place (`settings.channel`: 149 kept now, 36 in the backup). A secret is
   compared too, but both values are shown as `(hidden)`. A job whose
-  settings are for another way than the one this router uses is marked
-  "cannot be planned here" (switching ways is not written yet).
+  settings are for another way than the one this router uses gets that
+  job's way choice on its form when the two ways hand the job to each other
+  (its plan is then a handover, A67); otherwise it is marked "cannot be
+  planned here".
 - **Restoring** leaves the backup's settings of every job that differs in a
   waiting room, `/etc/wick/restored/<job id>.json` (a folder readable by
   wickd's user only), and closes the opened copy. That is all: no job uses
@@ -113,9 +115,9 @@ Two ways do this job. The first that can run is used: the gpg way when
 One way does the job at a time: the one wickd found running when it
 first started (or, when none was running, the first that can run here).
 The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other), which is not written yet, so it is not
-offered; a settings file edited by hand to name the other way is
-refused, and the page says why (architecture A31).
+program, start the other, architecture A67), which this job's ways do not
+write yet, so it is not offered; a settings file edited by hand to name the
+other way is refused, and the page says why (A31).
 
 ### Sealed with a passphrase (gpg)
 

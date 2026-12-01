@@ -716,8 +716,8 @@ mod tests {
     fn the_ways_card_says_what_is_in_use_and_what_is_missing() {
         let need = Need { thing: Thing::Program("hostapd"), why: "runs the radio", install: "apt install hostapd" };
         let ways = vec![
-            WayStatus { about: WAY, missing: vec![], active: true },
-            WayStatus { about: WayAbout { id: "second", title: "Second", ..WAY }, missing: vec![need], active: false },
+            WayStatus { about: WAY, missing: vec![], active: true, hands_over: false },
+            WayStatus { about: WayAbout { id: "second", title: "Second", ..WAY }, missing: vec![need], active: false, hands_over: false },
         ];
         let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
         assert!(shown.contains("in use") && shown.contains("fast but fragile"));
@@ -728,7 +728,7 @@ mod tests {
     #[test]
     fn with_no_way_available_the_page_says_so_instead_of_breaking() {
         let need = Need { thing: Thing::Program("iw"), why: "reads the radio", install: "apt install iw" };
-        let ways = vec![WayStatus { about: WAY, missing: vec![need], active: true }];
+        let ways = vec![WayStatus { about: WAY, missing: vec![need], active: true, hands_over: false }];
         let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
         assert!(shown.contains("needs something") && !shown.contains("facts"));
     }

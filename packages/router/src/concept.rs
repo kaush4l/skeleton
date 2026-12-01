@@ -448,7 +448,8 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
             return Err(vec![Problem::general(NOT_LOOKED_BESIDE)]);
         };
         let own = self.taken(own, old, new, seen, changes)?;
-        Ok((own_value(&own), self.way.start(old, new, &own, seen, &self.facts)))
+        let plan = self.way.start(old, new, &own, seen, &self.facts)?;
+        Ok((own_value(&own), plan))
     }
 }
 
@@ -506,8 +507,9 @@ const WAY_LABEL: &str = "Way";
 // What follows names no job's types, so it is built once for every job.
 
 /// The way choice: `options` are the active way and every way it may hand
-/// the job to; the value is the active way.
-fn way_choice_field(options: Vec<Choice>, active: &str) -> Field {
+/// the job to; the value is the active way (or, for a restored backup's
+/// form, the way the backup names).
+pub(crate) fn way_choice_field(options: Vec<Choice>, active: &str) -> Field {
     let field = Field::new(
         WAY_KEY,
         WAY_LABEL,
@@ -658,6 +660,7 @@ impl<J: Job> Held for Holding<J> {
             about: w.about(),
             missing: self.missing.get(i).cloned().unwrap_or_default(),
             active: i == self.active,
+            hands_over: w.hands_over(),
         })
         .collect()
     }

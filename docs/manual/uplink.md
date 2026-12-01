@@ -87,9 +87,9 @@ Three ways do this job. The board runs the third.
 One way does the job at a time: the one wickd found running when it
 first started (or, when none was running, the first that can run here).
 The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other), which is not written yet, so it is not
-offered; a settings file edited by hand to name the other way is
-refused, and the page says why (architecture A31).
+program, start the other, architecture A67), which this job's ways do not
+write yet, so it is not offered; a settings file edited by hand to name the
+other way is refused, and the page says why (A31).
 
 ### Cable (NetworkManager Ethernet profile)
 

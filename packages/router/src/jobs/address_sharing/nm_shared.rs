@@ -15,7 +15,7 @@
 //! Linux remembers conversations. It writes nothing: **NetworkManager does
 //! this.** Any change is refused with that sentence: to choose for yourself,
 //! the wick-table way does it, which needs the home network out of shared
-//! mode first (switching ways is not written yet).
+//! mode first (a handover between these two ways is not written yet).
 
 use wick_core::{Answers, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
@@ -111,7 +111,7 @@ impl Way<AddressSharing> for NmShared {
             format!("it shares {} and nothing else, and never fixes the packet size", crate::firewall::names_text(&facts.shared))
         };
         vec![Problem::general(format!(
-            "NetworkManager does this: {now}. Its rules are its own and not wick's to change. To choose for yourself, the wick-table way does it, which needs the home network out of shared mode first (switching ways is not written yet)."
+            "NetworkManager does this: {now}. Its rules are its own and not wick's to change. To choose for yourself, the wick-table way does it, which needs the home network out of shared mode first (a handover between these two ways is not written yet)."
         ))]
     }
 

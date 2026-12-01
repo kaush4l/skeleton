@@ -678,6 +678,8 @@ struct KnownJob {
     id: &'static str,
     title: &'static str,
     ways: Vec<&'static str>,
+    /// The ways that take part in handovers, with their titles.
+    handing: Vec<(&'static str, &'static str)>,
     secret_keys: Vec<String>,
 }
 
@@ -689,6 +691,7 @@ impl Known {
                 id: concept.about().id,
                 title: concept.about().title,
                 ways: concept.ways().iter().map(|w| w.about.id).collect(),
+                handing: concept.ways().iter().filter(|w| w.hands_over).map(|w| (w.about.id, w.about.title)).collect(),
                 secret_keys: concept.fields().into_iter().filter(Field::is_secret).map(|f| f.key).collect(),
             })
             .collect();
@@ -705,6 +708,14 @@ impl Known {
 
     fn title(&self, id: &str) -> &'static str {
         self.job(id).map_or("a job", |job| job.title)
+    }
+
+    /// The two ways of job `id` that hand the job to each other, with
+    /// their titles: `None` when either takes no part in handovers.
+    fn handover(&self, id: &str, from: &str, to: &str) -> Option<[(&'static str, &'static str); 2]> {
+        let handing = &self.job(id)?.handing;
+        let find = |way: &str| handing.iter().find(|(w, _)| *w == way).copied();
+        Some([find(from)?, find(to)?])
     }
 
     fn secret_keys(&self, id: &str) -> &[String] {
@@ -1160,6 +1171,12 @@ fn plan_form(title: &str, id: &str, comparison: &Comparison) -> Node<Action> {
         nodes.push(Node::muted(
             "A secret differs. Forms never show secrets: type it to restore it, or leave it empty to keep the one in use.",
         ));
+    }
+    if let Some(way) = comparison.form.iter().find(|f| f.key == "way") {
+        nodes.push(Node::muted(format!(
+            "The backup names the way \"{}\": its plan is a handover from the way in use (the old way's work off, the new way's on, one plan).",
+            way.value
+        )));
     }
     if comparison.form.iter().any(|f| f.level == wick_core::Level::Advanced) {
         nodes.push(Node::muted("This changes a limit or a safety switch (under Advanced details), so its plan is high impact."));

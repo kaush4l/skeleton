@@ -77,8 +77,9 @@ would share it).
 - Writes: `/etc/wick/nftables/wick_nat.check` and
   `/etc/wick/nftables/wick_nat.nft`.
 
-Switching from one way to the other is not written yet (it needs a
-handover: the home network out of shared mode first, then this table).
+Switching from one way to the other needs a handover plan (A67: the home
+network out of shared mode first, then this table), which this job's ways
+do not write yet.
 
 ## What this page shows
 

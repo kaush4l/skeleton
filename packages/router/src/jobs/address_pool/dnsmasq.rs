@@ -54,6 +54,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
+use super::handover;
 use super::options::{self, DhcpOption};
 use super::{AddressPool, Fixed, Seen, Settings};
 use crate::net::{is_interface_name, Cidr};
@@ -162,6 +163,9 @@ pub struct Facts {
     pub hosts: Option<String>,
     pub running: bool,
     pub handed_over: bool,
+    /// While this way's dnsmasq does not run: the answers the handover from
+    /// NetworkManager needs ([`handover::TO_DNSMASQ`]), kept for `start`.
+    pub handover: Answers,
 }
 
 fn conf_path(interface: &str) -> String {
@@ -198,14 +202,17 @@ fn state(interface: &str) -> Look {
 impl Way<AddressPool> for Dnsmasq {
     type Own = Own;
     type Facts = Facts;
+    /// NetworkManager's pool may be handed to this way and back
+    /// ([`super::handover`]).
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, _settings: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
         let interface = own.interface();
-        vec![
+        let mut looks = vec![
             ip::addresses(),
             Look::file(&conf_path(interface)),
             Look::file(&hosts_path(interface)),
@@ -213,7 +220,11 @@ impl Way<AddressPool> for Dnsmasq {
             hostname::look(),
             state(interface),
             Look::file(&dnsmasq::no_pool(interface)),
-        ]
+        ];
+        if may_be_handed_the_pool(seen, facts) {
+            looks.extend((handover::TO_DNSMASQ.looks)("", &facts.handover));
+        }
+        looks
     }
 
     fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
@@ -255,11 +266,29 @@ impl Way<AddressPool> for Dnsmasq {
         seen.router_names = hostname::router_names(answers.text(&hostname::look()));
         facts.running = systemctl::running(answers.get(&state(interface))) == Some(true);
         facts.handed_over = matches!(answers.get(&Look::file(&dnsmasq::no_pool(interface))), Some(Answer::Text(_)));
+        if !facts.running {
+            facts.handover = handover::kept_answers(&handover::TO_DNSMASQ, answers);
+        }
         (seen, facts)
     }
 
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
         facts.running
+    }
+
+    /// The move from NetworkManager, planned from the answers its look kept:
+    /// one step, run with this way's declaration (`stop` on the other side
+    /// is empty, see [`super::handover`]).
+    fn start(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Result<Plan, Vec<Problem>> {
+        let bridge = dnsmasq::see_shared_home(&facts.handover, dnsmasq::DEFAULT_PROFILE).bridge;
+        if bridge.as_deref().is_some_and(|b| b != own.interface()) {
+            return Err(vec![Problem::general(format!(
+                "NetworkManager's home profile is on {}, and this way is set to serve {}: a handover moves the pool on the same bridge only.",
+                bridge.unwrap_or_default(),
+                own.interface()
+            ))]);
+        }
+        (handover::TO_DNSMASQ.plan)("", new, &facts.handover)
     }
 
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
@@ -319,6 +348,14 @@ impl Way<AddressPool> for Dnsmasq {
         }
         Plan::empty()
     }
+}
+
+/// May this way be handed the pool from NetworkManager? After its own
+/// first round of questions (its `see` always names the bridge) and only
+/// while its own dnsmasq does not run: then it also asks the handover's
+/// questions. While it runs, they would be asked for nothing.
+fn may_be_handed_the_pool(seen: &Seen, facts: &Facts) -> bool {
+    seen.bridge.is_some() && !facts.running
 }
 
 /// The router's address on the bridge, when NetworkManager still answers

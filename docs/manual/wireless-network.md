@@ -125,8 +125,8 @@ are called stations.
 
 Two programs can run the radio. The page shows both, which one is in use,
 and what each needs. Switching from one way to the other needs a handover
-plan (stop one program, start the other), which is not written yet, so the
-form offers no choice: the way is the one found running when wickd first
+plan (stop one program, start the other, A67), which this job's ways do not
+write yet, so the form offers no choice: the way is the one found running when wickd first
 started. Editing `"way"` in `wireless-network.json` by hand does not switch
 either: while wickd runs such a file is refused, and at start, if the other
 way is the one running, the page says so and nothing is planned until the

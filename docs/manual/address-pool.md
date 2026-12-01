@@ -65,10 +65,11 @@ Two ways do this job. The board runs the first.
 
 One way does the job at a time: the one wickd found running when it
 first started (or, when none was running, the first that can run here).
-The form offers no way choice: moving to the other way is a handover plan
-(below, "Moving the pool to the other way"), offered once wickd's handover
-seam calls it; until then a settings file edited by hand to name the other
-way is refused, and the page says why (architecture A31).
+Moving to the other way is a handover plan (below, "Moving the pool to the
+other way"): under Advanced details, **Way** offers the other way when it
+can run here (the dnsmasq way needs its unit installed), and choosing it
+plans the whole move as one high-impact plan (architecture A67, which
+amends A31).
 
 ### NetworkManager shared mode (dnsmasq)
 
@@ -208,8 +209,9 @@ WantedBy=multi-user.target
 ## Moving the pool to the other way
 
 The board runs NetworkManager's shared mode, which chooses the range and the
-lease time itself (before 1.52). To choose them, the pool moves to dnsmasq of
-its own on the same bridge. NetworkManager keeps the bridge, the name
+lease time itself (before 1.52). To choose them, choose "dnsmasq of its own"
+under Advanced details › Way, with the first and last address and the lease
+time: the pool moves to dnsmasq of its own on the same bridge. NetworkManager keeps the bridge, the name
 server, the IPv6 announcements and the internet sharing; only the lending
 of addresses moves. One high-impact step does all of it, and undo puts all
 of it back:
@@ -251,6 +253,14 @@ is not set) and accepts a device renewing a free address in its range.
 
 Every other plan that rebuilds the bridge (the Home network page's) restarts
 `wick-dnsmasq@br-wick.service` when it runs: it was bound to the old bridge.
+
+Expert note, how it is one plan: both ways take part in handovers
+(`Way::HANDOVER`). NetworkManager's way has nothing of its own to stop
+first, so the move is the joining way's start alone, one step that changes
+both sides together (never a moment with two pools on the bridge, or none),
+run and undone with the joining way's declaration, which names both sides'
+files and commands. The joining way asks the move's questions in its own
+look only while it is not the one lending addresses.
 
 To verify on the board before apply mode offers it: that the no-pool
 drop-in silences NetworkManager's dnsmasq on `br-wick` only, and that
@@ -349,6 +359,15 @@ every browser through a proxy, and option 121 (classless static routes, RFC
 CVE-2024-3661). Expert note: DHCP options (RFC 2132), written as dnsmasq's
 `dhcp-option=tag:<bridge>,option:<name>,...` and
 `dhcp-boot=tag:<bridge>,<file>,<server name>,<server address>`.
+
+### Way
+
+Which program lends the addresses: NetworkManager's own dnsmasq (shared
+mode), or a dnsmasq of its own. Choosing the other makes one handover plan
+(see "Moving the pool to the other way"): devices keep their addresses, and
+without Keep it all goes back. Offered only when the other way can run here
+(dnsmasq of its own needs its unit installed). Always high impact. Expert
+note: a handover plan between two ways of one job (architecture A67).
 
 ### Shortest lease allowed
 

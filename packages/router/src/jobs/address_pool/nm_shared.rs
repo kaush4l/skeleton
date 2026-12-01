@@ -69,6 +69,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
+use super::handover;
 use super::options::{self, DhcpOption};
 use super::{AddressPool, Fixed, OtherPool, Seen, Settings};
 use crate::net::Cidr;
@@ -192,6 +193,9 @@ pub struct Facts {
     /// The pool on the main bridge was handed to the dnsmasq way: the
     /// no-pool drop-in for it is there.
     pub handed_over: bool,
+    /// While the pool is handed over: the answers the handover back
+    /// ([`handover::TO_NM_SHARED`]) needs, kept for `start`.
+    pub handover: Answers,
 }
 
 /// Another shared home network, as this way restarts it.
@@ -260,6 +264,9 @@ pub fn networkmanager_range(home: Cidr) -> Option<(Ipv4Addr, Ipv4Addr)> {
 impl Way<AddressPool> for NmShared {
     type Own = Own;
     type Facts = Facts;
+    /// The pool may be handed to the dnsmasq way and back
+    /// ([`super::handover`]).
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -282,6 +289,11 @@ impl Way<AddressPool> for NmShared {
         }
         looks.extend(other_profiles(&facts.list, own.profile()).iter().map(|p| nmcli::profile(&p.name)));
         looks.extend(facts.others.iter().map(|o| dnsmasq::leases(&o.bridge)));
+        if facts.handed_over {
+            // The way back asks nothing this way has not asked already, but
+            // asks it its own way (the profile by the bridge it is on).
+            looks.extend((handover::TO_NM_SHARED.looks)("", &facts.handover));
+        }
         looks
     }
 
@@ -344,6 +356,9 @@ impl Way<AddressPool> for NmShared {
         }
         facts.list = answers.text(&nmcli::list()).map(nmcli::parse_list).unwrap_or_default();
         see_others(&mut seen, &mut facts, answers, profile);
+        if facts.handed_over {
+            facts.handover = handover::kept_answers(&handover::TO_NM_SHARED, answers);
+        }
         (seen, facts)
     }
 
@@ -376,11 +391,18 @@ impl Way<AddressPool> for NmShared {
             let version = facts.version.map_or("of unknown version".to_string(), |v| v.to_string());
             let range = seen.range.map(|(a, b)| format!(" ({a} to {b}, for an hour)")).unwrap_or_default();
             let says = format!(
-                "NetworkManager {version} chooses the range and the lease time itself{range}: it has no setting for them before version {POOL_FIELDS_SINCE}. Leave the range and lease empty (0) with this way, or use the dnsmasq way, which runs its own dnsmasq with the range and lease you choose."
+                "NetworkManager {version} chooses the range and the lease time itself{range}: it has no setting for them before version {POOL_FIELDS_SINCE}. Leave the range and lease empty (0) with this way, or choose the dnsmasq way under Advanced details › Way: one handover plan moves the pool to a dnsmasq of its own, with the range and lease you choose."
             );
             return vec![Problem::about("first", says)];
         }
         Vec::new()
+    }
+
+    /// The move back from the dnsmasq way, planned from the answers its look
+    /// kept: one step, run with this way's declaration (`stop` on the other
+    /// side is empty, see [`super::handover`]).
+    fn start(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Result<Plan, Vec<Problem>> {
+        (handover::TO_NM_SHARED.plan)("", new, &facts.handover)
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Plan {

@@ -32,7 +32,7 @@ use std::fmt;
 
 use serde_json::Value;
 use wick_core::plan::HIDDEN;
-use wick_core::Field;
+use wick_core::{Choice, Field};
 
 use super::archive::is_secret;
 use super::{clean, Known};
@@ -69,8 +69,8 @@ pub struct Comparison {
     /// A secret field is empty (forms never show a secret): typing it
     /// restores it, leaving it empty keeps the one in use.
     pub form: Vec<Field>,
-    /// Why these settings cannot be planned on this router (another way).
-    /// Empty: they can.
+    /// Why these settings cannot be planned on this router (another way
+    /// that does not hand over). Empty: they can.
     pub problems: Vec<String>,
 }
 
@@ -96,11 +96,18 @@ pub(crate) fn compare(id: &str, kept: Option<&Value>, restored: &Value, known: &
     let differences = differences(kept, restored, secret_keys);
     let mut comparison = Comparison { differences, ..Comparison::default() };
     let way = |file: Option<&Value>| file.and_then(|f| f.get("way")).and_then(Value::as_str).map(clean);
+    let mut handover = None;
     if let (Some(now), Some(then)) = (way(kept), way(Some(restored))) {
         if now != then {
-            comparison.problems.push(format!(
-                "The backup's settings are for the way \"{then}\", and this router does this job the \"{now}\" way. Switching ways is not written yet, so they cannot be planned here."
-            ));
+            match known.handover(id, &now, &then) {
+                // The job's own form gets the way choice: its plan is the
+                // handover the job's page would plan (A67), or the job's
+                // refusal if this router cannot run that way.
+                Some([from, to]) => handover = Some((from, to)),
+                None => comparison.problems.push(format!(
+                    "The backup's settings are for the way \"{then}\", and this router does this job the \"{now}\" way. These two ways do not hand the job to each other, so they cannot be planned here."
+                )),
+            }
         }
     }
     if !comparison.plannable() {
@@ -116,6 +123,10 @@ pub(crate) fn compare(id: &str, kept: Option<&Value>, restored: &Value, known: &
         .filter(|f| if f.is_secret() { secret_differs(&f.key) } else { kept_values.get(&f.key) != Some(&f.value) })
         .cloned()
         .collect();
+    if let Some((from, to)) = handover {
+        let options = [from, to].into_iter().map(|(id, title)| Choice::new(id, title)).collect();
+        comparison.form.insert(0, crate::concept::way_choice_field(options, to.0));
+    }
     Ok(comparison)
 }
 
@@ -286,6 +297,38 @@ mod tests {
         let hidden = secret_texts(&file, &keys());
         assert_eq!(hidden.0, ["a\"b\\c", "a\\\"b\\\\c"]);
         assert_eq!(format!("{hidden:?}"), "Hidden(2 texts)");
+    }
+
+    /// A job's default settings file, as a fresh copy of it writes it.
+    fn fresh(concept: crate::concept::Concept) -> Value {
+        serde_json::from_str(&concept.settings()).unwrap_or_default()
+    }
+
+    #[test]
+    fn restored_settings_for_a_way_the_job_hands_over_to_offer_the_handover_on_the_jobs_form() {
+        let known = super::super::Known::now();
+        let kept = fresh(crate::jobs::address_pool::concept());
+        assert_eq!(kept["way"], "nm-shared");
+        let mut restored = kept.clone();
+        restored["way"] = json!("dnsmasq");
+        restored["settings"]["first"] = json!("10.77.0.100");
+        restored["settings"]["last"] = json!("10.77.0.200");
+        let comparison = compare("address-pool", Some(&kept), &restored, &known).unwrap_or_else(|e| panic!("{e}"));
+        assert!(comparison.plannable(), "{:?}", comparison.problems);
+        let way = comparison.form.first().map(|f| (f.key.as_str(), f.value.as_str(), f.level));
+        assert_eq!(way, Some(("way", "dnsmasq", wick_core::Level::Advanced)), "the way choice comes first, set to the backup's way");
+        assert!(comparison.form.iter().any(|f| f.key == "first" && f.value == "10.77.0.100"));
+    }
+
+    #[test]
+    fn restored_settings_for_a_way_that_does_not_hand_over_still_say_why_they_cannot_be_planned() {
+        let known = super::super::Known::now();
+        let kept = fresh(crate::jobs::wireless_network::concept());
+        let mut restored = kept.clone();
+        restored["way"] = json!("nm-hotspot");
+        let comparison = compare("wireless-network", Some(&kept), &restored, &known).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!comparison.plannable() && comparison.form.is_empty());
+        assert!(comparison.problems.iter().any(|p| p.contains("do not hand the job to each other")), "{:?}", comparison.problems);
     }
 
     #[test]

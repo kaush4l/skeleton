@@ -114,7 +114,7 @@ impl Way<TrafficShaping> for HtbFqCodel {
         if !new.priorities.is_empty() {
             problems.push(Problem::about(
                 "priorities",
-                "This way has one queue, so priority rules would change nothing here; they need CAKE's classes (the kernel's sch_cake), and switching ways is not written yet.",
+                "This way has one queue, so priority rules would change nothing here; they need CAKE's classes (the kernel's sch_cake), and a handover between these two ways is not written yet.",
             ));
         }
         problems.extend(table::problems(new, facts));

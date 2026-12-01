@@ -50,6 +50,18 @@
 //! way's own setting: the profile for NetworkManager (`wick-lan` when
 //! empty), the interface for dnsmasq (`br-wick` when empty).
 //!
+//! **How the concept's handover seam calls them** (`wick_core::Way`,
+//! docs/writing-a-job.md 15.9). Both ways say `HANDOVER = true`. The
+//! joining way asks the handover's questions in its own look (dnsmasq only
+//! while its own dnsmasq does not run, NetworkManager only while its pool
+//! is handed over), keeps their answers in its facts ([`kept_answers`]),
+//! and its `start` is the handover's plan. Each way's `stop` is empty: the
+//! move is one step that changes both sides together, so there is never a
+//! moment with two pools on the bridge or none, and it runs with the
+//! joining way's declaration, which names both sides' files and commands.
+//! The leaving way's own setting is its default (`""`): the profile and
+//! bridge wick makes (A33), the only ones a handover is offered for.
+//!
 //! **To verify on the board** (NetworkManager 1.46, dnsmasq 2.90), before
 //! apply mode offers it: that `dhcp-ignore=tag:br-wick` silences
 //! NetworkManager's dnsmasq on the bridge only, and that unicast renewals
@@ -100,6 +112,25 @@ pub const TO_NM_SHARED: Handover = Handover {
 
 /// Every handover this job has.
 pub const HANDOVERS: &[Handover] = &[TO_DNSMASQ, TO_NM_SHARED];
+
+/// The answers a handover needs, kept from a way's look: each question the
+/// handover asks, round by round as it would ask them, that `answers`
+/// holds. The joining way keeps them in its facts so its `start` can plan
+/// the move from exactly what was read.
+pub fn kept_answers(handover: &Handover, answers: &Answers) -> Answers {
+    let mut kept = Answers::new();
+    for _ in 0..wick_core::LOOK_ROUNDS {
+        let wanted: Vec<Look> = (handover.looks)("", &kept).into_iter().filter(|l| !kept.has(l)).collect();
+        let found: Vec<(Look, Answer)> = wanted.into_iter().filter_map(|l| answers.get(&l).cloned().map(|a| (l, a))).collect();
+        if found.is_empty() {
+            break;
+        }
+        for (look, answer) in found {
+            kept.insert(look, answer);
+        }
+    }
+    kept
+}
 
 fn profile_or_default(own: &str) -> &str {
     if own.is_empty() {
@@ -457,6 +488,80 @@ mod tests {
         assert!(refused_commands(&nm_shared::WAY, &plan).is_empty(), "{:?}", refused_commands(&nm_shared::WAY, &plan));
         let refused = (TO_NM_SHARED.plan)("", &settings("10.77.0.100", "10.77.0.200", &[], &[]), &answers);
         assert!(refused.is_err_and(|p| p.iter().any(|p| p.says.contains("NetworkManager 1.46.0 chooses the range"))));
+    }
+
+    /// The address pool as wickd holds it on this board: probed, adopted,
+    /// and looked at (beside the active way too).
+    fn held_on(answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer, board: &Simulated) -> crate::concept::Concept {
+        let mut pool = super::super::concept();
+        pool.probe(&|thing| board.has(thing));
+        pool.adopt(answer);
+        pool.look(answer);
+        pool
+    }
+
+    fn typed(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn on_the_recorded_board_choosing_dnsmasq_is_one_handover_plan_that_sets_the_range_and_lease() {
+        let board = the_board();
+        let pool = held_on(&mut |way, look| board.look(way, look), &board);
+        assert_eq!(pool.way().map(|w| w.id), Some("nm-shared"), "the board's NetworkManager lends the addresses");
+        assert!(pool.fields().iter().any(|f| f.key == "way" && f.level == wick_core::Level::Advanced), "the way is offered");
+        let wanted = typed(&[("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("lease_seconds", "7200")]);
+        let proposal = pool.propose(&wanted);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.way().map(|w| w.id), Some("dnsmasq"));
+        assert_eq!(proposal.impact(), Impact::High);
+        let steps = &proposal.plan().steps;
+        assert_eq!(steps.len(), 1, "one step changes both sides: NetworkManager's stop is empty");
+        assert!(steps[0].way().is_none(), "it runs with the joining way's declaration");
+        assert!(steps[0].says.starts_with("New way (dnsmasq of its own): Hand the pool on br-wick"), "{}", steps[0].says);
+        let shown: Vec<String> = steps[0].commands.iter().map(Command::short).collect();
+        assert!(shown.contains(&"systemctl enable --now wick-dnsmasq@br-wick.service".to_string()), "{shown:?}");
+        assert!(steps[0].commands[0].shown().contains("dhcp-range=10.77.0.100,10.77.0.200,7200"));
+        let file = proposal.settings();
+        assert!(file.contains("\"way\": \"dnsmasq\"") && file.contains("\"interface\": \"br-wick\""), "{file}");
+    }
+
+    #[test]
+    fn a_handover_the_pool_cannot_make_is_refused_with_the_reason() {
+        let board = the_board();
+        let pool = held_on(&mut |way, look| board.look(way, look), &board);
+        let without_range = pool.propose(&typed(&[("way", "dnsmasq")]));
+        assert!(without_range.problems().iter().any(|p| p.says.contains("first and last address")), "{:?}", without_range.problems());
+        let elsewhere =
+            typed(&[("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("options", "br-guest ntp 10.78.0.1")]);
+        let refused = pool.propose(&elsewhere);
+        assert!(!refused.is_ready() && refused.plan().is_empty(), "never an empty plan that would only rename the way");
+    }
+
+    #[test]
+    fn after_the_handover_dnsmasq_runs_the_pool_and_offers_the_way_back() {
+        let board = the_board();
+        let pool = held_on(&mut |way, look| board.look(way, look), &board);
+        let wanted = typed(&[("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("lease_seconds", "7200")]);
+        let proposal = pool.propose(&wanted);
+        for command in proposal.plan().steps.iter().flat_map(|s| &s.commands) {
+            assert!(board.run(&own_way::WAY, command).is_ok(), "{}", command.short());
+        }
+        let mut answer = |way: &WayAbout, look: &Look| {
+            if look == &dnsmasq::pool_unit_state("br-wick") {
+                Answer::Text("active\n".into())
+            } else {
+                board.look(way, look)
+            }
+        };
+        let pool = held_on(&mut answer, &board);
+        assert_eq!(pool.way().map(|w| w.id), Some("dnsmasq"));
+        let back = pool.propose(&typed(&[("way", "nm-shared"), ("first", ""), ("last", ""), ("lease_seconds", "0")]));
+        assert!(back.is_ready(), "{:?}", back.problems());
+        assert_eq!(back.way().map(|w| w.id), Some("nm-shared"));
+        let shown: Vec<String> = back.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
+        assert!(shown.contains(&"systemctl disable --now wick-dnsmasq@br-wick.service".to_string()), "{shown:?}");
+        assert!(shown.contains(&"remove /etc/NetworkManager/dnsmasq-shared.d/wick-no-pool-br-wick.conf".to_string()), "{shown:?}");
     }
 
     #[test]

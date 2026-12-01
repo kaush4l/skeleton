@@ -67,7 +67,7 @@ impl Way<Usage> for LinkCounters {
         if new.count_devices {
             return vec![Problem::about(
                 "count_devices",
-                "This way counts per connection only. Counting each device needs the nft-counters way (nftables), and switching ways is not written yet.",
+                "This way counts per connection only. Counting each device needs the nft-counters way (nftables), and a handover between these two ways is not written yet.",
             )];
         }
         Vec::new()

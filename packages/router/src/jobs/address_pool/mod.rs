@@ -29,7 +29,9 @@
 //! Moving from one way to the other is a **handover** ([`handover`]): the
 //! plans that stop NetworkManager's pool on the bridge and start the
 //! dnsmasq way's unit with the fixed addresses and leases carried across,
-//! and back (architecture O6). The concept's handover seam calls them.
+//! and back (architecture A67, which closed O6 for this job). The concept's
+//! handover seam calls them through each way's `start`; the owner chooses
+//! the other way under Advanced details › Way.
 //!
 //! Expert terms: a DHCP server (DHCPv4, RFC 2131) with a dynamic range,
 //! leases with a lifetime, static leases (reservations) by MAC address, and
