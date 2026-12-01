@@ -169,6 +169,11 @@ to check on the board with the rest of O22.)
 | IPv6 (routed way) | `networks_v6` | Networks with IPv6 | lines: network names | `home` | inside networks |
 | Traffic shaping | `network_limits` | Speed cap per network | lines as rows: network, down, up | none | as the device limit |
 
+**Sections** (anchors a layout can point at; the old menus' "Networking", "VLANs" and
+"Interfaces" items land here). Home network: `networks` and `vlans` (built), new `ports` and
+one `network-<name>` card each. Gatekeeper: `zones` (built). Wireless network: `guest` (built),
+new `names`. Address pool: new `pools`. Name lookup: new `who-may-ask`. IPv6: new `networks`.
+
 **Metrics.** Home network keeps `home_networks`, `home_networks_up`, `home_vlans` and gains
 `cable_ports_joined`. Per network, as numbers named by the network (the form `set_size_<list>`
 already uses): `devices_on_<network>`, `leases_on_<network>`, `pool_full_<network>`. The
@@ -351,6 +356,11 @@ run in apply mode on any board yet (O14), so this is one test, not a migration t
 | MagicDNS on the router | `resolvectl status` (the `tailscale0` link) |
 | Only when asked (a one-time request, A79): can UDP get out, is the NAT hard, which relay is nearest | `tailscale netcheck --format=json` (it sends probes; K-03) |
 
+**Sections:** `now` (the first card: state, this router, the key's end), `devices`, `offer`
+(networks to offer, way out for others), `use` (exit node, networks others offer, name
+servers), `helper`, `connect` (connected, join). In the layouts it takes the old menus' VPN
+places beside the tunnel.
+
 **Metrics:** `anywhere_state` (a state), `anywhere_devices`, `anywhere_online`,
 `anywhere_straight`, `anywhere_through_relay`, `key_seconds_left`, `networks_offered`,
 `networks_approved`, `way_out_in_use` (a state), `anywhere_bytes_in`, `anywhere_bytes_out`.
@@ -527,6 +537,9 @@ The file checker (`programs/dnsmasq_conf.rs`, A126) learns the one line. Metric:
 | `most_pairs` | Most pairs | parameter | 8 | 1 to 32 |
 | `shouts_a_second` | Most messages passed a second | parameter | 50 | 5 to 500 |
 
+Sections: `now`, `pairs`, `kinds`. The uplink gains `relay` beside `wifi`; the address pool
+gains `relay` beside `pools`.
+
 Two ways:
 
 - `avahi` (first, because the program already runs on the board): writes
@@ -670,6 +683,10 @@ Three costs to say plainly:
 | Usage | `device_history` | Keep each device's history | toggle, advanced | off | - |
 | Usage | `device_history_months` | Months of each device's history kept | parameter | 3 | 1 to 24 |
 | `wickd.json` | `heartbeat_seconds` | Heartbeat to the service manager | server parameter | 30 | 0 (off), 10 to 300 |
+
+Sections: on Health checks, `timer`, `limits` and `tell` (parity's planned `notify`) beside
+`checks` and `how-it-has-been`; on Usage, `device-history` beside `history`; the plan's page
+gains a "step times" card. The numbers door and the heartbeat are addresses, not sections.
 
 One place to tell at first. A list of places, each with its own secret, needs rows with a
 hidden column, which no field kind has; the same gap the extra Wi-Fi names work around with
@@ -815,6 +832,12 @@ columns. Two more for the words every area shares:
 
 Two existing rows would change: "other home network" (it says each is in shared mode: also
 routed, after P-6) and "tunnel" (it lists Tailscale as a way: after P-8, WireGuard only).
+
+Three rows of parity 1.28 ("Not planned as jobs") would change with the owner's new words:
+neighbour discovery becomes the finder (with P-12's rule, which answers its reason); long-term
+monitoring becomes the numbers door and, last, the old-tools door (its reason, "another
+listener", holds for SNMP only and is why that one is last); group TV stays designed, not
+built, for the reason it gives. Row 62 of 1.29 (mesh) and row 61's WDS stay as they are.
 
 ## 7. The four lanes together
 
