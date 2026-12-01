@@ -226,3 +226,17 @@ Two `KNOWN` rows mended and deleted: `guard.rs` `gate` nesting (the token check 
 
 ST-4 (its function in `lifecycle/said.rs`, as the lifecycle builder asks), MS-7, K-40, RUN-12,
 UI-27, K-86 (the held first guard's banner), W-4's badge.
+
+## The gate, part 2's first stop
+
+`scripts/check.sh` exits 0 on `74531d2` (`dev/firmware` `e86d931`, the pages lane's part 1, merged
+in): formatting, clippy `-D warnings`, **2,124 tests** passed and none failed (wickd 482), the
+structure gate (lines written twice: 400; the server's circle row 5), the concept index and
+`docs/lifecycle.md` made again. Supply chain: NOT CHECKED (cargo-deny and cargo-audit are not
+installed). Board binary: **8,460,848 bytes** (8,430,056 at the ARCH-13 commit before the pages
+lane merged; 8,356,664 at part 1's gate). Budget 12,000,000.
+
+Also done at this stop, from the pages lane's needs 1 and 2: UI-26's rest (the password asked
+again takes the focus; the handler test asserts it) and BB-L8 in `rows_to_lines` (a list changed
+in both its box and its rows goes on as both; `pages::both_the_plain_box_and_the_rows_changed_go_on_together`,
+seen failing first), commit `74531d2`.
