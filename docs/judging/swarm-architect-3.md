@@ -46,7 +46,7 @@ change. Labels on numbers are the study's: [m] measured, [c] from the code, [p] 
 |---|---|
 | Tailscale's Serve stays inside the tailnet; only Funnel faces the internet [p: tailscale.com/kb/1312/serve] | The first record's 2.8 put "Funnel and Serve" out together. Funnel stays out. Serve becomes one way to make a mesh door (section 2.7) |
 | A share passes on no subnet routes [p: tailscale.com/kb/1084/sharing] | "Networks to offer" (the first record, 2.4) reaches the owner's own devices only. People with their own tailnet need a door on the router's own mesh address |
-| The load part says a tagged machine cannot be shared. The page says the receiver of a share cannot be a tag | P-8's node need not be owned by a user for sharing's sake. Whether a shared-in user reaches a Tailscale Service is not known (study, "What I could not find out") |
+| The receiver of a share must be a user, never a tag; a tagged machine can itself be shared, as far as the page says [p: tailscale.com/kb/1084/sharing; load 79] | P-8's node need not be owned by a user for sharing's sake. Whether a shared-in user reaches a Tailscale Service is not known (study, "What I could not find out") |
 | `RestrictNamespaces=` enforces nothing outside twelve architectures, by its manual; arm64 is not listed [p: systemd.exec(5)] | wick's own two units use it on an arm64 board. ARCH-24 |
 | A room's link is in no zone, and the gatekeeper turns away what is in no zone [c: A87] | P-4's five kinds need no sixth. Rooms are not a network of a kind; they are links that only marked conversations cross |
 | DLNA and mDNS are found by shouting on one link | The first record's finder (R4, R5) is how a room is found from home without standing on the home network. Until it exists, a streaming room needs a grant (section 2.6) |
@@ -918,7 +918,7 @@ Proposed to the planner and the lead; this record changes none of them.
 ## 13. For the lead
 
 - **A164 is not in this branch.** Both files cite it as the lead's row.
-- **Two claims in the load part to send back.** (1) "A tagged machine cannot be shared": Tailscale's sharing page says the receiver of a share cannot be a tag, and that a share shows no tags to the other side; it does not say a tagged machine cannot be shared. The study gives the page's own eight words. (2) Its 200-device total counts dnsmasq at 130 MB for 85,000 blocked names; by the space study's cost per name that is the cost of about a million. The study gives both.
+- **The two points sent back to the load part are corrected there** (who may receive a share; dnsmasq's memory at 85,000 names). The study and the load part now agree on both.
 - **Three things seen on the way that are not hosting's.** ARCH-22 (the wait after the stop signal) is in the router's machine today. ARCH-24 (`RestrictNamespaces=` on arm64) is in wick's own two units today. ARCH-23 (sessions and addresses) opens nothing today and must be closed before anything else answers on the router's name.
 - **The security department** should read sections 2.3 and 7 before RM-2 is built, and rate "install what this way needs" (ARCH-26): it is the first plan that adds a program to the machine.
 - **The stories do not wait for this record,** only for the owner's choices named in 8.3 and for the tickets each row names.
@@ -942,8 +942,8 @@ Proposed to the planner and the lead; this record changes none of them.
 **Public pages, all on 2026-12-01:** Tailscale's sharing page (twice), Services and Serve; RFC 6265, section
 8.5; systemd's manual pages exec, resource-control, service and analyze; Podman's Quadlet manual; Ubuntu
 24.04's package pages for podman, samba, samba-libs, minidlna, btrfs-progs, cryptsetup-bin, restic,
-smartmontools and systemd-container; Debian's package search for podman and systemd. One sentence of eight
-words is quoted in the study; nothing else was copied, and nothing GPL was read for its code.
+smartmontools and systemd-container; Debian's package search for podman and systemd. No sentence of a
+page is quoted in the study; nothing was copied, and nothing GPL was read for its code.
 
 **Not read, so marked where used:** whether smbd runs without root; whether the base systems package restic's
 server; NetworkManager's rule for links it should leave alone; the manual of `bridge` and of `cryptsetup`

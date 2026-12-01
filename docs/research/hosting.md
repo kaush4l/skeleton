@@ -28,7 +28,7 @@ that kind, is covered briefly in its own section. Choice H1 lets the owner corre
 
 ## Verdict
 
-1. **Routing alone is small.** A home of 20 devices takes about 30 to 60 MB, a home of 200 takes 60 to 200 MB, and Tailscale adds about 80 MB [e: load C3, sums of published figures]. The base system comes on top: 40 to 60 MB on OpenWrt, 0.5 to 1 GB on Ubuntu [e: space]. So a 1 GB router has about 820 to 950 MB left in a quiet home, and the owner's board has about 13 GB left [e: table below].
+1. **Routing alone is small.** A home of 20 devices takes about 30 to 60 MB and a home of 200 about 40 to 120 MB with a block list of 85,000 names; Tailscale adds about 80 to 120 MB [e: load C3, sums of published figures]. The base system comes on top: 40 to 60 MB on OpenWrt, 0.5 to 1 GB on Ubuntu [e: space]. So a 1 GB router has about 820 to 950 MB left in a quiet home, and the owner's board has about 13 GB left [e: table below].
 2. **The left-over is good for four things, in this order:** headroom and file cache (free), bigger caps (the roomy profile), insight into traffic, and hosting. Only hosting changes what the machine is, so only hosting needs walls.
 3. **One kind of room for everything hosted.** A room is a systemd service with its own user, its own files, its own network address and its own caps. It costs no memory of its own and no package on Ubuntu or Raspberry Pi OS [e: load B1: systemd itself applies the settings; the settings are p: load 48, 49]. Images (for services that only come as one) run in the same room made by Podman, which has no daemon and is 40.7 MB installed [p: packages.ubuntu.com/noble/podman]. Docker is not used: its daemon idles at 110 to 160 MB [p: load 53, a blog and a gist] and its published ports skip the host's firewall rules by its own maker's words [p: field 44].
 4. **The root helper holds the walls, not wickd.** The helper refuses to write a room's unit unless every wall line is in it, so a wickd that was taken over still cannot start anything outside a room, as root, or with a view of wick's own files [c: server/src/helper_content.rs `unit_problem` does this today for one kind of unit].
@@ -59,17 +59,18 @@ that kind, is covered briefly in its own section. Choice H1 lets the owner corre
 | Purpose | A home of 20 devices | A home of 200 devices | Grows with | Source |
 |---|---|---|---|---|
 | The kernel's tables: tracked connections, neighbours, queues | 1 to 3 MB | 5 to 25 MB | connections. The table holds as many entries as memory / 16384 allows, from 1,024 to 262,144, so 65,536 on a 1 GB machine; a full table of that size is about 21 MB at about 320 B an entry | [p: load 56, docs.kernel.org nf_conntrack-sysctl]; entry size [p: load 57, a 2003 figure; today's size not found]; totals [e: load C1] |
-| dnsmasq (names and addresses) | 2 to 15 MB with a small block list | 8 to 12 MB with 85,000 blocked names; 100 to 150 MB with 1,000,000 | blocked names | [e: space, 100 to 150 B a name]; [p: load 58 for its defaults] |
+| dnsmasq (names and addresses) | 2 to 15 MB with a small block list | about 9 to 13 MB with 85,000 blocked names, the small profile's most; 100 to 150 MB with 1,000,000, the roomy profile's most | blocked names | [e: load C3 and space, 100 to 150 B a name]; [p: load 58 for its defaults] |
 | hostapd (the Wi-Fi) | about 3 MB | about 3 MB | joined devices, a few KB each | [p: load 61, mailing lists of 2009 and 2015] |
 | NetworkManager, wpa_supplicant, chrony, avahi | 10 to 20 MB together | the same | little | [e: load C3; no maker's figure found] |
-| wickd and its helper | 10 to 20 MB idle; 48 MB at the worst moment (small profile), 320 MB (roomy) | the same, nearer the worst | logins, plans, connections, lists | [m: space, macOS]; budgets [p: space Q2, architect's second record 2.3] |
+| wickd and its helper | 10 to 20 MB idle; 48 MB at the worst moment (small profile), 320 MB (roomy) | 10 to 20 MB, and up to 40 MB more under a crowd | logins, plans, connections, lists | [m: space, macOS]; the crowd [e: load C3]; budgets [p: space Q2, architect's second record 2.3] |
 | Tailscale, when it runs | about 80 MB | 80 to 120 MB | other devices, traffic | [p: load 59, one blog measurement on an OpenWrt router, VmRSS 84,164 kB] |
-| **Routing in all** | **30 to 60 MB** (110 to 140 with Tailscale) | **60 to 200 MB** (150 to 320 with Tailscale) | | [e: load C3] |
+| **Routing in all** | **30 to 60 MB** (110 to 140 with Tailscale) | **40 to 120 MB** with 85,000 blocked names (120 to 240 with Tailscale) | | [e: load C3] |
 | The base system under it | 40 to 60 MB on OpenWrt; 0.5 to 1 GB on Ubuntu | the same | | [e: space] |
 
-The top of the 200-device range counts dnsmasq's block list at 130 MB [e: load C3]. By the space study's cost
-per name that is about a million names, not 85,000, so with today's default list the busy home is nearer
-110 MB [e: 25 + 13 + 3 + 20 + 48]. Both numbers are given because the two parts differ.
+The 200-device total is the small profile's: a block list of 85,000 names, and wickd with its crowd. In the
+roomy profile the list may hold up to 1,000,000 names, which costs dnsmasq 100 to 150 MB, and wickd's worst
+moment may be 320 MB [e: space]. That makes the roomy worst case of the table further down: about 640 MB with
+Tailscale [e: 25 + 150 + 3 + 320 + 20 + 120].
 
 ### Storage, by purpose (from the space study)
 
@@ -86,19 +87,21 @@ per name that is about a million names, not 85,000, so with today's default list
 
 ### What is left, per hardware class
 
-"Quiet" is a home of 20 devices with no Tailscale and wick idle. "Worst" is 200 devices, Tailscale, and wick
-at its worst moment (28 MB above idle in the small profile, 300 MB in the roomy one). Every cell is an
-estimate: memory less the base, less routing [e: rows above].
+"Quiet" is a home of 20 devices with no Tailscale and wick idle. "Worst" is a home of 200 devices with
+Tailscale, each at the top of its range. In the small profile that is about 240 MB of routing, with a block
+list of 85,000 names. In the roomy profile it is about 640 MB, with a block list of 1,000,000 names and wickd at
+its roomy worst moment. Every cell is an estimate: memory, less the base at its top, less routing [e: rows
+above].
 
 | Class | Memory | Left, quiet | Left, worst | Storage left for anything but routing |
 |---|---|---|---|---|
 | 16 MB flash, 128 MB (Archer C7 v5) | 128 MB | 8 to 58 MB | none | about 3 MB of flash [e: space] |
-| 128 MB flash, 512 MB (R7800) | 512 MB | 390 to 440 MB | about 100 MB (small profile) | about 100 MB of flash [e: space]; a USB disk if the owner adds one |
-| 256 MB+ flash, 1 GB (DL-WRX36) | 1,024 MB | 900 to 950 MB; 820 to 870 MB with Tailscale | about 620 MB (small), about 340 MB (roomy) | about 200 MB of flash [e: space]; a USB disk |
-| Raspberry Pi 4 or 5, 2 GB | 2,048 MB | 1.0 to 1.5 GB | about 0.4 GB (roomy), 0.7 GB (small) | gigabytes of card; a USB SSD; NVMe on a Pi 5 |
-| Raspberry Pi 4 or 5, 4 GB | 4,096 MB | 3.0 to 3.5 GB | about 2.4 GB | the same |
-| Raspberry Pi 5, 8 GB | 8,192 MB | 7.1 to 7.7 GB | about 6.5 GB | the same |
-| The owner's board | about 15 GB [p: the architect's second record, MS-8, from the recorded board] | about 13.9 GB | about 13.4 GB | an NVMe drive with gigabytes free |
+| 128 MB flash, 512 MB (R7800) | 512 MB | 390 to 440 MB | about 210 MB (small profile; the roomy worst case does not fit) | about 100 MB of flash [e: space]; a USB disk if the owner adds one |
+| 256 MB+ flash, 1 GB (DL-WRX36) | 1,024 MB | 900 to 950 MB; 820 to 870 MB with Tailscale | about 720 MB (small), about 330 MB (roomy) | about 200 MB of flash [e: space]; a USB disk |
+| Raspberry Pi 4 or 5, 2 GB | 2,048 MB | 1.0 to 1.5 GB | about 0.8 GB (small), 0.4 GB (roomy) | gigabytes of card; a USB SSD; NVMe on a Pi 5 |
+| Raspberry Pi 4 or 5, 4 GB | 4,096 MB | 3.0 to 3.5 GB | about 2.5 GB (roomy) | the same |
+| Raspberry Pi 5, 8 GB | 8,192 MB | 7.1 to 7.7 GB | about 6.6 GB (roomy) | the same |
+| The owner's board | about 15 GB [p: the architect's second record, MS-8, from the recorded board] | about 13.9 GB | about 13.4 GB (roomy) | an NVMe drive with gigabytes free |
 
 A Pi with 1 GB has between nothing and 0.5 GB left, because the base system takes most of it [e: space].
 
@@ -297,11 +300,10 @@ Three facts from Tailscale's own pages shape this [p: the three pages named in t
 share carries no subnet routes, so people with their own tailnet can only reach the router's own mesh address:
 they need the middle column. Tailscale's own proxy, Serve, can stand in for wick's door there: it stays inside
 the tailnet, adds a certificate, and tells the service who is asking, also for outside users who accepted a
-share. And a machine that hosts Tailscale Services has to carry a tag. The load part says a tagged machine
-cannot be shared; the sharing page does not say that. Its words are "A machine cannot be shared with a tag",
-and the reason it gives is that only users can accept a share: so it is the receiver that cannot be a tag. The
-same page says a share shows no tags to the other tailnet. Whether a person who was given a share can reach a
-Service is not on any page I read (choice H10).
+share. And a machine that hosts Tailscale Services has to carry a tag. A tagged router can still be shared, as
+far as the sharing page says: its rule is about who receives a share (a user, never a tag), and a share shows
+no tags to the other tailnet. Whether a person who was given a share can reach a Service is not on any page I
+read (choice H10).
 
 **A rule the middle column needs.** Browsers do not keep cookies apart by port [p: RFC 6265, section 8.5,
 "Weak Confidentiality", read 2026-12-01]. A hosted web service on the router's own name, on another door,
@@ -372,7 +374,7 @@ sizes are Ubuntu 24.04 arm64 package pages read on 2026-12-01, dependencies not 
 - C. A second program with its own budget. Keeps wickd small for ever; costs a second helper list, a second set of units and a door between two programs.
 
 **H6. How much memory is kept back for routing?**
-- **A.** Worked out once by the plan that turns hosting on, shown in it, and then the owner's number: what the machine uses now with no room running, plus wick's worst moment above idle, plus a full connection table, plus 64 MB; never under 256 MB. On a quiet 1 GB router the sum is about 230 MB, so 256 MB are kept and 768 MB are for rooms [e: 120 + 28 + 21 + 64]; the same router busy and with Tailscale would want about 400 MB [e: the "worst" column above]. On the board the sum is about 1.5 GB [e: 1,060 + 300 + 84 + 64].
+- **A.** Worked out once by the plan that turns hosting on, shown in it, and then the owner's number: what the machine uses now with no room running, plus wick's worst moment above idle, plus a full connection table, plus 64 MB; never under 256 MB. On a quiet 1 GB router the sum is about 230 MB, so 256 MB are kept and 768 MB are for rooms [e: 120 + 28 + 21 + 64]. The same router with 200 devices and Tailscale uses about 300 MB, so the sum would be about 410 MB [e: 60 + 240, then + 28 + 21 + 64]. Both are with the small profile's block list of 85,000 names. On the board the sum is about 1.5 GB [e: 1,060 + 300 + 84 + 64], with the block list in use when hosting is turned on; a list of 1,000,000 names would add 100 to 150 MB to it [e: space].
 - B. A fixed share: half the memory.
 - C. Fixed numbers by profile: 256 MB small, 1,024 MB roomy.
 
@@ -430,10 +432,9 @@ sizes are Ubuntu 24.04 arm64 package pages read on 2026-12-01, dependencies not 
 - **Whether today's Raspberry Pi OS kernel keeps the memory controller once it is asked for.** One 2025 report says a Pi 5 kernel lost it even with the line [p: load 41].
 - **The size of one tracked connection on a current kernel.** The only figure is from 2003 [p: load 57].
 - **Whether restic's REST server is packaged for Ubuntu and Raspberry Pi OS.** I read the page of `restic` (the client), not of the server. If it is not, the append-only target is an image or a file wick does not ship.
-- **Whether a person who was given a share can reach a Tailscale Service on the router,** and whether a tagged router can be shared. The sharing page does not say it cannot (it says the receiver cannot be a tag); the load part reads it the other way. One try with two test tailnets settles it.
+- **Whether a person who was given a share can reach a Tailscale Service on the router.** No page I read says. One try with two test tailnets settles it.
 - **Whether NetworkManager leaves alone the links wick makes for rooms.** It must be told to; whether the line that tells it works on NetworkManager 1.46 is a board check.
 - **What a room costs in start time, and what forwarding loses while a room uses every core it may.**
 - **How smbd, minidlna and Jellyfin behave with no default road** (some programs look for one at start).
 - **What home-router buyers, as against keen self-hosters, expect.** The one survey is of the keen [p: field 37].
-- The load part's 200-device total and the space study differ on dnsmasq's memory at 85,000 names (130 MB [e: load C3] against 8 to 12 MB [e: space]); I used both and said so.
 - No page I read told me to do anything, and nothing in a page was acted on.
