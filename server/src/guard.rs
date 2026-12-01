@@ -61,7 +61,10 @@
 //!   past the count. After a few wrong ones an address pauses (an IPv6
 //!   address counts as its whole /64, which one device can fill), doubling up
 //!   to the longest pause; on top, all addresses together get a few attempts
-//!   a minute. A paused address is never forgotten while it is paused, and
+//!   a minute: one bucket for addresses that guessed wrong, another for
+//!   addresses with no wrong guess, and none for an address the right
+//!   password came from before (black-box BB-2: a guesser who spends the
+//!   first bucket cannot keep the owner out, standard C-06). A paused address is never forgotten while it is paused, and
 //!   when too many addresses are being remembered a new one waits instead.
 //!   Only one Argon2 hash runs at a time, so a crowd cannot fill the memory.
 //!   The right password from another address still works once its pause or
@@ -367,7 +370,16 @@ pub enum Login {
 /// Wrong guesses, by source, for one kind of secret.
 struct Guesses {
     by_source: HashMap<IpAddr, Failures>,
+    /// Attempts this minute from addresses that already guessed wrong.
     all: Window,
+    /// Attempts this minute from addresses with no wrong guess remembered:
+    /// a bucket of their own, so a guesser who spent `all` cannot keep the
+    /// owner out from a clean address (black-box BB-2, standard C-06).
+    clean: Window,
+    /// Addresses the right secret came from, and when: held by neither
+    /// bucket (their own pause still holds). At most
+    /// [`REMEMBERED_SOURCES`]; the oldest is forgotten first.
+    known: HashMap<IpAddr, Instant>,
 }
 
 pub struct Guard {
@@ -490,7 +502,7 @@ impl Guard {
                 }
             }
         }
-        let guesses = || Mutex::new(Guesses { by_source: HashMap::new(), all: Window::new() });
+        let guesses = || Mutex::new(Guesses { by_source: HashMap::new(), all: Window::new(), clean: Window::new(), known: HashMap::new() });
         Ok(Guard {
             hosts,
             tls: false,
@@ -793,10 +805,14 @@ impl Guard {
                     return Login::Busy { seconds: RATE_WINDOW.as_secs(), tell };
                 }
             }
-            if !guesses.all.take(self.limits.attempts_per_minute) {
-                let tell = !guesses.all.told;
-                guesses.all.told = true;
-                return Login::Busy { seconds: guesses.all.seconds_left(), tell };
+            if !guesses.known.contains_key(&key) {
+                let failing = guesses.by_source.get(&key).is_some_and(|f| f.count > 0);
+                let bucket = if failing { &mut guesses.all } else { &mut guesses.clean };
+                if !bucket.take(self.limits.attempts_per_minute) {
+                    let tell = !bucket.told;
+                    bucket.told = true;
+                    return Login::Busy { seconds: bucket.seconds_left(), tell };
+                }
             }
             let failures = guesses.by_source.entry(key).or_insert(Failures { count: 0, last: Instant::now(), told: false });
             failures.count = failures.count.saturating_add(1);
@@ -809,7 +825,14 @@ impl Guard {
             hash.as_deref().is_some_and(|hash| secrets::verify(password, hash))
         };
         if right {
-            lock(&self.passwords).by_source.remove(&key);
+            let mut guesses = lock(&self.passwords);
+            guesses.by_source.remove(&key);
+            if guesses.known.len() >= REMEMBERED_SOURCES && !guesses.known.contains_key(&key) {
+                if let Some(oldest) = guesses.known.iter().min_by_key(|(_, at)| **at).map(|(k, _)| *k) {
+                    guesses.known.remove(&oldest);
+                }
+            }
+            guesses.known.insert(key, Instant::now());
             Login::Right
         } else {
             Login::Wrong
@@ -1451,6 +1474,29 @@ mod tests {
             assert_eq!(g.login([10, 77, 1, n].into(), "guess guess guess guess"), Login::Wrong);
         }
         assert!(matches!(g.login([10, 77, 2, 9].into(), "copper kettle river lamp"), Login::Busy { tell: true, .. }));
+    }
+
+    /// Black-box BB-2 (standard C-06, "without owner lockout"): a stranger
+    /// spent the one bucket for all addresses, and the owner's right
+    /// password from an address that never guessed wrong was refused.
+    #[test]
+    fn a_stranger_spending_the_shared_bucket_cannot_keep_the_owner_out() {
+        let g = guard_with(false, Limits { attempts_per_minute: 4, tries: 100, ..limits() });
+        let stranger: IpAddr = "::1".parse().unwrap_or(HERE);
+        let mut refused = 0;
+        for _ in 0..20 {
+            refused += usize::from(matches!(g.login(stranger, "guess guess guess guess"), Login::Busy { .. }));
+        }
+        assert!(refused >= 15, "the stranger is still held to the bucket: {refused} refused");
+        assert_eq!(g.login(HERE, "copper kettle river lamp"), Login::Right, "the owner from a clean address");
+
+        // Fresh addresses can spend the bucket for clean ones too; an
+        // address that logged in before is not held by either.
+        for n in 0..10u8 {
+            let _ = g.login([10, 77, 3, n].into(), "guess guess guess guess");
+        }
+        assert!(matches!(g.login([10, 77, 4, 1].into(), "copper kettle river lamp"), Login::Busy { .. }));
+        assert_eq!(g.login(HERE, "copper kettle river lamp"), Login::Right, "the owner's known address");
     }
 
     #[test]

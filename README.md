@@ -349,7 +349,7 @@ page:
 | `login_tries` | 5 | 3 to 100 | Wrong passwords from one address before a pause. |
 | `login_pause_seconds` | 60 | 10 to 3600 | First pause; doubles each time, up to the longest pause. |
 | `login_pause_most_seconds` | 3600 | 60 to 86400 | The longest login pause. |
-| `login_attempts_per_minute` | 20 | 3 to 600 | Password checks per minute from all addresses together. |
+| `login_attempts_per_minute` | 20 | 3 to 600 | Password checks per minute from all addresses that guessed wrong together, and as many again from addresses that have not; an address the right password came from is not held. |
 | `plan_lifetime_minutes` | 15 | 1 to 1440 | How long a shown plan may still be applied. |
 | `most_plans` | 32 | 4 to 256 | Shown plans kept for Apply. |
 | `mcp_calls_per_minute` | 60 | 1 to 6000 | Agent requests per minute, for the token and for each address. |

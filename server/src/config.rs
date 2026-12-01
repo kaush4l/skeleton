@@ -108,7 +108,7 @@ pub const LOGIN_PAUSE_MOST: Parameter = Parameter {
 pub const LOGIN_ATTEMPTS_ALL: Parameter = Parameter {
     key: "login_attempts_per_minute",
     label: "Login attempts per minute, from everywhere",
-    help: "How many password checks wickd does in a minute, from all addresses together. More wait for the next minute, so a crowd of addresses cannot guess faster than one.",
+    help: "How many password checks wickd does in a minute for all addresses that guessed wrong, together, and as many again for addresses that have not. More wait for the next minute, so a crowd of addresses cannot guess faster than one, and a guesser cannot keep the owner out: an address the right password came from is not held by either.",
     unit: "attempts",
     default: 20,
     min: 3,
