@@ -70,8 +70,9 @@ nftables 1.0.9, iproute2 6.1, dnsmasq, tc; no `wireguard-tools`; no `conntrack` 
 
 ### 1.0 Index
 
-28 jobs: the 22 ids the layouts list, plus 5 added from the research (`guest-network`, `ipv6`,
-`software`, `backup`, `admin-access`), and `time-server` (batch 5). The glossary's **system** row ("hostname, time/NTP, logs,
+29 jobs: the 22 ids the layouts list, plus 5 added from the research (`guest-network`, `ipv6`,
+`software`, `backup`, `admin-access`), `time-server` (batch 5) and `board` (the swarm). The
+count the code holds today is in [concepts.md](engineering/concepts.md), made from the registry. The glossary's **system** row ("hostname, time/NTP, logs,
 backup, reboot, admin") is split here: backup, updates and admin access get their own jobs
 because their impact and machinery differ (restore, updates and credentials are high-impact
 changes in the standard's definition; hostname is not). GLOSSARY.md should follow.
@@ -526,7 +527,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** refresh 30 s; write to disk every 24 h; keep 10 periods; monthly periods (nlbwmon defaults, networking §17).
 - **Impact.** Planned as low. Built: the link counters change nothing; the per-device counting table is rated high, because loading it touches the firewall's forward path and resets every count.
 - **Security.** K-01, K-02, K-04, K-05, D-10 (consent before MCP returns usage), L-05.
-- **Status.** Built: two ways, `nft-counters` (connection counters plus per-device counters in `table inet wick_usage`, joined by MAC through the neighbour table) and `link-counters` (`ip -j -s link` only). Sections now and per-device. Per-device counters count after the firewall's filter (`filter + 10`), so packets the firewall drops are not counted (NW-12). Batch 5 (2026-12-01): traffic by month per connection (row 91: `wickd usage-snapshot <months>` adds `/proc/net/dev` to `/var/lib/wick/usage/history`, usually from a nightly timetable line the page suggests; "Months of history kept", 13), the connection table (row 92: fill and limit always, the list from `/proc/net/nf_conntrack` only when the owner turns it on), and live graphs (row 96: wickd's `/graphs`, SVG, reloads itself). Round 3: the two ways hand over (the per-device counters' stop removes the counting table, undone by loading it again; their start needs "Count each device"), tested on the simulated board both ways; turning the connection list on is high impact, because it is personal data (WB3-08); the graphs' pace is a parameter, 2 to 20 s, and can be paused (UI3-09). Not built: a period that starts on a chosen day, per-application flows, consent before MCP returns per-device usage (D-10).
+- **Status.** Built: two ways, `nft-counters` (connection counters plus per-device counters in `table inet wick_usage`, joined by MAC through the neighbour table) and `link-counters` (`ip -j -s link` only). Sections now and per-device. Per-device counters count after the firewall's filter (`filter + 10`), so packets the firewall drops are not counted (NW-12). Batch 5 (2026-12-01): traffic by month per connection (row 91: `wickd usage-snapshot <months>` adds `/proc/net/dev` to `/var/lib/wick/usage/history`, usually from a nightly timetable line the page suggests; "Months of history kept", 13), the connection table (row 92: fill and limit always, the list from `/proc/net/nf_conntrack` only when the owner turns it on), and live graphs (row 96: wickd's `/graphs`, SVG, reloads itself). Round 3: the two ways hand over (the per-device counters' stop removes the counting table, undone by loading it again; their start needs "Count each device"), tested on the simulated board both ways; turning the connection list on is high impact, because it is personal data (WB3-08); the graphs' pace is a parameter, 2 to 20 s, and can be paused (UI3-09). Not built: a period that starts on a chosen day, per-application flows. Consent before an agent sees per-device usage or the device list (D-10, K-1): only tokens in `people_tokens`.
 
 ### schedules
 
@@ -1194,14 +1195,15 @@ is missing (legend); a built job may still lack a part, which its Status line an
 
 | Tier | Built | Partly built | Planned | Total |
 |---|---|---|---|---|
-| T1 | 7 | 0 | 0 | 7 |
+| T1 | 8 | 0 | 0 | 8 |
 | T2 | 15 | 0 | 0 | 15 |
 | T3 | 6 | 0 | 0 | 6 |
-| **All** | **28** | **0** | **0** | **28** |
+| **All** | **29** | **0** | **0** | **29** |
 
 Round 2 had 24 built and 3 partly built of 27; batch 5 finished the three (usage's monthly
 history, access rules' sites for one device, the guest network's own bridge, pool and Wi-Fi name)
-and added the time server. Round 3 changed no job's status.
+and added the time server. Round 3 changed no job's status. The swarm added `board` (This
+board, T1), built.
 
 **The expert checklist (3.3), the headline number.** After the round-3 fixes the integration
 counts **80 % against DD-WRT (95 rows) and 80 % against OpenWrt (102 rows)** on the same 109
@@ -1249,8 +1251,9 @@ Routing as parts of places already counted. Earlier counts (round 2: 61, 40, 13,
 11, 44; batch 5: 68, 48, 15, 20 and 144, 101, 12, 43) are in git history. The Services modules
 row was not recounted.
 
-Ways: in the code (`packages/router/src/jobs/*/mod.rs`, `concept()`), the 28 jobs have 40 built
-ways after round 3: the uplink has three (cable, Wi-Fi client, PPPoE); ten jobs have two (address
+Ways: in the code (`packages/router/src/jobs/*/mod.rs`, `concept()`), the 28 jobs had 40 built
+ways after round 3 (the swarm's `board` brought one more, `kernel-files`; today's counts, made
+from the code, are in [concepts.md](engineering/concepts.md)): the uplink has three (cable, Wi-Fi client, PPPoE); ten jobs have two (address
 pool, address sharing, backup, home network, name lookup, schedules, traffic shaping, tunnel,
 usage, wireless network; the home network's second, `nm-routed`, is new in round 3); the rest
 one. One way does a job at a time. Eight jobs hand over between their ways in one plan (the

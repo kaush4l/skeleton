@@ -164,7 +164,7 @@ pub fn probe_look(check: &Check, wait_seconds: u64) -> Look {
     match &check.target {
         Target::Ping { address, via } => iputils::ping_through(&address.to_string(), wait_seconds, via.as_deref()),
         Target::Tcp { address } => Look::Probe(Probe::Tcp { address: *address, timeout_ms }),
-        Target::Http { address, host, path } => {
+        Target::Http { address, host, path, .. } => {
             Look::Probe(Probe::Http { address: *address, host: host.clone(), path: path.clone(), timeout_ms })
         }
         Target::Dns { server, name } => Look::Probe(Probe::Dns { server: *server, name: name.clone(), timeout_ms }),
@@ -195,10 +195,18 @@ pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
             Some(ms) => Sample { at: at.into(), passed: true, ms: Some(ms), says: "the door is open".into() },
             None => failed("the answer could not be read"),
         },
-        Target::Http { .. } => {
+        Target::Http { expect, .. } => {
             let status = number(fields.first());
-            let passed = status.is_some_and(|code| (100..400).contains(&code));
-            let says = status.map_or("no status".to_string(), |code| format!("status {code}"));
+            let passed = status.is_some_and(|code| match expect {
+                Some(expected) => code == u64::from(*expected),
+                None => (200..300).contains(&code),
+            });
+            let says = match (status, expect) {
+                (None, _) => "no status".to_string(),
+                (Some(code), _) if passed => format!("status {code}"),
+                (Some(code), Some(expected)) => format!("status {code}, not the {expected} expected"),
+                (Some(code), None) => format!("status {code}, not a success (2xx)"),
+            };
             Sample { at: at.into(), passed, ms: number(fields.get(1)), says }
         }
         Target::Dns { .. } => {
@@ -310,12 +318,22 @@ mod tests {
         assert!(!sample(&far, &board.look(&WAY, &probe_look(&far, 4)), at).passed);
     }
 
+    /// NET-4: behind a captive portal every plain web request is answered
+    /// with a redirect to its sign-in page; a redirect is not "up".
     #[test]
-    fn a_web_check_passes_below_400_and_a_name_check_on_noerror() {
+    fn a_web_check_passes_on_success_or_the_answer_it_names_and_a_name_check_on_noerror() {
         let at = "x";
         let web = check("w http 1.1.1.1:80 example.com /");
-        assert!(sample(&web, &Answer::Text("301 12".into()), at).passed);
+        assert!(sample(&web, &Answer::Text("200 12".into()), at).passed);
+        let portal = sample(&web, &Answer::Text("302 10".into()), at);
+        assert!(!portal.passed, "a captive portal's redirect");
+        assert_eq!(portal.says, "status 302, not a success (2xx)");
         assert!(!sample(&web, &Answer::Text("503 12".into()), at).passed);
+        let exact = check("c http 172.217.0.0:80 connectivitycheck.gstatic.com /generate_204 expect 204");
+        assert!(sample(&exact, &Answer::Text("204 9".into()), at).passed, "the uplink's own rule");
+        assert!(!sample(&exact, &Answer::Text("200 9".into()), at).passed, "a page instead of no content: intercepted");
+        let moved = check("m http 1.1.1.1:80 example.com expect 301");
+        assert!(sample(&moved, &Answer::Text("301 9".into()), at).passed, "a site that always redirects, named");
         let dns = check("d dns 1.1.1.1 example.com");
         assert!(sample(&dns, &Answer::Text("NOERROR 1 9".into()), at).passed);
         assert!(!sample(&dns, &Answer::Text("SERVFAIL 0 9".into()), at).passed);

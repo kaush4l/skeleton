@@ -18,11 +18,18 @@
 //! | `GET /` | the status page: the layout's chosen jobs' state now, what waits for the owner, every page, the journal |
 //! | `GET /c/{job}` | a job's page (a fresh look); `?at=` names the menu item it was opened from, `?add=&line=` suggests a line for a list setting |
 //! | `POST /c/{job}` | check the settings form and make a plan, then show it; with problems, the form again as typed, each problem under its field |
-//! | `GET /plans/{plan}` | a plan: what changes (old to new), then the steps and commands |
+//! | `GET /plans/{plan}` | a plan: what changes (old to new), then the steps and commands; once applied, the state of its change ("Applied: waiting for Keep", "Kept", "Undone" and why) |
 //! | `POST /plans/{plan}/apply` | apply it (refused in observe mode); a high-impact plan asks for the password again unless the login is fresh |
 //! | `POST /plans/{plan}/approve` | the owner approves an agent's waiting plan (the password again, the same way) |
 //! | `POST /plans/{plan}/decline` | the owner turns down an agent's waiting plan: dropped and journaled, nothing runs (no password: saying no changes nothing) |
 //! | `POST /keep`, `POST /undo` | keep or undo the change in flight |
+//!
+//! Those five answer with 303 to `GET /plans/{plan}` (post, redirect, get:
+//! docs/judging UI-2), so a reload, Back, a double click or the keep
+//! timer's last-second reload reads the change again and never sends the
+//! form twice; pressing Apply on a plan already applied only shows its
+//! change. A refusal (nothing changed) is answered with 409 and the reason
+//! (BB-10). The countdown runs only on a page asked for with GET.
 //! | `GET /old/{layout}` | every old menu item wick-router does not do, with the reason |
 //! | `GET /old/{layout}/{n}` | an old menu item: a page that held several jobs (each part in order), or why it is not planned |
 //! | `GET /guide`, `GET /guide/glossary` | how to read the guide, and the glossary |
@@ -63,8 +70,8 @@ use std::time::{Duration, SystemTime};
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
-    approval_banner, changed_fields, changes_card, does_nothing_yet, handover_card, keep_banner, lifecycle_screen, message_screen,
-    overview_screen, under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
+    approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, lifecycle_screen, message_screen, overview_screen,
+    under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
 };
 use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
@@ -73,7 +80,7 @@ use wick_router::{journal, registry};
 
 use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
 use crate::html::{self, escape, theme_of, Frame};
-use crate::lifecycle::{Actor, Lifecycle, Outcome};
+use crate::lifecycle::{Actor, Lifecycle};
 use crate::{account, schedule, secrets, Wick};
 
 /// This file, for the lifecycle view.
@@ -81,8 +88,25 @@ pub const SOURCE: &str = file!();
 
 /// The guide's pages beyond the job chapters (each job's chapter is on its
 /// own page): how to read it, and the glossary. Built into the program.
-pub const GUIDE_PAGES: &[(&str, &str)] =
-    &[("how-to-read", include_str!("../../docs/manual/00-how-to-read.md")), ("glossary", include_str!("../../GLOSSARY.md"))];
+pub const GUIDE_PAGES: &[(&str, &str)] = &[
+    ("how-to-read", include_str!("../../docs/manual/00-how-to-read.md")),
+    ("glossary", include_str!("../../GLOSSARY.md")),
+    ("moving-from-dd-wrt", include_str!("../../docs/manual/moving-from-dd-wrt.md")),
+    ("course", include_str!("../../docs/learn/README.md")),
+];
+
+/// Where each guide page's text lives in the project, so its relative
+/// links can be read ([`project_links`]).
+const GUIDE_FOLDERS: &[(&str, &str)] =
+    &[("how-to-read", "docs/manual"), ("glossary", ""), ("moving-from-dd-wrt", "docs/manual"), ("course", "docs/learn")];
+
+/// The files in the project the guide serves as its own pages.
+const SERVED: &[(&str, &str)] = &[
+    ("docs/manual/00-how-to-read.md", "/guide/how-to-read"),
+    ("GLOSSARY.md", "/guide/glossary"),
+    ("docs/manual/moving-from-dd-wrt.md", "/guide/moving-from-dd-wrt"),
+    ("docs/learn/README.md", "/guide/course"),
+];
 
 /// How long after a change was undone by itself the pages still say so
 /// (to a browser that has not been told yet).
@@ -168,6 +192,13 @@ struct Asked {
     theme: Option<String>,
     undo_seen: Option<String>,
     path: String,
+    /// Asked for with GET: only such a page may run the keep countdown,
+    /// whose last second reloads the page (a reload of a form's answer
+    /// would send the form again, docs/judging UI-2).
+    by_get: bool,
+    /// The undo this page itself tells about (a change's own page), so its
+    /// banner is not drawn beside it, and this browser counts as told.
+    told_here: Option<String>,
 }
 
 impl Asked {
@@ -178,6 +209,8 @@ impl Asked {
             theme: cookie(req.headers(), "wick_theme"),
             undo_seen: cookie(req.headers(), UNDO_SEEN_COOKIE),
             path: req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/").to_string(),
+            by_get: req.method() == actix_web::http::Method::GET,
+            told_here: None,
         }
     }
 }
@@ -203,7 +236,11 @@ pub async fn show(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, curren
 
 /// Draw on a blocking thread (the banners read the lifecycle), then answer.
 async fn render(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, here: Here, body: Node<Action>) -> HttpResponse {
-    let (shared, asked, title) = (wick.clone(), Asked::of(req), title.to_string());
+    render_asked(wick, Asked::of(req), title, here, body).await
+}
+
+async fn render_asked(wick: &web::Data<Wick>, asked: Asked, title: &str, here: Here, body: Node<Action>) -> HttpResponse {
+    let (shared, title) = (wick.clone(), title.to_string());
     // The monitor's pictures, and wickd's own answer times (`steady.rs`),
     // go in once `draw` has let go of the lifecycle.
     let drawn = blocking(move || {
@@ -285,15 +322,20 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     // owner sees it. Its ways are taken now, its reads made after the
     // lifecycle is let go.
     let glance_ways = (logged_in && crate::look::Skin::of(layout).is_some()).then(|| crate::look::glance_ways(&life));
+    // The last change undone without the owner asking (the keep window ran
+    // out, an agent undid its own, wickd undid it at start), as the
+    // lifecycle's typed value (RQ-M5).
+    let last_undo = life.last_undo().filter(|u| u.cause.by_itself()).cloned();
     drop(life);
     let mut told_undo = None;
     if logged_in {
         let told = asked.undo_seen.clone().unwrap_or_default();
         let since = journal::utc_timestamp(SystemTime::now() - Duration::from_secs(UNDO_NOTICE_HOURS * 3600));
-        if let Some(undone) =
-            last_undo_by_itself(&wick.journal.recent(JOURNAL_LINES_SEARCHED)).filter(|u| u.plan != told && u.when >= since)
-        {
-            banners.push(undone_banner(title_of(&undone.job), &undone.job, &undone.when, &undone.why));
+        let news = last_undo.filter(|u| u.plan != told && u.when >= since);
+        if let Some(undone) = news.filter(|u| !kept_since(&wick.journal.recent(JOURNAL_LINES_SEARCHED), &u.when)) {
+            if asked.told_here.as_deref() != Some(undone.plan.as_str()) {
+                banners.push(undone_banner(title_of(&undone.job), &undone.job, &undone.when, &undone.cause.says()));
+            }
             told_undo = Some(undone.plan);
         }
     }
@@ -316,7 +358,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         logged_in,
         theme: &theme,
         banners,
-        countdown: flight.is_some() && logged_in,
+        countdown: flight.is_some() && logged_in && asked.by_get,
         path,
         glance,
     };
@@ -358,38 +400,76 @@ fn with_old_words(body: &mut Node<Action>, layout: &Layout) {
     });
 }
 
-/// A change undone without anyone asking, found in the journal.
-#[derive(Debug, PartialEq, Eq)]
-struct Undone {
-    plan: String,
-    job: String,
-    /// When, as the journal writes it (UTC).
-    when: String,
-    why: String,
+/// One journal line as `(when, plan, what)`, without its chain hash.
+fn journal_parts(line: &str) -> Option<(String, String, String)> {
+    let line = match line.rsplit_once(" #") {
+        Some((head, hash)) if hash.chars().all(|c| c.is_ascii_hexdigit()) => head,
+        _ => line,
+    };
+    let mut words = line.splitn(3, ' ');
+    Some((words.next()?.to_string(), words.next()?.to_string(), words.next()?.to_string()))
 }
 
-/// The newest undo the owner did not ask for (the keep window ran out, an
-/// agent undid its own change, wickd undid it at start), from the journal's
-/// lines (oldest first, as [`Lifecycle::recent`] gives them).
-fn last_undo_by_itself(lines: &[String]) -> Option<Undone> {
-    let parts = |line: &str| -> Option<(String, String, String)> {
-        let line = match line.rsplit_once(" #") {
-            Some((head, hash)) if hash.chars().all(|c| c.is_ascii_hexdigit()) => head,
-            _ => line,
-        };
-        let mut words = line.splitn(3, ' ');
-        Some((words.next()?.to_string(), words.next()?.to_string(), words.next()?.to_string()))
-    };
-    let (when, plan, what) = lines.iter().rev().filter_map(|l| parts(l)).find(|(_, plan, what)| {
-        plan.starts_with("p-") && what.starts_with("undo, because ") && !what.starts_with("undo, because the owner asked")
-    })?;
-    let job = lines
+/// The journal's words for the end of a change. They are matched here,
+/// in one place, until the lifecycle gives each ending as a typed value
+/// (research RQ-M5).
+const KEPT: &str = "kept by ";
+const UNDONE: &str = "undo, because ";
+const SAVED: &str = " saved settings for ";
+const TURNED_DOWN: &str = " turned down ";
+const FAILED: &str = "failed: ";
+const APPLIED: &str = "apply ";
+
+/// Was a change kept or saved after `when` (the journal's time)? Then the
+/// owner has moved on, and a banner about an older undo would read as if
+/// the new change was lost (research M4). Read from the journal's words
+/// until the lifecycle gives the last keep as a typed value.
+fn kept_since(lines: &[String], when: &str) -> bool {
+    lines
         .iter()
-        .filter_map(|l| parts(l))
-        .find(|(_, p, w)| *p == plan && w.starts_with("apply "))
-        .and_then(|(_, _, w)| w.split_whitespace().nth(1).map(str::to_string))?;
-    let why = what.trim_start_matches("undo, because ").to_string();
-    Some(Undone { plan, job, when, why })
+        .filter_map(|l| journal_parts(l))
+        .any(|(at, plan, what)| at.as_str() > when && plan.starts_with("p-") && (what.starts_with(KEPT) || what.contains(SAVED)))
+}
+
+/// The job a plan's apply line names: `apply wireless-network (hostapd way): ...`.
+fn applied_job(parsed: &[(String, String, String)], plan: &str) -> Option<String> {
+    parsed
+        .iter()
+        .find(|(_, p, what)| p == plan && what.starts_with(APPLIED))
+        .and_then(|(_, _, what)| what.split_whitespace().nth(1).map(str::to_string))
+}
+
+/// How a change that is no longer waiting ended, from the journal.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    Kept { job: String },
+    Undone { job: String, when: String, why: String },
+    Saved { job: String },
+    TurnedDown { says: String },
+    Failed { job: String, why: String },
+}
+
+/// How plan `plan` ended, if the journal's recent lines say. A failed
+/// apply is undone at once, so its failure is the ending, not that undo.
+fn ending_of(lines: &[String], plan: &str) -> Option<Ending> {
+    let parsed: Vec<(String, String, String)> = lines.iter().filter_map(|l| journal_parts(l)).filter(|(_, p, _)| p == plan).collect();
+    let job = applied_job(&parsed, plan).unwrap_or_default();
+    if let Some(why) = parsed.iter().find_map(|(_, _, what)| what.strip_prefix(FAILED)) {
+        return Some(Ending::Failed { job, why: why.to_string() });
+    }
+    parsed.iter().rev().find_map(|(when, _, what)| {
+        if what.starts_with(KEPT) {
+            Some(Ending::Kept { job: job.clone() })
+        } else if let Some(why) = what.strip_prefix(UNDONE) {
+            Some(Ending::Undone { job: job.clone(), when: when.clone(), why: why.to_string() })
+        } else if let Some((_, rest)) = what.split_once(SAVED) {
+            Some(Ending::Saved { job: rest.split(';').next().unwrap_or_default().to_string() })
+        } else if what.contains(TURNED_DOWN) {
+            Some(Ending::TurnedDown { says: what.clone() })
+        } else {
+            None
+        }
+    })
 }
 
 /// A message page, with a link back to the job it was about (or the
@@ -945,7 +1025,9 @@ fn named_pages(text: &str, pages: &[About]) -> Vec<About> {
 async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<String>) -> HttpResponse {
     let shared = wick.clone();
     let id = plan.into_inner();
+    let asked_id = id.clone();
     let screen = blocking(move || {
+        let id = asked_id;
         let now = shared.now();
         let mut life = shared.life();
         let screen = life.plan_screen(&id, now)?;
@@ -958,13 +1040,11 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
             None => screen,
         };
         if proposal.is_ready() {
-            let before = life.concept(&job).map(|c| c.fields()).unwrap_or_default();
-            let after = fields_after(&job, proposal.settings()).unwrap_or_else(|| before.clone());
             let answers = life.look(&job, now).unwrap_or_default();
             // The lifecycle's diff hides the job's secret settings too, old
             // and new (round-3 WB3-03), as MCP's does.
             let files = life.file_changes(&id, &answers);
-            screen = under_title(screen, changes_card(&changed_fields(&before, &after), &files));
+            screen = under_title(screen, changes_card(&life.setting_changes(&id), &files));
             let from = life.concept(&job).and_then(|c| c.way());
             if let (Some(from), Some(to)) = (from, proposal.way()) {
                 if from.id != to.id {
@@ -990,26 +1070,78 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
             let title = wick.about(&job).map(|a| format!("Plan: {}", a.title)).unwrap_or_else(|| "Plan".into());
             show(&wick, &req, &title, Some(&job), screen).await
         }
-        None => {
-            message_with(
-                &wick,
-                &req,
-                StatusCode::NOT_FOUND,
-                "No such plan",
-                "That plan was applied, replaced by a newer change, or is too old. Check the settings again.",
-            )
-            .await
-        }
+        None => change_page(&wick, &req, &id).await,
     }
 }
 
-/// The form a job would show once these settings (a plan's settings file)
-/// were kept: a fresh copy of the job, loaded with them. Only for showing
-/// what changes; nothing is saved.
-pub fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
-    let mut fresh = registry::built().into_iter().find(|c| c.about().id == job)?;
-    fresh.load(settings).ok()?;
-    Some(fresh.fields())
+/// A plan that is no longer waiting to be applied: the state of its
+/// change, read now. Apply, Keep, Undo and Turn it down answer with a
+/// redirect here (post, redirect, get: docs/judging UI-2), so a reload,
+/// Back or the keep timer's own reload reads the state again and never
+/// sends the form twice.
+async fn change_page(wick: &web::Data<Wick>, req: &HttpRequest, plan: &str) -> HttpResponse {
+    let shared = wick.clone();
+    let flight = blocking(move || shared.life().in_flight(shared.now())).await.flatten();
+    let title_of = |job: &str| wick.about(job).map_or_else(|| job.to_string(), |a| a.title.to_string());
+    let mut asked = Asked::of(req);
+    let (title, says, status, job) = match flight {
+        Some((flying, job, seconds)) if flying == plan => (
+            "Applied: waiting for Keep".to_string(),
+            format!(
+                "The change to {} is applied. Check that everything still works, then press Keep within {seconds} s. If nobody does, every step is undone and the machine goes back to how it was.",
+                title_of(&job)
+            ),
+            Status::Warning,
+            job,
+        ),
+        _ => match ending_of(&wick.journal.recent(JOURNAL_LINES_SEARCHED), plan) {
+            Some(Ending::Kept { job }) => {
+                ("Kept".to_string(), format!("The change to {} is kept: its new settings are saved.", title_of(&job)), Status::Ok, job)
+            }
+            Some(Ending::Undone { job, when, why }) => {
+                asked.told_here = Some(plan.to_string());
+                (
+                    "Undone".to_string(),
+                    format!(
+                        "The change to {} was undone at {when}, because {why}. The machine is back to how it was, and the old settings stay.",
+                        title_of(&job)
+                    ),
+                    Status::Warning,
+                    job,
+                )
+            }
+            Some(Ending::Saved { job }) => (
+                "Saved".to_string(),
+                format!("The settings of {} are saved. Nothing on the machine needed to change.", title_of(&job)),
+                Status::Ok,
+                job,
+            ),
+            Some(Ending::TurnedDown { says }) => ("Turned down".to_string(), says, Status::Ok, String::new()),
+            Some(Ending::Failed { job, why }) => (
+                "Not applied".to_string(),
+                format!("The change to {} did not run: {why}. Whatever had run was undone; the journal has the details.", title_of(&job)),
+                Status::Problem,
+                job,
+            ),
+            None => {
+                return message_with(
+                    wick,
+                    req,
+                    StatusCode::NOT_FOUND,
+                    "No such plan",
+                    "That plan was replaced by a newer change, or is too old. Check the settings again.",
+                )
+                .await;
+            }
+        },
+    };
+    let back_link = match wick.about(&job) {
+        Some(about) => Node::link(format!("Back to {}", about.title), Action::open(about.id)),
+        None => Node::link("Back to the status page", Action::open("")),
+    };
+    let body = Node::column(vec![message_screen(&title, &says, status), back_link]);
+    let here = if job.is_empty() { Here::Nowhere } else { Here::Job { job, at: None } };
+    render_asked(wick, asked, &title, here, body).await
 }
 
 async fn apply(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<String>, form: Form) -> HttpResponse {
@@ -1040,35 +1172,61 @@ enum Step {
     Undo,
 }
 
+/// What a form that changes something came to.
+enum Done {
+    /// It did something (or it had been done already): the change's own
+    /// page says what, read by GET.
+    See(String),
+    /// Refused: nothing changed. Answered with 409 (RFC 9110 15.5.10), the
+    /// page saying why.
+    Refused(String),
+}
+
+/// Has this plan left the list of plans because it was applied, kept,
+/// undone, saved or turned down (in flight, or its ending is in the
+/// journal)? Then a second press of its button only shows that.
+fn settled(life: &Lifecycle, journal: &[String], plan: &str, now: Duration) -> bool {
+    life.plan(plan).is_none() && (life.in_flight(now).is_some_and(|(flying, _, _)| flying == plan) || ending_of(journal, plan).is_some())
+}
+
 /// Apply, approve, turn down, keep or undo, for the logged-in owner. Applying or
 /// approving a high-impact plan asks for the password again unless the
 /// login (or the last confirmation) is within the re-authentication window
-/// (docs/standard.md C-12).
+/// (docs/standard.md C-12). What it did is answered with 303 to the
+/// change's own page (post, redirect, get: docs/judging UI-2); a refusal
+/// with 409 and the reason (BB-10).
 async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step) -> HttpResponse {
     let who = visitor(req);
     if !Guard::csrf_ok(&who, form) {
         return forged(wick, req).await;
     }
     // Read under the lifecycle, off the web server's thread: is the plan
-    // high impact, and which job's page do the links go back to? If that
-    // cannot be read, the password is asked again (the safer answer).
+    // high impact, was it already applied (a double click, Back), and which
+    // job's page do the links go back to? If that cannot be read, the
+    // password is asked again (the safer answer).
     let asked_plan = match &step {
         Step::Apply(plan) | Step::Approve(plan) | Step::Decline(plan) => Some(plan.clone()),
         Step::Keep | Step::Undo => None,
     };
     let shared = wick.clone();
-    let (high, back) = blocking(move || {
+    let (high, back, already) = blocking(move || {
+        let journal = shared.journal.recent(JOURNAL_LINES_SEARCHED);
+        let now = shared.now();
         let life = shared.life();
         let planned = asked_plan.as_deref().and_then(|plan| life.plan(plan));
         let high = planned.is_some_and(|p| p.proposal.impact() == Impact::High);
         let back = match (&asked_plan, planned) {
             (Some(_), planned) => planned.map(|p| p.job.clone()),
-            (None, _) => life.in_flight(shared.now()).map(|(_, job, _)| job),
+            (None, _) => life.in_flight(now).map(|(_, job, _)| job),
         };
-        (high, back)
+        let already = asked_plan.filter(|plan| settled(&life, &journal, plan, now));
+        (high, back, already)
     })
     .await
-    .unwrap_or((true, None));
+    .unwrap_or((true, None, None));
+    if let Some(plan) = already {
+        return see(&plan);
+    }
     if let (Step::Apply(_) | Step::Approve(_), Visitor::Owner { session, .. }) = (&step, &who) {
         if high && !wick.guard.fresh(session) {
             let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
@@ -1094,23 +1252,46 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
     }
     let shared = wick.clone();
     let done = blocking(move || {
+        let journal = shared.journal.recent(JOURNAL_LINES_SEARCHED);
         let now = shared.now();
         let mut life = shared.life();
-        match step {
-            Step::Apply(plan) => life.apply(&plan, Actor::Owner, now).map(outcome_says),
-            Step::Approve(plan) => life.approve(&plan, now).map(outcome_says),
-            Step::Decline(plan) => life.decline(&plan),
-            Step::Keep => life.keep(Actor::Owner, now),
-            Step::Undo => life.undo(Actor::Owner, now),
+        // Two presses at once both got past the first look: the second
+        // finds the first's change and only shows it.
+        let plan = match &step {
+            Step::Apply(plan) | Step::Approve(plan) | Step::Decline(plan) => plan.clone(),
+            Step::Keep | Step::Undo => life.in_flight(now).map(|(plan, _, _)| plan).unwrap_or_default(),
+        };
+        if matches!(step, Step::Apply(_) | Step::Approve(_) | Step::Decline(_)) && settled(&life, &journal, &plan, now) {
+            return Done::See(plan);
+        }
+        let result = match step {
+            Step::Apply(plan) => life.apply(&plan, Actor::Owner, now).map(|_| ()),
+            Step::Approve(plan) => life.approve(&plan, now).map(|_| ()),
+            Step::Decline(plan) => life.decline(&plan).map(|_| ()),
+            Step::Keep => life.keep(Actor::Owner, now).map(|_| ()),
+            Step::Undo => life.undo(Actor::Owner, now).map(|_| ()),
+        };
+        match result {
+            Ok(()) if plan.is_empty() => Done::Refused("There is no change waiting to be kept or undone.".into()),
+            Ok(()) => Done::See(plan),
+            Err(why) => Done::Refused(why),
         }
     })
     .await;
     let back = back.as_deref();
-    match done {
-        Some(Ok(says)) => message_back(wick, req, "Done", &says, Status::Ok, back).await,
-        Some(Err(why)) => message_back(wick, req, "Not done", &why, Status::Problem, back).await,
-        None => message_back(wick, req, "Not done", "wickd could not finish that request.", Status::Problem, back).await,
-    }
+    let (code, says) = match done {
+        Some(Done::See(plan)) => return see(&plan),
+        Some(Done::Refused(why)) => (StatusCode::CONFLICT, why),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, "wickd could not finish that request.".to_string()),
+    };
+    let mut response = message_back(wick, req, "Not done", &says, Status::Problem, back).await;
+    *response.status_mut() = code;
+    response
+}
+
+/// 303 to a change's own page.
+fn see(plan: &str) -> HttpResponse {
+    HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/plans/{}", html::query_value(plan)))).finish()
 }
 
 /// "Is it you?": the password again before a high-impact change runs.
@@ -1138,16 +1319,6 @@ async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, pr
         Node::Form { on_submit, fields: vec![field], submit: "Confirm and apply".into() },
     ];
     show(wick, req, "Confirm", None, Node::column(vec![Node::title("Confirm with your password"), Node::card(card)])).await
-}
-
-fn outcome_says(outcome: Outcome) -> String {
-    match outcome {
-        Outcome::Saved => "Saved. Nothing on the machine needed to change.".into(),
-        Outcome::Applied { seconds } => {
-            format!("Applied. Check that everything works, then press Keep within {seconds} s, or everything goes back.")
-        }
-        Outcome::WaitingForOwner => "This plan waits for the owner's approval.".into(),
-    }
 }
 
 /// Every old menu item this layout lists that wick-router does not do,
@@ -1332,7 +1503,7 @@ fn place_page(
 /// what is not as the program itself says it (so no count or list here can
 /// go stale, docs/judging CD3-04), and how to read the guide (UI3-12).
 async fn guide(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n");
+    let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n- [Learn networking](/guide/course): a course for anyone aged about 10 to 14, with this router as the lab.\n- [Moving from DD-WRT](/guide/moving-from-dd-wrt): what comes across from a DD-WRT router, and what is not built yet.\n");
     for layout in wick.layouts.iter().filter(|l| l.follows.is_some() && l.not_planned_count() > 0) {
         let product = layout.follows.clone().unwrap_or_default();
         index.push_str(&format!("- [{product} menu items wick-router does not do, and why](/old/{})\n", layout.id));
@@ -1396,6 +1567,59 @@ fn built_now(pages: &[About], not_here: &[(String, String)]) -> String {
     text
 }
 
+/// A guide page's text with its relative links read (docs/board P-L1,
+/// K-9): a link to a file the guide serves goes to that page; a link to
+/// any other file of the project is written as text naming the file, as
+/// the program does not serve it. Links to https, a path here or a part
+/// of the page stay as they are. `folder` is where the text lives.
+fn project_links(text: &str, folder: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let found = after.find("](").and_then(|close| {
+            let label = &after[..close];
+            let tail = &after[close + 2..];
+            let end = tail.find(')')?;
+            (!label.contains(['[', '\n'])).then(|| (label, &tail[..end], &tail[end + 1..]))
+        });
+        let Some((label, target, next)) = found else {
+            out.push_str(&rest[..=open]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&project_link(label, target, folder));
+        rest = next;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One link of [`project_links`].
+fn project_link(label: &str, target: &str, folder: &str) -> String {
+    if target.starts_with(['/', '#']) || target.contains(':') {
+        return format!("[{label}]({target})");
+    }
+    let file = target.split('#').next().unwrap_or_default();
+    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    for part in file.split('/') {
+        match part {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            name => parts.push(name),
+        }
+    }
+    let path = parts.join("/");
+    match SERVED.iter().find(|(served, _)| *served == path) {
+        // The page's links take plain words: code marks would show as text.
+        Some((_, page)) => format!("[{}]({page})", label.replace('`', "")),
+        None => format!("{label} (in the project: `{path}`)"),
+    }
+}
+
 async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
     let name = page.into_inner();
     // A job's chapter on a page of its own (`/guide/<job>`), the same text
@@ -1414,12 +1638,19 @@ async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<Str
     let Some((_, text)) = GUIDE_PAGES.iter().find(|(n, _)| *n == name) else {
         return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such page in the guide.").await;
     };
-    let (title, heading) = if name == "glossary" {
-        ("Glossary", "The words, plain first and expert beside")
-    } else {
-        ("How to read this guide", "How each chapter is laid out, and the words it uses")
+    let (title, heading) = match name.as_str() {
+        "glossary" => ("Glossary", "The words, plain first and expert beside"),
+        "moving-from-dd-wrt" => ("Moving from DD-WRT", "What you can do now, in order, and what is not built yet"),
+        "course" => ("Learn networking", "The course: its lessons, in order"),
+        _ => ("How to read this guide", "How each chapter is laid out, and the words it uses"),
     };
-    let body = Node::column(vec![Node::title(title), Node::card(vec![Node::heading(heading), Node::Markdown { text: text.to_string() }])]);
+    let folder = GUIDE_FOLDERS.iter().find(|(n, _)| *n == name).map_or("", |(_, f)| *f);
+    let mut card = vec![Node::heading(heading)];
+    if name == "course" {
+        card.push(Node::muted("The lessons are files in the project, in the folder docs/learn: they are not built into the router, to keep it small, so each is named below by its file. Open them in the project, or where the project is published."));
+    }
+    card.push(Node::Markdown { text: project_links(text, folder) });
+    let body = Node::column(vec![Node::title(title), Node::card(card)]);
     render(&wick, &req, title, Here::Nowhere, body).await
 }
 
@@ -1437,20 +1668,74 @@ async fn lifecycle(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     }
 }
 
-async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    if matches!(visitor(&req), Visitor::Owner { .. }) {
-        return HttpResponse::SeeOther().insert_header((header::LOCATION, "/")).finish();
+/// The query word that carries the page asked for to the login page (the
+/// guard adds it), and back from the form.
+const NEXT: &str = "next";
+
+/// The query word the logout answer adds, so the login page says so.
+const LOGGED_OUT: &str = "out";
+
+/// How many spent login-form tokens are remembered (docs/board BB-8): a
+/// copy of a form that already logged someone in is refused. A token lives
+/// only as long as its browser's session cookie, so the newest are enough.
+const SPENT_LOGIN_TOKENS: usize = 256;
+
+/// Login-form tokens that logged someone in.
+static SPENT: std::sync::Mutex<std::collections::VecDeque<String>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Spend a login-form token: false if it was spent before.
+fn spend_login_token(token: &str) -> bool {
+    let mut spent = SPENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if spent.iter().any(|t| secrets::same(t.as_bytes(), token.as_bytes())) {
+        return false;
     }
-    login_form(&wick, theme_of(&req).as_deref(), None)
+    if spent.len() >= SPENT_LOGIN_TOKENS {
+        spent.pop_front();
+    }
+    spent.push_back(token.to_string());
+    true
 }
 
-fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>) -> HttpResponse {
+/// Where a good login goes: the page asked for, only when it is one of
+/// wickd's own paths (one leading `/`, no scheme, no host, plain
+/// characters), never the login page itself; else the status page
+/// (docs/board UI-11).
+fn after_login(next: &str) -> String {
+    let (path, query) = next.split_once('?').unwrap_or((next, ""));
+    let plain_path = path.starts_with('/')
+        && !path.starts_with("//")
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c))
+        && !matches!(path, "/login" | "/logout");
+    let plain_query = query.chars().all(|c| c.is_ascii_alphanumeric() || "=&-_.%".contains(c));
+    if plain_path && plain_query && next.len() <= LONGEST_NEXT {
+        next.to_string()
+    } else {
+        "/".to_string()
+    }
+}
+
+/// The longest page address a login goes back to.
+const LONGEST_NEXT: usize = 200;
+
+async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
+    let next = after_login(&asked(&req, NEXT).unwrap_or_default());
+    if matches!(visitor(&req), Visitor::Owner { .. }) {
+        return HttpResponse::SeeOther().insert_header((header::LOCATION, next)).finish();
+    }
+    let note = asked(&req, LOGGED_OUT).map(|_| "You are logged out.");
+    login_form(&wick, theme_of(&req).as_deref(), None, note, &next)
+}
+
+fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Option<&str>, next: &str) -> HttpResponse {
     let Ok(token) = secrets::token() else { return HttpResponse::InternalServerError().body("wickd could not make a security token.") };
     let mut body = crate::html::bare_page_start("Log in", theme, "");
     body.push_str("<div class=\"frame simple login\"><main><section class=\"card\"><span class=\"mark\" aria-hidden=\"true\"></span><h1>wick-router</h1>");
     if !wick.guard.has_password() {
         body.push_str("<p>No admin password is set, so nobody can log in yet. On the router, run <code>wickd password</code>, then start wickd again.</p>");
     } else {
+        if let Some(note) = note {
+            body.push_str(&format!("<p role=\"status\"><span class=\"badge ok\">logged out</span> {}</p>", escape(note)));
+        }
         let tied = if problem.is_some() { " aria-describedby=\"login-problem\" aria-invalid=\"true\"" } else { "" };
         if let Some(problem) = problem {
             body.push_str(&format!(
@@ -1458,7 +1743,7 @@ fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>) -> HttpRe
                 escape(problem)
             ));
         }
-        body.push_str(&format!("<form method=\"post\" action=\"/login\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><div class=\"field\"><label for=\"password\">Password</label><input type=\"password\" id=\"password\" name=\"password\" autocomplete=\"current-password\" required maxlength=\"256\"{tied}></div><button class=\"primary\" type=\"submit\">Log in</button></form>"));
+        body.push_str(&format!("<form method=\"post\" action=\"/login\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"{NEXT}\" value=\"{}\"><div class=\"field\"><label for=\"password\">Password</label><input type=\"password\" id=\"password\" name=\"password\" autocomplete=\"current-password\" required maxlength=\"256\"{tied}></div><button class=\"primary\" type=\"submit\">Log in</button></form>", escape(next)));
     }
     body.push_str("</section></main></div></body></html>");
     HttpResponse::Ok()
@@ -1471,8 +1756,11 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let source = req.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
     let sent = form.iter().rev().find(|(k, _)| k == "csrf").map(|(_, v)| v.clone()).unwrap_or_default();
     let expected = cookie(req.headers(), LOGIN_COOKIE).unwrap_or_default();
+    let next = after_login(&form.iter().rev().find(|(k, _)| k == NEXT).map(|(_, v)| v.clone()).unwrap_or_default());
+    let theme = theme_of(&req);
+    let form_again = |problem: &str| login_form(&wick, theme.as_deref(), Some(problem), None, &next);
     if expected.is_empty() || !secrets::same(expected.as_bytes(), sent.as_bytes()) {
-        return login_form(&wick, theme_of(&req).as_deref(), Some("The login form had expired. Try again."));
+        return form_again("The login form had expired. Try again.");
     }
     let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
     let shared = wick.clone();
@@ -1481,7 +1769,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         Login::Right => {}
         Login::Wrong => {
             crate::wrong_password_off(&wick, source, "").await;
-            return login_form(&wick, theme_of(&req).as_deref(), Some("That password is not right."));
+            return form_again("That password is not right.");
         }
         Login::Paused { seconds, tell } => {
             if tell {
@@ -1491,11 +1779,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
                 )
                 .await;
             }
-            return login_form(
-                &wick,
-                theme_of(&req).as_deref(),
-                Some(&format!("Too many wrong passwords from this address. Try again in {seconds} s.")),
-            );
+            return form_again(&format!("Too many wrong passwords from this address. Try again in {seconds} s."));
         }
         Login::Busy { seconds, tell } => {
             if tell {
@@ -1505,19 +1789,18 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
                 )
                 .await;
             }
-            return login_form(
-                &wick,
-                theme_of(&req).as_deref(),
-                Some(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s.")),
-            );
+            return form_again(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s."));
         }
     }
+    if !spend_login_token(&sent) {
+        return form_again("The login form had expired. Try again.");
+    }
     let Ok(session) = wick.guard.start_session(source) else {
-        return login_form(&wick, theme_of(&req).as_deref(), Some("wickd could not start a session."));
+        return form_again("wickd could not start a session.");
     };
     crate::note_off(&wick, format!("the owner logged in from {source}")).await;
     HttpResponse::SeeOther()
-        .insert_header((header::LOCATION, "/"))
+        .insert_header((header::LOCATION, next.as_str()))
         .append_header((header::SET_COOKIE, set_cookie(SESSION_COOKIE, &session, "/")))
         .append_header((header::SET_COOKIE, clear_cookie(LOGIN_COOKIE, "/login")))
         .finish()
@@ -1532,7 +1815,7 @@ async fn logout(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
         wick.guard.end_session(session);
     }
     HttpResponse::SeeOther()
-        .insert_header((header::LOCATION, "/login"))
+        .insert_header((header::LOCATION, format!("/login?{LOGGED_OUT}=1")))
         .append_header((header::SET_COOKIE, clear_cookie(SESSION_COOKIE, "/")))
         .finish()
 }
@@ -1804,10 +2087,7 @@ mod tests {
         let mut t = start("changes");
         let typed = vec![("channel".to_string(), "36".to_string())];
         let plan = t.life.propose("wireless-network", &typed, Actor::Owner, Duration::ZERO).unwrap_or_default();
-        let proposal = t.life.plan(&plan).map(|p| p.proposal.clone()).unwrap_or_else(|| unreachable!());
-        let before = t.life.concept("wireless-network").map(|c| c.fields()).unwrap_or_default();
-        let after = fields_after("wireless-network", proposal.settings()).unwrap_or_default();
-        let changed = changed_fields(&before, &after);
+        let changed = t.life.setting_changes(&plan);
         assert_eq!(changed.len(), 1, "{changed:?}");
         assert_eq!(
             (changed[0].label.as_str(), changed[0].before.as_str(), changed[0].after.as_str()),
@@ -1832,23 +2112,43 @@ mod tests {
     }
 
     #[test]
-    fn an_undo_by_the_timer_is_found_in_the_journal_and_the_owners_own_undo_is_not() {
-        let lines = vec![
-            "2026-12-01T05:11:18Z p-aa apply wireless-network (hostapd way): 1 step #00".to_string(),
-            "2026-12-01T05:12:48Z p-aa undo, because nobody pressed Keep within 90 seconds #01".to_string(),
-            "2026-12-01T05:20:00Z p-bb apply devices (neighbours way): 1 step #02".to_string(),
-            "2026-12-01T05:20:10Z p-bb undo, because the owner asked to undo it #03".to_string(),
-        ];
-        let found = last_undo_by_itself(&lines);
-        assert_eq!(
-            found,
-            Some(Undone {
-                plan: "p-aa".into(),
-                job: "wireless-network".into(),
-                when: "2026-12-01T05:12:48Z".into(),
-                why: "nobody pressed Keep within 90 seconds".into()
-            })
-        );
+    fn the_undone_banner_goes_once_a_later_change_was_kept_or_saved() {
+        let undone_at = "2026-12-01T05:12:48Z";
+        let with = |line: &str| vec![line.to_string()];
+        assert!(!kept_since(&with("2026-12-01T05:13:00Z p-bb apply system (hostname way): 1 step #02"), undone_at), "applied only");
+        assert!(!kept_since(&with("2026-12-01T05:10:00Z p-bb kept by the owner #03"), undone_at), "kept before it");
+        assert!(kept_since(&with("2026-12-01T05:14:00Z p-bb kept by the owner #03"), undone_at), "kept after it");
+        let saved = "2026-12-01T05:14:00Z p-cc the owner saved settings for system; nothing on the machine changed #04";
+        assert!(kept_since(&with(saved), undone_at), "saved after it");
+    }
+
+    #[test]
+    fn a_changes_own_page_reads_how_it_ended_from_the_journal() {
+        let lines: Vec<String> = [
+            "2026-12-01T05:11:18Z p-aa apply wireless-network (hostapd way): 1 step #00",
+            "2026-12-01T05:11:19Z p-aa applied; waiting for keep #01",
+            "2026-12-01T05:12:48Z p-aa undo, because nobody pressed Keep within 90 seconds #02",
+            "2026-12-01T05:20:00Z p-bb apply devices (neighbours way): 1 step #03",
+            "2026-12-01T05:20:05Z p-bb kept by the owner #04",
+            "2026-12-01T05:21:00Z p-cc the owner saved settings for time-server; nothing on the machine changed #05",
+            "2026-12-01T05:22:00Z p-dd The owner turned down the agent \"desk\"'s plan to change system. Nothing ran. #06",
+            "2026-12-01T05:23:00Z p-ee apply system (hostname way): 1 step #07",
+            "2026-12-01T05:23:01Z p-ee failed: Step 1 (name) failed: no #08",
+            "2026-12-01T05:23:01Z p-ee undo, because a step failed #09",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        let undone = Ending::Undone {
+            job: "wireless-network".into(),
+            when: "2026-12-01T05:12:48Z".into(),
+            why: "nobody pressed Keep within 90 seconds".into(),
+        };
+        assert_eq!(ending_of(&lines, "p-aa"), Some(undone));
+        assert_eq!(ending_of(&lines, "p-bb"), Some(Ending::Kept { job: "devices".into() }));
+        assert_eq!(ending_of(&lines, "p-cc"), Some(Ending::Saved { job: "time-server".into() }));
+        assert!(matches!(ending_of(&lines, "p-dd"), Some(Ending::TurnedDown { .. })));
+        assert_eq!(ending_of(&lines, "p-ee"), Some(Ending::Failed { job: "system".into(), why: "Step 1 (name) failed: no".into() }));
+        assert_eq!(ending_of(&lines, "p-ff"), None, "a plan the journal does not know");
     }
 
     #[test]

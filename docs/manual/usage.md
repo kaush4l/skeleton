@@ -117,8 +117,8 @@ only, never per device.
 - **Each connection, since it came up**: received and sent, the uplink
   marked, bridge ports shown with their bridge, and a link to **live
   speed** (row 96): wickd's own page `/graphs` draws each connection's
-  speed received and sent over the last three minutes as a picture (SVG),
-  busiest first, and reloads itself every 3 seconds (`<meta
+  speed received and sent over the last minutes as a picture (SVG),
+  busiest first, and reloads itself every 10 seconds (`<meta
   http-equiv="refresh">`, no script). Each reload reads `ip -j -s link`
   once; speed is the difference in bytes x 8 / the seconds between two
   readings. wickd keeps the last 60 readings in memory only while someone
@@ -137,9 +137,24 @@ only, never per device.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: each connection's bytes received and sent since it came up, each device's bytes when counting is on, and how full the connection table is.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `uplink_received` | Received through the uplink | WAN rx bytes (since the link came up) | bytes |
+| `uplink_sent` | Sent through the uplink | WAN tx bytes (since the link came up) | bytes |
+| `devices_counted` | Devices counted | hosts in the per-device counter table | a state, in words |
+| `most_by_one_device` | Most used by one device | largest per-host byte count (in and out) | a state, in words |
+| `conversations` | Conversations now | conntrack entries | count |
+| `conversation_table_full` | How full the conversation table is | conntrack entries over nf_conntrack_max | a share, in tenths of a percent |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: each connection's bytes received and sent since it came up, each device's bytes when counting is on, and how full the connection table is.
 
 ## Settings
 
@@ -237,8 +252,9 @@ declaration. Showing or hiding the connection list runs nothing.
 
 - Per-device usage is personal data (K-01, K-02): kept only in the kernel's
   memory, never written to disk by wick, no per-device history. An agent
-  reading this page through MCP sees it too; asking the owner's consent
-  first is not built yet (D-10).
+  sees this page (through MCP or the API) only with a token you let see who
+  is at home when you made it (`people_tokens` in `wickd.json`); any other
+  token is refused, and every such read is written in the journal (D-10).
 - The monthly history is per connection, never per device, and owner-only
   on disk. The connection list is off until you turn it on, and never
   written down.

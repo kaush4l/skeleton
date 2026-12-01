@@ -28,19 +28,36 @@ by its hardware address.
 ## How it really works
 
 This is a DNS sinkhole. The router's name server (dnsmasq, see Name lookup)
-reads one more hosts file in wick's shared folder,
-`/etc/wick/dnsmasq/hosts.d/blocklist`, and answers each name in it with the
-unspecified addresses: `0.0.0.0` for IPv4 and `::` for IPv6. Both are
-needed, or a device would reach the tracker over IPv6. `0.0.0.0` rather than
+reads two more hosts files in wick's shared folder,
+`/etc/wick/dnsmasq/hosts.d/blocklist` and `blocklist-ipv6` beside it, and
+answers each name in them with the unspecified addresses: `0.0.0.0` for
+IPv4 (the first file) and `::` for IPv6 (the second). Both are needed, or a
+device would reach the tracker over IPv6. `0.0.0.0` rather than
 `127.0.0.1` fails at once and reaches no web server on the device itself
 (StevenBlack's README gives this reason).
 
+- **No list text in wickd.** wickd itself (the program that draws these
+  pages and keeps the plans) never reads a list or the files built from
+  it. A look asks `wickd blocklist-summary`, which prints a few hundred
+  bytes: each download's size, names, refused lines and fingerprint, the
+  same for the files dnsmasq reads, and the names the router keeps
+  reachable. A plan writes a small recipe
+  (`/var/lib/wick-blocklist/recipe.json`: which downloads, with the
+  fingerprints the plan saw, your own names, the router's needs) and runs
+  `wickd blocklist-build`, which reads the downloads and writes the files.
+  Each runs in a process of its own (through the root helper on the board)
+  that ends when it is done, so its memory goes back at once. A download
+  that changed after the plan was shown is refused: what runs is what you
+  saw.
 - **Lists** come in two formats this page reads: hosts lines
   (`0.0.0.0 ads.example.com`) and plain domains (one name per line). `#` and
   `!` comments are ignored. Every name must be a whole DNS name (letters,
   digits and `-` in labels joined by dots; at least two labels). Anything
   else (`localhost`, `*.example.com`, a web address, adblock rules) is
-  refused and counted, never guessed at.
+  refused and counted, never guessed at. A hosts list's own header, which
+  maps the machine's names to loopback and group addresses
+  (`127.0.0.1 localhost.localdomain`, `ff02::1 ip6-allnodes`), is refused
+  too: those names are not on the list.
 - **The address column of a hosts list is ignored.** A list could map
   `bank.example` to a stranger's address; this page only ever answers
   `0.0.0.0` and `::`.
@@ -67,15 +84,20 @@ needed, or a device would reach the tracker over IPv6. `0.0.0.0` rather than
   network's dnsmasq the same folder, so the guest network and every other
   network wick made read the same lists.
 - **Exempt devices** skip it. A device listed by its hardware address has
-  its name questions to the router (IPv4, UDP and TCP port 53) sent on to a
+  its name questions to the router (UDP and TCP port 53) sent on to a
   server you name, by a firewall table of this job's own,
   `table inet wick_blocklist` (`dnat ip to <server>`, only for questions to
   the router itself: `fib daddr type local`). Name lookup's forced DNS turns
   around questions to *other* servers only, so the two never meet; the
   gatekeeper's preset "Devices ask only the router for names" lets these
-  through, because they were asked of the router. Over IPv6 an exempt device
-  still gets the lists, and its local names (`printer.home.arpa`) do not
-  answer while it skips them.
+  through, because they were asked of the router. With IPv6 on, the router
+  names itself as the IPv6 name server too (RDNSS, DHCPv6): name an IPv6
+  server as well (`dnat ip6 to <server>`) and those questions skip the
+  lists too; without one they still get the lists, and the plan says so.
+  The server must be outside the home: one on a home network would answer
+  the device from its own address, which the device did not ask, so it is
+  refused. Its local names (`printer.home.arpa`) do not answer while it
+  skips them.
 
 What it cannot stop: devices that use their own encrypted DNS, apps that
 connect to fixed addresses, and ads served from the same name as the page
@@ -103,10 +125,11 @@ fetched again only when the owner, or a schedule the owner approved, asks.
 
 - Needs: `curl` (`apt install curl`), `nmcli` and `dnsmasq`.
 - Reads: the home profile, `ip -j addr` and `iw dev` (to restart the bridge
-  and its access points the first time), wick's shared drop-in, each list's
-  download in `/var/lib/wick-blocklist/`, the blocklist file, its wildcard
-  drop-in (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`),
-  name lookup's DNS over TLS file, when each download was made
+  and its access points the first time), wick's shared drop-in, the summary
+  of the downloads in `/var/lib/wick-blocklist/` and of the files built from
+  them (`/usr/local/bin/wickd blocklist-summary`), the wildcard drop-in
+  (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`) only while
+  counting is on, name lookup's DNS over TLS file, when each download was made
   (`stat --format=%Y`) and the router's clock (`date -u`), the running
   firewall rules (`nft -j list ruleset`, root: this job's exemption table,
   whether forced DNS runs, the gatekeeper's presets), the exemption table's
@@ -129,10 +152,10 @@ project page, and the size of its download):
 | Hagezi Gambling mini | gambling | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/gambling.mini-onlydomains.txt` | wildcard domains | 54,164 names, 931 KiB | GPL-3.0 |
 | Hagezi Encrypted DNS servers (DoH bypass) | encrypted DNS servers | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/doh-onlydomains.txt` | wildcard domains | 3,609 names, about 70 KiB | GPL-3.0 |
 
-Phishing Army alone holds more names than "Most blocked names" allows at
-first (85,000): to use it, raise that and wickd's `answer_limit_kib`
-together (its hosts file is then about 6.9 MB). The lists are never part of
-the program: they are fetched when you choose them.
+Every list here can be chosen on its own with the limits as they ship: the
+biggest, Phishing Army (about 147,000 names), fits "Most blocked names"
+(150,000). Two big lists together need the limits raised. The lists are
+never part of the program: they are fetched when you choose them.
 
 **Looked at and left out** (2026-12-01), so nobody adds them by mistake:
 
@@ -175,10 +198,15 @@ the program: they are fetched when you choose them.
   (names, lines refused, size, how long ago) or "not fetched yet", its usual
   size, its licence and keeper.
 - **Devices that skip the blocklist**: the devices listed, where their
-  questions go, and whether the rules that send them on are loaded.
+  questions go (over IPv4, and over IPv6 when an IPv6 server is named), and
+  whether the rules that send them on are loaded.
 - How to fetch the lists again on a timer: two Schedules lines (below).
 - The names the lists held that were kept reachable because the router
-  needs them, and how many names are on your own two lists.
+  needs them (the first 20, then how many more), and how many names are on
+  your own two lists.
+- When the chosen lists are downloaded but nothing is blocked yet, the
+  Shield says so and what to press next: "Check and show the plan" once
+  more, then Apply.
 
 ## What this job measures
 
@@ -225,8 +253,8 @@ Default: off.
 ### Use Phishing Army (phishing sites)
 
 On: fetch this list of sites that steal passwords and block each name on it
-exactly (the list writes out every name). About 147,000 names: raise "Most
-blocked names" and wickd's `answer_limit_kib` first. Licence: free to use
+exactly (the list writes out every name). About 147,000 names, the biggest
+list here: it fits the limits as they ship, on its own. Licence: free to use
 (its "Usage & licensing" page); its sources keep their own terms. Expert
 note: plain domains, written into the hosts file.
 
@@ -265,32 +293,78 @@ names".
 
 Default: off.
 
+### Lists of your own (by address)
+
+One address per line, like `https://lists.example.org/ads.txt`: a list in
+hosts format (`0.0.0.0 ads.example.com`) or one name per line, which this
+page does not offer. It is fetched like the others (HTTPS only, the same
+size and time caps, into `/var/lib/wick-blocklist/own-<id>.download`,
+where the id is the address's fingerprint, never the address itself), read
+with the same strict rules, and its names are blocked exactly. Its site is
+never blocked, so it can be fetched again. Only an address of a name on the
+internet is taken: no `http://`, no bare address, port or user, no name
+inside the home (`home.arpa`, `.local`, `.lan`, `.internal`, `ts.net`). It
+sits under Advanced details: a change is high impact, so an AI agent's
+change waits for your approval (the router fetches from the site named, and
+that site learns its address). Taking an address off removes its download.
+Its terms are its site's: read them before you add it. Expert note: custom
+adlist; `curl ... --output /var/lib/wick-blocklist/own-*.download <address>`.
+
+Default: empty.
+
 ### Names to allow
 
 One name per line, like `example.com`. It and every name under it are never
-blocked, whatever the lists say. Expert note: allowlist.
+blocked, whatever the lists say. It sits under Advanced details: a change is
+high impact, so an AI agent's change waits for your approval (a name let
+through is a protection turned off). Expert note: allowlist.
+
+Default: empty.
 
 ### Names to block
 
 One name per line, like `ads.example.com`, blocked exactly (not the names
 under it), unless it is also allowed. A single name or a top-level domain is
-refused, and so is a name the router needs. Expert note: own blocklist.
+refused, and so is a name the router needs. It sits under Advanced details:
+a change is high impact, so an AI agent's change waits for your approval
+(blocking a name, an account's login say, cuts everyone at home off it).
+Expert note: own blocklist.
+
+Default: empty.
 
 ### Devices that skip the blocklist
 
 One device per line, by its hardware address (`02:00:00:00:00:0d`). Its name
-questions to the router are sent on to the server below, so nothing is
-blocked for it. Only over IPv4; its local names (`printer.home.arpa`) do not
-answer while it skips. Applying loads the job's own firewall table (high
-impact). Expert note: `dnat ip to <server>` for `ether saddr <device>`,
-UDP and TCP 53, `fib daddr type local`, in `table inet wick_blocklist`
+questions to the router are sent on to the servers below, so nothing is
+blocked for it. Its questions over IPv6 skip the lists only when an IPv6
+server is named too; its local names (`printer.home.arpa`) do not answer
+while it skips. Applying loads the job's own firewall table (high impact),
+and wickd loads it again at every restart. Expert note: `dnat ip to
+<server>` (and `dnat ip6 to <server>`) for `ether saddr <device>`, UDP and
+TCP 53, `fib daddr type local`, in `table inet wick_blocklist`
 (prerouting, priority dstnat).
 
 ### Name server for those devices
 
 The IPv4 address the exempt devices' questions go to (`9.9.9.9` is Quad9).
 Needed when a device is listed; the unspecified address, loopback, a group
-address and a link-local one are refused.
+address and a link-local one are refused, and so is an address on a home
+network (it would answer the device from its own address, and the device
+drops an answer from an address it did not ask).
+
+Default: empty.
+
+### IPv6 name server for those devices
+
+The IPv6 address the exempt devices' questions over IPv6 go to
+(`2620:fe::fe` is Quad9). When the router hands out IPv6 it names itself as
+the IPv6 name server, so devices ask it over IPv6 too. Empty: those
+questions still get the lists, and the plan's notice says so. The same
+addresses are refused as above (`::`, `::1`, a group address, `fe80::/10`,
+an address on a home network). Expert note: `dnat ip6 to <server>`, `meta
+nfproto ipv6`.
+
+Default: empty.
 
 ### Count what is turned away
 
@@ -313,6 +387,25 @@ On (with counting on): the Shield card lists the ten names turned away most
 today, never which device asked. Expert note: top sinkholed names.
 
 Default: off.
+
+### Pause blocking
+
+Lets every name through for a while, when a list breaks a site you need
+now: 5, 30 or 60 minutes, or "Block again now" to end a pause sooner. While
+paused, every device's name questions to the router go to the server under
+"Name server for those devices" (so it must be set), unblocked, and local
+names (`printer.home.arpa`) do not answer. Blocking comes back by itself at
+the pause's end: the rules match only while the router's clock is before
+it, so nothing has to run then, and a restart in between changes nothing.
+The Shield says "paused" and until when. High impact (this job's firewall
+table), so an AI agent's pause waits for you. It is a request, never
+stored: the pause's end lives in the rules. Expert note: `iifname <home
+bridges> meta nfproto ipv4 udp dport 53 fib daddr type local meta time <
+<seconds since 1970> dnat ip to <server>` (and TCP, and IPv6 with an IPv6
+server), in `table inet wick_blocklist`; to verify on the board, that
+nft 1.0.9 takes `meta time` with seconds since 1970.
+
+Default: As it is (a request, never stored).
 
 ### Fetch the chosen lists again now
 
@@ -346,23 +439,23 @@ Default: off (a request, never stored, so it is off again after Keep).
 ### Largest list download
 
 A list bigger than this is not downloaded: curl stops at this size, even in
-the middle of a download. wickd also reads at most its `answer_limit_kib`
-(4096 KiB unless changed) of a download back. Unit: KiB. Default 4096, range
-64 to 65536.
+the middle of a download. Unit: KiB. Default 4096, range 64 to 65536.
 
 ### Most list text held
 
 The most the chosen lists may come to together, as downloaded (before a
-download, as the catalogue says they usually are). wickd reads every chosen
-list to build the blocklist, and what it read stays in its memory while the
-page is open (every page holds a copy). Measured (2026-12-01, release
-build, synthetic lists of the usual sizes): a list of 1.6 MB costs about 8
-to 10 MB of memory, StevenBlack's 2.4 MB about 13 MB; wickd's whole memory
-budget on the board is 20 MB. So the default fits OISD small or Hagezi
-Light with the small lists (Fake, NSFW small, DoH); StevenBlack and Phishing
-Army need it raised, knowing the cost, and the plan is refused with the sum
-until then. A list you turn off has its download removed (low impact), so
-it is not read again. Unit: KiB. Default 2048, range 256 to 65536.
+download, as the catalogue says they usually are). The default is the same
+as "Largest list download", so every list this page offers can be chosen on
+its own (the biggest, Phishing Army, is about 3,100 KiB). wickd itself never
+holds the lists: the summary and the build read them, each in a process of
+its own that ends when it is done, and this limit bounds what they read.
+Measured (release build, synthetic lists of the usual sizes), what wickd's
+look, a page and a plan cost: about 1.6 MB whatever lists are chosen; before
+the lists were held by reference, StevenBlack cost about 15 MB and
+StevenBlack with Hagezi Light about 21 MB. Choosing more than this is refused
+at this field, which opens Advanced details. A list you turn off has its
+download removed (low impact), so it is not read again. Unit: KiB. Default
+4096, range 256 to 65536.
 
 ### Longest a download may take
 
@@ -372,18 +465,24 @@ also applies. Unit: seconds. Default 15, range 5 to 300.
 
 ### Most blocked names
 
-The most names the blocklist file may hold. Each name costs about 47 bytes in
-the file (one IPv4 and one IPv6 answer, eight names to a line), and wickd
-writes at most `answer_limit_kib` (4096 KiB unless changed) per file, so about
-85,000 names fit. One of the lists above fits; two together usually do not.
-To use more, raise this and `answer_limit_kib` in `wickd.json` together. Unit:
-names. Default 85000, range 1000 to 2000000.
+The most names the blocklist may hold. dnsmasq keeps every name in its own
+memory, each about 24 bytes in each of its two files (one answers IPv4
+questions, one IPv6; eight names to a line), so about 150,000 names fit
+every list above on its own; two big ones together usually do not. The
+plan counts the chosen lists' names and your own before anything runs, and
+the build refuses more than this. Unit: names. Default 150000, range 1000
+to 2000000.
 
 ### Most names in your own lists
 
 How many names your allow list and your block list may each hold (and how
 many devices may skip it). A form field also takes at most 16 KiB, about a
 thousand names. Unit: names. Default 500, range 1 to 2000.
+
+### Most lists of your own
+
+How many lists you may add by their address. Unit: lists. Default 4, range
+1 to 16.
 
 ### Diary lines read for the count
 
@@ -408,17 +507,33 @@ command is written in this way's declaration, so no other address can be
 fetched. Undo removes the download. Nothing reads the download yet: the list
 in use stays as it was.
 
-The next Apply (when every chosen list is downloaded) reads each download,
-checks every line, and writes one low-impact step:
+Nothing is blocked yet: the Shield says "fetched, not in use yet" and what
+to press next. The next Apply (when every chosen list is downloaded) writes
+the recipe and runs the build, one low-impact step:
 
 ```
-# Written by wick-router (blocklist). Each name is answered with nothing; change the lists on the Blocklist page.
-0.0.0.0 ads.example.com mine.example.com tracker.example.net
-:: ads.example.com mine.example.com tracker.example.net
+write /var/lib/wick-blocklist/recipe.json
+  { "exact": { "lists": [ { "id": "stevenblack", "hash": ... } ], "allow": [...], "block": [...], "needed": [...], ... }, "wildcard": { ... } }
+/usr/local/bin/wickd blocklist-build exact
 ```
 
-dnsmasq reads the folder by itself, so nobody drops. With no list and no own
-name left, the file is removed. Undo puts the old file back.
+The build reads each download, checks every line, leaves out your allowed
+names and the router's needs, and writes the two files:
+
+```
+/etc/wick/dnsmasq/hosts.d/blocklist
+  # Written by wick-router (blocklist) from recipe 1c0f.... Each name is answered with nothing; ...
+  0.0.0.0 ads.example.com mine.example.com tracker.example.net
+/etc/wick/dnsmasq/hosts.d/blocklist-ipv6
+  :: ads.example.com mine.example.com tracker.example.net
+```
+
+The first line names the recipe, so the next look can tell the files are
+what this plan would write, and nothing runs again. dnsmasq reads the
+folder by itself, so nobody drops. With no list and no own name left, the
+files are removed. Undo runs `wickd blocklist-build restore-exact`, which
+puts back the files the build replaced (it keeps them in
+`/var/lib/wick-blocklist/previous/`).
 
 The first time a list is used, wick's shared dnsmasq folders are turned on:
 one high-impact step that writes `/etc/NetworkManager/dnsmasq-shared.d/wick.conf`
@@ -431,15 +546,16 @@ allowed names) go in one high-impact step that writes the drop-in and
 restarts the home network, so its dnsmasq reads them:
 
 ```
-write /etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf
-  # Written by wick-router (blocklist). Each name and every name under it gets no answer; ...
-  local=/ads.example.org/tracker.example/
+write /var/lib/wick-blocklist/recipe.json
+/usr/local/bin/wickd blocklist-build wildcard
+  (writes /etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf:
+   local=/ads.example.org/tracker.example/)
 nmcli connection up wick-lan
 systemctl restart hostapd@wlp3s0.service
 ```
 
-Undo puts the old drop-in back (or removes it) and restarts the home
-network again. Turning every wildcard list off removes the drop-in, with
+Undo runs `wickd blocklist-build restore-wildcard` (the old drop-in back,
+or none) and restarts the home network again. Turning every wildcard list off removes the drop-in, with
 the same restart.
 
 With a guest network (or any other network wick made) beside the home one,
@@ -476,12 +592,27 @@ write /etc/wick/nftables/wick_blocklist.nft
 nft -f /etc/wick/nftables/wick_blocklist.nft
 ```
 
-(with every other network's bridge beside `br-wick`). The kernel forgets
-the table at a restart, and boot does not load it again yet: until the next
-Apply, the exempt devices get the lists like everyone else (the safe side),
-and the page says the rules are not loaded. With no device listed, the table
-and its file are removed. Undo puts the old table back, or removes the new
-one.
+(with every other network's bridge beside `br-wick`, and two more rules
+with `meta nfproto ipv6 ... dnat ip6 to <server>` when an IPv6 server is
+named). The kernel forgets the table at a restart; wickd's first boot stage
+(`wickd apply-kept --stage before-network`) loads it again from its file
+before the network comes up. If it cannot, the exempt devices get the lists
+like everyone else (the safe side), and the page says the rules are not
+loaded. With no device listed, the table and its file are removed. Undo
+puts the old table back, or removes the new one.
+
+A pause (5 minutes, here at 00:35:58 UTC) writes, checks and loads the
+same table with rules for every device on the home bridges, which stop
+matching at the pause's end:
+
+```
+iifname "br-wick" meta nfproto ipv4 udp dport 53 fib daddr type local meta time < 1796085658 dnat ip to 9.9.9.9 comment "the blocklist is paused until 1796085658: ..."
+iifname "br-wick" meta nfproto ipv4 tcp dport 53 fib daddr type local meta time < 1796085658 dnat ip to 9.9.9.9 comment "..."
+```
+
+"Block again now" loads the table without them, or removes it when no
+device is listed. A later, unrelated plan leaves a pause's rules as they
+are.
 
 If nothing differs from what the machine has, nothing runs.
 
@@ -499,6 +630,10 @@ If nothing differs from what the machine has, nothing runs.
   restarts) and has a privacy cost (above).
 - Listing or removing an exempt device is **high impact** (a firewall
   table).
+- Pausing, and ending a pause, is **high impact** (a firewall table).
+- Changing your own names to allow or to block is **high impact**: a name
+  blocked cuts everyone at home off it, and a name allowed lets it through,
+  so an agent's change waits for you. A list's refresh stays low.
 - Changing a parameter is high impact for an agent too.
 
 ## Safety notes

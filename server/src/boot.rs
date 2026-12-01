@@ -964,7 +964,19 @@ mod tests {
         let system = wick_router::jobs::system::Settings { reboot: true, ..Default::default() };
         assert!(!serde_json::to_string(&system).unwrap_or_default().contains("reboot"));
         let ids: Vec<&str> = to_put_back().iter().map(|j| j.id).collect();
-        assert!(!ids.iter().any(|id| ["system", "software", "backup", "blocklist"].contains(id)));
+        assert!(!ids.iter().any(|id| ["system", "software", "backup"].contains(id)));
+    }
+
+    /// Round-4 S-2: the blocklist's exemption table is a firewall table the
+    /// kernel forgets; boot loads it again from its kept file, and nothing
+    /// else of the blocklist (its requests are never stored).
+    #[test]
+    fn the_blocklists_exemptions_are_loaded_again_at_boot() {
+        let blocklist = to_put_back().into_iter().find(|j| j.id == "blocklist").map(|j| j.at_restart);
+        assert_eq!(blocklist, Some(AtRestart::FirewallTable { table_file: "/etc/wick/nftables/wick_blocklist.nft" }));
+        let settings = wick_router::jobs::blocklist::Settings { fetch_now: true, use_downloaded: true, ..Default::default() };
+        let kept = serde_json::to_string(&settings).unwrap_or_default();
+        assert!(!kept.contains("fetch_now") && !kept.contains("use_downloaded"), "{kept}");
     }
 
     /// The server keeps no list of job ids of its own (round-2 judging

@@ -80,7 +80,9 @@ the list of your SSH keys, and whether a password still opens it.
   example from `tailscale cert`). Otherwise, at its first start with TLS,
   it makes a P-256 key from the operating system's random source and a
   self-signed certificate for the listen addresses and `hostnames`, kept in
-  `/var/lib/wick/tls/` (`key.pem` readable by wickd's user only). A browser
+  `/var/lib/wick/tls/` (`key.pem` readable by wickd's user only), valid
+  for ten years from that day and for a web server only (not a CA: a
+  copied key cannot sign other certificates). A browser
   warns about a self-signed certificate the first time: compare the
   SHA-256 fingerprint it shows with the one wickd prints at start and
   writes in the journal. Over TLS the Origin must be `https://`, and every
@@ -185,9 +187,22 @@ roles are not built.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: how many keys wick's SSH rules hold, and how long each open login has been idle.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `doors_listening` | Doors the router listens on | listening sockets | count |
+| `doors_on_uplink_side` | Of them, reachable from the uplink side | sockets on any address or a WAN address | count |
+| `remote_shell` | Remote shell | openssh-server | a state, in words |
+| `pages_over_https` | Pages over HTTPS | wickd.json tls (auto, on, off) | a state, in words |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: how many keys wick's SSH rules hold, and how long each open login has been idle.
 
 ## Settings
 
@@ -288,8 +303,11 @@ came from:
   0600), use it at once, and end every other login.
 - **Make a token**: check your password, make 32 random bytes, hash them,
   add `{"name", "id", "hash", "scope", "created"}` to `mcp_tokens` in
-  `wickd.json`, use it at once, and show the token once.
-- **Revoke**: remove that token from `mcp_tokens` and from memory.
+  `wickd.json`, use it at once, and show the token once. When the form says
+  the token may see who is at home (`people` on), its name goes into
+  `people_tokens` too: only such a token is shown the Devices and Usage
+  pages (A99, D-10).
+- **Revoke**: remove that token from `mcp_tokens`, `people_tokens` and memory.
 - **Sign out everywhere**: end every login, this browser's too.
 
 On the router itself, `wickd password` sets the password and

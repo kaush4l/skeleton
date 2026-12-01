@@ -10,6 +10,16 @@ test" is copied into 33 files. None of these is a bug today. Each is where the n
 areas (more networks, Tailscale, relays, observability) will put their weight, so the first four
 tickets should land before those lanes start. Nothing here asks for a new crate or a macro.
 
+**Second pass (the same day, code at `c16fc7f`).** The owner's bar asked for "no spaghetti" as
+something measured, so the code was measured: every function, every file, each crate's `use`
+graph, and one look of every job at the recorded board. The jobs hold up: 29 of 29 are laid
+out in the lifecycle's order, one function of 1,795 does two steps, no job names a job. The
+server does not: 26 of its 35 modules are one circle through `main.rs` (ARCH-13). And what
+the machine said is kept once per job, 614 KB where 133 KB is different (ARCH-17), which is
+the root the two open Highs about memory share. Seven tickets were added, ARCH-13 to ARCH-19.
+**Code structure scores 7.0 of 10**; the shortest list to 9.5 is in
+[the second record](../../judging/swarm-architect-2.md), section 3.6.
+
 The words used: **module** (anything with an interface and an implementation), **interface**
 (everything a caller must know: types, invariants, ordering, errors), **depth** (much behaviour
 behind a small interface), **seam** (where behaviour can change without editing in place),
@@ -29,6 +39,12 @@ it was a pass-through, if it comes back in N callers it earns its keep.
 | Board recordings looked into | 7 |
 | Documents read first | `GLOSSARY.md`, `architecture.md` (A1 to A153, the Open table), `writing-a-job.md`, `lifecycle.md`, `plan.md`, `parity.md` (the index, eight job entries, 1.28, 1.29, 3.2, 4), `research-quality.md` (the findings list), the round-3 queued list |
 | Built or run | nothing: reading only (see "Could not test") |
+| **Second pass:** Rust measured at `c16fc7f` | 203 files, 108,488 lines, 80,007 outside tests (jobs 44,639; server 14,655; shared router modules 9,077; programs 7,171; core 4,465) |
+| Functions measured | 5,841 with a body, 3,511 outside tests |
+| `use` graphs built | 3 crates: 99 modules, 332 uses between them |
+| Looks run, in the architect's scratch folder | 29 jobs on the simulated machine's recorded board: 384 questions, 239 different, 614,410 bytes of answers |
+| Documents read for the second pass | the board after round 4; the issue files NET, SEC, BB, RUN, DOC, UI, UX; the space study; `swarm-web.md`; `docs/standard.md` section 5 |
+| Built or run for the second pass | in the scratch folder only: a std-only measuring script, and a small look harness built offline there. Nothing in the repo, no server |
 
 ## Tickets
 
@@ -40,12 +56,19 @@ it was a pass-through, if it comes back in N callers it earns its keep.
 | ARCH-4 | Medium | debt | The board in a test has no module: one helper copied 33 times, 46 hand-made boards, one central list |
 | ARCH-5 | Medium | debt | The tunnel job's two ways are two jobs: its `Seen` names both in comments |
 | ARCH-6 | Medium | debt | Four ways to fill another job's form, each with its own types |
+| ARCH-13 | Medium | debt | 26 of the server's 35 modules are one circle, through `main.rs` |
+| ARCH-17 | Medium | debt | What the machine said is kept once per job: the same answer is asked and kept up to twenty times |
 | ARCH-7 | Low | debt | "Read, or not known and why" has four spellings |
 | ARCH-8 | Low | debt | The view tree carries words where the renderer needs types |
 | ARCH-9 | Low | debt | Every part of wickd with its own memory adds a lock to `Wick` and lines to `main.rs` |
 | ARCH-10 | Low | debt | `html.rs` is five modules in one file, two of them deep and hidden |
 | ARCH-11 | Low | debt | A line kept as written costs three hand-written impls, 49 times |
 | ARCH-12 | Low | debt | The timetable's approvals live inside the lifecycle |
+| ARCH-14 | Low | debt | Two small circles: one line in the router package, and core's types |
+| ARCH-15 | Low | debt | Eleven functions over 100 lines, four files over 1,500, nine functions nested deeper than six levels |
+| ARCH-16 | Low | debt | A job's parameters are drawn, taken and checked by hand in 25 jobs; a way's are done by the concept |
+| ARCH-18 | Low | debt | Small departures from the lifecycle's order and names: 11 ways, 12 pages, 9 checks, two command builders |
+| ARCH-19 | Low | debt | Eight bounds on what wickd keeps are constants, and the password check's cost has no name |
 
 **First: ARCH-1.** It is the smallest change to production code with the most callers (ten
 files name the main bridge), it only moves readers that already have tests, and the owner's
@@ -54,12 +77,22 @@ same quiet window, because both sweep the job files and every later ticket is ch
 the board in a test. ARCH-2 goes before the observability lane and ARCH-3 before anything new
 runs a command by itself.
 
+**Of the second pass, ARCH-17 first:** two lanes are fixing its known halves now (RQ-H4 and
+RQ-H3 are in Doing), and its shape is what makes them one fix. Then ARCH-13 together with
+ARCH-9, in the steady lane's second round. ARCH-16 and ARCH-18 belong to the window in which
+ARCH-1 and ARCH-4 sweep the jobs.
+
 Known before, not filed again: `known: RQ-M3` (the keeper and `in_flight` can disagree; ARCH-3
 is the deepening that closes it, with three more places found); `known: RQ-M5` (control flow by
 matching English; ARCH-8 is the same family in other places); `known: RQ-H2` (callers must look
 before they lock; the web lane has it); `known: O26` (three jobs read the registry); `known:
 W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 says what is left);
-`known: RQ-L7` (the simulated machine keeps every command it ran).
+`known: RQ-L7` (the simulated machine keeps every command it ran). From the second pass:
+`known: RQ-H4`, `known: RQ-H3`, `known: RQ-M1` (ARCH-17 is the one shape that closes the three,
+with the numbers by question); `known: RS-06` (876 lines are over 140 characters outside tests
+now, the longest 1,853 at `server/src/dropin.rs:199`); `known: RS-09` (`page` and `draw_page`:
+ARCH-18 adds the ways' order and the checks' names); `known:` black-box (2) (the password hash
+on every agent call: ARCH-19 gives the cost a name).
 
 ---
 
@@ -184,6 +217,12 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 - **Strength:** Strong
 - **Touches decisions:** A8, A18 (kept). The record's P-17 (news told) would add a sixth place
   that runs a command by itself unless this lands first.
+- **Measured since (`c16fc7f`):** six functions of the server call two or more of look,
+  propose, apply, keep and undo: `schedule::run` all but undo (`schedule.rs:340`),
+  `boot::put_back` three (`boot.rs:352`), `pages::act` three (`pages.rs:1047`),
+  `boot::put_back_watched` (`boot.rs:331`), `mcp::propose` (`mcp.rs:536`), `mcp::keep_or_undo`
+  (`mcp.rs:684`). `lifecycle.rs` has 49 public functions. The five places that run a command
+  themselves are unchanged.
 
 ### ARCH-4 · Medium · The board in a test has no module: one helper copied 33 times, 46 hand-made boards, one central list
 - **Kind:** debt
@@ -212,6 +251,9 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
   modules of every way.
 - **Deletion test:** delete one way's `adopted()`: five lines come back. They came back 33
   times.
+- **Measured since (`c16fc7f`):** 501 lines of test code sit in a block of 8 lines or more that
+  is written twice, in 44 runs across 33 files; the longest is 23 lines
+  (`jobs/guest_network/nftables.rs:230-260`). Outside tests it is 478 lines.
 - **Gain:** locality: a board for a test is said in one line. Leverage: the next areas need
   boards that do not exist (three networks, Tailscale waiting for a login, a key five days from
   its end, a second radio). Tests: no production change at all.
@@ -353,6 +395,10 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 - **Gain:** locality for each part; fewer merges that meet in `main.rs`.
 - **Strength:** Worth exploring
 - **Touches decisions:** A39 (`WickdCard` stays as it is).
+- **Measured since (`c16fc7f`):** `Wick` has 22 fields, 8 behind their own lock; 11 lines in 9
+  server files name 7 jobs' own modules; the server's modules are one circle of 26 through
+  `main.rs` (ARCH-13). The state view (the second record, ST-4) needs this same seam: a part of
+  wickd that lists its own tables. So this ticket and ARCH-13 are one builder's work.
 
 ### ARCH-10 · Low · `html.rs` is five modules in one file, two of them deep and hidden
 - **Kind:** debt
@@ -372,6 +418,9 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 - **Gain:** locality; fewer conflicts between the lanes that draw and the lanes that style.
 - **Strength:** Worth exploring (cheap)
 - **Touches decisions:** none
+- **Measured since (`c16fc7f`):** 1,558 lines outside its tests, the fourth largest file;
+  `field` is 128 lines (`:440`); it is in the server's circle through `look` and `steady`
+  (`:53`, `:972`; ARCH-13).
 
 ### ARCH-11 · Low · A line kept as written costs three hand-written impls, 49 times
 - **Kind:** debt
@@ -415,6 +464,250 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 - **Strength:** Speculative
 - **Touches decisions:** A39, A49 (kept).
 
+### ARCH-13 · Medium · 26 of the server's 35 modules are one circle, through `main.rs`
+- **Kind:** debt
+- **Where:** `server/src/main.rs:115` (`Wick`), named from 14 other modules and the root used
+  by a fifteenth (`places.rs:77`); and the uses that point the wrong way: `config.rs:365`
+  (names `graphs::RELOAD`), `lifecycle.rs:779` (asks `boot::guard_on_machine`), `lifecycle.rs:78`
+  with `schedule.rs:49`, `html.rs:53` with `look.rs:41`, `html.rs:972` (`steady::asset_url`) with
+  `steady.rs:498`, `pages.rs:77`, `:211` and `:733` (names account, monitor and backups, which
+  name `pages` back at `account.rs:70`, `monitor.rs:70`, `backups.rs:156`), `pages.rs:1431` with
+  `places.rs:75`.
+- **Seen:** the server's `use` graph with tests left out: 35 modules, 130 uses, one group of 26
+  that go round, 114 uses inside it. The root uses 22 modules and 15 use it back. With
+  `main.rs` left out, two circles remain: ten modules (boot, config, graphs, guard, html,
+  lifecycle, look, pictures, schedule, steady) and seven (account, backups, dropin, mcp,
+  monitor, pages, places). The same measure finds 6 of 14 in core and 3 of 50 in the router
+  package (ARCH-14), and none through any job.
+- **Expected:** `docs/lifecycle.md` and `places.rs` give the server an order: the guard, the
+  lifecycle, then the doors. A157 calls `steady.rs` "its outermost layer", yet `html.rs:972`
+  calls into it. A reader should be able to read a module knowing only what is below it.
+- **To see it:**
+  1. `grep -lE 'crate::Wick\b|use crate::\{[^}]*\bWick\b' server/src/*.rs | grep -vc 'main.rs\|_tests.rs'` (14).
+  2. `sed -n 365p server/src/config.rs`; `sed -n 779p server/src/lifecycle.rs`; `sed -n 972p server/src/html.rs`.
+  3. The architect's measuring script (the second record, section 9) prints both graphs.
+- **Smallest fix:** `Wick` and what is built with it move out of `main.rs` into a module of
+  their own, so `main.rs` only starts things. Then about ten uses are turned round: the list
+  of parameters is put together above both `config` and `graphs`; `asset_url` sits below the
+  code that draws; the guard's fact is handed to the lifecycle, not fetched by it; the
+  `/lifecycle` route sits beside `PLACES`. `pages.rs` is two things, the helpers every door
+  uses and the job pages; apart, the second circle ends.
+- **Checks when fixed:** the structure test's server row is empty (the second record, CR-1);
+  `main.rs` holds no type another module names.
+- **Files:** `server/src/main.rs`, a new file for `Wick`, `config.rs`, `lifecycle.rs`,
+  `html.rs`, `steady.rs`, `pages.rs`, `places.rs`.
+- **Deletion test:** take `main.rs` out of the graph: 26 falls to 10 and 7. So the root is the
+  largest strand of the knot, not all of it; take the ten wrong-way uses out as well and
+  nothing is left to go round.
+- **Gain:** locality: a lane that adds a part of wickd stops meeting every other lane in
+  `main.rs` (ARCH-9). Leverage: the layers can be tested for the server as A139 tests them for
+  the jobs. It is also the seam the state view needs: a part that lists its own tables.
+- **Strength:** Strong
+- **Touches decisions:** A157, A39 (kept). The second record proposes the rule as P-29.
+
+### ARCH-14 · Low · Two small circles: one line in the router package, and core's types
+- **Kind:** debt
+- **Where:** `packages/router/src/programs/ss.rs:34` (`use crate::firewall::SSH_PORT`), against
+  `firewall.rs:29` and `:108` and `address_plan.rs:31`, which name `programs` the right way
+  round; `core/src/parameter.rs:19` (`job::Changes`), `core/src/plan.rs:35` (`job::WayAbout`),
+  `core/src/reach.rs:48` (`job::{Look, ProbeKind, WayAbout}`), against `core/src/job.rs:40-44`,
+  which names all three and two more.
+- **Seen:** the router package's `use` graph (50 modules, 161 uses) has one circle of three:
+  `address_plan`, `firewall`, `programs`, closed by one line. core's (14 modules, 41 uses) has
+  one of six: `field`, `job`, `node`, `parameter`, `plan`, `reach`, with 13 uses inside.
+- **Expected:** A33: `programs/` is where names are kept that others read; a program's file
+  that reads a constant from a shared module turns that round. In core, `job.rs` holds the two
+  traits and is the top; the small types it shares belong below it.
+- **To see it:** `sed -n 34p packages/router/src/programs/ss.rs`; `grep -n 'use crate::job' core/src/*.rs`.
+- **Smallest fix:** `SSH_PORT` moves to where `ss.rs` can name it without `firewall`
+  (`programs/sshd.rs` or `net.rs`). In core, `Changes`, `Look`, `ProbeKind` and the
+  declaration types move out of `job.rs` into a leaf file; `job.rs` keeps the traits.
+- **Checks when fixed:** the structure test's router and core rows are empty.
+- **Files:** `packages/router/src/programs/ss.rs`, `firewall.rs`; `core/src/job.rs`, one new
+  file in `core/src/`, `core/src/lib.rs`.
+- **Deletion test:** delete the one `use` in `ss.rs`: the circle is gone and one constant
+  needs a home. In core nothing is deleted; it is a move.
+- **Gain:** the layers hold with no exception in two of the three crates, and the file every
+  job's author reads first gets shorter.
+- **Strength:** Worth exploring (cheap)
+- **Touches decisions:** A33 (kept).
+
+### ARCH-15 · Low · Eleven functions over 100 lines, four files over 1,500, nine functions nested deeper than six levels
+- **Kind:** debt
+- **Where:** functions: `fields` 205 (`jobs/gatekeeper/mod.rs:622`), `account_page` 159
+  (`jobs/admin_access/mod.rs:591`), `fields` 136 (`jobs/wireless_network/mod.rs:557`), `field`
+  128 (`server/src/html.rs:440`), `forward` 121 (`jobs/gatekeeper/nftables.rs:1172`),
+  `serve_forever` 120 (`server/src/main.rs:611`), `draw_page` 112 (`jobs/hosting/mod.rs:413`),
+  `see` 111 (`jobs/load_balancing/route_metric.rs:192`), `check_lists` 110
+  (`jobs/gatekeeper/rules.rs:579`), `draw_page` 109 (`jobs/name_lookup/mod.rs:658`), `page` 105
+  (`jobs/load_balancing/mod.rs:492`). Files, outside their tests:
+  `jobs/wireless_network/mod.rs` 1,728, `jobs/gatekeeper/mod.rs` 1,717, `server/src/pages.rs`
+  1,581, `server/src/html.rs` 1,558 (ARCH-10). Nesting: `with_pictures` 8
+  (`server/src/monitor.rs:206`), `read_file` 8 (`jobs/tunnel/wireguard_nm.rs:460`); at 7: `gate`
+  (`server/src/guard.rs:963`), `log_card` (`jobs/gatekeeper/mod.rs:1310`), `tick`
+  (`server/src/schedule.rs:289`), `temperatures_card` (`jobs/board/mod.rs:450`), `kept_card`
+  (`jobs/backup/mod.rs:1063`), `see` (`jobs/time_server/chrony.rs:81`), `sections`
+  (`core/src/node.rs:298`).
+- **Seen:** of 3,511 functions outside tests the middle one is 7 lines and 1 in 20 is over 44;
+  these eleven are over 100. `account_page` is also the one function of 1,795 in the jobs that
+  does two steps: it builds the form's fields and draws them. 15 files are over 1,000 lines
+  outside their tests.
+- **Expected:** the owner's bar ("no spaghetti code"); A11 (a reader of the header can tell
+  what the file does). The limits 100, 1,500 and 6 are the second record's proposal (R8),
+  chosen so that this list is short.
+- **To see it:**
+  1. `awk 'NR>=622{print} NR>622 && /^    }$/{exit}' packages/router/src/jobs/gatekeeper/mod.rs | wc -l` (205).
+  2. `awk '/^#\[cfg\(test\)\]/{exit} {n++} END{print n}' packages/router/src/jobs/wireless_network/mod.rs`
+     (1,726; the measuring script, which also leaves out single test items, says 1,728).
+  3. `sed -n 206,256p server/src/monitor.rs`, and count the indents.
+- **Smallest fix:** split by step first, then by section: a long `fields` becomes one function
+  a section of its form, a long `page` one function a card, `account_page` one function that
+  builds and one that draws. No interface changes.
+- **Checks when fixed:** each fix deletes its row from the structure test's list of known
+  exceptions (the second record, CR-1 and CR-6).
+- **Files:** the 24 places above.
+- **Deletion test:** these are not modules; there is nothing to delete. The gatekeeper's
+  `fields` is the form of the largest job and reads from top to bottom: long, not tangled.
+  That is why this is Low.
+- **Gain:** locality: one section of a form or a page can be read, and changed by a lane, on
+  its own.
+- **Strength:** Worth exploring (cheap, piece by piece)
+- **Touches decisions:** none. The second record proposes the limits inside P-29.
+
+### ARCH-16 · Low · A job's parameters are drawn, taken and checked by hand in 25 jobs; a way's are done by the concept
+- **Kind:** debt
+- **Where:** `core/src/job.rs:164-175` (`Way::PARAMETERS`, `Way::tuning`: "The concept does the
+  rest"); every job with parameters, for example `jobs/devices/mod.rs:200-202` (`check_file`
+  returns `s.tuning.check(ABOUT.parameters)`), `jobs/door_forwarding/mod.rs:246` and `:273`,
+  `jobs/load_balancing/mod.rs:346` and `:373`.
+- **Seen:** `tuning.fields(` is written in 25 job files, `tuning.apply(` in 25, `fn check_file`
+  27 times. A30 gave a way numbers of its own and made the concept draw, take and check them.
+  A job's own, which were the model, are still three lines of every job.
+- **Expected:** A30: "the concept draws them under 'Advanced details' after the job's, takes
+  and checks them, refuses a hand-edited file with one out of range". The same for the job's.
+- **To see it:** `grep -rl 'tuning\.fields(' packages/router/src/jobs | wc -l` (25);
+  `grep -rn 'fn check_file' packages/router/src/jobs | wc -l` (27).
+- **Smallest fix:** a job says where its settings keep the values, as `Way::tuning` does, and
+  the concept draws, takes and checks them.
+- **Checks when fixed:** the three lines are gone from the jobs; every job's parameter tests
+  pass unchanged.
+- **Files:** `core/src/job.rs`, `packages/router/src/concept.rs`, 25 jobs' `mod.rs`.
+- **Deletion test:** delete one job's three lines: its numbers vanish from the form, are not
+  taken, and a hand-edited file with one out of range loads. They came back 25 times.
+- **Gain:** about 75 lines less; a job cannot forget to check its file; and the two memory
+  scenarios (the second record, 2.2) get one place where a profile reaches a job's caps.
+- **Strength:** Worth exploring
+- **Touches decisions:** A15, A30 (the same for a job as for a way). The second record proposes
+  it as P-30.
+
+### ARCH-17 · Medium · What the machine said is kept once per job: the same answer is asked and kept up to twenty times
+- **Kind:** debt (`known: RQ-H4`, `known: RQ-H3`, `known: RQ-M1`; new below)
+- **Where:** `server/src/lifecycle.rs:220` (`Cached`), `:255` (`looked`, a map from a job's id),
+  `:579` (`look`), `:598` (`order_look`), `:830` (`forget_looks`); `packages/router/src/concept.rs`
+  (`look`).
+- **Seen:** new since the three known findings: what is kept is keyed by the job, not by the
+  question. On the recorded board one look of each of the 29 jobs asks 384 questions (174
+  programs, 210 files); only 239 are different. 38 questions are asked by two or more jobs:
+  `ip -j addr` by 20, `ip -j -4 route show table all` by 17, `nft -j list ruleset` by 15,
+  `iw dev` by 13. Kept: 614,410 bytes, of which 133,098 are different. Two of the kept answers
+  are random bytes read for a new key (`od … /dev/urandom`, the tunnel job).
+- **Expected:** A20 ("looks reused"). RQ-H4's fix asks for a bound, RQ-H3's for one shared
+  parsed ruleset, RQ-M1's for one parse a look. One shape gives all three.
+- **To see it:**
+  1. `sed -n 216,224p server/src/lifecycle.rs`; `grep -n 'looked' server/src/lifecycle.rs`.
+  2. `grep -rln 'ip::addresses()' packages/router/src/jobs | wc -l` (22 way files ask for the
+     addresses); the same for `nft::ruleset()` (21).
+  3. The architect's look harness (the second record, section 9) prints every question with
+     the jobs that ask it.
+- **Smallest fix:** keep what the machine said once per question, with when it was read and
+  who asks, in one module that counts its bytes under a named cap. A job's look becomes "these
+  questions, as fresh as I need them". The parsed form hangs off the answer, so it is made
+  once.
+- **Checks when fixed:** on the recorded board, with every job looked at, under 140 KB is kept
+  and a full refresh runs each different program once; a test fails when the kept bytes pass
+  the cap.
+- **Files:** `server/src/lifecycle.rs`, `server/src/look.rs`, `packages/router/src/concept.rs`.
+- **Deletion test:** delete `looked`: every page looks afresh, which is correct and slow. So it
+  is a cache and earns its keep; what is wrong is its key.
+- **Gain:** leverage: the state view's machine tables, the small scenario's first cap and the
+  two open Highs of code structure are one change (the second record, 1.4, 2.3, 3.6).
+  Locality: "how old may an answer be" has one home.
+- **Strength:** Strong
+- **Touches decisions:** A20 (kept: "reused" gains a key), A150 (the glance already reads by
+  question). The second record proposes it as P-24.
+
+### ARCH-18 · Low · Small departures from the lifecycle's order and names: 11 ways, 12 pages, 9 checks, two command builders
+- **Kind:** debt (`known: RS-09` for `page` and `draw_page`; the rest new)
+- **Where:** `impl Way` out of core's order in `jobs/address_pool/dnsmasq.rs`,
+  `address_pool/nm_shared.rs`, `address_sharing/nm_shared.rs`, `address_sharing/wick_table.rs`,
+  `admin_access/wickd.rs`, `tunnel/tailscale.rs`, `uplink/cable.rs`, `uplink/pppoe.rs`,
+  `uplink/wifi_client.rs`, `usage/nft_counters.rs`, `wireless_network/hostapd.rs`; a `fn check`
+  that builds a command at `jobs/address_pool/dnsmasq.rs:187` and `programs/rsyslog.rs:69`;
+  blocks written twice: `jobs/traffic_shaping/htb_fq_codel.rs:57-75` and `cake.rs:121-139`,
+  `jobs/name_lookup/upstream.rs:73-90` and `resolved_dot.rs:115-132`,
+  `jobs/home_network/routed.rs:68-82` and `nm_bridge.rs:85-99`, `jobs/uplink/mod.rs:366-385` and
+  `jobs/load_balancing/mod.rs:367-386`.
+- **Seen:** core's `Way` lists its functions in the lifecycle's order (`about`, `looks`, `see`,
+  `tuning`, `in_use`, `runs_here`, `adopt`, `fields`, `take`, `make`, `check`, `plan`, `stop`,
+  `start`); 30 of 41 ways follow it and 11 do not, mostly with `stop` and `start`. `Job::page`
+  hands to `page` in 17 jobs and to `draw_page` in 12. `Job::check` is done in place in 13
+  jobs and hands to `check` in 7, `check_settings` in 7, `check_ssh` in 1, `check_requests` in
+  1. Every `impl Job` (29 of 29) is in the trait's order, and every job's file has its parts in
+  the same order. 478 lines outside tests sit in a block of 8 lines or more that is written
+  twice (0.6 %), in 69 runs; the longest is 17 lines.
+- **Expected:** `docs/writing-a-job.md` (a job is written from the newest one); `places.rs`
+  names each stage's function for every job and way, so the names are what a reader follows
+  from the Lifecycle page into the code.
+- **To see it:** `grep -rl 'fn draw_page' packages/router/src/jobs | wc -l` (12);
+  `grep -rl 'fn check_settings\|fn check_ssh\|fn check_requests' packages/router/src/jobs | wc -l`
+  (11 files; in 9 of them it is what `Job::check` hands to); read `impl Way` in
+  `jobs/address_pool/dnsmasq.rs` beside `core/src/job.rs`.
+- **Smallest fix:** move the methods; rename `draw_page` to `page` and the three check names to
+  `check`; give the two command builders the command's name; move each pair of blocks to the
+  layer below both.
+- **Checks when fixed:** the structure test's rows for order and names are empty; no test
+  changes.
+- **Files:** the 11 way files, 12 `mod.rs`, `programs/rsyslog.rs`, the four pairs.
+- **Deletion test:** not a module; nothing to delete. It is the cheapest ticket here, and the
+  one a new reader meets first.
+- **Gain:** a reader who knows one job's file knows where to look in all 29.
+- **Strength:** Worth exploring (cheap)
+- **Touches decisions:** none.
+
+### ARCH-19 · Low · Eight bounds on what wickd keeps are constants, and the password check's cost has no name
+- **Kind:** debt
+- **Where:** `server/src/guard.rs:129` (`REMEMBERED_SOURCES` 1,024), `server/src/graphs.rs:63`
+  (`READINGS_KEPT` 60) and `:72` (`MOST_GRAPHS` 8), `server/src/auto_check.rs:37` (`REPORTS_KEPT`
+  5), `server/src/steady.rs:187` (`PLACES_REMEMBERED` 64), `server/src/lifecycle.rs:85`
+  (`LONGEST_SETTINGS` 256 KiB), `packages/router/src/jobs/health_checks/drops.rs:226`
+  (`EVENTS_KEPT` 100), `packages/router/src/programs/wickd.rs:152` (`HISTORY_MOST_LINES` 25,000);
+  `server/src/secrets.rs:132` and `:140` (`Argon2::default()`: 19 MiB, two passes).
+- **Seen:** 148 named parameters bound nearly everything else. These eight are constants:
+  named, but not shown under "Advanced details", not changeable, and in no list a page could
+  read. The password check's cost has no name at all, and one check holds 19 MiB (the space
+  study: 8.3 MB to 30.7 MB after one login). `known:` black-box (2) for the same cost on every
+  agent call (`guard.rs:694`).
+- **Expected:** A15: "No magic numbers: every tunable is a named parameter with plain help,
+  unit, default and range". The space study gives two of the eight a small and a roomy value
+  (readings 60 and 600, reports 5 and 50) and the password check a small one (7 MiB), so those
+  three must be parameters before a profile can set them.
+- **To see it:** `grep -rn 'const REMEMBERED_SOURCES\|const READINGS_KEPT\|const MOST_GRAPHS\|const REPORTS_KEPT\|const EVENTS_KEPT\|const PLACES_REMEMBERED\|const HISTORY_MOST_LINES\|const LONGEST_SETTINGS:' core/src packages/router/src server/src`
+  (8 lines); `grep -n 'Argon2::default' server/src/secrets.rs` (2).
+- **Smallest fix:** the three a profile sets become parameters (the password check's as two,
+  memory and passes; that one waits for the owner and the security department). The other six
+  stay constants and are named as the cap of the table each bounds, so the state view shows
+  them.
+- **Checks when fixed:** the state view shows no table without a cap; a hash made at one cost
+  checks at another.
+- **Files:** `server/src/graphs.rs`, `auto_check.rs`, `config.rs`, `secrets.rs`.
+- **Deletion test:** not a module. Delete `READINGS_KEPT` as a constant and it comes back as a
+  parameter with help, a unit and a range: nine lines for something the owner can then see.
+- **Gain:** leverage: the two memory scenarios can set every bound (the second record, 2.3),
+  and the state view can show every table's cap (1.2).
+- **Strength:** Worth exploring
+- **Touches decisions:** A15 (extended to what is kept), A27 (kept). The second record proposes
+  P-27 and P-31.
+
 ---
 
 ## Could not test
@@ -423,8 +716,18 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
   written today and may find pages that still state a fact from an unread source.
 - ARCH-9 and ARCH-10 name conflicts from the integration notes; how many merges met in those
   files was not counted.
-- Nothing was built or run for this file. Every count is a `grep` or `git log` on `2ee50c7`,
-  repeatable from the steps in each ticket.
+- Nothing was built or run for the first twelve tickets. Every count in them is a `grep` or
+  `git log` on `2ee50c7`, repeatable from the steps in each ticket.
+- Second pass: the limits of ARCH-15 (100 lines, 1,500 lines, 6 levels) were not run as a
+  test; a script found today's numbers. The script matches braces and words and is not a
+  parser: a macro's body or a re-export through `pub use` can hide a use, so ARCH-13's and
+  ARCH-14's circles could be larger than counted, not smaller.
+- ARCH-17's numbers are from the simulated machine's recorded board. The real board's
+  answers differ in size (RQ-H3 measured a 415 KB ruleset), not in who asks what.
+- ARCH-16: no test was found that says a job with parameters must check its file; only
+  `registry.rs` and `concept.rs` were searched for one.
+- ARCH-18's "11 ways out of order" compares method order with core's trait; whether each
+  move is free of a borrow or a doc-comment reason was not tried.
 
 ## The standards pass (Wave D): is its order right?
 

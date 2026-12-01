@@ -16,7 +16,8 @@
 //! 4. writes the latest states, with each check's p50, p95 and p99, to
 //!    `/var/lib/wick/health/state.json` through the machine (what the
 //!    Health checks page and load balancing read), and a journal line
-//!    whenever a check turns up or down;
+//!    whenever a check turns up or down (talk, [`talk`]: while the journal
+//!    is full it is counted, not written);
 //! 5. when due, reads the watched numbers ([`drops::WATCHED`]: the uplink's
 //!    Wi-Fi signal and link rate) from the jobs that measure them, by the
 //!    same look their pages use ([`crate::Wick::look_first`], lifecycle not
@@ -37,6 +38,7 @@ use std::time::Duration;
 use actix_web::web;
 use wick_core::{Answer, Command, Look};
 use wick_router::jobs::health_checks::{self, native, read_armed, Monitor, ARMED, STATE};
+use wick_router::journal::{Journal, Kind, NO_PLAN};
 use wick_router::monitoring::{drops, News};
 
 use crate::auto_check::unix_now;
@@ -94,14 +96,14 @@ pub fn round(wick: &Wick) -> Round {
             let turned = monitor(wick).record(armed, check, sample, unix_now());
             if let Some(turned) = turned {
                 let word = health_checks::verdict_word(turned.verdict);
-                wick.note(&format!("health check {}: {word} ({})", turned.check, turned.says));
+                talk(&wick.journal, &format!("health check {}: {word} ({})", turned.check, turned.says));
             }
         }
         if !due.is_empty() {
             let state = monitor(wick).state(armed, &health_checks::utc_now());
             let text = serde_json::to_string_pretty(&state).unwrap_or_default() + "\n";
             if let Err(why) = machine.run(&native::WAY, &Command::write_file(STATE, text)) {
-                wick.note(&format!("the health results could not be written: {why}"));
+                talk(&wick.journal, &format!("the health results could not be written: {why}"));
             }
         }
         sleep = monitor(wick).sleep_for(wick.now().as_secs(), armed.every_seconds);
@@ -114,7 +116,7 @@ pub fn round(wick: &Wick) -> Round {
     let news = monitor(wick).take_news();
     let mut why = None;
     for line in &news {
-        wick.note(&news_line(line));
+        talk(&wick.journal, &news_line(line));
         if let (News::Started(event), None) = (line, &why) {
             why = Some(format!("the monitor saw {} of {}", event.kind.with_article(), event.what));
         }
@@ -146,6 +148,15 @@ fn news_line(news: &News) -> String {
             drops::duration_words(e.lasted(e.started))
         ),
     }
+}
+
+/// One line of the health tick for the journal, written as talk: a check
+/// that turned, a drop that started or ended, a results file that could
+/// not be written. None of them is a change or a login, so while the
+/// journal is full they are counted, not written, and cannot take the
+/// room kept for those (journal.rs, "When the journal is full").
+fn talk(journal: &Journal, what: &str) {
+    let _ = journal.note_as(Kind::Talk, NO_PLAN, what);
 }
 
 fn monitor(wick: &Wick) -> MutexGuard<'_, Monitor> {
@@ -195,4 +206,30 @@ pub fn pretend_bad_stretch(wick: &Wick) {
             monitor.record_numbers(&rules, 0, at, drops::WATCHED[0].job, &numbers);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The door lane's ask (b1-door, "Needs from others"): a line the
+    /// health tick writes is talk, so a flood of turned checks or drops
+    /// never takes the room the journal keeps for logins and changes.
+    #[test]
+    fn every_line_the_health_tick_writes_is_talk() {
+        let folder = std::env::temp_dir().join(format!("wickd-health-talk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let journal = Journal::in_file(folder.join("journal.log"), 4096, 1).keeping_files_for(30);
+        for _ in 0..200 {
+            let _ = journal.note_as(Kind::Talk, NO_PLAN, "the agent \"desk\" called look (system): fine");
+        }
+        talk(&journal, "health check internet: down (no answer)");
+        let everything: String = journal.files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        assert!(!everything.contains("health check internet"), "with the journal full of talk, a health line is counted, not written");
+        let code = SOURCE_TEXT.split("#[cfg(test)]").next().unwrap_or_default();
+        assert!(!code.contains("wick.note("), "every journal line of the health tick goes through talk()");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    const SOURCE_TEXT: &str = include_str!("health.rs");
 }

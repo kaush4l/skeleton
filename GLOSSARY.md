@@ -64,7 +64,7 @@ learners can look it up.
 | **help column** | In the `blue-tabs` skin, each basic setting's help beside the form, in the page's order, instead of under a "?". |
 | **theme** | Colour and size tokens; the renderer reads them and nothing else for style. |
 | **health check** | A repeated test (ping, TCP connect, HTTP status, DNS lookup) of a link or any local service, with an up/down rule ("down after 3 failures in a row, up after 2 successes"). |
-| **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle through five tools (look, propose, apply, keep, undo), with an **agent token**; the autonomy is set in `wickd.json`. |
+| **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle as a person, with an **agent token**; the autonomy is set in `wickd.json`. Seven tools, each allowed from one scope up: `read` may call `look` and `check` (the **auto check**: read-only, but it sends one ping and one name lookup, and writes the journal); `plan` also `propose` and `import_dd_wrt` (DD-WRT settings as plans, nothing run); `apply` also `apply`, `keep` and `undo`. The one list is `scope_needed` in `server/src/mcp.rs`; a test keeps this row equal to it. |
 | **agent token** | A bearer token for MCP: 256 random bits, shown once, stored only as an Argon2id hash with its name, first characters (to tell tokens apart), **scope** (`read` by default, `plan`, `apply`) and when it was made (`mcp_tokens` in `wickd.json`). Listed, made and revoked on the Admin access page. |
 | **re-authentication** | The password asked again: always for a new password or a new token, and before a high-impact Apply or Approve from a page unless the login is **fresh** (given within `reauth_window_minutes`). Counted like a login attempt. |
 | **listen rule** | Where the admin pages and MCP may answer: loopback, a private address on a home interface, Tailscale's range on `tailscale0`; never an uplink (architecture A7). One function, used at start and shown on Admin access. |
@@ -160,6 +160,8 @@ learners can look it up.
 | **phone over USB** | USB tethering (`rndis_host`, `ipheth`) | A phone sharing its internet over USB; it is one more Ethernet port. |
 | **public prefix from the uplink** | DHCPv6 prefix delegation (IA_PD) via NM `ipv6.method shared` | The router asks the provider for a block of public IPv6 addresses and hands a piece to the home; its announcements name the router as the only name server. |
 | **IPv6 door** | pinhole (RFC 6092 section 2) | New connections from the internet to one device's own IPv6 address and door may come in; nothing is rewritten. |
+| **door for chosen senders** | source-restricted port forward (`ip saddr` before `dnat`) | A door that passes knocks from one address or network only; anyone else's knock is not passed on. |
+| **counted per sender** | dynamic set with a per-element `limit` or `ct count` (nft(8), "Set statement") | A limit kept for each sender on its own, so one sender over it is slowed and nobody else. |
 | **door mark** | `ct mark` bit `PINHOLE_MARK` (`0x08000000`) | The bit door forwarding puts on a connection it lets in, which the gatekeeper accepts. |
 | **road mark** | firewall mark (`meta mark`, `ip rule fwmark`) in wick's bits `0x07000000` | A road number 1 to 7 the gatekeeper puts on traffic by its kind; a road rule picks its road map. |
 | **roads by port or protocol** | fwmark-based policy routing (pbr, mwan3 rules) | The gatekeeper's list that marks traffic for a road, with an optional kill switch. |
@@ -175,6 +177,8 @@ learners can look it up.
 | **exempt device** | per-device DNS filtering exemption (`dnat` of port 53, `table inet wick_blocklist`) | A device, by hardware address, whose name questions to the router are sent on to a server the owner names, so the blocklist does not apply to it. |
 | **counting** (what is turned away) | dnsmasq `log-queries`, read with `journalctl -t dnsmasq` | Counting the questions the blocklist answered today; off by default, because dnsmasq's diary says which device asked for which name. |
 | **catalogue** (of lists) | curated blocklist sources | The lists the Blocklist page offers, as data: keeper, address, format, usual size and licence (`jobs/blocklist/catalogue.rs`). |
+| **list of your own** | custom adlist | A list the owner adds to the Blocklist by its HTTPS address, read like the catalogue's and blocked exactly; only the owner may add one (`OwnList`, round-4 F-31). |
+| **blocklist build** | out-of-process list compilation | `wickd blocklist-build`, the plan step that reads the downloaded lists and writes the files dnsmasq reads, in a process of its own, so wickd never holds a list (`jobs/blocklist/build.rs`, round-4 S-1). |
 | **turned away lately** | logged drops (kernel `nf_log` lines) | The newest packets the rules turned away, from the journal. |
 | **sites kept from one device** | per-device DNS-based blocking (dnsmasq `nftset`) | Sites whose looked-up addresses one device may not reach. |
 | **rewriting rule** | static SNAT | A home network's traffic leaves with an outside address the owner names. |
@@ -378,6 +382,8 @@ The basic networking words the course for young learners uses, each explained in
 | **drop** (outage, slowdown, speed drop) | A stretch when the network was worse, with a start and an end: an **outage** (a check was down), a **slowdown** (most of the last few minutes' p99s well above usual), a **speed drop** (the uplink's Wi-Fi signal or link rate well below usual; never traffic). Journaled and drawn on the Status page's timeline (`health_checks::drops`). |
 | **usual value** (baseline) | The middle (p50) of what was read before the last few minutes, over the day the monitor keeps; nothing is judged before "Learn what is usual for". |
 | **watched number** | A job's number the drop rules read (`drops::WATCHED`: the uplink's `uplink_signal` and `uplink_rate`), taken from the job's own look every "Read the watched numbers every". |
+| **lost lately** (round-trip packet loss, RFC 2681, RFC 7680) | The share of a check's tests that got no good answer over the last "A drop lasts at least" minutes, counted on the tests it sends anyway (`drops::Loss`). Over "Lossy when tests lost" (10 %, and at least 2 tests) while the check is up, it is a **slowdown** too: its words say how many tests were lost, how slow the answers were, or both, so a lossy link cannot hide a slow one (NET-3). |
+| **jitter** (IP packet delay variation, RFC 3393, RFC 5481) | How much one answer time differs from the one before, on average: the mean of the change between neighbouring tests that both got an answer, over the hour kept (`drops::jitter`). A call feels it more than a slow but steady answer. Read from the answer times already kept: no test and no memory of its own (NET-17). |
 | **link rate** (PHY rate, `rx bitrate`) | The speed two radios agreed to talk at, from `iw dev <if> link`; not how much traffic flows. The uplink's number `uplink_rate`. |
 | **auto check** | One fixed list of read-only checks of the whole router (road out, next router, names, internet, uplink signal and rate, addresses lent, Wi-Fi, wickd itself), started by the monitor on a drop, by the owner's button, by `wickd check` and by the MCP tool `check`. Changes nothing (`wick_router::monitoring`, `server/src/auto_check.rs`). |
 | **picture** (server-drawn SVG) | A drawing wickd makes itself with no script, coloured by theme classes: a history with its p50/p95/p99 beside it, or the drops timeline. A page leaves an anchor (`picture-...`) and the server draws after it (`server/src/pictures.rs`, `monitor::with_pictures`). |
@@ -396,3 +402,69 @@ The basic networking words the course for young learners uses, each explained in
 | **heat sensor** | thermal zone (`/sys/class/thermal/thermal_zone*`) | A sensor that says how warm a part of the board is, in thousandths of a degree Celsius. |
 | **little light** | LED class device (`/sys/class/leds`) | A board's small lamp (power, activity), with what makes it light up (its trigger). |
 | **temperature** (a reading) | `Reading::MilliCelsius` | A number's unit when it is a temperature: thousandths of a degree Celsius, as Linux counts, shown as "48.3 °C". |
+
+## Words of the engineer's manual (`docs/engineering/`, 2026-12-01)
+
+The Rust words `docs/engineering/ownership.md` is built on, and two of MCP's.
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **owner** (of a value) | ownership (Rust) | The one variable or field that holds a value; when the owner goes away, the value is dropped. Every value has exactly one owner at a time. Not the router's owner, the person. |
+| **borrow** | reference, `&T` / `&mut T` | Using a value without owning it. Many may read at once (`&T`), or one may change it (`&mut T`), never both; the compiler checks this. |
+| **move** | move semantics | Handing a value to a new owner; the old name may not use it any more. Nothing is copied. |
+| **drop** | `Drop`, end of scope | What happens when a value's owner goes away: its memory is given back, and a lock or file it held is released. |
+| **temporary** | temporary value | A value made in the middle of an expression with no name; it is dropped at the end of the statement, so a borrow of it may not outlive that line. |
+| **lifetime** | lifetime (`'a`) | How long a borrow may be used: never longer than its owner lives. The compiler proves it before the program runs. |
+| **shared owner** | `Arc<T>` (atomically reference counted) | A value with several owners, across threads; it is dropped when the last one goes. |
+| **lock** | `Mutex<T>` (mutual exclusion) | A value only one thread may use at a time; the others wait. wickd keeps its lifecycle behind one. |
+| **monomorphised** | monomorphisation | Generic code (`Concept` over each job's own types) copied by the compiler once per type it is used with, so each copy runs at full speed. |
+| **scope** (of an agent token) | authorization scope | What an MCP token may call: `read`, `plan` or `apply` (the **MCP** row lists the tools of each). |
+| **autonomy** | `mcp_autonomy` | Which plans an agent may apply without the owner: `low` (low-impact only, the default) or `none`. |
+
+## Words added by the documents builder (wave 1, 2026-12-01)
+
+Rows the ux, compare and web members proposed (board K-8), and words the docs use now.
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **the air** (of a page) | backdrop | The lit background every page floats over, in wick's own look. |
+| **glass** | material, `backdrop-filter` | A see-through layer that blurs what is behind it. |
+| **lens** | selected state indicator | The raised pill that marks what is chosen. |
+| **style hook** | CSS custom property | A named style a skin may change (`--bar-filter`). Not a firewall hook. |
+| **hook** (firewall) | netfilter hook (`prerouting`, `input`, `forward`, `output`, `postrouting`) | A moment in a packet's trip through the router where a chain of rules runs. |
+| **program start** | process spawn (fork/exec or `posix_spawn`, then wait) | Running one program for one look or command. What A144 weighs a library call against. |
+| **revision build** | a DD-WRT beta named by its Subversion revision (r66850) | How DD-WRT publishes firmware; it has no newer "stable" release than 2008. |
+| **head-to-head** | same-machine benchmark | wick and another firmware run on the same machine shape with the same workload (`docs/comparison/dd-wrt.md` 6). |
+| **answer time** | server-side latency | From a request reaching wickd to its answer ready; the network's time is not in it. Shown as **p50, p95, p99**. |
+| **a bug caught** | panic caught (unwound) | A page's bug answered with 500 while wickd goes on (`catch_unwind`). |
+| **slow client** | Slowloris | A sender of a request one byte at a time, cut off at `request_timeout_seconds`. |
+| **soak** | soak test | Hours of steady load, watching memory for growth. |
+| **kept for a year** | `Cache-Control: immutable` | A static file at a versioned address, never asked for again (`server/src/steady.rs`). |
+| **default** (of a setting) | default value | The value in a fresh settings file, the same on every machine. The concept index's Default column (`docs/manual/00-how-to-read.md`). |
+| **first start** | adoption | wickd's first start with no settings file: each job looks at the machine and adopts the way that runs, with its settings, which may differ from the defaults. |
+| **drop-in file** | drop-in (configuration fragment) | A small extra settings file put in a folder a program reads (`/etc/NetworkManager/dnsmasq-shared.d`), so nobody edits the program's main file. Not a **drop-in** router. |
+| **shared mode** | NetworkManager `ipv4.method shared` | NetworkManager lends addresses on a network and shares the uplink's address with it, with its own firewall table (`nm-shared-<bridge>`). |
+| **flashing** | writing firmware | Replacing the software a router starts from with another, through its upgrade page or its recovery (`docs/learn/flashing.md`). |
+
+<<<<<<< HEAD
+## Words added by the door builder (wave 1, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **who is at home** | personal data (D-10) | The device list and each device's usage. An agent's token sees them only when the owner said so as it was made (`people_tokens` in `wickd.json`); each such read is journaled. |
+| **talk, door, change** (a journal line's kind) | log severity classes | What a journal line records: talk (an agent looked, a plan was proposed, a check ran), the door (logins, wrong passwords, tokens), a change (apply, step, keep, undo). When the journal is full, talk is only counted, the door uses half a file more, changes a whole file more (`journal::Kind`). |
+| **token proof** | keyed hash (BLAKE2b MAC) of a verified secret | What wickd keeps after a token's first right call, so the next one needs no Argon2 run; useless to anyone who reads it, gone when the token is revoked. |
+| **auto check spacing** | rate limit (debounce) | `auto_check_spacing_seconds`: a check asked for this soon after the last one answers with its report; nothing runs again. |
+=======
+## Words added by the wifi builder (wave 1, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **country** (the Wi-Fi's) | regulatory domain, ISO 3166-1 alpha-2 (`country_code`) | The country whose radio rules apply where the router stands: which channels, how loud, where to listen for radar and for how long. wick keeps no list: the radio reports them for the country it follows (`iw phy`, `iw reg get`). |
+| **radar wait** | DFS channel availability check (CAC) | How long a radio listens on a radar channel before it may send: at least 60 s, ten minutes on some channels in some countries; `iw phy` prints it as "DFS CAC time" where it can. |
+| **self-managed radio** | self-managed regulatory (`iw reg get`: `phy#0 (self-managed)`) | A radio whose own firmware or driver decides its country; a country asked from outside may not change it. |
+| **the usual three** (2.4 GHz) | non-overlapping channels 1, 6, 11 | The only three 2.4 GHz channels that do not overlap each other; the planner ranks only these, and a setting on another channel is warned about. |
+| **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
+| **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
+| **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |
+>>>>>>> dev/firmware

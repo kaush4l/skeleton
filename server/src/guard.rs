@@ -10,13 +10,17 @@
 //!    web page whose name points at the router still sends its own name.
 //! 2. **An Origin header must be this router's own**, and `Origin: null` is
 //!    refused, with 403, for the pages and for MCP. A changing request from
-//!    another site (`Sec-Fetch-Site: cross-site`) is refused too.
+//!    another site (`Sec-Fetch-Site: cross-site`) is refused too, and so is
+//!    one with no Origin whose `Referer` is another site's page.
 //! 3. **Who is asking.** Public: the login page, the stylesheet and the
 //!    countdown script. `/mcp`: a bearer token in the `Authorization`
 //!    header only (never in the address or a cookie), compared through its
 //!    Argon2 hash. Each token has a name and a scope (docs/standard.md
 //!    D-03); its first characters pick the one hash to check, so a wrong
-//!    token costs one hash, not one per token. `/api/...`: a login or a
+//!    token costs one hash, not one per token. The right token is hashed
+//!    once: later calls are checked against a keyed proof of it kept in
+//!    memory ([`secrets::proof`]), dropped when the token is revoked, so an
+//!    agent's calls do not each take 19 MiB (black-box H1). `/api/...`: a login or a
 //!    token. Everything else: a login (a session cookie). With `--dev`
 //!    (simulated machine only) the login and the token are skipped, and
 //!    every page says so.
@@ -58,7 +62,10 @@
 //!   past the count. After a few wrong ones an address pauses (an IPv6
 //!   address counts as its whole /64, which one device can fill), doubling up
 //!   to the longest pause; on top, all addresses together get a few attempts
-//!   a minute. A paused address is never forgotten while it is paused, and
+//!   a minute: one bucket for addresses that guessed wrong, another for
+//!   addresses with no wrong guess, and none for an address the right
+//!   password came from before (black-box BB-2: a guesser who spends the
+//!   first bucket cannot keep the owner out, standard C-06). A paused address is never forgotten while it is paused, and
 //!   when too many addresses are being remembered a new one waits instead.
 //!   Only one Argon2 hash runs at a time, so a crowd cannot fill the memory.
 //!   The right password from another address still works once its pause or
@@ -257,12 +264,43 @@ impl Refusal {
         let mut response = match (self, path) {
             (Refusal::Plain(status, says), "/mcp") => HttpResponse::build(*status)
                 .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}})),
+            (Refusal::ToLogin, asked) => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(asked))).finish(),
             _ => self.response(),
         };
         if self.status() == StatusCode::TOO_MANY_REQUESTS {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         }
         response
+    }
+}
+
+/// The query word that carries the page asked for to the login page
+/// (UI-11); the login handler goes there after a good login, after
+/// checking it with [`own_page`] again.
+pub const NEXT: &str = "next";
+
+/// Is this one of wickd's own pages to go back to after logging in: a
+/// path that starts with one `/`, made only of letters, digits and
+/// `/ - _ .`, with no `..`, and not the login page itself? Anything else
+/// (another site, `//evil`, `/\evil`, an encoded character) is refused,
+/// so the login page can never send the browser elsewhere.
+pub fn own_page(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && path != "/"
+        && path.len() <= LONGEST_TOKEN
+        && !path.contains("..")
+        && path != "/login"
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+}
+
+/// Where a logged-out request for `asked` is sent: the login page, with
+/// the page asked for when it is one of wickd's own.
+pub fn login_then(asked: &str) -> String {
+    if own_page(asked) {
+        format!("/login?{NEXT}={asked}")
+    } else {
+        "/login".to_string()
     }
 }
 
@@ -364,7 +402,16 @@ pub enum Login {
 /// Wrong guesses, by source, for one kind of secret.
 struct Guesses {
     by_source: HashMap<IpAddr, Failures>,
+    /// Attempts this minute from addresses that already guessed wrong.
     all: Window,
+    /// Attempts this minute from addresses with no wrong guess remembered:
+    /// a bucket of their own, so a guesser who spent `all` cannot keep the
+    /// owner out from a clean address (black-box BB-2, standard C-06).
+    clean: Window,
+    /// Addresses the right secret came from, and when: held by neither
+    /// bucket (their own pause still holds). At most
+    /// [`REMEMBERED_SOURCES`]; the oldest is forgotten first.
+    known: HashMap<IpAddr, Instant>,
 }
 
 pub struct Guard {
@@ -385,6 +432,14 @@ pub struct Guard {
     per_token: Mutex<HashMap<String, Window>>,
     /// Held while an Argon2 hash runs: one at a time (each takes 19 MiB).
     hashing: Mutex<()>,
+    /// Tokens already checked against their Argon2 hash, by that hash: a
+    /// keyed proof of each ([`secrets::proof`], black-box H1). At most one
+    /// per token the guard accepts; a revoked or remade token's goes.
+    proven: Mutex<HashMap<String, [u8; secrets::PROOF_BYTES]>>,
+    /// The key of those proofs: random, made at start, never written.
+    proof_key: [u8; secrets::PROOF_BYTES],
+    /// Argon2 runs for tokens since start (the tests count them).
+    token_hashes: std::sync::atomic::AtomicUsize,
     /// Where pauses are written (none in tests).
     journal: Option<Journal>,
 }
@@ -479,7 +534,7 @@ impl Guard {
                 }
             }
         }
-        let guesses = || Mutex::new(Guesses { by_source: HashMap::new(), all: Window::new() });
+        let guesses = || Mutex::new(Guesses { by_source: HashMap::new(), all: Window::new(), clean: Window::new(), known: HashMap::new() });
         Ok(Guard {
             hosts,
             tls: false,
@@ -494,6 +549,9 @@ impl Guard {
             per_address: Mutex::new(HashMap::new()),
             per_token: Mutex::new(HashMap::new()),
             hashing: Mutex::new(()),
+            proven: Mutex::new(HashMap::new()),
+            proof_key: secrets::proof_key()?,
+            token_hashes: std::sync::atomic::AtomicUsize::new(0),
             journal: None,
         })
     }
@@ -552,6 +610,7 @@ impl Guard {
         let mut tokens = lock(&self.tokens);
         let before = tokens.len();
         tokens.retain(|t| t.name != name);
+        lock(&self.proven).retain(|hash, _| tokens.iter().any(|t| t.hash == *hash));
         tokens.len() != before
     }
 
@@ -577,11 +636,24 @@ impl Guard {
         if host.starts_with("localhost:") && !source.is_loopback() {
             return Err(FOREIGN_HOST);
         }
+        let scheme = if self.tls { "https" } else { "http" };
+        let own = format!("{scheme}://{host}");
         if let Some(origin) = headers.get(header::ORIGIN) {
             let origin = origin.to_str().unwrap_or_default().to_lowercase();
-            let scheme = if self.tls { "https" } else { "http" };
-            if origin != format!("{scheme}://{host}") {
+            if origin != own {
                 return Err(FOREIGN_SITE);
+            }
+        } else if method != Method::GET && method != Method::HEAD {
+            // No Origin: a changing request's Referer, when it has one,
+            // must be this router's own page (standard C-02; black-box
+            // BB-9). With neither, it is a script like curl: the CSRF token
+            // or the bearer token still decides.
+            if let Some(referer) = headers.get(header::REFERER) {
+                let referer = referer.to_str().unwrap_or_default().to_lowercase();
+                let same = referer.strip_prefix(&own).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
+                if !same {
+                    return Err(FOREIGN_SITE);
+                }
             }
         }
         let cross_site = headers.get("sec-fetch-site").is_some_and(|v| v.as_bytes() == b"cross-site");
@@ -689,9 +761,26 @@ impl Guard {
                 named
             }
         };
+        let proof = secrets::proof(&self.proof_key, token);
         let found = candidates.into_iter().find(|candidate| {
-            let _one_at_a_time = lock(&self.hashing);
-            secrets::verify(token, &candidate.hash)
+            let proven = lock(&self.proven).get(&candidate.hash).is_some_and(|known| secrets::same(known, &proof));
+            if proven {
+                return true;
+            }
+            let right = {
+                let _one_at_a_time = lock(&self.hashing);
+                self.token_hashes.fetch_add(1, Ordering::Relaxed);
+                secrets::verify(token, &candidate.hash)
+            };
+            if right {
+                let current = lock(&self.tokens);
+                // Only a token still accepted keeps its proof (one revoked
+                // while its hash ran is not remembered).
+                if current.iter().any(|t| t.hash == candidate.hash) {
+                    lock(&self.proven).insert(candidate.hash.clone(), proof);
+                }
+            }
+            right
         });
         let Some(found) = found else {
             let began = self.count_wrong(&self.wrong_tokens, key);
@@ -761,10 +850,14 @@ impl Guard {
                     return Login::Busy { seconds: RATE_WINDOW.as_secs(), tell };
                 }
             }
-            if !guesses.all.take(self.limits.attempts_per_minute) {
-                let tell = !guesses.all.told;
-                guesses.all.told = true;
-                return Login::Busy { seconds: guesses.all.seconds_left(), tell };
+            if !guesses.known.contains_key(&key) {
+                let failing = guesses.by_source.get(&key).is_some_and(|f| f.count > 0);
+                let bucket = if failing { &mut guesses.all } else { &mut guesses.clean };
+                if !bucket.take(self.limits.attempts_per_minute) {
+                    let tell = !bucket.told;
+                    bucket.told = true;
+                    return Login::Busy { seconds: bucket.seconds_left(), tell };
+                }
             }
             let failures = guesses.by_source.entry(key).or_insert(Failures { count: 0, last: Instant::now(), told: false });
             failures.count = failures.count.saturating_add(1);
@@ -777,7 +870,14 @@ impl Guard {
             hash.as_deref().is_some_and(|hash| secrets::verify(password, hash))
         };
         if right {
-            lock(&self.passwords).by_source.remove(&key);
+            let mut guesses = lock(&self.passwords);
+            guesses.by_source.remove(&key);
+            if guesses.known.len() >= REMEMBERED_SOURCES && !guesses.known.contains_key(&key) {
+                if let Some(oldest) = guesses.known.iter().min_by_key(|(_, at)| **at).map(|(k, _)| *k) {
+                    guesses.known.remove(&oldest);
+                }
+            }
+            guesses.known.insert(key, Instant::now());
             Login::Right
         } else {
             Login::Wrong
@@ -997,14 +1097,21 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
         None => Err(Refusal::Plain(StatusCode::INTERNAL_SERVER_ERROR, "wickd is not set up.")),
     };
     let verdict = match (verdict, req.app_data::<web::Data<Wick>>().map(|w| w.guard.body_limits())) {
-        (Ok(visitor), Some((time, most))) => whole_body_in_time(&mut req, time, most).await.map(|()| visitor),
+        (Ok(visitor), Some((time, most))) => {
+            let most = body_most_for(&visitor, req.method(), req.path(), most);
+            whole_body_in_time(&mut req, time, most).await.map(|()| visitor)
+        }
         (verdict, _) => verdict,
     };
     match verdict {
         Ok(visitor) => {
             req.extensions_mut().insert(visitor);
+            let kept_for_back = kept_for_back(req.method(), req.path());
             let mut response = next.call(req).await?;
             harden(response.headers_mut());
+            if kept_for_back {
+                response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            }
             Ok(response.map_into_left_body())
         }
         Err(refusal) => {
@@ -1014,6 +1121,39 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
             Ok(response.map_into_right_body())
         }
     }
+}
+
+/// Room for the form around an imported settings file: the multipart
+/// boundaries, headers, the CSRF token and an empty text box.
+const IMPORT_FORM_ROOM: usize = 64 * 1024;
+
+/// The most a DD-WRT import posted by the owner may be (K-27): the
+/// importer's own limit on the settings ([`LARGEST_INPUT`], 1 MiB), with
+/// room for the form around them. A full `nvram show` or `nvrambak.bin`
+/// can pass `request_limit_kib` (64 KiB by default).
+///
+/// [`LARGEST_INPUT`]: wick_router::dropin::nvram::LARGEST_INPUT
+pub const IMPORT_MOST: usize = wick_router::dropin::nvram::LARGEST_INPUT + IMPORT_FORM_ROOM;
+
+/// How large this request's body may be: `most` (`request_limit_kib`),
+/// except a logged-in owner's DD-WRT import, which may be [`IMPORT_MOST`].
+/// Only after the guard knows who asks, so a stranger never gets more.
+fn body_most_for(visitor: &Visitor, method: &Method, path: &str, most: usize) -> usize {
+    match visitor {
+        Visitor::Owner { .. } if method == Method::POST && path == crate::dropin::PATH => most.max(IMPORT_MOST),
+        _ => most,
+    }
+}
+
+/// May this answer be kept by the browser for Back (`private, no-cache`)
+/// instead of `no-store`? Only the DD-WRT import form's own page (UI-12):
+/// with `no-store`, Back after a refused import loses the pasted settings.
+/// The page holds nothing secret until it is posted (its form token is
+/// tied to the owner's session, which this browser holds anyway); it is
+/// kept by this browser only (`private`) and asked for again each time
+/// (`no-cache`).
+fn kept_for_back(method: &Method, path: &str) -> bool {
+    method == Method::GET && path == crate::dropin::PATH
 }
 
 /// Read the request's whole body before any handler sees it: within
@@ -1229,6 +1369,59 @@ mod tests {
         assert_eq!(policy, Some("same-origin"));
     }
 
+    /// Black-box BB-9 (standard C-02): with no `Origin`, a `Referer` from
+    /// another site was let through; only the CSRF token stopped it.
+    #[test]
+    fn with_no_origin_a_foreign_referer_on_a_post_is_refused() {
+        let g = guard(true);
+        let with = |referer: &str| headers(&[("host", "127.0.0.1:8088"), ("referer", referer)]);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("http://evil.example/x"), None)), 403);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("http://127.0.0.1:8088.evil.example/"), None)), 403);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("not a url"), None)), 403);
+        assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &with("http://127.0.0.1:8088/c/system?x=1"), None)), 200);
+        assert_eq!(
+            status(decide(&g, &Method::POST, "/keep", "", &headers(&[("host", "127.0.0.1:8088")]), None)),
+            200,
+            "no Origin, no Referer: curl"
+        );
+        assert_eq!(status(decide(&g, &Method::GET, "/", "", &with("http://evil.example/x"), None)), 200, "a link from elsewhere");
+    }
+
+    /// UI-11: the page asked for while logged out goes along to the login
+    /// page, and only when it is one of wickd's own.
+    #[test]
+    fn the_login_redirect_carries_only_wickds_own_page() {
+        let location = |path: &str| {
+            Refusal::ToLogin.response_to(path).headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string)
+        };
+        assert_eq!(location("/c/wireless-network").as_deref(), Some("/login?next=/c/wireless-network"));
+        for elsewhere in ["/", "//evil.example", "/\\evil", "/c/%2e%2e", "/c/../x", "/login", "https://evil.example", "/c/a?b=c"] {
+            assert_eq!(location(elsewhere).as_deref(), Some("/login"), "{elsewhere}");
+        }
+        assert!(!own_page(&format!("/{}", "a".repeat(200))), "a long path is not carried");
+    }
+
+    /// K-27: a full DD-WRT settings file can pass the 64 KiB request
+    /// limit; the owner's import gets the importer's own limit, nobody else.
+    #[test]
+    fn only_the_owners_import_may_be_larger_than_the_request_limit() {
+        let owner = Visitor::Owner { session: "s".into(), csrf: "c".into() };
+        let agent = Visitor::Agent { token: "t".into(), scope: Scope::Apply };
+        let most = 64 * 1024;
+        assert_eq!(body_most_for(&owner, &Method::POST, crate::dropin::PATH, most), IMPORT_MOST);
+        const { assert!(IMPORT_MOST > 1024 * 1024, "a 1 MiB nvram with its form") };
+        assert_eq!(body_most_for(&Visitor::Public, &Method::POST, crate::dropin::PATH, most), most, "not before a login");
+        assert_eq!(body_most_for(&agent, &Method::POST, crate::dropin::PATH, most), most);
+        assert_eq!(body_most_for(&owner, &Method::POST, "/c/system", most), most);
+    }
+
+    #[test]
+    fn only_the_import_form_is_kept_for_back() {
+        assert!(kept_for_back(&Method::GET, crate::dropin::PATH));
+        assert!(!kept_for_back(&Method::POST, crate::dropin::PATH), "the answer with the plans is not");
+        assert!(!kept_for_back(&Method::GET, "/c/system") && !kept_for_back(&Method::GET, "/login"));
+    }
+
     #[test]
     fn a_cross_site_post_is_refused() {
         let h = headers(&[("host", "127.0.0.1:8088"), ("sec-fetch-site", "cross-site")]);
@@ -1421,6 +1614,29 @@ mod tests {
         assert!(matches!(g.login([10, 77, 2, 9].into(), "copper kettle river lamp"), Login::Busy { tell: true, .. }));
     }
 
+    /// Black-box BB-2 (standard C-06, "without owner lockout"): a stranger
+    /// spent the one bucket for all addresses, and the owner's right
+    /// password from an address that never guessed wrong was refused.
+    #[test]
+    fn a_stranger_spending_the_shared_bucket_cannot_keep_the_owner_out() {
+        let g = guard_with(false, Limits { attempts_per_minute: 4, tries: 100, ..limits() });
+        let stranger: IpAddr = "::1".parse().unwrap_or(HERE);
+        let mut refused = 0;
+        for _ in 0..20 {
+            refused += usize::from(matches!(g.login(stranger, "guess guess guess guess"), Login::Busy { .. }));
+        }
+        assert!(refused >= 15, "the stranger is still held to the bucket: {refused} refused");
+        assert_eq!(g.login(HERE, "copper kettle river lamp"), Login::Right, "the owner from a clean address");
+
+        // Fresh addresses can spend the bucket for clean ones too; an
+        // address that logged in before is not held by either.
+        for n in 0..10u8 {
+            let _ = g.login([10, 77, 3, n].into(), "guess guess guess guess");
+        }
+        assert!(matches!(g.login([10, 77, 4, 1].into(), "copper kettle river lamp"), Login::Busy { .. }));
+        assert_eq!(g.login(HERE, "copper kettle river lamp"), Login::Right, "the owner's known address");
+    }
+
     #[test]
     fn an_ipv6_device_counts_as_its_whole_64() {
         let a: IpAddr = "fd00:1:2:3::1".parse().unwrap_or(HERE);
@@ -1551,6 +1767,31 @@ mod tests {
         }
         let lines = journal.recent(10);
         assert_eq!(lines.iter().filter(|l| l.contains("wrong MCP tokens from 127.0.0.1")).count(), 1, "{lines:?}");
+    }
+
+    /// Black-box H1: every agent call ran Argon2id (19 MiB, about 20 MB of
+    /// memory that the allocator kept). Now a token is hashed once; after
+    /// that its keyed proof answers, and a revoked token's proof is gone.
+    #[test]
+    fn a_token_is_hashed_once_then_known_by_its_proof_until_revoked() {
+        let g = guard(false);
+        for _ in 0..5 {
+            assert!(g.check_token(HERE, TOKEN).0.is_ok());
+        }
+        assert_eq!(g.token_hashes.load(Ordering::Relaxed), 1, "one Argon2 run for five calls");
+        let wrong = format!("{}{}", &TOKEN[..TOKEN_ID_LENGTH], "f".repeat(56));
+        assert!(g.check_token([10, 77, 0, 9].into(), &wrong).0.is_err(), "the proof is of the whole token");
+        assert!(g.revoke_token("desk-agent"));
+        assert!(lock(&g.proven).is_empty(), "the revoked token's proof is gone");
+        g.add_token(Token {
+            name: "desk-agent".into(),
+            id: TOKEN[..TOKEN_ID_LENGTH].into(),
+            hash: secrets::hash(&wrong).unwrap_or_default(),
+            scope: Scope::Plan,
+            created: "x".into(),
+        });
+        assert!(g.check_token(HERE, TOKEN).0.is_err(), "a remade token is not taken on the old one's proof");
+        assert!(g.check_token(HERE, &wrong).0.is_ok());
     }
 
     #[test]

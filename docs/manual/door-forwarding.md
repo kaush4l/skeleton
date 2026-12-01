@@ -116,9 +116,23 @@ either: it opens doors for whichever home device sent the trigger.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these as facts: each door with its outside door number, and the rules of the doors' table as they run.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `doors_table` | Doors table | nftables table inet wick_doors | a state, in words |
+| `doors_open` | Doors open | IPv4 port forwards (DNAT) | count |
+| `ipv6_doors_open` | IPv6 doors open | IPv6 pinholes | count |
+| `every_other_knock` | Every other knock goes to | DMZ host | a state, in words |
+| `router_doors` | Doors the router answers on | listening sockets reachable from the WAN | count |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: each door with its outside door number, and the rules of the doors' table as they run.
 
 ## Settings
 
@@ -126,12 +140,25 @@ Until then, its page shows these as facts: each door with its outside door numbe
 
 One door per line: a name, `tcp`, `udp` or `both`, the outside door number
 or range, and the device's fixed address, with its own door number after a
-colon if it differs:
+colon if it differs. A door only for some senders (a friend's house, your
+office) ends with their IPv4 address or network:
 
 ```
 console tcp 8080 10.77.0.50:80
 games udp 3074-3076 10.77.0.50
+camera tcp 8443 10.77.0.60:443 198.51.100.0/24
 ```
+
+A knock from anyone else on a door kept for some senders is not passed on:
+it reaches the router itself, and the gatekeeper turns it away (or, with a
+device set below in "Everything else to one device", it goes there, as
+every knock no door takes does). The senders must be a network written with
+its host part zero (`198.51.100.0/24`, not `198.51.100.7/24`), or one
+address; `0.0.0.0/0` is refused: leave the senders out for everyone. With
+"Reach doors from home by the outside address" on, a home device uses such
+a door only when it is among the senders. Expert: a source-restricted
+port forward, `ip saddr 198.51.100.0/24 tcp dport 8443 dnat ip to
+10.77.0.60:443`.
 
 Refused: two doors on the same knock (same kind, overlapping numbers); two
 doors with one name; a door the router itself answers on from outside (SSH,

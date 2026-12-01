@@ -146,9 +146,24 @@ plans nothing.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: the download and upload speeds applied, in kbit/s, and each device's speed limits.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `uplink_queue` | Queue on the uplink | root qdisc | a state, in words |
+| `shaping` | Shaping | wick's qdisc on the uplink | a state, in words |
+| `upload_shaped_to` | Uploads shaped to | egress shaper rate | a state, in words |
+| `download_shaped_to` | Downloads shaped to | ingress shaper rate (IFB) | a state, in words |
+| `device_caps` | Speed caps for devices | per-device rate limits | count |
+| `kernel_parts_missing` | Kernel parts missing | qdisc kernel modules not available | count |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: the download and upload speeds applied, in kbit/s, and each device's speed limits.
 
 ## Settings
 
@@ -211,7 +226,10 @@ one job (architecture A67).
 ### Priority classes
 
 CAKE only (the way's own setting): four (bulk, normal, video, voice), three
-(bulk, normal, voice; CAKE's default) or one (no classes).
+(bulk, normal, voice; CAKE's default) or one (no classes). Default: three in a
+fresh settings file. The first start chooses four (`diffserv4`) when no CAKE
+queue of wick's runs yet, and otherwise adopts the classes the running queue
+has.
 
 ### Slowest speed allowed
 

@@ -283,12 +283,22 @@ fn body(s: &Settings, seen: &Seen) -> String {
             Some(port) => format!("{}:{port}", door.to),
             None => door.to.to_string(),
         };
+        // A door only for chosen senders matches their source first
+        // (features 6.6): a knock from anyone else is not rewritten, so it
+        // meets the gatekeeper's input chain as a knock on the router.
+        let (only, for_whom) = match door.only_from {
+            Some(senders) => (format!("ip saddr {senders} "), format!(", only from {senders}")),
+            None => (String::new(), String::new()),
+        };
         let knock = door.protocol.nft_dport(door.outside);
-        dstnat.rule(&format!("meta nfproto ipv4 iifname {uplink} {knock} dnat ip to {target}"), &format!("door {}", door.name));
+        dstnat.rule(
+            &format!("meta nfproto ipv4 iifname {uplink} {only}{knock} dnat ip to {target}"),
+            &format!("door {}{for_whom}", door.name),
+        );
         let home = seen.network_of(door.to).map(|(_, dev)| dev.as_str());
         if let (true, false, Some(home)) = (s.hairpin, seen.uplink_addresses.is_empty(), home) {
             dstnat.rule(
-                &format!("meta nfproto ipv4 iifname \"{home}\" ip daddr {outside_addresses} {knock} dnat ip to {target}"),
+                &format!("meta nfproto ipv4 iifname \"{home}\" {only}ip daddr {outside_addresses} {knock} dnat ip to {target}"),
                 &format!("door {}, from home by the outside address", door.name),
             );
             if !looped.contains(&home) {
@@ -412,6 +422,20 @@ mod tests {
         assert_eq!(proposal.impact(), Impact::High);
         let notice = proposal.plan().steps[1].notice.clone().unwrap_or_default();
         assert!(notice.contains("double NAT"), "the plan says knocks will still not arrive: {notice}");
+    }
+
+    #[test]
+    fn a_door_for_chosen_senders_rewrites_only_their_knocks() {
+        // F-21: a door only for chosen senders (features 6.6).
+        let proposal = propose(&concept(false), &[("doors", "console tcp 8080 10.77.0.50:80 198.51.100.0/24")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        assert!(
+            text.contains("meta nfproto ipv4 iifname \"wlx020000000a90\" ip saddr 198.51.100.0/24 tcp dport 8080 dnat ip to 10.77.0.50:80 comment \"door console, only from 198.51.100.0/24\""),
+            "{text}"
+        );
+        let one = file_of(&propose(&concept(false), &[("doors", "console tcp 8080 10.77.0.50:80 198.51.100.7")]));
+        assert!(one.contains("ip saddr 198.51.100.7 tcp dport 8080"), "{one}");
     }
 
     #[test]

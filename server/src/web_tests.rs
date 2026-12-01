@@ -117,7 +117,7 @@ fn target(address: SocketAddr, wick: &Wick) -> Target {
 /// Ask once on an open connection; the answer's status.
 fn ask(stream: &mut TcpStream, target: &Target, path: &str) -> Option<u16> {
     stream.write_all(&load::get(target, path)).ok()?;
-    load::read_answer(stream).map(|a| a.status)
+    load::read_answer(&mut std::io::BufReader::new(&*stream)).map(|a| a.status)
 }
 
 fn connect(address: SocketAddr) -> TcpStream {
@@ -269,6 +269,61 @@ fn an_answer_that_takes_too_long_is_cut_with_503_and_the_server_goes_on() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// BB-1, RUN-3: clients that ask for answers and never read them. Each
+/// holds its connection only until its answer has waited `answer_send` to
+/// be taken; then the connection is closed and counted, so a crowd of them
+/// filling `most_connections` cannot keep a new client from being answered.
+#[test]
+fn a_client_that_never_reads_its_answers_is_closed_at_the_send_limit_and_others_are_answered() {
+    let mut steady = Steady::new(&wick_core::Tuning::default());
+    steady.answer_send = Duration::from_secs(1);
+    let (wick, folder) = wick_with("web-unread", steady);
+    let crowd = 8;
+    let running = start(&wick, WebLimits { most_connections: crowd, ..limits() }, 64);
+    let target = target(running.address, &wick);
+    // Each asks for 64 answers of 256 KiB at once (16 MiB, more than the
+    // kernel's buffers on both sides hold) and reads nothing.
+    let mut never_reading = load::never_read(&target, "/test/big?kib=256", crowd, 64);
+    assert_eq!(never_reading.len(), crowd);
+    std::thread::sleep(Duration::from_millis(500));
+    // Every connection is taken: a new client waits in the kernel's queue
+    // until the send limit frees one.
+    let began = Instant::now();
+    let mut late = connect(running.address);
+    assert_eq!(ask(&mut late, &target, "/login"), Some(303), "a new client is answered");
+    let waited = began.elapsed();
+    assert!(waited < Duration::from_secs(1) + Duration::from_secs(1), "within the send limit and a second: {waited:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(wick.steady.not_taken(), u64::try_from(crowd).unwrap_or(0), "each never-reading connection was closed and counted");
+    let metrics = wick.steady.metrics();
+    assert!(metrics.iter().any(|m| m.id == "answers_not_taken"), "and the count is a metric");
+    assert_eq!(load::closed_by_server(&mut never_reading), crowd, "their clients see the end");
+    drop(never_reading);
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// RUN-6: a request that waits for a busy worker waits before this layer
+/// sees it, so its answer time cannot show the wait; the worker's own
+/// lateness, sampled, does, and is a metric beside the answer times.
+#[test]
+fn the_wait_for_a_busy_worker_is_measured_and_shown() {
+    let mut steady = Steady::new(&wick_core::Tuning::default());
+    steady.wait_every = Duration::from_millis(20);
+    let (wick, folder) = wick_with("web-wait", steady);
+    let running = start(&wick, limits(), 64);
+    let target = target(running.address, &wick);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(wick.steady.waits().highest.is_some_and(|us| us < 50_000), "an idle worker is on time: {:?}", wick.steady.waits());
+    assert_eq!(ask(&mut connect(running.address), &target, "/test/busy?ms=300"), Some(200));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(wick.steady.waits().highest.is_some_and(|us| us >= 250_000), "a worker held 300 ms was late: {:?}", wick.steady.waits());
+    let metrics = wick.steady.metrics();
+    assert!(metrics.iter().any(|m| m.id == "answer_wait_p99"), "the wait is a metric");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_graceful_stop_lets_an_answer_in_flight_finish_within_the_stop_wait() {
     let (wick, folder) = test_wick("web-stop");
@@ -379,6 +434,64 @@ fn static_files_are_cached_by_their_version_gzipped_and_pages_never_cached() {
         status.contains("section-picture-wickd-answers\"></span><figure class=\"history\"><svg"),
         "drawn with the monitor's picture of a history"
     );
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// BB-4: RFC 9110 9.1, a server supports GET and HEAD. Every page, file
+/// and API path answers HEAD with GET's status and headers, and no body.
+#[test]
+fn every_get_path_answers_head_with_its_status_and_headers_and_no_body() {
+    let (wick, folder) = test_wick("web-head");
+    let running = start(&wick, limits(), 64);
+    let (cookie, _) = owner(&wick);
+    let ask = |method: &str, path: &str| {
+        exchange(running.address, &format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"))
+    };
+    let skin = crate::look::SKINS[0].href();
+    for path in ["/", "/login", "/style.css", "/keep.js", skin.as_str(), "/api/jobs", "/api/wickd", "/c/system", "/graphs", "/nowhere"] {
+        let (got, got_head, got_length) = ask("GET", path);
+        let (head_status, head_head, _) = ask("HEAD", path);
+        assert_eq!(head_status, got, "{path}: HEAD answers as GET does");
+        assert_ne!(head_status, 405, "{path}");
+        let header = |head: &str, name: &str| head.lines().find(|l| l.starts_with(name)).map(str::to_string);
+        for name in ["content-type:", "cache-control:", "content-security-policy:"] {
+            assert_eq!(header(&head_head, name), header(&got_head, name), "{path}: {name}");
+        }
+        // Pages are drawn afresh each time; a file's length is the same.
+        if got == 200 && (path.ends_with(".css") || path.ends_with(".js")) {
+            assert_eq!(header(&head_head, "content-length:"), Some(format!("content-length: {got_length}")), "{path}: GET's length");
+        }
+    }
+    // The body is not sent: the next bytes on the connection are nothing.
+    let mut stream = connect(running.address);
+    assert!(stream.write_all(format!("HEAD /style.css HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()).is_ok());
+    let mut all = Vec::new();
+    let _ = stream.read_to_end(&mut all);
+    assert!(all.ends_with(b"\r\n\r\n"), "a head and nothing after it: {} bytes", all.len());
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// BB-5, BB-6: an address too long is 414 (a header too long stays 431);
+/// a GET that asks to upgrade the connection (wickd serves no WebSocket) is
+/// answered at once instead of waiting for a body that is not coming.
+#[test]
+fn a_long_address_is_414_and_an_upgrade_is_ignored_at_once() {
+    let (wick, folder) = test_wick("web-heads");
+    let running = start(&wick, limits(), 64);
+    let long = "a".repeat(20_000);
+    let (status, _, _) = exchange(running.address, &format!("GET /style.css?v={long} HTTP/1.1\r\nHost: {HOST}\r\n\r\n"));
+    assert_eq!(status, 414, "an address over header_limit_kib");
+    let (status, _, _) = exchange(running.address, &format!("GET /style.css HTTP/1.1\r\nHost: {HOST}\r\nX-Long: {long}\r\n\r\n"));
+    assert_eq!(status, 431, "a header over it");
+    let began = Instant::now();
+    let (status, _, _) = exchange(
+        running.address,
+        &format!("GET /login HTTP/1.1\r\nHost: {HOST}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"),
+    );
+    assert_eq!(status, 200, "answered as a GET");
+    assert!(began.elapsed() < Duration::from_millis(1000), "at once, not after body_timeout_seconds: {:?}", began.elapsed());
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }

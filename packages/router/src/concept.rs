@@ -25,7 +25,10 @@
 //!   puts the old way back (architecture O6). Each look of such a job also
 //!   looks through the other way, so its start can be planned, and the form
 //!   draws the other way's own fields under Advanced details (each saying
-//!   which way it is for), so they can be filled in the same change. A
+//!   which way it is for), so they can be filled in the same change. Without
+//!   a handover their values are not used, but one that is not as drawn is
+//!   still checked for shape, so a wrong value is refused whichever way is in
+//!   use (black-box M1). A
 //!   handover that would run nothing at all is refused unless the new way
 //!   already does the job: it would only rename the way in the settings
 //!   file (round-3 judging, UI3-01). A way that could run here but is not
@@ -119,7 +122,7 @@ impl Concept {
 
     /// The way doing the job now, if any way can run here.
     pub fn way(&self) -> Option<WayAbout> {
-        self.ways().into_iter().find(|w| w.active && w.missing.is_empty()).map(|w| w.about)
+        self.held.way()
     }
 
     /// The numbers that tune the active way alone (its
@@ -227,6 +230,7 @@ impl Concept {
 trait Held: Send + Sync {
     fn about(&self) -> About;
     fn ways(&self) -> Vec<WayStatus>;
+    fn way(&self) -> Option<WayAbout>;
     fn way_parameters(&self) -> &'static [Parameter];
     fn every_way_parameters(&self) -> Vec<(WayAbout, &'static [Parameter])>;
     fn metrics(&self) -> Vec<Metric>;
@@ -745,7 +749,9 @@ impl<J: Job> Holding<J> {
     fn look_beside(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer, answers: &mut Answers) {
         for index in self.handover_targets() {
             let Some(way) = self.ways.get_mut(index) else { continue };
-            let known = answers.clone();
+            // The active way's answers are read where they are, not copied
+            // for each way beside (research RQ-H4).
+            let known: &Answers = answers;
             let more = way.look_beside(&self.settings, &mut |about, look| known.get(look).cloned().unwrap_or_else(|| answer(about, look)));
             for (look, reply) in more.iter() {
                 answers.insert(look.clone(), reply.clone());
@@ -793,6 +799,12 @@ impl<J: Job> Held for Holding<J> {
             offered: targets.contains(&i),
         })
         .collect()
+    }
+
+    /// The active way, when it can run here, without listing every way
+    /// (research RQ-L2).
+    fn way(&self) -> Option<WayAbout> {
+        self.active_way().map(|w| w.about())
     }
 
     fn way_parameters(&self) -> &'static [Parameter] {
@@ -946,8 +958,17 @@ impl<J: Job> Held for Holding<J> {
             None => {
                 fields.extend(way.fields());
                 // The fields of the ways beside come with the whole form;
-                // without a handover they mean nothing.
-                let beside: Vec<String> = self.beside_fields(&fields).into_iter().map(|f| f.key).collect();
+                // without a handover they mean nothing. A value that is not
+                // the one drawn must still have the field's shape, so a
+                // wrong value gets the same answer whichever way is in use
+                // (black-box M1).
+                let beside = self.beside_fields(&fields);
+                let changed = |(key, value): &&(String, String)| beside.iter().any(|f| &f.key == key && &f.value != value);
+                let typed_beside: Vec<(String, String)> = typed.iter().filter(changed).cloned().collect();
+                if let Err(problems) = Changes::check(&typed_beside, &beside) {
+                    return Proposal::new(String::new(), problems, Plan::empty());
+                }
+                let beside: Vec<String> = beside.into_iter().map(|f| f.key).collect();
                 typed.iter().filter(|(key, _)| key != WAY_KEY && !beside.contains(key)).cloned().collect()
             }
         };

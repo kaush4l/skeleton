@@ -16,6 +16,9 @@
 //!   other login;
 //! - a token is 256 random bits, shown once, stored as a hash with its name,
 //!   first characters, scope and time (D-03); revoking removes it at once;
+//! - a token may see who is at home (the device list, each device's usage)
+//!   only when the owner said so as it was made (`people` on the form,
+//!   `people_tokens` in `wickd.json`; A99, D-10); revoking takes that away;
 //! - `wickd.json` is rewritten atomically, owner-only (`config::set_key`);
 //! - every one is written in the journal with where it came from.
 
@@ -114,6 +117,22 @@ fn save_tokens(wick: &Wick) -> Result<(), String> {
     Ok(())
 }
 
+/// Let the token `name` see who is at home, or not (`people_tokens` in
+/// `wickd.json`; decision A99, docs/standard.md D-10). A revoked token's
+/// name leaves the list, so a new token by the same name starts without.
+fn let_see_people(wick: &Wick, name: &str, people: bool) -> Result<(), String> {
+    let mut granted = config::people_tokens(&wick.settings);
+    let had = granted.iter().any(|n| n == name);
+    if had == people {
+        return Ok(());
+    }
+    granted.retain(|n| n != name);
+    if people {
+        granted.push(name.to_string());
+    }
+    config::set_key(&wick.settings, "people_tokens", serde_json::json!(granted)).map(|_| ())
+}
+
 async fn password(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     let Some(session) = owner(&req, &form) else { return refused(&wick, &req).await };
     let from = source(&req);
@@ -152,6 +171,7 @@ async fn token(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let Some(session) = owner(&req, &form) else { return refused(&wick, &req).await };
     let from = source(&req);
     let (name, scope, password) = (value(&form, "name"), value(&form, "scope"), value(&form, "password"));
+    let people = value(&form, "people") == "on";
     let shared = wick.clone();
     let done = web::block(move || -> Result<(String, String), String> {
         confirm(&shared, &session, from, &password)?;
@@ -171,11 +191,12 @@ async fn token(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         let id = secret.get(..TOKEN_ID_LENGTH).unwrap_or_default().to_string();
         let created = wick_router::journal::utc_timestamp(std::time::SystemTime::now());
         shared.guard.add_token(Token { name: name.clone(), id: id.clone(), hash: secrets::hash(&secret)?, scope, created });
-        if let Err(why) = save_tokens(&shared) {
+        if let Err(why) = save_tokens(&shared).and_then(|()| let_see_people(&shared, &name, people)) {
             shared.guard.revoke_token(&name);
             return Err(why);
         }
-        shared.note(&format!("the owner made MCP token {name} ({id}, scope {}) from {from}", scope.word()));
+        let sees = if people { "; it may see who is at home" } else { "" };
+        shared.note(&format!("the owner made MCP token {name} ({id}, scope {}{sees}) from {from}", scope.word()));
         Ok((name, secret))
     })
     .await
@@ -209,6 +230,7 @@ async fn revoke(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
             return Err(format!("There is no token called {}.", wick_router::net::safe_name(&name)));
         }
         save_tokens(&shared)?;
+        let_see_people(&shared, &name, false)?;
         shared.note(&format!("the owner revoked MCP token {name} from {from}"));
         Ok(format!("The token {name} is revoked: its next request is refused."))
     })
