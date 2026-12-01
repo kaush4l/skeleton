@@ -425,6 +425,16 @@ pub struct Config {
     /// needs root. Unset: wickd does it itself.
     #[serde(default)]
     pub helper: Option<PathBuf>,
+    /// TLS for the pages and MCP: `auto` (on whenever wickd listens on
+    /// anything but loopback), `on` or `off` (`tls.rs`).
+    #[serde(default)]
+    pub tls: crate::tls::Tls,
+    /// The owner's own certificate and key (PEM), instead of the one wickd
+    /// makes; both or neither.
+    #[serde(default)]
+    pub tls_certificate: Option<PathBuf>,
+    #[serde(default)]
+    pub tls_key: Option<PathBuf>,
     /// The old privilege prefix (`["sudo", "-n"]`), gone: only read so a
     /// wickd.json that still sets it gets a plain sentence.
     #[serde(default)]
@@ -457,6 +467,9 @@ impl Default for Config {
             mcp_tokens: Vec::new(),
             mcp_autonomy: Autonomy::default(),
             helper: None,
+            tls: crate::tls::Tls::default(),
+            tls_certificate: None,
+            tls_key: None,
             privilege: Vec::new(),
             state: None,
             layout: None,

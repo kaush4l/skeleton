@@ -30,6 +30,13 @@
 //! Then every response, refusals included, gets the browser-hardening
 //! headers ([`harden`]).
 //!
+//! **Over TLS** (`tls.rs`; wickd serves over TLS or not at all, decided
+//! once at start, [`serve_over_tls`]): the Origin must be `https://`, the
+//! session cookie is `__Host-wick_session` and the login cookie
+//! `__Secure-wick_login`, both `Secure` (a browser then never sends them
+//! over plain HTTP, and no page on another name can set them), and every
+//! answer carries `Strict-Transport-Security`.
+//!
 //! **How often** (docs/standard.md C-06, D-13, L-02). One device must never
 //! be able to lock out the owner or the owner's agent:
 //!
@@ -75,6 +82,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -95,6 +103,24 @@ pub const SOURCE: &str = file!();
 
 pub const SESSION_COOKIE: &str = "wick_session";
 pub const LOGIN_COOKIE: &str = "wick_login";
+
+/// wickd serves over TLS (set once at start, before any request).
+static OVER_TLS: AtomicBool = AtomicBool::new(false);
+
+/// From now on every listener speaks TLS: cookies become `Secure` with the
+/// `__Host-` or `__Secure-` prefix, Origins are `https://`, and HSTS is
+/// sent. Called once at start, before the web server runs.
+pub fn serve_over_tls() {
+    OVER_TLS.store(true, Ordering::SeqCst);
+}
+
+fn over_tls() -> bool {
+    OVER_TLS.load(Ordering::SeqCst)
+}
+
+/// How long a browser remembers to use HTTPS only (HSTS), in seconds: one
+/// year, the usual value.
+const HSTS_SECONDS: u32 = 31_536_000;
 
 /// The longest a session cookie, a CSRF token or a bearer token may be.
 const LONGEST_TOKEN: usize = 128;
@@ -327,6 +353,8 @@ struct Guesses {
 
 pub struct Guard {
     hosts: Vec<String>,
+    /// Requests come over TLS: Origins are `https://`.
+    tls: bool,
     password_hash: Mutex<Option<String>>,
     tokens: Mutex<Vec<Token>>,
     dev: bool,
@@ -438,6 +466,7 @@ impl Guard {
         let guesses = || Mutex::new(Guesses { by_source: HashMap::new(), all: Window::new() });
         Ok(Guard {
             hosts,
+            tls: false,
             password_hash: Mutex::new(password_hash),
             tokens: Mutex::new(tokens),
             dev,
@@ -451,6 +480,12 @@ impl Guard {
             hashing: Mutex::new(()),
             journal: None,
         })
+    }
+
+    /// Requests come over TLS (an Origin must then be `https://`).
+    pub fn over_tls(mut self, tls: bool) -> Guard {
+        self.tls = tls;
+        self
     }
 
     /// Write pauses to this journal.
@@ -528,7 +563,8 @@ impl Guard {
         }
         if let Some(origin) = headers.get(header::ORIGIN) {
             let origin = origin.to_str().unwrap_or_default().to_lowercase();
-            if origin != format!("http://{host}") {
+            let scheme = if self.tls { "https" } else { "http" };
+            if origin != format!("{scheme}://{host}") {
                 return Err(FOREIGN_SITE);
             }
         }
@@ -564,7 +600,7 @@ impl Guard {
         if self.dev {
             return Some(Visitor::Owner { session: "dev".into(), csrf: self.dev_csrf.clone() });
         }
-        let id = cookie(headers, SESSION_COOKIE)?;
+        let id = cookie_for(self.tls, headers, SESSION_COOKIE)?;
         let mut sessions = lock(&self.sessions);
         let session = sessions.get_mut(&id)?;
         let now = Instant::now();
@@ -855,11 +891,18 @@ impl Slots {
         lock(&self.held).get(&source_key(source)).copied().unwrap_or(0)
     }
 
-    /// Called by the web server for every new connection: take a slot, or
-    /// close the connection at once (it has sent nothing yet). A connection
-    /// whose kind is not known, or whose peer cannot be read, is closed too.
+    /// Called by the web server for every new connection (plain, or after
+    /// its TLS handshake): take a slot, or close the connection at once (it
+    /// has sent no request yet). A connection whose peer cannot be read is
+    /// closed too.
     pub fn on_connect(self: &Arc<Self>, io: &dyn Any, extensions: &mut Extensions) {
-        let Some(stream) = io.downcast_ref::<actix_web::rt::net::TcpStream>() else { return };
+        let stream = match io.downcast_ref::<actix_web::rt::net::TcpStream>() {
+            Some(plain) => plain,
+            None => match io.downcast_ref::<actix_tls::accept::rustls_0_23::TlsStream<actix_web::rt::net::TcpStream>>() {
+                Some(tls) => (**tls).get_ref().0,
+                None => return,
+            },
+        };
         let Ok(peer) = stream.peer_addr() else {
             close_now(stream);
             return;
@@ -977,8 +1020,13 @@ fn bearer(headers: &HeaderMap) -> Result<Option<&str>, Refusal> {
     Ok(given.split_once(' ').filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")).map(|(_, t)| t.trim()))
 }
 
-/// Browser-hardening headers for every response (docs/standard.md C-08).
+/// Browser-hardening headers for every response (docs/standard.md C-08),
+/// and HSTS over TLS.
 pub fn harden(headers: &mut HeaderMap) {
+    harden_for(over_tls(), headers);
+}
+
+fn harden_for(tls: bool, headers: &mut HeaderMap) {
     let set = [
         ("content-security-policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"),
         ("x-content-type-options", "nosniff"),
@@ -991,27 +1039,56 @@ pub fn harden(headers: &mut HeaderMap) {
     for (name, value) in set {
         headers.insert(HeaderName::from_static(name), HeaderValue::from_static(value));
     }
+    if tls {
+        if let Ok(value) = HeaderValue::from_str(&format!("max-age={HSTS_SECONDS}")) {
+            headers.insert(HeaderName::from_static("strict-transport-security"), value);
+        }
+    }
 }
 
-/// One cookie's value from the Cookie header(s).
+/// A cookie's name as the browser holds it: over TLS, `__Host-<name>` for a
+/// cookie of the whole site (`Path=/`), `__Secure-<name>` for one path.
+fn cookie_name(tls: bool, name: &str, path: &str) -> String {
+    match (tls, path) {
+        (false, _) => name.to_string(),
+        (true, "/") => format!("__Host-{name}"),
+        (true, _) => format!("__Secure-{name}"),
+    }
+}
+
+/// One cookie's value from the Cookie header(s). Over TLS only its
+/// prefixed name counts (a plain-named one could have been set over plain
+/// HTTP).
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    cookie_for(over_tls(), headers, name)
+}
+
+fn cookie_for(tls: bool, headers: &HeaderMap, name: &str) -> Option<String> {
+    let wanted: Vec<String> =
+        if tls { vec![cookie_name(true, name, "/"), cookie_name(true, name, "/one")] } else { vec![name.to_string()] };
     headers
         .get_all(header::COOKIE)
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(key, _)| *key == name)
+        .find(|(key, _)| wanted.iter().any(|w| w == key))
         .map(|(_, value)| value.to_string())
         .filter(|value| value.len() <= LONGEST_TOKEN)
 }
 
-/// A `Set-Cookie` value: HttpOnly, SameSite=Strict, for the whole site.
+/// A `Set-Cookie` value: HttpOnly, SameSite=Strict, for `path`; over TLS
+/// also `Secure`, with its prefixed name.
 pub fn set_cookie(name: &str, value: &str, path: &str) -> String {
-    format!("{name}={value}; HttpOnly; SameSite=Strict; Path={path}")
+    set_cookie_for(over_tls(), name, value, path)
+}
+
+fn set_cookie_for(tls: bool, name: &str, value: &str, path: &str) -> String {
+    let secure = if tls { "; Secure" } else { "" };
+    format!("{}={value}; HttpOnly; SameSite=Strict; Path={path}{secure}", cookie_name(tls, name, path))
 }
 
 pub fn clear_cookie(name: &str, path: &str) -> String {
-    format!("{name}=; HttpOnly; SameSite=Strict; Path={path}; Max-Age=0")
+    format!("{}; Max-Age=0", set_cookie_for(over_tls(), name, "", path))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1345,6 +1422,29 @@ mod tests {
         let _ = client.set_read_timeout(Some(Duration::from_secs(2)));
         let mut buffer = [0u8; 1];
         assert!(matches!(client.read(&mut buffer), Ok(0)), "the client sees the connection end");
+    }
+
+    #[test]
+    fn over_tls_cookies_are_secure_and_prefixed_and_origins_https() {
+        assert_eq!(set_cookie_for(false, SESSION_COOKIE, "x", "/"), "wick_session=x; HttpOnly; SameSite=Strict; Path=/");
+        assert_eq!(set_cookie_for(true, SESSION_COOKIE, "x", "/"), "__Host-wick_session=x; HttpOnly; SameSite=Strict; Path=/; Secure");
+        assert!(set_cookie_for(true, LOGIN_COOKIE, "x", "/login").starts_with("__Secure-wick_login=x;"));
+        let sent = headers(&[("cookie", "wick_session=plain; __Host-wick_session=secure")]);
+        assert_eq!(cookie_for(true, &sent, SESSION_COOKIE).as_deref(), Some("secure"), "over TLS only the prefixed one counts");
+        assert_eq!(cookie_for(false, &sent, SESSION_COOKIE).as_deref(), Some("plain"));
+        let plain_only = headers(&[("cookie", "wick_session=plain")]);
+        assert_eq!(cookie_for(true, &plain_only, SESSION_COOKIE), None);
+        let g = guard(false).over_tls(true);
+        let https = headers(&[("host", "127.0.0.1:8088"), ("origin", "https://127.0.0.1:8088")]);
+        let http = headers(&[("host", "127.0.0.1:8088"), ("origin", "http://127.0.0.1:8088")]);
+        assert!(g.admit(&Method::GET, "/login", "", &https, None, HERE).is_ok());
+        assert_eq!(g.admit(&Method::GET, "/login", "", &http, None, HERE), Err(FOREIGN_SITE));
+        let mut answer = HeaderMap::new();
+        harden_for(true, &mut answer);
+        assert!(answer.get("strict-transport-security").is_some());
+        let mut plain = HeaderMap::new();
+        harden_for(false, &mut plain);
+        assert!(plain.get("strict-transport-security").is_none(), "no HSTS over plain HTTP");
     }
 
     #[test]

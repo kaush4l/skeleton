@@ -50,6 +50,7 @@ mod places;
 mod schedule;
 mod secrets;
 mod text;
+mod tls;
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -413,7 +414,17 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     };
     let journal = life.journal();
     let peers = listen::peers(life.machine().as_ref(), &listen);
+    let served = if config.tls.wanted(&listen) {
+        let given = tls::given(&config.tls_certificate, &config.tls_key)?;
+        let served = tls::served(&state, given, &listen, &config.hostnames)?;
+        guard::serve_over_tls();
+        let _ = journal.note(NO_PLAN, &format!("wickd serves over TLS with {}, SHA-256 fingerprint {}", served.source, served.fingerprint));
+        Some(served)
+    } else {
+        None
+    };
     let guard = Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), tokens(&config), serve.dev, limits)?
+        .over_tls(served.is_some())
         .with_journal(journal.clone());
     let wick = web::Data::new(Wick {
         life: Mutex::new(life),
@@ -461,7 +472,11 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         .client_disconnect_timeout(disconnect_timeout)
         .keep_alive(keep_alive);
         for address in &listen {
-            server = match server.bind(address) {
+            let bound = match &served {
+                Some(served) => server.bind_rustls_0_23(address, served.config.clone()),
+                None => server.bind(address),
+            };
+            server = match bound {
                 Ok(bound) => bound,
                 Err(e) => {
                     let why = format!("Could not listen on {address}: {e}.");
@@ -470,7 +485,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
                 }
             };
         }
-        announce(&serve, &settings, &state, &listen, mode, &config);
+        announce(&serve, &settings, &state, &listen, mode, &config, served.as_ref());
         server.run().await.map_err(|e| format!("The web server stopped: {e}."))
     })
 }
@@ -573,9 +588,21 @@ fn load_layouts(settings: &Path) -> Result<Vec<Layout>, String> {
     Ok(layouts)
 }
 
-fn announce(serve: &Serve, settings: &Path, state: &Path, listen: &[SocketAddr], mode: Mode, config: &Config) {
-    let addresses: Vec<String> = listen.iter().map(|a| format!("http://{a}/")).collect();
+fn announce(
+    serve: &Serve,
+    settings: &Path,
+    state: &Path,
+    listen: &[SocketAddr],
+    mode: Mode,
+    config: &Config,
+    served: Option<&tls::Served>,
+) {
+    let scheme = if served.is_some() { "https" } else { "http" };
+    let addresses: Vec<String> = listen.iter().map(|a| format!("{scheme}://{a}/")).collect();
     eprintln!("wickd: serving {} ({:?} mode, {:?} machine)", addresses.join(" "), mode, serve.machine);
+    if let Some(served) = served {
+        eprintln!("wickd: TLS with {}; SHA-256 fingerprint {}", served.source, served.fingerprint);
+    }
     eprintln!("wickd: settings in {}, journal and undo record in {}", settings.display(), state.display());
     if serve.dev {
         eprintln!("wickd: DEVELOPMENT MODE: no login and no MCP token. Only with the simulated machine.");

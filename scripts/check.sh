@@ -18,8 +18,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 # The largest the board binary may be, in bytes (it was 4,572,368 before
-# the round-2 fixes; TLS and the root helper add to it).
-BOARD_BINARY_MOST=6000000
+# the round-2 fixes; TLS added about 1.5 MB, the root helper a few KB).
+BOARD_BINARY_MOST=6500000
 BOARD_TARGET=aarch64-unknown-linux-musl
 
 say() { printf '\n== %s\n' "$1"; }

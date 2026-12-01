@@ -10,7 +10,7 @@ description = "The program that runs on the router: pages, the JSON API, the MCP
 # The shape of every job, and the router package's jobs and machines.
 wick-core = { workspace = true }
 wick-router = { workspace = true }
-# The web server (every default feature off: no C code, no TLS, no macros).
+# The web server (every default feature off: no C code, no macros; TLS on).
 actix-web = { workspace = true }
 # Reading wickd.json and form posts; writing the API and MCP replies.
 serde = { workspace = true }
@@ -21,6 +21,13 @@ argon2 = { workspace = true }
 blake2 = { workspace = true }
 # Comparing secrets in constant time (already in the build, A27).
 subtle = { workspace = true }
+# TLS for the pages and MCP (tls.rs; why these, in the workspace manifest).
+rustls = { workspace = true }
+rustls-graviola = { workspace = true }
+graviola = { workspace = true }
+rcgen = { workspace = true }
+pem = { workspace = true }
+actix-tls = { workspace = true }
 
 [features]
 # The simulated machine (fixtures recorded on the board) and --dev, which
