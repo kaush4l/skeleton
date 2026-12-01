@@ -1231,10 +1231,12 @@ mod tests {
         let started = std::time::Instant::now();
         let (seen, _) = DnsmasqHosts.see(&Settings::default(), &Own::default(), &answers);
         let took = started.elapsed();
-        // About 1 s in a debug build on the M4 Max, most of it reading the
-        // list; before, 15 s in a release build. The bound leaves room for
-        // a slower machine, not for a square.
-        assert!(took < std::time::Duration::from_secs(3), "one look took {took:?}");
+        // About 1 s in a debug build on the M4 Max run alone, most of it
+        // reading the list, and a few seconds beside the other tests; the
+        // square took 15 s in a release build at 160,000 names, minutes in
+        // a debug one at 200,000. The bound leaves room for a busy machine,
+        // not for a square.
+        assert!(took < std::time::Duration::from_secs(10), "one look took {took:?}");
         assert_eq!((seen.kept.len(), seen.kept_count), (KEPT_SHOWN, 200_000));
         let page = super::super::draw_page(&Settings::default(), &seen).labels().join("\n");
         assert!(page.contains(", and 199980 more."), "{}", page.lines().find(|l| l.contains("Kept reachable")).unwrap_or_default());
