@@ -136,8 +136,7 @@ mod tests {
 
     /// The job folders this sweep has not reached yet, one commit each
     /// (ARCH-1); empty when it is done.
-    const NOT_SWEPT_YET: &[&str] =
-        &["blocklist", "home_network", "ipv6", "name_lookup", "road_map", "time_server", "tunnel", "usage", "wireless_network"];
+    const NOT_SWEPT_YET: &[&str] = &["blocklist"];
 
     /// A file's lines outside tests and comments, with their 0-based
     /// numbers: a `#[cfg(test)]` before a one-line `mod x;` leaves out that
