@@ -10,6 +10,9 @@ the right place.
 - **The door** is only inside the house: the pages answer on the home
   network, on the router itself, and through your private tunnel
   (Tailscale). They never answer from the internet side.
+- **The hallway is closed too.** When you open the pages from another
+  computer, everything you send is locked on the way (HTTPS), so a device
+  listening on the Wi-Fi cannot read your password.
 - **Helpers get their own keys.** An AI agent that helps run the router gets
   a token: a long random key with a name ("desk-agent") and a list of what
   it may do (only look, or also suggest changes, or also make small ones).
@@ -17,8 +20,9 @@ the right place.
   change by itself: big changes wait for you.
 - **Before anything risky**, the router asks for your password again if you
   did not log in just now, in case someone else is sitting at your computer.
-- **Everything is written down**: every login, every wrong password, every
-  token made or taken back.
+- **Everything is written down**: every login, every token made or taken
+  back, and wrong passwords (the first one at once, the rest of that minute
+  counted in one line, so a flood of guesses cannot fill the diary).
 
 This page shows where the pages may answer and why, what else listens on the
 router (SSH, the remote shell, included), your password, your helpers'
@@ -33,7 +37,9 @@ tokens, and who is logged in right now.
   not a common password. Changing it needs the current password (BSI, and
   docs/standard.md F-02); after a change, every other login ends.
 - **Sessions.** A login is a random 256-bit session id in an `HttpOnly`,
-  `SameSite=Strict` cookie. It ends after a while idle and after a longest
+  `SameSite=Strict` cookie (over HTTPS it is called `__Host-wick_session`
+  and marked `Secure`, so the browser sends it only over HTTPS and only to
+  this router). It ends after a while idle and after a longest
   time (server parameters), or on "Sign out everywhere". Every form carries a
   CSRF token, and requests from another site are refused.
 - **Re-authentication** (docs/standard.md C-12). Applying or approving a
@@ -61,7 +67,38 @@ tokens, and who is logged in right now.
   road in the main table) is refused even when it is private: behind a hotel
   or another router, that private network is someone else's. The rule is
   checked when wickd starts; this page shows it for every address of the
-  machine.
+  machine. Who may connect is narrower still (A7): only loopback, the
+  network of each home address wickd listens on (`10.77.0.0/24` for
+  `10.77.0.1`), and Tailscale's ranges when wickd listens on a Tailscale
+  address. Any other peer is closed as it connects. The gatekeeper's table
+  is the first lock on the uplink; this is the second.
+- **HTTPS** (TLS, architecture A25; docs/standard.md C-11). Whenever wickd
+  listens on anything but loopback, it speaks HTTPS only (`"tls": "auto"`
+  in `wickd.json`, the default; `"on"` and `"off"` also work). It uses your
+  own certificate when `tls_certificate` and `tls_key` name PEM files (for
+  example from `tailscale cert`). Otherwise, at its first start with TLS,
+  it makes a P-256 key from the operating system's random source and a
+  self-signed certificate for the listen addresses and `hostnames`, kept in
+  `/var/lib/wick/tls/` (`key.pem` readable by wickd's user only). A browser
+  warns about a self-signed certificate the first time: compare the
+  SHA-256 fingerprint it shows with the one wickd prints at start and
+  writes in the journal. Over TLS the Origin must be `https://`, and every
+  answer carries `Strict-Transport-Security: max-age=31536000` (a year:
+  for that long the browser uses only HTTPS for this router). TLS 1.3 and 1.2
+  only. The code is `rustls` with `rustls-graviola` (pure Rust, no C); it
+  needs a processor with the AES, PMULL and SHA-2 instructions, which wickd
+  checks at start: without them it refuses to serve TLS and says to set
+  `"tls": "off"` or listen on loopback only.
+- **Who runs as what** (A44). wickd, the part that faces the network, runs
+  as the user `wick` with no special powers. A small root helper
+  (`wickd helper`, its own service, no network) does for it what needs
+  root, after checking each request against the asking way's declaration,
+  and journals every change in its own journal. Nothing on this page needs
+  it: the password, the tokens and the logins are wickd's own.
+- **Wrong passwords in the journal** (A65). The first wrong password from
+  an address in a minute is written at once; the rest of that minute are
+  counted and written as one line when the minute is over. Pauses still
+  start after `login_tries` wrong ones, as before.
 - **SSH** (the owner's remote shell, RFC 4253, port 22). Ubuntu's OpenSSH
   listens on every address by default (`0.0.0.0:22` and `[::]:22`), the
   uplink included. Keeping it off the uplink is a firewall rule, so it is the
@@ -71,9 +108,11 @@ tokens, and who is logged in right now.
 
 ### wickd's own login
 
-Trade-off: one place for the pages, the API and MCP: one password, named
-agent tokens, logins in the journal; HTTPS and more than one user are not
-built yet.
+Trade-off (as the page words it today): one place for the pages, the API
+and MCP: one password, named agent tokens, logins in the journal; HTTPS and
+more than one user are not built yet. The HTTPS part of that line is out of
+date: wickd serves HTTPS (see "How it really works"). More than one user is
+still not built.
 
 - Needs: `ss` and `ip` (`apt install iproute2`).
 - Reads: `ss -H -t -u -a -n -p` (what listens; conversations are skipped), `ip -j addr`,
@@ -98,7 +137,10 @@ built yet.
   that blocking it there is the gatekeeper's work.
 - **What listens on this machine now**: every listening socket, with the
   program when wickd may see it, and whether it answers on every network.
-- **HTTPS**: not built yet, and why the Tailscale path does not need it.
+- **HTTPS**: a card about HTTPS. Its text, and this way's trade-off line,
+  still say HTTPS is not built: that is out of date since 2026-12-01 (see
+  "How it really works"). The certificate's fingerprint is not on this page
+  yet; wickd prints it at start and writes it in the journal.
 - **Admin password**: whether one is set, and the form to change it; where
   wickd listens now and why the rule allowed it; how long a login counts as
   "just now".
@@ -188,14 +230,28 @@ On the router itself, `wickd password` sets the password and
   login: after a few wrong ones the address pauses, doubling each time.
 - **SSH on the uplink** is the one exposure on the board today; the
   gatekeeper job closes it.
-- **Plain HTTP on the home network** is still open (O8): use the Tailscale
-  path from outside, and a strong Wi-Fi password at home.
+- **HTTPS everywhere but loopback.** The password and the session cookie
+  never cross the home network in clear unless you set `"tls": "off"`
+  yourself. Check the certificate's fingerprint the first time your browser
+  warns; a warning on a later visit, with another fingerprint, means
+  something else is answering.
 
 ## Sources
 
-- NIST SP 800-63B, Digital Identity Guidelines: Authentication: https://pages.nist.gov/800-63-4/sp800-63b.html
+- NIST SP 800-63B-4, Digital Identity Guidelines: Authentication, §3.1.1.2
+  "Password Verifiers" (at least 15 characters as a single factor, no
+  composition rules, a blocklist of common passwords):
+  https://pages.nist.gov/800-63-4/sp800-63b.html
 - RFC 9106, Argon2: https://www.rfc-editor.org/rfc/rfc9106.html
-- RFC 1918, private addresses; RFC 6598, shared address space: https://www.rfc-editor.org/rfc/rfc6598.html
+- RFC 1918, private addresses; RFC 6598 §7, shared address space
+  (100.64.0.0/10): https://www.rfc-editor.org/rfc/rfc6598.html
+- RFC 9846, TLS 1.3 (obsoletes RFC 8446): https://www.rfc-editor.org/rfc/rfc9846.html
+- RFC 6797, HTTP Strict Transport Security, §6.1 and §6.1.1 (the header and
+  `max-age`): https://www.rfc-editor.org/rfc/rfc6797.html
+- Cookie name prefixes (`__Host-`): the HTTP working group's revision of RFC
+  6265 (draft-ietf-httpbis-rfc6265bis, "Cookie Name Prefixes").
 - OWASP ASVS 5.0, re-authentication (7.5): https://owasp.org/www-project-application-security-verification-standard/
 - MCP security best practices (tokens, sessions): https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices
 - Tailscale, how it works: https://tailscale.com/blog/how-tailscale-works
+- `tailscale cert` (a certificate for the router's Tailscale name):
+  https://tailscale.com/kb/1153/enabling-https

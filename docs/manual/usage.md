@@ -45,6 +45,13 @@ Turn per-device counting on only if the household agrees.
 
 Two ways do this job. On the board, the first one is in use.
 
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
+
 ### Per-device counters (nftables)
 
 Trade-off: counts each device as well as each connection, with nothing new
@@ -77,14 +84,6 @@ only, never per device.
   day, flow counting and live rates.
 
 ## Settings
-
-### Way
-
-There is no way choice on the form. Switching ways needs a handover plan
-(stop one program, start the other), which is not written yet, so the way is
-the one wickd found running when it first started; a hand edit of `"way"` in
-the settings file does not switch either (see the Wireless network chapter,
-"The ways"). On a machine with nftables that is the per-device way, with counting off. Expert note: implementation.
 
 ### Count each device
 

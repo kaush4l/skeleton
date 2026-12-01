@@ -46,6 +46,13 @@ other end, so the other end can tell it is really talking to you.
 
 Two ways do this job. The board runs Tailscale.
 
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
+
 ### WireGuard through NetworkManager
 
 Trade-off: small, fast and standard, with nothing to install (the kernel has
@@ -104,12 +111,6 @@ and never changes them.
   this guide.
 
 ## Settings
-
-### Way
-
-WireGuard through NetworkManager, or Tailscale. Each way's trade-off is at
-the top of the page. Switching ways is not written yet: the way is the one
-wickd found running when it first started. Expert note: implementation.
 
 ### Allow carrying all internet traffic
 

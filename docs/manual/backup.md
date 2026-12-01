@@ -2,9 +2,11 @@
 
 Getting a router just right takes time: the Wi-Fi name and password, the
 devices that always get the same address, the roads. A backup is a copy of
-every one of those choices, kept on the router in a folder of its own. The
-page can show it as text, so you can keep it on your own computer too, and
-it takes one you paste back in.
+every one of those choices, kept on the router in a folder of its own. You
+can also take a copy home: download it as a file to your own computer (or
+copy it as text from the page), and bring it back later by choosing the
+file (or pasting the text). A copy that comes back is only put with the
+others; nothing is restored until you open it and say so.
 
 If a change goes wrong, or you move to a new router, you take out the copy
 and put it back. Before anything goes back, the page opens it and shows
@@ -108,6 +110,13 @@ no battery clock it is only right after the clock was set from the network.
 Two ways do this job. The first that can run is used: the gpg way when
 `gpg` is installed, else the plain way.
 
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
+
 ### Sealed with a passphrase (gpg)
 
 Trade-off: every secret is in the copy, sealed with a passphrase
@@ -158,6 +167,11 @@ lost ones.
 - **A backup as text**: the copy named in "Show this backup as text", to
   copy into a file on your own computer (secrets of a plain copy shown as
   `(hidden)`).
+- **Backup files**: a "Download" link for each kept copy written as text
+  (sealed `.json.asc`, or plain `.json`), and the link "Bring back a backup
+  from a file on this computer". A copy sealed as raw bytes (`.json.gpg`)
+  can be opened here, not downloaded. wickd draws this card itself (the
+  backup job's `About::wickd` card; `server/src/backups.rs`).
 - **Factory reset**: not built yet, and why.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
@@ -167,13 +181,6 @@ lost ones.
 The action, the name, a pasted backup and the passphrase are for one plan
 only and are never stored. Only the copy shown and the three numbers under
 Advanced details are kept, in `backup.json`.
-
-### Way
-
-Which way does the job: sealed with a passphrase (gpg), or plain with the
-secrets left out. Each way's trade-off is listed at the top of the page.
-Switching ways is not written yet: the way is the one wickd chose when it
-first started (gpg when it is installed). Expert note: implementation.
 
 ### What to do
 
@@ -373,6 +380,29 @@ remove /var/lib/wick/backup-staging/restore.json
 
 Undo puts it back.
 
+### Download a copy (no plan)
+
+The "Download" link (`GET /backups/<name>`) runs nothing and changes
+nothing: wickd reads the kept copy through this job's own way (so only a
+file its declaration lets it read), and the browser saves it under its own
+name, `<name>.json.asc` or `<name>.json` (`Content-Disposition:
+attachment`, never cached). A sealed copy stays sealed in the file: the
+passphrase never leaves the router. A plain copy holds no secret. The
+journal says who downloaded which copy, from which address. Only the
+logged-in owner may download; an agent's token never reaches this link.
+
+### Bring back a copy from a file (low impact)
+
+"Bring back a backup from a file on this computer" (`GET /backups`) asks for
+a name and the file. Sending it (`POST /backups`, a `multipart/form-data`
+form with the page's CSRF token) only makes this job's plan "Add the backup
+pasted below to the kept ones" with the file's text: the same checks as a
+pasted backup (its shape, "Largest backup", a new name), and the same one
+step as "Add a pasted backup" above, which you read and apply like any
+plan. A file that is not text is refused. The whole request must fit in
+the server's "Largest request" (`request_limit_kib`, 64 KiB unless you
+raise it). Only the logged-in owner may send it.
+
 ### What you will notice
 
 Nothing, while backups are made, added, opened or restored. Each job you
@@ -408,17 +438,31 @@ and its plan says what people will notice.
   change.** If you do not press Keep, that job's settings stay as they were.
 - **Personal data.** A copy holds your device list (hardware addresses and
   names). Both folders are readable by wickd's user only.
-- **Not built yet:** downloading or uploading a copy as a file through the
-  browser (the page shows a copy as text to copy, and takes one pasted;
-  `scp` works too), restoring a secret without typing it (forms never carry
-  secrets), removing old copies from the page, and the factory reset (it
-  must also remove the admin password and the agents' tokens in
-  `wickd.json`, which no job may touch).
+- **Files go through the same plan.** A downloaded copy leaves through this
+  job's own declaration, and a file brought back only becomes the plan to
+  keep it with the others: no route writes a settings file.
+- **Not built yet:** restoring a secret without typing it (forms never carry
+  secrets), offering each job's restored settings whole on that job's own
+  page, removing old copies from the page, and the factory reset (it must
+  also remove the admin password and the agents' tokens in `wickd.json`,
+  which no job may touch).
 
-Sources: GnuPG manual, options `--symmetric`, `--cipher-algo`,
-`--passphrase-file`, `--pinentry-mode`, `--batch` and `--armor`
-([gnupg.org](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Esoteric-Options.html));
-RFC 9580, OpenPGP, section 6.2 on ASCII armour ([rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9580.html));
-docs/standard.md F-08 (backup confidentiality and safe restore) and F-10;
-docs/research/networking-sources.md section 18 (backup and restore through
-validate and rollback).
+## Sources
+
+- GnuPG manual, options `--symmetric`, `--cipher-algo`, `--passphrase-file`,
+  `--pinentry-mode`, `--batch` and `--armor`:
+  https://www.gnupg.org/documentation/manuals/gnupg/GPG-Esoteric-Options.html
+- RFC 9580, OpenPGP: §3.7.1.3 (iterated and salted string-to-key: the key
+  made from the passphrase), §5.3 (the symmetric-key encrypted session key
+  packet), §5.13 (the integrity-protected encrypted data packet: a changed
+  byte makes opening fail), §6.2 (ASCII armour):
+  https://www.rfc-editor.org/rfc/rfc9580.html
+- RFC 7578, `multipart/form-data`: §4.1 (the boundary), §4.2 (each part's
+  `Content-Disposition` and its `name`): https://www.rfc-editor.org/rfc/rfc7578.html
+- RFC 6266, `Content-Disposition` in HTTP: §4.2 (`attachment`), §4.3
+  (`filename`): https://www.rfc-editor.org/rfc/rfc6266.html
+- GNU coreutils manual, `install` (`-d`, `-m`):
+  https://www.gnu.org/software/coreutils/manual/html_node/install-invocation.html
+- docs/standard.md F-08 (backup confidentiality and safe restore) and F-10;
+  docs/research/networking-sources.md section 18 (backup and restore
+  through validate and rollback).

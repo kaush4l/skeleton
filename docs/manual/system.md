@@ -85,8 +85,10 @@ home devices (that needs chrony, later), and a restart cannot be undone.
 - Cannot: serve the time to the home network, send the log to another
   machine, or show the list of running programs. Those are planned for later.
 
-Reading the whole system journal needs root (or the `adm` group). When wickd
-cannot read it, the page says so instead of showing an empty log.
+Reading the whole system journal needs root (or the `adm` group). wickd runs
+as the user `wick`, so on the board the root helper reads it for wickd,
+after checking the request against this way's declaration. When it cannot
+be read, the page says so instead of showing an empty log.
 
 ## What this page shows
 

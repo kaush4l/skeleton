@@ -14,14 +14,16 @@ Every chapter follows the same order, so you always know where to look.
    networks to follow it.
 2. **How it really works**: the same job in expert words, with the names of
    the standards behind it.
-3. **The ways**: the programs that can do the job, what each needs, and what
-   each cannot do.
+3. **The ways**: the programs that can do the job, what each needs, what
+   each reads and changes, and what each cannot do.
 4. **What this page shows**: every part of the page, explained.
 5. **Settings**: one heading for every setting on the page, with what it
    does, its expert name, and (for numbers) its unit, default and range.
 6. **Exactly what Apply does on the board**: the commands that run, how they
    are undone, and what you will notice.
 7. **Safety notes**: what can go wrong, and what protects you.
+8. **Sources**: the standards, manuals and source code behind the chapter's
+   claims, with the section, so an expert can check each one.
 
 ## The words
 
@@ -29,7 +31,18 @@ Every chapter follows the same order, so you always know where to look.
   keep a road map. Each job has one page. (The code holds each job, with its ways and settings, in a `Concept`.)
 - A **way** is one program that can do a job. The Wi-Fi can be run by
   hostapd or by NetworkManager's hotspot. The page lists every way, says
-  which one is in use, and what each one needs to be installed.
+  which one is in use, and what each one needs to be installed. One way
+  does a job at a time: the one found running when wickd first started.
+  Switching from one way to another is not offered yet (it needs a
+  handover plan: stop one program, start the other), so the form has no
+  way choice.
+- **Root** is the user allowed to change anything on a Linux machine.
+  wickd, the program behind these pages, is not root: it runs as the user
+  `wick`. When a way needs root's power (to read the firewall's rules, to
+  write a file in `/etc`), a small **root helper** does that one thing for
+  wickd, after checking it against that way's declaration (the list each
+  page prints under "What this page may read and change on the machine").
+  So where a chapter says a read "needs root", the helper does it.
 - A **setting** is something you choose: a network name, a channel.
 - A **parameter** is a number that tunes how a job behaves: how many devices
   may join at once, where a "strong" Wi-Fi signal starts. Parameters live

@@ -128,39 +128,42 @@ Expert note: probe URL.
 
 ### Cost of the first uplink
 
-The route cost the uplink you prefer gets (1 to 30000, 100 unless you change
-it). Expert note: parameter `first_uplink_cost`, `ipv4.route-metric`.
+The route cost the uplink you prefer gets. The kernel uses the road with
+the lowest cost. Unit: route cost (metric). Default 100, range 1 to 30000.
+Expert note: parameter `first_uplink_cost`, `ipv4.route-metric`.
 
 ### Cost added for each next uplink
 
 The second uplink costs this much more than the first, the third twice as
-much more (1 to 10000, 100 unless you change it). Expert note: parameter
-`uplink_cost_step`.
+much more. Unit: route cost (metric). Default 100, range 1 to 10000. Expert
+note: parameter `uplink_cost_step`.
 
 ### Cost of the shared road
 
-The cost of the one road over every uplink when sharing is on (50 unless you
-change it). It must be lower than the first uplink's cost, so it is used
-while it exists. Expert note: parameter `shared_road_cost`.
+The cost of the one road over every uplink when sharing is on. It must be
+lower than the first uplink's cost, so it is used while it exists. Unit:
+route cost (metric). Default 50, range 1 to 30000. Expert note: parameter
+`shared_road_cost`.
 
 ### Longest each uplink check waits
 
-How long each internet check waits for an answer (1 to 15 seconds, 5 unless
-you change it). Expert note: parameter `uplink_check_seconds`.
+How long each internet check waits for an answer. Unit: seconds. Default
+5, range 1 to 15. Expert note: parameter `uplink_check_seconds`.
 
 ### Table of the first uplink
 
 The routing table number of the first listed uplink's road back; the next
-uplink gets the next number. 201 unless you change it, from 100 to 240: no
-other program should use these (Tailscale uses 52; 253 to 255 are the
-kernel's own). Expert note: parameter `first_uplink_table`.
+uplink gets the next number. No other program should use these
+(Tailscale uses 52; 253 to 255 are the kernel's own). Unit: table number.
+Default 201, range 100 to 240. Expert note: parameter `first_uplink_table`.
 
 ### Rule number of the first uplink's road back
 
 The road rule number of the first listed uplink's "from its address, use
-its table" rule; the next uplink gets the next number. 9001 unless you
-change it, from 5300 to 9900: after Tailscale's rules and before the road
-rules page's. Expert note: parameter `first_source_rule`.
+its table" rule; the next uplink gets the next number. It must come after
+Tailscale's rules (5210 to 5270) and before the road rules page's (10000 and
+up). Unit: rule number. Default 9001, range 5300 to 9900. Expert note:
+parameter `first_source_rule`.
 
 ## Exactly what Apply does on the board
 
@@ -205,6 +208,13 @@ once.
   uplink, and watch the "health checks" column on this page.
 - Changing costs while away from home can move your own connection to the
   router: the keep window puts everything back if you cannot press Keep.
+- **Restarts.** The shared road, each uplink's road back and the multipath
+  hash setting live in the kernel, which forgets them at a restart. In apply
+  mode, `wickd apply-kept --stage after-network` plans them again at boot
+  from the settings you kept (architecture A29).
+- **Nothing happens by itself.** A dead upstream leaves the shared road
+  only when you apply the plan its health checks lead to: wick does not yet
+  apply a plan on its own in reaction to the network (architecture O19).
 
 ## Sources
 

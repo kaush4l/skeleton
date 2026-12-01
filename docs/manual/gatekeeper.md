@@ -29,7 +29,9 @@ runs yet and wick changes nothing until you do: the page says in red that
 wick has no firewall of its own yet. Turn it on first. Its starting settings
 are safe: nothing new comes in from the street, the admin doors answer only
 home, Tailscale and the router itself, and the lock-out check refuses a plan
-that would shut you out.
+that would shut you out. Once the router may change things (apply mode),
+every other big change waits until the gatekeeper runs, and every page says
+so at the top.
 
 ## How it really works
 
@@ -65,13 +67,13 @@ rules (`docs/standard.md` A-05).
   failover is not dropped (O-02). The page says which it added. Plan again
   when an uplink appears later.
 - **What the uplink may still bring in**: the router's own DHCP replies (UDP
-  67 to 68, RFC 2131) and DHCPv6 replies (UDP 547 to 546 from a link-local
-  address, RFC 9915); ICMP errors (destination unreachable, time exceeded,
+  67 to 68, RFC 2131 §4.1) and DHCPv6 replies (UDP 547 to 546 from a
+  link-local address, RFC 9915 §7.2); ICMP errors (destination unreachable, time exceeded,
   parameter problem: path MTU discovery needs "fragmentation needed"); the
-  ICMPv6 messages RFC 4890 says must not be dropped (destination unreachable,
+  ICMPv6 messages RFC 4890 §4.4.1 says must not be dropped (destination unreachable,
   packet too big, time exceeded, parameter problem); neighbour discovery
   (router and neighbour solicitations and advertisements, only with hop limit
-  255, as RFC 4861 requires, so they come from the link itself); multicast
+  255, as RFC 4861 §6.1 and §7.1 require, so they come from the link itself); multicast
   listener discovery from link-local addresses; pings if you want them; the
   tunnel's UDP door (Tailscale listens on 41641 by default); the UDP door of
   every WireGuard tunnel NetworkManager runs whose connection is in the
@@ -88,7 +90,7 @@ rules (`docs/standard.md` A-05).
   home's own prefix) are dropped, except from the uplink's own network (a
   hotel's router has a private address) and except ICMP (a router on the
   way with a private address may say "too big"); replies are not touched,
-  so a hotel's private name server still answers (RFC 6092 REC-3, REC-6;
+  so a hotel's private name server still answers (RFC 6092 §3.1 REC-3, REC-6;
   B-09). Home devices may send to the internet only from the home
   network's own addresses (BCP 38, RFC 6092 REC-5); with no IPv6 prefix of
   its own from the uplink, no IPv6 from home leaves at all. Unique local
@@ -113,7 +115,7 @@ rules (`docs/standard.md` A-05).
   (`wick_doors`). The gatekeeper accepts `ct status dnat` in forward, so those
   knocks pass; so do ports Docker publishes with its own DNAT. Nothing else
   new from the uplink passes, except IPv6 pings to home devices when pings
-  are answered (rate-limited; RFC 4890 4.3.1 says transit echo requests must
+  are answered (rate-limited; RFC 4890 §4.3.1 says transit echo requests must
   not be dropped).
 - **Other tables.** Every base chain on a hook runs. An `accept` in one table
   does not stop a `drop` in another: a packet must get past all of them.
@@ -134,8 +136,9 @@ root.
 - Needs: `nft` (`apt install nftables`; the board has 1.0.9). Removing the
   table uses `nft destroy table`, which needs nftables 1.0.8 or later and
   Linux 6.3 or later.
-- Reads: `nft -j list ruleset` (every table; needs `CAP_NET_ADMIN`, so wickd
-  must run as root or with that capability), `ip -j addr`, `ip -j -4 route
+- Reads: `nft -j list ruleset` (every table; it needs `CAP_NET_ADMIN`, which
+  wickd does not have: the root helper runs it for wickd, after checking it
+  against this way's declaration), `ip -j addr`, `ip -j -4 route
   show table all` and `-6` (where the roads to the internet leave),
   `ss -H -t -u -a -n -p` (who listens, and who is talking to the admin doors
   now), its own file `/etc/wick/nftables/wick_gatekeeper.nft`,
@@ -151,19 +154,50 @@ root.
 
 ### At boot
 
-wick puts its own tables back at boot: `wick-apply-kept.service` runs
-`wickd apply-kept` before the network comes up (`Before=network-pre.target`,
-`Wants=network-pre.target`), in apply mode, and loads this table first from
-the file you kept, then every other wick table (README, "Run it on the
-board"). NetworkManager, and so forwarding and every connection, starts
-only after it, so the router is never up without its firewall (B-02). If
-the kept file is there but will not load, a **fail-closed table** is loaded
-in its place, under the same name: only loopback, the home bridge `br-wick`
-and Tailscale (`tailscale0`, and its door) reach the router, the router
-still gets its own DHCP and DHCPv6 replies and the ICMP and ICMPv6 messages
-it needs, home devices keep the internet, and nothing new comes in. The
-journal says why. Fix the gatekeeper on this page and apply: the fail-closed
-table is replaced in one step.
+The kernel forgets every table at a restart, so wick puts its own back
+before anything can reach the router. Four units start in this order
+(README, "Run it on the board"; `server/systemd/`):
+
+1. `wick-helper.service`: the root helper (`wickd helper`), the only part of
+   wick-router with root's powers. It starts before the network
+   (`Before=network-pre.target`, no default dependencies) and tells systemd
+   it is ready once its socket `/run/wick/helper.sock` listens
+   (`Type=notify`).
+2. `wick-apply-kept.service`:
+   `wickd apply-kept --stage before-network --helper /run/wick/helper.sock`,
+   as the user `wick`, before the network comes up
+   (`Before=network-pre.target`, `Wants=network-pre.target`). In apply mode
+   it loads this table first, from the file you kept, then every other wick
+   table, each from its own kept file with one `nft -f`, never planned
+   again. One table that will not load does not stop the others.
+3. `wick-apply-kept-network.service`: `--stage after-network`, once the
+   network is up, puts back the rest the kernel forgot (roads, road rules,
+   queues, the access point), planned from the settings you kept.
+4. `wickd.service`: the pages, the API and MCP, as `wick`.
+
+NetworkManager, and so forwarding and every connection, starts only after
+step 2, so the router is never up without its firewall (B-02). If this
+table's kept file is there but will not load, or the gatekeeper's own
+settings file (`/etc/wick/gatekeeper.json`) cannot be read, a **fail-closed
+table** is loaded in its place, under the same name: only loopback, the home
+bridge `br-wick` and Tailscale (`tailscale0`, and its door) reach the
+router, the router still gets its own DHCP and DHCPv6 replies and the ICMP
+and ICMPv6 messages it needs, home devices keep the internet, and nothing
+new comes in. The journal says why. Fix the gatekeeper on this page and
+apply: the fail-closed table is replaced in one step. A gatekeeper that was
+never turned on is said plainly in the journal, and nothing is loaded for
+it.
+
+**Apply mode waits for this table.** In apply mode, a high-impact plan of
+any other job (and of an agent, a schedule or the boot stage alike) waits
+while `table inet wick_gatekeeper` is not running with its drop policy for
+input and forward: its Apply is off, with the reason and a link here, and
+every page shows a banner saying wick's gatekeeper is not running. wickd
+reads that from the running rules (`nft -j list ruleset`), never from this
+page's settings (architecture A38, A42). If another firewall guards the
+router, say so with `"without_wicks_firewall": true` in `wickd.json`; only
+the owner can write that file, so no agent can set it. Observe mode changes
+nothing, so it only says so here.
 
 You do not need `nftables.service` or an include line in
 `/etc/nftables.conf` for wick's tables. Do not add one to a file that starts
@@ -364,26 +398,42 @@ after the keep window the old rules come back by themselves.
   Their drops still apply; the page shows them.
 - **Exact undo.** If the table is loaded but its file is missing, nothing is
   planned: an undo could not put the running table back.
-- **Root.** Reading the live rules needs `CAP_NET_ADMIN`. Without it, the
-  page says so and nothing is planned.
-- Not built yet: logging dropped packets (rate-limited), anti-spoofing
-  (BCP 38) on the home side (NetworkManager's shared table refuses spoofed
-  home traffic today), IP sets, flow offload, and a boot-time drop ruleset
-  for the moment before `nftables.service` runs (B-02).
+- **Root.** Reading the live rules needs `CAP_NET_ADMIN`. wickd runs as the
+  user `wick` with no capabilities, and the root helper reads them for it.
+  If they cannot be read, the page says so and nothing is planned.
+- **Before the network.** At boot this table is loaded before any
+  connection comes up, or the fail-closed table in its place (see "At
+  boot").
+- Not built yet: logging dropped packets (rate-limited), IP sets and flow
+  offload.
 
 ## Sources
 
 - nftables wiki: Netfilter hooks, Atomic rule replacement, Simple ruleset for
   a home router: https://wiki.nftables.org/
-- nft(8) and libnftables-json(5), Ubuntu 24.04:
+- nft(8) and libnftables-json(5), Ubuntu 24.04 (`destroy`, `fib`, `ct
+  status`, `limit rate`):
   https://manpages.ubuntu.com/manpages/noble/man8/nft.8.html
-- OpenWrt firewall4 and its default configuration:
+- OpenWrt firewall4 and its default configuration (zone policies, the
+  SYN-flood limit of 25 per second with a burst of 50):
   https://github.com/openwrt/firewall4
-- RFC 6092, simple security for IPv6 home routers:
-  https://www.rfc-editor.org/rfc/rfc6092.html
-- RFC 4890, recommendations for filtering ICMPv6:
+- RFC 6092, simple security for IPv6 home routers: §3.1 (stateless filters,
+  REC-3, REC-5, REC-6, REC-7): https://www.rfc-editor.org/rfc/rfc6092.html
+- RFC 4890, recommendations for filtering ICMPv6: §4.3.1 (messages that must
+  not be dropped), §4.4 (the same for the router's own address):
   https://www.rfc-editor.org/rfc/rfc4890.html
-- RFC 4861, neighbour discovery for IPv6:
+- RFC 4861, neighbour discovery for IPv6: §6.1.1, §6.1.2, §7.1.1 and §7.1.2
+  (a valid solicitation or advertisement has hop limit 255):
   https://www.rfc-editor.org/rfc/rfc4861.html
+- RFC 6890, special-purpose address registries (the sources the uplink
+  turns away): https://www.rfc-editor.org/rfc/rfc6890.html
+- BCP 38 (RFC 2827), ingress filtering: https://www.rfc-editor.org/rfc/rfc2827.html
+- RFC 2131 §4.1 (DHCP's ports 67 and 68); RFC 9915 §7.2 (DHCPv6's ports 546
+  and 547).
+- Linux `ip-sysctl` documentation (`rp_filter`, `accept_redirects`,
+  `send_redirects`, `accept_source_route`, `log_martians`,
+  `tcp_syncookies`): https://docs.kernel.org/networking/ip-sysctl.html
+- systemd.unit(5) and systemd.special(7), systemd 255 (`DefaultDependencies=`,
+  `network-pre.target`): https://www.freedesktop.org/software/systemd/man/255/systemd.special.html
 - NetworkManager's shared-mode rules: `src/core/nm-firewall-utils.c`
   (NetworkManager 1.46).

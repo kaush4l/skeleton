@@ -32,8 +32,10 @@ internet", so no device tries IPv6 to the internet and waits for nothing.
   use me as the road to the internet": RFC 7084 G-4 and L-4 ask exactly that
   while there is no IPv6 upstream. This way always announces 0, because it
   only ever announces the local prefix.
-- **Lifetimes** (RFC 9096). A home router should announce a preferred
-  lifetime of at most 2700 s and a valid one of at most 5400 s, so a changed
+- **Lifetimes** (RFC 9096 §3.4, requirement L-16, with the numbers in §4,
+  ND_PREFERRED_LIMIT and ND_VALID_LIMIT). A home router should announce a
+  preferred lifetime of at most 2700 s and a valid one of at most 5400 s,
+  so a changed
   prefix fades out quickly. dnsmasq takes one number for the prefix, so this
   page caps it at 2700 s.
 - **Prefix delegation** (DHCPv6 IA_PD; DHCPv6 is RFC 9915). With IPv6 from
@@ -49,7 +51,14 @@ internet", so no device tries IPv6 to the internet and waits for nothing.
   home network has public IPv6 addresses (put there by hand, or by
   NetworkManager's `ipv6.method shared`), and the checklist's S-1 line says
   "not met". Prefix delegation, when it is written, keeps the same rule.
-  Local addresses cannot be reached from the internet at all.
+  Local addresses cannot be reached from the internet at all. With the
+  gatekeeper on, its table also keeps IPv6 in line on the way out: unique
+  local addresses (`fc00::/7`) never cross the uplink, in or out; home
+  devices may send to the internet only from the home networks' own
+  addresses; with no IPv6 prefix from the uplink, no IPv6 from home leaves
+  at all; and a packet from home whose source that connection does not
+  route back to is dropped (RFC 6092 §3.1, REC-5 and REC-7; the
+  Gatekeeper chapter, "Shields").
 
 ## The ways
 
@@ -182,8 +191,15 @@ while IPv6 is off runs nothing.
 - RFC 4193, Unique Local IPv6 Unicast Addresses: https://www.rfc-editor.org/rfc/rfc4193.html
 - RFC 4861, Neighbor Discovery: https://www.rfc-editor.org/rfc/rfc4861.html
 - RFC 4862, IPv6 Stateless Address Autoconfiguration: https://www.rfc-editor.org/rfc/rfc4862.html
-- RFC 7084, Basic Requirements for IPv6 Customer Edge Routers: https://www.rfc-editor.org/rfc/rfc7084.html
-- RFC 9096, CE router reaction to renumbering: https://www.rfc-editor.org/rfc/rfc9096.html
+- RFC 7084, Basic Requirements for IPv6 Customer Edge Routers: §4.1
+  (general, G-4), §4.3 (LAN side, L-2, L-4, L-13, ULA-1, ULA-2), §4.5
+  (security considerations, S-1); §4.2 (WAN side, WPD-1):
+  https://www.rfc-editor.org/rfc/rfc7084.html
+- RFC 6092, simple security for IPv6 home routers: §3.1 (stateless
+  filters): https://www.rfc-editor.org/rfc/rfc6092.html
+- RFC 9096, CE router reaction to renumbering: §3.4 (LAN-side option
+  lifetimes, L-16), §4 (ND_PREFERRED_LIMIT 2700 s, ND_VALID_LIMIT 5400 s):
+  https://www.rfc-editor.org/rfc/rfc9096.html
 - RFC 9915, DHCPv6: https://www.rfc-editor.org/rfc/rfc9915.html
 - dnsmasq manual (`enable-ra`, `dhcp-range` with `constructor:` and `ra-only`, `ra-param`): https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html
 - The research notes behind this chapter: `docs/research/networking-sources.md`, sections 1 and 5.

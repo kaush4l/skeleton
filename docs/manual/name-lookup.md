@@ -55,6 +55,13 @@ Two ways do this job. Both keep NetworkManager's dnsmasq answering the home
 network; they differ in how questions leave the router. The board runs the
 first.
 
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
+
 ### NetworkManager's dnsmasq, plain DNS upstream
 
 Trade-off: nothing extra to install and the board already runs it; questions
@@ -131,13 +138,6 @@ keep them.
 
 ## Settings
 
-### Way
-
-Which way does the job: plain DNS through NetworkManager's dnsmasq, or DNS
-over TLS through systemd-resolved. Each way's trade-off is listed at the top
-of the page. Switching ways is not written yet: the way is the one wickd
-found running when it first started. Expert note: implementation.
-
 ### Name servers to ask
 
 One server per line: its address, and its name if you like:
@@ -158,7 +158,8 @@ or resolved `DNS=`).
 
 One per line: a name and the address it stands for, like `printer 10.77.0.50`.
 Each answers as the bare name and as `printer.home.arpa`. A name uses letters,
-digits and `-` (RFC 952 and RFC 1123); reserved names such as `wpad` and
+digits and `-` (RFC 952, and RFC 1123 §2.1, which lets a name start with a
+digit); reserved names such as `wpad` and
 `localhost`, the router's own name and a name listed twice are refused.
 Expert note: local A and AAAA records (a hosts file).
 

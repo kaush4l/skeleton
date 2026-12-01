@@ -53,6 +53,13 @@ known in advance: "nothing, on purpose".
 
 Two ways do this job. The board runs the second.
 
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
+
 ### Cable (NetworkManager Ethernet profile)
 
 Trade-off: the steadiest road, nothing to join and no password; it needs a
@@ -125,14 +132,6 @@ and in the profile file.
   now, and this guide.
 
 ## Settings
-
-### Way
-
-There is no way choice on the form. Switching ways needs a handover plan
-(stop one program, start the other), which is not written yet, so the way is
-the one wickd found running when it first started; a hand edit of `"way"` in
-the settings file does not switch either (see the Wireless network chapter,
-"The ways"). Expert note: implementation.
 
 ### How the uplink gets its address
 

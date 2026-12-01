@@ -43,7 +43,17 @@ plan with the one approved when the line was made, and only then applies
 it and keeps it at once (nobody is there to press Keep). Every run, and
 every line that did not run, is written in the journal (docs/standard.md
 E-09). The approval, the comparison and the run are wickd's own part
-(`server/`); this page writes the timetable and arms it.
+(`server/src/schedule.rs`); this page writes the timetable and arms it.
+
+**What an approval holds** (architecture A49). For each line, the commands
+of its start's and end's plans and their undo (program and words), the
+highest impact, and for each file a plan writes, its path and a hash of
+exactly what is written (BLAKE2b-256, cut to 128 bits; never the content
+itself, which may hold a secret). At run time a plan that would run any
+other command, write anything else into a file, or rate higher, does not
+run: the machine or the settings changed since you looked, and you are
+told. Approvals kept before file contents were bound hold no hash, so their
+lines do not run until you keep the timetable again.
 
 **Time.** Lines use the router's **local** time zone (the System page sets
 it). This board has **no battery clock** (its hardware clock reads 1970 at
@@ -66,6 +76,13 @@ that job's checks.
 ## The ways
 
 Two ways arm the timetable. The board uses the first.
+
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
 
 ### systemd timers
 
@@ -140,14 +157,6 @@ Monday, and the time) and runs the lines that are due.
   and what was read just now.
 
 ## Settings
-
-### Way
-
-Which way arms the timetable: systemd timers, or wickd's own clock. Each
-way's trade-off is listed at the top of the page. Switching ways is not
-written yet: the way is the one wickd found running when it first started
-(systemd timers when nothing was armed and systemd is there). Expert note:
-implementation.
 
 ### Timetable
 
@@ -292,7 +301,7 @@ this page.
 ## Sources
 
 - systemd.timer(5) and systemd.time(7), systemd 255: `OnCalendar=`,
-  `AccuracySec=`, `Persistent=`, calendar events in local time —
+  `AccuracySec=`, `Persistent=`, calendar events in local time:
   [systemd.timer](https://www.freedesktop.org/software/systemd/man/255/systemd.timer.html),
   [systemd.time](https://www.freedesktop.org/software/systemd/man/255/systemd.time.html).
 - date(1) (GNU coreutils): `%u` is the day of the week, 1 = Monday (ISO

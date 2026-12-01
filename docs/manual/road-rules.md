@@ -61,7 +61,9 @@ the rules when the router restarts.
   never changed or removed.
 - Not yet: matching by port or protocol (that needs a firewall mark, which no
   job sets yet; architecture O17 holds the design). Rules are put back after a
-  restart of the router by `wickd apply-kept` (architecture A29).
+  restart of the router by `wickd apply-kept --stage after-network`, once
+  the network is up, from the settings you kept (apply mode only;
+  architecture A29).
 
 ## What this page shows
 
@@ -99,20 +101,20 @@ would move all traffic. "else block" takes the next number too. Expert note:
 
 ### First rule number wick may use
 
-The start of wick's own range of rule numbers (10000 unless you change it).
-wick never adds, changes or removes a rule outside its range. Expert note:
-parameter `first_rule_number`.
+The start of wick's own range of rule numbers. wick never adds, changes or
+removes a rule outside its range. Unit: rule number (rule priority). Default
+10000, range 1 to 32765. Expert note: parameter `first_rule_number`.
 
 ### Last rule number wick may use
 
-The end of wick's range (19999 unless you change it); at most 32765, so the
-kernel's 32766 and 32767 stay its own. Expert note: parameter
-`last_rule_number`.
+The end of wick's range: at most 32765, so the kernel's 32766 (`main`) and
+32767 (`default`) stay its own. Unit: rule number (rule priority). Default
+19999, range 1 to 32765. Expert note: parameter `last_rule_number`.
 
 ### Most road rules
 
-How many rules the list may hold (1 to 1024, 64 unless you change it).
-Expert note: parameter `most_rules`.
+How many rules the list may hold. Unit: rules. Default 64, range 1 to
+1024. Expert note: parameter `most_rules`.
 
 ## Exactly what Apply does on the board
 

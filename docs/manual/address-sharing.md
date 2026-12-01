@@ -25,9 +25,9 @@ standards ask.
 - **masquerade** uses the outgoing interface's address at that moment, so a
   new address from the provider needs no change (and mappings are dropped
   when the interface goes down). `snat to` would fix one address.
-- **How long mappings live.** RFC 5382 (TCP) asks that an established TCP
-  conversation be remembered for at least 2 hours 4 minutes (7440 s);
-  RFC 4787 (UDP) at least 2 minutes, 5 recommended. Linux keeps these in
+- **How long mappings live.** RFC 5382 §5 REQ-5 (TCP) asks that an
+  established TCP conversation be remembered for at least 2 hours 4 minutes
+  (7440 s); RFC 4787 §4.3 REQ-5 (UDP) at least 2 minutes, 5 recommended. Linux keeps these in
   `/proc/sys/net/netfilter/` (`nf_conntrack_tcp_timeout_established`, 5 days
   by default; `nf_conntrack_udp_timeout_stream`, 2 minutes;
   `nf_conntrack_udp_timeout`, 30 s for UDP that never got an answer). This
@@ -38,7 +38,7 @@ standards ask.
   pages from stalling (`docs/standard.md` B-07).
 - **IPv6** is never shared: each device has its own global address.
 - **Helpers.** No connection-tracking helpers are loaded: IPsec (ESP, IKE)
-  and WireGuard pass as they are (RFC 6092 REC-21 to REC-24). A PPTP helper
+  and WireGuard pass as they are (RFC 6092 §3.2.4, REC-21 to REC-24). A PPTP helper
   is not planned: PPTP's encryption is broken.
 
 ## The ways
@@ -92,11 +92,6 @@ handover: the home network out of shared mode first, then this table).
 - **Not here.** VPN passthrough helpers, one-to-one NAT, IPv6.
 
 ## Settings
-
-### Way
-
-Which program does this job. Switching is not written yet: the way is the
-one wickd found running when it first started.
 
 ### Share the uplink's address
 
@@ -152,10 +147,12 @@ on keep their old address until they end.
 ## Sources
 
 - RFC 3022, traditional NAT: https://www.rfc-editor.org/rfc/rfc3022.html
-- RFC 4787, NAT behaviour for UDP: https://www.rfc-editor.org/rfc/rfc4787.html
-- RFC 5382, NAT behaviour for TCP: https://www.rfc-editor.org/rfc/rfc5382.html
-- RFC 6092, simple security for IPv6 home routers (IPsec passthrough):
-  https://www.rfc-editor.org/rfc/rfc6092.html
+- RFC 4787, NAT behaviour for UDP: §4.3 (mapping refresh, REQ-5):
+  https://www.rfc-editor.org/rfc/rfc4787.html
+- RFC 5382, NAT behaviour for TCP: §5 (session refresh, REQ-5):
+  https://www.rfc-editor.org/rfc/rfc5382.html
+- RFC 6092, simple security for IPv6 home routers: §3.2.4 (IPsec and IKE,
+  REC-21 to REC-24): https://www.rfc-editor.org/rfc/rfc6092.html
 - Linux conntrack sysctls:
   https://docs.kernel.org/networking/nf_conntrack-sysctl.html
 - NetworkManager's shared-mode rules: `src/core/nm-firewall-utils.c`

@@ -103,6 +103,9 @@ read it with a look of their own (load balancing does). Its shape:
 
 `verdict` is `up`, `down` or `unknown`; `via` names the interface a ping is
 bound to (null otherwise). Times are UTC, as the router's clock says them.
+Both sides use one typed word (`Verdict` in `core/src/health.rs`): this job
+writes it, and a reader such as load balancing refuses a file holding any
+other word, so a misspelt verdict can never count as `up`.
 
 ## Settings
 
@@ -212,10 +215,15 @@ high impact too. Nothing is cut off and no connection drops.
 
 ## Sources
 
-- RFC 792, ICMP: https://www.rfc-editor.org/rfc/rfc792.html
-- RFC 4443, ICMPv6: https://www.rfc-editor.org/rfc/rfc4443.html
-- RFC 9110, HTTP semantics: https://www.rfc-editor.org/rfc/rfc9110.html
-- RFC 1035, domain names: https://www.rfc-editor.org/rfc/rfc1035.html
+- RFC 792, ICMP (echo and echo reply): https://www.rfc-editor.org/rfc/rfc792.html
+- RFC 4443, ICMPv6: §4.1 and §4.2 (echo request and reply):
+  https://www.rfc-editor.org/rfc/rfc4443.html
+- RFC 9110, HTTP semantics: §15 (status codes; 204 is §15.3.5):
+  https://www.rfc-editor.org/rfc/rfc9110.html
+- RFC 1035, domain names: §4.1 (the message format a DNS check sends and
+  reads): https://www.rfc-editor.org/rfc/rfc1035.html
+- ping(8), iputils (`-I`, `-c`, `-W`, `-w`):
+  https://man7.org/linux/man-pages/man8/ping.8.html
 - RFC 5880, BFD: https://www.rfc-editor.org/rfc/rfc5880.html
 - mwan3track: https://github.com/openwrt/packages/blob/master/net/mwan3/files/usr/sbin/mwan3track
 - watchcat: https://github.com/openwrt/packages/tree/master/utils/watchcat

@@ -28,8 +28,8 @@ holds a rate.
   action, tc-mirred(8)) into an IFB device, `wick-ifb`, whose root qdisc
   shapes it as it "leaves" towards the home.
 - **Active queue management** keeps each queue short: CoDel (RFC 8289)
-  drops or marks packets that waited longer than a target (5 ms) for longer
-  than an interval (100 ms); FQ-CoDel (RFC 8290) gives each flow its own
+  drops or marks packets that waited longer than a target (5 ms, RFC 8289
+  §4.3) for longer than an interval (100 ms, §4.2); FQ-CoDel (RFC 8290) gives each flow its own
   CoDel queue and serves them in turn. RFC 7567 recommends AQM.
 - **CAKE** (Høiland-Jørgensen, Täht and Morton, "Piece of CAKE", IEEE LANMAN
   2018) does all of it in one qdisc: the rate, flow queues, fairness between
@@ -48,6 +48,13 @@ start (the right margin was not checked for this page).
 Two ways build the queue. The one adopted is CAKE when the kernel has the
 `sch_cake` module, otherwise HTB with fq_codel; both ask `modinfo` first, and
 refuse rather than set up half when a module is missing.
+
+One way does the job at a time: the one wickd found running when it
+first started (or, when none was running, the first that can run here).
+The form offers no way choice. Switching needs a handover plan (stop one
+program, start the other), which is not written yet, so it is not
+offered; a settings file edited by hand to name the other way is
+refused, and the page says why (architecture A31).
 
 ### CAKE
 
@@ -94,19 +101,12 @@ plans nothing.
 - **What the kernel has**: each module, present, missing or "could not
   tell".
 - "not in place: Apply puts it back": queues do not survive a restart of the
-  router or of the uplink. After a restart of the router, `wickd apply-kept`
-  (run once at boot by `wick-apply-kept.service`) puts them back from the
+  router or of the uplink. After a restart of the router, `wickd apply-kept
+  --stage after-network` (run once at boot, once the network is up, by
+  `wick-apply-kept-network.service`, in apply mode) puts them back from the
   settings you kept; after the uplink restarts on its own, Apply here does.
 
 ## Settings
-
-### Way
-
-There is no way choice on the form. Switching ways needs a handover plan
-(stop one program, start the other), which is not written yet, so the way is
-the one wickd found running when it first started; a hand edit of `"way"` in
-the settings file does not switch either (see the Wireless network chapter,
-"The ways"). On a fresh machine that is CAKE when the kernel has it. Expert note: implementation.
 
 ### Download speed
 
