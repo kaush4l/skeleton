@@ -2003,6 +2003,45 @@ mod tests {
         assert!(out.contains("<td class=\"time\">") && !out.contains("tv\u{a0}2"), "{out}");
     }
 
+    /// Every declaration wick's look gives a selector written exactly so
+    /// (in any rule whose selector list holds it, at any media), joined.
+    fn rules_for(selector: &str) -> String {
+        fn walk(css: &str, selector: &str, out: &mut String) {
+            let mut rest = css;
+            while let Some(open) = rest.find('{') {
+                let prelude = rest[..open].trim();
+                let close = closing(rest, open);
+                let body = &rest[open + 1..close];
+                if prelude.starts_with('@') {
+                    if prelude.starts_with("@media") || prelude.starts_with("@supports") {
+                        walk(body, selector, out);
+                    }
+                } else if top_level(prelude, ',').iter().any(|s| s.trim() == selector) {
+                    out.push_str(body);
+                    out.push(';');
+                }
+                rest = &rest[close + 1..];
+            }
+        }
+        let mut out = String::new();
+        walk(&minify(STYLE), &minify(selector), &mut out);
+        out
+    }
+
+    /// UX-10: "On this page" is one quiet line that scrolls sideways, never
+    /// a wall of blue pills.
+    #[test]
+    fn on_this_page_is_one_quiet_line() {
+        let row = rules_for(".row:has(> a ~ a ~ a)");
+        for wanted in ["flex-wrap: nowrap", "overflow-x: auto", "scroll-snap-type: x proximity"] {
+            assert!(row.contains(wanted), "the row has {wanted}: {row}");
+        }
+        let chip = rules_for(".row:has(> a ~ a ~ a) > a:not(.button)");
+        for wanted in ["white-space: nowrap", "color: var(--text)", "font-size: var(--small)", "font-weight: 500", "text-overflow: ellipsis"] {
+            assert!(chip.contains(wanted), "a chip has {wanted}: {chip}");
+        }
+    }
+
     #[test]
     fn scoping_keeps_each_rule_as_strong_as_it_was_written() {
         let css = scoped(
