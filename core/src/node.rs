@@ -82,6 +82,9 @@ pub enum Node<M> {
     },
 }
 
+/// The heading of a [`Node::not_here`] card.
+pub const NOT_HERE: &str = "Not here";
+
 /// Spacing between children, resolved from the theme by each renderer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Gap {
@@ -177,7 +180,7 @@ impl<M> Node<M> {
     /// does not do, each with its anchor, so a menu link to it lands on an
     /// honest sentence instead of nowhere: `[("roaming", "Roaming: ...")]`.
     pub fn not_here(parts: &[(&str, &str)]) -> Self {
-        let mut children = vec![Node::heading("Not here")];
+        let mut children = vec![Node::heading(NOT_HERE)];
         for (anchor, says) in parts {
             children.push(Node::anchor(anchor));
             children.push(Node::body(*says));
@@ -254,6 +257,69 @@ impl<M> Node<M> {
         }
     }
 
+    /// The named sections of the tree, depth first: each anchor that is
+    /// followed in its card by a heading, as (anchor id, heading). The
+    /// "On this page" links under a job's title are made from these.
+    pub fn sections(&self) -> Vec<(&str, &str)> {
+        match self {
+            Node::Card { children } => {
+                let mut found = Vec::new();
+                for (index, child) in children.iter().enumerate() {
+                    if let Node::Anchor { id } = child {
+                        let heading = children[index + 1..].iter().find_map(|next| match next {
+                            Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
+                            Node::Row { children, .. } => children.iter().find_map(|c| match c {
+                                Node::Text { text, role: TextRole::Heading } => Some(text.as_str()),
+                                _ => None,
+                            }),
+                            _ => None,
+                        });
+                        if let Some(heading) = heading {
+                            found.push((id.as_str(), heading));
+                        }
+                    } else {
+                        found.extend(child.sections());
+                    }
+                }
+                found
+            }
+            Node::Column { children, .. } | Node::Row { children, .. } => children.iter().flat_map(Node::sections).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What every "Not here" card in the tree says ([`Node::not_here`]),
+    /// depth first: the parts of a job the old menus have and this page
+    /// does not do, so the guide can list them from the program itself.
+    pub fn not_here_parts(&self) -> Vec<&str> {
+        match self {
+            Node::Card { children } if matches!(children.first(), Some(Node::Text { text, role: TextRole::Heading }) if text == NOT_HERE) => {
+                children
+                    .iter()
+                    .filter_map(|c| if let Node::Text { text, role: TextRole::Body } = c { Some(text.as_str()) } else { None })
+                    .collect()
+            }
+            Node::Card { children } | Node::Column { children, .. } | Node::Row { children, .. } => {
+                children.iter().flat_map(Node::not_here_parts).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The innermost card that holds the anchor `id`, depth first: a part
+    /// of an old page that shows only that section of a job's page.
+    pub fn card_with_anchor(&self, id: &str) -> Option<&Node<M>> {
+        match self {
+            Node::Card { children } => {
+                let inner = children.iter().find_map(|c| c.card_with_anchor(id));
+                let here = children.iter().any(|c| matches!(c, Node::Anchor { id: own } if own == id));
+                inner.or(here.then_some(self))
+            }
+            Node::Column { children, .. } | Node::Row { children, .. } => children.iter().find_map(|c| c.card_with_anchor(id)),
+            _ => None,
+        }
+    }
+
     /// Every anchor id the tree draws, depth first: the places a menu
     /// item can link to (`#section-<id>`).
     pub fn anchors(&self) -> Vec<&str> {
@@ -307,6 +373,33 @@ mod tests {
         let page: Node<()> =
             Node::column(vec![Node::title("T"), Node::card(vec![Node::heading("Now")]), Node::card(vec![Node::heading("Later")])]);
         assert_eq!(page.first_card().map(Node::labels), Some(vec!["Now"]));
+    }
+
+    #[test]
+    fn sections_are_anchors_with_the_heading_that_follows_them() {
+        let page: Node<()> = Node::column(vec![
+            Node::card(vec![Node::anchor("status"), Node::heading("Now")]),
+            Node::card(vec![Node::anchor("lonely"), Node::body("no heading")]),
+            Node::card(vec![Node::anchor("marks"), Node::row(vec![Node::heading("Roads by mark"), Node::badge("2", Status::Neutral)])]),
+        ]);
+        assert_eq!(page.sections(), [("status", "Now"), ("marks", "Roads by mark")]);
+    }
+
+    #[test]
+    fn the_not_here_parts_are_found_anywhere_in_a_page() {
+        let page: Node<()> = Node::column(vec![
+            Node::card(vec![Node::heading("Now"), Node::body("up")]),
+            Node::not_here(&[("openvpn", "OpenVPN: not planned."), ("wps", "WPS: unsafe.")]),
+        ]);
+        assert_eq!(page.not_here_parts(), ["OpenVPN: not planned.", "WPS: unsafe."]);
+    }
+
+    #[test]
+    fn the_card_with_an_anchor_is_the_innermost_one_holding_it() {
+        let inner = Node::card(vec![Node::anchor("look"), Node::heading("How these pages look")]);
+        let page: Node<()> = Node::column(vec![Node::card(vec![Node::heading("System"), inner.clone()])]);
+        assert_eq!(page.card_with_anchor("look"), Some(&inner));
+        assert_eq!(page.card_with_anchor("nowhere"), None);
     }
 
     #[test]

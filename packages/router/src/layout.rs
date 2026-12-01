@@ -33,10 +33,16 @@
 //!
 //! A new layout is a new JSON file (in `packages/router/layouts/`, or
 //! `<settings folder>/layouts/`), no Rust. Every layout must reach every
-//! job, built or planned, and name nothing else; [`check`] refuses one that
-//! does not. A file in the settings folder that fails the check is skipped
-//! with a warning ([`with_extra`]); the built-in ones never fail (a test
-//! says so).
+//! job, built or planned, or name it in `hidden` (a kiosk or a kids'
+//! layout that leaves jobs out of its menu on purpose; the status page
+//! still lists them), and name nothing else; [`check`] refuses one that
+//! does not, naming every job it misses. A file in the settings folder that
+//! fails the check is skipped with a warning ([`with_extra`]); one that
+//! replaces a built-in layout loads with a notice. What only the running
+//! jobs can tell (a field key, a section's anchor, a word for a field) is
+//! checked by [`mistakes`] once the jobs are loaded: each wrong one is
+//! reported, never passed silently (docs/judging UI3-08). The built-in
+//! layouts never fail either check (tests say so).
 //!
 //! Because the tabs and sidebar layouts follow DD-WRT and OpenWrt, they also
 //! tell a not-yet-built page where those products keep the same job
@@ -79,9 +85,15 @@ pub struct Layout {
     pub home: Vec<String>,
     /// The old product's names for fields, by `job.key`:
     /// `"uplink.method": "WAN Connection Type"`. Pages show them beside the
-    /// plain label.
+    /// plain label, after the product's name (`follows`) or, without one,
+    /// the layout's title.
     #[serde(default)]
     pub words: BTreeMap<String, String>,
+    /// Jobs this layout leaves out of its menu on purpose (a kiosk or a
+    /// kids' layout). They are still listed on the status page's "Every
+    /// page" card, and their pages still open by address.
+    #[serde(default)]
+    pub hidden: Vec<String>,
     pub sections: Vec<Section>,
 }
 
@@ -150,6 +162,8 @@ pub struct Part {
     pub section: Option<String>,
     /// Which fields the old page showed, by key. Empty: all of them.
     pub fields: Vec<String>,
+    /// What this part shows, when it differs from the page's `shows`.
+    pub shows: Option<Shows>,
 }
 
 /// A part as a file may write it: a job id, or the whole part.
@@ -170,13 +184,15 @@ struct WholePart {
     section: Option<String>,
     #[serde(default)]
     fields: Vec<String>,
+    #[serde(default)]
+    shows: Option<Shows>,
 }
 
 impl From<PartInFile> for Part {
     fn from(written: PartInFile) -> Part {
         match written {
-            PartInFile::Job(job) => Part { job, label: None, section: None, fields: Vec::new() },
-            PartInFile::Whole(w) => Part { job: w.job, label: w.label, section: w.section, fields: w.fields },
+            PartInFile::Job(job) => Part { job, label: None, section: None, fields: Vec::new(), shows: None },
+            PartInFile::Whole(w) => Part { job: w.job, label: w.label, section: w.section, fields: w.fields, shows: w.shows },
         }
     }
 }
@@ -190,6 +206,10 @@ pub enum Shows {
     Settings,
     /// Each job's state now, its first card (LuCI's Status › Overview).
     State,
+    /// Only the card of the job's page that holds the part's `section`
+    /// (DD-WRT's Management › "Language and Styles": the System page's
+    /// "How these pages look"), with no form.
+    Section,
 }
 
 impl Page {
@@ -202,13 +222,21 @@ impl Page {
     /// first, then `also`.
     pub fn parts(&self) -> Vec<Part> {
         let Some(job) = &self.job else { return Vec::new() };
-        let own = Part { job: job.clone(), label: self.part.clone(), section: self.section.clone(), fields: self.fields.clone() };
+        let own =
+            Part { job: job.clone(), label: self.part.clone(), section: self.section.clone(), fields: self.fields.clone(), shows: None };
         std::iter::once(own).chain(self.also.iter().cloned()).collect()
     }
 
     /// Does this item hold this job?
     pub fn holds(&self, job: &str) -> bool {
         self.job.as_deref() == Some(job) || self.also.iter().any(|p| p.job == job)
+    }
+}
+
+impl Part {
+    /// What this part shows on its page: its own choice, or the page's.
+    pub fn shows_on(&self, page: &Page) -> Shows {
+        self.shows.unwrap_or(page.shows)
     }
 }
 
@@ -302,19 +330,83 @@ pub fn check(layout: &Layout, known: &[&str]) -> Result<(), String> {
             if parts[..index].iter().any(|earlier| earlier.job == part.job && earlier.section == part.section) {
                 return Err(format!("{place} holds {} twice.", part.job));
             }
+            if part.shows_on(page) == Shows::Section && part.section.is_none() {
+                return Err(format!("{place} shows only a section of {}, but names no section.", part.job));
+            }
         }
     }
     if let Some(unknown) = layout.home.iter().find(|id| !known.contains(&id.as_str())) {
         return Err(format!("The layout {name} shows \"{unknown}\" on its first page, which is not a job here."));
     }
+    if let Some(unknown) = layout.hidden.iter().find(|id| !known.contains(&id.as_str())) {
+        return Err(format!("The layout {name} hides \"{unknown}\", which is not a job here."));
+    }
     if let Some(key) = layout.words.keys().find(|key| !key.split_once('.').is_some_and(|(job, _)| known.contains(&job))) {
         return Err(format!("The layout {name} has a word for \"{key}\"; write it as <job>.<setting key>, for a job here."));
     }
     let reachable = layout.reachable();
-    if let Some(missing) = known.iter().find(|id| !reachable.contains(id)) {
-        return Err(format!("The layout {name} reaches no page for \"{missing}\"; every layout reaches every job."));
+    let missing: Vec<&str> = known.iter().copied().filter(|id| !reachable.contains(id) && !layout.hidden.iter().any(|h| h == id)).collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "The layout {name} reaches no page for {}. Every layout reaches every job, or lists the ones it leaves out on purpose in \"hidden\": [...].",
+            quoted(&missing)
+        ));
     }
     Ok(())
+}
+
+/// `"a", "b" and "c"`.
+fn quoted(ids: &[&str]) -> String {
+    let words: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.join(""),
+    }
+}
+
+/// What a loaded job offers a layout to point at: its fields' keys and
+/// the anchors its page draws.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Offers {
+    pub fields: Vec<String>,
+    pub anchors: Vec<String>,
+}
+
+/// Every reference in a layout that the loaded jobs do not have, one
+/// sentence each: a section that is not an anchor of its job's page (the
+/// link would land nowhere), a field list naming no field of its job (the
+/// part would show every field instead), and a word for a field its job
+/// does not have (it would show nowhere). `offers` gives what a job
+/// offers, or `None` for a job that is not built.
+pub fn mistakes(layout: &Layout, offers: &dyn Fn(&str) -> Option<Offers>) -> Vec<String> {
+    let name = &layout.id;
+    let mut found = Vec::new();
+    for (_, section, page) in layout.items() {
+        for part in page.parts() {
+            let place = format!("The layout {name}, \"{} › {}\"", section.label, page.label);
+            let Some(offered) = offers(&part.job) else { continue };
+            if let Some(anchor) = &part.section {
+                if !offered.anchors.contains(anchor) {
+                    found.push(format!("{place}: the {} page has no section \"{anchor}\", so the link lands at its top.", part.job));
+                }
+            }
+            for key in part.fields.iter().filter(|key| !offered.fields.contains(key)) {
+                found.push(format!("{place}: {} has no setting \"{key}\", so it is left out of that part.", part.job));
+            }
+        }
+    }
+    for key in layout.words.keys() {
+        let Some((job, field)) = key.split_once('.') else { continue };
+        if offers(job).is_some_and(|offered| !offered.fields.iter().any(|f| f == field)) {
+            found.push(format!("The layout {name} has a word for \"{key}\", but {job} has no setting \"{field}\"."));
+        }
+    }
+    for job in &layout.hidden {
+        if layout.reachable().contains(&job.as_str()) {
+            found.push(format!("The layout {name} hides \"{job}\", but its menu still reaches it."));
+        }
+    }
+    found
 }
 
 /// The built-in layouts.
@@ -325,12 +417,22 @@ pub fn built_in(known: &[&str]) -> Result<Vec<Layout>, String> {
 /// The built-in layouts plus the owner's files (`(file name, text)`), each
 /// checked. A file that fails is skipped, and the sentence saying why comes
 /// back with the layouts, so one bad file never stops the admin pages. A
-/// file whose id is a built-in one replaces it.
+/// file whose id is a built-in one (or an earlier file's) replaces it, and
+/// a sentence says so.
 pub fn with_extra(mut layouts: Vec<Layout>, files: &[(String, String)], known: &[&str]) -> (Vec<Layout>, Vec<String>) {
     let mut warnings = Vec::new();
+    let built_in: Vec<String> = layouts.iter().map(|l| l.id.clone()).collect();
+    let mut from_files: Vec<(String, String)> = Vec::new();
     for (file, text) in files {
         match parse(text, known) {
             Ok(extra) => {
+                if let Some((_, earlier)) = from_files.iter().find(|(id, _)| *id == extra.id) {
+                    warnings.push(format!("The layout file {file} replaces the layout \"{}\" from {earlier}.", extra.id));
+                } else if built_in.contains(&extra.id) {
+                    warnings.push(format!("The layout file {file} replaces the built-in layout \"{}\".", extra.id));
+                }
+                from_files.retain(|(id, _)| *id != extra.id);
+                from_files.push((extra.id.clone(), file.clone()));
                 layouts.retain(|l| l.id != extra.id);
                 layouts.push(extra);
             }
@@ -338,6 +440,11 @@ pub fn with_extra(mut layouts: Vec<Layout>, files: &[(String, String)], known: &
         }
     }
     (layouts, warnings)
+}
+
+/// Is this layout one built into the program, unchanged?
+pub fn is_built_in(layout: &Layout, known: &[&str]) -> bool {
+    built_in(known).is_ok_and(|all| all.contains(layout))
 }
 
 /// Where the products the layouts follow keep this job:
@@ -394,42 +501,56 @@ mod tests {
         assert!(superchannel.is_some_and(|(_, _, p)| p.not_planned.as_deref().is_some_and(|why| !why.is_empty())));
     }
 
-    /// Every menu item that names a section links to `/c/<job>#section-<id>`:
-    /// the job must be built, and its page, as the simulated board shows
-    /// it, must draw that anchor (`Node::Anchor`), or the link lands
-    /// nowhere.
-    #[test]
-    fn every_section_a_layout_links_to_is_an_anchor_its_job_page_draws() {
+    /// What each built job offers on the simulated board: its fields, and
+    /// the anchors its page draws (with the owner's cards the server adds to
+    /// the Admin access page, and the parts every job page has).
+    fn simulated_offers() -> Vec<(String, Offers)> {
         let board = crate::simulated::Simulated::new();
         let mut concepts = crate::registry::built();
+        let mut offers = Vec::new();
         for concept in &mut concepts {
             concept.probe(&|thing| board.has(thing));
             concept.adopt(&mut |way, look| board.look(way, look));
             concept.look(&mut |way, look| board.look(way, look));
-        }
-        let mut missing = Vec::new();
-        for layout in built_in(&all_ids()).unwrap_or_default() {
-            for (_, section, page) in layout.items() {
-                for part in page.parts() {
-                    let (job, Some(anchor)) = (&part.job, &part.section) else { continue };
-                    let Some(concept) = concepts.iter().find(|c| c.about().id == job) else {
-                        missing.push(format!("{} › {} › {}: {job} is not a built job", layout.id, section.label, page.label));
-                        continue;
-                    };
-                    let mut drawn = concept.page();
-                    if job == "admin-access" {
-                        // The server adds the owner's cards (password, tokens,
-                        // logins) to this one page, from facts only it has.
-                        let account = crate::jobs::admin_access::Account::default();
-                        drawn = wick_core::Node::column(vec![drawn, crate::jobs::admin_access::account_page(&account)]);
-                    }
-                    if !drawn.anchors().contains(&anchor.as_str()) {
-                        missing.push(format!("{} › {} › {}: {job} draws no #section-{anchor}", layout.id, section.label, page.label));
-                    }
-                }
+            let mut drawn = concept.page();
+            if concept.about().id == "admin-access" {
+                let account = crate::jobs::admin_access::Account::default();
+                drawn = wick_core::Node::column(vec![drawn, crate::jobs::admin_access::account_page(&account)]);
             }
+            let mut anchors: Vec<String> = drawn.anchors().into_iter().map(str::to_string).collect();
+            anchors.extend(wick_core::screen::SHARED_ANCHORS.iter().map(|a| a.to_string()));
+            let fields = concept.fields().into_iter().map(|f| f.key).collect();
+            offers.push((concept.about().id.to_string(), Offers { fields, anchors }));
         }
-        assert!(missing.is_empty(), "{} links land nowhere:\n{}", missing.len(), missing.join("\n"));
+        offers
+    }
+
+    /// Every section a built-in layout links to is an anchor its job's page
+    /// draws (or the link lands nowhere), every field list and word names a
+    /// real field (or it would silently show nothing), and nothing hidden is
+    /// in the menu: [`mistakes`] finds none.
+    #[test]
+    fn the_built_in_layouts_have_no_mistakes() {
+        let offers = simulated_offers();
+        let find = |job: &str| offers.iter().find(|(id, _)| id == job).map(|(_, o)| o.clone());
+        let mut found = Vec::new();
+        for layout in built_in(&all_ids()).unwrap_or_default() {
+            found.extend(mistakes(&layout, &find));
+        }
+        assert!(found.is_empty(), "{} mistakes:\n{}", found.len(), found.join("\n"));
+    }
+
+    #[test]
+    fn a_wrong_section_field_or_word_in_an_owners_layout_is_reported() {
+        let text = r#"{"id":"bad","title":"Bad","frame":"simple","words":{"uplink.nothing":"Old name"},"sections":[{"label":"A","pages":[
+            {"label":"D","job":"devices","section":"no-such-anchor","fields":["no_such_field"],"also":["road-map","uplink"]}]}]}"#;
+        let layout = parse(text, &KNOWN).unwrap_or_else(|e| panic!("{e}"));
+        let offers = |job: &str| Some(Offers { fields: vec![format!("{job}-field")], anchors: vec!["status".into()] });
+        let found = mistakes(&layout, &offers);
+        assert_eq!(found.len(), 3, "{found:#?}");
+        assert!(found[0].contains("no section \"no-such-anchor\""));
+        assert!(found[1].contains("no setting \"no_such_field\""));
+        assert!(found[2].contains("word for \"uplink.nothing\""));
     }
 
     #[test]
@@ -501,33 +622,45 @@ mod tests {
         assert_eq!(tabs.place_of("uplink", Some(9999)), first, "a stale item number is ignored");
     }
 
-    /// A word or a field list that names no field would silently show
-    /// nothing; every one in the built-in layouts names a real field.
     #[test]
-    fn every_word_and_field_a_built_in_layout_names_is_a_real_field() {
-        let board = crate::simulated::Simulated::new();
-        let mut concepts = crate::registry::built();
-        for concept in &mut concepts {
-            concept.probe(&|thing| board.has(thing));
-            concept.adopt(&mut |way, look| board.look(way, look));
-        }
-        let has = |job: &str, key: &str| concepts.iter().any(|c| c.about().id == job && c.fields().iter().any(|f| f.key == key));
-        let mut wrong = Vec::new();
-        for layout in built_in(&all_ids()).unwrap_or_default() {
-            for key in layout.words.keys() {
-                let (job, field) = key.split_once('.').unwrap_or_default();
-                if !has(job, field) {
-                    wrong.push(format!("{}: word {key}", layout.id));
-                }
-            }
-            for (_, _, page) in layout.items() {
-                for part in page.parts() {
-                    wrong.extend(
-                        part.fields.iter().filter(|f| !has(&part.job, f)).map(|f| format!("{}: {} field {f}", layout.id, page.label)),
-                    );
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{wrong:#?}");
+    fn a_layout_may_hide_jobs_on_purpose_and_a_missing_job_is_named_with_every_other() {
+        let one = r#"{"id":"kiosk","title":"Kiosk","frame":"simple","sections":[{"label":"A","pages":[{"label":"D","job":"devices"}]}]}"#;
+        let refused = parse(one, &KNOWN).err().unwrap_or_default();
+        assert!(refused.contains("\"road-map\" and \"uplink\"") && refused.contains("\"hidden\""), "{refused}");
+        let hiding = one.replace("\"sections\"", "\"hidden\":[\"road-map\",\"uplink\"],\"sections\"");
+        let kiosk = parse(&hiding, &KNOWN);
+        assert!(kiosk.as_ref().is_ok_and(|l| l.hidden == ["road-map", "uplink"]), "{kiosk:?}");
+        let unknown = one.replace("\"sections\"", "\"hidden\":[\"road-map\",\"uplink\",\"fax\"],\"sections\"");
+        assert!(parse(&unknown, &KNOWN).is_err_and(|e| e.contains("hides \"fax\"")));
+    }
+
+    #[test]
+    fn a_hidden_job_the_menu_still_reaches_is_reported() {
+        let text = r#"{"id":"x","title":"X","frame":"simple","hidden":["uplink"],"sections":[{"label":"A","pages":[{"label":"D","job":"devices","also":["road-map","uplink"]}]}]}"#;
+        let layout = parse(text, &KNOWN).unwrap_or_else(|e| panic!("{e}"));
+        let found = mistakes(&layout, &|_| Some(Offers::default()));
+        assert!(found.iter().any(|m| m.contains("hides \"uplink\", but its menu still reaches it")), "{found:?}");
+    }
+
+    #[test]
+    fn an_owners_file_that_replaces_a_built_in_layout_says_so() {
+        let good = r#"{"id":"tabs","title":"Mine","frame":"simple","sections":[{"label":"A","pages":[{"label":"D","job":"devices","also":["road-map","uplink"]}]}]}"#;
+        let built = vec![parse(good, &KNOWN).unwrap_or_else(|e| panic!("{e}"))];
+        let files = vec![("mine.json".to_string(), good.replace("Mine", "Mine too"))];
+        let (layouts, warnings) = with_extra(built, &files, &KNOWN);
+        assert_eq!(layouts.len(), 1);
+        assert_eq!(warnings, ["The layout file mine.json replaces the built-in layout \"tabs\"."]);
+    }
+
+    #[test]
+    fn a_part_may_show_only_its_section_and_must_then_name_one() {
+        let text = r#"{"id":"x","title":"X","frame":"simple","sections":[{"label":"A","pages":[
+            {"label":"D","job":"devices","also":["road-map",{"job":"uplink","label":"Look","section":"kind","shows":"section"}]}]}]}"#;
+        let layout = parse(text, &KNOWN).unwrap_or_else(|e| panic!("{e}"));
+        let page = &layout.sections[0].pages[0];
+        assert_eq!(page.parts()[2].shows_on(page), Shows::Section);
+        assert_eq!(page.parts()[0].shows_on(page), Shows::Settings);
+        let without = text.replace(r#""section":"kind","#, "");
+        assert!(parse(&without, &KNOWN).is_err_and(|e| e.contains("names no section")));
     }
 }

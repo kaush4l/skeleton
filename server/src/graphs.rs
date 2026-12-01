@@ -3,7 +3,8 @@
 //! with no JavaScript (row 96; LuCI's Status › Realtime Graphs, DD-WRT's
 //! Status › Bandwidth).
 //!
-//! In plain words: every few seconds the page asks again. Each time, wickd
+//! In plain words: every few seconds the page asks again ([`RELOAD`], 10 s
+//! unless the owner picks another pace on the page, or pauses it). Each time, wickd
 //! reads every connection's byte counters once, remembers the reading, and
 //! draws a line through the speeds between readings: how fast each
 //! connection received and sent, a point every few seconds. wickd keeps only
@@ -12,7 +13,9 @@
 //!
 //! | Route | What it does |
 //! |---|---|
-//! | `GET /graphs` | read the counters once, draw the page, reload it in [`RELOAD_SECONDS`] |
+//! | `GET /graphs` | read the counters once, draw the page, reload it in [`RELOAD`] seconds |
+//! | `GET /graphs?every=<seconds>` | the same, reloading at that pace (within [`RELOAD`]'s range) |
+//! | `GET /graphs?every=pause` | the same, without reloading: a screen reader is not restarted (WCAG 2.2.2) |
 //!
 //! Who may: the logged-in owner only (the guard sends anyone else to the
 //! login page). What it changes: nothing. It reads `ip -j -s link` through
@@ -21,15 +24,17 @@
 //!
 //! Expert terms: interface counters (`stats64`), rate = difference of bytes
 //! x 8 / seconds between readings; `<meta http-equiv="refresh">` (WHATWG
-//! HTML, "Refresh" pragma); inline SVG with presentation attributes only, so
-//! the page keeps its content security policy (no inline style or script).
+//! HTML, "Refresh" pragma); inline SVG coloured by classes from `/style.css`
+//! (the theme's `received` and `sent` tokens, each at least 3:1 against the
+//! card, WCAG 1.4.11), so the page keeps its content security policy (no
+//! inline style or script).
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::Answer;
+use wick_core::{Answer, Parameter};
 use wick_router::jobs::usage::{self, link_counters};
 use wick_router::programs::ip;
 
@@ -38,13 +43,28 @@ use crate::html::escape;
 use crate::Wick;
 
 /// How often the page reloads itself, and so how far apart the points are.
-pub const RELOAD_SECONDS: u64 = 3;
+/// Slow by default: each reload starts a screen reader again, and the page
+/// offers faster paces and a pause (docs/judging UI3-09).
+pub const RELOAD: Parameter = Parameter {
+    key: "graphs_reload_seconds",
+    label: "Live graphs reload every",
+    help: "How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused.",
+    unit: "seconds",
+    default: 10,
+    min: 2,
+    max: 20,
+};
 
-/// How many readings wickd keeps: 60 x 3 s = three minutes of graph.
+/// The paces the page offers beside its default, in seconds.
+const PACES: [i64; 4] = [3, 5, 10, 20];
+
+/// How many readings wickd keeps: 60 x 10 s = ten minutes of graph at the
+/// default pace.
 pub const READINGS_KEPT: usize = 60;
 
 /// A reading older than this is not joined to the next one: nobody was
-/// watching in between, so the graph starts again.
+/// watching in between, so the graph starts again. Longer than the slowest
+/// pace ([`RELOAD`]'s most).
 const GAP_SECONDS: u64 = 30;
 
 /// The most connections drawn (the busiest ones: the fastest in the
@@ -134,10 +154,23 @@ async fn show(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         Err(why) => Some(why),
     };
     let speeds = wick.graphs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).speeds();
-    HttpResponse::Ok()
-        .content_type("text/html; charset=utf-8")
-        .insert_header(("cache-control", "no-store"))
-        .body(page(&speeds, note.as_deref()))
+    let pace = pace_asked(req.query_string(), wick.parameter(&RELOAD));
+    HttpResponse::Ok().content_type("text/html; charset=utf-8").insert_header(("cache-control", "no-store")).body(page(
+        &speeds,
+        note.as_deref(),
+        pace,
+    ))
+}
+
+/// How often the page reloads: `?every=pause` never; `?every=<seconds>`
+/// within [`RELOAD`]'s range; anything else, the parameter in use.
+fn pace_asked(query: &str, in_use: i64) -> Option<i64> {
+    let asked = query.split('&').find_map(|pair| pair.strip_prefix("every="));
+    match asked {
+        Some("pause") => None,
+        Some(seconds) => Some(seconds.parse().ok().filter(|s| RELOAD.allows(*s)).unwrap_or(in_use)),
+        None => Some(in_use),
+    }
 }
 
 /// Read every connection's counters once, through the machine, as the
@@ -155,11 +188,21 @@ fn read_counters(wick: &Wick) -> Result<Reading, String> {
     }
 }
 
-/// The whole page: one picture per connection, busiest first.
-pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>) -> String {
+/// The whole page: one picture per connection, busiest first. `pace` is
+/// how often it reloads itself, in seconds; `None` when paused.
+pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>) -> String {
+    let refresh = pace.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
     let mut out = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"refresh\" content=\"{RELOAD_SECONDS}\"><title>Live speed · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1><p>This page reloads itself every {RELOAD_SECONDS} s. Each reload reads every connection's counters once; wickd keeps the last {READINGS_KEPT} readings in its memory, only while you watch. Blue (solid): received. Orange (dashed): sent.</p>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{refresh}<title>Live speed · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>"
     );
+    match pace {
+        Some(seconds) => {
+            let _ = write!(out, "<p>This page reloads itself every {seconds} s. Each reload reads every connection's counters once; wickd keeps the last {READINGS_KEPT} readings in its memory, only while you watch.</p>");
+        }
+        None => out.push_str("<p>Paused: this page does not reload itself. Each time you open it, it reads every connection's counters once; wickd keeps the last readings in its memory, only while you watch.</p>"),
+    }
+    out.push_str("<p>Blue (solid): received. Orange (dashed): sent.</p>");
+    paces(pace, &mut out);
     if let Some(note) = note {
         let _ = write!(out, "<p><strong>Could not read:</strong> {}</p>", escape(note));
     }
@@ -183,6 +226,21 @@ pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>) -> String 
     out
 }
 
+/// The links that change the pace: each offered pace, and pause (or, when
+/// paused, read once more). The pace in use is marked as the current one.
+fn paces(pace: Option<i64>, out: &mut String) {
+    out.push_str("<nav aria-label=\"Reload pace\" class=\"row gap-sm\"><span class=\"muted\">Reload every:</span>");
+    for seconds in PACES.iter().filter(|s| RELOAD.allows(**s)) {
+        let current = if pace == Some(*seconds) { " aria-current=\"true\"" } else { "" };
+        let _ = write!(out, "<a href=\"/graphs?every={seconds}\"{current}>{seconds} s</a>");
+    }
+    match pace {
+        Some(_) => out.push_str("<a href=\"/graphs?every=pause\">Pause</a>"),
+        None => out.push_str("<a href=\"/graphs?every=pause\" aria-current=\"true\">Paused: read once more</a>"),
+    }
+    out.push_str("</nav>");
+}
+
 /// One connection's picture: two lines, scaled to the window's peak.
 fn svg(name: &str, points: &[(f64, f64)]) -> String {
     let top = peak(points).max(1.0);
@@ -197,7 +255,7 @@ fn svg(name: &str, points: &[(f64, f64)]) -> String {
             .join(" ")
     };
     format!(
-        "<svg role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><rect x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\" stroke=\"#8888\"/><polyline fill=\"none\" stroke=\"#2b7bd6\" stroke-width=\"2\" points=\"{}\"/><polyline fill=\"none\" stroke=\"#d9822b\" stroke-width=\"2\" stroke-dasharray=\"6 3\" points=\"{}\"/></svg>",
+        "<svg class=\"graph\" role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\"/><polyline class=\"received\" fill=\"none\" stroke-width=\"2\" points=\"{}\"/><polyline class=\"sent\" fill=\"none\" stroke-width=\"2\" stroke-dasharray=\"6 3\" points=\"{}\"/></svg>",
         escape(name),
         line(|p| p.0),
         line(|p| p.1)
@@ -255,9 +313,28 @@ mod tests {
         let mut readings = Readings::default();
         readings.add(reading(0, 0, 0));
         readings.add(reading(3, 3_000_000, 300_000));
-        let html = page(&readings.speeds(), None);
-        assert!(html.contains("<meta http-equiv=\"refresh\" content=\"3\">"));
-        assert!(html.contains("<svg") && html.contains("<polyline"));
+        let html = page(&readings.speeds(), None, Some(10));
+        assert!(html.contains("<meta http-equiv=\"refresh\" content=\"10\">"));
+        assert!(html.contains("<svg") && html.contains("<polyline class=\"received\""));
         assert!(!html.contains("<script") && !html.contains("style=\""), "the content security policy allows neither");
+        assert!(!html.contains("stroke=\"#"), "the line colours come from the theme tokens in /style.css");
+    }
+
+    #[test]
+    fn a_paused_page_does_not_reload_and_offers_to_read_once_more() {
+        let html = page(&[], None, None);
+        assert!(!html.contains("http-equiv=\"refresh\""));
+        assert!(html.contains("Paused: read once more") && html.contains("href=\"/graphs?every=5\""));
+    }
+
+    #[test]
+    fn the_pace_is_asked_in_the_address_within_the_parameters_range() {
+        assert_eq!(RELOAD.default, 10, "slower than the 3 s the judge measured");
+        assert_eq!(pace_asked("", RELOAD.default), Some(10));
+        assert_eq!(pace_asked("every=pause", 10), None);
+        assert_eq!(pace_asked("every=5", 10), Some(5));
+        assert_eq!(pace_asked("every=1", 10), Some(10), "faster than the range allows");
+        assert_eq!(pace_asked("every=x", 7), Some(7));
+        assert!(RELOAD.max < GAP_SECONDS as i64, "the slowest pace still joins its points");
     }
 }

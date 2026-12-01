@@ -67,6 +67,11 @@ pub struct Theme {
     pub ok: Rgb,
     pub warning: Rgb,
     pub problem: Rgb,
+    /// The two lines of a speed graph (`/graphs`): what came in (solid)
+    /// and what went out (dashed). Lines are things people must see, so
+    /// each stands out at least 3:1 from the card (WCAG 2.2, 1.4.11).
+    pub received: Rgb,
+    pub sent: Rgb,
     pub size: Sizes,
 }
 
@@ -115,6 +120,8 @@ pub static LIGHT: Theme = Theme {
     ok: Rgb(0x15, 0x80, 0x3d),
     warning: Rgb(0xa1, 0x4a, 0x07),
     problem: Rgb(0xb9, 0x1c, 0x1c),
+    received: Rgb(0x25, 0x63, 0xeb),
+    sent: Rgb(0xc2, 0x41, 0x0c),
     size: SIZES,
 };
 
@@ -131,6 +138,8 @@ pub static DARK: Theme = Theme {
     ok: Rgb(0x4a, 0xde, 0x80),
     warning: Rgb(0xfb, 0xbf, 0x24),
     problem: Rgb(0xf8, 0x71, 0x71),
+    received: Rgb(0x60, 0xa5, 0xfa),
+    sent: Rgb(0xfb, 0x92, 0x3c),
     size: SIZES,
 };
 
@@ -214,6 +223,19 @@ mod tests {
                 let ratio = theme.control.contrast(behind);
                 assert!(ratio >= CONTROL_CONTRAST, "{} control on {}: {ratio:.2}", theme.name.label(), behind.hex());
             }
+        }
+    }
+
+    #[test]
+    fn both_graph_lines_stand_out_from_the_page_and_the_card() {
+        for theme in [&LIGHT, &DARK] {
+            for behind in [theme.background, theme.surface] {
+                for (name, line) in [("received", theme.received), ("sent", theme.sent)] {
+                    let ratio = line.contrast(behind);
+                    assert!(ratio >= CONTROL_CONTRAST, "{} {name} line on {}: {ratio:.2}", theme.name.label(), behind.hex());
+                }
+            }
+            assert_ne!(theme.received, theme.sent);
         }
     }
 

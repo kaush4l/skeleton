@@ -44,33 +44,69 @@ use crate::reach::{Allow, Change};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// A job's page: who it is, its ways, what it sees, its form, its reach,
-/// what was read, and its guide.
+/// A job's page: who it is, a row of links to each part of the page, its
+/// ways, what it sees, its form, its reach, what was read, and its guide.
+/// Each shared card starts with an anchor (`page-ways`, `page-settings`,
+/// `page-reach`, `page-read`, `learn`), so the guide's contents can link to
+/// a chapter (`/c/<job>#section-learn`) and the row can link to each part.
 pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields: Vec<Field>, answers: &Answers) -> Node<Action> {
     let active = ways.iter().find(|w| w.active && w.missing.is_empty());
-    let mut children = vec![header(about), ways_card(ways)];
+    let mut cards = vec![ways_card(ways)];
     match active {
-        Some(_) => children.push(page),
-        None => children.push(Node::card(vec![
+        Some(_) => cards.push(page),
+        None => cards.push(Node::card(vec![
             Node::badge("needs something", Status::Warning),
             Node::body("No way of doing this job can run on this machine yet: each needs something that is not installed (listed above). The rest of the router keeps working."),
         ])),
     }
     if active.is_some() && !fields.is_empty() {
-        children.push(Node::card(vec![
+        cards.push(Node::card(vec![
+            Node::anchor(SETTINGS_ANCHOR),
             Node::heading("Change settings"),
             Node::muted("Nothing runs yet. You will see the plan, with every command, before anything changes."),
             Node::Form { on_submit: Action::Propose { job: about.id.to_string() }, fields, submit: "Check and show the plan".into() },
         ]));
     }
     if let Some(way) = active {
-        children.push(declaration(&way.about));
+        cards.push(declaration(&way.about));
     }
-    children.push(what_was_read(answers));
+    cards.push(what_was_read(answers));
     if !about.guide.is_empty() {
-        children.push(Node::card(vec![Node::heading("Learn: the guide for this page"), Node::Markdown { text: about.guide.to_string() }]));
+        cards.push(Node::card(vec![
+            Node::anchor(GUIDE_ANCHOR),
+            Node::heading("Learn: the guide for this page"),
+            Node::Markdown { text: about.guide.to_string() },
+        ]));
     }
+    let cards = Node::column(cards);
+    let mut children = vec![header(about)];
+    children.extend(on_this_page(&cards));
+    children.push(cards);
     Node::column(children)
+}
+
+/// The anchor of the settings form on a job's page.
+pub const SETTINGS_ANCHOR: &str = "page-settings";
+
+/// The anchor of a job's guide chapter on its page: the guide's contents
+/// link to `/c/<job>#section-learn`.
+pub const GUIDE_ANCHOR: &str = "learn";
+
+/// The anchors every job's page has, whatever the job draws: a layout may
+/// link to these too.
+pub const SHARED_ANCHORS: &[&str] = &["page-ways", SETTINGS_ANCHOR, "page-reach", "page-read", GUIDE_ANCHOR];
+
+/// "On this page": one link per named section of a long page (an anchor
+/// followed by a heading), so nobody scrolls through a whole page to find
+/// one part. None for a page with fewer than two sections.
+fn on_this_page(page: &Node<Action>) -> Option<Node<Action>> {
+    let sections = page.sections();
+    if sections.len() < 2 {
+        return None;
+    }
+    let mut links = vec![Node::muted("On this page:")];
+    links.extend(sections.into_iter().map(|(id, heading)| Node::link(heading, Action::to_section(id))));
+    Some(Node::row(links))
 }
 
 /// What a plan page offers under the plan.
@@ -101,13 +137,13 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer:
         ]));
     }
     if let Some(way) = proposal.way() {
-        children.push(Node::muted(format!("Done the {} way.", way.title)));
+        children.push(Node::muted(format!("Done by {}.", way.title)));
     }
     if !proposal.advanced_changes().is_empty() {
         children.push(Node::card(vec![
             Node::row(vec![Node::badge("high impact", Status::Warning), Node::heading("Changes advanced settings")]),
             Node::body(format!(
-                "It changes {}. Parameters and safety switches hold the limits everything else is checked against, so an agent's change to them waits for the owner.",
+                "It changes {}: advanced settings, which decide how the job is done (its way) or the limits everything else is checked against (parameters and safety switches). An agent's change to them waits for the owner.",
                 proposal.advanced_changes().join(", ")
             )),
         ]));
@@ -147,13 +183,59 @@ pub fn undone_banner(title: &str, job: &str, when: &str, why: &str) -> Node<Acti
 }
 
 /// The banner on every page while an agent's high-impact plan waits for the
-/// owner. Approving applies it, with the usual time to keep or undo.
+/// owner: which agent (`who`, the MCP token's name) asks to change which
+/// job. Approving applies it, with the usual time to keep or undo. Like the
+/// keep banner it has no heading, so it never comes before the page's own
+/// title in the heading order.
 pub fn approval_banner(plan_id: &str, concept_title: &str, who: &str) -> Node<Action> {
     Node::card(vec![
-        Node::row(vec![Node::badge("waiting for you", Status::Warning), Node::heading(format!("{who} asks to change {concept_title}"))]),
+        Node::row(vec![Node::badge("waiting for you", Status::Warning), Node::body(format!("{who} asks to change {concept_title}."))]),
         Node::body("It could cut someone off or open the router up, so it only runs if you approve it. Read the plan first."),
         Node::row(vec![Node::link("Read the plan", Action::OpenPlan { plan: plan_id.to_string() })]),
     ])
+}
+
+/// A card for settings that are saved but do nothing yet, because a switch
+/// they depend on is off on the machine: the gatekeeper's rules (a country
+/// block, a kill switch, a forward rule) while its table is not running
+/// (docs/judging UI3-03). `switch_title` names what must run; `turn_on`
+/// goes where it is turned on (the settings form below, on the job's own
+/// page; the job's page, from a plan). Shown under a plan's title and
+/// above the page of the job whose rules wait.
+pub fn does_nothing_yet(switch_title: &str, turn_on: Action) -> Node<Action> {
+    Node::card(vec![
+        Node::row(vec![
+            Node::badge("does nothing yet", Status::Warning),
+            Node::body(format!("{switch_title} is not running on the machine, so the rules saved here do nothing until it runs.")),
+        ]),
+        Node::muted(
+            "Saving keeps them, and they start working the moment it is on. Until then nothing is blocked, marked or logged by them.",
+        ),
+        Node::link(format!("Turn {switch_title} on"), turn_on),
+    ])
+}
+
+/// What moving a job from one way to another means, above the plan's steps
+/// (docs/judging UI3-11): what stops, what starts, and what you will
+/// notice, from the steps' own words. A plan with no steps runs nothing:
+/// the old way keeps running and only the saved settings change.
+pub fn handover_card(from: &WayAbout, to: &WayAbout, steps: &[Step]) -> Node<Action> {
+    let mut card = vec![Node::heading(format!("Moving this job from {} to {}", from.title, to.title))];
+    if steps.is_empty() {
+        card.push(Node::body(format!(
+            "This plan runs nothing: {} keeps running as it is, and only the saved settings change to name {}.",
+            from.title, to.title
+        )));
+    } else {
+        card.push(Node::body(format!("What stops: {} no longer does this job; the steps below say what is turned off.", from.title)));
+    }
+    card.push(Node::body(format!("What starts: {}. {}", to.title, to.trade_off)));
+    let notices: Vec<&str> = steps.iter().filter_map(|s| s.notice.as_deref()).collect();
+    match notices.is_empty() {
+        true => card.push(Node::body("What you will notice: no step says you will notice anything.")),
+        false => card.push(Node::body(format!("What you will notice: {}", notices.join(" ")))),
+    }
+    Node::card(card)
 }
 
 /// The page of a job that is planned but not built yet. `elsewhere` pairs a
@@ -401,11 +483,11 @@ pub fn changes_card(settings: &[Changed], files: &[FileChange]) -> Node<Action> 
             vec![ColumnName::new("setting", "field"), ColumnName::new("now", "old value"), ColumnName::new("after Apply", "new value")];
         card.push(Node::Table { columns, rows });
     }
-    for file in files {
-        if !file.known {
-            card.push(Node::muted(format!("{}: this page did not read the file as it is now; the plan below shows it whole.", file.path)));
-            continue;
-        }
+    let unread: Vec<&str> = files.iter().filter(|f| !f.known).map(|f| f.path.as_str()).collect();
+    if !unread.is_empty() {
+        card.push(Node::muted(format!("Not read by this page, so the steps below show each whole: {}.", unread.join(", "))));
+    }
+    for file in files.iter().filter(|f| f.known) {
         if file.gone.is_empty() && file.added.is_empty() {
             card.push(Node::muted(format!("{}: written again, the same as now.", file.path)));
             continue;
@@ -524,7 +606,7 @@ fn back_link(about: &About) -> Node<Action> {
 /// How this job can be done: every way, its trade-off, what it needs, and
 /// whether it is active or can run here.
 fn ways_card(ways: &[WayStatus]) -> Node<Action> {
-    let mut card = vec![Node::heading("How this job is done")];
+    let mut card = vec![Node::anchor("page-ways"), Node::heading("How this job is done")];
     if ways.len() > 1 {
         card.push(Node::muted(
             "One way does this job at a time: the one found running at first start (or the first that can run here). Where two ways can hand the job over, Way (under Advanced details) moves it in one plan; other ways are not offered.",
@@ -604,6 +686,7 @@ fn offer_card(save_only: bool, plan_id: &str, offer: Offer) -> Node<Action> {
 fn declaration(way: &WayAbout) -> Node<Action> {
     let list = |lines: Vec<String>| if lines.is_empty() { "(nothing)".to_string() } else { lines.join("\n") };
     Node::card(vec![
+        Node::anchor("page-reach"),
         Node::heading("What this page may read and change on the machine"),
         Node::muted(format!(
             "Declared by the {} way in its code. Anything else is refused, by the server and again by the machine.",
@@ -617,7 +700,7 @@ fn declaration(way: &WayAbout) -> Node<Action> {
 }
 
 fn what_was_read(answers: &Answers) -> Node<Action> {
-    let mut card = vec![Node::heading("What was read just now to draw this page")];
+    let mut card = vec![Node::anchor("page-read"), Node::heading("What was read just now to draw this page")];
     for (look, answer) in answers.iter() {
         let badge = match answer {
             Answer::Text(_) => Node::badge("read", Status::Ok),
@@ -878,6 +961,64 @@ mod tests {
         assert!(shown.contains("Keep the change to Wireless network? 84 s left") && shown.contains("Open Wireless network"));
         let Node::Card { children } = &banner else { panic!("not a card") };
         assert!(!children.iter().any(|c| matches!(c, Node::Text { role: crate::node::TextRole::Heading, .. })));
+    }
+
+    #[test]
+    fn an_agents_banner_names_the_agent_and_comes_without_a_heading() {
+        let banner = approval_banner("p-1", "Gatekeeper", "The agent \"home-bot\"");
+        assert!(text(&banner).contains("The agent \"home-bot\" asks to change Gatekeeper."));
+        let Node::Card { children } = &banner else { panic!("not a card") };
+        let headings = |n: &Node<Action>| matches!(n, Node::Text { role: crate::node::TextRole::Heading, .. });
+        assert!(!children.iter().any(|c| headings(c) || matches!(c, Node::Row { children, .. } if children.iter().any(headings))));
+    }
+
+    #[test]
+    fn rules_saved_while_their_switch_is_off_say_they_do_nothing_yet() {
+        let shown = text(&does_nothing_yet("Gatekeeper", Action::open("gatekeeper")));
+        assert!(shown.contains("does nothing yet") && shown.contains("Gatekeeper is not running on the machine"));
+        assert!(shown.contains("Turn Gatekeeper on"));
+    }
+
+    #[test]
+    fn a_handover_says_what_stops_what_starts_and_what_you_will_notice() {
+        let second = WayAbout { id: "second", title: "Second", trade_off: "slow but sturdy", ..WAY };
+        let step = Step::new("Stop first, start second").notice("Devices drop for 2 s.");
+        let shown = text(&handover_card(&WAY, &second, &[step]));
+        assert!(shown.contains("Moving this job from First to Second"));
+        assert!(shown.contains("What stops: First no longer does this job"));
+        assert!(shown.contains("What starts: Second. slow but sturdy"));
+        assert!(shown.contains("What you will notice: Devices drop for 2 s."));
+        let nothing = text(&handover_card(&WAY, &second, &[]));
+        assert!(nothing.contains("This plan runs nothing: First keeps running as it is"), "{nothing}");
+    }
+
+    #[test]
+    fn a_plan_says_which_way_does_it_in_plain_words() {
+        let shown = text(&proposal_screen(&ABOUT, &ready(), "p-1", Offer::Apply { keep_seconds: 120 }));
+        assert!(shown.contains("Done by First.") && !shown.contains("Done the"));
+    }
+
+    #[test]
+    fn files_the_page_did_not_read_are_named_on_one_line() {
+        let unread = |path: &str| FileChange { path: path.into(), known: false, gone: Vec::new(), added: Vec::new() };
+        let shown = text(&changes_card(&[], &[unread("/etc/a.conf"), unread("/etc/b.conf")]));
+        assert_eq!(shown.matches("Not read by this page").count(), 1, "{shown}");
+        assert!(shown.contains("/etc/a.conf, /etc/b.conf."));
+    }
+
+    #[test]
+    fn a_job_page_links_to_each_of_its_parts_and_its_guide_has_an_anchor() {
+        let about = About { guide: "# Test\n\nA story.", ..ABOUT };
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false }];
+        let facts = Node::card(vec![Node::anchor("status"), Node::heading("Now")]);
+        let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
+        let screen = job_screen(&about, &ways, facts, fields, &Answers::new());
+        let anchors = screen.anchors();
+        for id in ["page-ways", "status", SETTINGS_ANCHOR, "page-reach", "page-read", GUIDE_ANCHOR] {
+            assert!(anchors.contains(&id), "{id} missing: {anchors:?}");
+        }
+        let shown = text(&screen);
+        assert!(shown.contains("On this page:\nHow this job is done\nNow\nChange settings"), "{shown}");
     }
 
     #[test]
