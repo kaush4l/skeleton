@@ -182,7 +182,10 @@ impl Way<NameLookup> for Upstream {
         problems
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Plan {
+        if common::nothing_asked(old, new, facts) {
+            return Plan::empty();
+        }
         Plan::new(common::shared_steps(new, &plain_servers(new), facts, new.dnssec))
     }
 
