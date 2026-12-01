@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 313 options on the job pages (121 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 314 options on the job pages (122 of them
 numbers; 33 belong to a way, not to the job), 45 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -160,31 +160,39 @@ Every value here is passed in by the caller and returned by value or by borrow.
 
 | Part | Plain meaning | Expert note | File |
 |---|---|---|---|
-| `main`, `Wick` | starts everything; `Wick` is everything a handler can reach | `web::Data<Wick>` (an `Arc`); `serve_forever`, `apply_kept_once`, `tick_forever`, `adopt_in_background`, `Wick::look_first` | `server/src/main.rs` |
+| `main` | starts everything: reads the settings, starts the lifecycle, builds `Wick`, opens the listeners, starts the ticks | `serve_forever`, `apply_kept_once`, `tick_forever`, `adopt_in_background`, `app` | `server/src/main.rs` |
+| `Wick` | everything a handler can reach: each part of wickd that keeps something between requests, under its own lock; it names no door (ARCH-13) | `web::Data<Wick>` (an `Arc`); `Wick::look_first`, `Wick::run_auto_check`, `wick::note_off`, `look_before_job_pages` | `server/src/wick.rs` |
+| what parts keep | the wrong passwords of a minute, the live graphs' readings | `WrongPasswords`, `Readings` | `server/src/wick/logins.rs`, `server/src/wick/speeds.rs` |
 | command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `uninstall`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
 | `wickd.json` | the server's own settings: mode, tokens' hashes, listen addresses, parameters | `Config`, `Mode` (`Observe`, `Apply`), `Scope` (`Read`, `Plan`, `Apply`), `Autonomy`, `TokenEntry` | `server/src/config.rs` |
-| guard | the doors every connection and request passes: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits, body in time | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `guard::gate` | `server/src/guard.rs` |
+| guard | the rules every connection and request is judged by: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `Refusal` | `server/src/guard.rs` |
+| gate | the middleware that runs the guard on every request, reads the body in time, and hardens every answer | `gate::gate`, `IMPORT_MOST`, `BodyRead` | `server/src/gate.rs` |
+| refusals | every refusal in its asker's shape: a page, `{"error"}`, or JSON-RPC (A174) | `refused::answer`, `Asker`, `refused::plain_for`, `refused::bare_message` | `server/src/refused.rs` |
+| static files' version | the version in the stylesheet's and the scripts' addresses, kept at start | `assets::asset_url`, `assets::keep_version` | `server/src/assets.rs` |
 | TLS | HTTPS on every listener but loopback; the owner's certificate or a self-signed one kept | `tls::given`, `tls::served`; rustls with graviola | `server/src/tls.rs` |
 | listen rule | where wickd may answer: loopback, a private address on a home interface, Tailscale; never an uplink | `listen::read`, `listen::peers`, `listen::why_allowed` | `server/src/listen.rs` |
 | lifecycle | the one object every page and tool goes through; one change at a time | `Lifecycle`, `Actor` (`Owner`, `Agent`, `Clock`, `Boot`), `TokenName`, `Rules`, `Planned`, `Outcome` | `server/src/lifecycle.rs` |
 | what the machine said | one answer per question, with when it was read and which jobs asked, counted under a cap, forgotten after a change; a page takes an answer younger than `look_cache_seconds`, a plan only what it read itself (P-24); the last survey kept for pages; a look made without the lifecycle | `Said`, `Fresh`, `Asking`, `ANSWERS_KEPT_MOST`, `SURVEY_KEPT`, `LookOrder`, `Looked` | `server/src/lifecycle/said.rs` |
+| what changes, secrets hidden | the form a plan leads to, one row per secret it changes with the value hidden, every secret value of a job's settings files, and the row that says why a line shows "(hidden)" | `hidden::secrets_changed`, `hidden::secret_values`, `hidden::fields_after`, `HIDDEN_WHY` | `server/src/lifecycle/hidden.rs` |
+| standing approvals | what wickd may run by itself because the owner approved it in advance (a timetable's lines): worked out when the job's plan is made, kept on Keep, checked at run time; the runner hands in how its settings say the orders (ARCH-12) | `Standing`, `Approval`, `Shape`, `Line`, `LinesOf`, `standing::fits` | `server/src/lifecycle/standing.rs` |
 | how a change ended | the last undo and its cause, and how each plan ended: values kept in memory, never journal sentences read back (A169) | `Ended`, `LastUndo`, `UndoCause`, `endings::by_itself` | `server/src/lifecycle/endings.rs` |
 | places | where each stage happens in the code, for `/lifecycle` and `docs/lifecycle.md` | `PLACES`, `Spot`, `Part`, `places::markdown` | `server/src/places.rs` |
 | pages | the HTML routes: overview, job pages, plans, guide, lifecycle, old menus, login | `pages::routes`, `pages::job_page`, `pages::propose`, `pages::act` | `server/src/pages.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw`, `html::escape` | `server/src/html.rs` |
+| rows editor | a list drawn as rows: an input per word (a choice for a column of fixed words), a remove box per row, blank rows to add; marks the cells a problem names (UI-16) | `rows::draw`, `rows::cells_named` | `server/src/html/rows.rs` |
 | text renderer | draws a `Node` tree as text for agents, values cleaned | `text::render`, `text::clean` | `server/src/text.rs` |
 | JSON API | read-only: the jobs and one job | `/api/jobs`, `/api/jobs/{id}` | `server/src/api.rs` |
 | MCP | the agent's endpoint: seven tools through the same lifecycle (GLOSSARY, **MCP**) | `mcp::endpoint`, `mcp::call`, `mcp::tools`; protocol revision 2026-07-28 (and 2025-11-25) | `server/src/mcp.rs` |
 | backups as files | download a kept backup, upload one to restore | `/backups`, `backups::download`, `backups::upload` | `server/src/backups.rs` |
 | a new tunnel end | a new tunnel end's config and QR code, shown once after the password | `/tunnel/new-end` | `server/src/new_end.rs` |
 | the owner's forms | password, agent tokens, signing out everywhere | `/admin/password`, `/admin/token`, `/admin/revoke` | `server/src/account.rs` |
-| schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::approvals`, `Runner`, `Approval` | `server/src/schedule.rs` |
+| schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::lines`, `Runner` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
-| live graphs | the speed page, read only while someone watches | `/graphs`, `Readings` | `server/src/graphs.rs` |
+| live graphs | the speed page, read only while someone watches | `/graphs`, `graphs::rate` | `server/src/graphs.rs` |
 | steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
-| auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `auto_check::run_in_server`, `auto_check::Reports` | `server/src/auto_check.rs` |
+| auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `Wick::run_auto_check`, `auto_check::Reports` | `server/src/auto_check.rs` |
 | monitor | the Status page's cards of how the network has been, and the owner's "run the auto check" button | `monitor::status_cards`, `/admin/auto-check` | `server/src/monitor.rs` |
-| pictures | a history with its p50, p95 and p99, and a timeline of drops, drawn as SVG with no JavaScript | `pictures::history_svg`, `pictures::timeline_svg` | `server/src/pictures.rs` |
+| pictures | a history with its p50, p95 and p99, and a timeline of drops, drawn as SVG with no JavaScript, put on a page after it is drawn | `pictures::history_svg`, `pictures::timeline_svg`, `pictures::on_the_page` | `server/src/pictures.rs` |
 | concepts page | every job on one page, with its ways, options and numbers | `concepts::concepts_screen`, `/concepts` | `server/src/concepts.rs` |
 | skins | the old products' looks drawn over the same pages (A145) | `look::Skin`, `look::stylesheet`, `/skins/{name}` | `server/src/look.rs` |
 | DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
@@ -206,7 +214,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 | Tool | Scope needed | Does | Lifecycle call |
 |---|---|---|---|
 | `look` | read | lists the jobs, or one job's page as text, its form keys, its ways and what was read | `Wick::look_first`, `Lifecycle::look` |
-| `check` | read | runs the auto check once: read-only tests, one ping to the next router and one name lookup; journaled; one run at a time | `auto_check::run_in_server` |
+| `check` | read | runs the auto check once: read-only tests, one ping to the next router and one name lookup; journaled; one run at a time | `Wick::run_auto_check` |
 | `propose` | plan | the same checks and plan as a person; the reply lists each step's impact and commands | `Lifecycle::propose` |
 | `import_dd_wrt` | plan | reads DD-WRT's `nvram show` text and makes one plan per job, as if `propose` were called for each; nothing runs | `dropin::for_agent` |
 | `apply` | apply | runs a low-impact plan the same token proposed; a high-impact one waits for the owner | `Lifecycle::apply` |
@@ -271,7 +279,7 @@ command line. The job pages' parameters are in section 8, with their job.
 | `keep_window_seconds` | Time to press Keep | seconds | 90 | 30 to 600 | After Apply, how long the owner has to press Keep before every step is undone. Long enough to rejoin a Wi-Fi network that just changed. | `core/src/keep.rs` |
 | `journal_most_kib` | Largest journal file | KiB | 1024 | 64 to 65536 | When the journal reaches this size it is put aside as journal.log.1 and a new one starts, so a flood of lines can never fill the disk. | `packages/router/src/journal.rs` |
 | `journal_files_kept` | Old journal files kept | files | 4 | 1 to 32 | How many put-aside journal files (journal.log.1, .2, ...) are kept; the oldest beyond this is removed. | `packages/router/src/journal.rs` |
-| `journal_keep_days` | Keep journal files at least | days | 30 | 0 to 3650 | An old journal file is removed only once it is at least this old. Until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks) are counted, not written; lines about logins and tokens may use half a file more, and changes a whole file more. So a flood can never push out what changed, and the journal never grows past twice its files. | `packages/router/src/journal.rs` |
+| `journal_keep_days` | Keep journal files at least | days | 30 | 0 to 3650 | An old journal file is removed only once it is at least this old. Until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks, the monitor's drops) go to a share of their own, where the newest push out the oldest; lines about logins and tokens may use half a file more, and changes a whole file more. So a flood can never push out what changed, and the journal never grows past twice its files and one file of talk. | `packages/router/src/journal.rs` |
 | `answer_limit_kib` | Largest answer read from the machine | KiB | 4096 | 64 to 65536 | The most output wickd reads from one program, or from one file. Anything larger is refused, not cut. | `packages/router/src/machine.rs` |
 | `command_time_limit_seconds` | Longest a program may run | seconds | 20 | 1 to 300 | A program still running after this long is stopped and counts as failed. Restarting a network can take a while, so not too short. | `packages/router/src/machine.rs` |
 | `request_limit_kib` | Largest request | KiB | 64 | 4 to 1024 | The most a form post or an MCP request may carry. Larger ones are refused before they are read. | `server/src/config.rs` |
@@ -301,6 +309,8 @@ command line. The job pages' parameters are in section 8, with their job.
 | `look_cache_seconds` | Reuse a look for | seconds | 2 | 0 to 60 | A page, the API and MCP reuse what was read from the machine this recently, so one page does not run the same command twice. 0 reads fresh every time. | `server/src/config.rs` |
 | `answers_kept_most_kib` | Keep what the machine said up to | KiB | 2048 | 64 to 65536 | What wickd keeps of the machine's answers, one per question, for the pages to reuse. Past it the oldest are let go first. | `server/src/config.rs` |
 | `survey_kept_minutes` | Show the last survey for | minutes | 5 | 0 to 30 | How long a page still shows the networks a radio's last survey heard, after the kernel has forgotten them. 0 shows only what the kernel still knows. | `server/src/config.rs` |
+| `graphs_reload_seconds` | Live graphs reload every | seconds | 10 | 2 to 20 | How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused. | `server/src/config.rs` |
+| `answer_send_seconds` | Longest time to send one answer | seconds | 30 | 5 to 600 | An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds. | `server/src/config.rs` |
 | `most_headers` | Most header lines in a request | lines | 48 | 16 to 96 | A request with more header lines than this is refused (431) before any page runs. A browser sends about 10 to 20. | `server/src/config.rs` |
 | `header_limit_kib` | Largest request head | KiB | 16 | 4 to 64 | The most a request's first line and headers may be together (cookies count); a larger one is refused (431) before any page runs. | `server/src/config.rs` |
 | `answer_time_seconds` | Longest time for one answer | seconds | 120 | 30 to 900 | An answer not ready this long after its request arrived is cut with 503 (try again). Work already started, such as a change being applied, goes on, and the journal says how it ended. Keep it above 4 times the longest a program may run, so a look at a job is never cut. | `server/src/config.rs` |
@@ -308,9 +318,7 @@ command line. The job pages' parameters are in section 8, with their job.
 | `blocking_threads` | Threads for slow work | threads | 8 | 2 to 64 | How many threads may do a page's slow work (reading the machine, hashing a password) at once, per worker. More wait their turn, so a crowd of requests cannot start a crowd of threads that only wait for each other. | `server/src/config.rs` |
 | `answer_times_kept` | Answer times kept per kind | answers | 1000 | 100 to 10000 | How many of the newest answer times wickd keeps for each kind of answer (pages, API, MCP, files, logging in), to show the usual and the slowest on the Status page. Each costs 24 bytes: 1000 is 24 KB per kind. | `server/src/config.rs` |
 | `auto_check_spacing_seconds` | Auto checks at least this far apart | seconds | 60 | 5 to 3600 | An auto check asked for (the Status page's button, an agent's check, the monitor) within this many seconds of the last one's end answers with that one's report: nothing runs again and no journal line is written. Only one runs at a time. | `server/src/config.rs` |
-| `graphs_reload_seconds` | Live graphs reload every | seconds | 10 | 2 to 20 | How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused. | `server/src/graphs.rs` |
 | `helper_requests_at_once` | Root helper requests at once | requests | 8 | 1 to 64 | How many requests the root helper serves at the same time; more are refused until one ends. Looks of different jobs may run side by side. | `server/src/helper.rs` |
-| `answer_send_seconds` | Longest time to send one answer | seconds | 30 | 5 to 600 | An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds. | `server/src/steady.rs` |
 <!-- end of the shared parameters -->
 
 ## 8. Every job, its ways and its options
@@ -879,7 +887,8 @@ chapter says what each option does in full.
 | `networks` | Counted networks | text, up to 256 bytes | (empty) | `br-wick` | basic | job | The home networks whose devices are counted, by connection name, separated by spaces (br-wick). |
 | `list_connections` | Show the connection list | on or off | `off` | as default | advanced | job | On: this page lists every conversation passing the router now: which device talks to which address. It is personal, so it is off until you turn it on; nothing is stored. Changing it is high impact, so an agent's change waits for your approval. |
 | `snapshot` | Add the counters to the history now | on or off | `off` | as default | basic | job | Adds every connection's counters to the monthly history once. A timetable line on the Schedules page can do it each night. |
-| `most_devices_counted` | Most device addresses counted | number, from 16 to 65536 addresses | `1024` | as default | advanced | job | How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted. |
+| `most_devices_counted` | Most device addresses counted | number, from 16 to 65536 addresses | `1024` | as default | advanced | job | How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted (the page says so) and nobody's traffic is stopped. |
+| `ipv6_forgotten_after_hours` | Forget a silent IPv6 address after | number, from 1 to 720 hours | `24` | as default | advanced | job | Phones and laptops make a new private IPv6 address every day. An IPv6 address that has sent and received nothing for this long leaves the per-device table, and its count with it, so new addresses always find a place. IPv4 addresses are kept. |
 | `history_months` | Months of history kept | number, from 1 to 120 months | `13` | as default | advanced | job | How many months of the connections' counters the history keeps; each snapshot forgets what is older. |
 | `most_connections_listed` | Most connections listed | number, from 10 to 5000 connections | `200` | as default | advanced | job | The connection list shows at most this many conversations, so a busy router still shows a short page. |
 | `way` | Way | choice: `nft-counters`, `link-counters` | `nft-counters` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |

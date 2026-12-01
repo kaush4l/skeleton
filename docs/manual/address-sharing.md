@@ -142,6 +142,15 @@ The home networks whose devices share the address, by connection name,
 separated by spaces: `br-wick`. The uplink itself cannot be one of them.
 Expert: the source interfaces of the masquerade rule.
 
+What is shared from them is their own addresses only: each connection's
+own IPv4 network (`10.77.0.0/24`), and each network behind a device on it
+that a road you added on the Road map names (`192.168.50.0/24 via
+10.77.0.20`: `proto static`, the main table). A packet from any other
+source is not shared (networking NET-24). A connection with no IPv4
+network has nobody to share for, and the check says so. NetworkManager's
+shared mode shares only the home's own network and turns a network behind
+a home device away; to share one, choose the wick-table way.
+
 ### Fix the packet size
 
 On: the router tells each new TCP connection through the uplink the largest
@@ -207,7 +216,7 @@ With the wick-table way:
 ```
 chain srcnat {
 	type nat hook postrouting priority srcnat; policy accept;
-	meta nfproto ipv4 iifname "br-wick" oifname "wlx020000000a90" masquerade comment "home devices share the uplink's address"
+	meta nfproto ipv4 iifname "br-wick" oifname "wlx020000000a90" ip saddr 10.77.0.0/24 masquerade comment "home devices share the uplink's address"
 }
 ```
 

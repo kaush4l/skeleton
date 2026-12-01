@@ -129,6 +129,14 @@ pub trait Job: Send + Sync + 'static {
     fn metrics(&self, _settings: &Self::Settings, _seen: &Self::Seen) -> Vec<crate::metric::Metric> {
         Vec::new()
     }
+
+    /// What the owner still has to do for these settings to take effect,
+    /// in the job's own words, if anything (K-71): after Keep, the server
+    /// names it as the step left. A warning that asks nothing of the owner
+    /// is not a step. `None` for most jobs.
+    fn next_step(&self, _settings: &Self::Settings, _seen: &Self::Seen) -> Option<String> {
+        None
+    }
 }
 
 /// One way to do a job: a program that does the work, and how to drive it.

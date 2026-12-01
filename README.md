@@ -48,8 +48,8 @@ Then open http://127.0.0.1:8199/: the status page. Pick a layout (DD-WRT tabs, O
 side menu, or simple) in the header; an old page that held several jobs (DD-WRT's Basic
 Setup) opens as one page with each job's part in the old order, and the old items wick
 does not do are on one list at the end of the menu. "Guide" has how to read the guide
-and the glossary; "How a change happens" shows the whole lifecycle and the code behind
-each stage. Agents talk to http://127.0.0.1:8199/mcp.
+and the glossary; "Lifecycle" opens "How a change happens": the whole lifecycle and the
+code behind each stage. Agents talk to http://127.0.0.1:8199/mcp.
 
 ### Talking to MCP with curl
 
@@ -93,12 +93,13 @@ today's size), with every job, TLS and the root helper included, at `opt-level =
 simulated machine and `--dev` are left out of this build. The binary has a **budget**: `scripts/check.sh`
 refuses one larger than 12,000,000 bytes (`BOARD_BINARY_MOST`; it says so above
 10,000,000, `BOARD_BINARY_AIM`; A153), so growing it is a decision someone writes
-down, not an accident:
+down, not an accident. Build it as `scripts/check.sh` does (its step 4): the script adds
+three `--remap-path-prefix` entries to the board target's rustflags, because a published
+binary must not name whoever built it, and the gate counts the strings that do (SEC-17).
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl \
-  --config "target.aarch64-unknown-linux-musl.rustflags = ['--remap-path-prefix=$HOME=~']"
+scripts/check.sh      # every gate; step 4 builds the board binary
 scp target/aarch64-unknown-linux-musl/release/wickd board:   # then wickd install, below
 ```
 
@@ -380,7 +381,7 @@ the rest by hand (and keep the file `chmod 600`).
 | `tls_certificate`, `tls_key` | The owner's certificate and key (PEM), both or neither; otherwise wickd makes a self-signed one. |
 | `state` | Folder for the journal and the pending-apply record. Default `/var/lib/wick`, which on the router cannot move. |
 | `layout` | The layout pages start in: `tabs`, `sidebar` or `simple`. |
-| `tuning` | Server parameters that differ from their defaults (below). |
+| `tuning` | Server parameters that differ from their defaults (below). One written at the top of the file instead is still used, unless `tuning` sets it too; wickd journals it and every page tells the owner to move it. A key wickd does not know stops the start. |
 
 Your own layouts: copy one of `packages/router/layouts/*.json` into `<settings>/layouts/`,
 give it a new `id` and change it; wickd reads that folder when it starts and adds each file
@@ -428,7 +429,7 @@ page:
 | `survey_kept_minutes` | 5 | 0 to 30 | How long a page still shows a radio's last survey after the kernel forgot it. |
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
-| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking are counted, not written, lines about logins and tokens may use half a file more, and changes a whole file more. |
+| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks, the monitor's drops) go to a share of their own (`journal.log.talk`, two files of half `journal_most_kib`, the newest kept), lines about logins and tokens may use half a file more, and changes a whole file more. |
 | `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the status page. |
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
@@ -450,8 +451,8 @@ start; the ` #<64 hex>` at the end of each line), so a copy edited by someone wh
 read the key does not verify; the System page says whether the chain is whole and shows
 its newest hash. Lines written before the key existed are kept as
 `journal.before-key.log`. A flood of lines that record no change (wrong passwords, agent
-calls) cannot push out what changed, and the journal never grows past twice its files: see
-`journal_keep_days`. wickd also keeps
+calls) cannot push out what changed, and the journal never grows past twice its files and
+one file of talk: see `journal_keep_days`. wickd also keeps
 `schedule-approvals.json` there: what each timetable line was approved to run.
 
 ## The gates

@@ -68,7 +68,7 @@ flowchart LR
     browser["Owner's browser"] -->|HTTPS| guard
     agent["AI agent (MCP)"] -->|HTTPS + bearer token| guard
     subgraph wickd["wickd (user wick, no root)"]
-        guard["guard: Peers, Slots, guard::gate"] --> handlers["pages / api / mcp"]
+        guard["guard: Peers, Slots, gate::gate"] --> handlers["pages / api / mcp"]
         handlers --> life["Lifecycle (one Mutex)"]
         life --> concepts["Concepts, one per job (job + ways + settings)"]
         life --> applier["applier + Pending record"]

@@ -38,7 +38,7 @@
 //!    `GET /api/wickd` gives the same numbers as [`Metric`]s.
 //! 5. **Static files** (the stylesheet, the skins, the countdown script)
 //!    are cached by their version and gzipped when the browser accepts it
-//!    ([`asset_url`], `cached`); pages stay `no-store`.
+//!    (`assets::asset_url`, `cached`); pages stay `no-store`.
 //! 6. **An answer nobody takes.** An answer is handed to the connection a
 //!    piece at a time ([`Sent`]), and only as the client takes the pieces
 //!    before it; one not wholly taken `answer_send_seconds` after it was
@@ -85,26 +85,12 @@ use actix_web::http::header::{self, HeaderValue};
 use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse, ResponseError};
-use wick_core::{Action, ColumnName, History, Metric, Node, Parameter, Reading, Status, Summary, Tuning};
+use wick_core::{Action, ColumnName, History, Metric, Node, Reading, Status, Summary, Tuning};
 use wick_router::journal::{Journal, NO_PLAN};
 use wick_router::machine::bytes_from_kib;
 
 use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, DISCONNECT_TIMEOUT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
-use crate::guard::Asker;
-use crate::Wick;
-
-/// How long an answer may wait to be taken by its client (A147, BB-1). It
-/// lives here, beside the layer that uses it, as `graphs::RELOAD` does; the
-/// server's list (`config::PARAMETERS`) names it.
-pub const ANSWER_SEND: Parameter = Parameter {
-    key: "answer_send_seconds",
-    label: "Longest time to send one answer",
-    help: "An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds.",
-    unit: "seconds",
-    default: 30,
-    min: 5,
-    max: 600,
-};
+use crate::refused::Asker;
 
 /// How often each worker's lateness is sampled: once a second costs one
 /// wakeup a second, and a crowd that keeps the worker busy keeps it late
@@ -248,7 +234,7 @@ impl Steady {
             head_most: bytes_from_kib(tuning.get(&HEADER_LIMIT)),
             answer_time: Duration::from_secs(tuning.get(&ANSWER_TIME).unsigned_abs()),
             body_most: bytes_from_kib(tuning.get(&REQUEST_LIMIT)),
-            answer_send: Duration::from_secs(tuning.get(&ANSWER_SEND).unsigned_abs()),
+            answer_send: Duration::from_secs(tuning.get(&crate::config::ANSWER_SEND).unsigned_abs()),
             goodbye: Duration::from_secs(tuning.get(&DISCONNECT_TIMEOUT).unsigned_abs()),
             kept,
             times: Mutex::new(KINDS.iter().map(|_| History::new(kept)).collect()),
@@ -273,8 +259,8 @@ impl Steady {
         let says = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
         // The DD-WRT import takes a whole settings file (K-27); who may send
         // that much is the guard's to say, after it knows who asks.
-        let importing = req.method() == Method::POST && req.path() == crate::dropin::PATH;
-        let most = if importing { self.body_most.max(crate::guard::IMPORT_MOST) } else { self.body_most };
+        let importing = req.method() == Method::POST && req.path() == crate::gate::IMPORT_PATH;
+        let most = if importing { self.body_most.max(crate::gate::IMPORT_MOST) } else { self.body_most };
         if says.is_some_and(|length| length > u64::try_from(most).unwrap_or(u64::MAX)) {
             return Some(if importing { Refused::ImportTooBig } else { Refused::BodyTooBig });
         }
@@ -418,7 +404,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn unix_seconds() -> u64 {
+pub fn unix_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -440,7 +426,7 @@ impl Refused {
             Refused::AddressTooLong => "This request's address is longer than wickd reads (header_limit_kib). Nothing was done.",
             Refused::HeadTooBig => "This request has too many header lines, or they are too long, for wickd (most_headers, header_limit_kib). Nothing was done.",
             Refused::BodyTooBig => "This request says it is larger than wickd reads (request_limit_kib). Nothing was done.",
-            Refused::ImportTooBig => crate::guard::IMPORT_TOO_BIG_SAYS,
+            Refused::ImportTooBig => crate::gate::IMPORT_TOO_BIG_SAYS,
             Refused::TooSlow => "wickd did not finish this answer in time (answer_time_seconds). Work it had started, such as a change being applied, goes on; the journal and the page say how it ended. Try again in a moment.",
             Refused::Bug => "wickd hit a bug while answering this. The journal says where; other pages keep working.",
         }
@@ -470,8 +456,8 @@ impl Refused {
     /// (`guard::harden`), as every other answer has.
     fn answer_to(self, asker: Asker) -> HttpResponse {
         let mut response = match asker {
-            Asker::Person => crate::pages::bare_message(self.status(), self.title(), self.says()),
-            other => crate::guard::plain_for(other, self.status(), self.says()),
+            Asker::Person => crate::refused::bare_message(self.status(), self.title(), self.says()),
+            other => crate::refused::plain_for(other, self.status(), self.says()),
         };
         if self == Refused::TooSlow {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static(TRY_AGAIN_SECONDS));
@@ -573,10 +559,11 @@ pub async fn steady(
     next: Next<impl MessageBody + 'static>,
 ) -> Result<ServiceResponse<Sent<EitherBody<impl MessageBody>>>, Error> {
     let arrived = Instant::now();
-    let Some(wick) = req.app_data::<web::Data<Wick>>().cloned() else {
+    let Some(steady) = req.app_data::<web::Data<Steady>>().cloned() else {
         let answer = next.call(req).await.map(ServiceResponse::map_into_left_body);
         return answer.map(|response| response.map_body(|_, body| Sent::new(body, None, Duration::ZERO)));
     };
+    let journal = req.app_data::<web::Data<Journal>>().map(|j| Journal::clone(j));
     let kind = Kind::of(req.path());
     let method = req.method().clone();
     // HEAD is GET without the body (RFC 9110 9.3.2): routed as GET, and the
@@ -593,7 +580,7 @@ pub async fn steady(
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
     let asker = Asker::of(req.path());
     let sends_a_body = sends_a_body(req.headers());
-    let answer = match wick.steady.head_problem(&req) {
+    let answer = match steady.head_problem(&req) {
         // Refused before anything else ran: an ordinary answer.
         Some(refused) => Ok(req.into_response(refused.answer_to(asker)).map_into_right_body()),
         None => {
@@ -601,17 +588,19 @@ pub async fn steady(
             // The request is the rest of the chain's now: what this layer
             // answers after it is an error, which the server sends as the
             // error's own response (`RefusedTo::error_response`).
-            match answer_within(wick.steady.answer_time, next.call(req)).await {
+            match answer_within(steady.answer_time, next.call(req)).await {
                 Ended::Answered(answer) => answer.map(ServiceResponse::map_into_left_body),
                 Ended::TooSlow => {
-                    wick.steady.cut.fetch_add(1, Ordering::Relaxed);
+                    steady.cut.fetch_add(1, Ordering::Relaxed);
                     Err(RefusedTo { refused: Refused::TooSlow, asker }.into())
                 }
                 Ended::Panicked(place) => {
-                    wick.steady.panics.fetch_add(1, Ordering::Relaxed);
+                    steady.panics.fetch_add(1, Ordering::Relaxed);
                     let line = format!("a bug: answering {asked} ({}) panicked at {place}; it was answered 500 and wickd went on (more there this minute are only counted)", kind.key());
-                    let shared = wick.clone();
-                    let _ = web::block(move || shared.steady.journal_once(&shared.journal, &place, &line)).await;
+                    if let Some(journal) = journal {
+                        let shared = steady.clone();
+                        let _ = web::block(move || shared.journal_once(&journal, &place, &line)).await;
+                    }
                     Err(RefusedTo { refused: Refused::Bug, asker }.into())
                 }
             }
@@ -626,7 +615,7 @@ pub async fn steady(
     // request cannot be told from it, and a chunked one may never end. The
     // connection ends with this answer (RFC 9112 9.6; BB-13).
     let unread = match &mut answer {
-        Ok(response) if sends_a_body && response.request().extensions().get::<crate::guard::BodyRead>().is_none() => {
+        Ok(response) if sends_a_body && response.request().extensions().get::<crate::gate::BodyRead>().is_none() => {
             response.response_mut().head_mut().set_connection_type(actix_web::http::ConnectionType::Close);
             true
         }
@@ -636,10 +625,10 @@ pub async fn steady(
         Ok(response) => response.status(),
         Err(error) => error.as_response_error().status_code(),
     };
-    wick.steady.record(kind, arrived.elapsed(), status, unix_seconds());
+    steady.record(kind, arrived.elapsed(), status, unix_seconds());
     let connection = answer.as_ref().ok().and_then(|r| r.request().conn_data::<Rc<Connection>>().cloned());
-    let end = unread.then_some(wick.steady.goodbye);
-    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, wick.steady.answer_send).then_end(end)))
+    let end = unread.then_some(steady.goodbye);
+    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, steady.answer_send).then_end(end)))
 }
 
 /// Does this request say it sends a body: chunked, or a length above 0?
@@ -868,28 +857,19 @@ const KEPT_FOR_A_YEAR: &str = "public, max-age=31536000, immutable";
 
 /// The static files' version: a hash of everything they hold (the
 /// stylesheet, the layouts' skins, the countdown script) and of the
-/// program's version, worked
-/// out once. It goes in their addresses ([`asset_url`]), so a browser may
-/// keep them for a year: a wickd whose files differ gives them another
-/// address. A new static file (a skin) adds its bytes here.
-pub fn asset_version() -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        crate::html::stylesheet().hash(&mut hasher);
-        crate::html::KEEP_SCRIPT.hash(&mut hasher);
-        for skin in crate::look::SKINS {
-            skin.css().hash(&mut hasher);
-        }
-        wick_router::programs::wickd::version().hash(&mut hasher);
-        format!("{:016x}", hasher.finish())
-    })
-}
-
-/// A static file's address with its version: `/style.css?v=<version>`.
-pub fn asset_url(path: &str) -> String {
-    format!("{path}?v={}", asset_version())
+/// program's version. Worked out once, at start (`main.rs`'s `app`), and
+/// kept by `assets.rs`, which the page drawing reads below this layer. A
+/// new static file (a skin) adds its bytes here.
+pub fn files_version() -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    crate::html::stylesheet().hash(&mut hasher);
+    crate::html::KEEP_SCRIPT.hash(&mut hasher);
+    for skin in crate::look::SKINS {
+        skin.css().hash(&mut hasher);
+    }
+    wick_router::programs::wickd::version().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// What a request for a static file asked about caching and compression.
@@ -905,7 +885,7 @@ struct AssetAsk {
 
 impl AssetAsk {
     fn of(req: &ServiceRequest) -> AssetAsk {
-        let version = asset_version();
+        let version = crate::assets::asset_version();
         let versioned = req.query_string().split('&').any(|pair| pair.strip_prefix("v=") == Some(version));
         let tags = [format!("\"{version}\""), format!("\"{version}-gz\""), "*".to_string()];
         let values = |name| req.headers().get_all(name).filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim);
@@ -982,7 +962,7 @@ fn crc32(data: &[u8]) -> u32 {
 /// browser holds this version already; gzipped when the browser accepts it
 /// (the 71 KB stylesheet is about 12 KB). The guard ran first, as always.
 fn cached<B: MessageBody + 'static>(mut response: ServiceResponse<EitherBody<B>>, asked: AssetAsk) -> ServiceResponse<EitherBody<B>> {
-    let tag = |suffix: &str| HeaderValue::from_str(&format!("\"{}{suffix}\"", asset_version())).ok();
+    let tag = |suffix: &str| HeaderValue::from_str(&format!("\"{}{suffix}\"", crate::assets::asset_version())).ok();
     let policy = HeaderValue::from_static(if asked.versioned { KEPT_FOR_A_YEAR } else { "no-cache" });
     let mark = |headers: &mut header::HeaderMap, etag: Option<HeaderValue>| {
         if let Some(etag) = etag {
@@ -1072,33 +1052,8 @@ pub fn ms(micros: Option<u64>) -> String {
 }
 
 /// Where the card asks for its pictures (`html.rs` draws an anchor `x` as
-/// `<span id="section-x"></span>`; [`with_pictures`] draws after it).
-const PICTURES: &str = "picture-wickd-answers";
-
-/// Each kind's kept answer times drawn after the card's picture anchor,
-/// with the monitor's drawing of a history (`pictures::history_svg`: the
-/// times, and p50/p95/p99 written beside them). Called once the page is
-/// drawn and the lifecycle let go; a page without the card is unchanged.
-pub fn with_pictures(steady: &Steady, mut html: String) -> String {
-    let mark = format!("<span id=\"section-{PICTURES}\"></span>");
-    let Some(at) = html.find(&mark) else { return html };
-    let now = unix_seconds();
-    let svg: String = KINDS
-        .iter()
-        .filter_map(|kind| {
-            let history = steady.history(*kind);
-            let from = history.samples().next()?.at;
-            let title = format!("{}, the newest answer times", kind.plain());
-            // Kept in microseconds and drawn as they were: an answer under
-            // 1 ms is not rounded up to 1 ms (K-75).
-            let ms = |micros: u64| Reading::Microseconds(micros);
-            // An answer time is better lower: its bad end is the high tail.
-            Some(crate::pictures::history_svg(&history, from, now, &title, wick_core::history::Better::Lower, &ms))
-        })
-        .collect();
-    html.insert_str(at + mark.len(), &svg);
-    html
-}
+/// `<span id="section-x"></span>`; `pictures::on_the_page` draws after it).
+pub const PICTURES: &str = "picture-wickd-answers";
 
 /// wickd's own answers, for the Status page beside the monitor's cards:
 /// each kind's usual and slow answer times, and what went wrong, as
@@ -1174,8 +1129,8 @@ pub fn routes(config: &mut web::ServiceConfig) {
     tests::routes(config);
 }
 
-async fn own_numbers(wick: web::Data<Wick>) -> HttpResponse {
-    HttpResponse::Ok().json(serde_json::json!({ "metrics": wick.steady.metrics(), "answer_times_kept": wick.steady.kept }))
+async fn own_numbers(steady: web::Data<Steady>) -> HttpResponse {
+    HttpResponse::Ok().json(serde_json::json!({ "metrics": steady.metrics(), "answer_times_kept": steady.kept }))
 }
 
 #[cfg(test)]
@@ -1258,17 +1213,6 @@ pub mod tests {
             assert_eq!(shape, "application/json", "{refused:?}");
             assert!(answer.headers().get("x-content-type-options").is_some(), "hardened");
         }
-    }
-
-    /// K-75: the answer-time picture draws a time under 1 ms as it was, not
-    /// rounded up to a whole millisecond.
-    #[test]
-    fn the_answer_time_picture_keeps_times_under_a_millisecond() {
-        let layer = steady();
-        layer.record(Kind::Api, Duration::from_micros(120), StatusCode::OK, unix_seconds());
-        let html = with_pictures(&layer, format!("<span id=\"section-{PICTURES}\"></span>"));
-        assert!(html.contains("0.12 ms"), "{html}");
-        assert!(!html.contains(">1 ms") && !html.contains(" 1 ms"), "{html}");
     }
 
     #[test]
@@ -1374,7 +1318,7 @@ pub mod tests {
         for accepted in ["gzip", "GZIP", "Gzip;q=0.5", "br, gzip;q=1.0", "gzip;q=0.001"] {
             assert!(ask("accept-encoding", accepted).gzip, "{accepted}");
         }
-        let version = asset_version();
+        let version = crate::assets::asset_version();
         for held in [format!("\"{version}\""), format!("W/\"{version}\""), format!("\"x\", W/\"{version}-gz\""), "*".into()] {
             assert!(ask("if-none-match", &held).holds_it, "{held}");
         }

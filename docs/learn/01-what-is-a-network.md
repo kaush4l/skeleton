@@ -103,8 +103,10 @@ Start the lab as the [course map](README.md) shows, then open
    `192.168.8.1`. That is the top half of the picture above. (The `/22` after the
    address says how big the hotel's network is; [lesson 5](05-addresses.md) explains
    it.)
+   <!-- lab: uplink -->
 3. Find the **Wireless network** card: the router's own Wi-Fi is called `Wick`. That
    is the bottom half.
+   <!-- lab: wireless-network -->
 4. At the top of the page, **Layout** has three choices: Tabs (DD-WRT order), Side
    menu (OpenWrt LuCI order) and Simple. Pick **Simple** and press **Use**. The menu
    changes; the router does not. A **layout** only arranges the pages into a menu.
@@ -120,6 +122,7 @@ Start the lab as the [course map](README.md) shows, then open
    the page's parts. The first card is its now card. The last link, **Learn**, opens
    the job's chapter of the guide. The `?` beside each setting says in one sentence
    what it does.
+   <!-- lab: home-network -->
 7. At the end of the menu, **Not in wick-router** lists the old menu items wick does
    not do, each with the reason. Some pages also have a **Not here** card for the
    same thing.

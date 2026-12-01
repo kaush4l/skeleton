@@ -30,7 +30,8 @@ use wick_router::simulated::Simulated;
 use crate::config::{Autonomy, Mode, Scope};
 use crate::guard::{Guard, Limits, Token, SESSION_COOKIE, TOKEN_ID_LENGTH};
 use crate::lifecycle::{Actor, Lifecycle, Rules};
-use crate::{app, health, html, schedule, secrets, Wick};
+use crate::wick::Wick;
+use crate::{app, health, html, schedule, secrets};
 
 const HOST: &str = "127.0.0.1:8088";
 const HERE: &str = "127.0.0.1:50000";
@@ -95,7 +96,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         .with_journal(journal.clone());
     let wick = Wick {
         life: Mutex::new(life),
-        guard,
+        guard: std::sync::Arc::new(guard),
         started: Instant::now(),
         css: html::stylesheet(),
         default_layout: "tabs".into(),
@@ -111,10 +112,11 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         layouts,
         pages,
         wrong_passwords: Mutex::new(Default::default()),
-        layout_warnings: Vec::new(),
+        warnings: Vec::new(),
         graphs: Mutex::new(Default::default()),
         machine,
         steady: std::sync::Arc::new(crate::steady::Steady::new(&wick_core::Tuning::default())),
+        cards: crate::cards(),
     };
     (web::Data::new(wick), folder)
 }
@@ -500,7 +502,7 @@ fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
         let (tabs, side, simple) = (&pages[0], &pages[1], &pages[2]);
         assert!(tabs.starts_with("<!doctype html><html lang=\"en\" class=\"skin-blue-tabs\""), "{tabs}");
         // Linked by the static files' version, so a browser keeps it (steady.rs).
-        assert!(tabs.contains(&format!("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css?v={}\">", crate::steady::asset_version())));
+        assert!(tabs.contains(&format!("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css?v={}\">", crate::assets::asset_version())));
         assert!(tabs.contains("<dl class=\"glance\" aria-label=\"This router now\">") && tabs.contains("<dt>Router name</dt>"));
         assert!(!tabs.contains("<dd>unknown</dd>"), "the simulated board answers every line of the glance");
         assert!(tabs.contains("<aside class=\"help-column\" aria-label=\"Help\">"), "the help column beside the form");
@@ -873,7 +875,7 @@ fn a_dd_wrt_file_that_says_its_length_is_taken_by_the_import_only() {
             }
             format!("--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"pasted\"\r\n\r\n{nvram}\r\n--b--\r\n")
         };
-        let over = crate::guard::IMPORT_MOST + 1;
+        let over = crate::gate::IMPORT_MOST + 1;
         let (login, agent) = (("cookie", cookie.clone()), ("authorization", format!("Bearer {TOKEN}")));
         // A stranger and an agent (whose door is /mcp and /api/) are refused
         // before a byte of the body is read: the larger limit is the owner's.
@@ -1079,6 +1081,36 @@ fn the_password_again_page_names_the_change_and_leads_back_to_the_plan() {
         assert!(page.contains("Is it you?"), "the password is asked again: {page}");
         assert!(page.contains(&format!("<title>Confirm: {title}")), "the title names the job: {page}");
         assert!(page.contains(&format!("href=\"/plans/{plan}\"")), "a way back to the plan: {page}");
+        assert!(page.contains(" autofocus"), "the password field takes the focus");
         let _ = std::fs::remove_dir_all(folder);
     });
+}
+
+/// ARCH-23: the owner's cookie replayed from another address gets a page
+/// that says why with the way to log in, one journal line however often
+/// it is tried, and the login form itself (never a loop); the owner's own
+/// session goes on.
+#[test]
+fn a_session_cookie_from_another_address_is_told_to_log_in_again_and_journaled_once() {
+    let (wick, folder) = wick("elsewhere");
+    let shared = wick.clone();
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let (cookie, _) = owner(&shared);
+        let stranger =
+            |path: &str| get(path).peer_addr(SocketAddr::from(([10, 0, 0, 9], 40000))).insert_header(("cookie", cookie.as_str()));
+        for _ in 0..3 {
+            let answer = call_service(&app, stranger("/c/system").to_request()).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+            let body = String::from_utf8_lossy(&read_body(answer).await).to_string();
+            assert!(body.contains(crate::guard::ELSEWHERE_SAYS) && body.contains("href=\"/login?next=/c/system\""), "{body}");
+        }
+        let form = call_service(&app, stranger("/login").to_request()).await;
+        assert_eq!(form.status(), StatusCode::OK, "the login form, not a redirect back");
+        let lines = shared.journal.recent(100).into_iter().filter(|l| l.contains("was sent from 10.0.0.9")).count();
+        assert_eq!(lines, 1, "{:?}", shared.journal.recent(100));
+        let own = call_service(&app, get("/c/system").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(own.status(), StatusCode::OK);
+    });
+    let _ = std::fs::remove_dir_all(folder);
 }

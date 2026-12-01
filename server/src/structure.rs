@@ -232,14 +232,12 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "packages/router/src/jobs/load_balancing/route_metric.rs", "see", 111, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/rules.rs", "check_lists", 110, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 105, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "shield_card", 104, "ARCH-15"),
     // 2. Files over 1,500 lines outside their tests.
     known(FileLength, "packages/router/src/jobs/wireless_network/mod.rs", "the file", 2055, "ARCH-15"),
     known(FileLength, "server/src/pages.rs", "the file", 1864, "ARCH-15"),
     known(FileLength, "packages/router/src/jobs/gatekeeper/mod.rs", "the file", 1763, "ARCH-15"),
     // 3. Functions nested deeper than 6 levels.
     known(Nesting, "packages/router/src/jobs/tunnel/wireguard_nm.rs", "read_file", 8, "ARCH-15"),
-    known(Nesting, "server/src/guard.rs", "gate", 7, "ARCH-15"),
     known(Nesting, "packages/router/src/jobs/gatekeeper/mod.rs", "log_card", 7, "ARCH-15"),
     known(Nesting, "server/src/schedule.rs", "tick", 7, "ARCH-15"),
     known(Nesting, "packages/router/src/jobs/board/mod.rs", "temperatures_card", 7, "ARCH-15"),
@@ -247,7 +245,7 @@ pub const KNOWN: &[Known] = &[
     known(Nesting, "packages/router/src/jobs/time_server/chrony.rs", "see", 7, "ARCH-15"),
     known(Nesting, "core/src/node.rs", "sections", 7, "ARCH-15"),
     // 4. Modules in a circle, per crate.
-    known(Circle, "server/src", CIRCLE, 26, "ARCH-13"),
+    known(Circle, "server/src", CIRCLE, 5, "ARCH-13"),
     // 5. A function in a job that does two steps.
     known(TwoSteps, "packages/router/src/jobs/admin_access/mod.rs", "account_page", 2, "ARCH-15"),
     // 7. Ways whose methods are out of the trait's order.
@@ -276,20 +274,12 @@ pub const KNOWN: &[Known] = &[
     known(LayerCrossing, "server/src/graphs.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/health.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/listen.rs", SERVER_JOB, 2, "ARCH-9"),
-    known(LayerCrossing, "server/src/main.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/new_end.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/pages.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/schedule.rs", SERVER_JOB, 1, "ARCH-9"),
     // 9. The lifecycle driven from outside it.
     known(RunsACommand, "server/src/boot.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/health.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/listen.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/new_end.rs", RUNS, 1, "ARCH-3"),
-    known(RunsACommand, "server/src/schedule.rs", RUNS, 1, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/schedule.rs", "run", 4, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/boot.rs", "put_back", 3, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/pages.rs", "act", 3, "ARCH-3"),
-    known(DrivesTheLifecycle, "server/src/boot.rs", "put_back_watched", 2, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "propose", 2, "ARCH-3"),
     known(DrivesTheLifecycle, "server/src/mcp.rs", "keep_or_undo", 2, "ARCH-3"),
 ];

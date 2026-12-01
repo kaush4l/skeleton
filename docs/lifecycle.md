@@ -113,7 +113,7 @@ connect at all (`Peers::allows`: loopback, the home networks wickd listens on, a
 when wickd listens there); any other is closed as it opens. It takes one of its address's few
 slots (`Slots`); more are closed as they open.
 
-Then every request passes `guard::gate` (`server/src/guard.rs`). Its body must arrive whole
+Then every request passes `gate::gate` (`server/src/gate.rs`). Its body must arrive whole
 within `body_timeout_seconds` (else 408). The guard refuses a foreign `Host` (421), a foreign or
 `null` `Origin` (403), a cross-site POST (403), and anything without a login (pages) or the bearer
 token (MCP, and the API without a login). Only `/login`, `/style.css` and `/keep.js` are public.
@@ -136,7 +136,7 @@ Read what the machine is doing now, through the active way. Only the questions t
 | core | `Way::in_use`, `Way::runs_here`, `Way::adopt`: at a first start: the way whose own work runs is adopted (a positive claim), else the first that can run here; its settings are read back from the machine | `core/src/job.rs` |
 | server | `Lifecycle::adopt_one`: on a first start, a job with no settings file is adopted from what runs when it is first looked at, or by the next call once wickd listens: nothing is asked of the machine before it serves (BD-06) | `server/src/lifecycle.rs` |
 | server | `adopt_in_background`: once wickd listens, adopt the jobs a first start left, one job per turn of the lock | `server/src/main.rs` |
-| server | `look_first`: before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time | `server/src/main.rs` |
+| server | `look_first`: before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time | `server/src/wick.rs` |
 | server | `Lifecycle::order_look`, `Lifecycle::take_look`: a copy of the job looks with nothing locked; its answers are handed back to the job (dropped if the settings changed meanwhile) | `server/src/lifecycle.rs` |
 | router | `Concept::look`: ask the active way's questions, in rounds (at most LOOK_ROUNDS) | `packages/router/src/concept.rs` |
 | server | `health::round`: the health tick: ask the armed checks' probes through the machine when due, count them with the up/down rule, write the results file | `server/src/health.rs` |
@@ -184,7 +184,7 @@ The way writes the steps: a sentence, the exact commands and how to undo them. C
 | core | `reach::refused_commands`, `reach::impact_of`: undeclared commands and secrets on command lines are problems; a command's impact is its declared change's | `core/src/reach.rs` |
 | server | `Lifecycle::propose`, `Lifecycle::plan_screen`: a random, single-use, short-lived plan id; the plan page | `server/src/lifecycle.rs` |
 | core | `screen::proposal_screen`: every step, its impact, its commands and its undo; Apply, Approve or why not | `core/src/screen.rs` |
-| server | `schedule::approvals`, `schedule::preview`: a schedules plan: what each timetable line would run, shown for the owner to approve by keeping it | `server/src/schedule.rs` |
+| server | `schedule::lines`, `schedule::preview`: a schedules plan: what each timetable line would run, shown for the owner to approve by keeping it | `server/src/schedule.rs` |
 
 ### 5. Apply
 
@@ -196,7 +196,7 @@ The steps run through the machine, in order. A copy of every file is kept first;
 | server | `pages::confirm_page`: a high-impact plan from a page asks for the password again unless the login is fresh (reauth_window_minutes) | `server/src/pages.rs` |
 | server | `Guard::fresh`, `Guard::confirm`: is the login fresh; check the password again, counted like a login attempt | `server/src/guard.rs` |
 | server | `mcp::apply`: the MCP tool apply | `server/src/mcp.rs` |
-| server | `schedule::tick`, `schedule::fits`: a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock | `server/src/schedule.rs` |
+| server | `schedule::tick`, `schedule::run`: a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock | `server/src/schedule.rs` |
 | server | `apply_kept`, `put_back_guard`, `put_back_table`, `put_back`: at boot, as the user wick through the root helper, after wick-first-guard.service loaded the first guard as root: before the network, load the guard's kept table over it in every mode (the first guard stays when there is none, it will not load, or its settings cannot be used; only without_wicks_firewall takes it down), then, in apply mode, each other kept firewall table; after the network, in apply mode, plan the rest from kept settings and apply and keep what differs, as wickd at boot; a job whose settings file cannot be used is left out | `server/src/boot.rs` |
 | server | `Lifecycle::apply`, `Lifecycle::may_run`, `Lifecycle::run`: mode, blocking problems, age, one change at a time, the agent's rules (its own token's plans only); in apply mode a high-impact plan waits until the gatekeeper's table runs, unless without_wicks_firewall; a panic is undone from the record | `server/src/lifecycle.rs` |
 | core | `Keeper::handle`: Apply, then Applied or ApplyFailed | `core/src/keep.rs` |

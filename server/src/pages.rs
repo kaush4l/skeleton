@@ -64,15 +64,14 @@
 //! the first as it happens, the rest of that minute counted in one line
 //! ([`WrongPasswords`], docs/judging WB2-10).
 
-use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
 use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
-    approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, lifecycle_screen, message_screen, overview_screen,
-    under_title, undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
+    approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, message_screen, overview_screen, under_title,
+    undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
 };
 use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
@@ -82,7 +81,8 @@ use wick_router::{journal, registry};
 use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
 use crate::html::{self, escape, theme_of, Frame};
 use crate::lifecycle::{Actor, Ended, How, Lifecycle, UNKNOWN_PLAN};
-use crate::{account, schedule, secrets, Wick};
+use crate::wick::Wick;
+use crate::{schedule, secrets};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -122,10 +122,6 @@ const UNDO_SEEN_COOKIE: &str = "wick_undo_seen";
 /// The longest suggested line (`?line=`) a page takes.
 const LONGEST_SUGGESTED_LINE: usize = 200;
 
-/// How long the wrong passwords from one address are summed into one
-/// journal line.
-const WRONG_PASSWORD_MINUTE: Duration = Duration::from_secs(60);
-
 pub fn routes(config: &mut web::ServiceConfig) {
     config
         .route("/", web::get().to(overview))
@@ -141,7 +137,6 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/old/{layout}/{number}", web::get().to(old_item))
         .route("/guide", web::get().to(guide))
         .route("/guide/{page}", web::get().to(guide_page))
-        .route("/lifecycle", web::get().to(lifecycle))
         .route("/login", web::get().to(login_page))
         .route("/login", web::post().to(login))
         .route("/logout", web::post().to(logout))
@@ -240,10 +235,7 @@ async fn render_asked(wick: &web::Data<Wick>, asked: Asked, title: &str, here: H
     // The monitor's pictures, and wickd's own answer times (`steady.rs`),
     // go in once `draw` has let go of the lifecycle.
     let drawn = blocking(move || {
-        draw(&shared, &asked, &title, &here, body).map(|drawn| Drawn {
-            html: crate::steady::with_pictures(&shared.steady, crate::monitor::with_pictures(&shared, drawn.html)),
-            ..drawn
-        })
+        draw(&shared, &asked, &title, &here, body).map(|drawn| Drawn { html: crate::pictures::on_the_page(&shared, drawn.html), ..drawn })
     });
     match drawn.await.flatten() {
         Some(drawn) => {
@@ -287,9 +279,8 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     if let (true, Some(blocked)) = (logged_in, life.blocked()) {
         banners.push(Node::card(vec![Node::row(vec![Node::badge("apply is off", Status::Problem), Node::body(blocked)])]));
     }
-    for warning in wick.layout_warnings.iter().filter(|_| logged_in) {
-        let badge = if warning.contains("was skipped") { "layout skipped" } else { "layout file" };
-        banners.push(Node::card(vec![Node::row(vec![Node::badge(badge, Status::Warning), Node::body(warning.clone())])]));
+    for (badge, warning) in wick.warnings.iter().filter(|_| logged_in) {
+        banners.push(Node::card(vec![Node::row(vec![Node::badge(badge.clone(), Status::Warning), Node::body(warning.clone())])]));
     }
     if let (true, Some(says)) = (logged_in, life.guard_banner(wick.now())) {
         banners.push(Node::card(vec![Node::row(vec![
@@ -305,7 +296,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         for waiting in life.waiting_for_owner() {
             banners.push(approval_banner(&waiting.id, title_of(&waiting.job), &asker(waiting.by)));
         }
-        if let Some(note) = life.schedule_note() {
+        if let Some(note) = life.standing().note() {
             banners.push(Node::card(vec![Node::row(vec![
                 Node::badge("a schedule did not run", Status::Warning),
                 Node::body(note.to_string()),
@@ -440,22 +431,6 @@ pub(crate) async fn nothing_here(req: HttpRequest, wick: web::Data<Wick>) -> Htt
     message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", SAYS).await
 }
 
-/// A refusal for a person before anyone is known (the guard's, BB-L4): a
-/// page without the frame, since the asker may not be logged in.
-pub(crate) fn bare_refusal(code: StatusCode, says: &str) -> HttpResponse {
-    bare_message(code, "Refused", says)
-}
-
-/// A page with only a title and a sentence, for an answer made before
-/// anyone is known (the guard's refusals, the web layer's own): the title
-/// on the air, the words in a card, as every simple page has them (UX-24).
-pub(crate) fn bare_message(code: StatusCode, title: &str, says: &str) -> HttpResponse {
-    let head = html::bare_page_start(title, None, "");
-    let (title, says) = (escape(title), escape(says));
-    let body = format!("{head}<div class=\"frame simple\"><main id=\"main\"><div class=\"column\"><h1>{title}</h1></div><section class=\"card\"><p>{says}</p><p><a href=\"/\">Go to the start</a></p></section></main></div></body></html>");
-    HttpResponse::build(code).content_type("text/html; charset=utf-8").body(body)
-}
-
 /// What a form whose security token (CSRF) is missing or wrong is told: it
 /// may be a page from before a new login, or another browser's (black-box
 /// L7: not only "missing").
@@ -466,50 +441,6 @@ pub(crate) const FORGED: &str =
 /// says so.
 async fn forged(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
     message_with(wick, req, StatusCode::FORBIDDEN, "Refused", FORGED).await
-}
-
-/// Wrong passwords, written to the journal once a minute per address
-/// (docs/judging WB2-10): the first one of a minute as it happens; the
-/// rest of that minute counted, and written as one line when the minute
-/// is over (the keep tick asks every second, [`WrongPasswords::due`]).
-#[derive(Default)]
-pub struct WrongPasswords {
-    /// Per address: when its minute began, and the wrong passwords since
-    /// the line that opened it.
-    minutes: BTreeMap<IpAddr, (Duration, u32)>,
-}
-
-impl WrongPasswords {
-    /// A wrong password from `source` at `now` (time since wickd started),
-    /// `asked` saying where it was typed. The line to write now, if any.
-    pub fn wrong(&mut self, source: IpAddr, asked: &str, now: Duration) -> Option<String> {
-        let mut said = self.closed(source, now);
-        match self.minutes.get_mut(&source) {
-            Some((_, more)) => *more += 1,
-            None => {
-                self.minutes.insert(source, (now, 0));
-                said = Some(said.map_or(String::new(), |line| format!("{line}; ")) + &format!("wrong password from {source}{asked}"));
-            }
-        }
-        said
-    }
-
-    /// The summary lines of every minute that is over.
-    pub fn due(&mut self, now: Duration) -> Vec<String> {
-        let sources: Vec<IpAddr> = self.minutes.keys().copied().collect();
-        sources.into_iter().filter_map(|source| self.closed(source, now)).collect()
-    }
-
-    /// End this address's minute if it is over: its summary line, if more
-    /// wrong passwords came after the first.
-    fn closed(&mut self, source: IpAddr, now: Duration) -> Option<String> {
-        let (began, more) = *self.minutes.get(&source)?;
-        if now.saturating_sub(began) < WRONG_PASSWORD_MINUTE {
-            return None;
-        }
-        self.minutes.remove(&source);
-        (more > 0).then(|| format!("{more} more wrong password(s) from {source} in the minute after the first"))
-    }
 }
 
 /// Run blocking work (anything that may run a command) off the async
@@ -529,8 +460,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let layout = layout_named(&shared, chosen)?;
         // The monitor's cards first, from its own lock, before the lifecycle's;
         // then how fast wickd itself answers (`steady.rs`, A147).
-        let mut monitor = crate::monitor::status_cards(&shared);
-        monitor.push(crate::steady::card(&shared.steady));
+        let monitor = (shared.cards.status)(&shared);
         // The home jobs' looks are made outside the lifecycle; under it only
         // what the page needs is copied, and it is let go before the
         // journal's tail is read and the page is drawn, so views of this
@@ -554,7 +484,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
         let mut recent: Vec<String> = shared.journal.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
-        let screen = crate::monitor::after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor);
+        let screen = after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor);
         Some(match mistakes {
             Some(card) => under_title(screen, card),
             None => screen,
@@ -565,6 +495,23 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     match body {
         Some(body) => render(&wick, &req, "Status", Here::Nowhere, body).await,
         None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
+    }
+}
+
+/// Put the parts' cards (`Cards::status`) under the Status page's
+/// "Waiting for you".
+fn after_waiting(screen: Node<Action>, cards: Vec<Node<Action>>) -> Node<Action> {
+    match screen {
+        Node::Column { gap, mut children } => {
+            let at = children.len().min(2);
+            children.splice(at..at, cards);
+            Node::Column { gap, children }
+        }
+        other => {
+            let mut children = vec![other];
+            children.extend(cards);
+            Node::column(children)
+        }
     }
 }
 
@@ -773,7 +720,10 @@ fn wickds_own_card(
     chain: Option<&ChainFacts>,
 ) -> Option<Node<Action>> {
     match life.concept(job)?.about().wickd.card? {
-        WickdCard::Logins => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
+        mine @ (WickdCard::Logins | WickdCard::BackupFiles | WickdCard::NewTunnelEnd) => {
+            let recent = life.recent(JOURNAL_LINES_SEARCHED);
+            (wick.cards.own)(wick, life, mine, job, session, &recent)
+        }
         WickdCard::JournalChain => Some(system::chain_card(chain)),
         WickdCard::TimetableApprovals => {
             let recent: Vec<String> = life
@@ -782,14 +732,12 @@ fn wickds_own_card(
                 .filter(|l| l.contains("schedule"))
                 .map(|l| system::change_line(&l))
                 .collect();
-            let card = schedule::status(life.approvals(), &recent, life.schedule_note());
+            let card = schedule::status(life.standing(), &recent);
             if seen {
-                life.clear_schedule_note();
+                life.standing_mut().clear_note();
             }
             Some(card)
         }
-        WickdCard::BackupFiles => Some(crate::backups::card(life, job, wick.now())),
-        WickdCard::NewTunnelEnd => Some(crate::new_end::card(life, job, wick.now())),
     }
 }
 
@@ -908,9 +856,15 @@ fn rows_to_lines(typed: Vec<(String, String)>, fields: &[Field]) -> Vec<(String,
         let lines: Vec<String> = rows.into_values().filter(|r| !r.removed).map(TypedRow::line).filter(|l| !l.is_empty()).collect();
         let current = fields.iter().find(|f| f.key == list).map(|f| tidy(&f.value)).unwrap_or_default();
         let plain_box = out.iter().rev().find(|(k, _)| *k == list).map(|(_, v)| tidy(v));
-        if plain_box.is_none_or(|text| text == current) {
-            out.retain(|(k, _)| *k != list);
-            out.push((list, lines.join("\n")));
+        let rows_text = lines.join("\n");
+        match plain_box {
+            // Both changed, two ways: Changes::check refuses them (BB-L8).
+            Some(text) if text != current && rows_text != current => out.push((list, rows_text)),
+            Some(text) if text != current => {}
+            _ => {
+                out.retain(|(k, _)| *k != list);
+                out.push((list, rows_text));
+            }
         }
     }
     out
@@ -1197,10 +1151,10 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
             let tried = blocking(move || shared.guard.confirm(&session, source, &password)).await.unwrap_or(Login::Wrong);
             match tried {
                 Login::Right => {
-                    crate::note_off(wick, format!("the owner confirmed the password from {source} before a high-impact change")).await
+                    crate::wick::note_off(wick, format!("the owner confirmed the password from {source} before a high-impact change")).await
                 }
                 Login::Wrong => {
-                    crate::wrong_password_off(wick, source, " (asked again before a high-impact change)").await;
+                    crate::wick::wrong_password_off(wick, source, " (asked again before a high-impact change)").await;
                     return confirm_page(wick, req, &step, Some("That password is not right.")).await;
                 }
                 Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
@@ -1280,7 +1234,8 @@ async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, pr
         "",
     )
     .current_password()
-    .without_guide();
+    .without_guide()
+    .autofocus();
     let mut field = field;
     field.problem = problem.map(|p| format!("Not applied: {p}"));
     let card = vec![
@@ -1631,20 +1586,6 @@ async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<Str
     render(&wick, &req, title, Here::Nowhere, body).await
 }
 
-async fn lifecycle(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let shared = wick.clone();
-    let body = blocking(move || {
-        let life = shared.life();
-        let parameters: Vec<_> = crate::config::PARAMETERS.iter().map(|p| (*p, shared.parameter(p))).collect();
-        lifecycle_screen(&crate::places::all(&life), life.stage(), &parameters)
-    })
-    .await;
-    match body {
-        Some(body) => render(&wick, &req, "How a change happens", Here::Nowhere, body).await,
-        None => message(&wick, &req, "Not shown", "wickd could not finish that request.", Status::Problem).await,
-    }
-}
-
 /// The query word that carries the page asked for to the login page (the
 /// guard adds it), and back from the form.
 const NEXT: &str = "next";
@@ -1745,12 +1686,12 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     match tried {
         Login::Right => {}
         Login::Wrong => {
-            crate::wrong_password_off(&wick, source, "").await;
+            crate::wick::wrong_password_off(&wick, source, "").await;
             return form_again("That password is not right.");
         }
         Login::Paused { seconds, tell } => {
             if tell {
-                crate::note_off(
+                crate::wick::note_off(
                     &wick,
                     format!("logins from {source} pause for {seconds} s after wrong passwords (further refusals are not written)"),
                 )
@@ -1760,7 +1701,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         }
         Login::Busy { seconds, tell } => {
             if tell {
-                crate::note_off(
+                crate::wick::note_off(
                     &wick,
                     "too many login attempts from all addresses this minute; logins wait (further refusals are not written)".into(),
                 )
@@ -1775,7 +1716,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let Ok(session) = wick.guard.start_session(source) else {
         return form_again("wickd could not start a session.");
     };
-    crate::note_off(&wick, format!("the owner logged in from {source}")).await;
+    crate::wick::note_off(&wick, format!("the owner logged in from {source}")).await;
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, next.as_str()))
         .append_header((header::SET_COOKIE, set_cookie(SESSION_COOKIE, &session, "/")))
@@ -1898,24 +1839,6 @@ mod tests {
             }
             Err(why) => panic!("start failed: {why}"),
         }
-    }
-
-    #[test]
-    fn wrong_passwords_are_written_once_a_minute_per_address() {
-        let mut wrong = WrongPasswords::default();
-        let (here, there) = (IpAddr::from([10, 77, 0, 20]), IpAddr::from([10, 77, 0, 21]));
-        let at = Duration::from_secs;
-        assert_eq!(wrong.wrong(here, "", at(1)).as_deref(), Some("wrong password from 10.77.0.20"));
-        assert_eq!(wrong.wrong(here, "", at(2)), None, "counted, not written");
-        assert_eq!(wrong.wrong(here, "", at(30)), None);
-        assert!(
-            wrong.wrong(there, " (asked again)", at(31)).is_some_and(|l| l.ends_with("10.77.0.21 (asked again)")),
-            "each address its own"
-        );
-        assert!(wrong.due(at(59)).is_empty(), "the minute is not over");
-        assert_eq!(wrong.due(at(62)), ["2 more wrong password(s) from 10.77.0.20 in the minute after the first"]);
-        assert!(wrong.due(at(200)).is_empty(), "one wrong password alone needs no summary");
-        assert_eq!(wrong.wrong(here, "", at(300)).as_deref(), Some("wrong password from 10.77.0.20"), "a new minute starts");
     }
 
     /// Every `href` in a piece of HTML.
@@ -2066,6 +1989,20 @@ mod tests {
             ("rules", "a 02:00:00:00:00:03 always"),
         ]);
         assert_eq!(rows_to_lines(typed, &rows_field()), pairs(&[("rules", "a 02:00:00:00:00:03 always")]));
+    }
+
+    /// BB-L8: when the plain box and the rows were both changed, both ways
+    /// go on, so the check refuses them instead of one quietly winning.
+    #[test]
+    fn both_the_plain_box_and_the_rows_changed_go_on_together() {
+        let typed = pairs(&[
+            ("rules.0.0", "kid"),
+            ("rules.0.1", "02:00:00:00:00:02"),
+            ("rules.0.2", "always"),
+            ("rules", "a 02:00:00:00:00:03 always"),
+        ]);
+        let lines = rows_to_lines(typed, &rows_field());
+        assert_eq!(lines, pairs(&[("rules", "a 02:00:00:00:00:03 always"), ("rules", "kid 02:00:00:00:00:02 always")]));
     }
 
     #[test]
@@ -2301,5 +2238,13 @@ mod tests {
     fn the_guide_pages_are_built_in() {
         assert!(GUIDE_PAGES.iter().any(|(name, text)| *name == "how-to-read" && text.contains("# How to read this manual")));
         assert!(GUIDE_PAGES.iter().any(|(name, text)| *name == "glossary" && text.contains("| **job** |")));
+    }
+
+    #[test]
+    fn the_cards_go_under_waiting_for_you() {
+        let screen = Node::column(vec![Node::title("Status"), Node::card(vec![Node::heading("Waiting for you")]), Node::card(vec![])]);
+        let Node::Column { children, .. } = after_waiting(screen, vec![Node::card(vec![Node::anchor("monitor")])]) else { panic!() };
+        assert_eq!(children.len(), 4);
+        assert!(children[2].card_with_anchor("monitor").is_some());
     }
 }

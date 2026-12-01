@@ -123,10 +123,12 @@ from one way to another in one plan is called a **handover** (lesson 18).
    `10.77.0.10 to 10.77.0.254 (chosen by NetworkManager 1.46.0)`, **Lent for**
    `3600 s`, **Lent right now** `3`. Under **Fixed addresses**: the printer,
    `00:00:5e:00:53:01`, always gets `10.77.0.150`.
+   <!-- lab: address-pool -->
 2. Open **Devices** (<http://127.0.0.1:8199/c/devices>). The column **address lent
    until** shows when each lease ends, in UTC. The printer is "not seen now
    (address still lent)": its lease has not run out yet, so its number is still
    kept for it.
+   <!-- lab: devices -->
 3. Press **Fixed address** beside `pixel-9`. You land on the Address pool page,
    which says: One line was added to "Fixed addresses" below:
    `02:00:00:00:00:0d 10.77.0.203 pixel-9`. That is a suggested line.
@@ -138,22 +140,28 @@ from one way to another in one plan is called a **handover** (lesson 18).
    and restarts the home network, because dnsmasq reads that file only when it
    starts. This happens once; after that, adding a fixed address is a quiet file
    write.
+   <!-- lab: address-pool | fixed=00:00:5e:00:53:01 10.77.0.150 printer\n02:00:00:00:00:0d 10.77.0.203 pixel-9 -->
 5. Go back and try to make the pool include the router: **First address to lend**
    `10.77.0.1`, **Last address to lend** `10.77.0.50`. Nothing is planned: "The pool
    must leave out the router's own address 10.77.0.1." A second problem explains
    that NetworkManager 1.46.0 chooses the range itself, and points to the dnsmasq
    way.
+   <!-- lab: address-pool | first=10.77.0.1 | last=10.77.0.50 -->
 6. Try a fixed address on the broadcast address: `00:00:5e:00:53:01 10.77.0.255
    printer`. Refused: "Fixed address 10.77.0.255 is not a free address inside the
    home network 10.77.0.1/24." Try the name `wpad` instead of `printer`: refused,
    because `wpad` "is a reserved name with a meaning of its own on a home network"
    (a device with that name could make browsers send their web traffic through it).
+   <!-- lab: address-pool | fixed=00:00:5e:00:53:01 10.77.0.255 printer -->
+   <!-- lab: address-pool | fixed=00:00:5e:00:53:01 10.77.0.150 wpad -->
 7. Open **Advanced details** (a folded part of the form, which holds
    the settings most people never need) and type the DHCP option `br-wick ntp 10.77.0.5`. The
    plan writes `dhcp-option=tag:br-wick,option:ntp-server,10.77.0.5`, checks it with
    `dnsmasq --test` first, and only then writes the real file. Now try
    `br-wick router 192.168.8.1`: refused, "a device can only send to a gateway on its
    own network (RFC 2132, section 3.5)".
+   <!-- lab: address-pool | options=br-wick ntp 10.77.0.5 -->
+   <!-- lab: address-pool | options=br-wick router 192.168.8.1 -->
 
 ## Look at the code
 

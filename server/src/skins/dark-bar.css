@@ -35,6 +35,11 @@
   --db-note-top: #fceec1;
   --db-note-bottom: #eedc94;
   --db-on-color: #ffffff;
+  /* UI-23: what a banner asks a decision with reads at 4.5:1 or more. */
+  --db-note-link: #0d46a1;
+  --db-undo: #c41a0b;
+  --db-keep-top: #007936;
+  --db-keep-low: #006a2f;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -65,6 +70,10 @@
     --db-amber-low: #a68732;
     --db-note-top: #4a4128;
     --db-note-bottom: #3d3620;
+    --db-note-link: #8cc8de;
+    --db-undo: #f08a87;
+    --db-keep-top: #00764a;
+    --db-keep-low: #00663f;
   }
 }
 
@@ -95,6 +104,10 @@
   --db-amber-low: #a68732;
   --db-note-top: #4a4128;
   --db-note-bottom: #3d3620;
+  --db-note-link: #8cc8de;
+  --db-undo: #f08a87;
+  --db-keep-top: #00764a;
+  --db-keep-low: #00663f;
 }
 
 /* The page: white, 13px plain sans, a centred column. */
@@ -366,6 +379,7 @@
   border-radius: 4px;
   color: var(--db-ink);
 }
+.skin-dark-bar aside.banners .card a:not(.button) { color: var(--db-note-link); }
 
 /* A setting: the label right-aligned in a 180px column, then the control. */
 .skin-dark-bar form.settings { gap: 14px; }
@@ -507,17 +521,13 @@
   border-color: var(--db-button-low);
   color: var(--db-on-color);
 }
-.skin-dark-bar main form[action="/keep"] button {
-  background: linear-gradient(var(--db-green-mid), var(--db-green-low));
-  border-color: var(--db-green-low);
-  color: var(--db-on-color);
-}
-.skin-dark-bar main form[action="/undo"] button,
+.skin-dark-bar main form[action="/keep"] button { background: linear-gradient(var(--db-keep-top), var(--db-keep-low)); border-color: var(--db-keep-low); color: var(--db-on-color); }
 .skin-dark-bar main form[action$="/decline"] button {
   background: linear-gradient(var(--db-page), var(--db-panel));
   border-color: var(--db-red);
   color: var(--db-red);
 }
+.skin-dark-bar main form[action="/undo"] button { border-color: var(--db-undo); color: var(--db-undo); background: linear-gradient(var(--db-page), var(--db-panel)); }
 .skin-dark-bar main button:hover,
 .skin-dark-bar main .button:hover { filter: brightness(0.96); text-decoration: none; }
 
@@ -583,6 +593,11 @@
   /* A finger's room: every control in the bar at least 44 px tall. */
   .skin-dark-bar header.top nav.tools a { display: inline-flex; align-items: center; justify-content: center; min-block-size: 44px; min-inline-size: 44px; }
   .skin-dark-bar header.top select, .skin-dark-bar header.top button, .skin-dark-bar header.top nav.menu summary, .skin-dark-bar header.top nav.menu ul.after a { min-block-size: 44px; }
+  /* A finger's room for what a finger presses alone on the page (UI-24,
+     WCAG 2.5.8): chips, folds, parts and sub-tabs 44 px tall, a "?" 24 px. */
+  .skin-dark-bar main .row > a, .skin-dark-bar main .card > a, .skin-dark-bar main .help-head a, .skin-dark-bar nav.menu ul.parts a, .skin-dark-bar .subtabs > li > a { display: flex; align-items: center; min-block-size: 44px; }
+  .skin-dark-bar main details > summary { min-block-size: 44px; padding-block: 12px; box-sizing: border-box; }
+  .skin-dark-bar main details.help > summary { width: 24px; height: 24px; min-block-size: 0; padding: 0; box-sizing: border-box; line-height: 22px; text-align: center; }
   .skin-dark-bar header.top > nav.menu { order: 5; flex: 1 0 100%; border-top: 1px solid rgba(255, 255, 255, 0.07); }
   .skin-dark-bar nav.menu details { position: static; }
   .skin-dark-bar nav.menu details > ul {

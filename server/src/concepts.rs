@@ -31,7 +31,8 @@ use wick_core::{Action, ColumnName, Node, Status, WayStatus};
 use wick_router::concept::Concept;
 use wick_router::registry::{Area, AREAS};
 
-use crate::{pages, Wick};
+use crate::pages;
+use crate::wick::Wick;
 
 /// The area a job no entry of [`AREAS`] names is listed under, so it is
 /// still on the page.
@@ -361,7 +362,7 @@ mod tests {
         ]);
         let mut html = String::new();
         crate::html::node(&page, "t", &mut html);
-        assert!(html.contains("<dl class=\"metrics\"><div class=\"metric ok\"><dt title=\"link state\">Up &lt;now&gt; <small>link state</small></dt><dd>up</dd></div>"));
+        assert!(html.contains("<dl class=\"metrics\"><div class=\"metric ok\"><dt title=\"Up &lt;now&gt;: link state\"><span class=\"name\">Up &lt;now&gt;</span> <small>link state</small></dt><dd>up</dd></div>"));
         assert!(html.contains("<div class=\"metric warning\">") && html.contains("<dd>not known: needs root</dd>"));
         assert!(html.contains("<details class=\"fold\"><summary>All 2 options</summary><p>inside</p></details>"));
     }

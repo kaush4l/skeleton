@@ -37,7 +37,7 @@ use wick_router::jobs::tunnel::{self, new_end, wireguard_nm};
 use crate::guard::{Guard, Login, Visitor};
 use crate::html::{bare_page_start, escape, theme_of};
 use crate::lifecycle::Lifecycle;
-use crate::Wick;
+use crate::wick::Wick;
 
 /// Where the one-time page lives.
 const PATH: &str = "/tunnel/new-end";
@@ -128,7 +128,7 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
         let problem = match tried {
             Login::Right => None,
             Login::Wrong => {
-                crate::wrong_password_off(&wick, source, " (asked again before a new tunnel end's config was shown)").await;
+                crate::wick::wrong_password_off(&wick, source, " (asked again before a new tunnel end's config was shown)").await;
                 Some("That password is not right.".to_string())
             }
             Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
@@ -156,7 +156,12 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
             Answer::Failed(why) => return Err(format!("The config could not be read: {why}")),
         };
         let name = new_end::waiting_name(&text).unwrap_or_else(|| "(unnamed)".into());
-        let removed = machine.run(&way, &Command::remove_file(new_end::FILE));
+        let removed = crate::lifecycle::outside_a_plan(
+            &*machine,
+            crate::lifecycle::OutsideAPlan::ShownTunnelEnd,
+            &way,
+            &Command::remove_file(new_end::FILE),
+        );
         shared.note(&format!(
             "the owner was shown the new tunnel end {name}'s config once; {}",
             match &removed {
