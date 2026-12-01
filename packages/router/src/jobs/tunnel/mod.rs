@@ -26,8 +26,9 @@
 //! The two ways hand the job to each other ([`wick_core::Way::HANDOVER`]):
 //! on the board Tailscale is found running, and choosing WireGuard under
 //! Way is one plan that starts the WireGuard tunnel while Tailscale keeps
-//! running untouched (it may carry the owner's own way in). Handing back
-//! takes the WireGuard tunnel down and keeps its keys.
+//! running untouched (it may carry the owner's own way in; the tests in
+//! `way_in_tests.rs` fail if any handover step stops, changes or logs it
+//! out). Handing back takes the WireGuard tunnel down and keeps its keys.
 //!
 //! Expert terms: a VPN; WireGuard (Noise IK handshake, Curve25519,
 //! ChaCha20-Poly1305; cryptokey routing: a peer's AllowedIPs are both its
@@ -44,6 +45,8 @@
 pub mod keys;
 pub mod new_end;
 pub mod tailscale;
+#[cfg(test)]
+mod way_in_tests;
 pub mod wireguard_nm;
 
 use serde::{Deserialize, Serialize};

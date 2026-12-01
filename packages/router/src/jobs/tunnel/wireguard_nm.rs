@@ -1315,6 +1315,12 @@ mod tests {
         assert!(shown[0].contains("autoconnect=false") && shown[0].contains("private-key=(hidden)"), "the profile and its key stay");
         assert_eq!(shown[1..], ["nmcli connection reload", "nmcli connection down wick-wg0"]);
         assert_eq!(first.undo.last().map(Command::shown).as_deref(), Some("nmcli connection up wick-wg0"), "undo brings it back up");
+        let every = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().chain(&s.undo));
+        assert!(
+            every.clone().all(|c| !super::super::way_in_tests::stops_or_changes_tailscale(c)),
+            "handing back starts Tailscale's way without touching tailscaled: {:?}",
+            every.map(Command::shown).collect::<Vec<_>>()
+        );
     }
 
     #[test]
