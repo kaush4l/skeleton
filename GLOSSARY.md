@@ -503,3 +503,10 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 |---|---|---|
 | **lab mark** | doc test annotation | The hidden line `<!-- lab: job \| setting=value -->` at the end of a lab step: a test builds that job on the pretend router, types the values, and looks for each quoted phrase of the step in the job's page and plan. A step that tries two things has two marks (K-39). |
 | **what the machine said** | shared read cache, one entry per question | The answers wickd keeps once per question, with when each was read and which jobs asked it, so twenty jobs that ask for the addresses read them once (`Said`, `server/src/lifecycle/said.rs`). Held under `answers_kept_most_kib`, let go by the tick, forgotten after any change. |
+
+## Words added by the small security builder (b5-small, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **masked** (a unit) | systemd unit masking (`systemctl mask`, a link to `/dev/null`) | The owner's plain word that systemd never start a unit. `wickd install` leaves a mask as it is, says "masked by you: left as it is", and holds that unit: no write, enable, start or restart. Only `--first-guard-on` takes the first guard's mask away, first. |
+| **pin** (a fetch) | resolve-check-pin (curl `--resolve host:port:address`) | The address a site's name had when the router looked, checked to be on the internet and not near the router, then given to curl, so the fetch goes there and nowhere else however the name answers later. A list of your own and the public name's update are pinned (`programs/fetch_pin.rs`). |
