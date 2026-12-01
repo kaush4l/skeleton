@@ -425,7 +425,7 @@
 .skin-dark-bar main input[type=password],
 .skin-dark-bar main select { width: 210px; max-width: 100%; height: 30px; }
 .skin-dark-bar main input[type=number] { width: 100px; height: 30px; }
-.skin-dark-bar main textarea { width: 100%; font-family: Monaco, "Andale Mono", "Courier New", ui-monospace, monospace; }
+.skin-dark-bar main textarea { width: 420px; max-width: 100%; font-family: Monaco, "Andale Mono", "Courier New", ui-monospace, monospace; }
 .skin-dark-bar main input:focus,
 .skin-dark-bar main select:focus,
 .skin-dark-bar main textarea:focus {

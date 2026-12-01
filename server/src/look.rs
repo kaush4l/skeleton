@@ -23,20 +23,20 @@
 //! What a skin adds to the frame, all from wick's own data:
 //!
 //! - [`Glance`]: the small box at the top with the router's name, the time,
-//!   how long it has been switched on and the uplink's address. The name
-//!   and the time on are read fresh for each page (two small files, through
-//!   the System job's own way and its declared reads); the uplink's address
-//!   is the one its last look found (the Status page and the Uplink page
-//!   look), or "not read yet";
+//!   how long it has been switched on and the uplink's address, read fresh
+//!   for each page: two small files and two `ip -j` answers. Each read is
+//!   made as a job's active way that declared it (the machine refuses any
+//!   read a way did not declare), so the server names no job (CD3-11): it
+//!   asks for a read, and any way that may make it does;
 //! - [`help_column`]: each setting's help, beside the form instead of under
 //!   a "?" (the `blue-tabs` skin hides the "?" of the settings it lists);
 //! - the menu inside the top bar (`dark-bar`, [`Skin::menu_on_top`]), where
 //!   no section starts open: a section's list opens when it is chosen.
 
 use actix_web::{web, HttpResponse};
-use wick_core::{Action, Answer, Field, Level, Node};
+use wick_core::{Action, Allow, Answer, Field, Level, Look, Node};
 use wick_router::layout::Layout;
-use wick_router::programs::{hostname, proc};
+use wick_router::programs::{hostname, ip, proc};
 
 use crate::html::escape;
 use crate::lifecycle::Lifecycle;
@@ -118,38 +118,39 @@ pub struct Glance {
     pub time: String,
     /// How long the router has been switched on, in words, if read.
     pub up: Option<String>,
-    /// The uplink's address from its last look, or why there is none.
-    pub uplink: String,
+    /// The uplink's IPv4 address with its prefix (`192.0.2.7/24`): the
+    /// address on the interface the road to the internet leaves by.
+    pub uplink: Option<String>,
 }
 
-/// The job whose way may read the router's name and uptime.
-const SYSTEM: &str = "system";
-/// The job that knows the uplink's address.
-const UPLINK: &str = "uplink";
-/// The expert term the Uplink page names its address row with.
-const UPLINK_ADDRESS_TERM: &str = "IPv4 address";
-
-/// Read the glance. The name and the uptime are two small files read now,
-/// as the System job's active way (the machine refuses any read that way
-/// did not declare); the uplink's address comes from the Uplink job's last
-/// look, so drawing a frame never starts a look of its own.
+/// Read the glance now. Each read is made as the first job's active way
+/// that declared it; with no such way (or no answer) that line says
+/// "unknown". Nothing is changed, and no job's look is started.
 pub fn glance(life: &Lifecycle) -> Glance {
-    let way = life.concept(SYSTEM).and_then(|c| c.way());
-    let read = |look: &wick_core::Look| match &way {
-        Some(way) => match life.machine().look(way, look) {
+    let ways: Vec<wick_core::WayAbout> = life.concepts().iter().filter_map(|c| c.way()).collect();
+    let machine = life.machine();
+    let read = |allow: &Allow, look: &Look| -> Option<String> {
+        let way = ways.iter().find(|way| way.reads.contains(allow))?;
+        match machine.look(way, look) {
             Answer::Text(text) => Some(text),
             _ => None,
-        },
-        None => None,
+        }
     };
-    let name = read(&hostname::look()).and_then(|text| hostname::router_names(Some(&text)).into_iter().next());
-    let up = read(&proc::uptime()).as_deref().and_then(proc::parse_uptime).map(up_words);
-    let uplink = match life.concept(UPLINK) {
-        Some(concept) if life.looked_at(UPLINK) => reading(&concept.page(), UPLINK_ADDRESS_TERM).unwrap_or_else(|| "unknown".to_string()),
-        Some(_) => "not read yet".to_string(),
-        None => "no uplink job".to_string(),
-    };
+    let name = read(&hostname::READ, &hostname::look()).and_then(|text| hostname::router_names(Some(&text)).into_iter().next());
+    let up = read(&proc::READ_UPTIME, &proc::uptime()).as_deref().and_then(proc::parse_uptime).map(up_words);
+    let uplink = uplink_address(read(&ip::READ_ROUTES_V4, &ip::routes_v4()), read(&ip::READ_ADDRESSES, &ip::addresses()));
     Glance { name, time: time_now(), up, uplink }
+}
+
+/// The uplink's address from `ip -j -4 route` and `ip -j addr`: the first
+/// IPv4 address on the interface of the main table's default route (the
+/// same rule as A7).
+fn uplink_address(routes: Option<String>, addresses: Option<String>) -> Option<String> {
+    let routes = ip::parse_routes(&routes?, false).ok()?;
+    let interface = ip::default_route(&routes)?.dev.clone()?;
+    let interfaces = ip::parse_interfaces(&addresses?).ok()?;
+    let found = interfaces.into_iter().find(|i| i.ifname == interface)?;
+    found.addr_info.into_iter().find(|a| a.family == "inet").map(|a| format!("{}/{}", a.local, a.prefixlen))
 }
 
 /// "10:41 UTC", from this machine's clock.
@@ -169,29 +170,6 @@ pub fn up_words(seconds: u64) -> String {
     }
 }
 
-/// The value a job's page shows for an expert term: in its tables, the
-/// row whose second cell is that term ("what", "expert term", "now").
-fn reading(page: &Node<Action>, term: &str) -> Option<String> {
-    match page {
-        Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
-            children.iter().find_map(|child| reading(child, term))
-        }
-        Node::Table { rows, .. } => rows.iter().find_map(|row| match row.as_slice() {
-            [_, named, value, ..] if words(named).as_deref() == Some(term) => words(value),
-            _ => None,
-        }),
-        _ => None,
-    }
-}
-
-/// The words a cell shows, when it is plain words.
-fn words(node: &Node<Action>) -> Option<String> {
-    match node {
-        Node::Text { text, .. } | Node::Code { text } | Node::Badge { text, .. } => Some(text.clone()),
-        _ => None,
-    }
-}
-
 /// Draw the glance: a short list of what and how much.
 pub fn draw_glance(glance: &Glance, out: &mut String) {
     let unknown = "unknown".to_string();
@@ -199,7 +177,7 @@ pub fn draw_glance(glance: &Glance, out: &mut String) {
         ("Router name", glance.name.as_ref().unwrap_or(&unknown)),
         ("Time", &glance.time),
         ("Switched on for", glance.up.as_ref().unwrap_or(&unknown)),
-        ("Uplink address", &glance.uplink),
+        ("Uplink address", glance.uplink.as_ref().unwrap_or(&unknown)),
     ];
     out.push_str("<dl class=\"glance\" aria-label=\"This router now\">");
     for (index, (what, value)) in rows.iter().enumerate() {
@@ -258,7 +236,7 @@ fn has_anchor(node: &Node<Action>, anchor: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::{ColumnName, FieldKind};
+    use wick_core::FieldKind;
 
     /// The names a skin must never draw or carry: the products whose looks
     /// the skins follow, and the projects they come from.
@@ -379,20 +357,21 @@ mod tests {
     }
 
     #[test]
-    fn the_glance_reads_an_expert_terms_row_and_escapes_what_it_shows() {
-        let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
-        let rows = vec![
-            vec![Node::body("Connected"), Node::muted("link and address"), Node::body("yes")],
-            vec![Node::body("Address"), Node::muted("IPv4 address"), Node::body("192.0.2.7/24")],
-        ];
-        let page = Node::column(vec![Node::card(vec![Node::Table { columns, rows }])]);
-        assert_eq!(reading(&page, UPLINK_ADDRESS_TERM).as_deref(), Some("192.0.2.7/24"));
-        assert_eq!(reading(&page, "nothing like it"), None);
-        let glance = Glance { name: Some("<gw>".into()), time: "10:41 UTC".into(), up: None, uplink: "not read yet".into() };
+    fn the_uplink_address_is_the_one_on_the_default_routes_interface() {
+        let routes = r#"[{"dst":"default","gateway":"192.0.2.1","dev":"wan0","metric":600},{"dst":"default","gateway":"198.51.100.1","dev":"lte0","metric":700},{"dst":"10.77.0.0/24","dev":"br-wick"}]"#;
+        let addresses = r#"[{"ifname":"br-wick","addr_info":[{"family":"inet","local":"10.77.0.1","prefixlen":24}]},{"ifname":"wan0","addr_info":[{"family":"inet6","local":"fe80::1","prefixlen":64},{"family":"inet","local":"192.0.2.7","prefixlen":24}]}]"#;
+        assert_eq!(uplink_address(Some(routes.into()), Some(addresses.into())).as_deref(), Some("192.0.2.7/24"));
+        assert_eq!(uplink_address(Some("[]".into()), Some(addresses.into())), None, "no road to the internet");
+        assert_eq!(uplink_address(None, Some(addresses.into())), None);
+    }
+
+    #[test]
+    fn the_glance_escapes_what_it_shows_and_says_unknown_for_what_it_could_not_read() {
+        let glance = Glance { name: Some("<gw>".into()), time: "10:41 UTC".into(), up: None, uplink: None };
         let mut out = String::new();
         draw_glance(&glance, &mut out);
         assert!(out.contains("&lt;gw&gt;") && !out.contains("<gw>"), "{out}");
-        assert!(out.contains("<dd>unknown</dd>") && out.contains("not read yet"), "{out}");
+        assert_eq!(out.matches("<dd>unknown</dd>").count(), 2, "{out}");
     }
 
     #[test]
