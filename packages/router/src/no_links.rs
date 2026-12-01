@@ -120,9 +120,17 @@ pub fn read_without_links(path: &Path, limit: usize) -> Read {
     let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
     Read::Answer(match file.take(most).read_to_end(&mut bytes) {
         Ok(read) if read > limit => Answer::Failed(format!("{} is larger than wickd reads.", path.display())),
-        Ok(_) => Answer::Text(String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(_) => Answer::Text(text_from(bytes)),
         Err(e) => Answer::Failed(format!("Could not read {}: {e}.", path.display())),
     })
+}
+
+/// Bytes read from a file or a program, as text. UTF-8 (nearly every
+/// answer) keeps its buffer; only bytes that are not are mended, each into
+/// U+FFFD, in a new one (round-4 RQ-L1: `from_utf8_lossy(..).into_owned()`
+/// copied every answer a second time).
+pub fn text_from(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned())
 }
 
 /// Open a file to read, with the same refusals as [`read_without_links`],
@@ -167,13 +175,18 @@ pub fn open_without_links(path: &Path) -> Result<fs::File, Read> {
     Ok(file)
 }
 
+/// What a file being written is called beside its own name until it is
+/// whole (`job.json.wick-new`): wickd removes such leftovers at its start
+/// (`server/src/main.rs`, `HALF_WRITTEN`), so the name is said once, here.
+pub const HALF_WRITTEN: &str = ".wick-new";
+
 /// Write `content` to `path` with this mode, whole or not at all, never
 /// through a link someone else could have made. Missing folders are made.
 pub fn write_without_links(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
     let (folder, name) = folder_and_name(path)?;
     let held = HeldFolder::open(folder, true)?;
     let mut fresh_name = name.to_owned();
-    fresh_name.push(".wick-new");
+    fresh_name.push(HALF_WRITTEN);
     let fresh = held.path_of(&fresh_name);
     let _ = fs::remove_file(&fresh);
     let mut file = fs::OpenOptions::new()
@@ -325,6 +338,31 @@ fn opened_what_was_asked(_file: &fs::File, _path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RQ-L1: text that is UTF-8 already keeps the buffer it was read
+    /// into (no second copy); bytes that are not become U+FFFD.
+    /// A write half done when wickd stopped leaves `<name>` plus
+    /// [`HALF_WRITTEN`]; the next write of that file takes its place, and a
+    /// start removes such files by that one name (`server/src/main.rs`).
+    #[test]
+    fn a_half_written_file_has_the_named_suffix_and_the_next_write_replaces_it() {
+        let folder = folder("half-written");
+        let left = folder.join(format!("job.json{HALF_WRITTEN}"));
+        let _ = fs::write(&left, "{\"wa");
+        assert_eq!(write_without_links(&folder.join("job.json"), b"{}\n", 0o600), Ok(()));
+        assert!(!left.exists(), "the leftover is gone");
+        assert_eq!(fs::read_to_string(folder.join("job.json")).ok().as_deref(), Some("{}\n"));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn read_text_keeps_its_buffer_and_mends_only_bad_bytes() {
+        let bytes = b"Interface wlp3s0\n".to_vec();
+        let buffer = bytes.as_ptr();
+        let text = text_from(bytes);
+        assert_eq!(text.as_ptr(), buffer);
+        assert_eq!(text_from(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("wick-no-links-{name}-{}", std::process::id()));

@@ -102,7 +102,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `ping-uplink-router.txt` | `ping -n -c 1 -w 4 -- 192.168.8.1` (health checks): one reply from the uplink's next router, in iputils' form (a ping from the board was not recorded) |
 | `hostapd-cli-v.txt` | `hostapd_cli -v`, which wick asks (it prints to standard output and ends well; `hostapd -v` ends with an error code): the version recorded in `hostapd-v.txt`, as hostapd_cli prints it, since both come from one source package |
 | `iw-wlp3s0-scan-dump.txt` | `iw dev wlp3s0 scan dump` after a survey (`iw dev wlp3s0 scan ap-force` needs root and makes the access point leave its channel, so it was not run on the board): six networks, among them the hotel's from `nmcli-wifi-list.txt`, one hidden (a name of zero bytes), one on 2.4 GHz and one on a radar channel |
-| `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
+| `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (the simulated board does not answer with it; of units it remembers only the ones a plan started or stopped) |
 | `proc-net-nf-conntrack.txt` | `/proc/net/nf_conntrack` (usage, the connection list; root only): four entries in the kernel's own format (`ct_seq_show`), documentation addresses (RFC 5737, RFC 3849) and the board's home and uplink addresses; accounting (`packets=`, `bytes=`) on the first only |
 | `journalctl-dnsmasq-today.txt` | `journalctl -t dnsmasq --since today -o cat --no-pager -n <lines>` (blocklist, counting what it turned away): dnsmasq 2.90's `log-queries` lines for a few questions, two answered from the blocklist's hosts file, three from its wildcard names, one local name and one forwarded (documentation address, RFC 5737); counting is off on the board, so nothing was recorded |
 
@@ -126,6 +126,12 @@ Two answers come from `simulated.rs` itself, not from a file here:
 | `ls -1 -- <folder>` | the names of the files the simulated machine keeps in that folder (written by plans or tests), or `ls`'s "No such file or directory" failure when there are none |
 | `/proc/sys/net/netfilter/nf_conntrack_count` and `_max` | `4` and `262144` (the kernel's default limit on a board with this much memory), matching `proc-net-nf-conntrack.txt` (synthetic) |
 | `/etc/rsyslog.conf` | two lines: a synthetic note and Ubuntu's `$IncludeConfig /etc/rsyslog.d/*.conf`; rsyslog 8.2312 is installed on the board (recorded 2026-12-01), the file was not recorded |
+| `/etc/ssh/sshd_config` | two lines: a synthetic note and Ubuntu's `Include /etc/ssh/sshd_config.d/*.conf`; sshd listens on port 22 in `ss-tuanp.txt`, the file was not recorded (round-4 LN-5) |
+| `/etc/passwd` | a synthetic note, `root` and `ubuntu` (the first user of Ubuntu's images), so the lab can plan SSH keys; not the board's accounts |
+| `nft -j list ruleset` after a plan | the recorded ruleset with each table a plan loaded (`nft -f`) in place of any recorded one of its name: its chains with type, hook, priority and policy, its sets, each rule with its comment and no statements except the masquerade lines (round-4 UI-4) |
+| `systemctl show -p ActiveState --value <unit>` after a plan | `active` once a plan started, restarted or enabled it with `--now`, `inactive` once a plan stopped or disabled it with `--now`; otherwise the recorded answer |
+| `modinfo -F filename <module>` (the showcase only) | `/lib/modules/6.8.0-synthetic/kernel/net/sched/<module>.ko.zst` for the queue modules a stock Ubuntu 24.04 kernel ships (`sch_cake`, `sch_htb`, `sch_fq_codel`, `ifb`, `act_mirred`, `cls_matchall`); the kernel version is made up, `modinfo` was not recorded (round-4 LN-6) |
+| a file under `/etc/wick` | with `Simulated::with_settings`, the file of that name in wickd's settings folder on the laptop (read only; plans still write to memory) |
 
 ## Hand-written answers inside tests
 

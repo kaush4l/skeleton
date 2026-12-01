@@ -195,7 +195,9 @@ where port 853 is blocked.
 - **Name lookup now**: where the home network's name server answers, which
   servers it asks (the ones you chose, or what the router's resolver asks
   now), whether questions leave the router encrypted, whether rebinding
-  protection is on, how many names are remembered, and the local domain.
+  protection is on (before wick has written its file: "not yet: on with the
+  first plan", since it is on by default), how many names are remembered,
+  and the local domain.
   "Read from" says where these facts came from, and anything that could not
   be read is listed.
 - A note when protection is on and the router sends some domains to their
@@ -209,7 +211,8 @@ where port 853 is blocked.
   rebinding protection would drop the private addresses it answers with.
 - **Signatures (DNSSEC)** and **Every question to the router (forced DNS)**:
   what each switch does now, and what it cannot do.
-- "Not here": DNS over HTTPS (designed above), other records, a query log.
+- **Other records**: each record's name, its kind and its answer.
+- "Not here": DNS over HTTPS (designed above), a query log.
 - The settings form, what this way may read and change, and what was read.
 
 ## What this job measures
@@ -240,7 +243,10 @@ One server per line: its address, and its name if you like:
 Leave the list empty to use the servers of your internet connection. The
 DNS over TLS way needs the name of each (its certificate is checked against
 it). A loopback, group, broadcast or "any" address is refused, and so is the
-same address twice. Choosing a server is a trust decision: it sees every name
+same address twice. So is any address the router itself holds (its home
+address 10.77.0.1, the guest network's, the uplink's, the tunnel's, as
+`ip -j addr` lists them): dnsmasq would skip it or ask itself in a loop, and
+no internet name would resolve at home. Choosing a server is a trust decision: it sees every name
 anyone at home looks up. Expert note: upstream resolvers (dnsmasq `server=`,
 or resolved `DNS=`).
 
@@ -285,10 +291,38 @@ dnsmasq does not check signatures for such a domain (dnsmasq(8), `--server`:
 validation is off for a domain with its own server unless it has its own
 trust anchor). A whole top-level domain (`com`) is refused, except names
 under `internal`; so is the local domain, which the router answers itself,
-and the same domain twice. With rebinding protection on, private addresses
+an address the router holds, and the same domain twice. With rebinding protection on, private addresses
 in its answers are dropped unless the domain is also under "Domains allowed
 to point inside". Expert note: per-domain servers, split DNS (dnsmasq
 `server=/domain/address`).
+
+### Other records
+
+One per line, each about a name in the local domain:
+
+```
+cname nas.home.arpa printer.home.arpa
+mx home.arpa mail.home.arpa 10
+srv _ldap._tcp.home.arpa nas.home.arpa 389 0 5
+txt home.arpa the family network
+```
+
+- `cname`: the first name is another name for the second, which must be one
+  of the local names (dnsmasq answers a CNAME only for a name it holds). A
+  local name cannot also be another name, and a name has one CNAME.
+- `mx`: mail for the domain goes to that host, the lower preference first
+  (1 when left out, as dnsmasq does). The host may be outside the home.
+- `srv`: a service (`_name._tcp` or `_name._udp`, then the domain) runs on
+  that computer and door, with a priority and a weight (both 0 when left
+  out).
+- `txt`: a note on a name, up to 255 bytes, without quotes, backslashes,
+  commas or `#`.
+
+A record for a name outside the local domain is refused: it would hide the
+real one on the internet from everyone at home. Default: none. Expert note:
+CNAME (RFC 1034), MX (RFC 5321), SRV (RFC 2782), TXT (RFC 1035), written as
+dnsmasq's `cname=`, `mx-host=`, `srv-host=` and `txt-record=` lines in the
+drop-in.
 
 ### Check signatures (DNSSEC)
 
@@ -380,6 +414,11 @@ Default 32, range 1 to 1024.
 
 How many lines the list of servers for one domain may hold. Unit: lines.
 Default 16, range 1 to 256.
+
+### Most other records
+
+How many lines the list of other records (CNAME, MX, SRV, TXT) may hold.
+Unit: records. Default 64, range 1 to 1024.
 
 ## Exactly what Apply does on the board
 

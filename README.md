@@ -98,7 +98,7 @@ down, not an accident:
 ```sh
 rustup target add aarch64-unknown-linux-musl
 cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
-scp target/aarch64-unknown-linux-musl/release/wickd board:/usr/local/bin/wickd
+scp target/aarch64-unknown-linux-musl/release/wickd board:   # then wickd install, below
 ```
 
 ### Who runs as what
@@ -134,32 +134,48 @@ put back what the owner kept (`wick-apply-kept` and `wick-apply-kept-network`, b
   with no capabilities and a systemd sandbox. Everything that needs root it asks the
   helper for.
 
-Once, on the board:
+Once, on the board, with the binary copied anywhere (here, the home folder):
+`wickd install` puts it in place in one step (F-55, `server/src/install.rs`). Alone it
+looks at the machine and shows the plan, and changes nothing; `--apply`, as root, takes
+the steps:
 
 ```sh
-sudo groupadd --system wick
-sudo useradd --system --gid wick --home-dir /var/lib/wick --shell /usr/sbin/nologin wick
-sudo install -d -o wick -g wick -m 0700 /etc/wick /var/lib/wick
+sudo ./wickd install              # the plan: every step, already true or to do; nothing changes
+sudo ./wickd install --apply      # take the steps
 sudo -u wick wickd password --settings /etc/wick    # at least 15 characters; asked twice, not shown
+sudo systemctl restart wickd.service                # so wickd reads the password
 sudo -u wick wickd token --settings /etc/wick --name desk-agent   # optional: a named MCP token, shown once
 ```
 
-Then put the listen address in `/etc/wick/wickd.json` (it must stay `chmod 600` and
-belong to `wick`), and install the first guard and the units. The units give the
-helper's socket on the command line (`--helper /run/wick/helper.sock`), so nothing on
-the board depends on a key in `wickd.json`:
+The steps are the ones this section used to list by hand: the group and user `wick`;
+`/etc/wick` and `/var/lib/wick` (mode 0700, `wick`'s); the program copied to
+`/usr/local/bin/wickd`, the path every unit names (unless it already is that file);
+`/usr/lib/wick` with the two first-guard files, both checked with `nft -c -f` before the
+guard is enabled; NetworkManager's drop-in
+(`/etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf`); the five units in
+`/etc/systemd/system/`; `systemctl daemon-reload`, `enable` and `start` (the first guard,
+the helper, wickd). The units and the guard files are built into the binary from
+`server/systemd/`, and a test keeps them byte-equal. A step that is already true is said
+so and skipped, so running it again is safe; the first step that fails stops the run, and
+the words say what was done, what failed (in the program's own words) and what was not
+tried; run it again once mended and it goes on from there. **To upgrade**, run `sudo
+./wickd install --apply` with the newer binary: it writes only what changed and starts
+again only the helper and wickd (never a running first guard: it would load over the
+rules you kept; a changed guard file takes effect at the next boot). It never asks for,
+reads or prints the admin password or a token. Until the password is set nobody can log
+in; the pages answer on `http://127.0.0.1:8088/` (this machine only) until you put a
+`listen` address in `/etc/wick/wickd.json` (it must stay `chmod 600` and belong to
+`wick`). The units give the helper's socket on the command line (`--helper
+/run/wick/helper.sock`), so nothing on the board depends on a key in `wickd.json`.
 
-```sh
-sudo install -d -m 0755 /usr/lib/wick
-sudo install -m 0644 server/systemd/first-guard.nft server/systemd/first-guard-fallback.nft /usr/lib/wick/
-sudo nft -c -f /usr/lib/wick/first-guard-fallback.nft && sudo nft -c -f /usr/lib/wick/first-guard.nft   # both must pass before enabling
-sudo install -D -m 0644 server/systemd/NetworkManager.service.d/wick-first-guard.conf \
-    /etc/systemd/system/NetworkManager.service.d/wick-first-guard.conf
-sudo cp server/systemd/*.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable wick-first-guard.service wick-helper.service wick-apply-kept.service wick-apply-kept-network.service wickd.service
-sudo systemctl start wick-first-guard.service wick-helper.service wickd.service
-```
+**With no home bridge `br-wick`, install does not enable the first guard** (DOC-2): it
+puts its files in place but neither enables nor starts it, and leaves out
+NetworkManager's drop-in too (its `Wants=` would start the guard at every boot, enabled
+or not). The plan says so and gives the command that enables it later: `sudo wickd
+install --apply` once the home network is `br-wick`, or `sudo wickd install --apply
+--first-guard-anyway` if you reach the board over Tailscale or its console. Not on
+Linux with systemd (a Mac, a Linux without systemd), it says so in one sentence and
+changes nothing. Not yet tried on the board.
 
 **Read this before you start the first guard.** From that moment, and at every boot
 after, nothing new comes in from the uplink: **sshd stops answering on the uplink's
@@ -408,6 +424,7 @@ scripts/check.sh
 0. the compiler: `rustc` must be exactly the version the gates last passed with
    (`RUST_VERSION` in the script, 1.100.0); any other stops here and says how to get it
    0b. no tracked file holds a path under someone's home folder (it names their account)
+   0c. no tracked file still holds the markers of a merge conflict
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings` (the workspace also forbids
    `unsafe` code and denies `unwrap` and `expect`)

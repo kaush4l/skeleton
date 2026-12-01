@@ -111,13 +111,14 @@ What the chosen build is made of (all measured in source [S4] unless marked):
 | CPU at idle | **to measure** (W4) | **to measure** (W4) | |
 | "Apply" to working | Each page's apply handler restarts services. Call sites in `rc/services.c`: Basic Setup (`handle_index`) 20 starts, 20 stops, 10 restarts; Wireless (`handle_wireless`) 20, 19, 8; DHCP (`handle_dhcpd`) 2 restarts. Some sit behind build flags. Seconds: **to measure** (W2, W3) | Plan, apply, keep. A Wi-Fi name change is one file write and one `systemctl restart hostapd@wlp3s0.service`. A fixed address, the first time on the board's way (NetworkManager's shared mode), is 4 file writes, 1 removal, `nmcli connection up wick-lan` and a hostapd restart, so the first change of that kind also restarts the home network; later ones are only a file dnsmasq re-reads. Then a keep window of 90 s (30 to 600) before an automatic undo. Seconds: **to measure** (W2, W3) | DD-WRT: measured (counted in source [S4]). wick: measured today, plans from MCP `propose` on the simulated machine; keep window from `core/src/keep.rs` |
 | Programs started | `eval()` call sites: `firewall.c` 168, `network.c` 144, `qos.c` 173, `mac80211.c` 74 (559 in these four files). The firewall itself is one `iptables-restore`. Each `eval()` is a fork and a blocking wait | 31 programs declared in the ways, plus `apt-get` (started by `systemd-run`) and wickd itself (`nmcli`, `nft` and `systemctl` have the most allowances, about 30 to 45 each when counted; the exact list is each way's declaration, `Allow::Program`, and section 5). Every look and command is one program start, through the root helper on the board | DD-WRT: measured (counted in source; call sites, not starts per apply). wick: measured (counted in `Allow::Program` declarations in the source, tests included) |
-| Cost of one program start | fork + exec + blocking `waitpid` (no polling) [S4] | Measured on this Mac (section 5): a plain start of `/usr/bin/true` costs **1.0 to 2.1 ms** (median); the same through wick's own wait loop costs **12.8 ms**, because `wait_within` in `packages/router/src/linux.rs` checks every 10 ms | measured today, Mac. On the board: estimated below |
+| Cost of one program start | fork + exec + blocking `waitpid` (no polling) [S4] | Measured on this Mac (section 5): a plain start of `/usr/bin/true` costs **1.0 to 2.1 ms** (median); the same through wick's own wait loop cost **12.8 ms** when this was measured, because `wait_within` in `packages/router/src/linux.rs` checked every 10 ms. Fixed since (PC-1, `0eba93c`): the wait now ends when the program closes its output, and the same start costs **2.0 ms** | measured today, Mac. On the board: estimated below |
 
 **Estimated, the board's first start.** The first start asks 359 looks. Every look that runs a
 program pays wick's 10 ms check at least once (the program has rarely finished at the first
 check, which comes at once). So up to about 3.6 s of the board's 5.9 s first start may be
 waiting on that check, not on the programs (359 × 10 ms; some looks are files, which do not
-pay it). This is an estimate; W1 measures it.
+pay it). This is an estimate; W1 measures it. It describes wick before PC-1 (`0eba93c`), which
+took the fixed check out; the board's first start has not been measured since.
 
 ---
 
@@ -329,8 +330,14 @@ doubling up to 10 ms. Medians: `true` 2.1 ms with it against 13.0 ms with wick's
 loop 12.8 ms) but showed the growing sleep's weakness: a program that ends just after a wake
 waits for the next, longer sleep (`ifconfig -a` 10.5 ms with it, 6.6 ms with the waiter). So:
 
-1. **Today the biggest cost is the flow, not the program**: about 10 ms of every program wick
-   runs is the fixed poll in `wait_within`. A waiter thread that blocks in `wait()` while the
+**Fixed since (PC-1, `0eba93c`).** `wait_within` no longer sleeps a fixed 10 ms: the readers
+tell it when the program has closed its output, and only a program that closes its output and
+runs on is checked at a growing pause (0.5 ms doubling to 10 ms). Measured by the builder on
+this Mac (release build, 300 runs): `true` 2.0 ms (median) where it was 12.8 ms, `ifconfig -a`
+4.2 ms where it was 12.8 ms. The two points below are what was found before that fix.
+
+1. **When this was measured the biggest cost was the flow, not the program**: about 10 ms of
+   every program wick ran was the fixed poll in `wait_within`. A waiter thread that blocks in `wait()` while the
    caller waits on a channel with the time limit (keeping the pid for the kill) removes it
    exactly, in safe Rust with no new crate; a growing sleep is a smaller change that removes
    most of it. This is the first thing to do (proposed in the record; `linux.rs` is not this
