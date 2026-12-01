@@ -14,9 +14,15 @@
 //! loaded with `nft -f` and dropped with `nft destroy table`, which the next
 //! `nft -j list ruleset` shows beside the recorded ones; and units started
 //! or stopped with `systemctl`, which `systemctl show -p ActiveState`
-//! answers next. [`WHAT_IT_PRETENDS`] says, in one sentence for the pages,
-//! what it still does not do. The pages say "simulated" so nobody mistakes
-//! it for the board.
+//! answers next. Since round-5 UI-21 it also keeps what a command writes
+//! to its `--output` file (a stand-in download, a sealed backup it can open
+//! again: `simulated/outputs.rs`), runs wickd's own job commands on the files it keeps,
+//! remembers the NetworkManager profiles plans change, add or remove, with
+//! the bridges and shared-mode tables they make (`simulated/network_manager.rs`), and
+//! the extra Wi-Fi names hostapd puts on the air (`simulated/access_points.rs`).
+//! [`WHAT_IT_PRETENDS`] says, in a few sentences for the pages, what it
+//! pretends and what it still does not do. The pages say "simulated" so
+//! nobody mistakes it for the board.
 //!
 //! Given wickd's settings folder ([`Simulated::with_settings`]), a look at
 //! a file under `/etc/wick` reads that folder on the laptop, and listing
@@ -45,11 +51,24 @@ use serde_json::{json, Value};
 use wick_core::{Answer, Command, Look, Thing, WayAbout};
 
 use crate::machine::{admit_command, admit_look, bytes_from_kib, Machine, ANSWER_LIMIT, SETTINGS_FOLDER};
-use crate::programs::{curl, nft, nmcli};
+use crate::programs::{curl, nft, nmcli, stat, wickd};
+use crate::registry::{run_job_command_on, JobFiles};
+
+mod access_points;
+mod network_manager;
+mod outputs;
+
+use network_manager::NetworkManager;
+use outputs::Sealed;
 
 /// What the simulated machine still only pretends, for the pages beside
 /// the "simulated machine" badge.
-pub const WHAT_IT_PRETENDS: &str = "The simulated machine remembers the files plans write, the firewall tables they load (their chains, and each rule by its comment, with no counters) and the services they start or stop. Everything else answers as recorded on the board: an address, a route, a NetworkManager profile or a Wi-Fi setting a plan changes reads back as it was.";
+pub const WHAT_IT_PRETENDS: &str = "The simulated machine remembers the files plans write, the firewall tables they load (their chains, and each rule by its comment, with no counters), the services they start or stop and the NetworkManager profiles they change, add or remove (with a new bridge's address). It fetches and seals nothing: a download is a stand-in of three documentation names, and a sealed backup opens only here. Everything else answers as recorded on the board: a route, a Wi-Fi setting or an address set any other way reads back as it was.";
+
+/// The board's clock when the recordings were made (the time in
+/// timedatectl.txt), as `date -u` prints it. Synthetic. A file a plan
+/// writes on the simulated machine was written at this time (`stat`).
+const LAB_CLOCK: &str = "2026-12-01T00:35:58Z";
 
 /// The recorded outputs, by the exact command that printed them.
 const RECORDED: &[(&[&str], &str)] = &[
@@ -127,12 +146,6 @@ const RECORDED: &[(&[&str], &str)] = &[
         ],
         include_str!("../fixtures/board/curl-generate-204.txt"),
     ),
-    // Synthetic: the board's clock when the recordings were made (the time
-    // in timedatectl.txt), as `date -u` prints it.
-    (&["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"], "2026-12-01T00:35:58Z\n"),
-    // Synthetic: the blocklist's summary on a board with no list
-    // downloaded and nothing built (`wickd blocklist-summary`, round-4 S-1).
-    (&["/usr/local/bin/wickd", "blocklist-summary"], "built exact none\nbuilt exact6 none\nbuilt wildcard none\nkept 0\n"),
     (&["apt", "list", "--upgradable"], include_str!("../fixtures/board/apt-list-upgradable.txt")),
     (
         &["systemctl", "show", "-p", "ActiveState", "--value", "unattended-upgrades.service"],
@@ -243,6 +256,12 @@ pub struct Simulated {
     /// Units a plan started or stopped, with the state systemd would
     /// report now (`active`, `inactive`).
     units: Mutex<BTreeMap<String, &'static str>>,
+    /// The NetworkManager profiles plans changed, added or removed.
+    network: Mutex<NetworkManager>,
+    /// The backups `gpg` sealed, by file, so one can be opened again.
+    sealed: Mutex<BTreeMap<String, Sealed>>,
+    /// The extra Wi-Fi names hostapd put on the air, by radio.
+    access_points: Mutex<BTreeMap<String, Vec<access_points::Bss>>>,
     ran: Mutex<Vec<Command>>,
     fail_when: Mutex<Vec<String>>,
     missing: Vec<Thing>,
@@ -265,6 +284,9 @@ impl Simulated {
             files: Mutex::new(files),
             tables: Mutex::new(BTreeMap::new()),
             units: Mutex::new(BTreeMap::new()),
+            network: Mutex::new(NetworkManager::default()),
+            sealed: Mutex::new(BTreeMap::new()),
+            access_points: Mutex::new(BTreeMap::new()),
             ran: Mutex::new(Vec::new()),
             fail_when: Mutex::new(Vec::new()),
             missing: Vec::new(),
@@ -365,11 +387,6 @@ impl Simulated {
             ("modinfo", ["-F", "filename", module]) if SHOWCASE_MODULES.contains(module) => {
                 Some(format!("{SHOWCASE_MODULE_FOLDER}/{module}.ko.zst\n"))
             }
-            // The blocklist's summary when lists of the owner's own are
-            // named: none downloaded on the showcase board (round-4 F-31).
-            ("/usr/local/bin/wickd", ["blocklist-summary", ..]) => {
-                Some("built exact none\nbuilt exact6 none\nbuilt wildcard none\nkept 0\n".into())
-            }
             _ => None,
         }
     }
@@ -412,23 +429,51 @@ impl Simulated {
     fn ruleset(&self) -> String {
         let recorded = include_str!("../fixtures/board/nft-ruleset.json");
         let tables = lock(&self.tables);
-        if tables.is_empty() {
+        let network = lock(&self.network);
+        let gone: Vec<String> = network.no_longer_shared(&|name| self.interface_of(name)).iter().map(|i| shared_table(i)).collect();
+        if tables.is_empty() && gone.is_empty() && network.shared_tables(&[]).is_empty() {
             return recorded.to_string();
         }
         let Ok(mut root) = serde_json::from_str::<Value>(recorded) else { return recorded.to_string() };
         let Some(Value::Array(items)) = root.get_mut("nftables") else { return recorded.to_string() };
-        items.retain(|item| !tables.keys().any(|name| belongs_to(item, name)));
+        let shared = |item: &Value, name: &str| belongs_to_family(item, SHARED_FAMILY, name);
+        let template: Vec<Value> = items.iter().filter(|item| shared(item, &shared_table(nmcli::HOME_BRIDGE))).cloned().collect();
+        items.retain(|item| !tables.keys().any(|name| belongs_to(item, name)) && !gone.iter().any(|name| shared(item, name)));
+        items.extend(network.shared_tables(&template));
         for (name, text) in tables.iter() {
             items.extend(table_as_json(name, text));
         }
         root.to_string()
     }
 
-    /// Remember what a command does to the tables and units this board
-    /// keeps (UI-4). Files are kept by [`Machine::run`] itself.
-    fn remember(&self, program: &str, args: &[String]) {
+    /// A recorded NetworkManager profile, by name, from the recorded list.
+    fn recorded_profile(name: &str) -> Option<nmcli::Profile> {
+        nmcli::parse_list(include_str!("../fixtures/board/nmcli-connections-files.txt")).into_iter().find(|p| p.name == name)
+    }
+
+    /// The interface a recorded NetworkManager profile is active on.
+    fn interface_of(&self, profile: &str) -> Option<String> {
+        Simulated::recorded_profile(profile)?.device
+    }
+
+    /// Remember what a command does to what this board keeps (UI-4,
+    /// UI-21): tables, units, NetworkManager profiles, the file a command
+    /// writes and what wickd's own job commands write. Files a plan writes
+    /// itself are kept by [`Machine::run`]. An `Err` is the program's own
+    /// failure.
+    fn remember(&self, program: &str, args: &[String]) -> Result<(), String> {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         match (program, words.as_slice()) {
+            ("curl", _) => {
+                lock(&self.files).extend(outputs::download(&words));
+            }
+            ("gpg", _) => outputs::gpg(&words, &mut lock(&self.files), &mut lock(&self.sealed))?,
+            ("nmcli", _) => {
+                lock(&self.network).run(&words)?;
+            }
+            (wickd::PATH, _) => {
+                run_job_command_on(args, &Kept(&self.files)).transpose()?;
+            }
             ("nft", ["-f", path]) => {
                 let text = lock(&self.files).get(*path).cloned().unwrap_or_default();
                 lock(&self.tables).extend(tables_in(&text));
@@ -441,21 +486,105 @@ impl Simulated {
                 let state = match (*verb, rest.contains(&"--now")) {
                     ("start" | "restart" | "reload", _) | ("enable", true) => "active",
                     ("stop", _) | ("disable", true) => "inactive",
-                    _ => return,
+                    _ => return Ok(()),
                 };
-                lock(&self.units).extend(units.map(|unit| (unit.to_string(), state)));
+                for unit in units {
+                    self.on_the_air(unit, state == "active");
+                    lock(&self.units).insert(unit.to_string(), state);
+                }
             }
             _ => {}
         }
+        Ok(())
     }
 
-    /// `systemctl show -p ActiveState --value <unit>` for a unit a plan
-    /// started or stopped.
-    fn unit_state(&self, program: &str, args: &[String]) -> Option<String> {
-        let words: Vec<&str> = args.iter().map(String::as_str).collect();
-        let ("systemctl", ["show", "-p", "ActiveState", "--value", unit]) = (program, words.as_slice()) else { return None };
-        lock(&self.units).get(*unit).map(|state| format!("{state}\n"))
+    /// hostapd's extra Wi-Fi names come on the air from its file when its
+    /// unit starts, and go when it stops.
+    fn on_the_air(&self, unit: &str, started: bool) {
+        let Some(radio) = unit.strip_prefix("hostapd@").and_then(|rest| rest.strip_suffix(".service")) else { return };
+        let file = lock(&self.files).get(&format!("/etc/hostapd/{radio}.conf")).cloned().unwrap_or_default();
+        let names = if started { access_points::in_file(&file) } else { Vec::new() };
+        lock(&self.access_points).insert(radio.to_string(), names);
     }
+
+    /// Every extra Wi-Fi name on the air now.
+    fn extra_names(&self) -> Vec<access_points::Bss> {
+        lock(&self.access_points).values().flatten().cloned().collect()
+    }
+
+    /// The answer to a look at what this board keeps, read back as plans
+    /// left it (UI-4, UI-21): a unit's state, a file's time, wickd's own
+    /// job commands on the files kept here, a NetworkManager profile or
+    /// list, the interfaces with the bridges plans added, and the clock.
+    /// `None`: the board answers as recorded.
+    fn kept_answer(&self, program: &str, args: &[String]) -> Option<Answer> {
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        let text = match (program, words.as_slice()) {
+            ("systemctl", ["show", "-p", "ActiveState", "--value", unit]) => format!("{}\n", lock(&self.units).get(*unit)?),
+            ("stat", ["--format=%Y", path]) if lock(&self.files).contains_key(*path) => {
+                format!("{}\n", stat::seconds_since_1970(LAB_CLOCK)?)
+            }
+            ("date", ["-u", "+%Y-%m-%dT%H:%M:%SZ"]) => format!("{LAB_CLOCK}\n"),
+            (wickd::PATH, _) => {
+                return run_job_command_on(args, &Kept(&self.files)).map(|done| done.map_or_else(Answer::Failed, Answer::Text))
+            }
+            ("nmcli", _) => return self.profiles_answer(program, args),
+            ("ip", ["-j", "addr" | "link"]) => {
+                let recorded = Simulated::recorded(program, args)?;
+                let network = lock(&self.network);
+                let gone = network.deleted_interfaces(&|name| self.interface_of(name));
+                let with_addresses = words[1] == "addr";
+                let interfaces = network.interfaces(recorded, with_addresses, &|interface| gone.iter().any(|g| g == interface));
+                access_points::with_interfaces(&interfaces, &self.extra_names(), with_addresses)
+            }
+            ("iw", ["dev"]) => access_points::iw_devices(Simulated::recorded(program, args)?, &self.extra_names()),
+            _ => return None,
+        };
+        Some(Answer::Text(text))
+    }
+
+    /// nmcli's answer for the profiles and devices, with what plans changed.
+    fn profiles_answer(&self, program: &str, args: &[String]) -> Option<Answer> {
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        let network = lock(&self.network);
+        let recorded = Simulated::recorded(program, args);
+        match words.as_slice() {
+            ["-t", "-f", nmcli::LIST_FIELDS, "connection", "show"] => Some(Answer::Text(network.list(recorded?))),
+            ["-t", "-f", nmcli::DEVICE_LIST_FIELDS, "device"] => Some(Answer::Text(network.devices(recorded?))),
+            ["-t", "-f", fields, "connection", "show", name] if network.touched(name) => {
+                Some(network.show(fields, name, recorded)?.map_or_else(Answer::Failed, Answer::Text))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The files this board keeps, as a job's own command reads and writes
+/// them (`wickd blocklist-build`): the same memory plans write into.
+struct Kept<'a>(&'a Mutex<BTreeMap<String, String>>);
+
+impl JobFiles for Kept<'_> {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        Ok(lock(self.0).get(path).cloned())
+    }
+
+    fn write(&self, path: &str, text: &str) -> Result<(), String> {
+        lock(self.0).insert(path.to_string(), text.to_string());
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> Result<(), String> {
+        lock(self.0).remove(path);
+        Ok(())
+    }
+}
+
+/// The family of NetworkManager's shared-mode tables.
+const SHARED_FAMILY: &str = "ip";
+
+/// NetworkManager's shared-mode table for one interface.
+fn shared_table(interface: &str) -> String {
+    format!("nm-shared-{interface}")
 }
 
 /// The plain files in a folder on the laptop, by name.
@@ -473,10 +602,14 @@ fn files_in(folder: &Path) -> Vec<String> {
 /// Is this item of the ruleset (a table, chain, rule or set) part of wick's
 /// table with this name?
 fn belongs_to(item: &Value, name: &str) -> bool {
+    belongs_to_family(item, nft::FAMILY, name)
+}
+
+/// [`belongs_to`] for a table of any family (NetworkManager's are `ip`).
+fn belongs_to_family(item: &Value, family: &str, name: &str) -> bool {
     item.as_object().and_then(|object| object.values().next()).is_some_and(|inner| {
         let field = |key: &str| inner.get(key).and_then(Value::as_str);
-        field("family") == Some(nft::FAMILY)
-            && (field("table") == Some(name) || (item.get("table").is_some() && field("name") == Some(name)))
+        field("family") == Some(family) && (field("table") == Some(name) || (item.get("table").is_some() && field("name") == Some(name)))
     })
 }
 
@@ -574,23 +707,34 @@ fn priority_number(word: &str) -> i64 {
     }
 }
 
-/// The statements of a masquerade line, the only kind the pages read back
-/// from the running rules (address sharing, and the home network's "who
-/// shares this network"): `meta nfproto`, `iifname`, `oifname`, `ip saddr`
-/// and `ip daddr` matches, then `masquerade`. Any other line, or a word
-/// this does not know, gives no statements.
+/// The statements of a simple line, as `nft -j` lists them: matches on
+/// `meta <key>`, `iifname`, `oifname`, `ip`/`ip6 saddr`/`daddr`, a
+/// protocol's `dport` or `sport` (`tcp`, `udp`, `th`), `icmp`/`icmpv6
+/// type` and `ct state`, then one verdict (`accept`, `drop`, `return`,
+/// `masquerade`, `reject` with its reason, `jump` or `goto` a chain). The
+/// pages read the masquerade lines and the interfaces each table names
+/// (UI-21: the gatekeeper's guest zone) back from these. A line with a word
+/// this does not know gives no statements, which the drift check does not
+/// judge.
 fn statements_of(line: &str) -> Value {
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.last() != Some(&"masquerade") {
-        return json!([]);
-    }
     let mut statements = Vec::new();
     let mut at = 0;
-    while at + 1 < words.len() {
-        let (left, step) = match (words[at], words[at + 1]) {
+    while at < words.len() {
+        if let Some(verdict) = verdict_of(&words[at..]) {
+            statements.push(verdict);
+            return Value::Array(statements);
+        }
+        let Some(&next) = words.get(at + 1) else { return json!([]) };
+        let (left, step) = match (words[at], next) {
             ("meta", key) => (json!({"meta": {"key": key}}), 2),
             (key @ ("iifname" | "oifname"), _) => (json!({"meta": {"key": key}}), 1),
             (protocol @ ("ip" | "ip6"), field @ ("saddr" | "daddr")) => (json!({"payload": {"protocol": protocol, "field": field}}), 2),
+            (protocol @ ("tcp" | "udp" | "th"), field @ ("dport" | "sport")) => {
+                (json!({"payload": {"protocol": protocol, "field": field}}), 2)
+            }
+            (protocol @ ("icmp" | "icmpv6"), "type") => (json!({"payload": {"protocol": protocol, "field": "type"}}), 2),
+            ("ct", "state") => (json!({"ct": {"key": "state"}}), 2),
             _ => return json!([]),
         };
         at += step;
@@ -604,8 +748,19 @@ fn statements_of(line: &str) -> Value {
         at += used;
         statements.push(json!({"match": {"op": op, "left": left, "right": right}}));
     }
-    statements.push(json!({"masquerade": null}));
-    Value::Array(statements)
+    json!([])
+}
+
+/// The verdict that ends a line, if `words` are one: the whole rest of it.
+fn verdict_of(words: &[&str]) -> Option<Value> {
+    Some(match words {
+        [word @ ("accept" | "drop" | "return" | "masquerade")] => json!({ *word: null }),
+        ["reject"] => json!({"reject": null}),
+        ["reject", "with", "tcp", "reset"] => json!({"reject": {"type": "tcp reset"}}),
+        ["reject", "with", kind, reason] => json!({"reject": {"type": kind, "expr": reason}}),
+        [word @ ("jump" | "goto"), chain] => json!({ *word: {"target": chain} }),
+        _ => return None,
+    })
 }
 
 /// One value of a match and how many words it took: a quoted name, a set
@@ -621,6 +776,9 @@ fn value_at(words: &[&str]) -> Option<(Value, usize)> {
 }
 
 fn one_value(word: &str) -> Value {
+    if let Ok(number) = word.parse::<u64>() {
+        return json!(number);
+    }
     let word = word.trim_matches('"');
     match word.split_once('/') {
         Some((addr, len)) => match len.parse::<u8>() {
@@ -642,17 +800,12 @@ impl Machine for Simulated {
         }
         match look {
             Look::Command { .. } if *look == nft::ruleset() => Answer::Text(self.ruleset()),
-            Look::Command { program, args } => {
-                match (self.listing(program, args), self.unit_state(program, args), Simulated::recorded(program, args)) {
-                    (Some(listed), _, _) => listed,
-                    (None, Some(state), _) => Answer::Text(state),
-                    (None, None, Some(text)) => Answer::Text(text.to_string()),
-                    (None, None, None) => match self.tool_answer(program, args) {
-                        Some(text) => Answer::Text(text),
-                        None => Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown())),
-                    },
-                }
-            }
+            Look::Command { program, args } => self
+                .listing(program, args)
+                .or_else(|| self.kept_answer(program, args))
+                .or_else(|| Simulated::recorded(program, args).map(|text| Answer::Text(text.to_string())))
+                .or_else(|| self.tool_answer(program, args).map(Answer::Text))
+                .unwrap_or_else(|| Answer::Failed(format!("The simulated board has no recording of `{}`.", look.shown()))),
             Look::File { path } => self.file_answer(path),
             Look::Probe(probe) => crate::probe::simulated(probe),
         }
@@ -666,7 +819,7 @@ impl Machine for Simulated {
             return Err(format!("`{}` failed (the test asked the simulated board to fail it).", command.short()));
         }
         match command {
-            Command::Run { program, args, .. } => self.remember(program, args),
+            Command::Run { program, args, .. } => self.remember(program, args)?,
             Command::WriteFile { path, content, .. } => {
                 lock(&self.files).insert(path.clone(), content.clone());
             }
@@ -950,5 +1103,73 @@ mod tests {
         let answers = tools.look(&mut |way, look| board.look(way, look));
         assert!(answers.iter().any(|(look, answer)| look.shown().starts_with("ping -n -c") && matches!(answer, Answer::Text(_))));
         assert!(tools.page().labels().iter().any(|l| l.contains("9.9.9.9")));
+    }
+
+    /// UI-21, ad block: the fetch's download is remembered, so the second
+    /// plan builds the blocked names from it, and after Keep the page says
+    /// the shield is on.
+    #[test]
+    fn on_the_showcase_ad_block_fetches_then_blocks() {
+        let board = Simulated::showcase();
+        kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
+        let again = held(&board, crate::jobs::blocklist::concept());
+        assert!(!page_words(&again).contains("not fetched yet"), "{}", page_words(&again));
+        let shield = kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
+        let built = board.file(crate::jobs::blocklist::build::HOSTS_FILE).unwrap_or_default();
+        assert!(built.contains("ads.example.com"), "{built}");
+        let words = page_words(&shield);
+        assert!(words.contains("| on |") && !words.contains("not in use yet"), "{words}");
+    }
+
+    /// UI-21, backup: the sealed copy gpg writes is remembered, so the
+    /// list has it, and it opens with its passphrase only.
+    #[test]
+    fn on_the_showcase_a_backup_made_is_listed_and_opens() {
+        let folder = std::env::temp_dir().join(format!("wick-simulated-backup-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let _ = std::fs::write(folder.join("system.json"), "{}\n");
+        let board = Simulated::showcase().with_settings(&folder);
+        let phrase = "a long enough passphrase for a test";
+        let typed = [("task", "save"), ("name", "first"), ("passphrase", phrase), ("passphrase_again", phrase)];
+        kept(&board, crate::jobs::backup::concept(), &typed);
+        let words = page_words(&held(&board, crate::jobs::backup::concept()));
+        let typed = [("task", "open"), ("name", "first"), ("passphrase", phrase), ("passphrase_again", phrase)];
+        kept(&board, crate::jobs::backup::concept(), &typed);
+        let opened = board.file(crate::jobs::backup::OPENED);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(words.contains("(1 of at most 10)"), "{words}");
+        assert!(opened.is_some_and(|copy| copy.contains("wick-backup")), "the copy opens");
+    }
+
+    /// UI-21, a door: once the home network leaves NetworkManager's shared
+    /// mode (steps 1 to 3 kept), NetworkManager's table is gone and a door
+    /// to a fixed address is planned and kept.
+    #[test]
+    fn on_the_showcase_a_door_opens_after_the_three_shared_mode_steps() {
+        let board = Simulated::showcase();
+        let pool = [("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("lease_seconds", "7200")];
+        kept(&board, crate::jobs::address_pool::concept(), &pool);
+        kept(&board, crate::jobs::address_sharing::concept(), &[("way", "wick-table"), ("share", "on"), ("networks", "br-wick")]);
+        kept(&board, crate::jobs::home_network::concept(), &[("way", "nm-routed")]);
+        let home = held(&board, crate::jobs::home_network::concept());
+        assert_eq!(home.way().map(|w| w.id), Some("nm-routed"), "{}", page_words(&home));
+        let doors = kept(&board, crate::jobs::door_forwarding::concept(), &[("doors", "game tcp 25565 10.77.0.150")]);
+        assert!(page_words(&doors).contains("game"), "{}", page_words(&doors));
+    }
+
+    /// UI-21, the guest network: the bridge a plan adds is there with its
+    /// address and NetworkManager's shared table, so the guest page has
+    /// every part and the guest Wi-Fi is planned and kept.
+    #[test]
+    fn on_the_showcase_the_guest_network_can_be_made_to_the_end() {
+        let board = Simulated::showcase();
+        kept(&board, crate::jobs::guest_network::concept(), &[("on", "on")]);
+        kept(&board, crate::jobs::home_network::concept(), &[("networks", "guest 10.78.0.1/24")]);
+        kept(&board, crate::jobs::gatekeeper::concept(), &[("on", "on"), ("guest", "br-guest")]);
+        let wifi = [("guest_on", "on"), ("guest_name", "wick-guest"), ("guest_password", "a long guest password")];
+        kept(&board, crate::jobs::wireless_network::concept(), &wifi);
+        let words = page_words(&held(&board, crate::jobs::guest_network::concept()));
+        assert_eq!(words.matches("| there |").count(), 5, "every part is there: {words}");
+        assert!(words.contains("10.78.0.1/24"), "{words}");
     }
 }
