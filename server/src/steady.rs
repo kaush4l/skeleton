@@ -3,7 +3,7 @@
 //! In plain words: wickd's pages and its agents' door (MCP) must keep
 //! answering when many ask at once, when someone asks very slowly or sends
 //! far too much, and when a page has a bug. This file is the outermost layer
-//! around every request ([`steady`]), and it does five things:
+//! around every request ([`steady`]), and it does these things:
 //!
 //! 1. **Too big a head.** An address longer than `header_limit_kib` is
 //!    refused (414); a request with more header lines than
@@ -45,6 +45,12 @@
 //!    ready has its connection closed and counted ([`Connection`]). So a
 //!    client that stops reading holds one answer, for a bounded time, and a
 //!    crowd of them cannot keep every connection.
+//! 7. **A body never read.** A request that sent a body the guard did not
+//!    read to its end (refused before it, or a chunked body that never
+//!    ends) has its connection shut `disconnect_timeout_seconds` after its
+//!    answer was handed over (`Connection: close`, then [`Sent`] shuts it):
+//!    the web server would otherwise wait for the rest of that body for
+//!    good, and eight such one-line requests filled every place (BB-13).
 //!
 //! The other limits (connections at once and per address, keep-alive, the
 //! time to send a request's head and body, the largest body, agent calls
@@ -78,12 +84,12 @@ use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
-use actix_web::{web, Error, HttpResponse, ResponseError};
+use actix_web::{web, Error, HttpMessage, HttpResponse, ResponseError};
 use wick_core::{Action, ColumnName, History, Metric, Node, Parameter, Reading, Status, Summary, Tuning};
 use wick_router::journal::{Journal, NO_PLAN};
 use wick_router::machine::bytes_from_kib;
 
-use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
+use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, DISCONNECT_TIMEOUT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
 use crate::guard::Asker;
 use crate::Wick;
 
@@ -201,6 +207,10 @@ pub struct Steady {
     pub body_most: usize,
     /// How long an answer may wait to be taken (`answer_send_seconds`).
     pub answer_send: Duration,
+    /// How long after an answer a connection whose request body was not
+    /// read is shut (`disconnect_timeout_seconds`): time for the answer to
+    /// leave (BB-13).
+    pub goodbye: Duration,
     /// How many answer times each kind keeps (`answer_times_kept`).
     pub kept: usize,
     /// Each kind's newest answer times, in microseconds.
@@ -239,6 +249,7 @@ impl Steady {
             answer_time: Duration::from_secs(tuning.get(&ANSWER_TIME).unsigned_abs()),
             body_most: bytes_from_kib(tuning.get(&REQUEST_LIMIT)),
             answer_send: Duration::from_secs(tuning.get(&ANSWER_SEND).unsigned_abs()),
+            goodbye: Duration::from_secs(tuning.get(&DISCONNECT_TIMEOUT).unsigned_abs()),
             kept,
             times: Mutex::new(KINDS.iter().map(|_| History::new(kept)).collect()),
             counts: Default::default(),
@@ -581,6 +592,7 @@ pub async fn steady(
     }
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
     let asker = Asker::of(req.path());
+    let sends_a_body = sends_a_body(req.headers());
     let answer = match wick.steady.head_problem(&req) {
         // Refused before anything else ran: an ordinary answer.
         Some(refused) => Ok(req.into_response(refused.answer_to(asker)).map_into_right_body()),
@@ -605,9 +617,20 @@ pub async fn steady(
             }
         }
     };
-    let answer = match (answer, asset) {
+    let mut answer = match (answer, asset) {
         (Ok(response), Some(asked)) if response.status() == StatusCode::OK => Ok(cached(response, asked)),
         (answer, _) => answer,
+    };
+    // A body not read to its end (refused before it was read, or never
+    // finished) would leave the rest of it in the connection: the next
+    // request cannot be told from it, and a chunked one may never end. The
+    // connection ends with this answer (RFC 9112 9.6; BB-13).
+    let unread = match &mut answer {
+        Ok(response) if sends_a_body && response.request().extensions().get::<crate::guard::BodyRead>().is_none() => {
+            response.response_mut().head_mut().set_connection_type(actix_web::http::ConnectionType::Close);
+            true
+        }
+        _ => false,
     };
     let status = match &answer {
         Ok(response) => response.status(),
@@ -615,7 +638,14 @@ pub async fn steady(
     };
     wick.steady.record(kind, arrived.elapsed(), status, unix_seconds());
     let connection = answer.as_ref().ok().and_then(|r| r.request().conn_data::<Rc<Connection>>().cloned());
-    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, wick.steady.answer_send)))
+    let end = unread.then_some(wick.steady.goodbye);
+    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, wick.steady.answer_send).then_end(end)))
+}
+
+/// Does this request say it sends a body: chunked, or a length above 0?
+fn sends_a_body(headers: &header::HeaderMap) -> bool {
+    let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+    headers.contains_key(header::TRANSFER_ENCODING) || length.is_some_and(|n| n > 0)
 }
 
 /// Sample how late this worker turns to its work, every `wait_every`, for
@@ -705,6 +735,19 @@ impl Connection {
         }
     }
 
+    /// Shut the connection `after` this long: its answer is handed over, but
+    /// the rest of its request's body was never read, and the web server
+    /// would wait for it for good (a chunked body that never ends, BB-13).
+    fn end_after(self: &Rc<Self>, after: Duration) {
+        let connection = Rc::downgrade(self);
+        actix_web::rt::spawn(async move {
+            actix_web::rt::time::sleep(after).await;
+            if let Some(connection) = connection.upgrade() {
+                let _ = connection.socket.shutdown(std::net::Shutdown::Both);
+            }
+        });
+    }
+
     /// Close the connection both ways: the web server sees it end at its
     /// next write and drops it, with the answer it held.
     fn close(&self) {
@@ -759,6 +802,9 @@ pub struct Sent<B> {
     /// The rest of the newest chunk, not yet handed over.
     rest: web::Bytes,
     connection: Option<(Rc<Connection>, u64)>,
+    /// Shut the connection this long after the answer was handed over: its
+    /// request's body was not read (BB-13).
+    end_after: Option<Duration>,
 }
 
 impl<B> Sent<B> {
@@ -767,12 +813,20 @@ impl<B> Sent<B> {
             let answer = c.answer_ready(Instant::now() + limit);
             (c, answer)
         });
-        Sent { body, rest: web::Bytes::new(), connection }
+        Sent { body, rest: web::Bytes::new(), connection, end_after: None }
+    }
+
+    fn then_end(mut self, after: Option<Duration>) -> Sent<B> {
+        self.end_after = after;
+        self
     }
 
     fn taken(&mut self) {
         if let Some((connection, answer)) = self.connection.take() {
             connection.answer_done(answer);
+            if let Some(after) = self.end_after {
+                connection.end_after(after);
+            }
         }
     }
 }

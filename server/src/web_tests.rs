@@ -602,3 +602,42 @@ fn the_web_layers_own_refusals_are_json_rpc_at_mcp() {
         assert!(said["error"]["message"].as_str().is_some_and(|m| m.contains("wickd")), "{status}: {body}");
     }
 }
+
+/// BB-13: a request whose chunked body never ends is answered (408, or
+/// 401 at once), and then its connection is closed within
+/// `disconnect_timeout_seconds`, so a few one-line requests cannot keep
+/// every place: with `most_connections` full of them, another client is
+/// answered. (The test server listens on 127.0.0.1 only, so the other
+/// client comes from the same address; `connections_per_address` is set
+/// high so only `most_connections` counts.)
+#[test]
+fn a_request_whose_chunked_body_never_ends_has_its_connection_closed_after_its_answer() {
+    let (wick, folder) = test_wick("web-chunked");
+    let mut tight = limits();
+    tight.most_connections = 8;
+    tight.request_timeout = Duration::from_secs(5);
+    let running = start(&wick, tight, 64);
+    let head = |path: &str| format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n");
+    let began = Instant::now();
+    let unfinished: Vec<TcpStream> = (0..8)
+        .map(|n| {
+            let mut stream = connect(running.address);
+            let path = if n % 2 == 0 { "/login" } else { "/mcp" };
+            assert!(stream.write_all(head(path).as_bytes()).is_ok());
+            stream
+        })
+        .collect();
+    for mut stream in unfinished {
+        let mut answer = Vec::new();
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let ended = stream.read_to_end(&mut answer).is_ok();
+        let text = String::from_utf8_lossy(&answer);
+        assert!(text.starts_with("HTTP/1.1 4"), "answered first: {text}");
+        assert!(ended, "then closed, not kept: {text}");
+    }
+    assert!(began.elapsed() < Duration::from_secs(12), "each within the body time and the disconnect time: {:?}", began.elapsed());
+    let target = target(running.address, &wick);
+    assert_eq!(ask(&mut connect(running.address), &target, "/login"), Some(303), "another client is answered");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}

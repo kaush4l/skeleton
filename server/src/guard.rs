@@ -1205,10 +1205,17 @@ async fn whole_body_in_time(req: &mut ServiceRequest, time: Duration, most: usiz
         Ok(Ok(Err(_))) => Err(BODY_BROKEN),
         Ok(Ok(Ok(body))) => {
             req.set_payload(actix_web::dev::Payload::from(body));
+            req.extensions_mut().insert(BodyRead);
             Ok(())
         }
     }
 }
+
+/// Marks a request whose body was read to its end (by
+/// [`whole_body_in_time`]): the web layer closes the connection after
+/// answering any other request that sent a body (BB-13).
+#[derive(Clone, Copy, Debug)]
+pub struct BodyRead;
 
 /// The bearer token in the one `Authorization` header, if there is one
 /// (`None` when there is no header or another scheme). The scheme's name is
