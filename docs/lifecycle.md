@@ -101,6 +101,7 @@ Read what the machine is doing now, through the active way. Only the questions t
 | Who | Function | File |
 |---|---|---|
 | server | `Lifecycle::look`, `Lifecycle::screen_with`: reuse a look younger than look_cache_seconds, or look again; draw the page | `server/src/lifecycle.rs` |
+| core | `Way::in_use`, `Way::runs_here`, `Way::adopt`: at a first start: the way whose own work runs is adopted (a positive claim), else the first that can run here; its settings are read back from the machine | `core/src/job.rs` |
 | server | `Lifecycle::adopt_one`: on a first start, a job with no settings file is adopted from what runs when it is first looked at, or by the next call once wickd listens: nothing is asked of the machine before it serves (BD-06) | `server/src/lifecycle.rs` |
 | server | `adopt_in_background`: once wickd listens, adopt the jobs a first start left, one job per turn of the lock | `server/src/main.rs` |
 | server | `look_first`: before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time | `server/src/main.rs` |
@@ -133,6 +134,7 @@ The job and the way list problems in plain words. A plan with problems cannot ru
 | Who | Function | File |
 |---|---|---|
 | router | `Concept::propose`: the job's and the way's checks, then the way's plan; choosing another way is a handover plan (old way's stop, new way's start) | `packages/router/src/concept.rs` |
+| router | `Concept::handover_targets`, `Concept::not_offered_notes`: the ways the active one may hand the job to (both take part in handovers and can run here), and every other way named with why it is not offered | `packages/router/src/concept.rs` |
 | each job | `Job::check`: rules for every way | the job's `mod.rs` |
 | each way | `Way::check`: what this way cannot do | the way's file |
 | core | `Proposal::new`: a proposal with problems carries no plan and no settings | `core/src/job.rs` |
@@ -143,6 +145,7 @@ The way writes the steps: a sentence, the exact commands and how to undo them. C
 
 | Who | Function | File |
 |---|---|---|
+| core | `Way::stop`, `Way::start`, `Proposal::handover`: a handover: the old way's stop steps (its own work off the machine), then the new way's start plan, each under its own declaration, as one plan undone newest step first | `core/src/job.rs` |
 | each way | `Way::plan`: steps: a sentence, argv commands, undo commands, a notice | the way's file |
 | core | `Proposal::from_way`, `Proposal::changing_advanced`: rate each step from the declaration; a changed advanced setting is high impact | `core/src/job.rs` |
 | core | `reach::refused_commands`, `reach::impact_of`: undeclared commands and secrets on command lines are problems; a command's impact is its declared change's | `core/src/reach.rs` |
