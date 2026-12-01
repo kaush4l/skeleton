@@ -121,7 +121,7 @@ pub fn own_memory_kb() -> Option<u64> {
 /// check is started (the button, an agent's `check`, the monitor) meets
 /// it. Blocking: call it off the web server's thread.
 pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
-    run_with(wick, why, |inputs, why| monitoring::report(inputs, why))
+    run_with(wick, why, monitoring::report)
 }
 
 /// One turn at the auto check: given back when dropped, also when a bug in
