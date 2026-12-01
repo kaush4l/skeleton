@@ -1,37 +1,65 @@
-//! The NetworkManager bridge way of running the home network: a bridge
-//! profile in shared mode.
+//! The NetworkManager bridge way of running the home networks: bridge
+//! profiles in shared mode, and VLAN profiles as their ports.
 //!
-//! On the board the home network is the NetworkManager profile `wick-lan`:
-//! a bridge, `br-wick`, with the address 10.77.0.1/24, in "shared" mode, so
-//! NetworkManager also runs dnsmasq for it (addresses and names) and shares
-//! the uplink with it (NAT). hostapd puts the Wi-Fi radio `wlp3s0` into the
-//! bridge itself.
+//! On the board the main home network is the NetworkManager profile
+//! `wick-lan`: a bridge, `br-wick`, with the address 10.77.0.1/24, in
+//! "shared" mode, so NetworkManager also runs dnsmasq for it (addresses and
+//! names) and shares the uplink with it (NAT). hostapd puts the Wi-Fi radio
+//! `wlp3s0` into the bridge itself.
 //!
-//! What only this way has: its own setting, the profile's name ([`Own`],
-//! `wick-lan` unless `home-network.json` says otherwise), and its facts
-//! ([`Facts`]: the profile's fields as read, the access points in the
-//! bridge).
+//! Every other home network is made the same way: a bridge profile
+//! `wick-net-<name>` with bridge `br-<name>`, shared mode, its own address,
+//! IPv6 off, spanning tree off (`nmcli connection add type bridge ...`). So
+//! each gets its own address pool and name server from NetworkManager, and
+//! its own NAT table (`nm-shared-br-<name>`). A VLAN port is a VLAN profile
+//! `wick-vlan-<id>` (interface `vlan<id>`, IEEE 802.1Q) on a cable port,
+//! made a port of a network's bridge (`connection.master`); NetworkManager
+//! brings it up by itself once the cable is there (autoconnect), so the
+//! plan does not wait for a cable. The names are named once, in
+//! `programs/nmcli.rs`.
 //!
-//! What it reads: the profile's fields
+//! What only this way has: its own setting, the main profile's name
+//! ([`Own`], `wick-lan` unless `home-network.json` says otherwise), and its
+//! facts ([`Facts`]: every profile's fields as read, the access points in
+//! each bridge, whether the address pool's own dnsmasq runs on a bridge).
+//!
+//! What it reads: the main profile's fields
 //! (`nmcli -t -f connection.id,...,ipv6.addresses connection show wick-lan`),
-//! `ip -j addr`, the IPv4 routes (which interface is the uplink), `iw dev`,
-//! NetworkManager's device list, and the address pool's fixed-address file.
+//! the profile list, each `wick-net-*` profile's same fields, each
+//! `wick-vlan-*` profile's VLAN fields, `ip -j addr`, the IPv4 routes (which
+//! interface is the uplink), `iw dev`, NetworkManager's device list (which
+//! cable ports exist), the address pool's fixed-address files, and
+//! `systemctl show -p ActiveState --value wick-dnsmasq@<bridge>.service`.
 //!
-//! What Apply does, as one step: `nmcli connection modify wick-lan
-//! ipv4.addresses <address> bridge.stp <yes|no>`, `nmcli connection up
-//! wick-lan`, and `systemctl restart hostapd@<radio>.service` for each access
-//! point in the bridge (bringing the profile up can rebuild the bridge
-//! without the radio). Undo sets both fields back as they were read and does
-//! the same. Every device drops; a new address cuts this page off too.
+//! What Apply does, in up to six kinds of step, removals first:
+//!
+//! 1. take a VLAN port away: `nmcli connection delete wick-vlan-<id>`;
+//! 2. take a network away: `nmcli connection delete wick-net-<name>`;
+//! 3. the main network: `nmcli connection modify wick-lan ipv4.addresses
+//!    <address> bridge.stp <yes|no>`, `nmcli connection up wick-lan`, and
+//!    `systemctl restart hostapd@<radio>.service` for each access point in
+//!    the bridge (bringing the profile up can rebuild the bridge without the
+//!    radio), and the address pool's own dnsmasq if it runs there;
+//! 4. move another network: `nmcli connection modify wick-net-<name>
+//!    ipv4.addresses <address>`, then the same restarts for its bridge;
+//! 5. add a network: `nmcli connection add type bridge ...`, `nmcli
+//!    connection up wick-net-<name>`;
+//! 6. add a VLAN port: `nmcli connection add type vlan ...`.
+//!
+//! Undo puts back what was read: the old fields, a deleted profile made
+//! again from its fields as read, a new profile deleted. Every step is high
+//! impact; the main network's step can cut this page off.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+use wick_core::{Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{HomeNetwork, Member, Seen, Settings};
+use super::{CablePort, HomeNetwork, Joins, Member, Network, NetworkName, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
 use crate::address_plan::{self, Prefix};
-use crate::programs::{dnsmasq, hostapd, ip, iw, nmcli};
+use crate::net::IfName;
+use crate::programs::nmcli::Profile;
+use crate::programs::{dnsmasq, hostapd, ip, iw, nmcli, systemctl};
 
 /// The profile the board's home network uses, when the settings name none.
 const DEFAULT_PROFILE: &str = nmcli::HOME_PROFILE;
@@ -39,13 +67,16 @@ const DEFAULT_PROFILE: &str = nmcli::HOME_PROFILE;
 pub const WAY: WayAbout = WayAbout {
     job: "home-network",
     id: "nm-bridge",
-    title: "NetworkManager bridge, shared mode",
-    trade_off: "One setting gives the bridge, the address pool, local names and sharing the uplink, with nothing extra to install; NetworkManager chooses dnsmasq's options and its own NAT rules, and every change brings the whole bridge down and up (every device drops for a few seconds).",
-    // The address pool's fixed-address files are read only, so a new home
-    // address never strands a fixed address (A23: jobs meet on the
-    // machine, never in each other's settings).
+    title: "NetworkManager bridges, shared mode",
+    trade_off: "One setting gives each network its bridge, address pool, local names and a share of the uplink, with nothing extra to install, and VLAN ports are NetworkManager profiles too; NetworkManager chooses dnsmasq's options and its own NAT rules, and every change to a network brings its whole bridge down and up (its devices drop for a few seconds).",
+    // The address pool's fixed-address files and its unit's state are read
+    // only, so a new address never strands a fixed address and a rebuilt
+    // bridge gets its pool back (A23: jobs meet on the machine, never in
+    // each other's settings).
     reads: &[
         nmcli::READ_HOME,
+        nmcli::READ_LIST,
+        nmcli::READ_VLAN,
         nmcli::READ_DEVICE_LIST,
         ip::READ_ADDRESSES,
         ip::READ_ROUTES_V4,
@@ -53,22 +84,33 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_FIXED_ADDRESSES,
         dnsmasq::READ_OLD_FIXED_ADDRESSES,
         dnsmasq::READ_OWN_FIXED_ADDRESSES,
+        dnsmasq::READ_POOL_UNIT,
     ],
     changes: &[
         Change::high(
-            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"] },
+            wick_core::Allow::Program {
+                program: "nmcli",
+                args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"],
+            },
             "changes the router's home address or loop protection: every device must ask for a new address",
         ),
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
+        nmcli::ADD_NETWORK,
+        nmcli::CHANGE_NETWORK,
+        nmcli::REMOVE_NETWORK,
+        nmcli::ADD_VLAN,
+        nmcli::REMOVE_VLAN,
     ],
-    needs: &[Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the bridge", install: "apt install network-manager" }],
+    needs: &[Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the bridges", install: "apt install network-manager" }],
     source: file!(),
 };
 
 pub struct NmBridge;
 
-/// This way's own setting: the home profile's name. Empty means `wick-lan`.
+/// This way's own setting: the main home profile's name. Empty means
+/// `wick-lan`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Own {
@@ -88,14 +130,45 @@ impl Own {
 /// What only this way needs from the machine.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
-    /// The profile's fields as NetworkManager printed them.
+    /// The main profile's fields as NetworkManager printed them.
     pub fields: BTreeMap<String, String>,
-    /// Access points that are ports of the bridge (restarted with it).
+    /// Access points that are ports of the main bridge (restarted with it).
     pub access_points: Vec<String>,
+    /// NetworkManager's profile list.
+    pub list: Vec<Profile>,
+    /// Each other network's profile fields, by network name.
+    pub networks: BTreeMap<String, BTreeMap<String, String>>,
+    /// Bridges the address pool's own dnsmasq runs on now.
+    pub pool_units: Vec<String>,
+}
+
+/// A bridge profile's fields as read and checked, so undo puts them back
+/// exactly and nothing odd lands on a command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BridgeNow {
+    address: Prefix,
+    method: String,
+    ipv6_method: String,
+    stp: &'static str,
+}
+
+/// The IPv4 and IPv6 methods NetworkManager has, which undo may put back.
+const METHODS: &[&str] = &["auto", "dhcp", "manual", "ignore", "disabled", "link-local", "shared"];
+
+fn bridge_now(fields: &BTreeMap<String, String>) -> Option<BridgeNow> {
+    let address = fields.get("ipv4.addresses")?.split(',').next().map(str::trim).and_then(|a| Prefix::parse(a).ok())?;
+    let stp = match fields.get("bridge.stp").map(String::as_str) {
+        Some("yes") => "yes",
+        Some("no") => "no",
+        _ => return None,
+    };
+    let method = |key: &str| fields.get(key).map(|m| m.trim().to_string()).filter(|m| METHODS.contains(&m.as_str()));
+    Some(BridgeNow { address, method: method("ipv4.method")?, ipv6_method: method("ipv6.method")?, stp })
 }
 
 impl Facts {
-    /// The two fields this way changes, as read and checked, for undo.
+    /// The two fields this way changes on the main profile, as read and
+    /// checked, for undo.
     fn now(&self) -> Option<(Prefix, &'static str)> {
         let address = self.fields.get("ipv4.addresses")?.split(',').next().map(str::trim).and_then(|a| Prefix::parse(a).ok())?;
         let stp = match self.fields.get("bridge.stp").map(String::as_str) {
@@ -105,6 +178,26 @@ impl Facts {
         };
         Some((address, stp))
     }
+
+    fn network(&self, name: &str) -> Option<BridgeNow> {
+        self.networks.get(name).and_then(bridge_now)
+    }
+
+    fn pool_runs_on(&self, bridge: &str) -> bool {
+        self.pool_units.iter().any(|b| b == bridge)
+    }
+}
+
+/// Every bridge whose profile this way knows: the main one, then the other
+/// networks' (by their profile names, so their looks go in the same round).
+fn bridges(seen: &Seen, facts: &Facts) -> Vec<String> {
+    let mut bridges: Vec<String> = seen.bridge.iter().cloned().collect();
+    for profile in nmcli::network_profiles(&facts.list) {
+        if let Some(name) = profile.name.strip_prefix(nmcli::NETWORK_PROFILE_PREFIX) {
+            bridges.push(nmcli::network_bridge(name));
+        }
+    }
+    bridges
 }
 
 impl Way<HomeNetwork> for NmBridge {
@@ -115,60 +208,79 @@ impl Way<HomeNetwork> for NmBridge {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        let mut looks =
-            vec![nmcli::show(nmcli::HOME_FIELDS, own.profile()), nmcli::device_list(), ip::addresses(), ip::routes_v4(), iw::devices()];
-        // The pool's fixed addresses; once the bridge is known, the dnsmasq
-        // way's file for it too.
-        looks.extend(dnsmasq::fixed_address_looks(&seen.bridge.iter().cloned().collect::<Vec<String>>()));
+    fn looks(&self, _settings: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
+        let mut looks = vec![
+            nmcli::show(nmcli::HOME_FIELDS, own.profile()),
+            nmcli::list(),
+            nmcli::device_list(),
+            ip::addresses(),
+            ip::routes_v4(),
+            iw::devices(),
+        ];
+        let bridges = bridges(seen, facts);
+        // The pool's fixed addresses, with the dnsmasq way's file for each
+        // bridge once it is known, and whether its own dnsmasq runs there.
+        looks.extend(dnsmasq::fixed_address_looks(&bridges));
+        looks.extend(bridges.iter().filter(|b| crate::net::is_interface_name(b)).map(|b| dnsmasq::pool_unit_state(b)));
+        looks.extend(nmcli::network_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::HOME_FIELDS, &p.name)));
+        looks.extend(nmcli::vlan_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::VLAN_FIELDS, &p.name)));
         looks
     }
 
     fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
         let profile = own.profile();
-        let mut seen =
-            Seen { profile: Some(profile.to_string()), source: format!("NetworkManager profile {profile}, ip and iw"), ..Seen::default() };
+        let mut seen = Seen {
+            profile: Some(profile.to_string()),
+            source: format!("NetworkManager profiles {profile} and wick-net-*, ip and iw"),
+            ..Seen::default()
+        };
         let mut facts = Facts::default();
-        match answers.get(&nmcli::show(nmcli::HOME_FIELDS, profile)) {
-            Some(Answer::Text(text)) => {
-                facts.fields = nmcli::parse_fields(text);
-                let get = |key: &str| facts.fields.get(key).cloned().unwrap_or_default();
-                seen.bridge = Some(get("connection.interface-name")).filter(|b| crate::net::is_interface_name(b));
-                seen.method = Some(get("ipv4.method")).filter(|m| !m.is_empty());
-                seen.address = get("ipv4.addresses").split(',').next().and_then(|a| Prefix::parse(a.trim()).ok());
-                seen.spanning_tree = match get("bridge.stp").as_str() {
-                    "yes" => Some(true),
-                    "no" => Some(false),
-                    _ => None,
-                };
-            }
-            Some(Answer::Failed(why)) => seen.notes.push(format!("The profile {profile} could not be read: {why}")),
-            _ => {}
-        }
+        see_main(&mut seen, &mut facts, answers, profile);
+        facts.list = answers.text(&nmcli::list()).map(nmcli::parse_list).unwrap_or_default();
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
         let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
         let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
-        if let Some(bridge) = &seen.bridge {
-            facts.access_points = iw::access_points_in(bridge, &interfaces, &radios);
-            seen.members = interfaces
+        let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
+        seen.uplink = routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
+        seen.interfaces = interfaces.iter().map(|i| i.ifname.clone()).collect();
+        let members = |bridge: &str| -> Vec<Member> {
+            interfaces
                 .iter()
-                .filter(|i| i.master.as_deref() == Some(bridge.as_str()))
+                .filter(|i| i.master.as_deref() == Some(bridge))
                 .map(|i| Member {
                     interface: i.ifname.clone(),
                     kind: member_kind(&i.ifname, &radios, &devices),
                     state: i.operstate.clone().unwrap_or_default(),
                 })
-                .collect();
-            let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
-            let uplink = routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
-            let mut named = vec![(bridge.clone(), "the home network".to_string())];
-            named.extend(uplink.map(|u| (u, "the uplink".to_string())));
-            seen.claims = address_plan::seen_claims(&interfaces, &named);
+                .collect()
+        };
+        if let Some(bridge) = seen.bridge.clone() {
+            facts.access_points = iw::access_points_in(&bridge, &interfaces, &radios);
+            seen.members = members(&bridge);
         }
-        match dnsmasq::fixed_addresses(answers, &seen.bridge.iter().cloned().collect::<Vec<String>>()) {
+        let ports = |bridge: &str| Ports { members: members(bridge), access_points: iw::access_points_in(bridge, &interfaces, &radios) };
+        see_networks(&mut seen, &mut facts, answers, &ports);
+        see_vlans(&mut seen, &facts, answers);
+        seen.cable_ports = devices
+            .iter()
+            .filter(|d| d.kind == "ethernet" && d.state != "unmanaged")
+            .map(|d| CablePort {
+                interface: d.interface.clone(),
+                state: d.state.clone(),
+                bridge: interfaces.iter().find(|i| i.ifname == d.interface).and_then(|i| i.master.clone()),
+            })
+            .collect();
+        let mut named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
+        named.extend(seen.networks.iter().map(|n| (n.bridge.clone(), format!("the network {}", n.name))));
+        named.extend(seen.uplink.iter().map(|u| (u.clone(), "the uplink".to_string())));
+        seen.claims = address_plan::seen_claims(&interfaces, &named);
+        let bridges = bridges(&seen, &facts);
+        match dnsmasq::fixed_addresses(answers, &bridges) {
             Ok(found) => seen.fixed_addresses = found.into_iter().map(|f| f.address).collect(),
             Err(why) => seen.notes.extend(why.into_iter().map(|w| format!("The address pool's fixed addresses could not be read: {w}"))),
         }
+        facts.pool_units =
+            bridges.into_iter().filter(|b| systemctl::running(answers.get(&dnsmasq::pool_unit_state(b))) == Some(true)).collect();
         (seen, facts)
     }
 
@@ -177,11 +289,30 @@ impl Way<HomeNetwork> for NmBridge {
     }
 
     fn adopt(&self, seen: &Seen, _facts: &Facts) -> (Settings, Own) {
-        let settings = Settings { address: seen.address, spanning_tree: seen.spanning_tree.unwrap_or(false), tuning: Default::default() };
+        let networks: Vec<Network> =
+            seen.networks.iter().filter_map(|n| Some(Network { name: NetworkName::parse(&n.name).ok()?, address: n.address? })).collect();
+        let joins = |bridge: &str| -> Option<Joins> {
+            if seen.bridge.as_deref() == Some(bridge) {
+                return Some(Joins::Main);
+            }
+            networks.iter().find(|n| n.name.bridge() == bridge).map(|n| Joins::Other(n.name.clone()))
+        };
+        let vlans = seen
+            .vlans
+            .iter()
+            .filter_map(|v| Some(Vlan { id: VlanId::try_from(v.id).ok()?, port: IfName::parse(&v.port).ok()?, joins: joins(&v.bridge)? }))
+            .collect();
+        let settings = Settings {
+            address: seen.address,
+            spanning_tree: seen.spanning_tree.unwrap_or(false),
+            networks,
+            vlans,
+            tuning: Default::default(),
+        };
         (settings, Own { profile: DEFAULT_PROFILE.to_string() })
     }
 
-    fn check(&self, _old: &Settings, _new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
         if !crate::net::is_interface_name(own.profile()) {
             return vec![Problem::general("The profile name in home-network.json (way_settings) must be a plain name like wick-lan.")];
         }
@@ -204,36 +335,237 @@ impl Way<HomeNetwork> for NmBridge {
                 "The profile's address or spanning-tree field could not be read, so a change could not be undone exactly.",
             ));
         }
+        for network in &seen.networks {
+            let wanted = new.networks.iter().find(|n| n.name.as_str() == network.name);
+            let touched = wanted.is_none_or(|w| Some(w.address) != network.address);
+            if touched && facts.network(&network.name).is_none() {
+                problems.push(Problem::about(
+                    "networks",
+                    format!(
+                        "The profile {}'s fields could not be read, so changing or removing it could not be undone exactly.",
+                        network.profile
+                    ),
+                ));
+            }
+        }
         problems
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
-        let (Some(wanted), Some((before, stp_before))) = (new.address, facts.now()) else { return Plan::empty() };
-        let stp = if new.spanning_tree { "yes" } else { "no" };
-        if wanted == before && stp == stp_before {
-            return Plan::empty();
+        let Some(main_bridge) = seen.bridge.clone() else { return Plan::empty() };
+        let mut steps = Vec::new();
+        steps.extend(vlans_going(new, seen, &main_bridge).into_iter().map(remove_vlan_step));
+        for network in seen.networks.iter().filter(|n| !new.networks.iter().any(|w| w.name.as_str() == n.name)) {
+            steps.extend(remove_network_step(network, facts));
         }
-        let profile = own.profile().to_string();
-        let modify = |address: &Prefix, stp: &str| {
-            let args = ["connection", "modify", &profile, "ipv4.addresses", &address.to_string(), "bridge.stp", stp];
-            Command::program_with("nmcli", args.map(String::from).to_vec())
-        };
-        let restarts = nmcli::bring_up_bridge(&profile, &facts.access_points);
-        let says = if wanted == before {
-            format!("Turn cable-loop protection {} on the home network and restart it", if new.spanning_tree { "on" } else { "off" })
-        } else {
-            format!("Move the home network to {} (router {}) and restart it", wanted.network(), wanted.address())
-        };
-        let mut step = Step::new(says).run(modify(&wanted, stp));
-        for command in &restarts {
-            step = step.run(command.clone());
+        steps.extend(main_step(new, own, seen, facts));
+        for network in &new.networks {
+            match seen.networks.iter().find(|n| n.name == network.name.as_str()) {
+                Some(now) if now.address != Some(network.address) => steps.extend(move_network_step(network, now, facts)),
+                Some(_) => {}
+                None => steps.push(add_network_step(network)),
+            }
         }
-        step = step.undo(modify(&before, stp_before));
-        for command in restarts {
-            step = step.undo(command);
-        }
-        Plan::new(vec![step.notice(notice(&before, &wanted, seen, new.spanning_tree))])
+        steps.extend(vlans_coming(new, seen, &main_bridge).into_iter().map(|v| add_vlan_step(v, &main_bridge)));
+        Plan::new(steps)
     }
+}
+
+/// The main profile's fields, and what the job sees of the main network.
+fn see_main(seen: &mut Seen, facts: &mut Facts, answers: &Answers, profile: &str) {
+    match answers.get(&nmcli::show(nmcli::HOME_FIELDS, profile)) {
+        Some(Answer::Text(text)) => {
+            facts.fields = nmcli::parse_fields(text);
+            let get = |key: &str| facts.fields.get(key).cloned().unwrap_or_default();
+            seen.bridge = Some(get("connection.interface-name")).filter(|b| crate::net::is_interface_name(b));
+            seen.method = Some(get("ipv4.method")).filter(|m| !m.is_empty());
+            seen.address = get("ipv4.addresses").split(',').next().and_then(|a| Prefix::parse(a.trim()).ok());
+            seen.spanning_tree = match get("bridge.stp").as_str() {
+                "yes" => Some(true),
+                "no" => Some(false),
+                _ => None,
+            };
+        }
+        Some(Answer::Failed(why)) => seen.notes.push(format!("The profile {profile} could not be read: {why}")),
+        _ => {}
+    }
+}
+
+/// Each `wick-net-*` profile: its fields, bridge, ports and access points.
+/// What is joined into one bridge: its ports, and which are access points.
+struct Ports {
+    members: Vec<Member>,
+    access_points: Vec<String>,
+}
+
+fn see_networks(seen: &mut Seen, facts: &mut Facts, answers: &Answers, ports: &dyn Fn(&str) -> Ports) {
+    for profile in nmcli::network_profiles(&facts.list.clone()) {
+        let Some(name) = profile.name.strip_prefix(nmcli::NETWORK_PROFILE_PREFIX) else { continue };
+        let fields = match answers.get(&nmcli::show(nmcli::HOME_FIELDS, &profile.name)) {
+            Some(Answer::Text(text)) => nmcli::parse_fields(text),
+            Some(Answer::Failed(why)) => {
+                seen.notes.push(format!("The profile {} could not be read: {why}", profile.name));
+                BTreeMap::new()
+            }
+            _ => BTreeMap::new(),
+        };
+        let bridge = fields
+            .get("connection.interface-name")
+            .filter(|b| crate::net::is_interface_name(b))
+            .cloned()
+            .unwrap_or_else(|| nmcli::network_bridge(name));
+        let Ports { members, access_points } = ports(&bridge);
+        seen.networks.push(NetworkSeen {
+            name: name.to_string(),
+            profile: profile.name.clone(),
+            address: fields.get("ipv4.addresses").and_then(|a| Prefix::parse(a.split(',').next().unwrap_or_default().trim()).ok()),
+            method: fields.get("ipv4.method").cloned().filter(|m| !m.is_empty()),
+            bridge,
+            active: profile.active,
+            members,
+            access_points,
+        });
+        facts.networks.insert(name.to_string(), fields);
+    }
+}
+
+/// Each `wick-vlan-*` profile: its id, cable port and bridge.
+fn see_vlans(seen: &mut Seen, facts: &Facts, answers: &Answers) {
+    for profile in nmcli::vlan_profiles(&facts.list) {
+        let Some(Answer::Text(text)) = answers.get(&nmcli::show(nmcli::VLAN_FIELDS, &profile.name)) else {
+            seen.notes.push(format!("The VLAN profile {} could not be read.", profile.name));
+            continue;
+        };
+        let fields = nmcli::parse_fields(text);
+        let get = |key: &str| fields.get(key).cloned().unwrap_or_default();
+        let Ok(id) = get("vlan.id").parse::<u16>() else { continue };
+        seen.vlans.push(VlanSeen {
+            id,
+            profile: profile.name.clone(),
+            port: get("vlan.parent"),
+            bridge: get("connection.master"),
+            active: profile.active,
+        });
+    }
+}
+
+/// The restarts a rebuilt bridge needs: bring its profile up, restart
+/// hostapd for each access point in it (hostapd puts the radio back into
+/// the bridge), and the address pool's own dnsmasq if it runs there (its
+/// sockets were bound to the old bridge).
+fn restarts(profile: &str, bridge: &str, access_points: &[String], facts: &Facts) -> Vec<Command> {
+    let mut commands = nmcli::bring_up_bridge(profile, access_points);
+    if facts.pool_runs_on(bridge) {
+        commands.push(dnsmasq::restart_pool_unit(bridge));
+    }
+    commands
+}
+
+/// The main network's step, when its address or loop protection changes.
+fn main_step(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Option<Step> {
+    let (wanted, (before, stp_before)) = (new.address?, facts.now()?);
+    let bridge = seen.bridge.as_deref()?;
+    let stp = if new.spanning_tree { "yes" } else { "no" };
+    if wanted == before && stp == stp_before {
+        return None;
+    }
+    let profile = own.profile().to_string();
+    let modify = |address: &Prefix, stp: &str| {
+        let args = ["connection", "modify", &profile, "ipv4.addresses", &address.to_string(), "bridge.stp", stp];
+        Command::program_with("nmcli", args.map(String::from).to_vec())
+    };
+    let restarts = restarts(&profile, bridge, &facts.access_points, facts);
+    let says = if wanted == before {
+        format!("Turn cable-loop protection {} on the home network and restart it", if new.spanning_tree { "on" } else { "off" })
+    } else {
+        format!("Move the home network to {} (router {}) and restart it", wanted.network(), wanted.address())
+    };
+    let mut step = Step::new(says).run(modify(&wanted, stp));
+    for command in &restarts {
+        step = step.run(command.clone());
+    }
+    step = step.undo(modify(&before, stp_before));
+    for command in restarts {
+        step = step.undo(command);
+    }
+    Some(step.notice(notice(&before, &wanted, seen, new.spanning_tree)))
+}
+
+fn add_network_step(network: &Network) -> Step {
+    let (profile, bridge) = (network.name.profile(), network.name.bridge());
+    let add = nmcli::add_network(network.name.as_str(), "shared", &network.address.to_string(), "disabled", false);
+    Step::new(format!("Make the network {} on {bridge} with the router at {}", network.name, network.address))
+        .run(add)
+        .run(Command::program_with("nmcli", vec!["connection".into(), "up".into(), profile.clone()]))
+        .undo(nmcli::delete(&profile))
+        .notice(format!(
+            "A new network {bridge} ({}) appears, with nothing in it yet; nobody else notices. Its devices will get addresses from NetworkManager's pool there and share the internet. While the gatekeeper is on, they are turned away until {bridge} is named in one of its zones.",
+            network.address.network()
+        ))
+}
+
+fn move_network_step(network: &Network, now: &NetworkSeen, facts: &Facts) -> Option<Step> {
+    let before = facts.network(&now.name)?;
+    let restarts = restarts(&now.profile, &now.bridge, &now.access_points, facts);
+    let mut step = Step::new(format!("Move the network {} to {} and restart it", network.name, network.address.network()))
+        .run(nmcli::change_network(network.name.as_str(), &network.address.to_string()));
+    for command in &restarts {
+        step = step.run(command.clone());
+    }
+    step = step.undo(nmcli::change_network(network.name.as_str(), &before.address.to_string()));
+    for command in restarts {
+        step = step.undo(command);
+    }
+    Some(step.notice(format!(
+        "Every device on {} drops for a few seconds and must ask for a new address in {}.",
+        now.bridge,
+        network.address.network()
+    )))
+}
+
+fn remove_network_step(network: &NetworkSeen, facts: &Facts) -> Option<Step> {
+    let before = facts.network(&network.name)?;
+    let up = Command::program_with("nmcli", vec!["connection".into(), "up".into(), network.profile.clone()]);
+    let again = nmcli::add_network(&network.name, &before.method, &before.address.to_string(), &before.ipv6_method, before.stp == "yes");
+    Some(
+        Step::new(format!("Remove the network {} ({})", network.name, network.bridge))
+            .run(nmcli::delete(&network.profile))
+            .undo(again)
+            .undo(up)
+            .notice(format!("Every device on {} ({}) loses its network.", network.bridge, before.address.network())),
+    )
+}
+
+/// The VLAN ports to take away: gone from the settings, or on another port
+/// or bridge now.
+fn vlans_going<'a>(new: &Settings, seen: &'a Seen, main: &str) -> Vec<&'a VlanSeen> {
+    let same = |v: &VlanSeen, w: &Vlan| v.id == w.id.get() && v.port == w.port.as_str() && v.bridge == Settings::bridge_of(&w.joins, main);
+    seen.vlans.iter().filter(|v| !new.vlans.iter().any(|w| same(v, w))).collect()
+}
+
+/// The VLAN ports to make: new in the settings, or on another port or
+/// bridge than now.
+fn vlans_coming<'a>(new: &'a Settings, seen: &Seen, main: &str) -> Vec<&'a Vlan> {
+    let same = |v: &VlanSeen, w: &Vlan| v.id == w.id.get() && v.port == w.port.as_str() && v.bridge == Settings::bridge_of(&w.joins, main);
+    new.vlans.iter().filter(|w| !seen.vlans.iter().any(|v| same(v, w))).collect()
+}
+
+fn remove_vlan_step(vlan: &VlanSeen) -> Step {
+    Step::new(format!("Take VLAN {} off {}", vlan.id, vlan.port))
+        .run(nmcli::delete(&vlan.profile))
+        .undo(nmcli::add_vlan(vlan.id, &vlan.port, &vlan.bridge))
+        .notice(format!("Devices behind VLAN {} on {} lose their network ({}).", vlan.id, vlan.port, vlan.bridge))
+}
+
+fn add_vlan_step(vlan: &Vlan, main: &str) -> Step {
+    let bridge = Settings::bridge_of(&vlan.joins, main);
+    Step::new(format!("Join VLAN {} on {} to {bridge}", vlan.id, vlan.port))
+        .run(nmcli::add_vlan(vlan.id.get(), vlan.port.as_str(), &bridge))
+        .undo(nmcli::delete(&nmcli::vlan_profile(vlan.id.get())))
+        .notice(format!(
+            "Frames tagged {} on {} join {bridge} as soon as a cable is there; untagged frames on {} are not changed. The switch must tag the same number.",
+            vlan.id, vlan.port, vlan.port
+        ))
 }
 
 /// What people notice, with the lock-out warning when the address moves
@@ -263,6 +595,7 @@ fn member_kind(interface: &str, radios: &[iw::Radio], devices: &[nmcli::Device])
     match devices.iter().find(|d| d.interface == interface).map(|d| d.kind.as_str()) {
         Some("ethernet") => "cable port".to_string(),
         Some("wifi") => "Wi-Fi radio".to_string(),
+        Some("vlan") => "VLAN port".to_string(),
         Some(other) => other.to_string(),
         None => "port".to_string(),
     }
@@ -289,11 +622,57 @@ mod tests {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
     }
 
+    fn shown(proposal: &Proposal) -> Vec<Vec<String>> {
+        proposal.plan().steps.iter().map(|s| s.commands.iter().map(Command::shown).collect()).collect()
+    }
+
+    // Synthetic (the board has no guest network yet): the board after this
+    // way made `guest` (10.78.0.1/24) and VLAN 20 on end0 into it, with the
+    // address pool's own dnsmasq running on br-wick. The list, the profiles'
+    // fields and the new interfaces are written as NetworkManager 1.46 and
+    // ip would print them.
+    const LIST: &str = "wick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\nwick-net-guest:00000000-0000-4000-8000-000000000021:bridge:br-guest:yes:/etc/NetworkManager/system-connections/wick-net-guest.nmconnection\nwick-vlan-20:00000000-0000-4000-8000-000000000022:vlan:vlan20:yes:/etc/NetworkManager/system-connections/wick-vlan-20.nmconnection\n";
+    const GUEST: &str = "connection.id:wick-net-guest\nconnection.uuid:00000000-0000-4000-8000-000000000021\nconnection.interface-name:br-guest\nipv4.method:shared\nipv4.addresses:10.78.0.1/24\nbridge.stp:no\nipv6.method:disabled\nipv6.addresses:\n";
+    const VLAN: &str = "connection.id:wick-vlan-20\nconnection.interface-name:vlan20\nvlan.parent:end0\nvlan.id:20\nconnection.master:br-guest\nconnection.slave-type:bridge\n";
+
+    fn with_guest_addresses() -> String {
+        let mut interfaces: Vec<serde_json::Value> = serde_json::from_str(&crate::programs::fixture("ip-addr.json")).unwrap_or_default();
+        interfaces.push(serde_json::json!({"ifname": "br-guest", "operstate": "UP", "addr_info": [{"family": "inet", "local": "10.78.0.1", "prefixlen": 24}]}));
+        interfaces.push(serde_json::json!({"ifname": "vlan20", "operstate": "LOWERLAYERDOWN", "master": "br-guest", "addr_info": []}));
+        serde_json::to_string(&interfaces).unwrap_or_default()
+    }
+
+    fn guest_board() -> Concept {
+        let board = Simulated::new();
+        let addresses = with_guest_addresses();
+        let answer = |way: &WayAbout, look: &Look| {
+            if look == &nmcli::list() {
+                Answer::Text(LIST.into())
+            } else if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-net-guest") {
+                Answer::Text(GUEST.into())
+            } else if look == &nmcli::show(nmcli::VLAN_FIELDS, "wick-vlan-20") {
+                Answer::Text(VLAN.into())
+            } else if look == &ip::addresses() {
+                Answer::Text(addresses.clone())
+            } else if look == &dnsmasq::pool_unit_state("br-wick") {
+                Answer::Text("active\n".into())
+            } else {
+                board.look(way, look)
+            }
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
     #[test]
     fn the_boards_home_network_is_adopted_as_it_runs() {
         let concept = adopted();
         let settings = concept.settings();
         assert!(settings.contains("\"address\": \"10.77.0.1/24\"") && settings.contains("\"spanning_tree\": true"), "{settings}");
+        assert!(settings.contains("\"networks\": []") && settings.contains("\"vlans\": []"), "the board has no other network yet");
         let page = concept.page().labels().join("\n");
         for expected in [
             "br-wick",
@@ -305,9 +684,12 @@ mod tests {
             "Wi-Fi access point",
             "172.17.0.0/16",
             "a Docker bridge",
+            "Cable ports: end0 (unavailable), enx020000000e70 (unavailable)",
+            "bonding, IEEE 802.1AX",
         ] {
             assert!(page.contains(expected), "{expected} in {page}");
         }
+        assert!(concept.page().anchors().contains(&"vlans"), "the old menus' Switch and VLAN items land on a real card");
     }
 
     #[test]
@@ -349,6 +731,8 @@ mod tests {
     #[test]
     fn nothing_changed_means_nothing_to_run() {
         assert!(propose(&adopted(), &[("address", "10.77.0.1/24")]).plan().is_empty());
+        let guest = guest_board();
+        assert!(propose(&guest, &[("networks", "guest 10.78.0.1/24"), ("vlans", "20 end0 guest")]).plan().is_empty());
     }
 
     #[test]
@@ -356,6 +740,122 @@ mod tests {
         for bad in ["192.168.9.1/24", "172.18.0.1/24", "8.8.8.1/24", "100.64.0.1/24"] {
             let proposal = propose(&adopted(), &[("address", bad)]);
             assert!(!proposal.is_ready() && proposal.plan().is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_guest_network_on_the_board_is_one_new_shared_bridge_and_leaves_br_wick_alone() {
+        let proposal = propose(&adopted(), &[("networks", "guest 10.78.0.1/24")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(
+            shown(&proposal),
+            [[
+                "nmcli connection add type bridge con-name wick-net-guest ifname br-guest ipv4.method shared ipv4.addresses 10.78.0.1/24 ipv6.method disabled bridge.stp no",
+                "nmcli connection up wick-net-guest",
+            ]]
+        );
+        let step = &proposal.plan().steps[0];
+        assert_eq!(step.undo.iter().map(Command::shown).collect::<Vec<_>>(), ["nmcli connection delete wick-net-guest"]);
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("gatekeeper") && n.contains("nobody else notices")));
+        assert_eq!(proposal.impact(), Impact::High);
+        let all = shown(&proposal).concat().join("\n");
+        assert!(!all.contains("wick-lan") && !all.contains("hostapd"), "br-wick and its leases are not touched: {all}");
+    }
+
+    #[test]
+    fn a_vlan_on_the_boards_cable_port_joins_a_new_network_after_the_network_is_made() {
+        let proposal = propose(&adopted(), &[("networks", "cameras 10.79.0.1/24"), ("vlans", "20 end0 cameras\n30 enx020000000e70 home")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = shown(&proposal);
+        assert_eq!(steps.len(), 3);
+        assert!(steps[0][0].starts_with("nmcli connection add type bridge con-name wick-net-cameras ifname br-cameras"));
+        assert_eq!(
+            steps[1],
+            ["nmcli connection add type vlan con-name wick-vlan-20 ifname vlan20 vlan.parent end0 vlan.id 20 connection.master br-cameras connection.slave-type bridge"]
+        );
+        assert!(steps[2][0].ends_with("vlan.parent enx020000000e70 vlan.id 30 connection.master br-wick connection.slave-type bridge"));
+        assert_eq!(proposal.plan().steps[1].undo[0].shown(), "nmcli connection delete wick-vlan-20");
+        assert!(proposal.plan().steps.iter().all(|s| s.impact() == Impact::High));
+    }
+
+    #[test]
+    fn another_network_and_its_vlan_are_seen_and_adopted() {
+        let concept = guest_board();
+        let settings = concept.settings();
+        assert!(settings.contains("\"name\": \"guest\"") && settings.contains("\"address\": \"10.78.0.1/24\""), "{settings}");
+        assert!(settings.contains("\"port\": \"end0\"") && settings.contains("\"joins\": \"guest\""), "{settings}");
+        let page = concept.page().labels().join("\n");
+        for expected in ["br-guest", "10.78.0.1/24", "vlan20", "VLAN port"] {
+            assert!(page.contains(expected), "{expected} in {page}");
+        }
+    }
+
+    #[test]
+    fn moving_another_network_restarts_only_its_bridge() {
+        let proposal = propose(&guest_board(), &[("networks", "guest 10.80.0.1/24")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(
+            shown(&proposal),
+            [["nmcli connection modify wick-net-guest ipv4.addresses 10.80.0.1/24", "nmcli connection up wick-net-guest"]]
+        );
+        let undo: Vec<String> = proposal.plan().steps[0].undo.iter().map(Command::shown).collect();
+        assert_eq!(undo, ["nmcli connection modify wick-net-guest ipv4.addresses 10.78.0.1/24", "nmcli connection up wick-net-guest"]);
+    }
+
+    #[test]
+    fn removing_a_network_removes_its_vlan_first_and_undo_makes_both_again_as_read() {
+        let proposal = propose(&guest_board(), &[("networks", ""), ("vlans", "")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(shown(&proposal), [["nmcli connection delete wick-vlan-20"], ["nmcli connection delete wick-net-guest"]]);
+        let undo: Vec<Vec<String>> = proposal.plan().steps.iter().map(|s| s.undo.iter().map(Command::shown).collect()).collect();
+        assert_eq!(
+            undo,
+            [
+                vec!["nmcli connection add type vlan con-name wick-vlan-20 ifname vlan20 vlan.parent end0 vlan.id 20 connection.master br-guest connection.slave-type bridge".to_string()],
+                vec![
+                    "nmcli connection add type bridge con-name wick-net-guest ifname br-guest ipv4.method shared ipv4.addresses 10.78.0.1/24 ipv6.method disabled bridge.stp no".to_string(),
+                    "nmcli connection up wick-net-guest".to_string(),
+                ]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_vlan_moved_to_another_network_is_taken_off_then_made_again() {
+        let proposal = propose(&guest_board(), &[("vlans", "20 end0 home")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = shown(&proposal);
+        assert_eq!(steps[0], ["nmcli connection delete wick-vlan-20"]);
+        assert!(steps[1][0].ends_with("vlan.id 20 connection.master br-wick connection.slave-type bridge"));
+    }
+
+    #[test]
+    fn a_rebuilt_bridge_gets_the_address_pools_own_dnsmasq_back() {
+        let proposal = propose(&guest_board(), &[("spanning_tree", "off")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(
+            shown(&proposal)[0],
+            [
+                "nmcli connection modify wick-lan ipv4.addresses 10.77.0.1/24 bridge.stp no",
+                "nmcli connection up wick-lan",
+                "systemctl restart hostapd@wlp3s0.service",
+                "systemctl restart wick-dnsmasq@br-wick.service",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_plan_uses_only_what_the_way_declared() {
+        for typed in [
+            vec![("networks", "guest 10.78.0.1/24"), ("vlans", "20 end0 guest")],
+            vec![("networks", ""), ("vlans", "")],
+            vec![("address", "10.76.0.1/24")],
+        ] {
+            for board in [adopted(), guest_board()] {
+                let proposal = propose(&board, &typed);
+                let refused = wick_core::reach::refused_commands(&WAY, proposal.plan());
+                assert!(refused.is_empty(), "{typed:?}: {refused:?}");
+            }
         }
     }
 

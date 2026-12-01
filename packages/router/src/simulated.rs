@@ -130,6 +130,10 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["systemctl", "show", "-p", "ActiveState", "--value", "hostapd@wlp3s0.service"], "active\n"),
     (&["systemctl", "show", "-p", "ActiveState", "--value", "NetworkManager.service"], "active\n"),
     (&["systemctl", "show", "-p", "ActiveState", "--value", "tailscaled.service"], "active\n"),
+    // Synthetic: the address pool's own dnsmasq does not run on the board
+    // (NetworkManager's shared mode lends its addresses); systemd says
+    // "inactive" for a unit it does not run, installed or not.
+    (&["systemctl", "show", "-p", "ActiveState", "--value", "wick-dnsmasq@br-wick.service"], "inactive\n"),
     (&["ping", "-n", "-c", "1", "-w", "4", "--", "192.168.8.1"], include_str!("../fixtures/board/ping-uplink-router.txt")),
 ];
 

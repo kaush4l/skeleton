@@ -112,6 +112,206 @@ pub const READ_LIST: Allow = Allow::Program { program: "nmcli", args: &["-t", "-
 pub const READ_DEVICE_LIST: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", DEVICE_LIST_FIELDS, "device"] };
 pub const READ_DEVICE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", DEVICE_FIELDS, "device", "show", "*"] };
 
+/// **More home networks** (the home network job; architecture A23, A33:
+/// the names other jobs read are named here, once). Each other home
+/// network is one NetworkManager bridge profile, `wick-net-<name>`, whose
+/// bridge is `br-<name>`: the guest network is `wick-net-guest` on
+/// `br-guest`. Each VLAN port is one NetworkManager VLAN profile,
+/// `wick-vlan-<id>`, whose interface is `vlan<id>`, a port of one home
+/// network's bridge. The prefixes keep wick's allowances narrow: a way may
+/// delete `wick-net-*` and `wick-vlan-*` profiles, never `wick-lan` or the
+/// uplink's.
+pub const NETWORK_PROFILE_PREFIX: &str = "wick-net-";
+pub const NETWORK_BRIDGE_PREFIX: &str = "br-";
+pub const VLAN_PROFILE_PREFIX: &str = "wick-vlan-";
+pub const VLAN_INTERFACE_PREFIX: &str = "vlan";
+
+/// The profile of the home network called `name`: `wick-net-guest`.
+pub fn network_profile(name: &str) -> String {
+    format!("{NETWORK_PROFILE_PREFIX}{name}")
+}
+
+/// The bridge of the home network called `name`: `br-guest`.
+pub fn network_bridge(name: &str) -> String {
+    format!("{NETWORK_BRIDGE_PREFIX}{name}")
+}
+
+/// The profile of VLAN `id`: `wick-vlan-20`.
+pub fn vlan_profile(id: u16) -> String {
+    format!("{VLAN_PROFILE_PREFIX}{id}")
+}
+
+/// The interface of VLAN `id`: `vlan20` (`<port>.<id>` would not fit the
+/// 15 bytes of an interface name for a USB port such as `enx020000000e70`).
+pub fn vlan_interface(id: u16) -> String {
+    format!("{VLAN_INTERFACE_PREFIX}{id}")
+}
+
+/// The other home networks' profiles in the profile list: bridges named
+/// `wick-net-<name>`.
+pub fn network_profiles(list: &[Profile]) -> Vec<&Profile> {
+    list.iter().filter(|p| p.kind == "bridge" && p.name.starts_with(NETWORK_PROFILE_PREFIX)).collect()
+}
+
+/// The VLAN ports' profiles in the profile list: VLANs named
+/// `wick-vlan-<id>`.
+pub fn vlan_profiles(list: &[Profile]) -> Vec<&Profile> {
+    list.iter().filter(|p| p.kind == "vlan" && p.name.starts_with(VLAN_PROFILE_PREFIX)).collect()
+}
+
+/// Bridges NetworkManager keeps on disk and has active: the only profiles
+/// that can be in shared mode. Profiles NetworkManager made for devices
+/// another program created (Docker's bridges, "connected (externally)") are
+/// kept in memory only, have no file and are never shared, so they are
+/// left out without asking each one.
+pub fn active_bridges_on_disk(list: &[Profile]) -> Vec<&Profile> {
+    list.iter().filter(|p| p.kind == "bridge" && p.active && p.filename.is_some() && p.device.is_some()).collect()
+}
+
+/// A VLAN profile's fields: its interface, the cable port it rides on
+/// (`vlan.parent`), its 802.1Q id, and the bridge it is a port of
+/// (`connection.master`, `connection.slave-type`, the names NetworkManager
+/// 1.46 uses; nm-settings-nmcli(5)).
+pub const VLAN_FIELDS: &str = "connection.id,connection.interface-name,vlan.parent,vlan.id,connection.master,connection.slave-type";
+
+pub const READ_VLAN: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", VLAN_FIELDS, "connection", "show", "*"] };
+
+/// Making another home network: a bridge profile in shared mode, so
+/// NetworkManager also runs an address pool and name server for it and
+/// shares the uplink with it (NAT). IPv6 is off on it until the IPv6 page
+/// says otherwise; spanning tree as the plan says.
+pub const ADD_NETWORK: Change = Change::high(
+    Allow::Program {
+        program: "nmcli",
+        args: &[
+            "connection",
+            "add",
+            "type",
+            "bridge",
+            "con-name",
+            "wick-net-*",
+            "ifname",
+            "br-*",
+            "ipv4.method",
+            "*",
+            "ipv4.addresses",
+            "?",
+            "ipv6.method",
+            "*",
+            "bridge.stp",
+            "*",
+        ],
+    },
+    "makes another home network: a new bridge with its own addresses, sharing the internet",
+);
+
+/// Moving another home network to a new address.
+pub const CHANGE_NETWORK: Change = Change::high(
+    Allow::Program { program: "nmcli", args: &["connection", "modify", "wick-net-*", "ipv4.addresses", "?"] },
+    "moves another home network to new addresses: its devices must ask for new ones",
+);
+
+/// Removing another home network.
+pub const REMOVE_NETWORK: Change = Change::high(
+    Allow::Program { program: "nmcli", args: &["connection", "delete", "wick-net-*"] },
+    "removes another home network: its devices lose it",
+);
+
+/// Making a VLAN port (IEEE 802.1Q): frames tagged with its id on a cable
+/// port join a home network's bridge.
+pub const ADD_VLAN: Change = Change::high(
+    Allow::Program {
+        program: "nmcli",
+        args: &[
+            "connection",
+            "add",
+            "type",
+            "vlan",
+            "con-name",
+            "wick-vlan-*",
+            "ifname",
+            "vlan*",
+            "vlan.parent",
+            "*",
+            "vlan.id",
+            "*",
+            "connection.master",
+            "br-*",
+            "connection.slave-type",
+            "bridge",
+        ],
+    },
+    "joins the devices behind one VLAN id on a cable port to a home network",
+);
+
+/// Removing a VLAN port.
+pub const REMOVE_VLAN: Change = Change::high(
+    Allow::Program { program: "nmcli", args: &["connection", "delete", "wick-vlan-*"] },
+    "takes one VLAN off its cable port: the devices behind it lose their network",
+);
+
+/// `nmcli connection add type bridge ...` for another home network.
+pub fn add_network(name: &str, method: &str, address: &str, ipv6_method: &str, stp: bool) -> Command {
+    let (profile, bridge) = (network_profile(name), network_bridge(name));
+    let stp = if stp { "yes" } else { "no" };
+    let args = [
+        "connection",
+        "add",
+        "type",
+        "bridge",
+        "con-name",
+        &profile,
+        "ifname",
+        &bridge,
+        "ipv4.method",
+        method,
+        "ipv4.addresses",
+        address,
+        "ipv6.method",
+        ipv6_method,
+        "bridge.stp",
+        stp,
+    ];
+    Command::program_with("nmcli", args.map(String::from).to_vec())
+}
+
+/// `nmcli connection modify wick-net-<name> ipv4.addresses <address>`
+pub fn change_network(name: &str, address: &str) -> Command {
+    let args = ["connection", "modify", &network_profile(name), "ipv4.addresses", address].map(String::from);
+    Command::program_with("nmcli", args.to_vec())
+}
+
+/// `nmcli connection delete <profile>` (a `wick-net-*` or `wick-vlan-*`
+/// profile; the declarations allow no other).
+pub fn delete(profile: &str) -> Command {
+    Command::program_with("nmcli", vec!["connection".into(), "delete".into(), profile.to_string()])
+}
+
+/// `nmcli connection add type vlan ...`: VLAN `id` on `port`, a port of
+/// `bridge`.
+pub fn add_vlan(id: u16, port: &str, bridge: &str) -> Command {
+    let (profile, interface, id) = (vlan_profile(id), vlan_interface(id), id.to_string());
+    let args = [
+        "connection",
+        "add",
+        "type",
+        "vlan",
+        "con-name",
+        &profile,
+        "ifname",
+        &interface,
+        "vlan.parent",
+        port,
+        "vlan.id",
+        &id,
+        "connection.master",
+        bridge,
+        "connection.slave-type",
+        "bridge",
+    ];
+    Command::program_with("nmcli", args.map(String::from).to_vec())
+}
+
 /// A NetworkManager version: major, minor, micro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
@@ -404,6 +604,51 @@ mod tests {
     fn escaped_colons_come_back() {
         let fields = parse_fields("ipv6.addresses:fd00\\:\\:1/64\n");
         assert_eq!(fields.get("ipv6.addresses").map(String::as_str), Some("fd00::1/64"));
+    }
+
+    #[test]
+    fn other_home_networks_and_vlans_have_one_name_each_that_fits_an_interface() {
+        assert_eq!((network_profile("guest"), network_bridge("guest")), ("wick-net-guest".to_string(), "br-guest".to_string()));
+        assert_eq!((vlan_profile(20), vlan_interface(4094)), ("wick-vlan-20".to_string(), "vlan4094".to_string()));
+        assert!(crate::net::is_interface_name(&vlan_interface(4094)) && crate::net::is_interface_name(&network_bridge("abcdefghijkl")));
+    }
+
+    #[test]
+    fn the_boards_list_has_no_other_home_network_and_only_wick_lan_is_a_bridge_kept_on_disk() {
+        let list = parse_list(&fixture("nmcli-connections-files.txt"));
+        assert!(network_profiles(&list).is_empty() && vlan_profiles(&list).is_empty());
+        let on_disk: Vec<&str> = active_bridges_on_disk(&list).iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(on_disk, ["wick-lan"], "Docker's bridges live in memory only");
+    }
+
+    #[test]
+    fn the_commands_for_networks_and_vlans_are_the_ones_declared() {
+        use wick_core::reach::refused_commands;
+        const WAY: wick_core::WayAbout = wick_core::WayAbout {
+            job: "test",
+            id: "test",
+            title: "test",
+            trade_off: "",
+            reads: &[],
+            changes: &[ADD_NETWORK, CHANGE_NETWORK, REMOVE_NETWORK, ADD_VLAN, REMOVE_VLAN],
+            needs: &[],
+            source: "",
+        };
+        let commands = [
+            add_network("guest", "shared", "10.78.0.1/24", "disabled", false),
+            change_network("guest", "10.79.0.1/24"),
+            delete("wick-net-guest"),
+            add_vlan(20, "end0", "br-guest"),
+            delete("wick-vlan-20"),
+        ];
+        let plan = wick_core::Plan::new(vec![commands.iter().fold(wick_core::Step::new("test"), |s, c| s.run(c.clone()))]);
+        assert!(refused_commands(&WAY, &plan).is_empty(), "{:?}", refused_commands(&WAY, &plan));
+        assert_eq!(
+            commands[3].shown(),
+            "nmcli connection add type vlan con-name wick-vlan-20 ifname vlan20 vlan.parent end0 vlan.id 20 connection.master br-guest connection.slave-type bridge"
+        );
+        let main = wick_core::Plan::new(vec![wick_core::Step::new("x").run(delete("wick-lan")).run(delete("guest-a9000"))]);
+        assert_eq!(refused_commands(&WAY, &main).len(), 2, "the main home network and the uplink can never be deleted");
     }
 
     #[test]
