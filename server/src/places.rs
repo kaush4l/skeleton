@@ -83,6 +83,7 @@ const SERVER_HELPER: &str = crate::helper::SOURCE;
 const SERVER_HELPER_CONTENT: &str = crate::helper_content::SOURCE;
 const ROUTER_NO_LINKS: &str = wick_router::no_links::SOURCE;
 const SERVER_BACKUPS: &str = crate::backups::SOURCE;
+const SERVER_DROPIN: &str = crate::dropin::SOURCE;
 
 /// Every place, stage by stage, in the order a change goes through them.
 pub const PLACES: &[Spot] = &[
@@ -167,6 +168,13 @@ pub const PLACES: &[Spot] = &[
         &["backups::upload"],
         "POST /backups: a backup file from this computer, only proposed as the backup job's \"add the pasted backup\"; the owner's only, with its CSRF token",
         SERVER_BACKUPS,
+    ),
+    spot(
+        Stage::Choose,
+        Part::Server,
+        &["dropin::upload", "dropin::import", "dropin::for_agent"],
+        "POST /import/dd-wrt and the MCP tool import_dd_wrt: DD-WRT's settings read into each job's form, then each job proposed as if typed on its page; the owner's only (with its CSRF token), or an agent's plans",
+        SERVER_DROPIN,
     ),
     spot(
         Stage::Choose,
