@@ -1,0 +1,588 @@
+Survey data from wlx020000000a90
+	frequency:			2412 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2417 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2422 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2427 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2432 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2437 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2442 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2447 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2452 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2457 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			2462 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5180 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5200 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5220 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5240 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5260 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5280 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5300 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5320 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5500 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5520 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5540 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5560 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5580 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5600 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5620 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5640 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5660 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5680 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5700 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5720 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5745 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5765 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5785 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5805 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5825 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5845 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5865 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5885 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5955 MHz
+	channel active time:		40133252 ms
+	channel busy time:		1619198288 ms
+	channel receive time:		3978 ms
+	channel transmit time:		2012 ms
+Survey data from wlx020000000a90
+	frequency:			5975 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			5995 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6015 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6035 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6055 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6075 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6095 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6115 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6135 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6155 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6175 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6195 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6215 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6235 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6255 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6275 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6295 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6315 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6335 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6355 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6375 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6395 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6415 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6435 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6455 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6475 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6495 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6515 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6535 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6555 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6575 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6595 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6615 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6635 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6655 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6675 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6695 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6715 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6735 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6755 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6775 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6795 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6815 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6835 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6855 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6875 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6895 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6915 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6935 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6955 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6975 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			6995 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			7015 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			7035 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			7055 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			7075 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			7095 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms
+Survey data from wlx020000000a90
+	frequency:			7115 MHz
+	channel active time:		0 ms
+	channel busy time:		0 ms
+	channel receive time:		0 ms
+	channel transmit time:		0 ms

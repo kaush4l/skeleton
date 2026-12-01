@@ -1,5 +1,5 @@
 //! MCP: the endpoint where an AI agent runs the router with the same
-//! lifecycle as a person, through five tools: look, propose, apply, keep,
+//! lifecycle as a person, through six tools: look, propose, import_dd_wrt (DD-WRT settings as plans), apply, keep,
 //! undo.
 //!
 //! Protocol (checked on modelcontextprotocol.io, 2026-11-30): the current
@@ -240,7 +240,7 @@ fn discover(keep_seconds: u64) -> Value {
 fn scope_needed(tool: &str) -> Option<Scope> {
     match tool {
         "look" | "check" => Some(Scope::Read),
-        "propose" => Some(Scope::Plan),
+        "propose" | "import_dd_wrt" => Some(Scope::Plan),
         "apply" | "keep" | "undo" => Some(Scope::Apply),
         _ => None,
     }
@@ -290,6 +290,20 @@ fn every_tool() -> Value {
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
         },
         {
+            "name": "import_dd_wrt",
+            "title": "Bring a DD-WRT router's settings across as plans",
+            "description": "Read the text DD-WRT's `nvram show` prints and fill in each job's settings form the way DD-WRT had it, then make one plan per job (yours, as if you had called propose for each). Nothing runs. Returns each job's plan id and readiness in the order to apply them, the settings it fills in (secrets shown as (hidden)), and every DD-WRT setting left out with why. Applying one plan forgets the others: import again after each keep. The admin password is never imported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "maxLength": 1048576, "description": "What nvram show printed: one name=value per line." }
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        },
+        {
             "name": "apply",
             "title": "Apply a plan you proposed",
             "description": "Apply a plan returned by your own propose call. Low impact: it runs now and you must call keep before the keep window ends, or it is undone. High impact (it could cut someone off or open the router up): it does NOT run; it waits for the owner to approve it on the router's page, and only the owner can keep it. Refused in observe mode.",
@@ -328,6 +342,12 @@ struct NoArgs {}
 struct ProposeArgs {
     job: String,
     changes: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportArgs {
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -405,6 +425,13 @@ async fn call(
         },
         "propose" => match args::<ProposeArgs>(params) {
             Ok(a) => Ok(propose(wick, a, agent).await),
+            Err(e) => Err(e),
+        },
+        "import_dd_wrt" => match args::<ImportArgs>(params) {
+            Ok(a) => {
+                let (text, data, is_error) = crate::dropin::for_agent(wick, a.text, agent).await;
+                Ok(result(text, data, is_error))
+            }
             Err(e) => Err(e),
         },
         "apply" => match args::<PlanArgs>(params) {
@@ -751,7 +778,7 @@ mod tests {
     fn there_are_exactly_six_tools_with_closed_schemas() {
         let tools = tools(Scope::Apply);
         let names: Vec<&str> = tools.as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
-        assert_eq!(names, ["look", "check", "propose", "apply", "keep", "undo"]);
+        assert_eq!(names, ["look", "check", "propose", "import_dd_wrt", "apply", "keep", "undo"]);
         for tool in tools.as_array().into_iter().flatten() {
             assert_eq!(tool["inputSchema"]["additionalProperties"], json!(false), "{}", tool["name"]);
         }
@@ -857,7 +884,7 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(names(Scope::Read), ["look", "check"]);
-        assert_eq!(names(Scope::Plan), ["look", "check", "propose"]);
+        assert_eq!(names(Scope::Plan), ["look", "check", "propose", "import_dd_wrt"]);
         assert_eq!(scope_needed("undo"), Some(Scope::Apply));
     }
 

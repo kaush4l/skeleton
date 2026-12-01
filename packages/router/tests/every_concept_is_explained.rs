@@ -1,0 +1,632 @@
+//! Every concept is explained: the docs name every job, way and option the
+//! code has, and say what each one is.
+//!
+//! In plain words: the owner asked for a manual that "explains every
+//! concept present". A list typed by hand goes stale the day someone adds a
+//! setting. So the list of jobs, ways, options and parameters in
+//! `docs/engineering/concepts.md` is made from the code (the registry and
+//! every `Parameter` declared in the three crates), and these tests fail
+//! when the docs and the code part ways:
+//!
+//! - `the_concepts_index_matches_the_code`: the two made parts of
+//!   `concepts.md` (between their markers) are exactly what this file makes
+//!   from the code. When it fails it prints what to paste in; or run
+//!   `WICK_WRITE_DOCS=1 cargo test -p wick-router --test every_concept_is_explained`
+//!   and review the diff.
+//! - `every_job_way_and_option_is_explained`: every built job has its
+//!   manual chapter (`docs/manual/<job id>.md`); every way of it has a
+//!   heading there; every option (the job's fields and parameters, and every
+//!   way's own, not only the way in use) has its `### <label>` heading with
+//!   at least a sentence of what it does; the heading states the option's
+//!   default (when it has one: not a secret, a list or an empty text); and
+//!   under a number's heading the chapter gives its unit and range.
+//! - `every_chapter_says_what_its_job_measures`: every chapter has a
+//!   `## What this job measures` section (the job's metrics, or a plain
+//!   sentence that it measures nothing yet).
+//! - `every_function_the_engineering_manual_names_is_in_the_code`: each
+//!   `Type::function` or `module::function` written in `docs/engineering/`
+//!   is a real `fn` (or field) of that type or module, so the end-to-end walk through
+//!   the code cannot drift from the code.
+//!
+//! An id, a key or a label counts as explained when its row in the made
+//! index (with the code's own plain help) and its heading in the job's
+//! chapter both exist; `GLOSSARY.md` holds the words shared by every job.
+//!
+//! Expert terms: documentation drift; a golden-file test (the made parts);
+//! a doc-coverage gate.
+
+use std::path::Path;
+
+use serde_json::Value;
+use wick_core::{Field, FieldKind, Level};
+use wick_router::concept::Concept;
+use wick_router::registry;
+
+/// The repository's root, from this package's folder.
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// The concept index.
+const INDEX: &str = "docs/engineering/concepts.md";
+
+/// The markers around the jobs part of the index.
+const JOBS_START: &str =
+    "<!-- jobs: made by jobs_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->\n";
+const JOBS_END: &str = "<!-- end of the jobs -->";
+
+/// The markers around the shared parameters part of the index.
+const SHARED_START: &str =
+    "<!-- shared parameters: made by shared_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->\n";
+const SHARED_END: &str = "<!-- end of the shared parameters -->";
+
+/// The heading every chapter gives its metrics.
+const MEASURES: &str = "## What this job measures";
+
+/// How many choices of a choice field the index names before it says how
+/// many there are in all.
+const CHOICES_NAMED: usize = 6;
+
+/// How much of a default value the index shows.
+const DEFAULT_SHOWN: usize = 48;
+
+/// Chapters another member of this round changes now (their jobs are
+/// theirs: the wireless scan, the ad block, the security rules, name
+/// lookup). Their gaps are listed in `docs/judging/swarm-engineer.md`
+/// under "Needs from others"; this list can only shrink.
+const CHANGED_BY_OTHERS_NOW: &[&str] = &[];
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(Path::new(ROOT).join(path)).unwrap_or_default()
+}
+
+/// One option as the index lists it: the field, and where it comes from.
+struct Option_ {
+    field: Field,
+    from: Vec<&'static str>,
+}
+
+/// A fresh copy of one job, with the way `way` doing it: the settings file
+/// of a fresh copy, with that way named, loaded back in.
+fn with_way(job: &str, way: &str) -> Option<Concept> {
+    let mut concept = registry::built().into_iter().find(|c| c.about().id == job)?;
+    let mut file: Value = serde_json::from_str(&concept.settings()).ok()?;
+    let object = file.as_object_mut()?;
+    object.insert("way".into(), Value::String(way.to_string()));
+    object.remove("way_settings");
+    concept.load(&file.to_string()).ok()?;
+    Some(concept)
+}
+
+/// Every option of a job: its own fields first (parameters included), then
+/// each way's own, each listed once with every way that has it.
+fn options(concept: &Concept) -> Vec<Option_> {
+    let about = concept.about();
+    let mut found: Vec<Option_> = job_fields(about.id).into_iter().map(|field| Option_ { field, from: vec!["job"] }).collect();
+    let job_keys: Vec<String> = found.iter().map(|o| o.field.key.clone()).collect();
+    for way in concept.ways() {
+        let Some(c) = with_way(about.id, way.about.id) else { continue };
+        for field in c.fields() {
+            if job_keys.contains(&field.key) {
+                continue;
+            }
+            let from = if field.key == "way" { "every way (handover)" } else { way.about.id };
+            match found.iter_mut().find(|o| o.field.key == field.key) {
+                Some(known) if !known.from.contains(&from) => known.from.push(from),
+                Some(_) => {}
+                None => found.push(Option_ { field, from: vec![from] }),
+            }
+        }
+    }
+    found
+}
+
+/// The job's own fields (its parameters included), without any way's: a
+/// fresh copy on a machine where nothing is installed has no way that can
+/// run, so its form is the job's alone. (A way that needs nothing could
+/// still run; then the fields every way's form shares are the job's.)
+fn job_fields(job: &str) -> Vec<Field> {
+    let Some(mut bare) = registry::built().into_iter().find(|c| c.about().id == job) else { return Vec::new() };
+    bare.probe(&|_| false);
+    if bare.way().is_none() {
+        return bare.fields();
+    }
+    let mut common: Option<Vec<Field>> = None;
+    for way in bare.ways() {
+        let Some(c) = with_way(job, way.about.id) else { continue };
+        let fields: Vec<Field> = c.fields().into_iter().filter(|f| f.key != "way").collect();
+        common = Some(match common {
+            None => fields,
+            Some(known) => known.into_iter().filter(|k| fields.iter().any(|f| f.key == k.key)).collect(),
+        });
+    }
+    common.unwrap_or_default()
+}
+
+/// A table cell: one line, no pipe that would split the cell.
+fn cell(text: &str) -> String {
+    text.replace('\n', " / ").replace('|', "\\|")
+}
+
+/// The kind of a field, as the index says it.
+fn kind(field: &Field) -> String {
+    match &field.kind {
+        FieldKind::Text { max_len } => format!("text, up to {max_len} bytes"),
+        FieldKind::Secret { max_len } => format!("secret, up to {max_len} bytes, never shown"),
+        FieldKind::Number { min, max, unit } => format!("number, {min} to {max} {unit}"),
+        FieldKind::Choice { options } => {
+            let named: Vec<String> = options.iter().take(CHOICES_NAMED).map(|o| format!("`{}`", o.value)).collect();
+            if options.len() > CHOICES_NAMED {
+                format!("choice: {}, ... ({} in all)", named.join(", "), options.len())
+            } else {
+                format!("choice: {}", named.join(", "))
+            }
+        }
+        FieldKind::Toggle => "on or off".to_string(),
+        FieldKind::Lines { max_lines, .. } => format!("list, up to {max_lines} lines"),
+    }
+}
+
+/// The default of a field, as the index shows it.
+fn default_of(field: &Field) -> String {
+    if field.is_secret() {
+        return "(none)".to_string();
+    }
+    let value = field.default.clone().unwrap_or_else(|| field.value.clone());
+    if value.is_empty() {
+        return "(empty)".to_string();
+    }
+    let shown: String = value.chars().take(DEFAULT_SHOWN).collect();
+    let more = if value.chars().count() > DEFAULT_SHOWN { " ..." } else { "" };
+    format!("`{}`{more}", shown.replace('`', "'"))
+}
+
+/// What wickd does for a job beyond the lifecycle, in a few words.
+fn from_wickd(concept: &Concept) -> String {
+    let wickd = concept.about().wickd;
+    let restart = match wickd.at_restart {
+        wick_core::AtRestart::Kept => "kept by the machine across a restart".to_string(),
+        wick_core::AtRestart::Guard { table_file, .. } => format!("the router's guard: `{table_file}` loaded over the first guard at boot"),
+        wick_core::AtRestart::FirewallTable { table_file } => format!("firewall table `{table_file}` loaded again at boot"),
+        wick_core::AtRestart::PlannedAgain { why, watched } => {
+            format!("planned again after the network is up ({why}){}", if watched { "; watched once a minute" } else { "" })
+        }
+    };
+    let mut said = vec![format!("at restart: {restart}")];
+    if let Some(card) = wickd.card {
+        said.push(format!("card from wickd: {card:?}"));
+    }
+    if wickd.after_keep != wick_core::AfterKeep::SaveSettings {
+        said.push(format!("after Keep: {:?}", wickd.after_keep));
+    }
+    if let Some(needs) = wickd.needs_guard {
+        said.push(format!("needs the guard for: {needs}"));
+    }
+    said.join("; ")
+}
+
+/// The jobs part of the index: every built job, its ways and its options,
+/// made from the registry.
+fn jobs_part() -> String {
+    let mut out = String::new();
+    for concept in registry::built() {
+        let about = concept.about();
+        out.push_str(&format!("### {} (`{}`)\n\n", about.title, about.id));
+        out.push_str(&format!("- **Expert term:** {}\n", cell(about.expert)));
+        out.push_str(&format!("- **Issue it solves:** {}\n", cell(about.summary)));
+        out.push_str(&format!("- **Code:** `{}`; **chapter:** [{id}.md](../manual/{id}.md)\n", about.source, id = about.id));
+        out.push_str(&format!("- **From wickd:** {}\n\n", from_wickd(&concept)));
+        out.push_str("| Way | Id | Trade-off | Hands over | File |\n|---|---|---|---|---|\n");
+        for way in concept.ways() {
+            out.push_str(&format!(
+                "| {} | `{}` | {} | {} | `{}` |\n",
+                cell(way.about.title),
+                way.about.id,
+                cell(way.about.trade_off),
+                if way.hands_over { "yes" } else { "no" },
+                way.about.source
+            ));
+        }
+        let options = options(&concept);
+        if options.is_empty() {
+            out.push_str("\nNo options: this job has nothing to set.\n\n");
+            continue;
+        }
+        out.push_str("\n| Key | Label | Kind | Default | Level | From | What it does |\n|---|---|---|---|---|---|---|\n");
+        for o in options {
+            let level = if o.field.level == Level::Advanced { "advanced" } else { "basic" };
+            out.push_str(&format!(
+                "| `{}` | {} | {} | {} | {level} | {} | {} |\n",
+                o.field.key,
+                cell(&o.field.label),
+                cell(&kind(&o.field)),
+                default_of(&o.field),
+                o.from.join(", "),
+                cell(&o.field.help)
+            ));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// One `Parameter { ... }` declared in the code, read from its text.
+#[derive(Debug, Clone)]
+struct Declared {
+    key: String,
+    label: String,
+    help: String,
+    unit: String,
+    default: String,
+    min: String,
+    max: String,
+    file: String,
+}
+
+/// The text of a quoted value after `name: "` in `block`, with `\"` read
+/// as a quote.
+fn quoted(block: &str, name: &str) -> String {
+    let Some((_, rest)) = block.split_once(&format!("{name}:")) else { return String::new() };
+    let Some(rest) = rest.trim_start().strip_prefix('"') else { return String::new() };
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '"' => break,
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The whole number after `name: ` in `block`, without its `_`.
+fn number(block: &str, name: &str) -> String {
+    let Some((_, rest)) = block.split_once(&format!("{name}:")) else { return String::new() };
+    rest.trim_start().chars().take_while(|c| c.is_ascii_digit() || *c == '-' || *c == '_').filter(|c| *c != '_').collect()
+}
+
+/// Every Rust file under `folder`, with its path from the root.
+fn rust_files(folder: &Path, found: &mut Vec<(String, String)>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            rust_files(&path, found);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let root = Path::new(ROOT);
+            let name = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
+            let name = name.trim_start_matches("./").to_string();
+            found.push((name, std::fs::read_to_string(&path).unwrap_or_default()));
+        }
+    }
+}
+
+/// Every Rust file of the three crates.
+fn every_source_file() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for part in ["core/src", "packages/router/src", "server/src"] {
+        rust_files(&Path::new(ROOT).join(part), &mut found);
+    }
+    found
+}
+
+/// Every parameter declared in the code outside the jobs (those are in the
+/// jobs part) and outside tests.
+fn shared_parameters() -> Vec<Declared> {
+    let mut found = Vec::new();
+    for (path, text) in every_source_file() {
+        if path.contains("/jobs/") || path.ends_with("tests.rs") {
+            continue;
+        }
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for block in code.split("Parameter {").skip(1) {
+            let block = block.split("\n}").next().unwrap_or_default();
+            let key = quoted(block, "key");
+            if key.is_empty() {
+                continue;
+            }
+            found.push(Declared {
+                key,
+                label: quoted(block, "label"),
+                help: quoted(block, "help"),
+                unit: quoted(block, "unit"),
+                default: number(block, "default"),
+                min: number(block, "min"),
+                max: number(block, "max"),
+                file: tidy_path(&path),
+            });
+        }
+    }
+    found
+}
+
+/// A path from the repository's root, whatever folder the worktree has.
+fn tidy_path(path: &str) -> String {
+    for part in ["core/src", "packages/router/src", "server/src"] {
+        if let Some((_, rest)) = path.split_once(part) {
+            return format!("{part}{rest}");
+        }
+    }
+    path.to_string()
+}
+
+/// The shared parameters part of the index.
+fn shared_part() -> String {
+    let mut out = String::from("| Key | Plain name | Unit | Default | Range | What it changes | File |\n|---|---|---|---|---|---|---|\n");
+    for p in shared_parameters() {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} | {} to {} | {} | `{}` |\n",
+            p.key,
+            cell(&p.label),
+            cell(&p.unit),
+            p.default,
+            p.min,
+            p.max,
+            cell(&p.help),
+            p.file
+        ));
+    }
+    out
+}
+
+/// The part of `doc` between two markers.
+fn between<'a>(doc: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    doc.split_once(start).and_then(|(_, rest)| rest.split_once(end)).map(|(part, _)| part)
+}
+
+#[test]
+fn the_concepts_index_matches_the_code() {
+    let mut doc = read(INDEX);
+    let parts = [(JOBS_START, JOBS_END, jobs_part()), (SHARED_START, SHARED_END, shared_part())];
+    if std::env::var_os("WICK_WRITE_DOCS").is_some() {
+        for (start, end, made) in &parts {
+            if let Some((head, rest)) = doc.split_once(start) {
+                let tail = rest.split_once(end).map_or("", |(_, tail)| tail);
+                doc = format!("{head}{start}{made}{end}{tail}");
+            }
+        }
+        let path = Path::new(ROOT).join(INDEX);
+        assert!(std::fs::write(&path, &doc).is_ok(), "could not write {}", path.display());
+        return;
+    }
+    for (start, end, made) in &parts {
+        assert_eq!(between(&doc, start, end), Some(made.as_str()), "{INDEX} must hold, between {start:?} and {end:?}, exactly:\n\n{made}");
+    }
+}
+
+/// The text under a `### <heading>` line of a chapter, up to the next
+/// heading; `None` when the chapter has no such heading.
+fn section<'a>(chapter: &'a str, heading: &str) -> Option<&'a str> {
+    let marker = format!("\n### {heading}\n");
+    let (_, rest) = chapter.split_once(&marker)?;
+    let end = rest.find("\n#").unwrap_or(rest.len());
+    rest.get(..end)
+}
+
+/// Does `text` hold `number` as a whole number (not part of a longer one)?
+/// Thousands separators (`65,536`) count.
+fn holds_number(text: &str, number: &str) -> bool {
+    let plain: String = text.replace(',', "").replace('\u{2212}', "-");
+    plain.match_indices(number).any(|(at, _)| {
+        let before = plain.get(..at).and_then(|b| b.chars().last());
+        let after = plain.get(at + number.len()..).and_then(|a| a.chars().next());
+        !before.is_some_and(|c| c.is_ascii_digit() || (c == '-' && !number.starts_with('-'))) && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// The fewest characters a setting's part of the chapter has: one plain
+/// sentence of what it does.
+const EFFECT_LEAST: usize = 40;
+
+/// The words that say an option's default, any one of which the chapter
+/// must use under its heading together with the word "default": a number's
+/// value, a toggle's on or off, a choice's value or its label, a text's
+/// value when it is not empty. `None` for an option whose default is empty
+/// or secret (nothing to state).
+fn stated_default(field: &Field) -> Option<Vec<String>> {
+    let value = field.default.clone().unwrap_or_else(|| field.value.clone());
+    match &field.kind {
+        FieldKind::Secret { .. } | FieldKind::Lines { .. } => None,
+        _ if value.is_empty() => None,
+        FieldKind::Choice { options } => {
+            let mut words = vec![value.clone()];
+            words.extend(options.iter().filter(|o| o.value == value).map(|o| o.label.clone()));
+            Some(words)
+        }
+        _ => Some(vec![value]),
+    }
+}
+
+/// Does `text` hold one of `words` (a number as a whole number; other
+/// words as written, ignoring case)?
+fn mentions(text: &str, words: &[String]) -> bool {
+    let lower = text.to_lowercase();
+    words.iter().any(|w| if w.parse::<i64>().is_ok() { holds_number(text, w) } else { lower.contains(&w.to_lowercase()) })
+}
+
+/// What one chapter lacks: ways without a heading, options without one, and
+/// numbers whose heading does not give their unit, range or default.
+fn gaps_of(concept: &Concept) -> Vec<String> {
+    let about = concept.about();
+    let chapter = read(&format!("docs/manual/{}.md", about.id));
+    if chapter.is_empty() {
+        return vec![format!("{}: no chapter docs/manual/{}.md", about.id, about.id)];
+    }
+    let mut gaps = Vec::new();
+    let headings: Vec<&str> = chapter.lines().filter(|l| l.starts_with('#')).collect();
+    for way in concept.ways() {
+        let named = headings.iter().any(|h| h.contains(way.about.title) || h.contains(&format!("`{}`", way.about.id)));
+        if !named {
+            gaps.push(format!("{}: the way \"{}\" ({}) has no heading", about.id, way.about.title, way.about.id));
+        }
+    }
+    for o in options(concept) {
+        let label = &o.field.label;
+        let Some(text) = section(&chapter, label) else {
+            gaps.push(format!(
+                "{}: the option {} (\"{label}\", from {}) has no \"### {label}\" heading",
+                about.id,
+                o.field.key,
+                o.from.join(", ")
+            ));
+            continue;
+        };
+        if let Some(default) = stated_default(&o.field) {
+            if !text.to_lowercase().contains("default") || !mentions(text, &default) {
+                gaps.push(format!("{}: \"### {label}\" does not say its default ({})", about.id, default.join(" or ")));
+            }
+        }
+        if text.trim().len() < EFFECT_LEAST {
+            gaps.push(format!("{}: \"### {label}\" does not say what it does", about.id));
+        }
+        if let FieldKind::Number { min, max, unit } = &o.field.kind {
+            let mut lacks = Vec::new();
+            if !text.to_lowercase().contains(&unit.to_lowercase()) {
+                lacks.push(format!("unit ({unit})"));
+            }
+            if !holds_number(text, &min.to_string()) || !holds_number(text, &max.to_string()) {
+                lacks.push(format!("range ({min} to {max})"));
+            }
+            if !lacks.is_empty() {
+                gaps.push(format!("{}: \"### {label}\" does not give its {}", about.id, lacks.join(", ")));
+            }
+        }
+    }
+    gaps
+}
+
+#[test]
+fn every_job_way_and_option_is_explained() {
+    let mut gaps = Vec::new();
+    for concept in registry::built() {
+        if CHANGED_BY_OTHERS_NOW.contains(&concept.about().id) {
+            continue;
+        }
+        gaps.extend(gaps_of(&concept));
+    }
+    assert!(gaps.is_empty(), "{} gap(s) in the manual:\n{}", gaps.len(), gaps.join("\n"));
+}
+
+#[test]
+fn every_chapter_says_what_its_job_measures() {
+    let mut missing = Vec::new();
+    for concept in registry::built() {
+        let id = concept.about().id;
+        if CHANGED_BY_OTHERS_NOW.contains(&id) {
+            continue;
+        }
+        if !read(&format!("docs/manual/{id}.md")).contains(&format!("\n{MEASURES}\n")) {
+            missing.push(id);
+        }
+    }
+    assert!(missing.is_empty(), "these chapters need a \"{MEASURES}\" section: {missing:?}");
+}
+
+/// Every chapter changed by another member now is still a built job, so
+/// the list of exceptions cannot hide a job that is gone.
+#[test]
+fn the_exceptions_name_real_jobs() {
+    let ids = registry::all_ids();
+    for id in CHANGED_BY_OTHERS_NOW {
+        assert!(ids.contains(id), "{id} is not a job");
+    }
+}
+
+/// `module::function`, `Type::function` or `Type::field`, split in two, or `None` for any
+/// other code word (a variant like `Actor::Agent`, a path, a key).
+fn named_function(code: &str) -> Option<(&str, &str)> {
+    let (owner, name) = code.trim_end_matches("()").split_once("::")?;
+    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let starts_small = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_');
+    (word(owner) && word(name) && starts_small).then_some((owner, name))
+}
+
+/// Is `owner` this file's module (`guard` for `guard.rs` or `guard/mod.rs`)
+/// or a type the file defines or implements?
+fn file_has_owner(path: &str, text: &str, owner: &str) -> bool {
+    if owner.starts_with(|c: char| c.is_ascii_lowercase()) {
+        return path.ends_with(&format!("/{owner}.rs")) || path.ends_with(&format!("/{owner}/mod.rs"));
+    }
+    ["struct ", "enum ", "trait ", "impl "]
+        .iter()
+        .any(|kind| [" ", "<", ":"].iter().any(|after| text.contains(&format!("{kind}{owner}{after}"))))
+        || text.contains(&format!("for {owner} "))
+}
+
+/// Owners the engineering manual names that are not this repository's: the
+/// standard library's and the web server's types and modules, and the two
+/// placeholders the pages use to explain the naming.
+const NOT_OURS: &[&str] = &[
+    "Type",
+    "module",
+    "web",
+    "HttpServer",
+    "Arc",
+    "Rc",
+    "Mutex",
+    "RwLock",
+    "Condvar",
+    "MutexGuard",
+    "Box",
+    "String",
+    "Vec",
+    "Option",
+    "Result",
+    "std",
+    "serde_json",
+    "tokio",
+    "actix_web",
+    "Cell",
+    "RefCell",
+    "Clone",
+    "Drop",
+    "Iterator",
+    "BTreeMap",
+    "HashMap",
+];
+
+/// Does the file have `fn <name>`, or a field `<name>:` (the pages name a
+/// struct's fields as `Type::field` too: `Lifecycle::looked`)?
+fn has_function(text: &str, name: &str) -> bool {
+    text.contains(&format!("fn {name}("))
+        || text.contains(&format!("fn {name}<"))
+        || text.contains(&format!("\n    {name}: "))
+        || text.contains(&format!("\n    pub {name}: "))
+}
+
+#[test]
+fn every_function_the_engineering_manual_names_is_in_the_code() {
+    let files = every_source_file();
+    let folder = Path::new(ROOT).join("docs/engineering");
+    let mut pages: Vec<_> = std::fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    pages.retain(|p| p.extension().is_some_and(|e| e == "md"));
+    pages.sort();
+    assert!(!pages.is_empty(), "docs/engineering has its pages");
+    let mut wrong = Vec::new();
+    let mut checked = 0;
+    for page in pages {
+        let text = std::fs::read_to_string(&page).unwrap_or_default();
+        let name = page.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Code blocks quote the code; only inline code names a function.
+        let prose: String = text.split("```").step_by(2).collect::<Vec<_>>().join("\n");
+        for code in prose.split('`').skip(1).step_by(2) {
+            for word in code.split([',', ' ', '(', ')']) {
+                let Some((owner, function)) = named_function(word.trim()) else { continue };
+                if NOT_OURS.contains(&owner) {
+                    continue;
+                }
+                let found = files.iter().any(|(path, text)| file_has_owner(path, text, owner) && has_function(text, function));
+                if !found {
+                    wrong.push(format!("{name} names `{owner}::{function}`, but no file of {owner} has fn {function}"));
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(checked >= 60, "the engineering manual names the functions it walks through; found only {checked}");
+}

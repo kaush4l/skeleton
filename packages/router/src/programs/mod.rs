@@ -18,6 +18,8 @@
 //!   names). Text.
 //! - [`dnsmasq_build`]: `dnsmasq --version`: its version and what it was
 //!   built with (DNSSEC). Text.
+//! - [`dnsmasq_log`]: dnsmasq's own lines in the journal (`log-queries`):
+//!   how many questions the blocklist turned away today. Text.
 //! - [`dnsmasq_conf`]: not a reader: the checker the tests run over every
 //!   file wick writes for NetworkManager's dnsmasq, one network at a time.
 //! - [`hostname`]: the router's own name (`/etc/hostname`), which no job
@@ -42,6 +44,7 @@
 //! - [`od`]: random bytes from the kernel, for keys and prefixes made once.
 //! - [`keyfile`]: not a reader: NetworkManager's profile files, written only
 //!   from checked values (for profiles that hold a secret).
+//! - [`stat`]: when a file last changed (a downloaded list's age). Text.
 //! - [`date`]: the clock as text: UTC now, and the local weekday and time.
 //! - [`journalctl`]: the newest lines of the system log. JSON lines.
 //! - [`proc`]: the kernel's `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.
@@ -60,6 +63,7 @@ pub mod date;
 pub mod dnsmasq;
 pub mod dnsmasq_build;
 pub mod dnsmasq_conf;
+pub mod dnsmasq_log;
 pub mod hostapd;
 pub mod hostname;
 pub mod ip;
@@ -75,6 +79,7 @@ pub mod resolvectl;
 pub mod rsyslog;
 pub mod ss;
 pub mod sshd;
+pub mod stat;
 pub mod systemctl;
 pub mod tailscale;
 pub mod tc;

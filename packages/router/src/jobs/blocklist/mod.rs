@@ -1,26 +1,31 @@
 //! The blocklist job: names of ad and tracker servers get "nothing here".
 //!
 //! In plain words: many ads and trackers come from a few thousand known
-//! names. Kind people keep lists of them. If the router answers "nothing
-//! here" when a device asks for one of those names, the ad never loads, on
-//! every device at home at once. Sometimes a list blocks something you need:
-//! then you put that name on your own "allow" list, and it always wins.
+//! names. Kind people keep lists of them, and of the names that steal
+//! passwords, sell fake goods, show adult pictures or run gambling. If the
+//! router answers "nothing here" when a device asks for one of those names,
+//! the page never loads, on every device at home at once, guests included.
+//! Sometimes a list blocks something you need: then you put that name on
+//! your own "allow" list, and it always wins. A device that must see
+//! everything (a work laptop) can skip the blocklist altogether.
 //!
 //! Expert terms: a DNS sinkhole. Listed names are answered with the
 //! unspecified addresses `0.0.0.0` and `::` (both, or IPv6 would leak past
 //! the block; StevenBlack's README explains why `0.0.0.0` rather than
 //! `127.0.0.1`: it fails at once and reaches no local web server). The
 //! lists are hosts-format (`0.0.0.0 ads.example.com`) or plain domains (one
-//! name per line). Expert criterion: docs/standard.md H-06.
+//! name per line). Expert criteria: docs/standard.md H-06; CIS Controls v8
+//! safeguard 9.2 ("Use DNS filtering services").
 //!
 //! The rules this job keeps (docs/research/networking-sources.md, section
 //! 7):
 //!
 //! - **None is on by default**, and none is in the program: the lists are
-//!   fetched at run time, by the owner's choice, from a small built-in
-//!   catalogue ([`CATALOGUE`]) that shows each list's licence. Their terms
-//!   differ (StevenBlack merges sources, some for non-commercial use only;
-//!   OISD and Hagezi are GPL-3.0), which is why they are never bundled.
+//!   fetched at run time, by the owner's choice, from the catalogue
+//!   ([`catalogue`]) that shows each list's keeper, size and licence. Their
+//!   terms differ (StevenBlack merges sources, some for non-commercial use
+//!   only; OISD and Hagezi are GPL-3.0), which is why they are never
+//!   bundled.
 //! - **Fetching** is a plan step with the list's fixed HTTPS address, a size
 //!   cap and a time limit (parameters). Nothing else can be fetched: each
 //!   list's whole `curl` command is written out in the way's declaration.
@@ -47,22 +52,56 @@
 //!   drive: "Fetch the chosen lists again now" (`fetch_now`), then "Use the
 //!   downloaded lists now" (`use_downloaded`). Each plan has the same shape
 //!   every time, so the owner approves the timetable once.
+//! - **Every home network** is covered: NetworkManager gives every shared
+//!   network's dnsmasq the same folder, so the guest network and every
+//!   other network wick made read the same lists.
+//! - **Exempt devices** (by hardware address) skip it: the way sends their
+//!   questions to the router on to a server the owner names, in a firewall
+//!   table of this job's own ([`dnsmasq_hosts`], `table inet
+//!   wick_blocklist`).
+//! - **Counting** what was turned away needs dnsmasq's diary of every
+//!   question (`log-queries`), which says who asked for what: it is off
+//!   until the owner turns it on, and the page says so
+//!   ([`crate::programs::dnsmasq_log`]).
+//!
+//! The **Shield** card at the top of the page puts it in one place: what is
+//! on, what it blocks, what it costs, when the lists were last fetched,
+//! whether forced DNS keeps devices from skipping it, and the gatekeeper's
+//! known-bad address lists and hardening presets beside it. Its numbers are
+//! this job's metrics ([`Job::metrics`]), so the page, the concepts list
+//! and MCP say the same.
 
+pub mod catalogue;
 pub mod dnsmasq_hosts;
 
-use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use std::net::Ipv4Addr;
 
-use crate::net::DomainName;
+use serde::{Deserialize, Serialize};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
+
+pub use catalogue::{
+    Kind, List, Matches, CATALOGUE, HAGEZI_DOH_URL, HAGEZI_FAKE_URL, HAGEZI_GAMBLING_MINI_URL, HAGEZI_LIGHT_URL, OISD_NSFW_SMALL_URL,
+    OISD_SMALL_URL, PHISHING_ARMY_URL, STEVENBLACK_URL,
+};
+
+use crate::net::{DomainName, Mac};
+use crate::programs::dnsmasq_log::TurnedAway;
+use crate::programs::stat::age_words;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "blocklist",
     title: "Blocklist",
-    expert: "DNS sinkhole (dnsmasq hosts files answering 0.0.0.0 and ::), fetched lists, allowlist",
-    summary: "Names on a list get \"no such place\", so ads and trackers don't load.",
-    parameters: &[LARGEST_DOWNLOAD, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES],
+    expert: "DNS sinkhole (dnsmasq hosts files answering 0.0.0.0 and ::), fetched lists, allowlist, per-device exemptions",
+    summary: "Names on a list get \"no such place\", so ads, trackers and dangerous sites don't load.",
+    parameters: &[LARGEST_DOWNLOAD, MOST_LIST_TEXT, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, QUERY_LINES],
     guide: include_str!("../../../../../docs/manual/blocklist.md"),
     source: file!(),
+    // The exemptions are a firewall table, which the kernel forgets at a
+    // restart. wickd's boot does not load it again yet (server/src/boot.rs
+    // keeps the blocklist out of what boot puts back; asked of the server
+    // in docs/judging/swarm-shield.md): after a restart the exempt devices
+    // get the lists again (the safe side) until the next Apply, and the
+    // page says the rules are not loaded.
     wickd: wick_core::FromWickd::NOTHING,
 };
 
@@ -73,6 +112,16 @@ pub const LARGEST_DOWNLOAD: Parameter = Parameter {
     unit: "KiB",
     default: 4096,
     min: 64,
+    max: 65_536,
+};
+
+pub const MOST_LIST_TEXT: Parameter = Parameter {
+    key: "most_list_text_kib",
+    label: "Most list text held",
+    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory, and wickd's whole budget is 20 MB. So the default fits OISD small or Hagezi Light with the small lists; StevenBlack (2.4 MB) and Phishing Army (3.1 MB) need it raised, knowing the cost. A list you turn off has its download removed.",
+    unit: "KiB",
+    default: 2048,
+    min: 256,
     max: 65_536,
 };
 
@@ -107,80 +156,18 @@ pub const MOST_OWN_NAMES: Parameter = Parameter {
     max: 2_000,
 };
 
-/// One list the owner may choose. Each one's whole download command is in
-/// the way's declaration ([`dnsmasq_hosts::WAY`]), so these addresses are
-/// the only ones a plan can fetch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct List {
-    /// The settings name: `stevenblack`.
-    pub id: &'static str,
-    /// The form key of its toggle.
-    pub key: &'static str,
-    pub title: &'static str,
-    /// Its licence and terms, as its authors state them (checked
-    /// 2026-11-30; see the guide).
-    pub licence: &'static str,
-    pub url: &'static str,
-    /// Its host, which is never blocked (the list must stay fetchable).
-    pub host: &'static str,
-    /// Where the download goes (nothing reads it until it is checked).
-    pub download: &'static str,
-    /// What its lines look like.
-    pub format: &'static str,
-    /// What one of its names blocks.
-    pub matches: Matches,
-}
+pub const QUERY_LINES: Parameter = Parameter {
+    key: "query_lines_read",
+    label: "Diary lines read for the count",
+    help: "With counting on, how many of today's newest dnsmasq lines the page reads (each question writes two or three). More lines count further back into the day; the page says when the count stops short of midnight.",
+    unit: "lines",
+    default: 20_000,
+    min: 1_000,
+    max: 50_000,
+};
 
-/// What one name on a list blocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Matches {
-    /// That name only (hosts lists: `0.0.0.0 ads.example.com`).
-    Exactly,
-    /// That name and every name under it (wildcard lists, OISD's
-    /// "domainswild2" and Hagezi's "wildcard" formats).
-    AndBelow,
-}
-
-pub const STEVENBLACK_URL: &str = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts";
-pub const OISD_SMALL_URL: &str = "https://small.oisd.nl/domainswild2";
-pub const HAGEZI_LIGHT_URL: &str = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/light-onlydomains.txt";
-
-/// The lists this page offers. None is on by default.
-pub const CATALOGUE: &[List] = &[
-    List {
-        id: "stevenblack",
-        key: "list_stevenblack",
-        title: "StevenBlack unified hosts (ads and malware)",
-        licence: "MIT for the repository; it merges lists that keep their own terms, some of them for non-commercial use only",
-        url: STEVENBLACK_URL,
-        host: "raw.githubusercontent.com",
-        download: "/var/lib/wick-blocklist/stevenblack.download",
-        format: "hosts (0.0.0.0 name)",
-        matches: Matches::Exactly,
-    },
-    List {
-        id: "oisd-small",
-        key: "list_oisd_small",
-        title: "OISD small",
-        licence: "GPL-3.0 (linked from the list's own header; the web site states no other terms)",
-        url: OISD_SMALL_URL,
-        host: "small.oisd.nl",
-        download: "/var/lib/wick-blocklist/oisd-small.download",
-        format: "wildcard domains (a name and everything under it)",
-        matches: Matches::AndBelow,
-    },
-    List {
-        id: "hagezi-light",
-        key: "list_hagezi_light",
-        title: "Hagezi Light",
-        licence: "GPL-3.0",
-        url: HAGEZI_LIGHT_URL,
-        host: "cdn.jsdelivr.net",
-        download: "/var/lib/wick-blocklist/hagezi-light.download",
-        format: "wildcard domains (a name and everything under it)",
-        matches: Matches::AndBelow,
-    },
-];
+/// How many of the names turned away most the page shows.
+pub const TOP_NAMES: usize = 10;
 
 /// Names the router itself needs, never blocked, with everything under
 /// them: its time servers and update servers (Ubuntu's), the connectivity
@@ -211,6 +198,19 @@ pub struct Settings {
     pub allow: Vec<DomainName>,
     /// Names blocked whatever the lists say (each exactly).
     pub block: Vec<DomainName>,
+    /// Devices whose name questions skip the blocklist, by hardware address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exempt: Vec<Mac>,
+    /// The name server an exempt device's questions to the router go to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exempt_server: Option<Ipv4Addr>,
+    /// Count the questions turned away: dnsmasq then writes every question
+    /// into the system journal (privacy: the owner's choice, off at first).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub count_turned_away: bool,
+    /// Also show the names turned away most (never which device asked).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub top_names: bool,
     /// A request, not a setting: fetch the chosen lists again in this plan.
     /// Never stored, so it is off again after Keep.
     #[serde(skip)]
@@ -259,6 +259,11 @@ impl Settings {
     pub fn chose(&self, list: &List) -> bool {
         self.lists.iter().any(|c| c.0 == list.id)
     }
+
+    /// The chosen lists, in catalogue order.
+    pub fn chosen(&self) -> impl Iterator<Item = &'static List> + '_ {
+        CATALOGUE.iter().filter(|l| self.chose(l))
+    }
 }
 
 /// One list's download, as read and checked.
@@ -290,6 +295,26 @@ pub struct Seen {
     pub files_read: bool,
     /// The catalogue lists whose download is there but could not be read.
     pub unreadable: Vec<&'static str>,
+    /// When each download last changed (seconds since 1970), by list id,
+    /// where `stat` could read it.
+    pub downloaded_at: Vec<(&'static str, u64)>,
+    /// The router's clock now (seconds since 1970), if it could be read.
+    pub now: Option<u64>,
+    /// The bytes of the files dnsmasq reads for the blocklist now (the
+    /// hosts file and the wildcard drop-in), when both could be read.
+    pub file_bytes: Option<usize>,
+    /// The questions turned away today, or why that is not known; `None`
+    /// while counting is off.
+    pub turned_away: Option<Result<TurnedAway, String>>,
+    /// Is name lookup's forced DNS running, from the running firewall rules
+    /// (`None`: they could not be read)?
+    pub forced_dns: Option<bool>,
+    /// The gatekeeper's hardening presets and known address lists running
+    /// now, from its running rules (plain titles; empty when none or not
+    /// readable).
+    pub gatekeeper_shields: Vec<String>,
+    /// The exemption table is loaded.
+    pub exemptions_running: bool,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -297,6 +322,13 @@ pub struct Seen {
 impl Seen {
     pub fn fetched(&self, id: &str) -> Option<&Fetched> {
         self.fetched.iter().find(|(list, _)| *list == id).and_then(|(_, f)| f.as_ref())
+    }
+
+    /// How long ago this list was downloaded, in seconds, when both its
+    /// file's time and the clock could be read.
+    pub fn age(&self, id: &str) -> Option<u64> {
+        let at = self.downloaded_at.iter().find(|(list, _)| *list == id).map(|(_, at)| *at)?;
+        Some(self.now?.saturating_sub(at))
     }
 }
 
@@ -314,14 +346,30 @@ impl Job for Blocklist {
 
     fn fields(&self, s: &Settings) -> Vec<Field> {
         let most = usize::try_from(s.tuning.get(&MOST_OWN_NAMES)).unwrap_or(0);
+        let most_names = s.tuning.get(&MOST_NAMES);
         let mut fields: Vec<Field> = CATALOGUE
             .iter()
             .map(|list| {
+                let too_big = if i64::from(list.typical_names) > most_names {
+                    format!(
+                        " That is more than Most blocked names allows now ({most_names}): raise it, and wickd's answer_limit_kib, first."
+                    )
+                } else {
+                    String::new()
+                };
                 Field::new(
                     list.key,
                     &format!("Use {}", list.title),
                     &format!("{} list, {}", list.format, list.url),
-                    &format!("Licence: {}. Fetched from {} when you apply.", list.licence, list.host),
+                    &format!(
+                        "Blocks {}. Kept by {}. Usually about {} names ({} KiB).{too_big} Licence: {}. Fetched from {} when you apply.",
+                        list.kind.words(),
+                        list.maintainer,
+                        list.typical_names,
+                        list.typical_kib,
+                        list.licence,
+                        list.host
+                    ),
                     FieldKind::Toggle,
                     if s.chose(list) { "on" } else { "off" },
                 )
@@ -343,6 +391,38 @@ impl Job for Blocklist {
                 "One name per line, blocked whatever the lists say (unless it is also allowed).",
                 FieldKind::Lines { example: "ads.example.com".into(), max_lines: most },
                 s.block.iter().map(DomainName::to_string).collect::<Vec<_>>().join("\n"),
+            ),
+            Field::new(
+                "exempt",
+                "Devices that skip the blocklist",
+                "per-device exemption: their DNS to the router (UDP and TCP 53, IPv4) is sent on to the server below (dnat, table inet wick_blocklist)",
+                "One device per line, by its hardware address (02:00:00:00:00:0d). Its name questions to the router go to the server below instead, so nothing is blocked for it. Only over IPv4; its local names (printer.home.arpa) then do not answer.",
+                FieldKind::Lines { example: "02:00:00:00:00:0d".into(), max_lines: most },
+                s.exempt.iter().map(Mac::to_string).collect::<Vec<_>>().join("\n"),
+            ),
+            Field::new(
+                "exempt_server",
+                "Name server for those devices",
+                "IPv4 address their DNS questions are sent to",
+                "Where a device that skips the blocklist gets its answers (9.9.9.9 is Quad9). Needed when a device is listed above.",
+                FieldKind::Text { max_len: 15 },
+                s.exempt_server.map(|a| a.to_string()).unwrap_or_default(),
+            ),
+            Field::new(
+                "count_turned_away",
+                "Count what is turned away",
+                "dnsmasq log-queries, read back with journalctl -t dnsmasq --since today",
+                "On: dnsmasq writes every name question every device asks into the router's system journal, and this page counts the ones the blocklist turned away today. That diary says who asked for what: anyone who can read the journal (root, the adm group) can see it until the journal rotates. Turning it on or off restarts the home network.",
+                FieldKind::Toggle,
+                if s.count_turned_away { "on" } else { "off" },
+            ),
+            Field::new(
+                "top_names",
+                "Show the names turned away most",
+                "top sinkholed names today (from the same diary; no client addresses kept)",
+                "On (with counting on): the page lists the ten names turned away most today. Never which device asked.",
+                FieldKind::Toggle,
+                if s.top_names { "on" } else { "off" },
             ),
             Field::new(
                 "fetch_now",
@@ -381,27 +461,54 @@ impl Job for Blocklist {
                 None => {}
             }
         }
+        match changes.lines("exempt", |line| Mac::parse(line.trim())) {
+            Some(Ok(devices)) => s.exempt = devices,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
+        match changes.get("exempt_server").map(str::trim) {
+            Some("") => s.exempt_server = None,
+            Some(text) => match text.parse::<Ipv4Addr>() {
+                Ok(address) => s.exempt_server = Some(address),
+                Err(_) => problems.push(Problem::about(
+                    "exempt_server",
+                    format!("\"{}\" is not an IPv4 address like 9.9.9.9.", wick_core::plan::shown(text, wick_core::plan::ECHO_MOST)),
+                )),
+            },
+            None => {}
+        }
+        for (key, slot) in [("count_turned_away", &mut s.count_turned_away), ("top_names", &mut s.top_names)] {
+            if let Some(value) = changes.get(key) {
+                *slot = value == "on";
+            }
+        }
         s.fetch_now = changes.get("fetch_now") == Some("on");
         s.use_downloaded = changes.get("use_downloaded") == Some("on");
         s.tuning.apply(changes, ABOUT.parameters);
         problems
     }
 
-    fn check(&self, settings: &Settings, _seen: &Seen) -> Vec<Problem> {
-        check_settings(settings)
+    fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
+        let mut problems = check_settings(settings);
+        problems.extend(check_text_held(settings, seen));
+        problems
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
+    }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
     }
 }
 
 fn check_settings(s: &Settings) -> Vec<Problem> {
     let mut problems = Vec::new();
     let most = s.tuning.get(&MOST_OWN_NAMES);
-    for (key, list) in [("allow", &s.allow), ("block", &s.block)] {
-        if list.len() as i64 > most {
-            problems.push(Problem::about(key, format!("At most {most} names (Most names in your own lists).")));
+    for (key, count) in [("allow", s.allow.len()), ("block", s.block.len()), ("exempt", s.exempt.len())] {
+        if count as i64 > most {
+            problems.push(Problem::about(key, format!("At most {most} lines (Most names in your own lists).")));
         }
     }
     for name in s.block.iter().filter(|n| n.labels() < 2) {
@@ -416,6 +523,25 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
             format!("The router itself needs {name} (its time, updates, lists or admin path); it cannot be blocked."),
         ));
     }
+    for (index, device) in s.exempt.iter().enumerate() {
+        if s.exempt[..index].contains(device) {
+            problems.push(Problem::about("exempt", format!("{device} is listed twice.")));
+        }
+    }
+    match s.exempt_server {
+        None if !s.exempt.is_empty() => problems.push(Problem::about(
+            "exempt_server",
+            "Name a server for the devices that skip the blocklist (9.9.9.9, say): their questions must go somewhere.",
+        )),
+        Some(server) if !usable_server(server) => problems.push(Problem::about(
+            "exempt_server",
+            format!("{server} cannot answer name questions (it is no one, the router itself, a group or a link's own address)."),
+        )),
+        _ => {}
+    }
+    if s.top_names && !s.count_turned_away {
+        problems.push(Problem::about("top_names", "Turn on \"Count what is turned away\" first: the top names come from the same diary."));
+    }
     if s.fetch_now && s.use_downloaded {
         problems.push(Problem::about("use_downloaded", "Fetch first, then use what was fetched in a later plan: one at a time."));
     }
@@ -423,6 +549,28 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
         problems.push(Problem::about("fetch_now", "No list is chosen, so there is nothing to fetch."));
     }
     problems
+}
+
+/// The chosen lists' text, as downloaded (or as the catalogue says it
+/// usually is, before a download), must fit [`MOST_LIST_TEXT`]: wickd
+/// reads all of it to build the blocklist (round-4 research RQ-H4: look
+/// answers are kept whole and copied for every page).
+fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let kib: u64 =
+        s.chosen().map(|list| seen.fetched(list.id).map_or(u64::from(list.typical_kib), |f| (f.bytes as u64).div_ceil(1024))).sum();
+    let most = s.tuning.get(&MOST_LIST_TEXT);
+    if kib as i64 > most {
+        return vec![Problem::general(format!(
+            "The chosen lists come to about {kib} KiB of text, more than wickd may hold while it builds the blocklist ({most} KiB, Most list text held): its whole memory budget is 20 MB. Choose fewer or smaller lists, or raise that limit knowing the cost."
+        ))];
+    }
+    Vec::new()
+}
+
+/// Can a device be sent to this address for its names? Not the unspecified
+/// address, loopback, a group (multicast, broadcast) or a link-local one.
+fn usable_server(server: Ipv4Addr) -> bool {
+    !(server.is_unspecified() || server.is_loopback() || server.is_multicast() || server.is_broadcast() || server.is_link_local())
 }
 
 /// Is this name one the router itself needs? `also` holds names read from
@@ -445,38 +593,150 @@ fn needs(also: &[DomainName]) -> impl Iterator<Item = DomainName> + '_ {
     fixed.chain(also.iter().cloned())
 }
 
+/// The names the router needs, read once, as text: for checking tens of
+/// thousands of list names without parsing anything again
+/// ([`within`]).
+pub fn needed_names(also: &[DomainName]) -> Vec<String> {
+    needs(also).map(String::from).collect()
+}
+
+/// Is `name` the name `parent`, or under it? Both are names already read
+/// through [`DomainName`] (lower case, no final dot), so this is a plain
+/// text check: `ads.example.com` is within `example.com`, `badexample.com`
+/// is not. It allocates nothing, which matters for lists of 80,000 names.
+pub fn within(name: &str, parent: &str) -> bool {
+    name == parent || name.strip_suffix(parent).is_some_and(|rest| rest.ends_with('.'))
+}
+
 /// Read a downloaded list strictly. A line is a comment (`#` or `!`), a
 /// hosts line (an address, then names; the address is ignored), or one
 /// plain name. A name counts only if it is a [`DomainName`] with at least
 /// two labels; `localhost`, `*.example.com`, `example.com/path` and every
 /// other shape are refused and counted.
 pub fn read_list(text: &str) -> Fetched {
-    let mut names: Vec<String> = Vec::new();
+    // Each name is checked through DomainName, but kept as a slice of the
+    // download when it is already written the way DomainName writes it (the
+    // usual case): no small string is kept per name (round-4 research
+    // RQ-H4: a list of 80,000 names is read at every look).
+    let mut names: Vec<std::borrow::Cow<'_, str>> = Vec::new();
     let mut refused = 0;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or_default().trim();
         if line.is_empty() || line.starts_with('!') {
             continue;
         }
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let candidates: &[&str] = match words.as_slice() {
-            [first, rest @ ..] if first.parse::<std::net::IpAddr>().is_ok() && !rest.is_empty() => rest,
-            [one] => std::slice::from_ref(one),
-            _ => {
-                refused += 1;
+        // One plain name, or an address and then names (no list is made per
+        // line: there are tens of thousands).
+        let mut words = line.split_whitespace();
+        let (Some(first), second) = (words.next(), words.next()) else { continue };
+        let address = second.is_some() && first.parse::<std::net::IpAddr>().is_ok();
+        if second.is_some() && !address {
+            refused += 1;
+            continue;
+        }
+        // A hosts line's names follow its address; a plain line is its name.
+        let candidates = std::iter::once(if address { second } else { Some(first) }).flatten().chain(words);
+        for word in candidates {
+            if already_plain(word) {
+                names.push(std::borrow::Cow::Borrowed(word));
                 continue;
             }
-        };
-        for word in candidates {
             match DomainName::parse(word) {
-                Ok(name) if name.labels() >= 2 => names.push(name.into()),
+                Ok(name) if name.labels() >= 2 && name.as_str() == word => names.push(std::borrow::Cow::Borrowed(word)),
+                Ok(name) if name.labels() >= 2 => names.push(std::borrow::Cow::Owned(name.into())),
                 _ => refused += 1,
             }
         }
     }
     names.sort_unstable();
     names.dedup();
-    Fetched { count: names.len(), names: names.join("\n"), refused, bytes: text.len() }
+    let mut joined = String::with_capacity(names.iter().map(|n| n.len() + 1).sum());
+    for (index, name) in names.iter().enumerate() {
+        if index > 0 {
+            joined.push('\n');
+        }
+        joined.push_str(name);
+    }
+    Fetched { count: names.len(), names: joined, refused, bytes: text.len() }
+}
+
+/// Is this word a name exactly as [`DomainName`] would write it, with at
+/// least two labels, checked without making anything? A fast path for
+/// list lines (80,000 of them at every look): stricter than DomainName
+/// (lower case only, no final dot), so whatever it takes DomainName takes
+/// unchanged; anything else goes through DomainName itself. A test holds
+/// the two together.
+fn already_plain(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    if bytes.len() > crate::net::NAME_MOST
+        || !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'.')
+    {
+        return false;
+    }
+    let mut labels = 0;
+    let mut last_all_digits = false;
+    for label in word.split('.') {
+        let ok = (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-');
+        if !ok {
+            return false;
+        }
+        labels += 1;
+        last_all_digits = label.bytes().all(|b| b.is_ascii_digit());
+    }
+    labels >= 2 && !last_all_digits
+}
+
+/// The numbers this job measures: what the Shield card shows, the
+/// concepts list and MCP read. A number that could not be read is not
+/// known, with why, never zero.
+pub fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let blocking = match (seen.files_read, seen.blocking) {
+        (false, _) => Reading::Unknown("the blocklist's files could not be read".into()),
+        (true, count) => Reading::Count(count.unwrap_or(0) as u64),
+    };
+    let mut out = vec![
+        Metric::new("names_blocked", "Names answered with nothing", "sinkholed domains (hosts entries and local= domains)", blocking),
+        Metric::new("lists_in_use", "Lists chosen", "enabled blocklist feeds", Reading::Count(s.lists.len() as u64)),
+        Metric::new(
+            "turned_away_today",
+            "Questions turned away today",
+            "answers from the blocklist since local midnight (dnsmasq log-queries)",
+            match &seen.turned_away {
+                None => Reading::Unknown(
+                    "counting is off: it needs dnsmasq's diary of every question, which says who asked for what (turn on \"Count what is turned away\")"
+                        .into(),
+                ),
+                Some(Err(why)) => Reading::Unknown(why.clone()),
+                Some(Ok(counted)) => Reading::Count(counted.questions),
+            },
+        ),
+        Metric::new(
+            "blocklist_bytes",
+            "Space the blocked names take",
+            "bytes of the hosts file and the local= drop-in dnsmasq reads",
+            match seen.file_bytes {
+                Some(bytes) => Reading::Bytes(bytes as u64),
+                None => Reading::Unknown("the blocklist's files could not be read".into()),
+            },
+        ),
+        Metric::new("allowed_names", "Names you allowed", "allowlist entries", Reading::Count(s.allow.len() as u64)),
+        Metric::new("exempt_devices", "Devices that skip the blocklist", "exempt clients (by MAC)", Reading::Count(s.exempt.len() as u64)),
+    ];
+    for list in s.chosen() {
+        let age = match (seen.fetched(list.id), seen.age(list.id)) {
+            (_, Some(age)) => Reading::Seconds(age),
+            (None, None) => Reading::Unknown("not downloaded yet".into()),
+            (Some(_), None) if seen.now.is_none() => Reading::Unknown("the router's clock could not be read".into()),
+            (Some(_), None) => Reading::Unknown("when the download was made could not be read".into()),
+        };
+        out.push(Metric::new(
+            &format!("list_age_{}", list.id.replace('-', "_")),
+            &format!("Age of {}", list.title),
+            "seconds since the download (file mtime)",
+            age,
+        ));
+    }
+    out
 }
 
 fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -494,28 +754,38 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
+    if let Some(Ok(counted)) = &seen.turned_away {
+        now.push(Node::body(format!("Questions turned away today: {}.", counted.questions)));
+    }
     let rows = CATALOGUE
         .iter()
         .map(|list| {
             let fetched = match seen.fetched(list.id) {
                 None if seen.unreadable.contains(&list.id) => "not known: the download could not be read".into(),
-                Some(f) => format!("{} names, {} lines refused, {} KiB", f.count, f.refused, f.bytes / 1024),
+                Some(f) => {
+                    let age = seen.age(list.id).map(|a| format!(", fetched {} ago", age_words(a))).unwrap_or_default();
+                    format!("{} names, {} lines refused, {} KiB{age}", f.count, f.refused, f.bytes / 1024)
+                }
                 None if s.chose(list) => "not fetched yet: Apply fetches it".into(),
                 None => "not fetched".into(),
             };
             vec![
                 Node::body(list.title),
+                Node::body(list.kind.words()),
                 if s.chose(list) { Node::badge("chosen", Status::Ok) } else { Node::muted("not chosen") },
                 Node::body(fetched),
-                Node::muted(list.licence),
+                Node::muted(format!("about {} names, {} KiB", list.typical_names, list.typical_kib)),
+                Node::muted(format!("{}. Kept by {}.", list.licence, list.maintainer)),
             ]
         })
         .collect();
     let columns = vec![
         ColumnName::new("list", "source"),
+        ColumnName::new("blocks", "category"),
         ColumnName::new("chosen", "enabled"),
         ColumnName::new("downloaded", "entries"),
-        ColumnName::new("licence", "terms"),
+        ColumnName::new("usual size", "typical entries (2026-12-01)"),
+        ColumnName::new("licence", "terms, maintainer"),
     ];
     let mut lists = vec![Node::anchor("lists"), Node::heading("Lists"), Node::Table { columns, rows }];
     lists.push(Node::body(
@@ -530,9 +800,126 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     lists.push(Node::muted(format!("Your own lists: {} allowed, {} blocked (the settings below).", s.allow.len(), s.block.len())));
     let not_here = Node::not_here(&[(
         "ip-sets",
-        "Blocking whole addresses instead of names (banIP's IP lists) is the gatekeeper's work: its address lists, typed or downloaded, and its lists to turn away (Gatekeeper, Address lists). This page blocks names only; a device that uses an address directly is not stopped here.",
+        "Blocking whole addresses instead of names (banIP's IP lists, Spamhaus DROP) is the gatekeeper's work: its known address lists, its own address lists and its lists to turn away (Gatekeeper, Address lists). This page blocks names only; a device that uses an address directly is not stopped here.",
     )]);
-    Node::column(vec![Node::card(now), Node::card(lists), not_here])
+    Node::column(vec![shield_card(s, seen), Node::card(now), Node::card(lists), exempt_card(s, seen), not_here])
+}
+
+/// The Shield: what is on, what it blocks, what it costs, when the lists
+/// were fetched, what keeps devices from skipping it, and the gatekeeper's
+/// shields beside it. Its numbers are [`metrics`].
+fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("shield"), Node::heading("Shield")];
+    let chosen = !s.lists.is_empty() || !s.block.is_empty();
+    let (badge, status, says) = match (seen.files_read, seen.blocking.unwrap_or(0), chosen) {
+        (false, _, _) => ("not known", Status::Neutral, "Whether names are blocked now is not known: the blocklist's files could not be read."),
+        (true, 0, false) => ("off", Status::Neutral, "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."),
+        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet: Apply fetches them, and the next Apply uses what was fetched."),
+        (true, _, _) => ("on", Status::Ok, "Names on the chosen lists get \"no such place\", for every device on every home network wick made, guests included (each network's name server reads the same lists)."),
+    };
+    card.push(Node::row(vec![Node::badge(badge, status), Node::body(says)]));
+    let groups: Vec<String> = catalogue::Kind::ALL
+        .iter()
+        .filter_map(|kind| {
+            let titles: Vec<&str> = s.chosen().filter(|l| l.kind == *kind).map(|l| short_title(l)).collect();
+            (!titles.is_empty()).then(|| format!("{} ({})", kind.words(), titles.join(", ")))
+        })
+        .collect();
+    if !groups.is_empty() {
+        card.push(Node::body(format!("What is on: {}.", groups.join("; "))));
+    }
+    let ages: Vec<String> = s
+        .chosen()
+        .map(|list| match (seen.fetched(list.id), seen.age(list.id)) {
+            (_, Some(age)) => format!("{} {} ago", short_title(list), age_words(age)),
+            (None, _) => format!("{} not fetched yet", short_title(list)),
+            (Some(_), None) => format!("{} at a time not known", short_title(list)),
+        })
+        .collect();
+    if !ages.is_empty() {
+        card.push(Node::body(format!("Last fetched: {}.", ages.join("; "))));
+    }
+    let downloads: usize = s.chosen().filter_map(|l| seen.fetched(l.id)).map(|f| f.bytes).sum();
+    let mut cost = vec![format!(
+        "{} in the files the name server reads (about 47 bytes a name), {} of downloads kept",
+        seen.file_bytes.map_or("an unknown size".to_string(), |b| Reading::Bytes(b as u64).text()),
+        Reading::Bytes(downloads as u64).text()
+    )];
+    cost.push("each download tells the list's site the router's internet address".into());
+    if s.chosen().any(|l| l.matches == Matches::AndBelow) {
+        cost.push("a change to a wildcard list restarts the home network (every device drops for a few seconds)".into());
+    }
+    if s.count_turned_away {
+        cost.push("counting keeps every device's every question in the system journal".into());
+    }
+    card.push(Node::body(format!("What it costs: {}.", cost.join("; "))));
+    // Its numbers are the job's metrics, which the page draws as a grid
+    // beside this card (the concept does, for every job).
+    if let (true, Some(Ok(counted))) = (s.top_names, &seen.turned_away) {
+        if !counted.top.is_empty() {
+            let rows = counted.top.iter().map(|(name, count)| vec![Node::code(name.clone()), Node::body(count.to_string())]).collect();
+            card.push(Node::muted("Turned away most today (which device asked is never kept):"));
+            card.push(Node::Table { columns: vec![ColumnName::new("name", "qname"), ColumnName::new("times", "answers")], rows });
+        }
+    }
+    if let Some(Ok(counted)) = &seen.turned_away {
+        let most = s.tuning.get(&QUERY_LINES);
+        if counted.lines as i64 >= most {
+            card.push(Node::muted(format!(
+                "The count read the newest {most} lines only, so it stops short of midnight (Diary lines read)."
+            )));
+        }
+    }
+    card.push(Node::row(vec![
+        Node::badge(
+            match seen.forced_dns {
+                Some(true) => "forced DNS on",
+                Some(false) => "forced DNS off",
+                None => "forced DNS not known",
+            },
+            match seen.forced_dns {
+                Some(true) => Status::Ok,
+                Some(false) => Status::Warning,
+                None => Status::Neutral,
+            },
+        ),
+        Node::body(match seen.forced_dns {
+            Some(true) => "A device that asks its own name server over plain DNS gets the router's answer anyway, so it cannot skip the lists.",
+            Some(false) => "A device that asks its own name server (a television asking 8.8.8.8) skips the lists. Turn on \"Send every name question to the router\" on Name lookup.",
+            None => "Whether forced DNS runs could not be read (the running firewall rules need root).",
+        }),
+    ]));
+    card.push(Node::link("Name lookup: forced DNS", Action::open("name-lookup")));
+    card.push(Node::muted("What no router rule can catch: DNS over HTTPS travels on door 443 like every web page. The \"Encrypted DNS servers\" list blocks the names devices use to find those servers, and forced DNS tells Firefox to leave its own off; a device with a server's address built in still skips the lists."));
+    let shields = if seen.gatekeeper_shields.is_empty() { "none running".to_string() } else { seen.gatekeeper_shields.join("; ") };
+    card.push(Node::body(format!("Beside it, the gatekeeper turns away known-bad addresses and keeps the hardening presets: {shields}.")));
+    card.push(Node::link("Gatekeeper: known address lists and hardening presets", Action::open("gatekeeper")));
+    Node::card(card)
+}
+
+/// A list's title without what it blocks in brackets ("Hagezi Fake"), for
+/// sentences that already say what it blocks.
+fn short_title(list: &List) -> &'static str {
+    list.title.split(" (").next().unwrap_or(list.title)
+}
+
+/// The devices that skip the blocklist, and where their questions go.
+fn exempt_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("exempt"), Node::heading("Devices that skip the blocklist")];
+    if s.exempt.is_empty() {
+        card.push(Node::muted("None: every device at home gets the lists."));
+    } else {
+        let server = s.exempt_server.map_or("no server yet".to_string(), |a| a.to_string());
+        let devices: Vec<String> = s.exempt.iter().map(Mac::to_string).collect();
+        card.push(Node::body(format!("{}: their name questions to the router go to {server}.", devices.join(", "))));
+        card.push(Node::muted(if seen.exemptions_running {
+            "The rules that send them on are loaded (table inet wick_blocklist)."
+        } else {
+            "The rules that send them on are not loaded: Apply loads them. After a restart they wait for the next Apply, so until then these devices get the lists like everyone else."
+        }));
+    }
+    card.push(Node::muted("Only questions over IPv4 are sent on; their local names (printer.home.arpa) do not answer while they skip it. With the gatekeeper's preset \"Devices ask only the router for names\" on, these questions still pass: they were asked of the router."));
+    Node::card(card)
 }
 
 /// The concept: this job with its way.
@@ -568,10 +955,53 @@ mod tests {
     }
 
     #[test]
+    fn the_fast_name_check_never_takes_what_domain_name_would_write_otherwise() {
+        let words = [
+            "ads.example.com",
+            "0-02.net",
+            "a.b",
+            "x--y.example",
+            "ADS.example.com",
+            "ads.example.com.",
+            "-ads.example.com",
+            "ads-.example.com",
+            "ads..example.com",
+            "example",
+            "10.77.0.1",
+            "a.123",
+            "a_b.example",
+            "*.example.com",
+            "xn--bcher-kva.example",
+            ".example.com",
+            "example.com.",
+            "",
+            "a.b.c.d.e.f.g",
+        ];
+        for word in words {
+            if already_plain(word) {
+                assert_eq!(DomainName::parse(word).map(String::from).as_deref(), Ok(word), "{word}");
+            }
+        }
+        let long = format!("{}.example", "a".repeat(64));
+        assert!(!already_plain(&long), "a label of 64 is too long");
+        assert!(already_plain("ads.example.com") && !already_plain("ADS.example.com") && !already_plain("example"));
+    }
+
+    #[test]
+    fn the_new_lists_heads_read_as_their_authors_wrote_them() {
+        // Synthetic, in the shapes of their headers (checked 2026-12-01).
+        let army = read_list("#\n# Title: Phishing Army | Community phishing domain blocklist\n# Entries: 146966\n0-lxk284pre.c3kqmp.cfd\n0002985647.weebly.com\n");
+        assert_eq!((army.count, army.refused), (2, 0));
+        let doh = read_list("# Title: HaGeZi's Encrypted DNS Bypass\n# Syntax: Domains (without subdomains)\n# Number of entries: 3609\nss.0001.xyz\nns.00dani.me\n");
+        assert_eq!((doh.count, doh.refused), (2, 0));
+    }
+
+    #[test]
     fn the_routers_own_needs_and_the_list_sources_are_never_blocked() {
         assert!(router_needs(&name("ntp.ubuntu.com"), &[]));
         assert!(router_needs(&name("controlplane.tailscale.com"), &[]));
         assert!(router_needs(&name("raw.githubusercontent.com"), &[]));
+        assert!(router_needs(&name("phishing.army"), &[]), "every list's source stays reachable");
         assert!(router_needs(&name("dns.quad9.net"), &[name("dns.quad9.net")]));
         assert!(!router_needs(&name("ads.example.com"), &[]));
         let s = Settings { block: vec![name("ntp.ubuntu.com"), name("com")], ..Settings::default() };
@@ -584,6 +1014,7 @@ mod tests {
     #[test]
     fn a_hand_edited_file_cannot_name_a_list_the_page_does_not_offer() {
         assert!(serde_json::from_str::<ListChoice>("\"stevenblack\"").is_ok());
+        assert!(serde_json::from_str::<ListChoice>("\"hagezi-doh\"").is_ok());
         assert!(serde_json::from_str::<ListChoice>("\"https://evil.example/list\"").is_err());
     }
 
@@ -596,11 +1027,86 @@ mod tests {
     }
 
     #[test]
-    fn every_catalogue_list_downloads_over_https_into_its_own_file() {
-        for list in CATALOGUE {
-            assert!(list.url.starts_with(&format!("https://{}/", list.host)), "{}", list.id);
-            assert_eq!(list.download, format!("/var/lib/wick-blocklist/{}.download", list.id));
-            assert_eq!(list.key, format!("list_{}", list.id.replace('-', "_")));
+    fn an_exempt_device_needs_a_server_that_can_answer() {
+        let device = Mac::parse("02:00:00:00:00:0d").unwrap_or_else(|e| panic!("{e}"));
+        let none = Settings { exempt: vec![device], ..Settings::default() };
+        assert!(check_settings(&none).iter().any(|p| p.setting.as_deref() == Some("exempt_server")));
+        for bad in ["0.0.0.0", "127.0.0.1", "224.0.0.251", "255.255.255.255", "169.254.1.1"] {
+            let s = Settings { exempt: vec![device], exempt_server: bad.parse().ok(), ..Settings::default() };
+            assert!(check_settings(&s).iter().any(|p| p.says.contains("cannot answer")), "{bad}");
         }
+        let fine = Settings { exempt: vec![device], exempt_server: "9.9.9.9".parse().ok(), ..Settings::default() };
+        assert!(check_settings(&fine).is_empty());
+        let twice = Settings { exempt: vec![device, device], ..fine };
+        assert!(check_settings(&twice).iter().any(|p| p.says.contains("listed twice")));
+    }
+
+    #[test]
+    fn the_chosen_lists_text_must_fit_what_wickd_may_hold() {
+        let choose = |ids: &[&str]| Settings { lists: ids.iter().map(|id| ListChoice(id.to_string())).collect(), ..Settings::default() };
+        let seen = Seen::default();
+        assert!(check_text_held(&choose(&["hagezi-light", "hagezi-fake", "hagezi-doh"]), &seen).is_empty(), "about 1,854 KiB fits 2,048");
+        let big = check_text_held(&choose(&["stevenblack"]), &seen);
+        assert!(big.iter().any(|p| p.says.contains("about 2403 KiB")), "{big:?}");
+        let mut raised = choose(&["stevenblack"]);
+        raised.tuning.apply(&changes(&[("most_list_text_kib", "4096")]), ABOUT.parameters);
+        assert!(check_text_held(&raised, &seen).is_empty(), "the owner may raise it, knowing the cost");
+        let fetched = Seen { fetched: vec![("stevenblack", Some(Fetched { bytes: 10 * 1024, ..Fetched::default() }))], ..Seen::default() };
+        assert!(check_text_held(&choose(&["stevenblack", "hagezi-light"]), &fetched).is_empty(), "a download counts at its real size");
+    }
+
+    fn changes(typed: &[(&str, &str)]) -> Changes {
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Changes::check(&typed, &Blocklist.fields(&Settings::default())).unwrap_or_else(|p| panic!("{p:?}"))
+    }
+
+    #[test]
+    fn top_names_need_counting_on() {
+        let s = Settings { top_names: true, ..Settings::default() };
+        assert!(check_settings(&s).iter().any(|p| p.says.contains("Count what is turned away")));
+        assert!(check_settings(&Settings { count_turned_away: true, ..s }).is_empty());
+    }
+
+    #[test]
+    fn with_counting_off_the_count_is_not_known_and_says_why_never_zero() {
+        let s = Settings::default();
+        let seen = Seen { files_read: true, ..Seen::default() };
+        let all = metrics(&s, &seen);
+        let today = all.iter().find(|m| m.id == "turned_away_today").map(|m| m.reading.clone());
+        assert!(matches!(&today, Some(Reading::Unknown(why)) if why.contains("who asked for what")), "{today:?}");
+        let unread = metrics(&s, &Seen::default());
+        assert!(unread.iter().any(|m| m.id == "names_blocked" && matches!(m.reading, Reading::Unknown(_))));
+    }
+
+    #[test]
+    fn a_chosen_lists_age_comes_from_its_file_and_the_clock() {
+        let s = Settings { lists: vec![ListChoice("stevenblack".into())], ..Settings::default() };
+        let seen = Seen {
+            files_read: true,
+            fetched: vec![("stevenblack", Some(Fetched::default()))],
+            downloaded_at: vec![("stevenblack", 1_796_067_358)],
+            now: Some(1_796_085_358),
+            ..Seen::default()
+        };
+        let age = metrics(&s, &seen).into_iter().find(|m| m.id == "list_age_stevenblack").map(|m| m.reading);
+        assert_eq!(age, Some(Reading::Seconds(18_000)));
+        let no_clock = Seen { now: None, ..seen };
+        let age = metrics(&s, &no_clock).into_iter().find(|m| m.id == "list_age_stevenblack").map(|m| m.reading);
+        assert!(matches!(age, Some(Reading::Unknown(why)) if why.contains("clock")));
+    }
+
+    #[test]
+    fn the_shield_says_on_only_when_names_are_blocked_and_never_guesses() {
+        let chosen = Settings { lists: vec![ListChoice("hagezi-fake".into())], ..Settings::default() };
+        let text = |s: &Settings, seen: &Seen| draw_page(s, seen).labels().join("\n");
+        let unread = text(&chosen, &Seen::default());
+        assert!(unread.contains("Whether names are blocked now is not known"), "{unread}");
+        let waiting = text(&chosen, &Seen { files_read: true, ..Seen::default() });
+        assert!(
+            waiting.contains("chosen, not in use yet") && waiting.contains("What is on: scams and fake shops (Hagezi Fake)."),
+            "{waiting}"
+        );
+        let on = text(&chosen, &Seen { files_read: true, blocking: Some(10_717), ..Seen::default() });
+        assert!(on.contains("for every device on every home network wick made, guests included"), "{on}");
     }
 }

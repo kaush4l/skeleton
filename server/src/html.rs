@@ -13,10 +13,11 @@
 //! - **Links and forms come from actions**, never from strings: an
 //!   [`Action`] becomes a fixed path built from our own ids, and every form
 //!   carries the CSRF token.
-//! - **No inline script or style.** The page loads `/style.css` and, only
-//!   while a change waits for Keep, `/keep.js` (a countdown); the content
-//!   security policy forbids anything else. Without JavaScript everything
-//!   still works.
+//! - **No inline script or style.** The page loads `/style.css`, its
+//!   layout's skin (`/skins/<name>.css`, `look.rs`) if it names one, and,
+//!   only while a change waits for Keep, `/keep.js` (a countdown); the
+//!   content security policy forbids anything else. Without JavaScript
+//!   everything still works.
 //! - **Every id once.** A page may draw several jobs' forms (an old page
 //!   that held several jobs), and two of them may have a field with the
 //!   same key. The [`Pen`] remembers every id written on the page and gives
@@ -34,13 +35,22 @@
 //! first, for keyboards and screen readers. The page's own title (its h1)
 //! comes before the banners (a change waiting for Keep, an agent's plan),
 //! so the heading order starts with the page's name.
+//!
+//! A layout may name a skin (A145, `look.rs`): the old products' looks. The
+//! renderer then marks `<html>` with the skin's class, links its
+//! stylesheet, draws the router at a glance in the header, draws the menu
+//! in the top bar when the skin wants it there (no section open), and the
+//! help column after the page when the skin has one. Every form ends with
+//! its button in a `div.actions`, the bar the skins draw.
 
 use std::collections::BTreeSet;
 
+use wick_core::theme::{self, Sizes};
 use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, Theme, ThemeName};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
+use crate::look::Skin;
 
 /// Escape text for HTML text and quoted attributes.
 pub fn escape(text: &str) -> String {
@@ -119,11 +129,15 @@ pub fn slug(text: &str) -> String {
 pub struct Pen<'a> {
     csrf: &'a str,
     ids: BTreeSet<String>,
+    /// A skin draws this page (A145): every control stays the plain one
+    /// its stylesheet was written for (a list, not segments; a checkbox,
+    /// not a switch).
+    plain_controls: bool,
 }
 
 impl<'a> Pen<'a> {
     pub fn new(csrf: &'a str) -> Pen<'a> {
-        Pen { csrf, ids: BTreeSet::new() }
+        Pen { csrf, ids: BTreeSet::new(), plain_controls: false }
     }
 
     /// An id not yet written on this page: `wanted` itself, or `wanted-2`,
@@ -251,9 +265,23 @@ fn csrf_field(csrf: &str) -> String {
     format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", escape(csrf))
 }
 
+/// Does pressing this undo or take something away? Then it is drawn red,
+/// so it is never mistaken for the way forward.
+fn destructive(action: &Action) -> bool {
+    match action {
+        Action::Undo | Action::Decline { .. } => true,
+        Action::Admin { act } => matches!(act.as_str(), "revoke" | "sign-out-everywhere"),
+        _ => false,
+    }
+}
+
 fn button(label: &str, action: &Action, primary: bool, csrf: &str, out: &mut String) {
     let (method, path) = target(action);
-    let class = if primary { "primary" } else { "secondary" };
+    let class = match (primary, destructive(action)) {
+        (true, _) => "primary",
+        (false, true) => "secondary destructive",
+        (false, false) => "secondary",
+    };
     if method == "GET" {
         out.push_str(&format!("<a class=\"button {class}\" href=\"{}\">{}</a>", escape(&path), escape(label)));
     } else {
@@ -267,23 +295,66 @@ fn button(label: &str, action: &Action, primary: bool, csrf: &str, out: &mut Str
 }
 
 fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out: &mut String) {
-    out.push_str("<div class=\"table-wrap\"><table><thead><tr>");
-    for column in columns {
-        out.push_str(&format!("<th scope=\"col\">{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
+    // How each column is drawn: numbers right-aligned, digit under digit;
+    // a plan's "now" and "after Apply" tinted as what goes and what comes.
+    let looks: Vec<&str> = (0..columns.len())
+        .map(|index| match columns[index].expert.as_str() {
+            "old value" => "was",
+            "new value" => "will",
+            _ if index > 0 && numeric_column(rows, index) => "num",
+            _ => "",
+        })
+        .collect();
+    let class = if looks.contains(&"was") && looks.contains(&"will") { " class=\"diff\"" } else { "" };
+    out.push_str(&format!("<div class=\"table-wrap\"><table{class}><thead><tr>"));
+    for (column, look) in columns.iter().zip(&looks) {
+        let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+        out.push_str(&format!("<th scope=\"col\"{class}>{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
     }
     out.push_str("</tr></thead><tbody>");
     for row in rows {
         out.push_str("<tr>");
         for (index, cell) in row.iter().enumerate() {
             // The first cell names the row: a header for screen readers.
-            let (open, close) = if index == 0 { ("<th scope=\"row\">", "</th>") } else { ("<td>", "</td>") };
-            out.push_str(open);
-            draw(cell, pen, out);
-            out.push_str(close);
+            let look = looks.get(index).copied().unwrap_or("");
+            let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+            if index == 0 {
+                out.push_str("<th scope=\"row\">");
+                draw(cell, pen, out);
+                out.push_str("</th>");
+            } else {
+                out.push_str(&format!("<td{class}>"));
+                draw(cell, pen, out);
+                out.push_str("</td>");
+            }
         }
         out.push_str("</tr>");
     }
     out.push_str("</tbody></table></div>");
+}
+
+/// Is every filled cell of this column one number, maybe with a short
+/// unit ("15 dBm", "-63", "8.0 Mbit/s")? Addresses, ranges and words are not.
+fn numeric_column(rows: &[Vec<Node<Action>>], index: usize) -> bool {
+    let texts: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| match row.get(index) {
+            Some(Node::Text { text, .. } | Node::Code { text }) => Some(text.trim()),
+            _ => None,
+        })
+        .collect();
+    // An empty cell, or a dash for "none", is no word against the column.
+    let filled: Vec<&str> = texts.iter().copied().filter(|text| !matches!(*text, "" | "-" | "\u{2013}" | "\u{2014}")).collect();
+    !filled.is_empty() && texts.len() == rows.len() && filled.iter().all(|text| numeric(text))
+}
+
+fn numeric(text: &str) -> bool {
+    let body = text.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(text);
+    let end = body.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(body.len());
+    let (number, unit) = body.split_at(end);
+    let unit_ok = unit.is_empty()
+        || (unit.starts_with(' ') && unit.len() <= 10 && !unit.contains(|c: char| c.is_ascii_digit() || "()[]:".contains(c)));
+    number.contains(|c: char| c.is_ascii_digit()) && number.matches('.').count() <= 1 && unit_ok
 }
 
 fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mut String) {
@@ -303,7 +374,9 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
         }
         out.push_str("</details>");
     }
-    out.push_str(&format!("<button class=\"primary\" type=\"submit\">{}</button></form>", escape(submit)));
+    // The button bar under a form (a wrapper the skins draw as a bar).
+    let class = if destructive(action) { "primary destructive" } else { "primary" };
+    out.push_str(&format!("<div class=\"actions\"><button class=\"{class}\" type=\"submit\">{}</button></div></form>", escape(submit)));
 }
 
 /// One field: its label (with the old product's name or the expert term
@@ -345,9 +418,18 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         extra.push_str(" aria-invalid=\"true\"");
     }
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
-    let class = if f.problem.is_some() { "field has-problem" } else { "field" };
-    out.push_str(&format!("<div class=\"{class}\">"));
-    if as_rows {
+    let as_segments = !pen.plain_controls && segmented(f);
+    // A group of rows or of segments has no single input to label: its
+    // name names the group (`aria-labelledby`).
+    let named = as_rows || as_segments;
+    let kind = match f.kind {
+        FieldKind::Toggle => " is-toggle",
+        _ if as_segments => " is-choice",
+        _ => "",
+    };
+    let problem = if f.problem.is_some() { " has-problem" } else { "" };
+    out.push_str(&format!("<div class=\"field{kind}{problem}\">"));
+    if named {
         out.push_str(&format!("<span class=\"field-name\" id=\"{id}-name\">{}", escape(&f.label)));
     } else {
         out.push_str(&format!("<label for=\"{id}\">{}", escape(&f.label)));
@@ -355,10 +437,10 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
     if let Some(beside) = &f.beside {
         out.push_str(&format!(" <small class=\"beside\">{}</small>", escape(beside)));
     }
-    out.push_str(if as_rows { "</span>" } else { "</label>" });
+    out.push_str(if named { "</span>" } else { "</label>" });
     let guide_link = if f.in_guide { format!("<a href=\"#{}\">More in the guide</a>", slug(&f.label)) } else { String::new() };
     out.push_str(&format!(
-        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><p>{}</p><p class=\"muted\">{}</p>{guide_link}</details>",
+        "<details class=\"help\"><summary aria-label=\"Help for {}\">?</summary><div class=\"help-body\"><p>{}</p><p class=\"muted\">{}</p>{guide_link}</div></details>",
         escape(&f.label),
         escape(&f.help),
         escape(&f.expert),
@@ -378,10 +460,22 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         )),
         FieldKind::Number { min, max, unit } => {
             out.push_str(&format!(
-                "<span class=\"number\"><input type=\"number\" id=\"{id}\" name=\"{name}\" value=\"{}\" min=\"{min}\" max=\"{max}\"{extra}> {}</span>",
+                "<span class=\"number\"><input type=\"number\" id=\"{id}\" name=\"{name}\" value=\"{}\" min=\"{min}\" max=\"{max}\" inputmode=\"numeric\"{extra}> <span class=\"unit\">{}</span></span>",
                 escape(&f.value),
                 escape(unit)
             ));
+        }
+        FieldKind::Choice { options } if as_segments => {
+            out.push_str(&format!("<div class=\"segmented\" role=\"radiogroup\" id=\"{id}\" aria-labelledby=\"{id}-name\"{extra}>"));
+            for option in options {
+                let checked = if option.value == f.value { " checked" } else { "" };
+                out.push_str(&format!(
+                    "<label><input type=\"radio\" name=\"{name}\" value=\"{}\"{checked}><span>{}</span></label>",
+                    escape(&option.value),
+                    escape(&option.label)
+                ));
+            }
+            out.push_str("</div>");
         }
         FieldKind::Choice { options } => {
             out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}>"));
@@ -393,8 +487,9 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         }
         FieldKind::Toggle => {
             let checked = if f.value == "on" { " checked" } else { "" };
+            let switch = if pen.plain_controls { "" } else { " class=\"switch\" role=\"switch\"" };
             out.push_str(&format!(
-                "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\" id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
+                "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\"{switch} id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
             ));
         }
         FieldKind::Lines { max_lines, .. } if as_rows => {
@@ -421,6 +516,25 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         ));
     }
     out.push_str("</div>");
+}
+
+/// The most options, and the longest option, drawn as a row of segments
+/// (radio buttons side by side) instead of a drop-down list.
+const MOST_SEGMENTS: usize = 4;
+const LONGEST_SEGMENT: usize = 16;
+
+/// Is this choice short enough to show every option at once, as segments?
+/// Only when one option is chosen now: a drop-down list always sends an
+/// answer, and a row of segments must too.
+fn segmented(f: &Field) -> bool {
+    match &f.kind {
+        FieldKind::Choice { options } => {
+            (2..=MOST_SEGMENTS).contains(&options.len())
+                && options.iter().all(|o| o.label.chars().count() <= LONGEST_SEGMENT)
+                && options.iter().any(|o| o.value == f.value)
+        }
+        _ => false,
+    }
 }
 
 /// How many blank rows a list drawn as rows offers for new lines.
@@ -786,6 +900,8 @@ pub struct Frame<'a> {
     pub countdown: bool,
     /// This page's own path, so the layout and theme picker comes back here.
     pub path: &'a str,
+    /// The router at a glance, for a skin's box at the top (`look.rs`).
+    pub glance: Option<crate::look::Glance>,
 }
 
 /// A whole page: head, a skip link, header, menu, banners and body.
@@ -795,10 +911,20 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
         _ => String::new(),
     };
+    // The layout's skin (A145, `look.rs`): a class every rule of its
+    // stylesheet starts with, and the stylesheet after wick's own.
+    // `data-skin` says a skin draws this page, so wick's own look stands
+    // aside (`html::stylesheet`); `data-layout` names the frame's shape.
+    let skin = Skin::of(frame.layout);
+    let skin_attributes = skin.map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
     out.push_str(&format!(
-        "<!doctype html><html lang=\"en\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
+        "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
+        shape_class(frame.layout.frame),
         escape(title)
     ));
+    if let Some(skin) = skin {
+        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", skin.href()));
+    }
     if frame.countdown {
         out.push_str("<script src=\"/keep.js\" defer></script>");
     }
@@ -806,9 +932,12 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     header(frame, &mut out);
     let shape = frame.layout.frame;
     out.push_str(&format!("<div class=\"frame {}\">", shape_class(shape)));
-    menu(frame, &mut out);
+    if !skin.is_some_and(Skin::menu_on_top) {
+        menu(frame, &mut out);
+    }
     out.push_str("<main id=\"main\">");
     let mut pen = Pen::new(frame.csrf);
+    pen.plain_controls = skin.is_some();
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
@@ -823,6 +952,9 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         drawn.insert_str(at, &aside);
     }
     out.push_str(&drawn);
+    if skin.is_some_and(Skin::has_help_column) {
+        crate::look::help_column(body, &mut out);
+    }
     out.push_str("</main></div></body></html>");
     out
 }
@@ -835,13 +967,73 @@ fn shape_class(shape: Shape) -> &'static str {
     }
 }
 
+/// The links in the top bar, always there.
+const TOOLS: [(&str, &str); 4] = [("/", "Status"), ("/guide", "Guide"), ("/concepts", "Concepts"), ("/lifecycle", "How a change happens")];
+
+/// The top bar: the name, the mode the machine is in, the tools, and (when
+/// logged in) the layout and theme picker, folded under one button, and
+/// Log out.
 fn header(frame: &Frame, out: &mut String) {
     let mode = match frame.mode {
         Mode::Observe => "<span class=\"badge neutral\">observe mode: nothing on the machine is changed</span>",
         Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
     };
     let machine = if frame.machine == "simulated" { "<span class=\"badge warning\">simulated machine</span>" } else { "" };
-    out.push_str(&format!("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\"><a href=\"/\">Status</a><a href=\"/guide\">Guide</a><a href=\"/concepts\">Concepts</a><a href=\"/lifecycle\">How a change happens</a>"));
+    if Skin::of(frame.layout).is_some() {
+        skin_header(frame, mode, machine, out);
+        return;
+    }
+    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span>wick-router</a>");
+    if let Some(glance) = &frame.glance {
+        crate::look::draw_glance(glance, out);
+    }
+    out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
+    for (path, label) in TOOLS {
+        let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+    }
+    out.push_str("</nav>");
+    if frame.logged_in {
+        out.push_str(&format!(
+            "<div class=\"account\"><details class=\"display\"><summary><span>Layout and theme</span></summary><form method=\"post\" action=\"/prefs\" class=\"prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
+            csrf_field(frame.csrf),
+            escape(frame.path)
+        ));
+        for layout in frame.layouts {
+            let selected = if layout.id == frame.layout.id { " selected" } else { "" };
+            out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&layout.id), escape(&layout.title)));
+        }
+        out.push_str("</select></label><fieldset class=\"choice\"><legend>Theme</legend><div class=\"segmented\">");
+        for theme in ["auto", "light", "dark"] {
+            let checked = if theme == frame.theme { " checked" } else { "" };
+            out.push_str(&format!("<label><input type=\"radio\" name=\"theme\" value=\"{theme}\"{checked}><span>{theme}</span></label>"));
+        }
+        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form></details>");
+        out.push_str(&format!(
+            "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
+            csrf_field(frame.csrf)
+        ));
+    }
+    out.push_str("</header>");
+}
+
+/// The top bar a skin draws (A145): the markup its stylesheet was written
+/// for, kept as it was: the badges and the tools straight in the bar, the
+/// layout and theme picker inline, and the menu inside it when the skin
+/// wants it there.
+fn skin_header(frame: &Frame, mode: &str, machine: &str, out: &mut String) {
+    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>");
+    if let Some(glance) = &frame.glance {
+        crate::look::draw_glance(glance, out);
+    }
+    if Skin::of(frame.layout).is_some_and(Skin::menu_on_top) {
+        menu(frame, out);
+    }
+    out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\">"));
+    for (path, label) in TOOLS {
+        let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+    }
     if frame.logged_in {
         out.push_str(&format!(
             "<form method=\"post\" action=\"/prefs\" class=\"inline prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
@@ -941,7 +1133,10 @@ fn menu(frame: &Frame, out: &mut String) {
                 if pages.is_empty() {
                     continue;
                 }
-                let open = if Some(index) == open_section || layout.frame == Shape::Simple { " open" } else { "" };
+                // A menu drawn in a skin's top bar opens no section by itself
+                // (it would cover the page); each opens when chosen.
+                let on_top = Skin::of(layout).is_some_and(Skin::menu_on_top);
+                let open = if (Some(index) == open_section && !on_top) || layout.frame == Shape::Simple { " open" } else { "" };
                 out.push_str(&format!("<details{open}><summary>{}</summary><ul>", escape(&section.label)));
                 for (number, page) in pages {
                     menu_item(frame, number, page, true, out);
@@ -998,100 +1193,272 @@ fn not_here_link(frame: &Frame, current: bool, out: &mut String) {
     out.push_str(&format!("<li{class}><a href=\"/old/{}\"{aria}>Not in wick-router ({count})</a></li>", path_part(&frame.layout.id)));
 }
 
-/// The stylesheet: theme tokens as CSS variables (light, dark, and the
-/// system's choice), then plain rules that read only those variables.
+/// The stylesheet: the theme tokens as CSS custom properties (light, dark,
+/// and the system's choice); then the plain base a skin is drawn on
+/// (`base.css`), kept to pages a skin draws (`html[data-skin]`); then
+/// wick's own look (`style.css`), whose rules read only the tokens, kept
+/// to every other page. So a skin (A145) is never touched by wick's glass,
+/// and wick's look never by the base. Built once when wickd starts;
+/// comments and runs of spaces are taken out, so a phone downloads less.
 pub fn stylesheet() -> String {
-    let vars = |t: &Theme| {
-        format!(
-            "--background:{};--surface:{};--text:{};--muted:{};--accent:{};--on-accent:{};--border:{};--control:{};--ok:{};--warning:{};--problem:{};--received:{};--sent:{};",
-            t.background.hex(),
-            t.surface.hex(),
-            t.text.hex(),
-            t.muted.hex(),
-            t.accent.hex(),
-            t.on_accent.hex(),
-            t.border.hex(),
-            t.control.hex(),
-            t.ok.hex(),
-            t.warning.hex(),
-            t.problem.hex(),
-            t.received.hex(),
-            t.sent.hex()
-        )
-    };
     let light = ThemeName::Light.tokens();
     let dark = ThemeName::Dark.tokens();
-    let s = &light.size;
     format!(
-        ":root{{{}--radius:{}px;--gap-sm:{}px;--gap-md:{}px;--padding:{}px;--card:{}px;--content:{}px;--title:{}px;--heading:{}px;--body:{}px;--small:{}px;color-scheme:light}}\n\
+        ":root{{{}{}color-scheme:light}}\n\
 @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
-:root[data-theme=dark]{{{}color-scheme:dark}}\n{}",
-        vars(light),
-        s.radius,
-        s.gap_sm,
-        s.gap_md,
-        s.padding,
-        s.card_width,
-        s.content_width,
-        s.title,
-        s.heading,
-        s.body,
-        s.small,
-        vars(dark),
-        vars(dark),
-        RULES
+:root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
+        shared_tokens(&light.size),
+        colour_tokens(light),
+        colour_tokens(dark),
+        colour_tokens(dark),
+        scoped(&minify(BASE), SKINNED),
+        scoped(&minify(STYLE), UNSKINNED)
     )
 }
 
-const RULES: &str = "\
-*{box-sizing:border-box}\
-body{margin:0;background:var(--background);color:var(--text);font:var(--body)/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}\
-a{color:var(--accent)}\
-h1{font-size:var(--title);margin:0 0 4px}h2{font-size:var(--heading);margin:0 0 8px}\
-h3,h4,h5{margin:16px 0 6px}p{margin:4px 0}.muted,small{color:var(--muted);font-size:var(--small)}\
-h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:anywhere}\
-th small{display:block;font-weight:normal}\
-header.top{display:flex;flex-wrap:wrap;gap:var(--gap-sm);align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--surface)}\
-.brand{font-weight:700;text-decoration:none;color:var(--text);margin-right:8px}\
-nav.tools{display:flex;flex-wrap:wrap;gap:var(--gap-sm);align-items:center;margin-left:auto}\
-.frame{max-width:var(--content);margin:0 auto;padding:16px;display:grid;gap:var(--gap-md)}\
-.frame.sidebar{grid-template-columns:240px minmax(0,1fr)}\
-main{display:grid;gap:var(--gap-md);min-width:0}\
-.column{display:flex;flex-direction:column}.row{display:flex;flex-wrap:wrap;align-items:center}\
-.gap-sm{gap:var(--gap-sm)}.gap-md{gap:var(--gap-md)}\
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:var(--padding);display:flex;flex-direction:column;gap:var(--gap-sm);min-width:0}\
-.badge{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid currentColor;font-size:var(--small);white-space:nowrap}\
-.badge.ok{color:var(--ok)}.badge.warning{color:var(--warning)}.badge.problem{color:var(--problem)}.badge.neutral{color:var(--muted)}\
-pre{margin:0;padding:10px;border:1px solid var(--border);border-radius:8px;overflow-x:auto;font-size:var(--small);white-space:pre-wrap;word-break:break-word}\
-.table-wrap{overflow-x:auto;max-width:100%}table{border-collapse:collapse;width:100%}\
-th,td{text-align:left;vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--border)}\
-button,.button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--control);cursor:pointer;text-decoration:none;display:inline-block}\
-.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}.secondary{background:var(--surface);color:var(--text)}\
-form.inline{display:inline}form.prefs{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}\
-form.settings{display:flex;flex-direction:column;gap:var(--gap-md)}\
-.field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:start}\
-.field label,.field .field-name{font-weight:600}.field input,.field select,.field textarea,.field .number,.field>p{grid-column:1/-1}\
-input,select,textarea{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--control);background:var(--background);color:var(--text);max-width:100%}\
-textarea{width:100%;font-family:ui-monospace,monospace}\
-details.help summary{cursor:pointer;width:24px;height:24px;border-radius:50%;border:1px solid var(--control);text-align:center;list-style:none}\
-details.help[open]{grid-column:1/-1}details.advanced summary{cursor:pointer;font-weight:600}\
-nav.menu ul{list-style:none;margin:0;padding:0}nav.menu a{text-decoration:none}\
-nav.menu li.current>a{font-weight:700;color:var(--text)}nav.menu ul.parts{margin:2px 0 4px 12px;font-size:var(--small)}\
-.tabs ul.parts{display:flex;flex-wrap:wrap;gap:4px 14px;padding:6px 0;margin:0;border-top:1px solid var(--border)}\
-.skip{position:absolute;left:-9999px;top:0}.skip:focus{left:8px;top:8px;z-index:9;background:var(--surface);padding:6px 10px}\
-.field small.beside{font-weight:normal}.field .problem{color:var(--problem);grid-column:1/-1}.field.has-problem input,.field.has-problem textarea,.field.has-problem select{border-color:var(--problem)}\
-aside.banners{display:grid;gap:var(--gap-md)}\
-.field .table-wrap,.field details.lines{grid-column:1/-1}table.rows input[type=text]{width:100%;min-width:6em}details.lines summary{cursor:pointer}\
-.tabbar,.subtabs{display:flex;flex-wrap:wrap;gap:4px 14px;padding:6px 0}.subtabs{border-top:1px solid var(--border)}\
-nav.sidebar details,nav.simple details{margin-bottom:8px}nav.sidebar li{padding:2px 0 2px 10px}\
-nav.simple{display:flex;flex-wrap:wrap;gap:var(--gap-md)}nav.simple li{display:inline-block;margin-right:10px}\
-.guide h3{font-size:var(--heading)}.guide table{font-size:var(--small)}\
-svg.graph{display:block;max-width:100%}svg.graph .frame-line{stroke:var(--control)}svg.graph .received{stroke:var(--received)}svg.graph .sent{stroke:var(--sent)}\
-figure.history{margin:0}figure.history figcaption{font-size:var(--small);color:var(--muted)}svg.history .reading{stroke:var(--accent)}svg.history .p50{stroke:var(--muted);stroke-dasharray:6 3}svg.history .p99{stroke:var(--warning);stroke-dasharray:2 3}svg.history .missed{fill:var(--problem)}\
-div.timeline{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px;font-size:var(--small);color:var(--muted)}div.timeline ul.lanes{list-style:none;margin:0;padding:0}div.timeline li{height:18px;line-height:18px;white-space:nowrap}div.timeline p.axis{grid-column:2;display:flex;justify-content:space-between;margin:2px 0 0}svg.timeline .lane{fill:var(--background);stroke:var(--border)}svg.timeline .outage{fill:var(--problem)}svg.timeline .slowdown{fill:var(--warning)}svg.timeline .signal-drop,svg.timeline .rate-drop{fill:var(--sent)}\
-dl.metrics{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:var(--gap-sm);margin:0}dl.metrics .metric{border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px}dl.metrics dt small{display:block;color:var(--muted);font-size:var(--small)}dl.metrics dd{margin:4px 0 0;font-size:var(--heading);font-weight:600;overflow-wrap:anywhere}dl.metrics .ok dd{color:var(--ok)}dl.metrics .problem dd{color:var(--problem)}dl.metrics .warning dd{color:var(--warning);font-size:var(--small);font-weight:400}details.fold>summary{cursor:pointer}\
-@media (max-width:720px){.frame.sidebar{grid-template-columns:minmax(0,1fr)}header.top{padding:10px}nav.tools{margin-left:0}.frame{padding:12px}}\
-";
+/// wick's own look, written to be read: `server/src/style.css`.
+const STYLE: &str = include_str!("style.css");
+
+/// The plain base the skins were drawn on: `server/src/base.css`.
+const BASE: &str = include_str!("base.css");
+
+/// A page a skin draws, and a page it does not (`page` writes `data-skin`).
+const SKINNED: &str = ":root[data-skin]";
+const UNSKINNED: &str = ":root:not([data-skin])";
+
+/// Every rule of (minified) `css`, kept to pages where `root` holds.
+/// `html` and `:root` become `root` itself, and a view transition's parts
+/// hang on it; every other selector is looked for inside it, through
+/// `:where()`, so no rule gets stronger than it was written. `@media`,
+/// `@supports` and `@starting-style` are walked into; any other at-rule
+/// (`@keyframes`, `@view-transition`) is kept as it is.
+fn scoped(css: &str, root: &str) -> String {
+    let mut out = String::with_capacity(css.len() + css.len() / 2);
+    scope_rules(css, root, &mut out);
+    out
+}
+
+fn scope_rules(css: &str, root: &str, out: &mut String) {
+    let mut rest = css;
+    while let Some(open) = rest.find('{') {
+        let prelude = rest[..open].trim();
+        let close = closing(rest, open);
+        let body = &rest[open + 1..close];
+        if prelude.starts_with("@media") || prelude.starts_with("@supports") || prelude.starts_with("@starting-style") {
+            out.push_str(prelude);
+            out.push('{');
+            scope_rules(body, root, out);
+            out.push('}');
+        } else if prelude.starts_with('@') {
+            out.push_str(&rest[..=close]);
+        } else {
+            let selectors: Vec<String> = top_level(prelude, ',').into_iter().map(|s| scope_selector(s.trim(), root)).collect();
+            out.push_str(&selectors.join(","));
+            out.push('{');
+            out.push_str(body);
+            out.push('}');
+        }
+        rest = &rest[(close + 1).min(rest.len())..];
+    }
+}
+
+/// Where the block opened at `open` closes (the end, if it never does).
+fn closing(css: &str, open: usize) -> usize {
+    let mut depth = 0;
+    for (index, c) in css[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open + index;
+                }
+            }
+            _ => {}
+        }
+    }
+    css.len().saturating_sub(1)
+}
+
+/// `text` cut at each `cut` that is not inside brackets.
+fn top_level(text: &str, cut: char) -> Vec<&str> {
+    let (mut parts, mut depth, mut start) = (Vec::new(), 0i32, 0);
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            c if c == cut && depth == 0 => {
+                parts.push(&text[start..index]);
+                start = index + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+fn scope_selector(selector: &str, root: &str) -> String {
+    let is_word_end = |rest: &str| rest.chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    if let Some(rest) = selector.strip_prefix(":root").filter(|rest| is_word_end(rest)) {
+        format!("{root}{rest}")
+    } else if let Some(rest) = selector.strip_prefix("html").filter(|rest| is_word_end(rest)) {
+        format!("{root}{rest}")
+    } else if selector.starts_with("::view-transition") {
+        format!("{root}{selector}")
+    } else {
+        format!(":where({root}) {selector}")
+    }
+}
+
+/// One palette's colours. Each colour once as `#rrggbb` (`--text`), and the
+/// ones drawn at many strengths also as channels (`--text-rgb: 14 17 22`),
+/// for `rgb(var(--text-rgb) / 12%)`.
+fn colour_tokens(t: &Theme) -> String {
+    let mut css = String::new();
+    for (name, colour) in [
+        ("background", t.background),
+        ("surface", t.surface),
+        ("text", t.text),
+        ("muted", t.muted),
+        ("accent", t.accent),
+        ("primary", t.primary),
+        ("primary-top", t.primary_top),
+        ("on-accent", t.on_accent),
+        ("border", t.border),
+        ("control", t.control),
+        ("on", t.on),
+        ("ok", t.ok),
+        ("warning", t.warning),
+        ("problem", t.problem),
+        ("received", t.received),
+        ("sent", t.sent),
+    ] {
+        css.push_str(&format!("--{name}:{};", colour.hex()));
+    }
+    for (name, colour) in [
+        ("text", t.text),
+        ("muted", t.muted),
+        ("accent", t.accent),
+        ("ok", t.ok),
+        ("warning", t.warning),
+        ("problem", t.problem),
+        ("rim", t.rim),
+        ("shadow", t.shadow),
+        ("glow-1", t.glows[0]),
+        ("glow-2", t.glows[1]),
+        ("glow-3", t.glows[2]),
+    ] {
+        let name = if name == "shadow" { "shadow".to_string() } else { format!("{name}-rgb") };
+        css.push_str(&format!("--{name}:{};", colour.channels()));
+    }
+    for (name, m) in [("card", t.card), ("well", t.well), ("bar", t.bar), ("lens", t.lens)] {
+        css.push_str(&format!(
+            "--{name}-tint:rgb({} / {});--{name}-blur:{}px;--{name}-saturate:{}%;",
+            m.tint.channels(),
+            m.alpha,
+            m.blur,
+            (m.saturate * 100.0).round()
+        ));
+    }
+    css.push_str(&format!(
+        "--glow:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
+        t.glow,
+        (theme::BADGE_TINT * 100.0).round(),
+        t.rim_alpha,
+        t.hairline_alpha
+    ));
+    css
+}
+
+/// Sizes, type, shadows and motion: the same in both palettes.
+fn shared_tokens(s: &Sizes) -> String {
+    let mut css = format!(
+        "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;\
+--gap-xs:{}px;--gap-sm:{}px;--gap-md:{}px;--gap-lg:{}px;--padding:{};--card:{}px;--content:{}px;--measure:{}ch;--touch:{}px;--sidebar:{}px;\
+--font:{};--font-rounded:{};--font-mono:{};",
+        s.radius.card,
+        s.radius.control,
+        s.radius.card,
+        s.radius.bar,
+        s.gap_xs,
+        s.gap_sm,
+        s.gap_md,
+        s.gap_lg,
+        s.padding.clamp(),
+        s.card_width,
+        s.content_width,
+        s.measure,
+        s.touch,
+        s.sidebar,
+        theme::FONT,
+        theme::FONT_ROUNDED,
+        theme::FONT_MONO,
+    );
+    let text = &s.text;
+    for (name, step) in [
+        ("title", text.large_title),
+        ("heading-lg", text.title),
+        ("heading", text.headline),
+        ("body", text.body),
+        ("small", text.footnote),
+        ("caption", text.caption),
+    ] {
+        css.push_str(&format!(
+            "--{name}:{};--{name}-leading:{};--{name}-tracking:{}em;--{name}-weight:{};",
+            step.size.clamp(),
+            step.leading,
+            step.tracking,
+            step.weight
+        ));
+    }
+    let shadows = |list: &[theme::Shadow; 2]| list.iter().map(theme::Shadow::css).collect::<Vec<_>>().join(",");
+    let e = &theme::ELEVATION;
+    css.push_str(&format!("--shadow-card:{};--shadow-bar:{};--shadow-float:{};", shadows(&e.card), shadows(&e.bar), shadows(&e.float)));
+    let d = &theme::DURATIONS;
+    css.push_str(&format!(
+        "--spring:{};--spring-ms:{}ms;--spring-bounce:{};--spring-bounce-ms:{}ms;--ease-out:{};--press-ms:{}ms;--hover-ms:{}ms;--exit-ms:{}ms;",
+        theme::SPRING.css_linear(SPRING_POINTS),
+        theme::SPRING.settle_ms(),
+        theme::SPRING_BOUNCE.css_linear(SPRING_POINTS),
+        theme::SPRING_BOUNCE.settle_ms(),
+        theme::EASE_OUT,
+        d.press,
+        d.hover,
+        d.exit
+    ));
+    css
+}
+
+/// How many points a spring's CSS curve has: enough that the eye cannot
+/// see the corners, few enough to stay small.
+const SPRING_POINTS: usize = 28;
+
+/// Take out comments and runs of white space. Strings in the stylesheet
+/// hold no `/*` and no run of spaces that matters.
+fn minify(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        rest = rest[start + 2..].find("*/").map_or("", |end| &rest[start + 2 + end + 2..]);
+    }
+    out.push_str(rest);
+    let mut tight = String::with_capacity(out.len());
+    let mut space = false;
+    for c in out.chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !tight.is_empty() && !"{};,>".contains(c) && !tight.ends_with(['{', '}', ';', ',', '>']) {
+            tight.push(' ');
+        }
+        space = false;
+        tight.push(c);
+    }
+    tight
+}
 
 /// The countdown on the keep banner. Without it the page still shows the
 /// seconds left when it was drawn; with it, the number counts down and the
@@ -1363,6 +1730,7 @@ mod tests {
             banners: vec![Node::card(vec![Node::body("An agent asks")])],
             countdown: false,
             path: "/",
+            glance: None,
         };
         let out = page("Status", &frame, &Node::column(vec![Node::title("Status"), Node::body("now")]));
         let (h1, aside) = (out.find("<h1>Status</h1>"), out.find("<aside class=\"banners\""));
@@ -1371,7 +1739,13 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        assert!(stylesheet().contains("h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:anywhere}"));
+        let scope = ":where(:root:not([data-skin])) ";
+        let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
+            .iter()
+            .map(|s| format!("{scope}{s}"))
+            .collect();
+        assert!(stylesheet().contains(&format!("{}{{overflow-wrap:anywhere}}", selectors.join(","))));
+        assert!(stylesheet().contains(":where(:root[data-skin]) h1,:where(:root[data-skin]) h2"), "and on a skinned page, from the base");
     }
 
     #[test]
@@ -1381,5 +1755,200 @@ mod tests {
         assert!(css.contains(&format!("--background:{}", ThemeName::Dark.tokens().background.hex())));
         assert!(css.contains("prefers-color-scheme: dark"));
         assert!(css.contains(&format!("--sent:{}", ThemeName::Light.tokens().sent.hex())), "the graph lines come from the tokens");
+    }
+
+    #[test]
+    fn the_stylesheet_is_small_and_asks_for_nothing_from_elsewhere() {
+        let css = stylesheet();
+        assert!(!css.contains("/*"), "comments are taken out");
+        assert!(!css.contains("  "), "runs of spaces are taken out");
+        assert!(!css.contains("url(") && !css.contains("@import") && !css.contains("@font-face"), "no picture, font or sheet is fetched");
+        assert!(css.len() < 96 * 1024, "{} bytes (about 12 KB compressed; the scoping prefix repeats)", css.len());
+        assert_eq!(css.matches('{').count(), css.matches('}').count(), "every rule is closed");
+    }
+
+    #[test]
+    fn the_stylesheet_honours_what_the_reader_asks_for() {
+        let css = stylesheet();
+        for asked in
+            ["prefers-reduced-motion: reduce", "prefers-reduced-transparency: reduce", "prefers-contrast: more", "forced-colors: active"]
+        {
+            assert!(css.contains(asked), "{asked}");
+        }
+        assert!(css.contains("@view-transition{navigation: auto}"), "pages change smoothly");
+        assert!(css.contains(&format!("--spring:{}", theme::SPRING.css_linear(SPRING_POINTS))), "springs come from the tokens");
+    }
+
+    #[test]
+    fn minify_keeps_the_rules_and_drops_the_rest() {
+        assert_eq!(minify("/* note */\na  b {\n  color: red;\n}\n\n.c > d, e { x: 1 }"), "a b{color: red;}.c>d,e{x: 1}");
+    }
+
+    #[test]
+    fn a_page_names_its_layout_for_a_skin_to_hang_on() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        for layout in &layouts {
+            let frame = Frame {
+                layout,
+                layouts: &layouts,
+                current: None,
+                machine: "simulated",
+                mode: Mode::Observe,
+                csrf: "t",
+                logged_in: true,
+                theme: "dark",
+                banners: Vec::new(),
+                countdown: false,
+                path: "/guide",
+                glance: None,
+            };
+            let out = page("Guide", &frame, &Node::column(vec![Node::title("Guide")]));
+            let skin = Skin::of(layout).map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
+            let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
+            assert!(out.contains(&opening), "{opening}\n{out}");
+            assert!(out.contains("<a href=\"/guide\" aria-current=\"page\">Guide</a>"), "the tool in use is marked");
+            if Skin::of(layout).is_some() {
+                assert!(out.contains("<option value=\"dark\" selected>dark</option>"), "a skin keeps the plain list");
+                assert!(!out.contains("class=\"modes\""), "a skin keeps the top bar it was drawn for");
+            } else {
+                assert!(out.contains("<input type=\"radio\" name=\"theme\" value=\"dark\" checked>"), "the theme in use is chosen");
+            }
+        }
+    }
+
+    #[test]
+    fn a_skinned_page_draws_plain_controls() {
+        use wick_core::Choice;
+        let band = Field::new(
+            "band",
+            "Band",
+            "",
+            "help",
+            FieldKind::Choice { options: vec![Choice::new("5", "5 GHz"), Choice::new("2.4", "2.4 GHz")] },
+            "5",
+        );
+        let on = Field::new("on", "Wi-Fi on", "", "help", FieldKind::Toggle, "on");
+        let mut pen = Pen::new("t");
+        pen.plain_controls = true;
+        let mut out = String::new();
+        super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![band, on], submit: "Go".into() }, &mut pen, &mut out);
+        assert!(out.contains("<select id=\"f-band\"") && !out.contains("segmented"), "{out}");
+        assert!(out.contains("<input type=\"checkbox\" id=\"f-on\"") && !out.contains("role=\"switch\""), "{out}");
+        assert!(out.contains("<div class=\"actions\"><button class=\"primary\" type=\"submit\">Go</button></div>"));
+    }
+
+    #[test]
+    fn the_skins_base_and_wicks_look_never_reach_each_other() {
+        let css = stylesheet();
+        assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
+        assert!(css.contains(":where(:root:not([data-skin])) .card{"), "the glass reaches the other pages only");
+        let look = scoped(&minify(STYLE), UNSKINNED);
+        for kept_out in [".glance", ".help-column", "skin-"] {
+            assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
+        }
+        let base = scoped(&minify(BASE), SKINNED);
+        for (css, scope) in [(&look, UNSKINNED), (&base, SKINNED)] {
+            let mut unscoped = Vec::new();
+            every_selector(css, &mut unscoped, scope);
+            assert!(unscoped.is_empty(), "unscoped: {unscoped:?}");
+        }
+    }
+
+    /// Every selector of every rule (inside `@media` and the like too) that
+    /// does not name `scope`.
+    fn every_selector(css: &str, unscoped: &mut Vec<String>, scope: &str) {
+        let mut rest = css;
+        while let Some(open) = rest.find('{') {
+            let prelude = rest[..open].trim();
+            let close = closing(rest, open);
+            if prelude.starts_with("@media") || prelude.starts_with("@supports") || prelude.starts_with("@starting-style") {
+                every_selector(&rest[open + 1..close], unscoped, scope);
+            } else if !prelude.starts_with('@') {
+                unscoped.extend(top_level(prelude, ',').into_iter().filter(|s| !s.contains(scope)).map(str::to_string));
+            }
+            rest = &rest[close + 1..];
+        }
+    }
+
+    #[test]
+    fn scoping_keeps_each_rule_as_strong_as_it_was_written() {
+        let css = scoped(
+            "html{a:1}:root{--x:1}.a,.b>c{b:2}@media (x){p{c:3}}@keyframes k{from{o:0}}::view-transition-old(root){d:4}",
+            ":root:not([s])",
+        );
+        assert_eq!(
+            css,
+            ":root:not([s]){a:1}:root:not([s]){--x:1}:where(:root:not([s])) .a,:where(:root:not([s])) .b>c{b:2}@media (x){:where(:root:not([s])) p{c:3}}@keyframes k{from{o:0}}:root:not([s])::view-transition-old(root){d:4}"
+        );
+        assert_eq!(scope_selector(":root:not([data-theme=light])", ":root[s]"), ":root[s]:not([data-theme=light])");
+        assert_eq!(scope_selector("header.top", ":root[s]"), ":where(:root[s]) header.top", "html is not a prefix of header");
+    }
+
+    #[test]
+    fn a_short_choice_is_drawn_as_segments_and_a_long_one_as_a_list() {
+        use wick_core::Choice;
+        let band = Field::new(
+            "band",
+            "Band",
+            "",
+            "help",
+            FieldKind::Choice { options: vec![Choice::new("5", "5 GHz"), Choice::new("2.4", "2.4 GHz")] },
+            "5",
+        );
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![band.clone()], submit: "Go".into() });
+        assert!(out.contains("<div class=\"segmented\" role=\"radiogroup\" id=\"f-band\" aria-labelledby=\"f-band-name\">"), "{out}");
+        assert!(out.contains("<input type=\"radio\" name=\"band\" value=\"5\" checked>"));
+        assert!(!out.contains("<select"));
+        let mut unknown = band.clone();
+        unknown.value = "6".into();
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![unknown], submit: "Go".into() });
+        assert!(out.contains("<select id=\"f-band\""), "a value no segment holds stays a list, which always sends an answer");
+        let long: Vec<Choice> = (1..=6).map(|n| Choice::new(&n.to_string(), &format!("option {n}"))).collect();
+        let out = draw(&Node::Form {
+            on_submit: Action::Keep,
+            fields: vec![Field::new("many", "Many", "", "help", FieldKind::Choice { options: long }, "1")],
+            submit: "Go".into(),
+        });
+        assert!(out.contains("<select id=\"f-many\""));
+    }
+
+    #[test]
+    fn a_toggle_is_a_switch_and_an_undo_is_red() {
+        let on = Field::new("on", "Wi-Fi on", "", "help", FieldKind::Toggle, "on");
+        let out = draw(&Node::column(vec![
+            Node::Form { on_submit: Action::Keep, fields: vec![on], submit: "Go".into() },
+            Node::button("Undo now", Action::Undo, false),
+            Node::button("Keep", Action::Keep, true),
+        ]));
+        assert!(
+            out.contains("<input type=\"checkbox\" class=\"switch\" role=\"switch\" id=\"f-on\" name=\"on\" value=\"on\" checked>"),
+            "{out}"
+        );
+        assert!(out.contains("<div class=\"field is-toggle\">"));
+        assert!(out.contains("<button class=\"secondary destructive\" type=\"submit\">Undo now</button>"));
+        assert!(out.contains("<button class=\"primary\" type=\"submit\">Keep</button>"));
+    }
+
+    #[test]
+    fn numbers_line_up_and_a_plans_changes_are_marked() {
+        let num = |rows: Vec<Vec<&str>>| {
+            let rows: Vec<Vec<Node<Action>>> = rows.into_iter().map(|r| r.into_iter().map(Node::body).collect()).collect();
+            draw(&Node::Table { columns: vec![ColumnName::new("name", "n"), ColumnName::new("signal", "RSSI")], rows })
+        };
+        assert!(num(vec![vec!["tv", "-63 dBm"], vec!["phone", "-"]]).contains("<td class=\"num\">"), "a dash is no word against a number");
+        assert!(!num(vec![vec!["tv", "10.77.0.150"]]).contains("class=\"num\""), "an address is not a number");
+        assert!(!num(vec![vec!["tv", "149 (5745 MHz)"]]).contains("class=\"num\""));
+        let plan = draw(&Node::Table {
+            columns: vec![
+                ColumnName::new("setting", "field"),
+                ColumnName::new("now", "old value"),
+                ColumnName::new("after Apply", "new value"),
+            ],
+            rows: vec![vec![Node::body("Serve"), Node::code("off"), Node::code("on")]],
+        });
+        assert!(
+            plan.contains("<table class=\"diff\">") && plan.contains("<td class=\"was\">") && plan.contains("<td class=\"will\">"),
+            "{plan}"
+        );
     }
 }

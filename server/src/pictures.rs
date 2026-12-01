@@ -3,6 +3,8 @@
 //! by the server, with no JavaScript, in the style of the live graphs
 //! (`graphs.rs`): coloured only by classes from `/style.css` (the theme's
 //! tokens), never by inline style, so the content security policy holds.
+//! They carry their own classes (`history`, `timeline`), not the live
+//! graphs' `graph`, whose page lays cards out in columns.
 //!
 //! In plain words: a history is a line through the readings, oldest on the
 //! left, newest on the right, with two flat lines across: the usual value
@@ -56,7 +58,7 @@ pub fn history_svg(history: &History, from: u64, until: u64, title: &str, show: 
     let x = |at: u64| (at - from) as f64 / (until - from) as f64 * WIDTH;
     let y = |v: u64| HEIGHT - v as f64 / top * (HEIGHT - 4.0);
     let mut svg = format!(
-        "<svg class=\"graph history\" role=\"img\" aria-label=\"{}: {}\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\"/>",
+        "<svg class=\"history\" role=\"img\" aria-label=\"{}: {}\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\"/>",
         escape(title),
         escape(&words)
     );
@@ -134,7 +136,7 @@ pub fn timeline_svg(events: &[&Event], from: u64, until: u64) -> String {
     let x = |at: u64| (at.clamp(from, until) - from) as f64 / (until - from) as f64 * WIDTH;
     let mut names = String::from("<ul class=\"lanes\">");
     let mut svg = format!(
-        "<svg class=\"graph timeline\" focusable=\"false\" viewBox=\"0 0 {WIDTH} {height}\" width=\"100%\" height=\"{height}\" preserveAspectRatio=\"none\">"
+        "<svg class=\"timeline\" focusable=\"false\" viewBox=\"0 0 {WIDTH} {height}\" width=\"100%\" height=\"{height}\" preserveAspectRatio=\"none\">"
     );
     for (row, kind) in Kind::ALL.iter().enumerate() {
         let (word, _) = lane(*kind);

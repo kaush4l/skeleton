@@ -43,6 +43,7 @@ mod boot;
 mod cli;
 mod concepts;
 mod config;
+mod dropin;
 mod graphs;
 mod guard;
 #[cfg(test)]
@@ -54,6 +55,7 @@ mod helper_files;
 mod html;
 mod lifecycle;
 mod listen;
+mod look;
 mod mcp;
 mod monitor;
 mod new_end;
@@ -710,6 +712,7 @@ fn app(
         .configure(concepts::routes)
         .configure(account::routes)
         .configure(backups::routes)
+        .configure(dropin::routes)
         .configure(new_end::routes)
         .configure(graphs::routes)
         .configure(monitor::routes)

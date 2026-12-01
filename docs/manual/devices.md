@@ -117,6 +117,12 @@ On the simulated board every hardware address is shown as private, because
 the recordings replaced every real address with a made-up one; the two
 documentation addresses in the synthetic lease file are not.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how many devices are connected now, how many more still hold a lent address, and each Wi-Fi device's signal in dBm.
+
 ## Settings
 
 One request and three parameters, under Advanced details.
@@ -178,11 +184,13 @@ What you notice: nothing on the router; the device starts if it listens.
 
 - AMD, "Magic Packet Technology", white paper 20213 (1995): the six `FF`
   bytes and sixteen copies of the address.
-- RFC 919 and RFC 922 (broadcasting, directed broadcast to a subnet);
-  RFC 2644 section 3 (routers do not forward directed broadcasts by
-  default); RFC 863 (the discard port, 9).
+- RFC 919 and RFC 922, section 7 of each (broadcasting: the all-ones
+  host number, directed broadcast to a subnet); RFC 2644 section 3
+  (routers do not forward directed broadcasts by default); RFC 863, "UDP
+  Based Discard Service" (the discard port, 9).
 
-- RFC 826, the Address Resolution Protocol (ARP):
+- RFC 826, the Address Resolution Protocol (ARP): "Packet Reception" (the
+  sender's IP and hardware address go into the table):
   https://www.rfc-editor.org/rfc/rfc826.html
 - RFC 4861, Neighbor Discovery for IPv6: §7 (address resolution and
   neighbour unreachability detection): https://www.rfc-editor.org/rfc/rfc4861.html

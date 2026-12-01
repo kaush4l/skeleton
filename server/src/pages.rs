@@ -30,6 +30,7 @@
 //! | `GET /concepts` | every job with its ways, options and numbers (`concepts.rs`) |
 //! | `GET /lifecycle` | how a change happens, and which code does each stage |
 //! | `GET/POST /login`, `POST /logout`, `POST /prefs` | login, and the layout and theme picker |
+//! | `GET /skins/{name}.css` | a layout's skin, after `/style.css` (`look.rs`) |
 //! | `POST /admin/...` | the owner's password, tokens and logins (`account.rs`) |
 //!
 //! Three job pages get a card of facts only wickd knows, drawn by the job
@@ -121,6 +122,7 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/logout", web::post().to(logout))
         .route("/prefs", web::post().to(prefs))
         .route("/style.css", web::get().to(style))
+        .route("/skins/{name}", web::get().to(crate::look::stylesheet))
         .route("/keep.js", web::get().to(script));
 }
 
@@ -288,6 +290,9 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     let mut body = body;
     with_old_words(&mut body, layout);
     let path = asked.path.as_str();
+    // A skinned frame shows the router at a glance (`look.rs`); only an
+    // owner sees it.
+    let glance = (logged_in && crate::look::Skin::of(layout).is_some()).then(|| crate::look::glance(&life));
     let frame = Frame {
         layout,
         layouts,
@@ -300,6 +305,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         banners,
         countdown: flight.is_some() && logged_in,
         path,
+        glance,
     };
     Some(Drawn { html: html::page(title, &frame, &body), told_undo })
 }
@@ -1584,6 +1590,7 @@ mod tests {
                     banners: Vec::new(),
                     countdown: false,
                     path: "/",
+                    glance: None,
                 };
                 let mut drawn = html::page("x", &frame, &Node::column(Vec::new()));
                 if page.is_place() {
@@ -1820,6 +1827,7 @@ mod tests {
                     banners: vec![wick_core::screen::keep_banner(60, "Gatekeeper", "gatekeeper")],
                     countdown: false,
                     path: "/",
+                    glance: None,
                 };
                 let mut own = |life: &mut Lifecycle, job: &str| {
                     life.concept(job)?.about().wickd.card.map(|_| {

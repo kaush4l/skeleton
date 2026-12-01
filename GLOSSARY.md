@@ -28,6 +28,9 @@ learners can look it up.
 | **answers** | What the machine said to each look: the text, "no such file", or why it failed (`Answers`). |
 | **proposal** | The reply to changes: problems, or a plan with the settings it leads to (`Proposal`). Problems mean no plan. |
 | **tuning** | The values chosen for a job's parameters; only those that differ from the default are stored (`Tuning`). |
+| **metric** | One number a job measures now (devices joined, bytes sent, names turned away), named twice, plain and expert, with its unit (`Metric`, `core/src/metric.rs`; a job's `Job::metrics`). A number the job could not read is "not known" with the reason, never a zero. Each chapter lists its job's under "What this job measures". |
+| **reading** | A metric's value with its unit: a count, bytes, bits per second, tenths of a percent, dBm, milliseconds, seconds, megahertz, a state in words, or not known and why (`Reading`). Whole numbers only. |
+| **concept index** | `docs/engineering/concepts.md`: every type, part, parameter, job, way and option of the project in one place; its job and parameter tables are made from the code, and `packages/router/tests/every_concept_is_explained.rs` keeps them equal to it and checks every one is explained in its chapter. |
 | **keeper** | Core's apply-keep-undo rules, a small state machine with the keep window's deadline (`Keeper`, `core/src/keep.rs`). |
 | **pending record** | `pending-apply.json` in the state folder: how to undo the change in flight, written before each command, so a crash is undone at the next start. One that cannot be used is moved to `pending-apply.unrecovered.json`, and applying stays off until the owner has looked. |
 | **in flight** | The one change applied and not yet kept or undone. |
@@ -56,6 +59,9 @@ learners can look it up.
 | **page** | A job's view: a `Node` tree the server turns into HTML (and into text for agents). |
 | **guide** | Each job's chapter of the manual (`docs/manual/<job-id>.md`), built into the program and shown on the job's page under "Learn". Each field's "?" links to its heading in the guide. |
 | **layout** | A JSON file that arranges pages into a menu (tabs like DD-WRT, a side menu like OpenWrt's LuCI, or a simple one). Changes no behaviour. An old menu item we do not plan keeps its place with the reason. |
+| **skin** | How a layout's frame looks, named in its JSON (`"skin": "blue-tabs"`): one stylesheet written from scratch (`server/src/skins/`) and the frame pieces that look needs (A145). `blue-tabs` (Tabs layout) is a black page with grey and blue tabs and a help column; `dark-bar` (Side menu layout) is a dark bar with the menu on top and white sections. No skin: wick's own look. A skin changes no behaviour and no words. |
+| **glance** | The small box at the top of a skinned frame: the router's name, the time, how long it has been on and the uplink's address, read fresh for each page through the ways that declared those reads (`server/src/look.rs`). |
+| **help column** | In the `blue-tabs` skin, each basic setting's help beside the form, in the page's order, instead of under a "?". |
 | **theme** | Colour and size tokens; the renderer reads them and nothing else for style. |
 | **health check** | A repeated test (ping, TCP connect, HTTP status, DNS lookup) of a link or any local service, with an up/down rule ("down after 3 failures in a row, up after 2 successes"). |
 | **MCP** | Model Context Protocol: the endpoint where an AI agent uses the same lifecycle through five tools (look, propose, apply, keep, undo), with an **agent token**; the autonomy is set in `wickd.json`. |
@@ -140,6 +146,11 @@ learners can look it up.
 | **guest Wi-Fi** | second BSS (multiple BSSID), guest SSID | A second network name on the same radio, in the guest bridge, on the air only behind the guest wall. |
 | **survey** | site survey, AP scan (`scan ap-force`) | The access point listens to the networks around, only when asked. |
 | **transmit power** | tx power, mBm | How loud the radio may send; capped within the channel's legal limit. |
+| **busy time** | channel survey: busy / active time (`iw dev <radio> survey dump`, nl80211 GET_SURVEY) | How much of the time the radio listened on a channel the air was in use; read without disturbing anyone. |
+| **best channel** | channel planner (co-channel and adjacent-channel interference, DFS, PSD) | The Wi-Fi page's ranking of every channel and width the radio may use, by named weights, for speed, stability or a balance; it recommends, the owner applies. |
+| **same channel / overlapping** | co-channel / overlapping BSS | Networks whose main channel is ours take turns with us; networks whose block shares a 20 MHz part (2.4 GHz: channels within 4) talk over us. |
+| **block** | bonded channel (HT40, VHT80, VHT160) | The 20 MHz channels a network uses together, with its main (primary) one. |
+| **channel map** | spectrum occupancy chart (SVG) | Every network heard drawn as a bar over the frequencies it uses, as tall as it is loud; drawn, not yet on a page. |
 | **fast handover** | 802.11r fast BSS transition (FT-PSK) | Moving between access points without the full login. |
 | **RADIUS server** | 802.1X authentication server | Checks each person's login with Enterprise security. |
 | **login on the cable** | PPPoE (RFC 2516) | The router logs in with the provider's name and password before anything passes; packets are 8 bytes smaller (1492). |
@@ -158,6 +169,12 @@ learners can look it up.
 | **address list** | named set (nftables interval set, LuCI IP Sets) | Addresses and networks by name, typed or downloaded. |
 | **downloaded address list** | IP feed (banIP model) | An address list fetched from an HTTPS address the owner names, checked line by line. |
 | **lists to turn away** | blocklisted sets, dropped both ways | Lists whose addresses the router never talks to through the uplink. |
+| **known address list** | IP reputation feed (Spamhaus DROP, DROPv6) | A well-known list of stolen or criminal networks the gatekeeper can turn away with one switch, downloaded and checked like the owner's own lists, never fetched more often than its keeper allows (`jobs/gatekeeper/known.rs`). |
+| **hardening preset** | egress/ingress filtering preset (CIS Controls v8 4.8, 9.2; RFC 7123) | A well-known safety rule kept as data (why, what might break, risk, references, rules) that the owner turns on one by one; each rule counts what it turns away (`jobs/gatekeeper/presets.rs`). |
+| **the Shield** | DNS filtering and threat-list overview | The card at the top of the Blocklist page: what is on, what it blocks, what it costs, when the lists were fetched, whether forced DNS runs, and the gatekeeper's lists and presets beside it. |
+| **exempt device** | per-device DNS filtering exemption (`dnat` of port 53, `table inet wick_blocklist`) | A device, by hardware address, whose name questions to the router are sent on to a server the owner names, so the blocklist does not apply to it. |
+| **counting** (what is turned away) | dnsmasq `log-queries`, read with `journalctl -t dnsmasq` | Counting the questions the blocklist answered today; off by default, because dnsmasq's diary says which device asked for which name. |
+| **catalogue** (of lists) | curated blocklist sources | The lists the Blocklist page offers, as data: keeper, address, format, usual size and licence (`jobs/blocklist/catalogue.rs`). |
 | **turned away lately** | logged drops (kernel `nf_log` lines) | The newest packets the rules turned away, from the journal. |
 | **sites kept from one device** | per-device DNS-based blocking (dnsmasq `nftset`) | Sites whose looked-up addresses one device may not reach. |
 | **rewriting rule** | static SNAT | A home network's traffic leaves with an outside address the owner names. |
@@ -339,6 +356,17 @@ The basic networking words the course for young learners uses, each explained in
 | **scrambled copy** | password hash (Argon2id) | How the admin password is kept: a copy that cannot be turned back into the password. | 16 |
 | **interface counters** | rx and tx bytes (stats64) | Each connection's byte meter, which starts again at zero when the router starts. | 17 |
 | **keep window** | rollback timeout (`keep_window_seconds`) | The time after Apply to press Keep (90 s unless changed, 30 to 600); without Keep everything is undone. | 18 |
+
+## Words added by the drop-in plan (2026-12-01)
+
+| Plain word | Expert term | Meaning |
+|---|---|---|
+| **drop-in** | drop-in replacement firmware | wick flashed onto a router that ran DD-WRT, keeping its jobs and the owner's settings; only the hardware layer changes per model (A146, `docs/dropin/dd-wrt.md`). |
+| **flashing** | firmware flashing | Writing a whole firmware image into the router's own flash memory, through its upgrade page or its bootloader's recovery (TFTP). |
+| **hardware layer** | board support: kernel, device tree, flash layout, switch, radio calibration, image format, recovery | What changes per router model under the jobs and ways. |
+| **nvram** | DD-WRT nvram (name=value store) | Where DD-WRT keeps every setting as `name=value`; `nvram show` prints them, Administration › Backup saves them as `nvrambak.bin`. |
+| **settings from DD-WRT** | settings import | DD-WRT's nvram read into each job's form and shown as one plan per job, never applied unseen (`/import/dd-wrt`, the MCP tool `import_dd_wrt`, `packages/router/src/dropin/`). |
+| **left out** | not imported, with a reason | A DD-WRT setting that did not come across, listed by name with why; its value is never shown. |
 
 ## Words added by the monitor (A148, 2026-12-01)
 

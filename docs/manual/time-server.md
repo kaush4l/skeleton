@@ -61,11 +61,18 @@ choice; it replaces systemd-timesyncd, and must be installed first.
   that may ask; the router's address to give devices (option 42); where
   the facts came from and what could not be read.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these as facts: each subnet that may ask, and the router's address to give devices (DHCP option 42).
+
 ## Settings
 
 ### Serve the time to home devices
 
-On: devices on the named networks may ask the router for the time.
+On: devices on the named networks may ask the router for the time (UDP
+port 123) instead of a server on the internet. Default: off.
 
 ### Networks that may ask
 

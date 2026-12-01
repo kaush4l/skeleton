@@ -1,0 +1,546 @@
+/* blue-tabs: the look of the old tabbed router pages (A145), for the Tabs layout.
+   Written from scratch from public screenshots: a black page, a header band with a
+   small info box at the top right, a row of grey tabs, a blue band of sub-tabs, white
+   content with a grey title bar, grey boxes with a blue legend, labels left and
+   controls right, a help column on the right and a grey button bar under each form.
+   Every rule starts with .skin-blue-tabs, so no other page is touched. No images,
+   no fonts loaded, no names. Works without JavaScript. */
+
+:root.skin-blue-tabs {
+  --bt-page: #111111;
+  --bt-paper: #ffffff;
+  --bt-ink: #000000;
+  --bt-soft: #555555;
+  --bt-line: #d8d8d8;
+  --bt-dots: #d2d2d2;
+  --bt-bar: #cecece;
+  --bt-bar-edge: #acacac;
+  --bt-band: #30519c;
+  --bt-sub: #496fc7;
+  --bt-sub-edge: #6b8ad1;
+  --bt-tab: #333333;
+  --bt-tab-top: #444444;
+  --bt-tab-ink: #999999;
+  --bt-legend: #30519c;
+  --bt-link: #30519c;
+  --bt-field: #ffffff;
+  --bt-field-edge: #999999;
+  --bt-field-ink: #000000;
+  --bt-head-ink: #cccccc;
+  --bt-ok: #1d7a1d;
+  --bt-warning: #9a6200;
+  --bt-problem: #c40000;
+  --bt-note: #fff8d6;
+  --bt-note-edge: #e2cf7a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root.skin-blue-tabs:not([data-theme=light]) {
+    --bt-paper: #1c1c1c;
+    --bt-ink: #e4e4e4;
+    --bt-soft: #a8a8a8;
+    --bt-line: #3c3c3c;
+    --bt-dots: #3c3c3c;
+    --bt-bar: #3a3a3a;
+    --bt-bar-edge: #555555;
+    --bt-legend: #8fa9e8;
+    --bt-link: #8fa9e8;
+    --bt-field: #262626;
+    --bt-field-edge: #6a6a6a;
+    --bt-field-ink: #e4e4e4;
+    --bt-ok: #6cc46c;
+    --bt-warning: #e0a940;
+    --bt-problem: #ff6b6b;
+    --bt-note: #2e2a1a;
+    --bt-note-edge: #6b5d2a;
+  }
+}
+
+:root.skin-blue-tabs[data-theme=dark] {
+  --bt-paper: #1c1c1c;
+  --bt-ink: #e4e4e4;
+  --bt-soft: #a8a8a8;
+  --bt-line: #3c3c3c;
+  --bt-dots: #3c3c3c;
+  --bt-bar: #3a3a3a;
+  --bt-bar-edge: #555555;
+  --bt-legend: #8fa9e8;
+  --bt-link: #8fa9e8;
+  --bt-field: #262626;
+  --bt-field-edge: #6a6a6a;
+  --bt-field-ink: #e4e4e4;
+  --bt-ok: #6cc46c;
+  --bt-warning: #e0a940;
+  --bt-problem: #ff6b6b;
+  --bt-note: #2e2a1a;
+  --bt-note-edge: #6b5d2a;
+}
+
+/* The page: black around a fixed column, small plain type. */
+.skin-blue-tabs body {
+  background: var(--bt-page);
+  color: var(--bt-ink);
+  font: 12px/1.45 Tahoma, Verdana, "DejaVu Sans", "Segoe UI", Arial, sans-serif;
+}
+.skin-blue-tabs a { color: var(--bt-link); }
+.skin-blue-tabs header.top,
+.skin-blue-tabs .frame.tabs { max-width: 1000px; margin: 0 auto; }
+
+/* Header band: wick's own tools on a quiet line at the very top, then the name at
+   the left and the info box at the right. */
+.skin-blue-tabs header.top {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 3px 4px 6px;
+  background: var(--bt-page);
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--bt-head-ink);
+}
+.skin-blue-tabs header.top > .brand {
+  grid-area: 2 / 1 / 3 / 4;
+  align-self: end;
+  color: #e9e9e9;
+  font: 300 30px/1.1 "Trebuchet MS", Verdana, Tahoma, sans-serif;
+  letter-spacing: -0.5px;
+  text-decoration: none;
+  margin: 0;
+}
+.skin-blue-tabs header.top > .glance {
+  grid-area: 2 / 4 / 3 / 5;
+  margin: 2px 0 0;
+  text-align: right;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--bt-head-ink);
+}
+.skin-blue-tabs .glance div { display: block; }
+.skin-blue-tabs .glance dt,
+.skin-blue-tabs .glance dd { display: inline; margin: 0; }
+.skin-blue-tabs .glance dt::after { content: ": "; }
+.skin-blue-tabs header.top > .badge {
+  grid-row: 1;
+  justify-self: start;
+  border-radius: 2px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  background: transparent;
+  box-shadow: none;
+}
+.skin-blue-tabs header.top > .badge.neutral { color: #9a9a9a; }
+.skin-blue-tabs header.top > .badge.warning { color: #e0a940; }
+.skin-blue-tabs header.top > .badge.problem { color: #ff7b6b; }
+.skin-blue-tabs header.top > nav.tools {
+  grid-row: 1;
+  grid-column: 3 / 5;
+  justify-self: end;
+  margin: 0;
+  gap: 4px 12px;
+  font-size: 11px;
+}
+.skin-blue-tabs header.top nav.tools form { display: inline-flex; align-items: center; }
+.skin-blue-tabs header.top nav.tools a { color: #b8b8b8; }
+.skin-blue-tabs header.top nav.tools a:hover { color: #ffffff; }
+.skin-blue-tabs header.top form.prefs { gap: 6px; }
+.skin-blue-tabs header.top label { color: #9a9a9a; font-weight: normal; }
+.skin-blue-tabs header.top select {
+  font: inherit;
+  max-width: 150px;
+  padding: 0 2px;
+  height: 20px;
+  border-radius: 0;
+  border: 1px solid #555555;
+  background: #222222;
+  color: #dddddd;
+}
+.skin-blue-tabs header.top button {
+  font: inherit;
+  padding: 1px 8px;
+  border-radius: 0;
+  border: 1px solid #555555;
+  background: #333333;
+  color: #dddddd;
+  box-shadow: none;
+}
+
+/* The tabs: a row of grey tabs on black, the open one blue; under it a blue band
+   with lighter sub-tabs, the open one sunk into the band. */
+.skin-blue-tabs .frame.tabs {
+  display: block;
+  padding: 0;
+  gap: 0;
+}
+.skin-blue-tabs nav.menu.tabs { margin: 0; }
+.skin-blue-tabs nav.menu.tabs ul { list-style: none; margin: 0; }
+.skin-blue-tabs .tabbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 4px 4px 0;
+  border: 0;
+}
+.skin-blue-tabs .tabbar > li > a {
+  display: block;
+  padding: 4px 11px 3px;
+  background: linear-gradient(var(--bt-tab-top), var(--bt-tab) 35%);
+  color: var(--bt-tab-ink);
+  font-weight: bold;
+  font-size: 11.5px;
+  letter-spacing: 0.3px;
+  text-decoration: none;
+  border-radius: 3px 3px 0 0;
+}
+.skin-blue-tabs .tabbar > li > a:hover,
+.skin-blue-tabs .tabbar > li > a:focus-visible { color: #ffffff; }
+.skin-blue-tabs nav.menu .tabbar > li.current > a {
+  background: var(--bt-band);
+  color: #ffffff;
+}
+.skin-blue-tabs .tabbar > li.not-here > a { font-weight: normal; }
+.skin-blue-tabs .subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 5px 6px 0;
+  background: var(--bt-band);
+  border: 0;
+}
+.skin-blue-tabs .subtabs > li > a {
+  display: block;
+  padding: 4px 11px;
+  background: var(--bt-sub);
+  border: 1px solid var(--bt-sub-edge);
+  border-bottom: 0;
+  border-radius: 2px 2px 0 0;
+  color: #ffffff;
+  font-weight: bold;
+  font-size: 11.5px;
+  letter-spacing: 0.3px;
+  text-decoration: none;
+}
+.skin-blue-tabs nav.menu .subtabs > li.current > a {
+  background: var(--bt-band);
+  border-color: #4667b2;
+  color: #ffffff;
+}
+.skin-blue-tabs .subtabs > li > a:hover { background: #5a7ed2; }
+.skin-blue-tabs nav.menu.tabs ul.parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 0;
+  padding: 6px 10px 0;
+  background: var(--bt-paper);
+  border: 0;
+  font-size: 11px;
+}
+.skin-blue-tabs nav.menu.tabs ul.parts li:not(:last-child)::after {
+  content: "|";
+  color: var(--bt-dots);
+  padding: 0 7px;
+}
+.skin-blue-tabs nav.menu.tabs ul.parts a { color: var(--bt-link); text-decoration: none; }
+.skin-blue-tabs nav.menu.tabs ul.parts a:hover { text-decoration: underline; }
+
+/* The content: white, the page's form on the left, help on the right. */
+.skin-blue-tabs main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  align-items: start;
+  gap: 10px;
+  padding: 10px;
+  margin: 0;
+  background: var(--bt-paper);
+  color: var(--bt-ink);
+}
+.skin-blue-tabs main > .column { grid-column: 1; gap: 12px; }
+.skin-blue-tabs main .gap-md { gap: 10px; }
+.skin-blue-tabs main .gap-sm { gap: 6px; }
+
+/* The page title as a grey bar. */
+.skin-blue-tabs main h1 {
+  margin: 0;
+  padding: 3px 8px;
+  background: var(--bt-bar);
+  border-bottom: 1px solid var(--bt-bar-edge);
+  color: var(--bt-ink);
+  font-size: 12px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  line-height: 1.4;
+}
+.skin-blue-tabs main p { margin: 2px 0; }
+.skin-blue-tabs main .muted,
+.skin-blue-tabs main small { color: var(--bt-soft); font-size: 11px; }
+
+/* Each card is a box with its heading on the top edge, like a legend. */
+.skin-blue-tabs main .card {
+  position: relative;
+  margin-top: 8px;
+  padding: 16px 10px 8px;
+  gap: 6px;
+  background: var(--bt-paper);
+  border: 1px solid var(--bt-line);
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.skin-blue-tabs main .card > span[id]:empty { position: absolute; }
+/* Only a heading that opens its card (anchors aside) sits on the edge. */
+.skin-blue-tabs main .card > h2:not(:not(span) ~ h2) {
+  align-self: flex-start;
+  margin: -25px 0 0 -5px;
+  padding: 0 4px;
+  background: var(--bt-paper);
+  color: var(--bt-legend);
+  font-size: 12px;
+  font-weight: bold;
+  line-height: 18px;
+}
+.skin-blue-tabs main .card > div.row:has(> h2):not(:not(span) ~ div) {
+  align-self: flex-start;
+  margin: -25px 0 0 -5px;
+  padding: 0 4px;
+  background: var(--bt-paper);
+}
+.skin-blue-tabs main h2 { margin: 0; color: var(--bt-legend); font-size: 12px; font-weight: bold; line-height: 18px; }
+.skin-blue-tabs main h3,
+.skin-blue-tabs main h4,
+.skin-blue-tabs main h5 { color: var(--bt-legend); font-size: 12px; margin: 10px 0 4px; }
+
+/* A long page's own list of its sections ("On this page:"): small links split by bars. */
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) { gap: 2px 0; font-size: 11px; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > p.muted { margin: 0 6px 0 0; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > a { text-decoration: none; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > a:hover { text-decoration: underline; }
+.skin-blue-tabs main .row:has(> p.muted:first-child + a[href^="#section-"]) > a:not(:last-child)::after {
+  content: "|";
+  padding: 0 7px;
+  color: var(--bt-dots);
+  display: inline-block;
+}
+
+/* What waits for the owner: a pale box. */
+.skin-blue-tabs aside.banners { gap: 6px; }
+.skin-blue-tabs aside.banners .card {
+  margin: 0;
+  padding: 6px 8px;
+  background: var(--bt-note);
+  border-color: var(--bt-note-edge);
+}
+
+/* A setting: its label on the left, its control on the right. */
+.skin-blue-tabs form.settings { gap: 4px; }
+.skin-blue-tabs main .field {
+  grid-template-columns: 210px auto minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 2px;
+  align-items: center;
+  padding: 2px 0;
+}
+.skin-blue-tabs main .field > label,
+.skin-blue-tabs main .field > .field-name {
+  grid-column: 1;
+  font-weight: normal;
+  color: var(--bt-ink);
+}
+.skin-blue-tabs main .field small.beside { display: block; font-size: 10.5px; }
+.skin-blue-tabs main .field > input,
+.skin-blue-tabs main .field > select,
+.skin-blue-tabs main .field > textarea,
+.skin-blue-tabs main .field > .number { grid-column: 2; justify-self: start; }
+.skin-blue-tabs main .field > label,
+.skin-blue-tabs main .field > .field-name,
+.skin-blue-tabs main .field > input,
+.skin-blue-tabs main .field > select,
+.skin-blue-tabs main .field > textarea,
+.skin-blue-tabs main .field > .number,
+.skin-blue-tabs main .field > details.help:not([open]) { grid-row: 1; }
+.skin-blue-tabs main .field > details.help { grid-column: 3; justify-self: start; }
+.skin-blue-tabs main .field > details.help[open],
+.skin-blue-tabs main .field > p,
+.skin-blue-tabs main .field > .table-wrap,
+.skin-blue-tabs main .field > details.lines { grid-column: 2 / -1; }
+.skin-blue-tabs main .field .problem { color: var(--bt-problem); }
+
+/* The help of a basic setting is in the help column; advanced settings keep a small "?". */
+.skin-blue-tabs main form.settings > .field > details.help { display: none; }
+.skin-blue-tabs main details.help summary {
+  width: 16px;
+  height: 16px;
+  line-height: 14px;
+  border-radius: 0;
+  border: 1px solid var(--bt-field-edge);
+  font-size: 10px;
+  color: var(--bt-soft);
+  background: var(--bt-paper);
+}
+.skin-blue-tabs main details.help p { font-size: 11px; }
+.skin-blue-tabs main details.advanced > summary {
+  margin: 6px 0 4px;
+  color: var(--bt-legend);
+  font-weight: bold;
+}
+
+/* Controls: square, thin grey edges. */
+.skin-blue-tabs main input,
+.skin-blue-tabs main select,
+.skin-blue-tabs main textarea {
+  font: 12px Tahoma, Verdana, "DejaVu Sans", Arial, sans-serif;
+  padding: 2px 4px;
+  border: 1px solid var(--bt-field-edge);
+  border-radius: 0;
+  background: var(--bt-field);
+  color: var(--bt-field-ink);
+  box-shadow: none;
+}
+.skin-blue-tabs main input[type=text],
+.skin-blue-tabs main input[type=password] { width: min(100%, 240px); }
+.skin-blue-tabs main input[type=number] { width: 90px; }
+.skin-blue-tabs main select { max-width: 100%; }
+.skin-blue-tabs main textarea { width: 100%; font-family: "Courier New", ui-monospace, monospace; }
+.skin-blue-tabs main input[type=checkbox] { accent-color: var(--bt-band); width: 13px; height: 13px; margin: 0; }
+.skin-blue-tabs main .field.has-problem input,
+.skin-blue-tabs main .field.has-problem select,
+.skin-blue-tabs main .field.has-problem textarea { border-color: var(--bt-problem); }
+
+/* Buttons: plain blue blocks; the bar under a form is grey and runs edge to edge. */
+.skin-blue-tabs main button,
+.skin-blue-tabs main .button {
+  font: 12px Tahoma, Verdana, "DejaVu Sans", Arial, sans-serif;
+  padding: 3px 12px;
+  border-radius: 0;
+  border: 1px solid var(--bt-band);
+  background: var(--bt-sub);
+  color: #ffffff;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  text-decoration: none;
+}
+.skin-blue-tabs main button:hover,
+.skin-blue-tabs main .button:hover { background: #5a7ed2; }
+.skin-blue-tabs main button.secondary,
+.skin-blue-tabs main .button.secondary {
+  background: #dadada;
+  border-color: #999999;
+  color: #000000;
+}
+.skin-blue-tabs main .actions {
+  margin: 8px -10px -8px;
+  padding: 7px 10px;
+  background: var(--bt-bar);
+  border-top: 1px solid var(--bt-bar-edge);
+  text-align: center;
+}
+
+/* Tables: a grey head, rows split by dotted lines. */
+.skin-blue-tabs main table { font-size: 12px; }
+.skin-blue-tabs main th,
+.skin-blue-tabs main td {
+  padding: 3px 6px;
+  border: 0;
+  border-bottom: 1px dotted var(--bt-dots);
+}
+.skin-blue-tabs main thead th {
+  background: var(--bt-bar);
+  border-bottom: 1px solid var(--bt-bar-edge);
+  font-weight: bold;
+  font-size: 11px;
+}
+.skin-blue-tabs main thead th small { font-size: 10px; font-weight: normal; color: var(--bt-soft); }
+.skin-blue-tabs main tbody th { font-weight: normal; }
+
+/* Small square state tags instead of pills. */
+.skin-blue-tabs main .column > .badge,
+.skin-blue-tabs main .card > .badge { align-self: flex-start; }
+.skin-blue-tabs main .badge {
+  border-radius: 2px;
+  padding: 0 4px;
+  font-size: 10.5px;
+  background: transparent;
+  box-shadow: none;
+}
+.skin-blue-tabs main .badge.ok { color: var(--bt-ok); }
+.skin-blue-tabs main .badge.warning { color: var(--bt-warning); }
+.skin-blue-tabs main .badge.problem { color: var(--bt-problem); }
+.skin-blue-tabs main .badge.neutral { color: var(--bt-soft); }
+.skin-blue-tabs main pre {
+  border: 1px solid var(--bt-line);
+  border-radius: 0;
+  background: var(--bt-paper);
+  font: 11px "Courier New", ui-monospace, monospace;
+}
+
+/* The help column: a blue head, entries split by dotted lines. */
+.skin-blue-tabs main > .help-column {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.skin-blue-tabs .help-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 3px 8px;
+  background: var(--bt-band);
+  border: 1px solid var(--bt-sub);
+  color: #ffffff;
+}
+.skin-blue-tabs .help-head h2 {
+  margin: 0;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: bold;
+  letter-spacing: 1px;
+}
+.skin-blue-tabs .help-head a { color: #ffffff; font-size: 11px; text-decoration: none; }
+.skin-blue-tabs .help-head a:hover { text-decoration: underline; }
+.skin-blue-tabs .help-column dl { margin: 6px 0 0; }
+.skin-blue-tabs .help-column dt { margin-top: 8px; font-weight: bold; color: var(--bt-ink); }
+.skin-blue-tabs .help-column dd {
+  margin: 2px 0 0;
+  padding-bottom: 8px;
+  border-bottom: 1px dotted var(--bt-dots);
+  color: var(--bt-ink);
+}
+.skin-blue-tabs .help-column > p { margin: 8px 0; color: var(--bt-ink); }
+
+.skin-blue-tabs main td pre,
+.skin-blue-tabs main th pre { display: inline-block; padding: 0; border: 0; background: transparent; }
+
+/* A phone: one column, help under the page, labels over controls. */
+@media (max-width: 720px) {
+  .skin-blue-tabs header.top { grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  .skin-blue-tabs header.top > .brand { grid-area: auto; font-size: 24px; }
+  .skin-blue-tabs header.top > .glance { grid-area: auto; text-align: left; }
+  .skin-blue-tabs header.top > .badge { grid-row: auto; justify-self: start; }
+  .skin-blue-tabs header.top > nav.tools { grid-row: auto; grid-column: auto; justify-self: start; }
+  .skin-blue-tabs .tabbar > li > a,
+  .skin-blue-tabs .subtabs > li > a { padding: 4px 8px; }
+  .skin-blue-tabs main { grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  .skin-blue-tabs main > .help-column { grid-column: 1; grid-row: auto; }
+  .skin-blue-tabs main .field { grid-template-columns: minmax(0, 1fr) auto; }
+  .skin-blue-tabs main .field > label,
+  .skin-blue-tabs main .field > .field-name { grid-column: 1 / -1; font-weight: bold; }
+  .skin-blue-tabs main .field > input,
+  .skin-blue-tabs main .field > select,
+  .skin-blue-tabs main .field > textarea,
+  .skin-blue-tabs main .field > .number { grid-column: 1; }
+  .skin-blue-tabs main .field > details.help { grid-column: 2; }
+  .skin-blue-tabs main .field > input,
+  .skin-blue-tabs main .field > select,
+  .skin-blue-tabs main .field > textarea,
+  .skin-blue-tabs main .field > .number,
+  .skin-blue-tabs main .field > details.help:not([open]) { grid-row: 2; }
+  .skin-blue-tabs main .field > details.help[open],
+  .skin-blue-tabs main .field > p,
+  .skin-blue-tabs main .field > .table-wrap,
+  .skin-blue-tabs main .field > details.lines { grid-column: 1 / -1; }
+  .skin-blue-tabs main .actions { margin: 8px -10px -8px; }
+}

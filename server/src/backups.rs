@@ -74,6 +74,7 @@ pub fn card(life: &mut Lifecycle, job: &str, now: std::time::Duration) -> Node<w
         lines.push_str("- No kept copy can be downloaded yet: make one above first.\n");
     }
     lines.push_str("- [Bring back a backup from a file on this computer](/backups)\n");
+    lines.push_str("- [Bring your settings across from DD-WRT](/import/dd-wrt)\n");
     Node::card(vec![
         Node::heading("Backup files"),
         Node::muted("A sealed copy stays sealed in the file; a plain one holds no secret. A copy sealed before copies were written as text can be opened here, not downloaded."),
@@ -158,7 +159,7 @@ async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> Ht
 }
 
 /// The boundary a `multipart/form-data` content type names.
-fn boundary_of(content_type: &str) -> Result<String, String> {
+pub(crate) fn boundary_of(content_type: &str) -> Result<String, String> {
     let mut words = content_type.split(';').map(str::trim);
     if !words.next().is_some_and(|kind| kind.eq_ignore_ascii_case("multipart/form-data")) {
         return Err("Send the backup file with the form on /backups (multipart/form-data).".into());
@@ -196,7 +197,7 @@ fn form_parts(body: &[u8], boundary: &str) -> Result<Vec<(String, String)>, Stri
 }
 
 /// `form-data; name="backup"; filename="x.json.asc"` -> `backup`.
-fn part_name(line: &str) -> Option<String> {
+pub(crate) fn part_name(line: &str) -> Option<String> {
     line.split(';').map(str::trim).find_map(|word| word.strip_prefix("name=\"")?.strip_suffix('"').map(str::to_string))
 }
 

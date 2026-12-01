@@ -114,6 +114,12 @@ either: it opens doors for whichever home device sent the trigger.
 - **Not here.** UPnP, NAT-PMP and PCP, and port triggering, with the
   reasons.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these as facts: each door with its outside door number, and the rules of the doors' table as they run.
+
 ## Settings
 
 ### Doors
@@ -145,7 +151,7 @@ host, a catch-all DNAT minus the router's own doors.
 On: a home device may use a door by the router's outside address, as a
 friend outside would (hairpin, NAT loopback). Off: use the device's own
 address at home, or give it a name (name lookup). Advanced: changing it is
-high impact.
+high impact. Default: off.
 
 ### IPv6 doors
 
@@ -230,8 +236,11 @@ already going on keep their old way until they end.
 
 ## Sources
 
-- RFC 3022, traditional NAT: https://www.rfc-editor.org/rfc/rfc3022.html
-- RFC 4787 (UDP) and RFC 5382 (TCP), NAT behaviour and hairpinning:
+- RFC 3022, traditional NAT: section 2.2 (inbound access by mapping one
+  home device to each door of the outside address):
+  https://www.rfc-editor.org/rfc/rfc3022.html
+- RFC 4787 (UDP), section 6 (hairpinning, REQ-9), and RFC 5382 (TCP),
+  section 7.2 (hairpinning, REQ-8), NAT behaviour and hairpinning:
   https://www.rfc-editor.org/rfc/rfc4787.html,
   https://www.rfc-editor.org/rfc/rfc5382.html
 - RFC 6092, simple security in IPv6 customer edge routers, section 2
@@ -241,8 +250,11 @@ already going on keep their old way until they end.
   https://www.rfc-editor.org/rfc/rfc8981.html
 - nft(8), "CHAINS" (standard priority names; lower priority runs first)
   and "CONNTRACK EXPRESSIONS" (`ct mark`).
-- RFC 6598, shared address space (carrier-grade NAT):
+- RFC 6598, shared address space (carrier-grade NAT): section 4 (its use
+  for carrier-grade NAT) and section 7 (the range `100.64.0.0/10`):
   https://www.rfc-editor.org/rfc/rfc6598.html
-- nftables wiki, Performing Network Address Translation:
+- nftables wiki, Performing Network Address Translation: "Destination NAT"
+  (`dnat to` in a `prerouting` chain) and "Inet family NAT" (`dnat ip to`
+  in an `inet` table):
   https://wiki.nftables.org/wiki-nftables/index.php/Performing_Network_Address_Translation_(NAT)
 - CallStranger, CVE-2020-12695: https://nvd.nist.gov/vuln/detail/CVE-2020-12695

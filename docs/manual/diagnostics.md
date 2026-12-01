@@ -68,6 +68,12 @@ it.
 Ping and trace use `-n`: they print numbers, not names, so they make no extra
 lookups and show nothing a stranger's name server chose.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how many pings were answered and in about how many milliseconds, and how many hops a trace went (and how many were silent).
+
 ## Settings
 
 ### Tool
@@ -75,8 +81,8 @@ lookups and show nothing a stranger's name server chose.
 What to run besides the doctor: only the doctor, ping, trace, or look up. It
 runs each time the page is opened (a look is reused for two seconds at most).
 Applying saves the choice; nothing on the machine changes. Saving needs
-apply mode; in observe mode the doctor still runs. Expert note: ping,
-tracepath, or resolvectl query.
+apply mode; in observe mode the doctor still runs. Default: only the
+network doctor (`none`). Expert note: ping, tracepath, or resolvectl query.
 
 ### Place to test
 
@@ -127,10 +133,15 @@ other.
 
 ## Sources
 
-- RFC 792 (ICMP), RFC 4443 (ICMPv6), RFC 8952 (captive portals), RFC 1918,
-  RFC 6598.
-- ping(8) and tracepath(8) from iputils;
-  [resolvectl(1) on Ubuntu 24.04](https://manpages.ubuntu.com/manpages/noble/man1/resolvectl.1.html);
+- RFC 792 (ICMP), "Echo or Echo Reply Message"; RFC 4443 (ICMPv6), §4.1
+  and §4.2 (echo request and reply); RFC 8952 (captive portals), section 1
+  (the architecture) and Appendix A (a known page fetched to spot a sign-in
+  page); RFC 1918, section 3 (the private ranges); RFC 6598, section 4
+  (shared space for carrier-grade NAT) and section 7 (`100.64.0.0/10`).
+- ping(8) (`-n`, `-c`, `-w`) and tracepath(8) (DESCRIPTION: the path MTU
+  without root; `-n`, `-m`) from iputils;
+  [resolvectl(1) on Ubuntu 24.04](https://manpages.ubuntu.com/manpages/noble/man1/resolvectl.1.html)
+  (`query`, `status`, `--legend=`);
   nmcli(1) (`networking connectivity`).
 - `docs/research/networking-sources.md`, sections 4 and 14; docs/standard.md
   L-04, D-11, P-01, P-02, K-03.
