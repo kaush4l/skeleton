@@ -41,7 +41,7 @@ Each was read in the code or a recording at `2ee50c7`.
 
 | Fact | Where |
 |---|---|
-| The home network job already makes N networks: `networks` rows (`guest 10.78.0.1/24`, up to 32), each a bridge `br-<name>` with profile `wick-net-<name>`, always in NetworkManager's shared mode; and VLAN ports (`20 end0 cameras`) | `jobs/home_network/mod.rs:191`, `:279`, `:309`; A72 |
+| The home network job already makes N networks: `networks` rows (`guest 10.78.0.1/24`; 8 by default, 32 at most), each a bridge `br-<name>` with profile `wick-net-<name>`, always in NetworkManager's shared mode; and VLAN ports (`20 end0 cameras`) | `jobs/home_network/mod.rs:191`, `:279`, `:309`; A72 |
 | The guest network job owns one thing, the wall (`table inet wick_guest`) for one bridge | `jobs/guest_network/mod.rs:86` |
 | The gatekeeper already has owner zones by name with three kinds: home, guest, isolated. A new bridge is in no zone and is turned away until named | `jobs/gatekeeper/rules.rs:57-93`; A87 |
 | No zone kind lets the home network start conversations into another network today: the main `home` list reaches the uplink, the tunnel and itself; an owner's zone reaches only onward | `jobs/gatekeeper/nftables.rs:1259-1285` |
@@ -313,9 +313,10 @@ network" is a proposal; the name is the owner's to choose (as O3 is).
 
 Tailscale stops being a way of the tunnel and becomes the first way of a new job,
 `anywhere-network`. Three reasons, each read in the code: it and WireGuard run at the same time
-on the recorded board after the documented handover, and then no page reads Tailscale; a way
-has no page, and what users expect of Tailscale is mostly things to see; the tunnel's `Seen`
-already names its two ways in comments. The job fits "features are jobs, ways are alternatives":
+on the recorded board after the documented handover, and then no page shows Tailscale's own
+state (it is only looked at beside, to plan a handover back); a way has no page, and what users
+expect of Tailscale is mostly things to see; the tunnel's `Seen` already names its two ways in
+comments. The job fits "features are jobs, ways are alternatives":
 a second way could be the same program against another coordination server, or another mesh
 program.
 
@@ -468,7 +469,7 @@ T1 alone first; T2 and T3 side by side (different files); the lane is about 150 
 | DNS forwarder | "The router answers names and asks someone else" | name lookup | built | dnsmasq |
 | Tailscale as relay: subnet router | "Reach home from the tailnet" | networks to offer | built; section 2 | tailscale |
 | Tailscale as relay: exit node | "Leave through home" | way out for others | section 2, new | tailscale |
-| Tailscale as relay: peer relay | "Help my devices talk when they cannot reach each other" | helper for others | section 2, new | tailscale 1.86 or later (the board has 1.90) |
+| Tailscale as relay: peer relay | "Help my devices talk when they cannot reach each other" | helper for others | section 2, new | tailscale 1.86 or later (the board's recording says 1.90.0) |
 | Tailscale's own relays (DERP) | "Why is it slow?" | through a relay | section 2: read and shown | Tailscale's servers |
 | mDNS and SSDP across networks | "Find the printer on the other network" | **finder** | a new job | avahi for names (running on the board; elsewhere the software job installs it); wickd's own repeater for searches |
 | IGMP proxy | "The provider's TV" | group TV | a new job; designed, not built (3.6) | `igmpproxy`, to be installed by the software job |
@@ -880,9 +881,11 @@ any of them; nothing GPL was read for its code.
 
 Not read today, so marked where used or to be confirmed before a builder leans on them:
 `tailscale up --help` on 1.90 (`--auth-key=file:`, `--timeout`, and that `up` with no flags
-keeps every setting), how Tailscale marks its own packets, Prometheus's naming guide (base
-units in names), net-snmp's `snmpd.conf(5)`, hostapd's and NetworkManager's 4-address
-options.
+keeps every setting), how Tailscale marks its own packets, what Tailscale does on Linux when a
+network it takes from another device overlaps one the router is on (P-10 assumes it takes the
+route, as rule 5270's place before the main table allows; to be tried with a synthetic route
+before the check is trusted either way), Prometheus's naming guide (base units in names),
+net-snmp's `snmpd.conf(5)`, hostapd's and NetworkManager's 4-address options.
 
 ## 10. Gates, and what was not done
 

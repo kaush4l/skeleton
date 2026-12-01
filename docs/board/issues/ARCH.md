@@ -225,8 +225,9 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
   addresses (Tailscale), or the ranges it may use (WireGuard)"); `jobs/tunnel/tailscale.rs:266`
   (`stop` runs nothing).
 - **Seen:** the job's facts are a union told apart by comments. After the documented handover
-  to WireGuard, Tailscale keeps running and the job's way is `wireguard-nm`, so no page reads
-  Tailscale any more, on a board whose owner comes in through it. A way has no page of its own
+  to WireGuard, Tailscale keeps running and the job's way is `wireguard-nm`, so no page shows
+  Tailscale's own state any more (it is only looked at beside, to plan a handover back), on a
+  board whose owner comes in through it. A way has no page of its own
   (`Way` has `fields`, `take`, `check`, `plan`, `looks`, `see`), so what only Tailscale knows
   (straight or through a relay, the key's end, routes approved) has to squeeze through the
   job's strings (`carries`, `notes`).
@@ -235,7 +236,7 @@ W-1` (a job cannot hand its page a picture; A151 answered it in part, ARCH-8 say
 - **To see it:**
   1. `sed -n 100,135p packages/router/src/jobs/tunnel/mod.rs`.
   2. Run `cargo test -p wick-router handing_the_tunnel_from_tailscale_to_wireguard`: it passes
-     because Tailscale is untouched; afterwards nothing in wick looks at it.
+     because Tailscale is untouched; afterwards the job's page is WireGuard's alone.
 - **Smallest fix:** make the mesh VPN a job of its own with Tailscale as its first way; the
   tunnel keeps WireGuard. The record proposes it as P-8, with the rule for a kept `tunnel.json`
   that names the old way.
