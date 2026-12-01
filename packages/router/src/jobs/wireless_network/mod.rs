@@ -236,7 +236,15 @@ pub struct Settings {
     /// the way could not read it (NetworkManager keeps it to itself).
     pub password: Passphrase,
     pub band: Band,
+    /// The channel to send on; with [`Settings::channel_auto`], the one the
+    /// page and the planner fall back to before the radio has chosen.
     pub channel: u32,
+    /// The radio chooses its channel at each start (NET-15, F-14):
+    /// hostapd's automatic channel selection (`channel=acs_survey`) among
+    /// the channels the radio may use, radar channels left out
+    /// (`acs_exclude_dfs=1`) so no start waits on a radar check.
+    #[serde(default)]
+    pub channel_auto: bool,
     /// MHz: 20, 40 or 80.
     pub width: u32,
     pub security: Security,
@@ -456,6 +464,7 @@ impl Default for Settings {
             password: Passphrase::default(),
             band: Band::Five,
             channel: 36,
+            channel_auto: false,
             width: 80,
             security: Security::Wpa2Wpa3,
             hidden: false,
@@ -555,7 +564,10 @@ impl Job for WirelessNetwork {
     fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
         let mut problems = check(settings);
         if problems.is_empty() && settings.on {
-            problems.extend(check_radio(settings, seen.radio.as_ref(), seen.regulatory.as_ref()));
+            match settings.channel_auto {
+                true => problems.extend(check_auto(seen)),
+                false => problems.extend(check_radio(settings, seen.radio.as_ref(), seen.regulatory.as_ref())),
+            }
             problems.extend(check_radio_more(settings, seen.radio.as_ref()));
         }
         if problems.is_empty() && settings.channel_check {
@@ -736,9 +748,9 @@ fn fields(s: &Settings) -> Vec<Field> {
             "channel",
             "Channel",
             "802.11 channel number (the country's rules, as the radio reports them)",
-            "Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait at least a minute before sending. The country decides which channels may be used; one it does not allow is refused, saying why.",
+            "Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait at least a minute before sending. The country decides which channels may be used; one it does not allow is refused, saying why. \"Chosen at start\" lets the radio listen to every channel without radar each time it starts and take the quietest (hostapd's automatic channel selection, channel=acs_survey).",
             FieldKind::Choice { options: channel_choices() },
-            s.channel.to_string(),
+            if s.channel_auto { CHANNEL_AUTO.to_string() } else { s.channel.to_string() },
         ),
         Field::new(
             "width",
@@ -991,13 +1003,17 @@ fn guest_security_value(security: GuestSecurity) -> &'static str {
     }
 }
 
+/// The channel field's value for a channel the radio chooses at start.
+pub const CHANNEL_AUTO: &str = "auto";
+
 fn channel_choices() -> Vec<Choice> {
     let two = CHANNELS_2_4.map(|c| Choice::new(&c.to_string(), &format!("{c} (2.4 GHz)")));
     let five = CHANNELS_5.iter().map(|&c| {
         let radar = if RADAR_CHANNELS.contains(&c) { ", radar check" } else { "" };
         Choice::new(&c.to_string(), &format!("{c} (5 GHz{radar})"))
     });
-    five.chain(two).collect()
+    let auto = Choice::new(CHANNEL_AUTO, "Chosen at start (no radar channels)");
+    std::iter::once(auto).chain(five).chain(two).collect()
 }
 
 fn security_value(security: Security) -> &'static str {
@@ -1038,8 +1054,15 @@ fn take_changes(s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         Some("5") => s.band = Band::Five,
         _ => {}
     }
-    if let Some(channel) = changes.get("channel").and_then(|c| c.parse().ok()) {
-        s.channel = channel;
+    match changes.get("channel") {
+        Some(CHANNEL_AUTO) => s.channel_auto = true,
+        Some(number) => {
+            if let Ok(channel) = number.parse() {
+                s.channel = channel;
+                s.channel_auto = false;
+            }
+        }
+        None => {}
     }
     if let Some(width) = changes.get("width").and_then(|w| w.parse().ok()) {
         s.width = width;
@@ -1195,7 +1218,7 @@ fn check_planner(s: &Settings) -> Vec<Problem> {
 /// the owner hears of it; change nothing either way. The better channel is
 /// news (W-4: nothing is wrong); a radio that could not be read is not.
 fn check_for_better_channel(s: &Settings, seen: &Seen) -> Vec<Problem> {
-    match channel_plan::rank_seen(s, seen) {
+    match channel_plan::rank_seen(&as_on_air(s, seen), seen) {
         None => vec![Problem::about("channel_check", "The radio's rules (iw phy) could not be read, so no channel can be compared.")],
         Some(ranking) => match ranking.better_channel() {
             Some(better) => vec![Problem::news(
@@ -1312,6 +1335,35 @@ pub fn wait_words(seconds: u32) -> String {
 /// country's rules" when `iw reg get` could not be read.
 fn whose_rules(country: Option<&Regulatory>) -> String {
     country.map_or("the country's rules".to_string(), |c| format!("{}'s rules", c.country))
+}
+
+/// A channel chosen at start needs what hostapd's automatic choice reads:
+/// the radio's list of channels for the country (`iw phy`), and how busy
+/// each channel was (`iw dev <radio> survey dump`, the same survey ACS
+/// runs before it starts).
+fn check_auto(seen: &Seen) -> Vec<Problem> {
+    let problem = |says: &str| vec![Problem::about("channel", says)];
+    if seen.radio.is_none() {
+        return problem(
+            "The radio's channel rules (iw phy) could not be read, so which channels it may choose from is not known. Pick a channel.",
+        );
+    }
+    let counted = seen.channel_load.as_deref().unwrap_or_default().iter().any(|l| l.busy_per_mille().is_some());
+    if !counted {
+        return problem("The radio's survey (iw survey dump) counts no busy time on any channel, and the radio's own choice compares exactly that. Pick a channel.");
+    }
+    Vec::new()
+}
+
+/// The settings as the radio runs them: with the channel chosen at start,
+/// the channel it chose (`iw dev`), so the planner, the map and the
+/// numbers compare what is on the air (NET-15). Before it has chosen, the
+/// channel to fall back to.
+pub fn as_on_air<'a>(s: &'a Settings, seen: &Seen) -> std::borrow::Cow<'a, Settings> {
+    match seen.on_air.as_ref().and_then(|on_air| on_air.channel).filter(|_| s.channel_auto) {
+        Some(channel) => std::borrow::Cow::Owned(Settings { channel, ..s.clone() }),
+        None => std::borrow::Cow::Borrowed(s),
+    }
 }
 
 /// What the radio itself allows (`iw phy`, for the country it follows): a
@@ -1468,7 +1520,13 @@ fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
 /// radio's rules (`iw phy`) say how long a radar channel waits.
 pub fn notice(old: &Settings, new: &Settings, radio: Option<&RadioRules>) -> String {
     let mut says = vec!["Wi-Fi devices drop for about 5 s while the access point restarts.".to_string()];
-    if (old.band, old.channel, old.width) != (new.band, new.channel, new.width) {
+    if new.channel_auto && !old.channel_auto {
+        says.push(format!(
+            "At this start and every one after, the radio first listens to each {} GHz channel without radar (hostapd's automatic channel selection) and starts on the quietest: the Wi-Fi stays off while it listens, some seconds. Every device then joins again by itself; this page shows the channel it chose. Without Keep, or with Undo, {} comes back.",
+            band_label(new.band),
+            channel_plan::Block { band: old.band, channel: old.channel, width: old.width }.said()
+        ));
+    } else if (old.band, old.channel, old.width, old.channel_auto) != (new.band, new.channel, new.width, new.channel_auto) {
         says.push(format!(
             "Every device joins again on {} by itself (a few need their Wi-Fi switched off and on). Without Keep, or with Undo, {} comes back.",
             channel_plan::Block { band: new.band, channel: new.channel, width: new.width }.said(),
@@ -1484,12 +1542,12 @@ pub fn notice(old: &Settings, new: &Settings, radio: Option<&RadioRules>) -> Str
     if (new.band, new.width) == (Band::TwoPointFour, 40) && (old.band, old.width) != (new.band, new.width) {
         says.push(format!("Check this: {}. Best channel suggests 20 MHz there.", channel_plan::TWO_FOUR_WIDE));
     }
-    if (old.band, old.channel) != (new.band, new.channel) {
+    if (old.band, old.channel) != (new.band, new.channel) && !new.channel_auto {
         if let Some(warning) = channel_plan::off_the_three_warning(new) {
             says.push(format!("Check this: {warning}"));
         }
     }
-    if is_radar(radio, new.band, new.channel, new.width) {
+    if is_radar(radio, new.band, new.channel, new.width) && !new.channel_auto {
         let wait = radar_wait_seconds(radio, new.band, new.channel, new.width);
         says.push(format!(
             "Channel {} is shared with radar: the radio listens for {} before it sends, so the Wi-Fi is off for that long.",
@@ -1536,13 +1594,13 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             card.push(Node::badge("on the air", Status::Ok));
             card.push(facts_table(&[
                 ("Network name", "SSID", on_air.name.clone().unwrap_or_else(|| "(none)".into())),
-                ("Channel", "primary channel", channel_text(on_air)),
+                ("Channel", "primary channel", channel_text(on_air, s.channel_auto)),
                 ("Width", "channel width", on_air.width_mhz.map_or("unknown".into(), |w| format!("{w} MHz"))),
                 ("Devices joined", "associated stations", seen.devices.map_or("unknown".into(), |n| n.to_string())),
                 ("Radio", "interface", on_air.interface.clone()),
                 ("Sending power", "txpower", seen.power_mbm.map_or("unknown".into(), |p| format!("{} dBm", f64::from(p) / 100.0))),
             ]));
-            if on_air.channel.is_some_and(|c| c != s.channel) {
+            if on_air.channel.is_some_and(|c| c != s.channel) && !s.channel_auto {
                 card.push(Node::muted(format!(
                     "The radio reports channel {}; the settings ask for {}. Inside one 40 or 80 MHz block the radio may report another channel of the block; if it stays outside the block, check the radio.",
                     on_air.channel.unwrap_or_default(),
@@ -1550,7 +1608,12 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
                 )));
             }
         }
-        None => card.push(Node::badge("no access point is running", Status::Warning)),
+        None => {
+            card.push(Node::badge("no access point is running", Status::Warning));
+            if s.channel_auto && s.on {
+                card.push(Node::muted("The channel is chosen at start: the radio listens to every channel without radar before it sends, so the access point appears some seconds after a start. If it stays away, pick a channel."));
+            }
+        }
     }
     for other in &seen.also_on_air {
         let name = other.name.clone().unwrap_or_else(|| "(no name)".into());
@@ -1575,8 +1638,8 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(settings_card(s, seen)),
         Node::card(guest_card(s)),
         Node::card(join_card(s)),
-        Node::card(planner_card(s, seen)),
-        Node::card(survey_card(s, seen)),
+        Node::card(planner_card(&as_on_air(s, seen), seen)),
+        Node::card(survey_card(&as_on_air(s, seen), seen)),
         not_here(seen.radio.as_ref()),
     ])
 }
@@ -1672,7 +1735,7 @@ fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
     if let Some(warning) = channel_plan::off_the_three_warning(s) {
         card.push(Node::row(vec![Node::badge("overlaps the neighbours", Status::Warning), Node::body(warning)]));
     }
-    if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(s, seen).as_deref(), s) {
+    if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(&as_on_air(s, seen), seen).as_deref(), s) {
         card.push(Node::row(vec![Node::badge("slows the neighbours", Status::Warning), Node::body(warning)]));
     }
     card.push(Node::anchor("roaming"));
@@ -1929,7 +1992,7 @@ fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
     let on_air = seen.on_air.as_ref();
     let in_use = seen.channel_load.as_deref().and_then(|loads| loads.iter().find(|l| l.in_use));
     let not_counted = "the radio's survey dump could not be read, or counted no time on this channel";
-    let ranking = channel_plan::rank_seen(s, seen);
+    let ranking = channel_plan::rank_seen(&as_on_air(s, seen), seen);
     let heard = seen.survey.as_deref().unwrap_or_default();
     let on_our_channel = match (&ranking, heard.is_empty()) {
         (Some(r), false) => Reading::Count(u64::try_from(r.current.sharing.len()).unwrap_or(u64::MAX)),
@@ -2020,10 +2083,11 @@ fn facts_table(rows: &[(&str, &str, String)]) -> Node<Action> {
     Node::Table { columns, rows }
 }
 
-fn channel_text(on_air: &OnAir) -> String {
+fn channel_text(on_air: &OnAir, chosen_at_start: bool) -> String {
+    let chosen = if chosen_at_start { ", chosen by the radio at start" } else { "" };
     match (on_air.channel, on_air.frequency_mhz) {
-        (Some(c), Some(f)) => format!("{c} ({f} MHz)"),
-        (Some(c), None) => c.to_string(),
+        (Some(c), Some(f)) => format!("{c} ({f} MHz{chosen})"),
+        (Some(c), None) => format!("{c}{}", if chosen_at_start { " (chosen by the radio at start)" } else { "" }),
         _ => "unknown".into(),
     }
 }

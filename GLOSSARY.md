@@ -475,6 +475,8 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
 | **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
 | **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |
+| **chosen at start** (the channel) | automatic channel selection, hostapd ACS (`channel=acs_survey`, `acs_exclude_dfs=1`) | The radio listens to every channel without radar each time it starts and sends on the quietest; the page shows the one it chose. |
+| **transition disable** (join code) | WPA3 Wi-Fi URI `R:` field | `R:1` in a WPA3-only network's join code: a phone joins with WPA3 and never falls back to WPA2 for that name. |
 
 ## Words added by the install builder (wave 1, 2026-12-01)
 

@@ -450,6 +450,28 @@ three it overlaps and suggest them instead. Expert note: the 802.11
 channel number; 2.4 GHz 1 to 13 and 5 GHz 36 to 165 are offered, each
 country allows some of them.
 
+**Chosen at start** (`auto`) lets the radio pick: at each start it
+listens to every channel of the band that the country allows and that has
+no radar, and starts on the quietest. While it listens the Wi-Fi is off,
+some seconds; then every device joins again by itself. "On the air now"
+shows the channel it chose ("chosen by the radio at start"), and Best
+channel, the channel map and the numbers compare that channel. Radar
+channels are left out on purpose: on one, every start would keep the
+Wi-Fi off for the radar check, a minute or more (ten minutes on the
+weather-radar channels 120 to 128 in Europe), and a radar heard later
+would move the network again. To use a radar channel, pick it by number:
+the page and the plan then say how long the radio waits. It needs the
+hostapd way (NetworkManager's hotspot cannot do it), the radio's rules
+(`iw phy`), and a radio whose survey counts busy time per channel (`iw
+dev <radio> survey dump`), which is what the choice compares; otherwise
+it is refused, saying which is missing. Picking a number, or "Plan the
+move" on Best channel, ends it. Expert note: hostapd's automatic channel
+selection (ACS), `channel=acs_survey` with `acs_exclude_dfs=1`; hostapd
+surveys `acs_num_scans` times (5 unless set) and works out the 40 or 80
+MHz block itself (`[HT40+]`, no `vht_oper_centr_freq_seg0_idx`). It needs
+a hostapd built with `CONFIG_ACS`. It chooses only at start: moving later
+by itself, on a timetable, waits for the owner's decision O19.
+
 Default: 36 (5 GHz) for a fresh copy. First start on the recorded board: 149, as hostapd runs it.
 
 ### Channel width
@@ -947,7 +969,8 @@ a minute while the radio listens.
 - hostapd.conf, the annotated reference for hostapd 2.10 (`ieee80211w`,
   `sae_pwe`, `sae_require_mfp`, `transition_disable`, `ieee80211h`,
   `wpa_disable_eapol_key_retries`, `max_num_sta`, `beacon_int`,
-  `dtim_period`): https://w1.fi/cgit/hostap/plain/hostapd/hostapd.conf
+  `dtim_period`; the automatic channel selection: `channel=acs_survey`,
+  `acs_num_scans`, `acs_exclude_dfs`): https://w1.fi/cgit/hostap/plain/hostapd/hostapd.conf
 - iw(8) and `iw phy` (channels, "no IR", radar detect widths, interface
   combinations, "AP scan"); `iw help`: `scan [...] ap-force`, `scan dump`,
   `set txpower <auto|fixed|limit> [<tx power in mBm>]`:

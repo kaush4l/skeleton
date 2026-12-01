@@ -282,7 +282,7 @@ impl RadioFacts {
         let abilities = seen.radio.as_ref().and_then(|r| r.abilities(settings.band == Band::Five)).cloned();
         RadioFacts {
             abilities,
-            radar: is_radar(seen.radio.as_ref(), settings.band, settings.channel, settings.width),
+            radar: !settings.channel_auto && is_radar(seen.radio.as_ref(), settings.band, settings.channel, settings.width),
             address: facts.radio_address,
             address_mask: facts.address_mask,
             bridge_addresses: facts.bridge_addresses.clone(),
@@ -410,8 +410,12 @@ impl Way<WirelessNetwork> for Hostapd {
             FileState::Text(text) => from_file(text, &interface),
             _ => (from_radio(seen.on_air.as_ref(), &interface), Own::default()),
         };
-        // Adopt what runs: a stopped access point stays off.
+        // Adopt what runs: a stopped access point stays off; a channel the
+        // radio chose at start is the one to fall back to.
         settings.on = seen.on_air.is_some();
+        if settings.channel_auto {
+            settings.channel = seen.on_air.as_ref().and_then(|a| a.channel).unwrap_or(settings.channel);
+        }
         (settings, own)
     }
 
@@ -745,6 +749,20 @@ pub fn hostapd_file(s: &Settings, own: &Own, radio: &RadioFacts) -> String {
     lines.join("\n") + "\n"
 }
 
+/// hostapd's channel line: the number, or `acs_survey` for a channel the
+/// radio chooses at start (hostapd.conf: ACS surveys every allowed channel
+/// `acs_num_scans` times and takes the one with the least interference).
+fn channel_line(s: &Settings) -> String {
+    match s.channel_auto {
+        true => format!("channel={ACS}"),
+        false => format!("channel={}", s.channel),
+    }
+}
+
+/// hostapd's word for "choose the channel by surveying" (`channel=0` is
+/// the same).
+const ACS: &str = "acs_survey";
+
 /// The lines about the radio itself: where it is, its band, channel and
 /// abilities. They come first and once, for every network on the radio.
 fn radio_lines(s: &Settings, own: &Own, radio: &RadioFacts) -> Vec<String> {
@@ -767,31 +785,41 @@ fn radio_lines(s: &Settings, own: &Own, radio: &RadioFacts) -> Vec<String> {
     }
     lines.extend([
         format!("hw_mode={}", if five { "a" } else { "g" }),
-        format!("channel={}", s.channel),
+        channel_line(s),
         format!("beacon_int={}", own.tuning.get(&BEACON_INTERVAL)),
         format!("dtim_period={}", own.tuning.get(&DTIM_PERIOD)),
         "wmm_enabled=1".into(),
         "uapsd_advertisement_enabled=1".into(),
     ]);
     let abilities = radio.abilities.as_ref();
+    if s.channel_auto {
+        lines.push("acs_exclude_dfs=1".into());
+    }
     let ht = abilities.map_or(Some(HT_FLAGS.to_string()), |a| a.ht.map(ht_flags));
     if let Some(flags) = ht {
-        lines.extend(["ieee80211n=1".into(), format!("ht_capab={}{flags}", ht40_flag(s.band, s.channel, s.width))]);
+        // hostapd's automatic choice takes the lower channel of a 40 MHz
+        // pair as the primary, so the second is always above.
+        let pair = if s.channel_auto && s.width >= 40 { "[HT40+]" } else { ht40_flag(s.band, s.channel, s.width) };
+        lines.extend(["ieee80211n=1".into(), format!("ht_capab={pair}{flags}")]);
     }
     let vht = abilities.map_or(Some(VHT_FLAGS.to_string()), |a| a.vht.map(vht_flags));
     if let (true, Some(flags)) = (five, vht) {
-        lines.extend([
-            "ieee80211ac=1".into(),
-            format!("vht_oper_chwidth={wide}"),
-            format!("vht_oper_centr_freq_seg0_idx={center}"),
-            format!("vht_capab={flags}"),
-        ]);
+        lines.extend(["ieee80211ac=1".into(), format!("vht_oper_chwidth={wide}")]);
+        // With the channel chosen at start, hostapd works the centre out
+        // from the channel it chose.
+        if !s.channel_auto {
+            lines.push(format!("vht_oper_centr_freq_seg0_idx={center}"));
+        }
+        lines.push(format!("vht_capab={flags}"));
     }
     let he = abilities.map_or(Some(iw::HeAbilities { su_beamformer: true, su_beamformee: true }), |a| a.he_access_point);
     if let Some(he) = he {
         lines.push("ieee80211ax=1".into());
         if five {
-            lines.extend([format!("he_oper_chwidth={wide}"), format!("he_oper_centr_freq_seg0_idx={center}")]);
+            lines.push(format!("he_oper_chwidth={wide}"));
+            if !s.channel_auto {
+                lines.push(format!("he_oper_centr_freq_seg0_idx={center}"));
+            }
         }
         if he.su_beamformer {
             lines.push("he_su_beamformer=1".into());
@@ -1050,7 +1078,8 @@ fn from_file(text: &str, interface: &str) -> (Settings, Own) {
     s.name = Ssid::parse(get("ssid").unwrap_or_default()).unwrap_or_default();
     s.password = Passphrase::parse(get("wpa_passphrase").or_else(|| get("sae_password")).unwrap_or_default()).unwrap_or_default();
     s.band = if get("hw_mode") == Some("g") { Band::TwoPointFour } else { Band::Five };
-    s.channel = get("channel").and_then(|c| c.parse().ok()).unwrap_or(s.channel);
+    s.channel_auto = matches!(get("channel"), Some(ACS | "0"));
+    s.channel = get("channel").and_then(|c| c.parse().ok()).filter(|c| *c != 0).unwrap_or(s.channel);
     s.width = match (get("vht_oper_chwidth"), get("ht_capab").unwrap_or_default().contains("[HT40")) {
         (Some("1"), _) => 80,
         (_, true) => 40,
@@ -1975,5 +2004,48 @@ mod tests {
         let page = concept.page().labels().join(" ");
         assert!(page.contains("Best channel") && page.contains("Hotel-Staff"), "{page}");
         assert_eq!(made() - before, 1, "the channel ranking is made once for the page");
+    }
+
+    /// NET-15, F-14: "Chosen at start" writes hostapd's automatic channel
+    /// selection without radar channels, so no start waits on a radar
+    /// check; hostapd works the 80 MHz centre out itself.
+    #[test]
+    fn a_channel_chosen_at_start_is_hostapds_survey_without_radar_channels() {
+        let proposal = propose(&adopted(), &[("channel", "auto")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let file = written_file(&proposal);
+        for line in ["channel=acs_survey\n", "acs_exclude_dfs=1\n", "vht_oper_chwidth=1\n", "[HT40+]"] {
+            assert!(file.contains(line), "{line} in {file}");
+        }
+        for line in ["vht_oper_centr_freq_seg0_idx", "he_oper_centr_freq_seg0_idx", "ieee80211h=1", "channel=149"] {
+            assert!(!file.contains(line), "{line} in {file}");
+        }
+        let notice = proposal.plan().steps.iter().filter_map(|step| step.notice.clone()).collect::<Vec<_>>().join(" ");
+        assert!(notice.contains("listens to each 5 GHz channel without radar"), "{notice}");
+        assert!(proposal.settings().replace(' ', "").contains("\"channel_auto\":true"), "{}", proposal.settings());
+        let back = propose(&adopted(), &[("channel", "36")]);
+        assert!(back.settings().replace(' ', "").contains("\"channel_auto\":false"), "a number is a fixed channel again");
+    }
+
+    #[test]
+    fn a_channel_chosen_at_start_needs_the_radios_survey_and_its_rules() {
+        let uncounted = adopted_answering(&[(iw::channel_load("wlp3s0"), wick_core::Answer::Text(String::new()))]);
+        let refused = propose(&uncounted, &[("channel", "auto")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("counts no busy time")), "{:?}", refused.problems());
+        let unread = adopted_answering(&[(iw::radios(), wick_core::Answer::Failed("no phy".into()))]);
+        let refused = propose(&unread, &[("channel", "auto")]);
+        assert!(!refused.is_ready(), "nothing says which channels the radio may choose from");
+    }
+
+    #[test]
+    fn a_file_with_acs_is_read_as_chosen_at_start_and_the_page_shows_the_radios_choice() {
+        let file = crate::programs::fixture("hostapd-wlp3s0.conf").replace("channel=149", "channel=acs_survey");
+        let concept = adopted_with(&[(Look::file("/etc/hostapd/wlp3s0.conf"), file)]);
+        assert!(concept.settings().replace(' ', "").contains("\"channel_auto\":true"), "{}", concept.settings());
+        let channel = concept.fields().into_iter().find(|f| f.key == "channel").map(|f| f.value).unwrap_or_default();
+        assert_eq!(channel, "auto");
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("149 (5745 MHz, chosen by the radio at start)"), "{page}");
+        assert!(page.contains("This network's channel 149 at 80 MHz is number"), "the planner ranks the radio's choice: {page}");
     }
 }
