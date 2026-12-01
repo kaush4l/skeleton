@@ -308,12 +308,21 @@ where the id is the address's fingerprint, never the address itself), read
 with the same strict rules, and its names are blocked exactly. Its site is
 never blocked, so it can be fetched again. Only an address of a name on the
 internet is taken: no `http://`, no bare address, port or user, no name
-inside the home (`home.arpa`, `.local`, `.lan`, `.internal`, `ts.net`). It
-sits under Advanced details: a change is high impact, so an AI agent's
+inside the home (`home.arpa`, `.local`, `.lan`, `.internal`, `ts.net`).
+A name can still point anywhere (`127.0.0.1.nip.io`), so the router looks
+the name up first (`resolvectl query`) and fetches only when every address
+it got is on the internet: never loopback, a private or shared
+(`100.64.0.0/10`) address, link-local, a ULA, an address of the router's
+own, or one on a home network. curl is then pinned to that address
+(`--resolve <name>:443:<address>`), so the check and the fetch see the same
+address however the name answers later. A list added just now is looked up
+at the next look: the Apply that adds it saves it, and the next Check and
+Apply fetches it. A name that points at home is refused at this field and
+says where it points. It sits under Advanced details: a change is high impact, so an AI agent's
 change waits for your approval (the router fetches from the site named, and
 that site learns its address). Taking an address off removes its download.
 Its terms are its site's: read them before you add it. Expert note: custom
-adlist; `curl ... --output /var/lib/wick-blocklist/own-*.download <address>`.
+adlist; `curl ... --resolve <name>:443:<address> --output /var/lib/wick-blocklist/own-*.download <address>`.
 
 Default: empty.
 

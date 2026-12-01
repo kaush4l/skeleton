@@ -75,7 +75,7 @@ pub mod build;
 pub mod catalogue;
 pub mod dnsmasq_hosts;
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
@@ -85,7 +85,7 @@ pub use catalogue::{
     OISD_SMALL_URL, PHISHING_ARMY_URL, STEVENBLACK_URL,
 };
 
-use crate::net::{DomainName, Mac};
+use crate::net::{Cidr, DomainName, Mac};
 use crate::programs::dnsmasq_log::TurnedAway;
 use crate::programs::stat::age_words;
 
@@ -346,6 +346,29 @@ impl OwnList {
         rest.split('/').next().unwrap_or(rest)
     }
 
+    /// Where to fetch it from (round-5 SEC-15): the first address its name
+    /// had when the router looked, as curl's `--resolve` pins it, so the
+    /// check and the fetch see the same address. Refused (and why) when any
+    /// answer is not on the internet, is the router's own, or is on a home
+    /// network: a site's name can point anywhere (127.0.0.1.nip.io).
+    pub fn pinned(&self, addresses: &[IpAddr], router: &[IpAddr], inside: &[Cidr]) -> Result<String, String> {
+        let first = addresses.first().ok_or_else(|| format!("{} has no address the router could find.", self.host()))?;
+        for address in addresses {
+            let home = inside.iter().find(|n| n.contains(*address)).map(|n| format!(" (a home network, {}/{})", n.address, n.prefix));
+            let why = home.or_else(|| router.contains(address).then(|| " (the router's own)".to_string()));
+            if let Some(why) = why.or_else(|| (!on_the_internet(*address)).then(|| " (not on the internet)".to_string())) {
+                return Err(format!(
+                    "{} points at {address}{why}: lists are fetched from the internet only, never from the router or a device at home.",
+                    self.host()
+                ));
+            }
+        }
+        Ok(match first {
+            IpAddr::V4(v4) => format!("{}:443:{v4}", self.host()),
+            IpAddr::V6(v6) => format!("{}:443:[{v6}]", self.host()),
+        })
+    }
+
     /// Its id: `own-` and the address's fingerprint, so the download's
     /// name never comes from the address itself.
     pub fn id(&self) -> String {
@@ -512,7 +535,7 @@ impl Job for Blocklist {
                 "own_lists",
                 "Lists of your own (by address)",
                 "custom adlists: HTTPS addresses of hosts-format or plain-domain lists, names blocked exactly",
-                "One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address.",
+                "One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name: the name is looked up first, and the list is fetched only from an address on the internet (never the router or a device at home), so a list added now is fetched at the next Apply. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address.",
                 FieldKind::Lines {
                     example: "https://lists.example.org/ads.txt".into(),
                     max_lines: usize::try_from(s.tuning.get(&MOST_OWN_LISTS)).unwrap_or(0),
@@ -905,6 +928,22 @@ fn group_address(address: std::net::IpAddr) -> bool {
     match address {
         std::net::IpAddr::V4(v4) => v4.is_broadcast() || v4.is_multicast(),
         std::net::IpAddr::V6(v6) => v6.is_multicast(),
+    }
+}
+
+/// Is this address one a site on the internet may have? Not private,
+/// shared (100.64.0.0/10), loopback, link-local, unspecified, broadcast,
+/// multicast or reserved (IPv4); for IPv6 only global unicast, 2000::/3
+/// (so no ULA, link-local, loopback or IPv4-mapped address).
+fn on_the_internet(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            let shared = first == 100 && (64..128).contains(&second);
+            let special = v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast();
+            !(special || v4.is_multicast() || shared || first == 0 || first >= 240)
+        }
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xe000) == 0x2000,
     }
 }
 
