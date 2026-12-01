@@ -41,8 +41,15 @@ internet", so no device tries IPv6 to the internet and waits for nothing.
   of it per network (RFC 7084 WPD-1). Not written yet; the board's uplink has
   no IPv6 to ask anyway (link-local addresses only, no IPv6 default route).
 - **Guarding.** Inbound IPv6 must be refused exactly like IPv4 before any
-  device gets a public IPv6 address (RFC 6092; the gatekeeper's job). Local
-  addresses cannot be reached from the internet at all.
+  device gets a public IPv6 address (RFC 6092, RFC 7084 S-1; the
+  gatekeeper's job). This page reads the running rules (`nft -j list
+  ruleset`) and checks that wick's gatekeeper table is loaded with its drop
+  policy for input and forward; it never reads the gatekeeper's settings
+  (architecture A23). While it is not, turning IPv6 on is refused when the
+  home network has public IPv6 addresses (put there by hand, or by
+  NetworkManager's `ipv6.method shared`), and the checklist's S-1 line says
+  "not met". Prefix delegation, when it is written, keeps the same rule.
+  Local addresses cannot be reached from the internet at all.
 
 ## The ways
 

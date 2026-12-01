@@ -27,6 +27,17 @@
 //! without IPv6 upstream); prefix lifetimes capped as RFC 9096 asks; prefix
 //! delegation (DHCPv6 IA_PD, RFC 9915) when an uplink offers it.
 //!
+//! **Public addresses need the guard first.** A device with a public IPv6
+//! address can be reached from the whole internet unless the router turns
+//! unasked knocks away (RFC 7084 S-1, RFC 6092, docs/standard.md B-08). So
+//! the home network may hold public IPv6 addresses only while wick's
+//! gatekeeper table runs with its drop policy, which this job reads from the
+//! running rules (`nft -j list ruleset`), a machine fact, never the
+//! gatekeeper's settings (architecture A23). The way here hands out only
+//! the local prefix; [`public_needs_the_guard`] is the rule any way that
+//! hands out a public prefix (prefix delegation, WPD-1) must keep, and it is
+//! checked now against public addresses already on the home network.
+//!
 //! What is read and what Apply does is the way's; changing IPv6 restarts the
 //! home network, so it is high impact.
 
@@ -182,6 +193,10 @@ pub struct Seen {
     pub ipv6_road: Option<String>,
     /// A fresh random local prefix, offered when none is chosen yet.
     pub suggested: Option<LocalPrefix>,
+    /// Is wick's gatekeeper table running, turning away unasked knocks for
+    /// IPv4 and IPv6 (`nft -j list ruleset`)? `None`: the rules could not
+    /// be read.
+    pub inbound_guarded: Option<bool>,
     /// Every address block on the machine.
     pub claims: Vec<Claim>,
     pub source: String,
@@ -193,6 +208,39 @@ impl Seen {
     pub fn has_upstream(&self) -> bool {
         !self.uplink_global.is_empty() && self.ipv6_road.is_some()
     }
+
+    /// Public (global) IPv6 addresses on the home network now, or
+    /// NetworkManager sharing the uplink's IPv6 with it (`ipv6.method
+    /// shared` asks the uplink for a prefix and hands it out).
+    pub fn home_public(&self) -> Vec<String> {
+        let global = Cidr::parse("2000::/3");
+        let mut public: Vec<String> =
+            self.home_addresses.iter().filter(|a| global.is_some_and(|g| g.contains(a.address))).map(Cidr::to_string).collect();
+        if self.ipv6_method.as_deref() == Some("shared") {
+            public.push("the uplink's prefix, shared by NetworkManager (ipv6.method shared)".into());
+        }
+        public
+    }
+}
+
+/// The rule for public IPv6 at home: allowed only while wick's guard runs,
+/// read from the machine. `public` names the addresses, in words; `None`
+/// when they may stay.
+pub fn public_needs_the_guard(public: &[String], seen: &Seen) -> Option<Problem> {
+    if public.is_empty() || seen.inbound_guarded == Some(true) {
+        return None;
+    }
+    let guard = match seen.inbound_guarded {
+        Some(_) => "wick's gatekeeper is not running (table inet wick_gatekeeper is not loaded with its drop policy)",
+        None => "whether wick's gatekeeper runs could not be read (nft -j list ruleset needs root)",
+    };
+    Some(Problem::about(
+        "enabled",
+        format!(
+            "The home network has public IPv6 addresses ({}), which the whole internet could reach, and {guard}. Turn the gatekeeper on first (RFC 7084 S-1, RFC 6092).",
+            public.join(", ")
+        ),
+    ))
 }
 
 impl Job for Ipv6 {
@@ -256,9 +304,18 @@ impl Job for Ipv6 {
     }
 }
 
-/// Rules for every way: a local prefix when IPv6 is on, and no overlap with
-/// any other IPv6 block on the router (Tailscale's among them).
+/// Rules for every way: a local prefix when IPv6 is on, no overlap with any
+/// other IPv6 block on the router (Tailscale's among them), and no public
+/// IPv6 at home without the guard.
 fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let mut problems: Vec<Problem> =
+        if s.enabled { public_needs_the_guard(&seen.home_public(), seen).into_iter().collect() } else { Vec::new() };
+    problems.extend(check_prefix(s, seen));
+    problems
+}
+
+/// A local prefix when IPv6 is on, and no overlap with any other block.
+fn check_prefix(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let Some(prefix) = s.local_prefix else {
         if !s.enabled {
             return Vec::new();
@@ -313,6 +370,18 @@ fn requirements(s: &Settings, seen: &Seen) -> Vec<Requirement> {
             because:
                 "Not done: after a change of local prefix, devices drop the old addresses only when they expire (the address lifetime)."
                     .into(),
+        },
+        Requirement {
+            id: "S-1",
+            asks: "Refuse unasked knocks from the internet before any device gets a public IPv6 address (RFC 6092).",
+            met: seen.inbound_guarded,
+            because: match seen.inbound_guarded {
+                Some(true) => {
+                    "wick's gatekeeper table runs, turning away unasked IPv4 and IPv6 alike (read from the running rules).".into()
+                }
+                Some(false) => "wick's gatekeeper is not running: public IPv6 addresses at home are refused until it is.".into(),
+                None => "The running rules could not be read, so public IPv6 addresses at home are refused.".into(),
+            },
         },
         Requirement {
             id: "WPD-1",
@@ -386,7 +455,10 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("why", "detail"),
     ];
     checklist.push(Node::Table { columns, rows });
-    checklist.push(Node::muted("Inbound IPv6 from the internet must be refused before any device gets a public IPv6 address: the gatekeeper does it, for IPv4 and IPv6 in one table, once it is on. With local addresses only, nothing from the internet can reach them."));
+    checklist.push(Node::muted("Inbound IPv6 from the internet must be refused before any device gets a public IPv6 address: the gatekeeper does it, for IPv4 and IPv6 in one table, once it is on, and this job checks the running rules before it allows one. With local addresses only, nothing from the internet can reach them."));
+    if let Some(problem) = public_needs_the_guard(&seen.home_public(), seen) {
+        checklist.push(Node::row(vec![Node::badge("unguarded", Status::Problem), Node::body(problem.says)]));
+    }
     Node::column(vec![
         Node::card(home),
         Node::card(upstream),
@@ -434,6 +506,31 @@ mod tests {
     fn tailscales_ipv6_range_is_not_a_local_prefix_for_home() {
         let s = Settings { enabled: true, local_prefix: Some(prefix("fd7a:115c:a1e0::/48")), ..Settings::default() };
         assert!(check(&s, &Seen::default())[0].says.contains("Tailscale's IPv6 range"));
+    }
+
+    #[test]
+    fn public_ipv6_at_home_is_refused_until_the_gatekeeper_runs() {
+        let public = Seen {
+            home_addresses: vec![Cidr::parse("2001:db8:77::1/64").unwrap_or_else(|| panic!("a prefix"))],
+            inbound_guarded: Some(false),
+            ..Seen::default()
+        };
+        let s = Settings { enabled: true, local_prefix: Some(prefix("fd4a:7f13:c290::/48")), ..Settings::default() };
+        let said: String = check(&s, &public).iter().map(|p| p.says.clone()).collect();
+        assert!(said.contains("public IPv6 addresses (2001:db8:77::1/64)") && said.contains("Turn the gatekeeper on first"), "{said}");
+        let unknown = Seen { inbound_guarded: None, ..public.clone() };
+        assert!(check(&s, &unknown).iter().any(|p| p.says.contains("could not be read")), "unknown counts as unguarded");
+        let guarded = Seen { inbound_guarded: Some(true), ..public };
+        assert!(check(&s, &guarded).is_empty());
+        let shared = Seen { ipv6_method: Some("shared".into()), inbound_guarded: Some(false), ..Seen::default() };
+        assert!(
+            public_needs_the_guard(&shared.home_public(), &shared).is_some(),
+            "NetworkManager sharing the uplink's prefix is public too"
+        );
+        assert!(
+            public_needs_the_guard(&Seen::default().home_public(), &Seen::default()).is_none(),
+            "local addresses only: nothing to guard"
+        );
     }
 
     #[test]

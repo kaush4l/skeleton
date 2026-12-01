@@ -5,8 +5,11 @@
 //! address (`10.8.0.1/24`), a private key that never leaves it, and a list of
 //! other ends: each with a name, its public key, the addresses it may use in
 //! the tunnel, and (when the router calls it, not the other way round) where
-//! to find it. A phone that has the router's public key can then reach home
-//! from anywhere.
+//! to find it. A phone that has the router's public key can then reach the
+//! router from anywhere, and home devices when the gatekeeper lets the
+//! tunnel through and no other program's table closes the home network to
+//! new connections from outside (NetworkManager's shared mode does; the
+//! plan's notice and the page say so: round-2 judging, NW-01).
 //!
 //! The board has no `wg` tool and needs none: the kernel has WireGuard
 //! (since Linux 5.6) and NetworkManager drives it. `wg show <if> dump` would
@@ -23,8 +26,9 @@
 //!
 //! What it reads: NetworkManager's profile list (is the profile there,
 //! active, in which file), `ip -j addr` (every other network, for the
-//! overlap checks), the profile file itself, and random bytes only while
-//! there is no private key yet.
+//! overlap checks), the profile file itself, the running firewall rules
+//! (which connections another program's table closes to new connections
+//! from outside), and random bytes only while there is no private key yet.
 //!
 //! What Apply does, as one step: write the whole profile file, `nmcli
 //! connection reload`, then `nmcli connection up wick-wg0` (or `down` to turn
@@ -43,7 +47,7 @@ use super::{carries_everything, full_tunnel_refused, PeerNow, Seen, Settings, Tu
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::{DomainName, IfName};
 use crate::programs::keyfile::{self, Keyfile};
-use crate::programs::{ip, nmcli, od};
+use crate::programs::{ip, nft, nmcli, od};
 
 /// The profile and interface a new tunnel gets.
 const DEFAULT_PROFILE: &str = "wick-wg0";
@@ -69,7 +73,13 @@ pub const WAY: WayAbout = WayAbout {
     id: "wireguard-nm",
     title: "WireGuard through NetworkManager",
     trade_off: "Small, fast and standard, with nothing to install (the kernel has WireGuard and NetworkManager drives it); you hand each other end its keys yourself, and the last handshake time is not shown, because the only tool that prints it also prints the private key.",
-    reads: &[nmcli::READ_LIST, ip::READ_ADDRESSES, Allow::File { path: "/etc/NetworkManager/system-connections/wick-wg*.nmconnection" }, od::READ_RANDOM],
+    reads: &[
+        nmcli::READ_LIST,
+        ip::READ_ADDRESSES,
+        Allow::File { path: "/etc/NetworkManager/system-connections/wick-wg*.nmconnection" },
+        od::READ_RANDOM,
+        nft::READ_RULESET,
+    ],
     changes: &[
         Change::high(
             Allow::File { path: "/etc/NetworkManager/system-connections/wick-wg*.nmconnection" },
@@ -293,6 +303,10 @@ impl fmt::Debug for FileNow {
 #[derive(Default)]
 pub struct Facts {
     pub profile: Option<nmcli::Profile>,
+    /// Networks another program's table closes to new connections from
+    /// outside, as sentences (`table ip nm-shared-br-wick turns away every
+    /// new connection into br-wick`).
+    pub closed_homes: Vec<String>,
     /// The profile file, when it exists.
     pub file: Option<FileNow>,
     /// The file was asked for (so a missing one is known to be missing).
@@ -385,7 +399,7 @@ impl Way<Tunnel> for WireguardNm {
     }
 
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![nmcli::list(), ip::addresses(), Look::file(&keyfile::path(own.profile()))];
+        let mut looks = vec![nmcli::list(), ip::addresses(), Look::file(&keyfile::path(own.profile())), nft::ruleset()];
         if facts.file_read && facts.private().is_none() {
             looks.push(od::random());
         }
@@ -427,6 +441,19 @@ impl Way<Tunnel> for WireguardNm {
             let named = [(own.interface().to_string(), "this tunnel".to_string())];
             facts.claims = address_plan::seen_claims(&interfaces, &named);
             seen.claims = facts.claims.clone();
+            if let Some(ruleset) = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok()) {
+                facts.closed_homes = interfaces
+                    .iter()
+                    .filter_map(|i| {
+                        ruleset
+                            .refuses_new_into(&i.ifname)
+                            .map(|table| format!("{table} turns away every new connection into {}", i.ifname))
+                    })
+                    .collect();
+            }
+        }
+        if !facts.closed_homes.is_empty() {
+            seen.notes.push(closed_homes(&facts.closed_homes));
         }
         (seen, facts)
     }
@@ -578,8 +605,22 @@ impl Way<Tunnel> for WireguardNm {
             (true, false, true) => step.undo(down),
             _ => step,
         };
-        Plan::new(vec![step.notice(notice(own))])
+        let mut says = notice(own);
+        if own.on && !facts.closed_homes.is_empty() {
+            says.push(' ');
+            says.push_str(&closed_homes(&facts.closed_homes));
+        }
+        Plan::new(vec![step.notice(says)])
     }
+}
+
+/// Other ends reach the router, but no device on a network another
+/// program's table closes to new connections from outside (NW-01).
+fn closed_homes(closed: &[String]) -> String {
+    format!(
+        "Other ends reach the router, but no home device on it while {} (NetworkManager's shared mode). Sharing the home network with wick's own table instead (Address sharing) has no such refusal.",
+        closed.join(", and ")
+    )
 }
 
 /// The tunnel's own address: a single machine's address in a private range,
@@ -787,6 +828,15 @@ mod tests {
         );
         assert_eq!(proposal.impact(), Impact::High);
         assert!(step.notice.as_deref().is_some_and(|n| n.contains("UDP port 51820")));
+    }
+
+    #[test]
+    fn on_the_board_the_plan_says_networkmanagers_table_keeps_other_ends_from_home_devices() {
+        let peers = format!("phone {} 10.8.0.2/32", phone_key());
+        let proposal = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
+        let notice = proposal.plan().steps.first().and_then(|s| s.notice.clone()).unwrap_or_default();
+        assert!(notice.contains("Other ends reach the router, but no home device on it while table ip nm-shared-br-wick turns away every new connection into br-wick"), "{notice}");
+        assert!(adopted().page().labels().join("\n").contains("nm-shared-br-wick"));
     }
 
     #[test]

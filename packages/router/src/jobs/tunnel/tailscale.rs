@@ -18,7 +18,12 @@
 //! devices), `tailscale debug prefs` (the router's current preferences,
 //! keys removed by tailscaled; a debug command, so the way says so when it
 //! cannot read it), `ip -j addr` and the IPv4 routes (which networks the
-//! router could offer, and which is the uplink).
+//! router could offer, and which is the uplink), and the running firewall
+//! rules (`nft -j list ruleset`): a network whose connection another
+//! program's table closes to new connections from outside (NetworkManager's
+//! shared mode does, for its bridge) cannot usefully be offered, because
+//! the other devices would reach the router and no device there (round-2
+//! judging, NW-01).
 //!
 //! What Apply does, as one step: `tailscale set --exit-node <address>
 //! --exit-node-allow-lan-access=<yes/no> --accept-routes=<yes/no>
@@ -40,6 +45,7 @@ use wick_core::{
 use super::{full_tunnel_refused, PeerNow, Seen, Settings, Tunnel};
 use crate::address_plan::{self, Claim, Prefix};
 use crate::programs::ip;
+use crate::programs::nft::{self, Ruleset};
 use crate::programs::tailscale::{self as ts, Node, Prefs, Status};
 
 /// The most lines the form's list of offered networks takes.
@@ -50,7 +56,7 @@ pub const WAY: WayAbout = WayAbout {
     id: "tailscale",
     title: "Tailscale (mesh VPN)",
     trade_off: "No port to open and every device finds every other, even behind hotel networks; a company's coordination server decides which devices' keys the router trusts, and the tailscale program must be installed and logged in.",
-    reads: &[ts::READ_STATUS, ts::READ_PREFS, ip::READ_ADDRESSES, ip::READ_ROUTES_V4],
+    reads: &[ts::READ_STATUS, ts::READ_PREFS, ip::READ_ADDRESSES, ip::READ_ROUTES_V4, nft::READ_RULESET],
     changes: &[Change::high(
         Allow::Program {
             program: "tailscale",
@@ -124,6 +130,8 @@ pub struct Facts {
     pub claims: Vec<Claim>,
     /// The uplink's interface (never offered).
     pub uplink: Option<String>,
+    /// The running firewall rules, if they could be read (it needs root).
+    pub ruleset: Option<Ruleset>,
 }
 
 /// The preferences as read, checked, so undo can put them back.
@@ -176,7 +184,7 @@ impl Way<Tunnel> for Tailscale {
     }
 
     fn looks(&self, _settings: &Settings, _own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        vec![ts::status(), ts::prefs(), ip::addresses(), ip::routes_v4()]
+        vec![ts::status(), ts::prefs(), ip::addresses(), ip::routes_v4(), nft::ruleset()]
     }
 
     fn see(&self, _settings: &Settings, _own: &Own, answers: &Answers) -> (Seen, Facts) {
@@ -205,6 +213,7 @@ impl Way<Tunnel> for Tailscale {
         }
         let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
         facts.uplink = routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
+        facts.ruleset = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok());
         if let Some(interfaces) = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()) {
             let named: Vec<(String, String)> = facts.uplink.iter().map(|u| (u.clone(), "the uplink".to_string())).collect();
             facts.claims = address_plan::seen_claims(&interfaces, &named);
@@ -416,7 +425,14 @@ fn check_offer(own: &Own, facts: &Facts) -> Vec<Problem> {
                 "{range} is the uplink's network ({}): offering it would let other Tailscale devices into someone else's network.",
                 claim.what
             ))),
-            Some(_) => {}
+            Some(claim) => {
+                let closed = claim.interface.as_deref().and_then(|i| Some((i, facts.ruleset.as_ref()?.refuses_new_into(i)?)));
+                if let Some((interface, table)) = closed {
+                    problems.push(problem(format!(
+                        "{range} is on {interface}, and {table} turns away every new connection into {interface} that did not start there (NetworkManager's shared mode), so other Tailscale devices would reach the router and no device on it. Share that network with wick's own table first (Address sharing), then offer it."
+                    )));
+                }
+            }
             None => problems.push(problem(format!("{range} is not a network this router is on, so it cannot offer it."))),
         }
     }
@@ -478,8 +494,33 @@ mod tests {
     }
 
     #[test]
+    fn offering_a_network_networkmanager_closes_to_new_connections_is_refused_and_says_why() {
+        let said = says(&propose(&adopted(), &[("ts_offer", "10.77.0.0/24")]));
+        assert!(said.contains("table ip nm-shared-br-wick turns away every new connection into br-wick"), "{said}");
+        assert!(said.contains("reach the router and no device on it"));
+    }
+
+    /// The board with the home network shared by wick's own table, so no
+    /// NetworkManager table closes it (synthetic: an empty ruleset).
+    fn adopted_without_networkmanagers_table() -> Concept {
+        let answer = |way: &WayAbout, look: &Look| {
+            if look == &nft::ruleset() {
+                return Answer::Text(
+                    r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#.into(),
+                );
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    #[test]
     fn offering_the_home_network_is_one_set_command_undone_with_what_was_read() {
-        let proposal = propose(&adopted(), &[("ts_offer", "10.77.0.0/24")]);
+        let proposal = propose(&adopted_without_networkmanagers_table(), &[("ts_offer", "10.77.0.0/24")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
         assert_eq!(

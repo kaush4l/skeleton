@@ -106,7 +106,8 @@ pub struct Remembers {
 /// What the machine is doing, as this job sees it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
-    /// The connections the roads to the internet leave by.
+    /// The connections the roads to the internet leave by now, in any
+    /// routing table, tunnels left out.
     pub uplinks_now: Vec<String>,
     /// The router's IPv4 networks other than the uplink.
     pub networks_now: Vec<(Cidr, String)>,
@@ -337,7 +338,10 @@ pub fn see_machine(answers: &Answers, source: &str) -> Seen {
             routes.extend(more);
         }
     }
-    seen.uplinks_now = ip::uplinks(&routes);
+    // Every connection a road to the internet leaves by, in any routing
+    // table (a spare uplink waiting with a higher cost included), except a
+    // tunnel's (an exit node's road): sharing follows failover (NW-02).
+    seen.uplinks_now = crate::firewall::roads_out(&routes).into_iter().filter(|r| !crate::firewall::is_tunnel_interface(r)).collect();
     seen.networks_now = ipv4_networks(&interfaces).into_iter().filter(|(_, dev)| dev != "lo" && !seen.uplinks_now.contains(dev)).collect();
     seen.remembers = Remembers {
         tcp_established: seconds_in(answers.text(&Look::file(TCP_ESTABLISHED_FILE))),
