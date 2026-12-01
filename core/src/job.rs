@@ -31,17 +31,18 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::SocketAddr;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::action::Action;
+pub use crate::declare::{Look, Probe, ProbeKind, WayAbout, PROBE_NAME_MOST, PROBE_PATH_MOST};
+pub use crate::field::Changes;
 use crate::field::Field;
 use crate::node::Node;
 use crate::parameter::{Parameter, Tuning};
-use crate::plan::{shown, Impact, Plan, Problem, Step, ECHO_MOST};
-use crate::reach::{Allow, Change, Need};
+use crate::plan::{Impact, Plan, Problem, Step};
+use crate::reach::Need;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -436,28 +437,6 @@ pub enum AfterKeep {
     StoreTimetableApprovals,
 }
 
-/// A way's declaration: what it is, what it costs, what it may touch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct WayAbout {
-    /// The job it does: `wireless-network`.
-    pub job: &'static str,
-    /// Stable id within the job: `hostapd`.
-    pub id: &'static str,
-    /// Plain name: "hostapd".
-    pub title: &'static str,
-    /// The trade-off, in one line: why pick this way over another.
-    pub trade_off: &'static str,
-    /// Programs and files it reads to see what the machine is doing.
-    pub reads: &'static [Allow],
-    /// Programs it runs and files it writes when a plan is applied, each
-    /// with its impact. A step's impact is worked out from these.
-    pub changes: &'static [Change],
-    /// What must be installed for it to work.
-    pub needs: &'static [Need],
-    /// The file the way is written in (`file!()`).
-    pub source: &'static str,
-}
-
 /// A way as one job has it: its declaration, and whether it can run here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WayStatus {
@@ -472,121 +451,6 @@ pub struct WayStatus {
     /// under Way on the job's form. An available way that is not offered
     /// is badged "not offered here" (round-3 UI3-02).
     pub offered: bool,
-}
-
-/// One read-only question for the machine.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Look {
-    /// Run a read-only program and read what it prints.
-    Command { program: String, args: Vec<String> },
-    /// Read a file.
-    File { path: String },
-    /// A small test the machine does itself, without starting a program
-    /// (a health check): see [`Probe`].
-    Probe(Probe),
-}
-
-/// A small network test the machine does itself: no program is started,
-/// nothing is changed, and each test has its own time limit. Health checks
-/// ask these again and again; the answer is how long it took, or why it
-/// failed.
-///
-/// Every target comes from the owner's checked settings, and the machine
-/// checks its shape again ([`Probe::well_formed`]) before it sends a byte.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Probe {
-    /// Open a TCP connection to `address`, then close it at once (is the
-    /// door open?). Answer: the milliseconds it took.
-    Tcp { address: SocketAddr, timeout_ms: u32 },
-    /// Ask the web server at `address` for `path` with `Host: host`, over
-    /// plain HTTP/1.1, and read only the status line (does the shop answer?).
-    /// Answer: the status code and the milliseconds.
-    Http { address: SocketAddr, host: String, path: String, timeout_ms: u32 },
-    /// Ask the name server at `server` for the address (A record) of `name`
-    /// (does the phone book answer?). Answer: the reply code, how many
-    /// answers, and the milliseconds.
-    Dns { server: SocketAddr, name: String, timeout_ms: u32 },
-}
-
-/// The kinds of [`Probe`], as a way declares them (`Allow::Probe`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum ProbeKind {
-    Tcp,
-    Http,
-    Dns,
-}
-
-/// The longest name or host a probe carries (RFC 1035: 253 characters).
-pub const PROBE_NAME_MOST: usize = 253;
-
-/// The longest path an HTTP probe asks for.
-pub const PROBE_PATH_MOST: usize = 256;
-
-impl Probe {
-    pub fn kind(&self) -> ProbeKind {
-        match self {
-            Probe::Tcp { .. } => ProbeKind::Tcp,
-            Probe::Http { .. } => ProbeKind::Http,
-            Probe::Dns { .. } => ProbeKind::Dns,
-        }
-    }
-
-    /// The time limit, in milliseconds.
-    pub fn timeout_ms(&self) -> u32 {
-        match self {
-            Probe::Tcp { timeout_ms, .. } | Probe::Http { timeout_ms, .. } | Probe::Dns { timeout_ms, .. } => *timeout_ms,
-        }
-    }
-
-    /// Can this probe go out as it is? A real address and port (never
-    /// "every address" or port 0), a time limit, and a name or path that can
-    /// never become a second header or a second question: DNS letters,
-    /// digits, `-` and `.` only; a path of visible characters starting with
-    /// `/`. Both machines refuse a probe that is not.
-    pub fn well_formed(&self) -> bool {
-        let address_ok = |a: &SocketAddr| !a.ip().is_unspecified() && a.port() != 0;
-        let name_ok = |n: &str| {
-            !n.is_empty()
-                && n.len() <= PROBE_NAME_MOST
-                && !n.starts_with(['-', '.'])
-                && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-        };
-        let path_ok = |p: &str| p.starts_with('/') && p.len() <= PROBE_PATH_MOST && p.chars().all(|c| c.is_ascii_graphic());
-        self.timeout_ms() > 0
-            && match self {
-                Probe::Tcp { address, .. } => address_ok(address),
-                Probe::Http { address, host, path, .. } => address_ok(address) && name_ok(host) && path_ok(path),
-                Probe::Dns { server, name, .. } => address_ok(server) && name_ok(name),
-            }
-    }
-
-    /// As a person reads it: `probe http 93.184.215.14:80 example.com /`.
-    pub fn shown(&self) -> String {
-        match self {
-            Probe::Tcp { address, .. } => format!("probe tcp {address}"),
-            Probe::Http { address, host, path, .. } => format!("probe http {address} {host} {path}"),
-            Probe::Dns { server, name, .. } => format!("probe dns {server} {name}"),
-        }
-    }
-}
-
-impl Look {
-    pub fn command(program: &str, args: &[&str]) -> Look {
-        Look::Command { program: program.to_string(), args: args.iter().map(|a| a.to_string()).collect() }
-    }
-
-    pub fn file(path: &str) -> Look {
-        Look::File { path: path.to_string() }
-    }
-
-    /// As a person reads it: `ip -j neigh`, or `read /etc/hostapd/wlp3s0.conf`.
-    pub fn shown(&self) -> String {
-        match self {
-            Look::Command { program, args } => std::iter::once(program).chain(args).cloned().collect::<Vec<_>>().join(" "),
-            Look::File { path } => format!("read {path}"),
-            Look::Probe(probe) => probe.shown(),
-        }
-    }
 }
 
 /// What the machine said to one [`Look`].
@@ -645,79 +509,6 @@ impl Answers {
 
     pub fn iter(&self) -> impl Iterator<Item = (&Look, &Answer)> {
         self.answers.iter()
-    }
-}
-
-/// Settings the owner wants to change, as `key = value`, each one already
-/// checked against its field (known key, right shape, bounded length).
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Changes {
-    values: BTreeMap<String, String>,
-}
-
-impl Changes {
-    /// Check typed pairs against the fields. Unknown keys and badly shaped
-    /// values are problems. When a key comes twice the last one wins (that is
-    /// how an HTML checkbox says "on" after its hidden "off"). An empty
-    /// secret means "keep the current one" and is left out.
-    pub fn check(typed: &[(String, String)], fields: &[Field]) -> Result<Changes, Vec<Problem>> {
-        let mut values = BTreeMap::new();
-        let mut problems = Vec::new();
-        for (key, value) in typed {
-            let Some(field) = fields.iter().find(|f| &f.key == key) else {
-                problems.push(Problem::general(format!("There is no setting called \"{}\" here.", shown(key, ECHO_MOST))));
-                continue;
-            };
-            if field.is_secret() && value.is_empty() {
-                values.remove(key);
-                continue;
-            }
-            match field.accept(value) {
-                Ok(tidy) => {
-                    values.insert(key.clone(), tidy);
-                }
-                Err(problem) => problems.push(problem),
-            }
-        }
-        if problems.is_empty() {
-            Ok(Changes { values })
-        } else {
-            Err(problems)
-        }
-    }
-
-    /// The new value for a setting, if the owner gave one.
-    pub fn get(&self, key: &str) -> Option<&str> {
-        self.values.get(key).map(String::as_str)
-    }
-
-    /// A list setting (one entry per line), each line read with `read`:
-    /// `None` when the owner did not change it, else every entry, or one
-    /// problem per line that does not read, saying which line ("Line 2:
-    /// ..."). Blank lines were already dropped by the field, so the numbers
-    /// count the lines the owner sees.
-    pub fn lines<T>(&self, key: &str, read: impl Fn(&str) -> Result<T, String>) -> Option<Result<Vec<T>, Vec<Problem>>> {
-        let text = self.get(key)?;
-        let mut entries = Vec::new();
-        let mut problems = Vec::new();
-        for (number, line) in text.lines().enumerate() {
-            match read(line) {
-                Ok(entry) => entries.push(entry),
-                Err(why) => problems.push(Problem::about(key, format!("Line {}: {why}", number + 1))),
-            }
-        }
-        Some(if problems.is_empty() { Ok(entries) } else { Err(problems) })
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-}
-
-/// Changes may hold a new password, so `{:?}` shows only the keys.
-impl fmt::Debug for Changes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.values.keys()).finish()
     }
 }
 
@@ -870,8 +661,10 @@ impl fmt::Debug for Proposal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::declare::{Allow, Change};
     use crate::field::FieldKind;
     use crate::plan::{Command, Step};
+    use std::net::SocketAddr;
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

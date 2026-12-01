@@ -21,9 +21,12 @@
 //! problem with it (`problem`), so the form comes back as they left it with
 //! each problem under its field.
 
+use std::collections::BTreeMap;
+use std::fmt;
+
 use serde::Serialize;
 
-use crate::plan::Problem;
+use crate::plan::{shown, Problem, ECHO_MOST};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -212,6 +215,79 @@ impl Field {
                 Ok(lines.join("\n"))
             }
         }
+    }
+}
+
+/// Settings the owner wants to change, as `key = value`, each one already
+/// checked against its field (known key, right shape, bounded length).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    values: BTreeMap<String, String>,
+}
+
+impl Changes {
+    /// Check typed pairs against the fields. Unknown keys and badly shaped
+    /// values are problems. When a key comes twice the last one wins (that is
+    /// how an HTML checkbox says "on" after its hidden "off"). An empty
+    /// secret means "keep the current one" and is left out.
+    pub fn check(typed: &[(String, String)], fields: &[Field]) -> Result<Changes, Vec<Problem>> {
+        let mut values = BTreeMap::new();
+        let mut problems = Vec::new();
+        for (key, value) in typed {
+            let Some(field) = fields.iter().find(|f| &f.key == key) else {
+                problems.push(Problem::general(format!("There is no setting called \"{}\" here.", shown(key, ECHO_MOST))));
+                continue;
+            };
+            if field.is_secret() && value.is_empty() {
+                values.remove(key);
+                continue;
+            }
+            match field.accept(value) {
+                Ok(tidy) => {
+                    values.insert(key.clone(), tidy);
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+        if problems.is_empty() {
+            Ok(Changes { values })
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The new value for a setting, if the owner gave one.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
+    }
+
+    /// A list setting (one entry per line), each line read with `read`:
+    /// `None` when the owner did not change it, else every entry, or one
+    /// problem per line that does not read, saying which line ("Line 2:
+    /// ..."). Blank lines were already dropped by the field, so the numbers
+    /// count the lines the owner sees.
+    pub fn lines<T>(&self, key: &str, read: impl Fn(&str) -> Result<T, String>) -> Option<Result<Vec<T>, Vec<Problem>>> {
+        let text = self.get(key)?;
+        let mut entries = Vec::new();
+        let mut problems = Vec::new();
+        for (number, line) in text.lines().enumerate() {
+            match read(line) {
+                Ok(entry) => entries.push(entry),
+                Err(why) => problems.push(Problem::about(key, format!("Line {}: {why}", number + 1))),
+            }
+        }
+        Some(if problems.is_empty() { Ok(entries) } else { Err(problems) })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// Changes may hold a new password, so `{:?}` shows only the keys.
+impl fmt::Debug for Changes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.values.keys()).finish()
     }
 }
 
