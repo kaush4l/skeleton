@@ -149,24 +149,30 @@ and never changes them.
 - The settings form, what this way may read and change, what was read, and
   this guide.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: the WireGuard listen port, and each other end's addresses.
+
 ## Settings
 
 ### Allow carrying all internet traffic
 
-Off unless you turn it on. Off, a peer with `0.0.0.0/0` (or any range wider
+Default: off. Off, a peer with `0.0.0.0/0` (or any range wider
 than a /8, or a /16 for IPv6) and a Tailscale exit node are refused, so a
 typo cannot send everything through the tunnel. Expert note: full tunnel.
 
 ### Most other ends
 
-How many other ends one WireGuard tunnel may list (1 to 1024, 64 unless you
-change it). Expert note: parameter `most_peers`.
+How many other ends one WireGuard tunnel may list. Unit: peers. Default 64,
+range 1 to 1024. Expert note: parameter `most_peers`.
 
 ### Tunnel on
 
 WireGuard: on brings the tunnel up now and whenever the router starts. Off
-takes it down; anyone coming in through it is cut off. Expert note:
-interface up, `autoconnect`.
+takes it down; anyone coming in through it is cut off. Default: off. Expert
+note: interface up, `autoconnect`.
 
 ### Tunnel address
 
@@ -177,7 +183,8 @@ address.
 
 ### Listen port
 
-WireGuard: the UDP port other ends knock on, 51820 unless you choose another.
+WireGuard: the UDP port other ends knock on. Unit: UDP port. Default 51820
+(the usual one), range 1 to 65535.
 Opening it on the uplink is the gatekeeper's job: when it is on and the
 tunnel's connection (`wg0`) is listed in its tunnel zone, it reads this
 profile's port from NetworkManager and opens it. A WireGuard connection is
@@ -259,8 +266,10 @@ Expert note: `ipv4.route-table` (or `ipv6.route-table`) and
 
 Which program runs the tunnel: WireGuard through NetworkManager, or
 Tailscale. Choosing the other makes one handover plan (see "The ways").
-Always high impact. Expert note: a handover plan between two ways of one
-job (architecture O6).
+Always high impact. Default: the way found running when wickd first started;
+on a machine where none runs yet, the first that can run here,
+`wireguard-nm` (WireGuard through NetworkManager). Expert note: a handover
+plan between two ways of one job (architecture O6).
 
 ### Exit node
 
@@ -273,7 +282,7 @@ note: `tailscale set --exit-node`, with `--exit-node-allow-lan-access=true`.
 ### Use networks other devices offer
 
 Tailscale: when on, the router can reach home networks other Tailscale
-devices offer, through them. Expert note: `--accept-routes`.
+devices offer, through them. Default: off. Expert note: `--accept-routes`.
 
 ### Networks to offer
 
@@ -352,10 +361,16 @@ only when it works.
 - J. A. Donenfeld, "WireGuard: Next Generation Kernel Network Tunnel", NDSS 2017: https://www.wireguard.com/papers/wireguard.pdf (section 5.2, the optional pre-shared symmetric key).
 - wg(8) and wg-quick(8): `PresharedKey`, `PersistentKeepalive` ("a sensible interval ... is 25"), the config format the apps import.
 - ISO/IEC 18004 (QR code), drawn by the `qrcode` crate 0.15 (error correction level M), as SVG.
-- RFC 7748, Elliptic Curves for Security (X25519): https://www.rfc-editor.org/rfc/rfc7748.html
-- RFC 4648, Base64: https://www.rfc-editor.org/rfc/rfc4648.html
-- RFC 6598, shared address space: https://www.rfc-editor.org/rfc/rfc6598.html
+- RFC 7748, Elliptic Curves for Security (X25519), section 5 (X25519, with
+  the private key's bits clamped), section 5.2 (the test vectors) and
+  section 6.1 (the public key is X25519 of 32 random bytes and the base
+  point 9): https://www.rfc-editor.org/rfc/rfc7748.html
+- RFC 4648, Base64, section 4 (the base 64 alphabet and its `=` padding):
+  https://www.rfc-editor.org/rfc/rfc4648.html
+- RFC 6598, shared address space, section 7 (`100.64.0.0/10`): https://www.rfc-editor.org/rfc/rfc6598.html
 - NetworkManager WireGuard keyfile format: `man nm-settings-keyfile` (`[wireguard]`, `[wireguard-peer.<public key>]`).
-- Tailscale, "How Tailscale works": https://tailscale.com/blog/how-tailscale-works
+- Tailscale, "How Tailscale works", "Mesh networks", "The control plane:
+  key exchange and coordination" (the coordination server hands out the
+  devices' public keys) and "NAT traversal": https://tailscale.com/blog/how-tailscale-works
 - CVE-2024-3661 (TunnelVision): https://nvd.nist.gov/vuln/detail/CVE-2024-3661
 - The research notes behind this chapter: `docs/research/networking-sources.md`, section 11.

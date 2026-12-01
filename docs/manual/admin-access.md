@@ -183,6 +183,12 @@ roles are not built.
   to sign out everywhere. Below it, the newest login lines from the journal
   (logins, wrong passwords, pauses).
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how many keys wick's SSH rules hold, and how long each open login has been idle.
+
 ## Settings
 
 SSH's login rules, and one parameter under Advanced details. The owner's
@@ -212,6 +218,7 @@ private key. At most 32 keys.
 Under Advanced details. Off: only the keys above may log in, so a guessed
 password is useless. It can be switched off only while the list holds a key
 (the lock-out check). Try a new login with your key before you press Keep.
+Default: on.
 
 ### Most listening programs listed
 
@@ -317,17 +324,26 @@ On the router itself, `wickd password` sets the password and
   "Password Verifiers" (at least 15 characters as a single factor, no
   composition rules, a blocklist of common passwords):
   https://pages.nist.gov/800-63-4/sp800-63b.html
-- RFC 9106, Argon2: https://www.rfc-editor.org/rfc/rfc9106.html
-- RFC 1918, private addresses; RFC 6598 §7, shared address space
+- RFC 9106, Argon2: §3.1 (the inputs: salt, memory `m` in KiB, passes
+  `t`, parallelism `p`, version 0x13, the type Argon2id):
+  https://www.rfc-editor.org/rfc/rfc9106.html
+- RFC 1918 §3, private addresses; RFC 6598 §7, shared address space
   (100.64.0.0/10): https://www.rfc-editor.org/rfc/rfc6598.html
-- RFC 9846, TLS 1.3 (obsoletes RFC 8446): https://www.rfc-editor.org/rfc/rfc9846.html
+- RFC 9846, TLS 1.3 (obsoletes RFC 8446): §4.3.1 (Supported Versions: 1.3
+  beside 1.2) and §9.1 (P-256, `secp256r1`, which every TLS program must
+  support): https://www.rfc-editor.org/rfc/rfc9846.html
 - RFC 6797, HTTP Strict Transport Security, §6.1 and §6.1.1 (the header and
   `max-age`): https://www.rfc-editor.org/rfc/rfc6797.html
 - Cookie name prefixes (`__Host-`): the HTTP working group's revision of RFC
   6265 (draft-ietf-httpbis-rfc6265bis, "Cookie Name Prefixes").
 - OWASP ASVS 5.0, re-authentication (7.5): https://owasp.org/www-project-application-security-verification-standard/
-- MCP security best practices (tokens, sessions): https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices
-- Tailscale, how it works: https://tailscale.com/blog/how-tailscale-works
+- MCP security best practices (tokens, sessions): "Session Hijacking",
+  its "Mitigation" (every request checked, never a session as the login,
+  random session ids), and "Scope Minimization" (a token with the least
+  scope): https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices
+- Tailscale, how it works: "The data plane: WireGuard" (encrypted tunnels
+  between your own devices) and "NAT traversal" (they connect behind other
+  routers with no open door): https://tailscale.com/blog/how-tailscale-works
 - OpenSSH 9.6 manual pages: sshd_config(5) (`Include`, first value wins,
   `AuthorizedKeysFile` and `%u`, `PasswordAuthentication`,
   `KbdInteractiveAuthentication`), sshd(8) ("AUTHORIZED_KEYS FILE FORMAT",
@@ -335,4 +351,5 @@ On the router itself, `wickd password` sets the password and
 - RFC 4253 section 6.6 (public key formats), RFC 5656 section 3.1 (ECDSA),
   RFC 8709 section 4 (Ed25519): https://www.rfc-editor.org/rfc/rfc8709.html
 - `tailscale cert` (a certificate for the router's Tailscale name):
+  "Provision TLS certificates for your devices":
   https://tailscale.com/kb/1153/enabling-https

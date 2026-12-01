@@ -144,25 +144,33 @@ plans nothing.
   `table inet wick_shaping`, which matches addresses, not the device, so a
   new `ppp0` does not lose them.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: the download and upload speeds applied, in kbit/s, and each device's speed limits.
+
 ## Settings
 
 ### Download speed
 
 What downloads are shaped to, in kbit/s (1000 kbit/s is 1 Mbit/s). About
-nine tenths of the download speed you measured. 0 leaves downloads alone.
-Otherwise at least the slowest speed allowed, and at most 10,000,000 kbit/s.
-Expert note: ingress shaper rate (through IFB).
+nine tenths of the download speed you measured. 0 leaves downloads alone;
+any other value must be at least the slowest speed allowed. Unit: kbit/s.
+Default 0 (downloads left alone), range 0 to 10,000,000. Expert note: ingress
+shaper rate (through IFB).
 
 ### Upload speed
 
 What uploads are shaped to, in kbit/s. About nine tenths of the upload speed
-you measured. 0 leaves uploads alone. Expert note: egress shaper rate on the
-uplink.
+you measured. 0 leaves uploads alone; any other value must be at least the
+slowest speed allowed. Unit: kbit/s. Default 0 (uploads left alone), range 0
+to 10,000,000. Expert note: egress shaper rate on the uplink.
 
 ### Line type
 
 Ethernet for cable, fibre and Wi-Fi uplinks (the board's); ATM for ADSL; PTM
-for VDSL. Expert note: link-layer adaptation (CAKE `noatm`, `atm`, `ptm`;
+for VDSL. Default: Ethernet. Expert note: link-layer adaptation (CAKE `noatm`, `atm`, `ptm`;
 HTB's size table `linklayer`).
 
 ### Bytes added per packet
@@ -194,8 +202,11 @@ labels the provider sent. At most 64 lines.
 ### Way
 
 Which way builds the queue: CAKE, or HTB with fq_codel. Choosing the other
-makes one handover plan (see "The ways"). Always high impact. Expert note:
-a handover plan between two ways of one job (architecture A67).
+makes one handover plan (see "The ways"). Always high impact. Default: the
+way found running when wickd first started; on a machine where none runs
+yet, the first that can run here: `cake` (CAKE), or `htb-fq-codel` when the
+kernel has no `sch_cake`. Expert note: a handover plan between two ways of
+one job (architecture A67).
 
 ### Priority classes
 
@@ -273,17 +284,37 @@ disconnected. The admin page is never affected: only the uplink is shaped.
 
 ## Sources
 
-- RFC 7567 (AQM recommendations), RFC 8289 (CoDel), RFC 8290 (FQ-CoDel).
+- RFC 7567 (AQM recommendations), section 4.1 (deployments should use
+  AQM); RFC 8289 (CoDel), section 4.2 (INTERVAL, 100 ms) and section 4.3
+  (TARGET, 5 ms); RFC 8290 (FQ-CoDel), section 1.3 (each flow hashed into a
+  CoDel queue of its own) and section 4.2 (the queues served in turn).
 - Høiland-Jørgensen, Täht and Morton, "Piece of CAKE: A Comprehensive Queue
-  Management Solution for Home Gateways", IEEE LANMAN 2018.
+  Management Solution for Home Gateways", IEEE LANMAN 2018: section III-A
+  (bandwidth shaping, with overhead and framing compensation), III-B (flow
+  isolation, fairness between hosts, the NAT lookup), III-C (DiffServ
+  handling).
 - [tc-cake(8)](https://man7.org/linux/man-pages/man8/tc-cake.8.html),
+  "SHAPER PARAMETERS" (`bandwidth`), "OVERHEAD COMPENSATION PARAMETERS"
+  (`overhead`, `atm`, `ptm`, `noatm`, `raw`, `ethernet` = overhead 38,
+  `docsis` = 18, `pppoe-ptm` = 30), "FLOW ISOLATION PARAMETERS"
+  (`dual-srchost`, `dual-dsthost`, `nat`), "PRIORITY QUEUE PARAMETERS"
+  (`besteffort`, `diffserv3`, `diffserv4` and its four tins), "OTHER
+  PARAMETERS" (`ingress`, `wash`);
   [tc-fq_codel(8)](https://man7.org/linux/man-pages/man8/tc-fq_codel.8.html),
+  "DESCRIPTION";
   [tc-mirred(8)](https://man7.org/linux/man-pages/man8/tc-mirred.8.html),
-  tc-htb(8), tc-stab(8); nft(8), "LIMIT STATEMENT" and the `dscp`
-  expressions.
-- RFC 2474 (the DS field), RFC 3246 (EF), RFC 2597 (AF), RFC 4594 (service
-  classes, CS1 low-priority data), RFC 8622 (LE).
-- [sqm-scripts](https://github.com/tohojo/sqm-scripts);
+  "OPTIONS" (`egress`, `redirect`);
+  tc-htb(8), "QDISC" (`default`) and "CLASSES" (`rate`, `ceil`); tc-stab(8),
+  "OPTIONS" (`overhead`, `linklayer`: `ethernet` or `atm`); nft(8), "LIMIT
+  STATEMENT", "IPV4 HEADER EXPRESSION" and "IPV6 HEADER EXPRESSION"
+  (`dscp`), and "PAYLOAD STATEMENT" (`ip dscp set`).
+- RFC 2474 (the DS field), sections 3 (the 6-bit DSCP) and 4.2.2.1 (class
+  selector codepoints); RFC 3246 (EF), section 2.7 (codepoint 101110); RFC
+  2597 (AF), section 6 (AF41 = 100010); RFC 4594 (service classes, CS1
+  low-priority data), section 4.10; RFC 8622 (LE), section 6 (codepoint
+  000001).
+- [sqm-scripts](https://github.com/tohojo/sqm-scripts), `src/simplest.qos`
+  (one HTB class with one fq_codel under it, and a size table);
   [bufferbloat.net](https://www.bufferbloat.net/projects/codel/wiki/).
 - `docs/research/networking-sources.md`, section 12; docs/standard.md O-06,
   M-08.

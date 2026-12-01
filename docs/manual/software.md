@@ -117,6 +117,12 @@ done.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: how many packages have a newer version waiting, how many of them are security fixes, and when the package lists last changed.
+
 ## Settings
 
 None of the first three settings is stored. Each asks for one plan; after
@@ -128,12 +134,12 @@ Download the newest lists of versions from Ubuntu's servers. Nothing is
 installed. Do this before choosing what to upgrade: the list on this page is
 only as new as the last check. It cannot be asked together with an upgrade
 (both need apt's lock, and an upgrade should use lists you have seen).
-Expert note: `apt-get update`, in the background.
+Default: off. Expert note: `apt-get update`, in the background.
 
 ### Upgrade everything listed
 
 Install the newer version of every package in the list on this page.
-Programs being replaced may restart. Expert note:
+Programs being replaced may restart. Default: off. Expert note:
 `apt-get install --only-upgrade` with every listed package.
 
 ### Packages to upgrade
@@ -158,6 +164,7 @@ Fetch the newest wickd release, check its signature against the key built
 into this wickd, and install it with the old one kept (row 99). Refused
 today: no release signing key exists yet, and wick never installs a
 program it cannot check (see "wickd updating itself" below). Never stored.
+Default: off.
 
 ### Most packages in one upgrade
 
@@ -296,9 +303,14 @@ will update itself only like this (docs/standard.md M-05, M-06):
 - sources.list(5) (`Signed-By:`, `Trusted:`, `[trusted=yes]`, the one-line
   and deb822 forms): https://manpages.ubuntu.com/manpages/noble/man5/sources.list.5.html
 - apt-secure(8) (how apt checks the signed lists and each package's
-  checksum): https://manpages.ubuntu.com/manpages/noble/man8/apt-secure.8.html
+  checksum), "SIGNED REPOSITORIES" (the signed Release file vouches for each
+  package's checksum) and "UNSIGNED REPOSITORIES" (unsigned lists refused
+  unless `Acquire::AllowInsecureRepositories` says otherwise):
+  https://manpages.ubuntu.com/manpages/noble/man8/apt-secure.8.html
 - Ubuntu Server documentation, automatic updates (unattended-upgrades and
-  `20auto-upgrades`):
+  `20auto-upgrades`), "Enabling and disabling unattended upgrades" (the two
+  `APT::Periodic` switches, daily at "1") and "Where to pick updates from"
+  (the security suite by default):
   https://documentation.ubuntu.com/server/how-to/software/automatic-updates/
 - Debian Policy §5.6.1 (package names) and §5.6.12 (versions: epoch,
   upstream version, revision):
