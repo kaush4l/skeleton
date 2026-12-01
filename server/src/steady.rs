@@ -100,6 +100,7 @@ impl Kind {
             "/mcp" => Kind::Mcp,
             "/login" | "/logout" => Kind::Login,
             "/style.css" | "/keep.js" => Kind::Files,
+            _ if path.starts_with("/skins/") => Kind::Files,
             _ if path.starts_with("/api/") => Kind::Api,
             _ => Kind::Pages,
         }
@@ -429,6 +430,7 @@ pub async fn steady(req: ServiceRequest, next: Next<impl MessageBody>) -> Result
         return next.call(req).await.map(ServiceResponse::map_into_left_body);
     };
     let kind = Kind::of(req.path());
+    let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
     let answer = match wick.steady.head_problem(&req) {
         // Refused before anything else ran: an ordinary answer.
         Some(refused) => Ok(req.into_response(refused.error_response()).map_into_right_body()),
@@ -453,12 +455,89 @@ pub async fn steady(req: ServiceRequest, next: Next<impl MessageBody>) -> Result
             }
         }
     };
+    let answer = match (answer, asset) {
+        (Ok(response), Some(asked)) if response.status() == StatusCode::OK => Ok(cached(response, asked)),
+        (answer, _) => answer,
+    };
     let status = match &answer {
         Ok(response) => response.status(),
         Err(error) => error.as_response_error().status_code(),
     };
     wick.steady.record(kind, arrived.elapsed(), status, unix_seconds());
     answer
+}
+
+/// How long a browser may keep a static file asked for by its versioned
+/// address: a year, never asking again (`immutable`). A new version has a
+/// new address, so nothing stale is ever kept.
+const KEPT_FOR_A_YEAR: &str = "public, max-age=31536000, immutable";
+
+/// The static files' version: a hash of everything they hold (the
+/// stylesheet, the countdown script) and of the program's version, worked
+/// out once. It goes in their addresses ([`asset_url`]), so a browser may
+/// keep them for a year: a wickd whose files differ gives them another
+/// address. A new static file (a skin) adds its bytes here.
+pub fn asset_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        crate::html::stylesheet().hash(&mut hasher);
+        crate::html::KEEP_SCRIPT.hash(&mut hasher);
+        wick_router::programs::wickd::version().hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    })
+}
+
+/// A static file's address with its version: `/style.css?v=<version>`.
+pub fn asset_url(path: &str) -> String {
+    format!("{path}?v={}", asset_version())
+}
+
+/// What a request for a static file asked about caching.
+#[derive(Clone, Copy)]
+struct AssetAsk {
+    /// It named the current version (`?v=`).
+    versioned: bool,
+    /// The browser holds the current version already (`If-None-Match`).
+    holds_it: bool,
+}
+
+impl AssetAsk {
+    fn of(req: &ServiceRequest) -> AssetAsk {
+        let version = asset_version();
+        let versioned = req.query_string().split('&').any(|pair| pair.strip_prefix("v=") == Some(version));
+        let etag = format!("\"{version}\"");
+        let holds_it = req
+            .headers()
+            .get_all(header::IF_NONE_MATCH)
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| v.split(',').any(|tag| tag.trim() == etag || tag.trim() == "*"));
+        AssetAsk { versioned, holds_it }
+    }
+}
+
+/// A static file's answer, made cacheable (pages stay `no-store`): its
+/// version as an ETag; kept a year when asked by its versioned address,
+/// else asked again each time (`no-cache`); and 304 with no body when the
+/// browser holds this version already. The guard ran first, as always.
+fn cached<B>(mut response: ServiceResponse<EitherBody<B>>, asked: AssetAsk) -> ServiceResponse<EitherBody<B>> {
+    let etag = HeaderValue::from_str(&format!("\"{}\"", asset_version())).ok();
+    let policy = HeaderValue::from_static(if asked.versioned { KEPT_FOR_A_YEAR } else { "no-cache" });
+    let mark = |headers: &mut header::HeaderMap| {
+        if let Some(etag) = etag.clone() {
+            headers.insert(header::ETAG, etag);
+        }
+        headers.insert(header::CACHE_CONTROL, policy.clone());
+    };
+    if asked.holds_it {
+        let mut not_modified = HttpResponse::NotModified().finish();
+        crate::guard::harden(not_modified.headers_mut());
+        mark(not_modified.headers_mut());
+        return response.into_response(not_modified).map_into_right_body();
+    }
+    mark(response.headers_mut());
+    response
 }
 
 static HOOK: Once = Once::new();

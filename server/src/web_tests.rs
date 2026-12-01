@@ -294,3 +294,73 @@ fn the_unit_restarts_wickd_after_a_crash_and_waits_longer_than_the_stop_wait() {
     let stop_timeout: i64 = value("TimeoutStopSec=").and_then(|v| v.parse().ok()).unwrap_or(0);
     assert!(stop_timeout > crate::config::STOP_WAIT.max, "systemd waits longer than the longest stop wait before it kills wickd");
 }
+
+/// One answer's status and head (lower case) and body length, from a raw
+/// request on a new connection.
+fn exchange(address: SocketAddr, request: &str) -> (u16, String, usize) {
+    let mut stream = connect(address);
+    assert!(stream.write_all(request.as_bytes()).is_ok());
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    (status, head, length)
+}
+
+#[test]
+fn static_files_are_cached_by_their_version_and_pages_never_are() {
+    let (wick, folder) = test_wick("web-cache");
+    let running = start(&wick, limits(), 64);
+    let (cookie, _) = owner(&wick);
+    let version = steady::asset_version();
+    let get = |path: &str, extra: &str| format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\n{extra}\r\n");
+    let (status, head, length) = exchange(running.address, &get(&format!("/style.css?v={version}"), ""));
+    assert_eq!(status, 200);
+    assert!(head.contains("cache-control: public, max-age=31536000, immutable") && head.contains(&format!("etag: \"{version}\"")), "{head}");
+    assert!(length > 1000, "the stylesheet itself");
+    let (status, head, _) = exchange(running.address, &get("/style.css", ""));
+    assert!(status == 200 && head.contains("cache-control: no-cache") && head.contains("etag:"), "unversioned: ask again each time: {head}");
+    let (status, head, _) = exchange(running.address, &get("/keep.js?v=an-old-one", ""));
+    assert!(status == 200 && head.contains("cache-control: no-cache"), "an old version is never kept: {head}");
+    let (status, head, length) = exchange(running.address, &get("/style.css", &format!("If-None-Match: \"{version}\"\r\n")));
+    assert_eq!((status, length), (304, 0), "the browser holds it: no body");
+    assert!(head.contains("content-security-policy") && head.contains("x-content-type-options"), "hardened as every answer: {head}");
+    let mut page = connect(running.address);
+    assert!(page.write_all(get("/c/system", "").as_bytes()).is_ok());
+    let mut text = Vec::new();
+    let mut byte = [0u8; 1];
+    while !text.ends_with(b"</html>") && page.read(&mut byte).is_ok_and(|n| n == 1) {
+        text.push(byte[0]);
+    }
+    let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
+    assert!(text.contains("cache-control: no-store"), "a page is never kept");
+    assert!(text.contains(&format!("href=\"/style.css?v={version}\"")), "pages link the versioned stylesheet");
+    assert!(text.contains("how fast wickd answers"), "the system page shows wickd's own answer times");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A real browser's form post to wickd's own page passes, and one whose
+/// Origin is `null` stays refused, through the whole server (the guard's
+/// own tests check the rule; the headless browser cannot post).
+#[test]
+fn a_form_post_from_our_own_page_passes_and_origin_null_stays_refused() {
+    let (wick, folder) = test_wick("web-form");
+    let running = start(&wick, limits(), 64);
+    let (cookie, csrf) = owner(&wick);
+    let body = format!("theme=dark&csrf={csrf}");
+    let post = |origin: &str| {
+        format!(
+            "POST /prefs HTTP/1.1\r\nHost: {HOST}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    assert_eq!(exchange(running.address, &post(&format!("http://{HOST}"))).0, 303, "our own origin");
+    assert_eq!(exchange(running.address, &post("null")).0, 403, "Origin: null stays refused");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}

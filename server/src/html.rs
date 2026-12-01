@@ -767,11 +767,12 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         _ => String::new(),
     };
     out.push_str(&format!(
-        "<!doctype html><html lang=\"en\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
-        escape(title)
+        "<!doctype html><html lang=\"en\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
+        escape(title),
+        crate::steady::asset_url("/style.css")
     ));
     if frame.countdown {
-        out.push_str("<script src=\"/keep.js\" defer></script>");
+        out.push_str(&format!("<script src=\"{}\" defer></script>", crate::steady::asset_url("/keep.js")));
     }
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
     header(frame, &mut out);
