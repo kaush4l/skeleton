@@ -24,7 +24,10 @@
 //!   in NetworkManager directly, or use the hostapd way;
 //! - choose the channel width: NetworkManager 1.46 picks it itself;
 //! - offer WPA2 and WPA3 together;
-//! - create the profile when it does not exist yet.
+//! - create the profile when it does not exist yet;
+//! - run a second network name (guest), 802.11k/v/r or Enterprise
+//!   security: a NetworkManager hotspot is one WPA-Personal network;
+//! - cap the transmit power or survey the air: not written for this way.
 
 use std::collections::BTreeMap;
 
@@ -32,6 +35,34 @@ use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Step
 
 use super::{interface, notice, radio_rules, Band, OnAir, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ};
 use crate::programs::{iw, nmcli};
+
+/// What a NetworkManager hotspot cannot do (one WPA-Personal network per
+/// profile, no 802.11k/v/r fields), and what is not written for this way.
+fn cannot_do(old: &Settings, new: &Settings) -> Vec<Problem> {
+    let other_way = "the hostapd way can.";
+    let mut problems = Vec::new();
+    let mut refuse = |key: &str, what: &str| problems.push(Problem::about(key, format!("{what}; {other_way}")));
+    if new.guest.on {
+        refuse("guest_on", "A NetworkManager hotspot runs one network name per radio, so it cannot add a guest network");
+    }
+    if new.security == Security::Enterprise {
+        refuse("security", "A NetworkManager hotspot offers WPA-Personal only, not Enterprise");
+    }
+    for (on, key) in
+        [(new.neighbour_report, "neighbour_report"), (new.transition_help, "transition_help"), (new.fast_roaming, "fast_roaming")]
+    {
+        if on {
+            refuse(key, "NetworkManager's hotspot has no setting for 802.11k, 802.11v or 802.11r");
+        }
+    }
+    if new.most_power_dbm != old.most_power_dbm {
+        refuse("transmit_power", "Capping the transmit power is not written for this way");
+    }
+    if new.survey {
+        refuse("survey", "A survey is not written for this way");
+    }
+    problems
+}
 
 /// The profile fields this way reads (never the password).
 const FIELDS: &str = "GENERAL.STATE,connection.interface-name,802-11-wireless.mode,802-11-wireless.ssid,802-11-wireless.band,802-11-wireless.channel,802-11-wireless.hidden,802-11-wireless.ap-isolation,802-11-wireless-security.key-mgmt,802-11-wireless-security.pmf";
@@ -205,6 +236,7 @@ impl Way<WirelessNetwork> for NmHotspot {
             problems
                 .push(Problem::about("name", "With this way the network name cannot start with \"-\" (nmcli would read it as an option)."));
         }
+        problems.extend(cannot_do(old, new));
         problems
     }
 
@@ -351,6 +383,18 @@ mod tests {
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         concept.propose(&typed)
+    }
+
+    #[test]
+    fn a_guest_network_roaming_enterprise_power_and_surveys_are_refused_with_reasons() {
+        let concept = hotspot();
+        let typed = [("guest_on", "on"), ("guest_name", "Wick Guest"), ("guest_password", "visitors-welcome")];
+        assert!(propose(&concept, &typed).problems().iter().any(|p| p.says.contains("one network name per radio")));
+        let roaming = propose(&concept, &[("neighbour_report", "on")]);
+        assert!(roaming.problems().iter().any(|p| p.says.contains("no setting for 802.11k")));
+        let power = propose(&concept, &[("transmit_power", "10")]);
+        assert!(power.problems().iter().any(|p| p.says.contains("the hostapd way can")));
+        assert!(propose(&concept, &[("survey", "on")]).problems().iter().any(|p| p.setting.as_deref() == Some("survey")));
     }
 
     #[test]
