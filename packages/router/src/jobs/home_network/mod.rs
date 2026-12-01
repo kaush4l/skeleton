@@ -1050,8 +1050,12 @@ mod tests {
         let good = r#"{"address": "10.77.0.1/24", "spanning_tree": true, "networks": ["guest 10.78.0.1/24"], "vlans": ["20 end0 guest"]}"#;
         let s: Settings = serde_json::from_str(good).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((s.networks[0].line(), s.vlans[0].line()), ("guest 10.78.0.1/24".to_string(), "20 end0 guest".to_string()));
-        for bad in [r#"["5000 end0 home"]"#, r#"["20 -end0 home"]"#, r#"["20 end0 home
-x"]"#] {
+        for bad in [
+            r#"["5000 end0 home"]"#,
+            r#"["20 -end0 home"]"#,
+            r#"["20 end0 home
+x"]"#,
+        ] {
             let text = format!(r#"{{"address": "10.77.0.1/24", "spanning_tree": true, "vlans": {bad}}}"#);
             assert!(serde_json::from_str::<Settings>(&text).is_err(), "a hand-edited bad VLAN line does not load: {bad}");
         }

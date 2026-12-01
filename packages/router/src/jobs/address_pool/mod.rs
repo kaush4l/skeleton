@@ -391,10 +391,17 @@ fn networks_words(seen: &Seen) -> String {
     }
 }
 
+/// Is this address one machine's inside `network` (not its first or last)?
+fn usable_in(network: Cidr, address: Ipv4Addr) -> bool {
+    let Some((first, last)) = network.ipv4_bounds() else { return false };
+    let a = u32::from(address);
+    network.contains(IpAddr::V4(address)) && a != first && a != last
+}
+
 /// Is this a free address for one device on one of the pool's networks:
 /// inside it, not its first or last address, not the router's own?
 fn usable_anywhere(seen: &Seen, address: Ipv4Addr) -> bool {
-    seen.networks().iter().any(|(_, home)| options::usable_in(*home, address) && home.address != IpAddr::V4(address))
+    seen.networks().iter().any(|(_, home)| usable_in(*home, address) && home.address != IpAddr::V4(address))
 }
 
 /// One fixed address, against the home networks, the ones before it in the
@@ -459,7 +466,7 @@ fn check_options(s: &Settings, seen: &Seen) -> Vec<Problem> {
             problems.push(problem(format!("{bridge} has two {} lines; write one, with every value in it.", option.says.word())));
         }
         if let options::Says::Router(gateway) = option.says {
-            if !options::usable_in(*home, gateway) {
+            if !usable_in(*home, gateway) {
                 problems.push(problem(format!(
                     "The gateway {gateway} is not on {bridge}'s network {home}: a device can only send to a gateway on its own network (RFC 2132, section 3.5)."
                 )));

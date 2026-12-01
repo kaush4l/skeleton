@@ -35,7 +35,7 @@
 //! way to do either.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
@@ -273,13 +273,6 @@ pub fn networks_changed(old: &str, new: &str) -> Vec<String> {
         }
     }
     bridges
-}
-
-/// Is this address one machine's inside `network` (not its first or last)?
-pub fn usable_in(network: crate::net::Cidr, address: Ipv4Addr) -> bool {
-    let Some((first, last)) = network.ipv4_bounds() else { return false };
-    let a = u32::from(address);
-    network.contains(IpAddr::V4(address)) && a != first && a != last
 }
 
 #[cfg(test)]

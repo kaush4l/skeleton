@@ -261,19 +261,8 @@ impl Way<HomeNetwork> for NmBridge {
         let ports = |bridge: &str| Ports { members: members(bridge), access_points: iw::access_points_in(bridge, &interfaces, &radios) };
         see_networks(&mut seen, &mut facts, answers, &ports);
         see_vlans(&mut seen, &facts, answers);
-        seen.cable_ports = devices
-            .iter()
-            .filter(|d| d.kind == "ethernet" && d.state != "unmanaged")
-            .map(|d| CablePort {
-                interface: d.interface.clone(),
-                state: d.state.clone(),
-                bridge: interfaces.iter().find(|i| i.ifname == d.interface).and_then(|i| i.master.clone()),
-            })
-            .collect();
-        let mut named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
-        named.extend(seen.networks.iter().map(|n| (n.bridge.clone(), format!("the network {}", n.name))));
-        named.extend(seen.uplink.iter().map(|u| (u.clone(), "the uplink".to_string())));
-        seen.claims = address_plan::seen_claims(&interfaces, &named);
+        seen.cable_ports = cable_ports(&devices, &interfaces);
+        seen.claims = address_plan::seen_claims(&interfaces, &named_networks(&seen));
         let bridges = bridges(&seen, &facts);
         match dnsmasq::fixed_addresses(answers, &bridges) {
             Ok(found) => seen.fixed_addresses = found.into_iter().map(|f| f.address).collect(),
@@ -427,6 +416,26 @@ fn see_networks(seen: &mut Seen, facts: &mut Facts, answers: &Answers, ports: &d
         });
         facts.networks.insert(name.to_string(), fields);
     }
+}
+
+/// The router's cable ports: NetworkManager's Ethernet devices it manages
+/// (a container's `veth` is unmanaged), and the bridge each is a plain port
+/// of, if any.
+fn cable_ports(devices: &[nmcli::Device], interfaces: &[ip::Interface]) -> Vec<CablePort> {
+    let master = |name: &str| interfaces.iter().find(|i| i.ifname == name).and_then(|i| i.master.clone());
+    devices
+        .iter()
+        .filter(|d| d.kind == "ethernet" && d.state != "unmanaged")
+        .map(|d| CablePort { interface: d.interface.clone(), state: d.state.clone(), bridge: master(&d.interface) })
+        .collect()
+}
+
+/// Words for the networks this job knows, for the address plan's claims.
+fn named_networks(seen: &Seen) -> Vec<(String, String)> {
+    let mut named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
+    named.extend(seen.networks.iter().map(|n| (n.bridge.clone(), format!("the network {}", n.name))));
+    named.extend(seen.uplink.iter().map(|u| (u.clone(), "the uplink".to_string())));
+    named
 }
 
 /// Each `wick-vlan-*` profile: its id, cable port and bridge.
