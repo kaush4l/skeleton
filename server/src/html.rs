@@ -979,10 +979,10 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
     header(frame, &mut out);
     let shape = frame.layout.frame;
-    // Simple's menu is the index of every page: on the status page it
-    // comes first (`home`); on any other page the page comes first and the
-    // menu follows it ("more pages"), in the order it is read and tabbed.
-    let menu_after = shape == Shape::Simple && !is_home(frame);
+    // Simple's menu is the index of every page; the page comes first and
+    // the menu follows it, in the order it is read and tabbed. On the
+    // status page (`home`) every section of it is open.
+    let menu_after = shape == Shape::Simple;
     let home = if shape == Shape::Simple && is_home(frame) { " home" } else { "" };
     out.push_str(&format!("<div class=\"frame {}{home}\">", shape_class(shape)));
     if !skin.is_some_and(Skin::menu_on_top) && !menu_after {

@@ -167,7 +167,7 @@ h1 {
   margin: 6px 2px 2px;
 }
 h2 {
-  font-size: var(--heading);
+  font-size: calc(var(--heading) * 1.18);
   line-height: var(--heading-leading);
   letter-spacing: var(--heading-tracking);
   font-weight: var(--heading-weight);
@@ -284,7 +284,7 @@ header.top::before { background: var(--bar-rim) }
   justify-self: start;
 }
 /* The mark: a lit dot with two rings of signal, on a small glass tile. */
-.brand .mark {
+:is(.brand, .frame.login) .mark {
   width: 28px;
   height: 28px;
   flex: none;
@@ -452,6 +452,14 @@ nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent
 main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; align-content: start }
 main:focus { outline: none }
 
+/* Logging in: one small card in the middle of the screen. */
+.frame.login { max-width: calc(420px + 2 * var(--gutter)); min-height: 100vh; min-height: 100dvh; align-content: center }
+.frame.login .card { gap: 14px; text-align: center }
+.frame.login .card > .mark { zoom: 2; align-self: center }
+.frame.login .field > * { grid-column: 1 / -1; grid-row: auto; text-align: left }
+.frame.login .field > input { max-width: none; width: 100% }
+.frame.login form > button { width: 100%; min-height: 48px; margin-top: 8px }
+
 /* The menu */
 
 nav.menu ul { list-style: none; margin: 0; padding: 0 }
@@ -544,8 +552,8 @@ nav.sidebar ul.after a, nav.simple ul.after a { display: flex; align-items: cent
 
 /* Simple: every section is a small card of chips. */
 nav.menu.simple { columns: 230px 4; column-gap: 10px }
-/* Away from the status page the menu follows the page: more pages. */
-.frame.simple:not(.home) > nav.menu.simple { margin-top: 12px; padding-top: 22px; border-top: 1px solid var(--hairline) }
+/* The menu follows the page: more pages. */
+.frame.simple > main + nav.menu.simple { margin-top: 12px; padding-top: 22px; border-top: 1px solid var(--hairline) }
 /* Opening one card must not reflow the columns on every frame. */
 nav.simple details::details-content { transition: none }
 nav.simple details { break-inside: avoid; margin-bottom: 10px }
@@ -641,6 +649,10 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
   box-shadow: var(--card-shadow);
 }
 .card > h2 + * { margin-top: 2px }
+/* Reading lines stay readable (tables and forms keep the card's width). */
+.card > p, .card > .row > p { max-width: 75ch }
+/* Commands scroll sideways rather than break a path in two. */
+.card > pre { white-space: pre; word-break: normal }
 .card > .row + h2, .card > span + h2 { margin-top: 6px }
 /* A card that opens with a link to its job: the link is the card's
    heading, with a chevron that says it goes somewhere. */
@@ -666,8 +678,7 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
 }
 .card > .row:first-child > a:first-child:not(.button):hover { text-decoration: underline; text-decoration-color: rgb(var(--text-rgb) / .3) }
 .card > .row:first-child > a:first-child:not(.button):hover::after { translate: 3px 1px }
-.card > .row:first-child:has(> a:first-child:not(.button)) { row-gap: 2px }
-.card > .row:first-child > a:first-child:not(.button) + p { flex-basis: 100% }
+.card > .row:first-child:has(> a:first-child:not(.button) + p) { display: grid; justify-items: start; row-gap: 2px }
 
 /* A card inside a card (an area's jobs): a raised panel, not more glass.
    Several sit side by side when there is room. */
@@ -688,6 +699,7 @@ details.display::details-content { block-size: auto; overflow: visible; transiti
   .card:has(> .card + .card) > :not(.card) { grid-column: 1 / -1 }
 }
 .card > .row:first-child:has(> h2) { row-gap: 2px }
+.card .card h2, .card h3 { font-size: var(--heading) }
 
 /* Folding parts of a card ("All 12 options"). */
 details.fold { border-top: 1px solid var(--hairline); margin-top: 2px }
@@ -698,7 +710,7 @@ details.fold[open] > summary { margin-bottom: 4px }
    print, and the value large; good or bad news colours the value. */
 dl.metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 128px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
   gap: 8px;
   margin: 2px 0;
 }
@@ -729,7 +741,7 @@ dl.metrics .ok dd { color: var(--ok) }
 dl.metrics .problem dd { color: var(--problem) }
 /* A number nobody could read yet: quiet words, an amber edge. */
 dl.metrics .warning dd { color: var(--muted); font-size: var(--small); font-weight: 500; letter-spacing: 0; line-height: 1.35 }
-dl.metrics .metric:is(.ok, .problem, .warning) { box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--m) }
+dl.metrics .metric:is(.ok, .problem, .warning) dt::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }
 dl.metrics .warning { --m: var(--warning) }
@@ -802,6 +814,8 @@ button, .button {
 }
 :is(button, .button, nav.tools a, .tabbar a, .subtabs a, .pace a, nav.simple li > a, details.display > summary):active { transform: scale(.97) }
 form.inline { display: inline }
+/* Something that cannot be used right now. */
+:is(button, .button, input, select, textarea):disabled { opacity: .45; cursor: not-allowed; transform: none }
 
 /* Forms */
 
@@ -1089,6 +1103,13 @@ thead th {
 }
 tbody tr:last-child > * { border-bottom: 0 }
 tbody th { font-weight: 600 }
+/* Three-column tables (what, expert term, now) share one column grid, so
+   tables stacked in a card line up. */
+@media (min-width: 720px) {
+  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) { table-layout: fixed }
+  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) th:first-child { width: 34% }
+  .card table:has(> thead > tr > th:nth-child(3):last-child):not(.rows, .diff) th:nth-child(2) { width: 30% }
+}
 th p, td p { margin: 0 }
 .num { text-align: right }
 /* (`text-wrap: pretty` on a paragraph would wrap it again: say it there too.) */
@@ -1165,7 +1186,10 @@ svg.graph.channel-map .sent { fill: var(--sent); stroke: var(--sent) }
   main:has(> .card svg.graph) { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)) }
   main:has(> .card svg.graph) > :not(:has(svg.graph)) { grid-column: 1 / -1 }
 }
-svg.graph .frame-line { stroke: var(--hairline); fill: none }
+svg.graph .base { stroke: var(--control) }
+/* The value of the top line, written at its left. */
+.chart { position: relative; padding-top: 18px }
+.chart .scale { position: absolute; top: 0; left: 0; font-size: var(--caption); color: var(--muted); font-variant-numeric: tabular-nums }
 svg.graph .grid { stroke: var(--hairline); stroke-dasharray: 2 5 }
 svg.graph .received { stroke: var(--received); stroke-linejoin: round; stroke-linecap: round }
 svg.graph .sent { stroke: var(--sent); stroke-linejoin: round; stroke-linecap: round }
@@ -1174,28 +1198,39 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
 .pace { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--track); width: fit-content; max-width: 100% }
 .pace > .muted { padding: 0 8px 0 10px }
 .pace a { min-height: 34px; padding: 0 12px }
-.readings { display: flex; flex-wrap: wrap; gap: 6px 16px; font-variant-numeric: tabular-nums }
-.readings .received-text { color: var(--received) }
+.readings { font-variant-numeric: tabular-nums }
+.readings .received-text { color: var(--received); font-weight: 600 }
+.readings .sent-text { color: var(--sent); font-weight: 600 }
 
 /* The monitor's pictures (server/src/pictures.rs): a history with its
    p50 (dashed) and p99 (dotted) lines, misses on the floor; the drops
    timeline, lane names and time marks in HTML beside it. */
-figure.history { margin: 0 }
-figure.history figcaption { font-size: var(--small); color: var(--muted) }
-svg.history { display: block; width: 100%; overflow: visible }
-svg.history .frame-line, svg.timeline .lane { stroke: var(--hairline); fill: none }
-svg.history .reading { stroke: var(--accent); stroke-linejoin: round; stroke-linecap: round }
-svg.history .p50 { stroke: var(--muted); stroke-dasharray: 6 3 }
-svg.history .p99 { stroke: var(--warning); stroke-dasharray: 2 3 }
+figure.history { margin: 4px 0 0; display: grid; gap: 6px }
+figure.history figcaption { font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; text-wrap: pretty }
+figure.history figcaption strong { color: var(--text); font-weight: 600 }
+svg.history, svg.timeline { display: block; width: 100%; overflow: visible }
+/* The plot is a quiet field, no box; lines keep their width when stretched. */
+svg.history .frame-line { fill: rgb(var(--text-rgb) / .03); stroke: none }
+svg.history :is(line, polyline), svg.timeline .lane { vector-effect: non-scaling-stroke }
+svg.history .reading { stroke: var(--accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round }
+svg.history .p50 { stroke: var(--muted); stroke-dasharray: 6 4 }
+svg.history .tail { stroke: var(--warning); stroke-dasharray: 2 3 }
 svg.history .missed { fill: var(--problem) }
-div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; font-size: var(--small); color: var(--muted) }
+div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; font-size: var(--caption); color: var(--muted) }
 div.timeline ul.lanes { list-style: none; margin: 0; padding: 0 }
 div.timeline li { height: 18px; line-height: 18px; white-space: nowrap }
-div.timeline p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 2px 0 0 }
-svg.timeline { display: block; width: 100% }
+div.timeline p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 4px 0 0; font-variant-numeric: tabular-nums }
+svg.timeline .lane { fill: rgb(var(--text-rgb) / .03); stroke: var(--hairline) }
 svg.timeline .outage { fill: var(--problem) }
 svg.timeline .slowdown { fill: var(--warning) }
 svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--sent) }
+
+/* A badge and its sentence (a drop, a banner): from 560 px the sentence
+   wraps beside its badge; on a phone it takes the full width under it. */
+@media (min-width: 560px) {
+  .row:has(> .badge:first-child + p:last-child) { flex-wrap: nowrap; align-items: baseline }
+  .row:has(> .badge:first-child + p:last-child) > p { flex: 1 1 auto; min-width: 0 }
+}
 
 /* A QR code stays black on white, so a phone can read it. */
 .qr { justify-self: start; padding: 14px; border-radius: 18px; background: #fff; box-shadow: var(--card-shadow) }
@@ -1264,7 +1299,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   /* Where four tools barely fit, the mark stands for the name (still read out). */
   @media (max-width: 799px) { .brand { font-size: 0; gap: 0 } }
   /* Content scrolling up fades out above the floating bar. */
-  .frame::before { content: ""; position: fixed; inset: 0 0 auto; height: 22px; z-index: 19; pointer-events: none; background: linear-gradient(var(--air-color) 40%, transparent) }
+  header.top ~ .frame::before { content: ""; position: fixed; inset: 0 0 auto; height: 22px; z-index: 19; pointer-events: none; background: linear-gradient(var(--air-color) 40%, transparent) }
   nav.tools {
     grid-area: tools;
     position: static;

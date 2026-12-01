@@ -217,11 +217,12 @@ pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Opti
         let (rx, tx) = points.last().copied().unwrap_or_default();
         let _ = write!(
             out,
-            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now {} received, {} sent; peak {}</p>{}</section>",
+            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now <span class=\"received-text\">{} received</span>, <span class=\"sent-text\">{} sent</span>; peak {}</p><div class=\"chart\"><span class=\"scale\" aria-hidden=\"true\">{}</span>{}</div></section>",
             escape(name),
             rate(rx),
             rate(tx),
             rate(peak(points)),
+            rate(peak(points).max(1.0)),
             svg(name, points)
         );
     }
@@ -244,8 +245,9 @@ fn paces(pace: Option<i64>, out: &mut String) {
     out.push_str("</nav>");
 }
 
-/// One connection's picture: two lines, scaled to the window's peak, over
-/// faint lines at a quarter, half and three quarters of it; the received
+/// One connection's picture: two lines, scaled to the window's peak (its
+/// value is written at the top left, beside the picture), over faint lines
+/// at a quarter, half and three quarters of it and a base line; the received
 /// line has a soft fill under it. Every
 /// colour comes from `/style.css`, by class. The lines keep their width
 /// however wide the picture is drawn (`non-scaling-stroke`).
@@ -276,7 +278,7 @@ fn svg(name: &str, points: &[(f64, f64)]) -> String {
         .collect();
     let id = format!("area-{}", name.chars().filter(char::is_ascii_alphanumeric).take(32).collect::<String>());
     format!(
-        "<svg class=\"graph\" role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><defs><linearGradient id=\"{id}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" class=\"area-top\"/><stop offset=\"1\" class=\"area-bottom\"/></linearGradient></defs><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\" vector-effect=\"non-scaling-stroke\"/>{grid}<polygon fill=\"url(#{id})\" points=\"{area}\"/><polyline class=\"received\" fill=\"none\" stroke-width=\"2\" vector-effect=\"non-scaling-stroke\" points=\"{received}\"/><polyline class=\"sent\" fill=\"none\" stroke-width=\"2\" stroke-dasharray=\"6 3\" vector-effect=\"non-scaling-stroke\" points=\"{}\"/></svg>",
+        "<svg class=\"graph\" role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><defs><linearGradient id=\"{id}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" class=\"area-top\"/><stop offset=\"1\" class=\"area-bottom\"/></linearGradient></defs><line class=\"base\" x1=\"0\" y1=\"{HEIGHT}\" x2=\"{WIDTH}\" y2=\"{HEIGHT}\" vector-effect=\"non-scaling-stroke\"/>{grid}<polygon fill=\"url(#{id})\" points=\"{area}\"/><polyline class=\"received\" fill=\"none\" stroke-width=\"2\" vector-effect=\"non-scaling-stroke\" points=\"{received}\"/><polyline class=\"sent\" fill=\"none\" stroke-width=\"2\" stroke-dasharray=\"6 3\" vector-effect=\"non-scaling-stroke\" points=\"{}\"/></svg>",
         escape(name),
         line(|p| p.1)
     )
