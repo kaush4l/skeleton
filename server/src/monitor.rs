@@ -4,9 +4,10 @@
 //!
 //! In plain words: the Status page gets two cards under "Waiting for you".
 //! The first shows the last day as a timeline of outages, slowdowns and
-//! speed drops, with every drop listed in words beside it, each check's
-//! answer times ("usually 12 ms; 1 in 100 takes 380 ms or more") and the
-//! numbers a speed drop is judged on. The second shows what the auto check
+//! speed drops, with every drop listed in words beside it (each row starts
+//! with its lane's colour and word, as on the timeline), each check's
+//! answer times as tiles (usual, 1 in 20, 1 in 100, slowest, no answer)
+//! and the numbers a speed drop is judged on. The second shows what the auto check
 //! found last, and a button to run it now. The Health checks page gets each
 //! check's history drawn under its numbers.
 //!
