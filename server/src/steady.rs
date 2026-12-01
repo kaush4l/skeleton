@@ -701,7 +701,9 @@ pub fn with_pictures(steady: &Steady, mut html: String) -> String {
             let history = steady.history(*kind);
             let from = history.samples().next()?.at;
             let title = format!("{}, the newest answer times", kind.plain());
-            Some(crate::pictures::history_svg(&history, from, now, &title, &|micros| Reading::Milliseconds(micros.div_ceil(1000))))
+            let ms = |micros: u64| Reading::Milliseconds(micros.div_ceil(1000));
+            // An answer time is better lower: its bad end is the high tail.
+            Some(crate::pictures::history_svg(&history, from, now, &title, wick_core::history::Better::Lower, &ms))
         })
         .collect();
     html.insert_str(at + mark.len(), &svg);
