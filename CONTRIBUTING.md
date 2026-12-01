@@ -73,8 +73,12 @@ which promise broke.
   `packages/router/tests/every_concept_is_explained.rs` keeps the concept index
   (`docs/engineering/concepts.md`) equal to the code, checks that every job, way and option
   (every way's, not only the one in use) is explained in its chapter with its default (and a
-  number with its unit and range), that every chapter says what its job measures, and that
-  every function the engineer's manual names is real. When you add a job, a way or an option,
+  number with its unit and range, and what the first start sets when it differs), that every
+  chapter says what its job measures, and that every function the engineer's manual names is
+  real. It also keeps a few counts and names in the other docs true: every "all N jobs" is the
+  registry's count, the glossary's MCP row names every tool and scope in `server/src/mcp.rs`,
+  every Rust block in the course is in the file it names, the Raspberry Pi page's safe order
+  matches the first guard, and the road rules chapter counts Tailscale's rules as recorded. When you add a job, a way or an option,
   run it with `WICK_WRITE_DOCS=1` and commit the index's diff with your change.
 - A commit that deletes a test named in a judging report's Fixes table updates that
   table.

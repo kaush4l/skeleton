@@ -225,3 +225,238 @@ What did run: the two checking scripts of section 3, kept in the planner's scrat
 (`scratchpad/board/plan/tools/`): `check_features.py` (334 rows, 0 problems) and
 `check_board.py` (200 rows, 0 problems: no id twice, every ticket the catalogue names has a
 row, every Ready ticket is in a lane).
+
+---
+
+# Second pass: round 4 so far, and the architect's designs
+
+Same day, `dev/firmware` at `c16fc7f` (fast-forwarded three times while working, as the black
+box department and the critic filed). The first pass above stays as it was written; where a
+number differs, this part is the newer one.
+
+## 12. What changed
+
+| Asked | Done |
+|---|---|
+| Every NET, SEC, DOC, UI, ARCH ticket in a column; then BB and UX too | 114 tickets of seven departments, each with a row: id, title, severity, size, lane, waits for, source. "Same root as" is in the last cell where two are one fix |
+| The six lanes running now, as they are | Doing holds 91 tickets in six lanes (shield, lifecycle, firewall, wifi, docs, ux), in the lead's order, with their branches and files |
+| Split "door" | Three lanes that share no file: door, flow, steady (section 13) |
+| The next free places | machine, install, health, import checked for collisions; four corrections (section 13) |
+| Wave 2 from the architect | Its 31 stories are tickets, in its order (section 14) |
+| Its proposed decisions | Six are owner questions; fourteen are in one table, "waits for the lead's number" |
+| `features.md` where a "built" was only partly there | Eleven rows corrected, twelve added, eight changed by the designs; every count redone |
+| The counting script | `scripts/board-count.py`, standard library only |
+| Round 4's rows | Filled; RUN's cells are empty and the page says the round is not finished |
+
+Read for this pass: the six issue files in full (NET, SEC, BB) or by their tables, "Where"
+lines, smallest fixes and known lists (DOC, UI, UX, ARCH); `swarm-architect.md` sections 0, 1.2
+to 1.8, 2.2 to 2.8, 3, 4.1 to 4.4, 4.6 to 4.8, 5, 6, 7, 8; the new rows of
+`architecture.md` (A154 to A160, O30 to O32). In the code, only to place tickets by file:
+`server/src/main.rs` (its outline), `guard.rs`, `pages.rs`, `steady.rs`, `backups.rs`,
+`text.rs`, `core/src/field.rs`, `parameter.rs`.
+
+## 13. The lanes I made, and what I corrected
+
+**Three lanes from "door".** The file that stood in the way of a clean split is
+`server/src/main.rs`: it holds wickd's own state, every command's start, the server's builder
+and the route table (the architect's ARCH-9 says the same of it). It goes to one lane, steady.
+
+| Lane | Tickets | Files |
+|---|---|---|
+| steady | BB-1, BB-4, BB-5, BB-6, BB-7; RQ-M5's line in `main.rs`; RUN's when they come | `server/src/steady.rs`, `main.rs`, `web_tests.rs`, `load.rs`, `server/examples/load.rs` |
+| door | BB-H1, BB-2, K-1, BB-3 with SEC-8, BB-M5 with RQ-L4, BB-9, BB-12, K-35, BB-L2, BB-L3, BB-L4 (the refusals), BB-L5, BB-L7, BB-L9, K-27 | `server/src/guard.rs`, `account.rs`, `mcp.rs`, `api.rs`, `tls.rs`, `auto_check.rs`; `packages/router/src/journal.rs` |
+| flow | UI-2 with BB-10 and BB-L10, BB-M4, RQ-M5 (the pages), UI-11 with BB-8, UI-5, UI-6, the backup part of UI-4 and LN-6, BB-L4 (a wrong page address) | `server/src/pages.rs`, `backups.rs`; `jobs/backup/` |
+
+Where the old research tickets went: BB-M3 to pages (the cut is in `text.rs`); BB-M4 to flow;
+BB-M5 to door; BB-L2, L3, L5, L7, L9 to door; BB-L4 split in two; BB-L10 to flow (its Apply
+item is UI-2; its Content-Length item is fixed); BB-M2, BB-L1, L6, L8 to pages.
+
+**My choice for the two extra places** (the lead runs up to eight while Highs wait): steady
+seventh, because BB-1 is this round's only black-box High, the lane is five tickets, and RUN's
+findings will land in it; door eighth, for BB-H1. Flow waits for the lifecycle lane, whose
+typed last undo and in-flight state its first tickets read. If UI-2 is wanted before BB-H1,
+flow can take the eighth place and start with UI-2 and BB-10 alone.
+
+**Corrections to the lead's cut of the next places:**
+
+1. *machine and flow collide in `jobs/backup/`.* The third part of UI-4 (the backup job reads a
+   fixed folder) is one line there, and it is the same root as half of LN-6. Both go to flow.
+2. *install collides with docs and steady.* Its README section is the docs lane's file and its
+   one line in `main.rs` is steady's. It starts after the docs lane merges. It must also heed
+   DOC-2: the first guard cuts off SSH on a machine with no home bridge.
+3. *health meets ux and ARCH-2.* NET-3's new kind on the timeline is drawn in `pictures.rs`,
+   which the ux lane holds for now; and ARCH-2 moves the code NET-3 changes, so health merges
+   first. UI-17 went to this lane (it takes `jobs/devices/`, which nobody else holds).
+4. *import meets flow.* BB-11's sentence is in `backups.rs`: one handed line.
+
+No two lanes on the board own the same file. Five lines are handed between lanes; each is
+named in "Lanes and order".
+
+## 14. Wave 2, as the architect designed it
+
+First ARCH-1 (its N1), then ARCH-4, then ARCH-2 (its M0), one at a time. Then four lanes:
+
+| Lane | Order | What moved from my first pass |
+|---|---|---|
+| networks | UI-18; F-67, F-6, F-3, F-8 side by side; ARCH-6, then F-7 with UI-3. After the owner's O25: F-68, then F-69, F-70, F-71; then NW3-01, F-9 | was "subnets". Two tracks now; name lookup, the pool and IPv6 are behind O25 |
+| anywhere network | NET-6; ARCH-5; F-29 beside F-26, F-28, F-72, F-25; F-73; F-74; F-27 | was "tailscale". A job of its own, out of the tunnel; Serve, Funnel and its SSH are not built |
+| relay | F-1 beside F-37; then F-75, F-38, F-76, F-77 | no relay job: a place in the layouts; the finder is the one new job; the uplink's files came from my links lane |
+| monitor | O32 and O7; F-51 beside F-78; F-46; F-79; F-47; F-81; F-80 last | was "observability". A module first; the numbers door is planned now; long history stays off the router |
+
+Sixteen new feature tickets (F-67 to F-82) carry stories and gaps that had none: N2, N6 to N9,
+T3's helper, T4, T5, R2, R5, R6, M3, M5, M8, NET-17 and UI-17. F-42 moved to Won't do. O25,
+O30, O31 and O32 keep the architecture's ids (my OW-3 and K-29 are retired into them).
+
+## 15. Owner questions added
+
+From the architect's section 8, its advice as the first choice: OW-15 (Tailscale a job of its
+own, called the "Anywhere network"), OW-16 (may wick turn Tailscale off), O25 (a name and
+address server per network; moved here from the Backlog), OW-17 (each device's history), OW-18
+(news leaving the router by itself), OW-19 (a recipe with a Keep per job, or one plan across
+jobs), OW-20 (access point mode; the architect gives no advice), OW-21 (the recordings only the
+owner can make). OW-10 (what "relay" means) now carries both readings: the architect's, the
+Wi-Fi relay, first; mine, the Tailscale kinds, second. Nothing waits for it any more.
+
+## 16. What I could not place, or placed with doubt
+
+1. **K-33 and K-34.** Two things the documents department saw in passing and did not verify:
+   a raw terminal colour code in a system-log line, and Address sharing saying the connection
+   tracker is "not loaded" while Usage counts its entries. In the Backlog with no lane until a
+   department confirms them.
+2. **NET-6.** Placed where the lead said (the lane that owns `jobs/tunnel/`), which makes a
+   Medium bug wait for wave 2. The machine lane could take `wireguard_nm.rs` in wave 1.
+3. **My K tickets in the ux lane's files** (K-14 to K-19, K-24, K-36) and **K-32** in the docs
+   lane's. The lead's lists for those lanes do not name them, so they are "second round".
+4. **Four features with no story in the design**: a network map (F-5), when a device joined
+   and left (F-48), pages that change while you watch (F-52), what a device talks to (F-49).
+   They sit in the monitor lane's Backlog. F-52 was the old plan's wave C "live".
+5. **O26** (three jobs read the registry): the architect names it as known and gives it no
+   story.
+6. **BB-7** may not be fixable where wickd's own code runs: a chunk's declared size is read by
+   the web framework. The steady lane should say so if that is what it finds.
+7. **Severity of the gaps tied to features** (NET-15, NET-16, NET-17, UI-3, UI-17): each has
+   its own row with the department's severity, and the feature ticket has its tier. Two rows,
+   one fix, marked "same root as".
+8. **Whether a design changes a state before the lead numbers its decision.** I followed the
+   lead's instruction to follow the architect: what the designs plan reads "missing", and what
+   they refuse reads "not planned". If the lead numbers a P-decision differently, the row
+   follows.
+
+## 17. Counts after the second pass
+
+`python3 -I scripts/board-count.py` at `c16fc7f`:
+
+| Column | Tickets | High | Medium | Low | With a tier |
+|---|---|---|---|---|---|
+| Owner | 31 ids in 29 questions | | | | |
+| Doing | 91 | 15 | 35 | 35 | 6 |
+| Testing | 3 | 1 | 1 | 1 | |
+| Ready | 76 | 3 | 15 | 52 | 6 |
+| Backlog | 125 | 1 | 14 | 28 | 82 |
+| Open (the four above but Testing) | 323 | 19 | 64 | 115 | 94 |
+| Done | 20 | | | | |
+| Won't do | 3 | | | | |
+
+Nothing Critical is open. Features: 157 built, 46 partly, 87 missing, 41 not planned, 2 out of
+reach, of 333. Sub networks 12 built of 28 rows; Tailscale 7 of 22; ad block 10 of 21; relays
+5 of 23; monitoring and observability 22 of 45.
+
+## 18. The script, and the gate
+
+`scripts/board-count.py` reads `docs/board/README.md`, `features.md` and `issues/*.md` and
+prints every table of "Round metrics". It exits 1 on a doubled id, a filed ticket with no row,
+a Ready ticket with no lane, a severity that differs from the issue file's, a feature ticket
+the board does not hold, and a partly or missing feature with no ticket. Tried on a scratch
+copy with six planted mistakes: six problems, exit 1. On the tree: no problems, exit 0.
+
+`scripts/check.sh` was not run: this pass adds one Python file that no gate step runs, and
+changes Markdown under `docs/board/` and `docs/judging/` only. Its new step 0b was run by hand
+(`git grep` for a path under a home folder, untracked files included): none.
+
+---
+
+# Third part of the second pass: RUN, the lead's server lanes, the owner's bar
+
+`dev/firmware` at `8437f28`. Round 4's testing is complete: 125 tickets from eight departments
+(none Critical, 18 High, 50 Medium, 57 Low). Sections 13 and 17 above are older than this
+part: where they differ, this part holds.
+
+## 19. What changed
+
+| Asked | Done |
+|---|---|
+| RUN's 11 tickets | Each has a row, in the lane the lead gave it. RUN-3 is the same root as BB-1; RUN-1 is of one family with BB-M5 and RQ-L4; RUN-2 touches decision A159 |
+| The lead's cut of the server lanes | Doing holds nine lanes. My three-lane split of section 13 is replaced by the lead's: steady, door and flow as cut, with their branches and files. Flow took the import lane's tickets; there is no import lane |
+| The owner's bar | One paragraph in "How this board works" with the words and the scale; a table "Scores by area" in "Round metrics", with every department's score, its parts and its shortest list to 9.5 |
+| The three epics | F-83 the state view, F-84 the two memory scenarios, F-85 the code rule; each waits for the architect's second designs. Three rows in `features.md` (11.53, 12.27, 12.28) |
+| The space study | OW-22 in the Owner column; F-84 and the sizes in RUN-1, F-47 and S-1 wait on the owner's budgets |
+| What no ticket covered | A section "Round 5's scope". Work became tickets: K-38, K-39, K-40, F-86, and DOC-21 (which was my K-32). What only the board can show is under "With the owner" |
+
+## 20. Where the lead's lanes meet
+
+No two lanes own the same file. Thirteen tickets meet another lane's file in one line or one
+function; they are in a table in "Lanes and order". The ones a builder will meet first:
+
+- RUN-2 (door) changes the chain check, which is in `pages.rs` (flow).
+- BB-8 (door) spends the login token, in the login handler in `pages.rs` (flow).
+- BB-M3 (door): the cut is in `text.rs`, which no running lane holds.
+- UI-2's countdown (flow) is a constant in `html.rs` (ux).
+- UI-11 (flow) needs the redirect in `guard.rs` (door).
+- RUN-7 (steady): the Status page's handler is in `pages.rs` (flow).
+- UI-4 (machine, next): its backup third is in `jobs/backup/` (flow).
+
+## 21. The features score, and why
+
+**6.0 of 10.** By the board's scale, 6 is "it works for the careful, Highs are open". I counted
+a feature nearly everyone expects as a High when it is missing or only partly there. Of 60
+such features, 39 are built, 12 partly and 7 missing: nineteen Highs.
+
+The shortest list that closes them. Running now: F-32, UI-1, S-2, F-10 with NET-14, UI-8,
+DOC-1 with DOC-21. Next: F-55, F-35, NW3-01, F-7 with UI-3 and F-86, F-14, F-46, F-56, F-84.
+Behind the owner or a board: F-11, F-57, F-58, F-59. That gives about 8. For 9.5 the common
+power user's rows must follow, first in the five named areas (wave 2).
+
+What no ticket covers in this area: nobody has read the catalogue but its writer; its names
+for Pi-hole, AdGuard Home, UniFi and pfSense are from memory; and whether devices on a second
+network show on the Devices page could not be seen on the simulated board.
+
+## 22. Counts now
+
+`python3 -I scripts/board-count.py` at `8437f28`:
+
+| Column | Tickets | High | Medium | Low | With a tier |
+|---|---|---|---|---|---|
+| Owner | 32 ids | | | | |
+| Doing | 138 | 21 | 47 | 64 | 6 |
+| Testing | 3 | 1 | 1 | 1 | |
+| Ready | 45 | 0 | 8 | 31 | 6 |
+| Backlog | 128 | 1 | 14 | 27 | 86 |
+| Open (the four above but Testing) | 343 | 22 | 69 | 122 | 98 |
+| Done | 20 | | | | |
+| Won't do | 3 | | | | |
+
+Nothing Critical is open. Features: 155 built, 49 partly, 90 missing, 41 not planned, 2 out of
+reach, of 337.
+
+## 23. What I could not place, or placed with doubt (after this part)
+
+1. **K-33 and K-34**: two things the documents department saw in passing and did not verify.
+   No lane until a department confirms them.
+2. **NET-6**: in the anywhere network lane, as the lead said; a Medium bug that waits for wave
+   2 unless the machine lane takes `wireguard_nm.rs`.
+3. **The second rounds**: my K tickets in the ux lane's files (K-14 to K-19, K-24, K-36), K-39
+   (docs), K-35 and K-38 (door), K-40 (steady). The lead's lists for those lanes do not name
+   them.
+4. **F-83, F-84, F-85** have no lane: they wait for the architect's second designs.
+5. **DOC-21's severity** is mine (Medium); the lead filed it with the builder, and it is not
+   in the issue file, so the script does not count it among the round's 125.
+6. **RQ-H2, RQ-M4, RQ-L5** stay in Testing. RUN measured the fix and filed the busy case as
+   RUN-2. Moving them to Done is the lead's word.
+7. **Four features with no story in any design**: F-5, F-48, F-49, F-52.
+8. **Code structure has no score yet**, so the board cannot say that area's shortest list.
+
+## 24. The gate
+
+`scripts/check.sh` was not run: Markdown under `docs/board/` and `docs/judging/` changed, and
+`scripts/board-count.py` (already committed) did not. Step 0b by hand: no path under a home
+folder in any tracked or new file. `scripts/board-count.py`: no problems, exit 0.

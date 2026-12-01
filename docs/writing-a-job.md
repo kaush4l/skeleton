@@ -1,6 +1,6 @@
 # Writing a job (and its ways)
 
-This is the standard every job in `packages/router/src/jobs/` follows. All 28 jobs are built.
+This is the standard every job in `packages/router/src/jobs/` follows. Every job in `registry.rs` is built.
 Read this page with a few of them open beside you: `wireless_network/` (two ways, and a way with
 numbers of its own), `address_pool/` (two ways), `road_map/` and `devices/` (one way each). If
 this page and those files ever disagree, the files win and this page is wrong: fix it.
@@ -351,11 +351,11 @@ What that means for you:
   `server/systemd/wick-helper.service`. The test
   `the_helpers_unit_lets_root_write_exactly_the_declared_folders` (`server/src/helper.rs`)
   works the list out from every declaration and fails until the unit says exactly the same.
-- **Some files may not make root run anything** (`helper::content_problem`). A systemd unit
+- **Some files may not make root run anything** (`helper_content::content_problem`). A systemd unit
   under `/etc/systemd/system/` may hold only the keys the schedules job writes, and its one
   program leaves a note file. A dnsmasq file may not hold an option that runs a program or reads
   more settings (`dhcp-script`, `conf-file`, `conf-dir`, `servers-file` and the rest of
-  `DNSMASQ_RUNS`). A sysctl file may set network keys (`net.`) only. If your way must write
+  `DNSMASQ_NEVER` in `server/src/helper_content.rs`). A sysctl file may set network keys (`net.`) only. If your way must write
   something else there, the helper refuses it: change that rule on purpose, with the reason,
   never around it.
 - **The router's folders are fixed** (architecture A47): settings in `/etc/wick`, wickd's state
@@ -735,7 +735,7 @@ Tests that check every built job for you, so a new job is held to them with no w
   `every_field_has_a_heading_in_its_guide_so_its_help_can_link_there`,
   `every_forms_keys_are_unique_job_and_way_together`,
   `every_way_rates_every_change_it_declares_with_a_reason`, and
-  `every_job_has_exactly_one_entry` (it also counts the jobs: change its count, 28 today, when you add one);
+  `every_job_has_exactly_one_entry` (it also counts the jobs: change its count when you add one);
 - `on_the_recorded_board_at_most_one_way_of_each_job_says_it_runs` (`concept.rs`, section 8);
 - `the_built_in_layouts_have_no_mistakes` (`layout.rs`): every section a layout links to is
   an anchor the job's page draws, and every field and word it names is a real field;
@@ -759,8 +759,12 @@ Tests that check every built job for you, so a new job is held to them with no w
 1. Add `pub mod <job_id>;` to `packages/router/src/jobs/mod.rs` (and a line in its header list).
 2. Add `<job_id>::concept()` to `registry::built()` in `packages/router/src/registry.rs`, where
    the overview should list it, and change the count in `every_job_has_exactly_one_entry`.
-   (`registry::PLANNED` is empty today: all 28 jobs are built. A job named before it is written
+   (`registry::PLANNED` is empty today: every job is built. A job named before it is written
    goes there as `About::planned(...)`, and its line comes out when it is built.)
+   Then put the id in exactly one area of `registry::AREAS` in the same file: the group the
+   status page and the concepts page list it under (Internet, Home network, Wi-Fi, Safety,
+   Names, Speed, Watching, The router itself). The test `every_built_job_is_in_exactly_one_area`
+   fails until it is there ("place <id> in one area of registry::AREAS").
 3. Fill in `About::wickd` (section 4): `FromWickd::NOTHING` unless a restart wipes the job's
    work, its page needs a card of wickd's facts, or wickd must do something after Keep.
 4. **Backups**: add the job's settings file, `Allow::File { path: "/etc/wick/<id>.json" }`, to
