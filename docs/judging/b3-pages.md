@@ -1,7 +1,7 @@
-# The pages builder's record, first half (BB-M2, BB-L6, K-20, K-12)
+# The pages builder's record, first half (BB-M2, BB-L6, K-20, K-12; BB-L4 and BB-L7 in new_end.rs)
 
 Lane: `dev/b3-pages`, from `dev/firmware` at `c81df48`, with `dev/firmware` at `b8ffb9f`
-merged in. Files: `core/src/field.rs`, `core/src/parameter.rs`, `server/src/new_end.rs`, one
+and then at `c74dc8f`, merged in. Files: `core/src/field.rs`, `core/src/parameter.rs`, `server/src/new_end.rs`, one
 item of `packages/router/layouts/tabs.json`, and two new test files under
 `packages/router/tests/`. `server/src/text.rs` did not need a change.
 
@@ -10,6 +10,7 @@ item of `packages/router/layouts/tabs.json`, and two new test files under
 | BB-M2 | fixed | `field::tests::a_list_takes_every_line_its_field_states`, `field::tests::a_list_line_over_its_limit_is_refused_by_a_sentence_that_names_the_limit` | 64231f2 | the hidden `LONGEST_VALUE` (16 KiB) is gone; a value is bounded by its own field: a text by `max_len`, a list by `max_lines` lines of at most `LONGEST_LIST_LINE` (4,096) bytes; every refusal names the limit |
 | BB-L6 | fixed | `every_range_names_its_unit_where_a_person_would_say_it` (`packages/router/tests/every_range_reads_plainly.rs`), `field::tests::a_range_reads_as_a_person_says_it`, `parameter::tests::a_unit_that_names_the_number_comes_before_its_range` | d991369 | `field::range_words` and `field::number_words` make every range sentence in core: "a priority from 1 to 32765", "a whole number from 1 to 60 seconds" |
 | K-20 | fixed | `new_end::tests::the_new_end_page_is_drawn_in_the_chosen_theme` | f5128e5 | the one-time config page starts with `html::bare_page_start` and `html::theme_of`, like the login page |
+| BB-L4, BB-L7 (their rest in `new_end.rs`) | fixed | `new_end::tests::a_person_who_may_not_see_it_gets_a_page_that_says_why`, `new_end::tests::a_form_without_its_token_gets_the_forged_page`, `new_end::tests::an_agent_gets_its_refusal_as_json` | 1a4f27a | a refusal is wickd's own page (403) for a person, `{"error": ...}` for an agent; a missing or wrong token says `pages::FORGED` (the rest lane's needs, item 4) |
 | K-12 | fixed | `tabs_security_firewall_shows_the_gatekeepers_settings_not_its_whole_page` (`packages/router/tests/old_menus_open_what_they_held.rs`) | 8e5bdd8 | Tabs › Security › Firewall is a place page: the Gatekeeper's Firewall Protection (`on`) and Block WAN Requests (`answer_pings`, `knocks`) |
 
 ## BB-M2: how the field's limit and the web server's limit relate
@@ -108,13 +109,15 @@ None (no new word a person reads).
 
 ## The gate
 
-`scripts/check.sh` exit 0 at `eca98e5` (the merge of `dev/firmware` `b8ffb9f`): formatting,
-clippy `-D warnings`, 1,918 tests passed and none failed (the structure gate,
-`cargo test -p wickd structure`, among them, with no new or grown row), the concept index
-equal to the code (no field's words changed, so nothing to write again). cargo-deny and
-cargo-audit are not installed here, so not checked. This record is the only later commit
-(documents only).
+`scripts/check.sh` exit 0 at `1a4f27a` (the last code commit, with `dev/firmware` `c74dc8f`
+merged in): formatting, clippy `-D warnings`, 1,963 tests passed and none failed (the
+structure gate, `cargo test -p wickd structure`, among them, with no new or grown row), the
+concept index equal to the code (no field's words changed, so nothing to write again).
+cargo-deny and cargo-audit are not installed here, so not checked. This record is the only
+later commit (documents only).
 
 Board binary (`aarch64-unknown-linux-musl`, release): 8,102,376 bytes before (`c81df48`, the
-structure lane's gate), 8,104,656 after: +2,280 bytes (the range words; the new-end page's
-head now shared). Budget 12,000,000.
+structure lane's gate); 8,104,656 at `eca98e5` (this lane's four tickets on `dev/firmware`
+`b8ffb9f`: +2,280 bytes); 8,232,792 at `1a4f27a`, which also carries the machine, rest and
+install lanes merged on `dev/firmware` `c74dc8f` (that tip was not built alone, to save
+disk). Budget 12,000,000.
