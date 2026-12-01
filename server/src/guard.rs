@@ -256,14 +256,18 @@ impl Refusal {
         }
     }
 
-    /// The response for a request to `path`: an agent at `/mcp` gets every
-    /// refusal as a JSON-RPC error (its client reads JSON), and a 429 says
+    /// The response for a request to `path`, in the asker's shape (BB-L4):
+    /// an agent at `/mcp` gets every refusal as a JSON-RPC error (its client
+    /// reads JSON), the API `{"error"}`, a person a page; and a 429 says
     /// when to try again (`Retry-After`, the rate window's minute), as the
     /// black-box research found missing.
     pub fn response_to(&self, path: &str) -> HttpResponse {
+        let api = path == "/api" || path.starts_with("/api/");
         let mut response = match (self, path) {
             (Refusal::Plain(status, says), "/mcp") => HttpResponse::build(*status)
                 .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}})),
+            (Refusal::Plain(status, says), _) if api => HttpResponse::build(*status).json(serde_json::json!({ "error": says })),
+            (Refusal::Plain(status, says), _) => crate::pages::bare_refusal(*status, says),
             (Refusal::ToLogin, asked) => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(asked))).finish(),
             _ => self.response(),
         };

@@ -916,6 +916,12 @@ fn a_form_with_another_logins_security_token_is_told_so_on_a_page() {
                 "multipart/form-data; boundary=b",
                 "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\nnot-this-logins\r\n--b--\r\n".to_string(),
             ),
+            (
+                "/backups",
+                "multipart/form-data; boundary=b",
+                "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\nnot-this-logins\r\n--b--\r\n".to_string(),
+            ),
+            ("/admin/auto-check", "application/x-www-form-urlencoded", "csrf=not-this-logins".to_string()),
         ];
         for (path, kind, body) in forms {
             let sent =
@@ -926,6 +932,44 @@ fn a_form_with_another_logins_security_token_is_told_so_on_a_page() {
             let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
             assert!(html && page.contains("is not this login"), "{path}: {page}");
         }
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// An answer's content type and its body as text.
+async fn kind_and_body<B: actix_web::body::MessageBody>(answer: actix_web::dev::ServiceResponse<B>) -> (String, String) {
+    let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    (kind, String::from_utf8_lossy(&read_body(answer).await).into_owned())
+}
+
+/// BB-L4: the guard's refusals come in the asker's shape: a page for a
+/// person, `{"error"}` under `/api/`, JSON-RPC at `/mcp`; a backup that is
+/// not there is a page too. Never a bare line of text.
+#[test]
+fn a_refusal_is_a_page_for_a_person_and_json_for_the_api_and_an_agent() {
+    let (wick, folder) = wick("refusal-shapes");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for path in ["/c/system", "/api/jobs", "/mcp"] {
+            let sent = post(path).insert_header(("origin", "https://elsewhere.example")).set_payload("{}").to_request();
+            let answer = call_service(&app, sent).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+            let (kind, body) = kind_and_body(answer).await;
+            let json: Value = serde_json::from_str(&body).unwrap_or_default();
+            match path {
+                "/mcp" => assert!(json["error"]["message"].as_str().is_some_and(|m| m.contains("other sites")), "{body}"),
+                "/api/jobs" => assert!(json["error"].as_str().is_some_and(|m| m.contains("other sites")), "{body}"),
+                _ => assert!(
+                    kind.starts_with("text/html") && body.contains("<h1>Refused</h1>") && body.contains("other sites"),
+                    "{kind} {body}"
+                ),
+            }
+        }
+        let gone = call_service(&app, get("/backups/no-such-copy").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let (kind, body) = kind_and_body(gone).await;
+        assert!(kind.starts_with("text/html") && body.contains("no kept copy"), "{kind} {body}");
     });
     let _ = std::fs::remove_dir_all(folder);
 }

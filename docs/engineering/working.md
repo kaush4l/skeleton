@@ -163,7 +163,9 @@ handler runs:
    owner's DD-WRT import (`POST /import/dd-wrt`) may send up to `guard::IMPORT_MOST` (1 MiB of
    settings and the form around it). `steady.rs`'s head check, which runs before anyone is
    known, lets a Content-Length that large through for that one path and refuses any other
-   over `request_limit_kib` at once (413); the guard then says who may send it. The visitor
+   over `request_limit_kib` at once (413); the guard then says who may send it. A refusal
+   comes in the asker's shape (`Refusal::response_to`): JSON-RPC at `/mcp`, `{"error"}` under
+   `/api/`, and for a person a page (`pages::bare_refusal`), never a bare line. The visitor
    (`Visitor::Owner` with its session and CSRF token, or the agent) goes into the request's
    extensions, and every response gets the hardening headers.
 4. **A job's page looks first.** `look_before_job_pages` (the next middleware) runs only
