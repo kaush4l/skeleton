@@ -38,8 +38,8 @@ engineer (`docs/engineering/`, the concept test), wifi (channel planner, survey)
 ## Wave B: merges (sequential, lead)
 
 Order chosen so the biggest shared-file changes land first and later merges resolve against
-them: **web → monitor → shield → look → ux → dropin → board**, each as soon as it is finished
-and the ones before it are in. After each: the gate, a crawl of every page, the concept index
+them: **web → monitor → shield → look → ux → dropin → board** when two finish together;
+otherwise each merges as soon as it finishes, so conflicts stay small. After each: the gate, a crawl of every page, the concept index
 regenerated if options changed, and this page updated. A UX critic (read-only, never satisfied)
 reviews the ux lane's screenshots and its notes go back for more rounds before the ux merge.
 
