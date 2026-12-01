@@ -90,7 +90,10 @@ they are fetched when you choose them.
 ## What this page shows
 
 - **Blocking now**: how many names the router answers with nothing, or
-  "off". "Read from" says where this came from.
+  "off". "Read from" says where this came from. When the blocklist's own
+  files cannot be read, it says "not known", never "off", and nothing is
+  planned (round-2 board run, BD-05); a download that cannot be read is
+  "not known" too, never "not fetched".
 - **Lists**: each list, whether you chose it, its download (names, lines
   refused, size) or "not fetched yet", and its licence.
 - How to fetch the lists again on a timer: two Schedules lines (below).

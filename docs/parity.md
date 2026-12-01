@@ -244,7 +244,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 | Way | Linux mechanism | Needs | Trade-off | On board |
 |---|---|---|---|---|
 | DNS sinkhole | lists converted to `addn-hosts` files in `/var/lib/wick/blocklists/` (SIGHUP reload, no network bounce); answer 0.0.0.0/:: or NXDOMAIN; allowlist via `server=/name/#` | dnsmasq (name-lookup's way) | every device at once; blind to encrypted DNS that bypasses the router, hard-coded addresses, first-party ads | yes |
-| Address sets in the gatekeeper | nft sets from IP feeds (banIP model), dropped in forward | nftables | catches hard-coded addresses; lists go stale | yes (later) |
+| Address sets in the gatekeeper | nft sets from IP feeds (banIP model), dropped in forward | nftables | catches hard-coded addresses; lists go stale | built in the gatekeeper (batch 5: address lists, downloaded lists, lists to turn away) |
 | Filtering proxy | Privoxy | privoxy | blind to HTTPS without interception | not planned |
 
 - **Sections.** lists · allow · block (own names) · pause · report (recent blocks; off) · ip-sets (later) · not planned: proxy.
@@ -294,7 +294,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** wick rule priorities 10000–19999 (proposed: clear of Tailscale's 5210–5270 and the defaults 32766/32767 in `ip-rule.json`); `rp_filter` 2 (loose) while rules exist (networking §8).
 - **Impact.** High.
 - **Security.** I-05, J-05, O-03, E-07. Foreign rules (Tailscale) are shown and never changed. Policy routing with marks is the TunnelVision defence (networking §11).
-- **Status.** Built: one way, `ip rule` (`packages/router/src/jobs/road_rules/`), wick's range 10000 to 19999 (parameters), sections rules, by-device (`from`, `in`), kill-switch ("else block": `unreachable` at the next number). Foreign rules (kernel, Tailscale) shown, never changed; marks sharing bits with another program's are refused (I-05). Rules live in the kernel, so after a restart `wickd apply-kept --stage after-network` plans them again from kept settings (A29). The page's reverse-path warning still reads only `conf/all` (NW-11, open). Not yet: marks set by nftables (gatekeeper, architecture O17), dns-policy.
+- **Status.** Built: one way, `ip rule` (`packages/router/src/jobs/road_rules/`), wick's range 10000 to 19999 (parameters), sections rules, by-device (`from`, `in`), kill-switch ("else block": `unreachable` at the next number). Foreign rules (kernel, Tailscale) shown, never changed; marks sharing bits with another program's are refused (I-05). Rules live in the kernel, so after a restart `wickd apply-kept --stage after-network` plans them again from kept settings (A29). The page's reverse-path warning still reads only `conf/all` (NW-11, open). Batch 5: `mark road 1-7` matches the gatekeeper's road marks (`fwmark 0x0N000000/0x07000000`, O17), and the page names the roads the gatekeeper marks now; an unread rule list refuses every plan (BD-05). Not yet: dns-policy.
 
 ### gatekeeper
 
@@ -316,7 +316,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** uplink input drop, forward drop; home input accept (firewall4 defaults, networking §9); log at most 10 per minute (proposed); SYN-flood limit on (firewall4 `syn_flood 1`; rate unverified); `nf_conntrack_tcp_timeout_established` 432000 s and `nf_conntrack_max` (kernel; read and watched, not set).
 - **Impact.** High: the main lock-out risk (networking §9).
 - **Security.** A-01, A-03, A-05, A-08, B-01, B-02, B-03, B-07, B-08, B-09, B-10, B-11, E-07. On the board today `sshd` answers on every address, so the hotel side reaches port 22 unless something drops it.
-- **Status.** Built: one way, wick's own table `table inet wick_gatekeeper` (`jobs/gatekeeper/`), with sections zones, policy, rules (doors open to the internet), shields (invalid drop, SYN-flood limit, ICMP/ICMPv6 per RFC 4890), live, and the lock-out check (E-07). Shared machinery: `programs/nft.rs` (reader, check-then-load step, drift), `programs/ss.rs`. Round 2: the admin doors answer only loopback, the home connections and the tunnels named for them, by the connection a knock arrives on (A40); every connection is zoned by name, and every connection a default route leaves by is in the uplink zone (A41, NW-02); the uplink drops impossible sources, home and guest may send only from their own addresses (BCP 38, IPv4 and IPv6, with a `fib` reverse-path check), and unique local IPv6 never crosses the uplink (NW-05, WB2-12); kernel switches (redirects, source routing, SYN cookies, loose `rp_filter`) are kept in `/etc/sysctl.d/90-wick-gatekeeper.conf` (`gatekeeper/hardening.rs`). At boot `wick-apply-kept.service` loads its kept table before the network comes up, and a fail-closed table if that will not load (A29, A37); no `nftables.service` or include line is needed. It is adopted off (nothing of wick's runs on a fresh router), its page says so in red, and in apply mode every other high-impact plan waits until its table runs (A38). Missing: logging dropped packets, ip-sets, offload, forward rules by host and port.
+- **Status.** Built: one way, wick's own table `table inet wick_gatekeeper` (`jobs/gatekeeper/`), with sections zones, policy, rules (doors open to the internet), shields (invalid drop, SYN-flood limit, ICMP/ICMPv6 per RFC 4890), live, and the lock-out check (E-07). Shared machinery: `programs/nft.rs` (reader, check-then-load step, drift), `programs/ss.rs`. Round 2: the admin doors answer only loopback, the home connections and the tunnels named for them, by the connection a knock arrives on (A40); every connection is zoned by name, and every connection a default route leaves by is in the uplink zone (A41, NW-02); the uplink drops impossible sources, home and guest may send only from their own addresses (BCP 38, IPv4 and IPv6, with a `fib` reverse-path check), and unique local IPv6 never crosses the uplink (NW-05, WB2-12); kernel switches (redirects, source routing, SYN cookies, loose `rp_filter`) are kept in `/etc/sysctl.d/90-wick-gatekeeper.conf` (`gatekeeper/hardening.rs`). At boot `wick-apply-kept.service` loads its kept table before the network comes up, and a fail-closed table if that will not load (A29, A37); no `nftables.service` or include line is needed. It is adopted off (nothing of wick's runs on a fresh router), its page says so in red, and in apply mode every other high-impact plan waits until its table runs (A38). Batch 5: rules for traffic passing through (zone, address or @list, protocol, doors; accept, drop or reject; never an accept from the uplink), the owner's own zones by interface name (home- or guest-like; VLAN bridges, a second guest network), roads by port or protocol (`marks` chain at prerouting/mangle setting `RoadMark` bits, O17) with a kill switch ("only wg0"), address lists typed or downloaded from an HTTPS address the owner names (checked line by line, interval sets), lists turned away both ways, rate-limited drop logging with a "Turned away lately" card from `journalctl -k`, and the IPv6 pinhole accept (`ct mark & 0x08000000`, door forwarding sets it). Nothing is concluded from unread rules (BD-05). Missing: offload.
 
 ### address-sharing
 
@@ -337,7 +337,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** hairpin off (proposed; local names preferred, networking §10); MSS clamp on for the uplink (B-07); UDP mappings ≥ 120 s and TCP established ≥ 2 h 4 min (RFC 4787 REQ-5, RFC 5382; checked against kernel values, not set).
 - **Impact.** High: turning sharing off cuts the internet for the whole home.
 - **Security.** B-06, B-07, B-09, O-03 (source NAT matches the uplink traffic leaves by). IPsec ESP/IKE pass by default (RFC 6092 REC-21..24, networking §9); a PPTP helper is not planned (broken crypto).
-- **Status.** Built: two ways, `nm-shared` (adopts and shows NetworkManager's masquerade; any change is refused with "NetworkManager does this") and `wick-table` (`table inet wick_nat`: masquerade per network, MSS clamping); masquerade section and the RFC 4787/5382 timer check. `wick-table` masquerades on every connection a default route leaves by, so failover to a second uplink is shared too (A41, NW-02). Missing: snat (NAT rules: not offered), one-to-one (later), helpers (none needed for IPsec or WireGuard; PPTP not planned). Switching between the two ways is not offered (A31, O6).
+- **Status.** Built: two ways, `nm-shared` (adopts and shows NetworkManager's masquerade; any change is refused with "NetworkManager does this") and `wick-table` (`table inet wick_nat`: masquerade per network, MSS clamping); masquerade section and the RFC 4787/5382 timer check. `wick-table` masquerades on every connection a default route leaves by, so failover to a second uplink is shared too (A41, NW-02). Batch 5: rewriting rules (static SNAT) and one-to-one addresses (1:1 NAT, dnat plus snat; every door of that device open, said on the page) in the wick-table way; "not known" instead of "nobody shares" when the rules cannot be read (BD-05). Missing: helpers (none needed for IPsec or WireGuard; PPTP not planned). Switching between the two ways is not offered (A31, O6).
 
 ### door-forwarding
 
@@ -428,7 +428,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** sticky timeout 600 s and last resort `unreachable` (mwan3 defaults, networking §13); IPv6 failover only (proposed, networking §13); metered links never shared by default.
 - **Impact.** High.
 - **Security.** O-02, O-03, I-05 (`rp_filter` loose), K-03. The board has four possible uplinks (hotel Wi-Fi up; `end0` and `enx…` without cable; a Tailscale exit node), one up today.
-- **Status.** Built: one way, route costs through NetworkManager (`packages/router/src/jobs/load_balancing/`): failover by metric, per-flow sharing (weighted multipath, layer-4 hash) as an advanced switch, never per packet; its own internet check per uplink (off until turned on). It reads the health checks' results file as typed verdicts (A23, CD-07): an uplink whose bound checks all say down is put after the working ones and left out of a shared road in the next plan, which the owner applies; nothing is taken out without the owner (architecture O19, NW-10). With two or more uplinks, each gets its own routing table and source rule, so replies leave by the line they came in on (NW-09). Not yet: rules (which traffic uses which policy), sticky timeouts, IPv6.
+- **Status.** Built: one way, route costs through NetworkManager (`packages/router/src/jobs/load_balancing/`): failover by metric, per-flow sharing (weighted multipath, layer-4 hash) as an advanced switch, never per packet; its own internet check per uplink (off until turned on). It reads the health checks' results file as typed verdicts (A23, CD-07): an uplink whose bound checks all say down is put after the working ones and left out of a shared road in the next plan, which the owner applies; nothing is taken out without the owner (architecture O19, NW-10). With two or more uplinks, each gets its own routing table and source rule, so replies leave by the line they came in on (NW-09). Batch 5: traffic by its kind on one uplink is the gatekeeper's road marks plus a road rule into the uplink's own table (the page names each table); unread device lists, routes or health results are "not known", never "none" (BD-05). Not yet: sticky timeouts, IPv6 costs; taking a dead uplink out without the owner stays O19.
 
 ### health-checks
 
@@ -562,7 +562,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** none of its own; the router's offset from UTC is read with `date +%z` (A34).
 - **Impact.** High: a rule can cut off the admin's own device (the plan checks the admin's address, E-07).
 - **Security.** O-09, K-04, N-08, A-05, E-07. The page states the bypasses (MAC change, the device's own DNS, another SSID).
-- **Status.** Partly built: one way, `table inet wick_access`: block-device with each rule's days and hours (`ether saddr` with `meta day`/`meta hour`; waits for a set clock; the plan names the owner's own device). The windows are written for the clocks the kernel uses: `meta hour` is UTC and `meta day` follows the kernel's day clock, so each window is cut at every midnight of those clocks and the router's own (A34, NW-03); after a daylight-saving change the rules are an hour off until applied again, and the plan says so. Missing: sites (designed, architecture O18; needs name-lookup's dnsmasq), services (ports), pause.
+- **Status.** Partly built: one way, `table inet wick_access`: block-device with each rule's days and hours (`ether saddr` with `meta day`/`meta hour`; waits for a set clock; the plan names the owner's own device). The windows are written for the clocks the kernel uses: `meta hour` is UTC and `meta day` follows the kernel's day clock, so each window is cut at every midnight of those clocks and the router's own (A34, NW-03); after a daylight-saving change the rules are an hour off until applied again, and the plan says so. Batch 5: sites kept from one device (this job's own dnsmasq drop-in `wick-access.conf` with `nftset=` lines filling timeout sets in `wick_access`; the limits are on the page: encrypted DNS on the device, shared CDN addresses, only after a lookup), and the page says when daylight saving made the windows an hour off (the file records its offset). Missing: services (ports), pause.
 
 ### diagnostics
 
@@ -766,11 +766,11 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 15 | Rules for roads | road-rules › by-device | built (no packet marks, architecture O17) |
 | 16 | Road-map sharing | road-map › dynamic | not planned |
 | 17 | Gatekeeper | gatekeeper › zones, policy, rules | built |
-| 18 | Attack shields | gatekeeper › shields | built (invalid drop, SYN-flood limit, ICMP limits, BCP 38 for IPv4 and IPv6; logging dropped packets not built) |
+| 18 | Attack shields | gatekeeper › shields | built (invalid drop, SYN-flood limit, ICMP limits, BCP 38 for IPv4 and IPv6; logging dropped packets: gatekeeper › log) |
 | 19 | Address sharing | address-sharing › masquerade | built |
 | 20 | Door forwarding | door-forwarding › forwards | built |
 | 21 | Open-to-all host | door-forwarding › dmz | built |
-| 22 | One-to-one address | address-sharing › one-to-one | not built (later) |
+| 22 | One-to-one address | address-sharing › one-to-one | built (batch 5, wick-table way) |
 | 23 | Knock-to-open | door-forwarding › triggering | not planned |
 | 24 | Automatic door opening | door-forwarding › auto | not planned (A-07: any home device could open a door to itself unasked) |
 | 25 | VPN pass-through | address-sharing › helpers | shown: no helper is needed for IPsec or WireGuard; PPTP's is not planned |
@@ -793,7 +793,7 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 42 | Speed test | diagnostics › speed | not built (its card says why) |
 | 43 | Schedules | schedules › timetable | built |
 | 44 | Allowed hours | access-rules › block-device (each rule's days and hours) | built (windows for the kernel's clocks, A34) |
-| 45 | Website blocking | access-rules › sites; keyword and URL not planned | not built (designed, architecture O18) |
+| 45 | Website blocking | access-rules › sites; keyword and URL not planned | built for one device (batch 5, dnsmasq nftset; limits on the page) |
 | 46 | Wi-Fi off hours | schedules › wifi-off | built (drives the wireless network's on switch) |
 | 47 | Diagnostics | diagnostics › ping (with tracepath and lookup), doctor | built |
 | 48 | Live system status | system › status | built |
@@ -892,12 +892,12 @@ settings sit in Basic Settings) and Roaming does.
 | 26 | Services › Milkfish | `Milkfish.asp` | `HAVE_MILKFISH` | not planned (extra-servers) |
 | 27 | Services › Ad Blocking | `Privoxy.asp` | `HAVE_PRIVOXY` | not planned (blocklist › proxy); DNS blocking is blocklist |
 | 28 | Services › SpeedChecker | `Speedchecker.asp` | `HAVE_SPEEDCHECKER` | diagnostics › speed (a "Not here" card: a speed test is not built; the vendor service: not planned) |
-| 29 | Security › Firewall | `Firewall.asp` | always | gatekeeper › policy (SPI firewall). On the same page: ARP spoofing, invalid packets, Block WAN requests, Impede WAN DoS → gatekeeper › shields, rules. Log: not built. Country lists → blocklist › ip-sets (not built). Filters for proxy, cookies, Java, ActiveX: not planned (blind to HTTPS). Connection Warning Notifier → health-checks › notify (later) |
+| 29 | Security › Firewall | `Firewall.asp` | always | gatekeeper › policy (SPI firewall). On the same page: ARP spoofing, invalid packets, Block WAN requests, Impede WAN DoS → gatekeeper › shields, rules. Log → gatekeeper › log. Country lists → gatekeeper › ip-sets (downloaded from a source the owner names). Filters for proxy, cookies, Java, ActiveX: not planned (blind to HTTPS). Connection Warning Notifier → health-checks › notify (later) |
 | 30 | Security › VPN Passthrough | `VPN.asp` | always | address-sharing › helpers (no helper is needed for IPsec or WireGuard; PPTP's is not planned) |
-| 31 | Access Restrictions › WAN Access | `Filters.asp` | always | A place: access-rules › block-device (Access Policy and clients; each rule carries its days and hours), schedules › device-bedtime (Days and Times), blocklist › block (Website Blocking by URL, for every device). Blocked services: not built. Websites for one device → access-rules › sites (not built; designed, architecture O18). Keyword: not planned. Country → blocklist › ip-sets (not built) |
+| 31 | Access Restrictions › WAN Access | `Filters.asp` | always | A place: access-rules › block-device (Access Policy and clients; each rule carries its days and hours), schedules › device-bedtime (Days and Times), blocklist › block (Website Blocking by URL, for every device). Blocked services: not built. Websites for one device → access-rules › sites (built, batch 5). Keyword: not planned. Country → gatekeeper › ip-sets |
 | 32 | NAT / QoS › Port Forwarding | `ForwardSpec.asp` | always | door-forwarding › forwards |
 | 33 | NAT / QoS › Port Range Forwarding | `Forward.asp` | always | door-forwarding › forwards |
-| 34 | NAT / QoS › IP Forwarding | `ForwardIP.asp` | always | address-sharing › one-to-one (a "Not here" card: later) |
+| 34 | NAT / QoS › IP Forwarding | `ForwardIP.asp` | always | address-sharing › one-to-one (built, wick-table way) |
 | 35 | NAT / QoS › Port Triggering | `Triggering.asp` | always | not planned (door-forwarding › triggering) |
 | 36 | NAT / QoS › UPnP | `UPnP.asp` | always | door-forwarding › auto (its card: not planned, A-07: any home device could open a door to itself unasked) |
 | 37 | NAT / QoS › DMZ | `DMZ.asp` | always | door-forwarding › dmz |
@@ -1058,7 +1058,7 @@ install ([l-collections]); everything else is an add-on package.
 | Services › Bandwidth Monitor › Configuration | …/nlbw/config | luci-app-nlbwmon | usage › settings |
 | Services › Bandwidth Monitor › Backup | …/nlbw/backup | luci-app-nlbwmon | backup › save (usage is in the settings folder's data) |
 | Services › HTTPS DNS Proxy | …/https-dns-proxy | luci-app-https-dns-proxy | name-lookup › upstream (the DNS over TLS way; DNS over HTTPS not built) |
-| Services › Policy Routing | …/pbr | luci-app-pbr | road-rules › by-device (DNS policies not built) |
+| Services › Policy Routing | …/pbr | luci-app-pbr | road-rules › by-device; rules by port or protocol → gatekeeper › marks (DNS policies not built) |
 | Services › Watchcat | …/watchcat | luci-app-watchcat | A place: health-checks › recovery (Watchcat: recovery not built), schedules › reboot (Periodic reboot) |
 | Services › Wake on LAN | …/wol | luci-app-wol | devices › wake (a "Not here" card: later) |
 | Services › AdBlock Fast | …/adblock-fast | luci-app-adblock-fast | blocklist › lists |
@@ -1088,7 +1088,7 @@ install ([l-collections]); everything else is an add-on package.
 | Network › Wireless | …/wireless | core | A place: wireless-network (Wireless Overview), uplink › wifi (Scan and Join Network), guest-network (a second network). MAC-Filter → wireless-network › who-may-join (not offered); WLAN roaming → wireless-network › roaming (not built); WPS → not planned |
 | Network › Switch | …/switch | core (swconfig devices only) | home-network › vlans (VLAN ports on a cable port; no swconfig switch on the board) |
 | Network › Routing | …/routes | core | A place: road-map › routes (Static Routes), road-rules › by-device (IPv4 and IPv6 Rules) |
-| Network › DHCP and DNS | …/dhcp (24.10; split in 25.12, below) | core | A place: name-lookup › upstream (General Settings, Forwards, Cache), address-pool › fixed (Static Leases), address-pool (lan DHCP range). Hostnames → name-lookup's local names; DNSSEC, Filter, Limits, Log, Resolv and Hosts Files, other records (SRV, MX, CNAME, DNS-RR): not built; IP Sets → access-rules › sites (not built, O18); Relay, PXE/TFTP → not planned |
+| Network › DHCP and DNS | …/dhcp (24.10; split in 25.12, below) | core | A place: name-lookup › upstream (General Settings, Forwards, Cache), address-pool › fixed (Static Leases), address-pool (lan DHCP range). Hostnames → name-lookup's local names; DNSSEC, Filter, Limits, Log, Resolv and Hosts Files, other records (SRV, MX, CNAME, DNS-RR): not built; IP Sets → access-rules › sites (built, batch 5); Relay, PXE/TFTP → not planned |
 | Network › Diagnostics | …/diagnostics | core | diagnostics › ping (tracepath and lookup are tools on the same card); Arp-scan → not planned |
 | Network › SQM QoS | …/sqm | luci-app-sqm | traffic-shaping › line (the line's speeds and the smart queue) |
 | Network › DAWN | …/dawn | luci-app-dawn | not planned (wireless-network › roaming covers 802.11k/v) |
@@ -1096,8 +1096,8 @@ install ([l-collections]); everything else is an add-on package.
 | Network › Firewall › General Settings | …/firewall/zones | core | A place: gatekeeper › zones (zones; policy and shields on the same page), address-sharing › masquerade (Masquerading and MSS clamping). Routing/NAT Offloading: not built; conntrack helpers → address-sharing › helpers |
 | Network › Firewall › Port Forwards | …/firewall/forwards | core | door-forwarding › forwards |
 | Network › Firewall › Traffic Rules | …/firewall/rules | core | A place: gatekeeper › rules (Traffic Rules), access-rules › block-device (Time Restrictions, per device) |
-| Network › Firewall › NAT Rules | …/firewall/snats | core | address-sharing › snat (its card: not offered; sharing the uplink's address is the one rule) |
-| Network › Firewall › IP Sets | …/firewall/ipsets | core | gatekeeper › ip-sets (its card: not offered) |
+| Network › Firewall › NAT Rules | …/firewall/snats | core | address-sharing › snat (rewriting rules, wick-table way) |
+| Network › Firewall › IP Sets | …/firewall/ipsets | core | gatekeeper › ip-sets (address lists, typed or downloaded) |
 | Network › Firewall › BCP38 | …/firewall/bcp38 | luci-app-bcp38 | gatekeeper › shields (BCP 38 for home and guest, IPv4 and IPv6) |
 | Network › Firewall › Custom Rules | …/firewall/custom | core | not planned (raw rule text, P-03) |
 | Network › Usteer | …/usteer | luci-app-usteer | wireless-network › roaming (not built; usteer itself not planned) |
@@ -1106,7 +1106,7 @@ install ([l-collections]); everything else is an add-on package.
 | Network › MultiWAN Manager › Interface | …/mwan3/interface | luci-app-mwan3 | A place: load-balancing › uplinks (Interfaces), health-checks › checks (Tracking) |
 | Network › MultiWAN Manager › Member | …/mwan3/member | luci-app-mwan3 | load-balancing › uplinks |
 | Network › MultiWAN Manager › Policy | …/mwan3/policy | luci-app-mwan3 | load-balancing › policy |
-| Network › MultiWAN Manager › Rule | …/mwan3/rule | luci-app-mwan3 | load-balancing › rules (how traffic is spread; rules per kind of traffic not built) |
+| Network › MultiWAN Manager › Rule | …/mwan3/rule | luci-app-mwan3 | load-balancing › rules (how traffic is spread; per kind of traffic: gatekeeper › marks plus a road rule into the uplink's table) |
 | Network › MultiWAN Manager › Notify | …/mwan3/notify | luci-app-mwan3 | health-checks › notify (later; no user scripts) |
 | Network › EoIP tunnel | …/eoip | luci-app-eoip | not planned (tunnel › other) |
 | Network › QoS | …/qos | luci-app-qos | traffic-shaping › priorities (a "Not here" card: not built) |
@@ -1303,6 +1303,19 @@ on the board):
 | 52 | NPTv6, NAT66 | missing | designed only | ipv6 › nptv6 (RFC 6296 Experimental; conflicts with the ULA boundary) |
 | 53 | 6in4, 6rd | missing | designed only | ipv6 › tunnels (protocol 41 cannot cross the board's double NAT; NM has no 6rd) |
 
+Batch 5, firewall builder (`dev/parity-4`; our count, not a judge's; nothing run on the board):
+#33 forward rules by host, port and protocol missing → built; #35 logging of drops missing →
+built (rate-limited, the page reads the journal); #36 IP sets and country blocking designed only →
+built (address lists typed, or downloaded from an HTTPS source the owner names, checked line by
+line); #38 anti-spoofing → built for every inside zone, the owner's own zones too; #44 1:1 NAT and
+SNAT designed only → built (wick-table way); #55 VPN client with policy routing and kill switch
+partial → built on wick's side (road marks, a road rule with else block, and the gatekeeper's
+"only wg0" drop; the WireGuard client itself is the tunnel job's); #77 routing by port or protocol
+designed only → built (O17); #78 multi-WAN failover stays partial: everything up to the owner's
+decision O19 (a dead upstream taken out without the owner) is there; #108 per-device internet
+hours → built (the DST drift is now said and its plan ready); #109 per-device website blocking
+designed only → built (O18, with its limits on the page).
+
 The judge's ten gaps an expert would miss most
 ([Top 10 gaps](judging/round2-networking.md#top-10-gaps-an-expert-would-miss-most)), each with
 what round 2 changed:
@@ -1310,11 +1323,11 @@ what round 2 changed:
 1. **A second network and Wi-Fi name for guests.** Unchanged in round 2: the guest wall exists, the bridge, pool and name do not. Batch 5: the home network page makes the guest network (`guest 10.78.0.1/24`: bridge `br-guest` in shared mode, with its own pool); the Wi-Fi name is the wireless page's.
 2. **Uplink types: PPPoE, MTU, MAC clone, a provider's VLAN.** Unchanged.
 3. **IPv6 from the provider (prefix delegation, DHCPv6, pinholes).** Not built. The judge's "do NW-05 first" is done: the gatekeeper now guards IPv6 (NW-05), and public IPv6 at home is refused until its table runs (WB2-01).
-4. **VLANs on the home side (802.1Q).** Unchanged in round 2. Batch 5: built (home network › vlans); the gatekeeper's zone per network is the firewall builder's.
-5. **Forward rules by host and port, with drop logging.** Unchanged.
+4. **VLANs on the home side (802.1Q).** Unchanged in round 2. Batch 5: built (home network › vlans); each network's bridge is zoned by name in the gatekeeper (Other zones).
+5. **Forward rules by host and port, with drop logging.** Built in batch 5 (gatekeeper › rules and › log).
 6. **DNSSEC, forced DNS, DNS over HTTPS; DNS over TLS usable on the board.** Partly: DNS over TLS no longer depends on DNS to set the clock (NW-14); it still cannot be chosen while the plain way runs (A31, O6); the rest is not built.
 7. **WireGuard that reaches home, with a pre-shared key and a phone config.** Partly: the page and the plan now say why home devices are out of reach while NetworkManager's shared table refuses them (NW-01); the key and the config are not built.
-8. **Routing by port or protocol, and a table per uplink.** Partly: each uplink has its own table and source rule (NW-09); packet marks are designed only (O17).
+8. **Routing by port or protocol, and a table per uplink.** Partly: each uplink has its own table and source rule (NW-09); packet marks are built in batch 5 (gatekeeper › marks, road rules `mark road N`, O17).
 9. **History and logs off the box (monthly traffic, connection list, remote syslog).** Unchanged.
 10. **Wi-Fi depth: transmit power, 802.11k/v, site survey.** Unchanged (radar channels improved, NW-07, which is not on this list).
 

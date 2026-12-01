@@ -74,26 +74,44 @@ address escapes its rule, and times follow the router's clock and time zone.
   `ip -j neigh` (which devices are online now), and `ss` (who is
   talking to an admin door, so the plan can name your own device).
 - Writes: `/etc/wick/nftables/wick_access.check` and
-  `/etc/wick/nftables/wick_access.nft`.
-- Cannot: block websites for one device (below), block by port or service
-  yet, or block by words inside pages (not planned: HTTPS hides them).
-- **Websites for one device** are not built. What is possible: dnsmasq
-  (2.87 or later, the board has 2.90 when built with it) can put the
-  addresses a listed site answers with into an nftables set (`nftset=`), in
-  this job's table, and a rule drops that device's traffic to them. What it
-  cannot do: a device using its own encrypted DNS never asks the router, so
-  nothing is learned; big hosting and CDN addresses carry many sites, so
-  others are caught too; and a site's addresses are known only once someone
-  looks it up. The design is architecture O18. The Blocklist blocks a site
-  for every device today.
+  `/etc/wick/nftables/wick_access.nft`; with sites, its own dnsmasq drop-in
+  `/etc/NetworkManager/dnsmasq-shared.d/wick-access.conf`. Also reads, for
+  that: the home profile (`nmcli`), `ip -j addr`, `iw dev`, wick's dnsmasq
+  drop-in, and the drop-in itself.
+- Needs, for sites: the home network in NetworkManager's shared mode (its
+  dnsmasq reads the drop-in), and dnsmasq built with nftset (the board's
+  2.90 says `nftset` in `dnsmasq --version`).
+- Cannot: block by port or service yet, or block by words inside pages (not
+  planned: HTTPS hides them).
+- **Sites for one device** (architecture O18). The home network's dnsmasq
+  puts the addresses a listed site answers with (for that name and every
+  name under it) into two sets in this job's table, one per family, and a
+  rule rejects that device's traffic to them. What it cannot do: a device
+  using its own encrypted DNS (DNS over HTTPS in a browser, a VPN) never
+  asks the router, so nothing is learned; big hosting and CDN addresses
+  carry many sites, so others are caught too for that device; a site is
+  caught only after it is looked up through the router, so an address the
+  device learned earlier, or before the rules were loaded again (which
+  empties the sets), works until its next lookup. The Blocklist blocks a
+  name for every device.
 
 ## What this page shows
 
 - **Devices off the internet**: each rule, its device, its window, and
   whether the device is online now (and at which address).
 - The router's clock: its time zone, and whether it is set.
+- **Sites kept from one device**, each with its device.
 - **The rules' table**: loaded or not, changed by hand or not, loaded at
   boot or not.
+- **An hour off**: after a daylight-saving change, the offset the windows
+  were written for and the one now (the file records it), with the plan
+  that puts them right ready.
+
+Nothing is concluded from what could not be read (round-2 board run,
+BD-05): an unread neighbour table says "not known", never "not heard from
+lately"; unread rules say the table's state is not known; an unread clock
+refuses time windows; an unread socket list makes the plan say it cannot
+tell whether a rule names your own device.
 - **What a rule cannot stop**: a new hardware address, mobile data, a
   device's own encrypted DNS, keywords inside pages.
 
@@ -120,9 +138,25 @@ with one name. The device's hardware address is on the Devices page.
 Expert: `ether saddr` with `meta day` and `meta hour`, then
 `reject with icmpx admin-prohibited`.
 
+### Sites kept from one device
+
+One line per device: a short name, its hardware (MAC) address, then 1 to
+32 sites: `homework 02:00:00:00:00:0e example.com video.example`. A site
+covers every name under it. Names are checked (letters, digits, `-`, at
+least two labels; no top-level domain alone). At most 32 lines. Expert:
+dnsmasq `nftset=/<site>/.../4#inet#wick_access#site_<name>_v4,6#inet#wick_access#site_<name>_v6`,
+then `ether saddr <MAC> ip daddr @site_<name>_v4 reject with icmpx
+admin-prohibited` (and IPv6).
+
 ### Most rules
 
 How many rules the list may hold. Unit: rules. Default 64, from 1 to 1024.
+
+### How long a site's address is kept
+
+After a lookup, a site's address stays in the device's set this long, then
+is forgotten until the next lookup. Unit: seconds. Default 86400 (a day),
+from 600 to 604800. Expert: the sets' `flags timeout; timeout <n>s`.
 
 ## Exactly what Apply does on the board
 
@@ -141,8 +175,19 @@ chain forward {
 }
 ```
 
+With a time window, the file's first line inside the table says the offset
+it was written for (`# windows for offset +0100`).
+
+3. With sites, when the drop-in changes: write
+   `/etc/NetworkManager/dnsmasq-shared.d/wick-access.conf` and bring the
+   home profile up again, then restart hostapd for its access points (high
+   impact: every device drops for a few seconds). The table is loaded first,
+   so the sets exist before dnsmasq fills them. Undo puts the old drop-in
+   back and restarts the home network again.
+
 Undo loads the old file again, or removes the table if there was none. With
-no rules, the table and its file are removed; undo loads it back.
+no rules and no sites, the table and its file are removed (and the drop-in,
+with a restart); undo loads it back.
 
 What you notice: a device in a rule loses the internet at once during its
 window. The plan says which time zone the times follow (and, outside UTC,
@@ -170,3 +215,6 @@ the device you are using right now.
   https://elixir.bootlin.com/linux/v6.8/source/net/netfilter/nft_meta.c
 - OpenWrt firewall4, Time Restrictions on traffic rules:
   https://openwrt.org/docs/guide-user/firewall/firewall_configuration
+- dnsmasq(8), 2.90, `--nftset` (the addresses answered for a domain go into
+  a set; `4#` and `6#` choose the family): https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html
+- nft(8), sets with `flags timeout` and a default `timeout`.

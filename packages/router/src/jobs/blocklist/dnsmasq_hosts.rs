@@ -243,12 +243,16 @@ impl Way<Blocklist> for DnsmasqHosts {
             ..Seen::default()
         };
         let mut facts = Facts { home, ..Facts::default() };
+        seen.files_read = true;
         match answers.get(&Look::file(HOSTS_FILE)) {
             Some(Answer::Text(text)) => {
                 facts.live = Some(fingerprint(text));
                 seen.blocking = Some(text.lines().filter(|l| l.starts_with("0.0.0.0 ")).map(|l| l.split_whitespace().count() - 1).sum());
             }
-            Some(Answer::Failed(why)) => seen.notes.push(format!("{HOSTS_FILE} could not be read: {why}")),
+            Some(Answer::Failed(why)) => {
+                seen.files_read = false;
+                seen.notes.push(format!("{HOSTS_FILE} could not be read: {why}"));
+            }
             _ => {}
         }
         match answers.get(&Look::file(WILDCARD_FILE)) {
@@ -258,7 +262,10 @@ impl Way<Blocklist> for DnsmasqHosts {
                     text.lines().filter_map(|l| l.strip_prefix("local=/")).map(|l| l.split('/').filter(|n| !n.is_empty()).count()).sum();
                 seen.blocking = Some(seen.blocking.unwrap_or(0) + below);
             }
-            Some(Answer::Failed(why)) => seen.notes.push(format!("{WILDCARD_FILE} could not be read: {why}")),
+            Some(Answer::Failed(why)) => {
+                seen.files_read = false;
+                seen.notes.push(format!("{WILDCARD_FILE} could not be read: {why}"));
+            }
             _ => {}
         }
         if let Some(text) = answers.text(&Look::file(RESOLVED_FILE)) {
@@ -274,6 +281,7 @@ impl Way<Blocklist> for DnsmasqHosts {
                 Some(Answer::Text(text)) => Some(read_list(text)),
                 Some(Answer::Failed(why)) => {
                     seen.notes.push(format!("The download of {} could not be read: {why}", list.title));
+                    seen.unreadable.push(list.id);
                     None
                 }
                 _ => None,
@@ -313,6 +321,17 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
         let mut problems: Vec<Problem> = facts.home.problem().map(Problem::general).into_iter().collect();
+        // Never a plan from files that could not be read (round-2 board,
+        // BD-05): what is blocked now, or what a download holds, is not known.
+        if !seen.files_read {
+            problems.push(Problem::general("The blocklist's own files could not be read, so what is blocked now is not known and a change could not be compared. Nothing can be planned until they can."));
+        }
+        for list in CATALOGUE.iter().filter(|l| !new.fetch_now && new.chose(l) && seen.unreadable.contains(&l.id)) {
+            problems.push(Problem::about(
+                list.key,
+                format!("The download of {} could not be read, so what it holds is not known.", list.title),
+            ));
+        }
         if new.fetch_now || waiting(new, seen) {
             return problems;
         }
@@ -517,6 +536,24 @@ mod tests {
     use crate::machine::Machine;
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
+
+    #[test]
+    fn an_unreadable_blocklist_file_is_not_known_never_off_and_nothing_is_planned() {
+        let board = |way: &WayAbout, look: &Look| {
+            if look == &Look::file(HOSTS_FILE) {
+                return Answer::Failed("Permission denied".into());
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board });
+        concept.look(&mut { board });
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("not known: the blocklist's files could not be read") && !page.contains("off: no list is in use"), "{page}");
+        let proposal = concept.propose(&[("block".to_string(), "ads.example.com".to_string())]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("what is blocked now is not known")), "{:?}", proposal.problems());
+    }
 
     /// A small list in StevenBlack's shape (synthetic: the board has not
     /// fetched one). It holds a name the router needs.

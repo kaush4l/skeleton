@@ -92,6 +92,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `systemctl-activestate-inactive.txt` | `systemctl show -p ActiveState --value` for a unit that is not running (software's background upgrade and list check) |
 | `stat-apt-lists.txt` | `stat --format=%Y /var/lib/apt/lists` (software): when the package lists last changed |
 | `journalctl-json.txt` | `journalctl -o json --no-pager -n 200` (system): eight system-log entries in systemd 255's JSON form (reading the system journal needs root or the `adm` group); one carries a forged second line and a terminal escape, one a message that is not UTF-8 (a byte array), one no message |
+| `journalctl-kernel-drops.txt` | `journalctl -k -o json --no-pager -n 200` (gatekeeper, logged drops): three lines wick's `log prefix "wick-drop ..."` rules would write, in the kernel's nf_log form (Linux 6.8), and one kernel line that is not wick's; the gatekeeper has never run on the board |
 | `timedatectl-list-timezones.txt` | `timedatectl list-timezones` (system): a short excerpt (the real list has about 600 names) |
 | `date-weekday-time.txt` | `date "+%u %H:%M"` (schedules): the local weekday and time at the recording, Tuesday 00:35 UTC |
 | `ping-uplink-router.txt` | `ping -n -c 1 -w 4 -- 192.168.8.1` (health checks): one reply from the uplink's next router, in iputils' form (a ping from the board was not recorded) |

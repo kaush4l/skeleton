@@ -9,13 +9,23 @@
 //! device can still reach the router itself and the other devices at home
 //! (the printer still prints).
 //!
+//! **Sites kept from one device** (architecture O18): a line names a
+//! device and some sites (`homework 02:00:00:00:00:0e example.com`). This
+//! job writes its own drop-in for the home network's dnsmasq (2.90 on the
+//! board, built with nftset), `nftset=/example.com/4#inet#wick_access#...`:
+//! whenever any device looks up that site (or a name under it), dnsmasq
+//! puts the answer's addresses into a set in this job's table, and a rule
+//! turns that device's traffic to the set away. Each address stays in the
+//! set for a day unless changed (a parameter).
+//!
 //! Honest limits, also on the page: a device that changes its hardware
 //! address (phones' "private address", or a new one by hand) escapes its
-//! rule; so does one on mobile data or another network. Blocking websites
-//! for one device is not built: it would need name lookup's dnsmasq to put
-//! a site's addresses into a set in this job's table (architecture O18),
-//! and even then the device's own encrypted DNS gets around it and shared
-//! addresses catch other sites. The page says so.
+//! rule; so does one on mobile data or another network. A site is caught
+//! only after a lookup through the router's dnsmasq: a device using its own
+//! encrypted DNS (DNS over HTTPS in a browser) is never seen, an address
+//! learned before the rule (or before a reload, which empties the sets)
+//! works until looked up again, and a shared address (a big hosting or CDN
+//! address) blocks every site on it for that device.
 //!
 //! This file is the **job**: settings, form, checks and page. One way does
 //! it, [`nftables`]: its own table `table inet wick_access`, enforced by the
@@ -35,9 +45,11 @@
 //! clock and each piece names the kernel's days
 //! ([`crate::clock::week_spans`]): "Monday to Friday, 21:00-07:00" in New
 //! York becomes UTC's Tuesday to Saturday. The offset comes from
-//! `date +%z`; a time window needs it unless the router keeps UTC. After a
-//! daylight-saving change the offset is stale until the rules are applied
-//! again (the plan says so).
+//! `date +%z`; a time window needs it unless the router keeps UTC. The file
+//! records the offset it was written for; after a daylight-saving change
+//! the page says the windows are an hour off and the plan to put them right
+//! is ready (the kernel has no local-time clock: only loading the rules
+//! again moves them, and that stays the owner's Apply).
 
 pub mod nftables;
 
@@ -46,7 +58,7 @@ use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parame
 
 use crate::clock::{week_spans, DaySpan, Days, TimeOfDay, UtcOffset, MINUTES_PER_DAY};
 use crate::firewall::Label;
-use crate::net::Mac;
+use crate::net::{DomainName, Mac};
 use crate::programs::nft::Ruleset;
 use crate::programs::timedatectl::Clock;
 
@@ -55,7 +67,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Access rules",
     expert: "Per-device internet access by MAC address, with time windows (nftables meta day / meta hour)",
     summary: "Which devices may use the internet, and when.",
-    parameters: &[MOST_RULES],
+    parameters: &[MOST_RULES, SITE_SECONDS],
     guide: include_str!("../../../../../docs/manual/access-rules.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
@@ -74,6 +86,20 @@ pub const MOST_RULES: Parameter = Parameter {
     max: 1_024,
 };
 
+pub const SITE_SECONDS: Parameter = Parameter {
+    key: "site_address_seconds",
+    label: "How long a site's address is kept",
+    help: "After a site is looked up, its addresses stay in the device's blocked set this long, then are forgotten until the next lookup.",
+    unit: "seconds",
+    default: 86_400,
+    min: 600,
+    max: 604_800,
+};
+
+/// The most lines of sites, and the most sites on one line.
+const MOST_SITE_LINES: usize = 32;
+const MOST_SITES_PER_LINE: usize = 32;
+
 pub struct AccessRules;
 
 /// What the owner wants. Stored as `access-rules.json`.
@@ -83,6 +109,65 @@ pub struct Settings {
     pub rules: Vec<Rule>,
     #[serde(default)]
     pub tuning: Tuning,
+    /// Sites kept from one device each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<Sites>,
+}
+
+/// Sites one device may not reach: `homework 02:00:00:00:00:0e example.com video.example`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Sites {
+    pub name: Label,
+    pub device: Mac,
+    pub sites: Vec<DomainName>,
+}
+
+impl Sites {
+    pub fn line(&self) -> String {
+        let sites: Vec<&str> = self.sites.iter().map(DomainName::as_str).collect();
+        format!("{} {} {}", self.name, self.device, sites.join(" "))
+    }
+
+    /// The nftables set of one family (`site_homework_v4`): dashes become
+    /// underscores, and the check keeps two lines from meeting.
+    pub fn set(&self, ipv6: bool) -> String {
+        format!("site_{}_{}", self.name.as_str().replace('-', "_"), if ipv6 { "v6" } else { "v4" })
+    }
+}
+
+/// Kept in the settings file as written, read back through [`parse_sites`].
+impl TryFrom<String> for Sites {
+    type Error = String;
+    fn try_from(line: String) -> Result<Sites, String> {
+        parse_sites(&line)
+    }
+}
+
+impl From<Sites> for String {
+    fn from(sites: Sites) -> String {
+        sites.line()
+    }
+}
+
+/// Read `homework 02:00:00:00:00:0e example.com video.example`.
+pub fn parse_sites(line: &str) -> Result<Sites, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let [name, device, sites @ ..] = words.as_slice() else {
+        return Err("write a name, the device's MAC address, then sites: homework 02:00:00:00:00:0e example.com".into());
+    };
+    if sites.is_empty() || sites.len() > MOST_SITES_PER_LINE {
+        return Err(format!("write 1 to {MOST_SITES_PER_LINE} sites after the device."));
+    }
+    let mut list = Vec::new();
+    for site in sites {
+        let site = DomainName::parse(site)?;
+        if site.labels() < 2 {
+            return Err(format!("{site} is a whole top-level domain or a single name; write a site, like example.com."));
+        }
+        list.push(site);
+    }
+    Ok(Sites { name: Label::parse(name)?, device: Mac::parse(device)?, sites: list })
 }
 
 /// One device off the internet, always or in a time window.
@@ -174,6 +259,12 @@ pub struct Seen {
     pub online: Vec<(String, String)>,
     /// Hardware addresses of devices talking to an admin door right now.
     pub admins: Vec<String>,
+    /// The neighbour table and the socket list could be read: only then do
+    /// "not heard from" and "not your device" mean anything (BD-05).
+    pub neighbours_read: bool,
+    pub sockets_read: bool,
+    /// The offset from UTC the loaded rules' file was written for.
+    pub written_for: Option<UtcOffset>,
     pub ruleset: Option<Ruleset>,
     pub running: bool,
     pub drift: Option<String>,
@@ -206,6 +297,17 @@ impl Job for AccessRules {
             lines.join("\n"),
         )
         .rows(&["name", "hardware address (MAC)", "always, or days", "time span (21:00-07:00)"])];
+        fields.push(
+            Field::new(
+                "sites",
+                "Sites kept from one device",
+                "per-device domain blocking: dnsmasq nftset fills a set, forward rejects the device to it",
+                "One line per device: a name, its hardware (MAC) address, then sites (example.com covers every name under it). Caught once the device looks the site up through the router.",
+                FieldKind::Lines { example: "homework 02:00:00:00:00:0e example.com".into(), max_lines: MOST_SITE_LINES },
+                s.sites.iter().map(Sites::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "hardware address (MAC)", "sites (example.com ...)"]),
+        );
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
     }
@@ -214,6 +316,11 @@ impl Job for AccessRules {
         let mut problems = Vec::new();
         match changes.lines("rules", parse_rule) {
             Some(Ok(list)) => s.rules = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
+        match changes.lines("sites", parse_sites) {
+            Some(Ok(list)) => s.sites = list,
             Some(Err(bad)) => problems.extend(bad),
             None => {}
         }
@@ -236,7 +343,21 @@ impl Job for AccessRules {
                 }
             }
         }
+        for (index, line) in s.sites.iter().enumerate() {
+            let set = line.set(false);
+            if s.sites[..index].iter().any(|other| other.set(false) == set) || s.rules.iter().any(|r| r.name == line.name) {
+                problems.push(Problem::about(
+                    "sites",
+                    format!("{}: another line has this name (or one that differs only by - and _).", line.line()),
+                ));
+            }
+        }
         let timed = s.rules.iter().any(|r| r.window.is_some());
+        if timed && seen.clock.is_none() {
+            problems.push(Problem::general(
+                "The router's clock could not be read (timedatectl), so time windows cannot be put on the right days. Nothing with a time window can be planned until it can (the reason is on the page).",
+            ));
+        }
         if timed && seen.clock.is_some() && clocks(seen).is_none() {
             problems.push(Problem::general(
                 "The router's offset from UTC (date +%z) could not be read, so time windows cannot be put on the right days (the kernel judges the day in UTC). Try again; the System page shows the time zone.",
@@ -298,6 +419,9 @@ pub fn notices(s: &Settings, seen: &Seen) -> Vec<String> {
         )),
         _ => said.push("The router's time zone could not be read; times are written as on a router that keeps UTC.".into()),
     }
+    if !seen.sockets_read && !s.rules.is_empty() {
+        said.push("Who is talking to this page could not be read (ss), so whether a rule names your own device is not known.".into());
+    }
     for rule in s.rules.iter().filter(|r| seen.admins.contains(&r.device.to_string())) {
         said.push(format!(
             "{} is the device talking to this page right now (rule \"{}\"). Rules never block the router itself, so it keeps reaching this page; only the internet is cut.",
@@ -318,7 +442,11 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             .map(|r| {
                 let mac = r.device.to_string();
                 let online: Vec<&str> = seen.online.iter().filter(|(m, _)| *m == mac).map(|(_, a)| a.as_str()).collect();
-                let now = if online.is_empty() { "not heard from lately".to_string() } else { format!("online at {}", online.join(", ")) };
+                let now = match (seen.neighbours_read, online.is_empty()) {
+                    (false, _) => "not known (the neighbour table could not be read)".to_string(),
+                    (true, true) => "not heard from lately".to_string(),
+                    (true, false) => format!("online at {}", online.join(", ")),
+                };
                 let when = match &r.window {
                     None => "always".to_string(),
                     Some(w) => format!("{} {}-{}", w.days, w.from, w.until),
@@ -346,8 +474,20 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     rules.push(Node::muted(
         "A rule never blocks the router itself or the devices on the same home network: only traffic going out through the router.",
     ));
+    if let (Some(written), Some(now)) = (seen.written_for, clocks(seen).map(|c| c.local)) {
+        if written != now && s.rules.iter().any(|r| r.window.is_some()) {
+            rules.push(Node::row(vec![
+                Node::badge("an hour off", Status::Warning),
+                Node::body(format!("The windows were written for {written}; the router's clock is {now} now (daylight saving), so they start and end at the wrong time until applied again. The plan below puts them right.")),
+            ]));
+        }
+    }
     let mut table = vec![Node::heading("The rules' table")];
-    let (word, status) = if seen.running { ("loaded", Status::Ok) } else { ("not loaded", Status::Neutral) };
+    let (word, status) = match (seen.ruleset.is_some(), seen.running) {
+        (false, _) => ("not known (the running rules could not be read)", Status::Neutral),
+        (true, true) => ("loaded", Status::Ok),
+        (true, false) => ("not loaded", Status::Neutral),
+    };
     table.push(Node::row(vec![Node::badge(word, status), Node::muted("table inet wick_access")]));
     if let Some(drift) = &seen.drift {
         table.push(Node::row(vec![Node::badge("changed by hand", Status::Warning), Node::body(drift.clone())]));
@@ -363,12 +503,25 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::heading("What a rule cannot stop"),
         Node::body("A device that changes its hardware address (a phone's \"private address\" for this Wi-Fi, or one set by hand) is a new device to the router."),
         Node::body("A device on mobile data or another network is not passing through this router at all."),
-        Node::anchor("sites"),
-        Node::body("Blocking websites for one device is not built. What is possible, and planned (architecture O18): name lookup's dnsmasq (2.87 or later) puts the addresses a listed site answers with into a set in this job's table (nftset), and this job drops that device's traffic to them. What it cannot do: it misses a device that uses its own encrypted DNS, it catches other sites that share the same address (big hosting and CDN addresses), and until a site is looked up its addresses are unknown. The Blocklist blocks a site for every device today."),
+        Node::body("Sites kept from one device are caught by name, through the home network's dnsmasq: it puts the addresses a listed site answers with into that device's set as they are looked up. So a device that uses its own encrypted DNS (DNS over HTTPS in a browser, or a VPN) is never seen; an address the device learned before the rule, or before the rules were loaded again (which empties the sets), works until it looks the site up again; and an address that a big hosting or CDN company shares between many sites blocks all of them for that device."),
         Node::link("Blocklist (a site for every device)", Action::open("blocklist")),
         Node::body("Blocking by keyword or web address inside pages: not planned; encryption (HTTPS) hides them."),
     ];
-    Node::column(vec![Node::card(rules), Node::card(table), Node::card(limits)])
+    Node::column(vec![Node::card(rules), sites_card(s), Node::card(table), Node::card(limits)])
+}
+
+/// The sites kept from each device (the `sites` place).
+fn sites_card(s: &Settings) -> Node<Action> {
+    let mut card = vec![Node::anchor("sites"), Node::heading("Sites kept from one device")];
+    if s.sites.is_empty() {
+        card.push(Node::muted("None."));
+    }
+    for line in &s.sites {
+        let sites: Vec<&str> = line.sites.iter().map(DomainName::as_str).collect();
+        card.push(Node::body(format!("{} ({}): {}, and every name under them.", line.name, line.device, sites.join(", "))));
+    }
+    card.push(Node::muted("Caught once the device looks the site up through the router (see \"What a rule cannot stop\")."));
+    Node::card(card)
 }
 
 /// The concept: this job with its ways.
@@ -467,6 +620,31 @@ mod tests {
         let s = Settings { rules: vec![rule("phone 02:00:00:00:00:0d always")], ..Settings::default() };
         let seen = Seen { admins: vec!["02:00:00:00:00:0d".into()], ..Seen::default() };
         assert!(notices(&s, &seen).iter().any(|n| n.contains("talking to this page right now")));
+    }
+
+    #[test]
+    fn a_sites_line_reads_back_and_bad_ones_say_why() {
+        let line = "homework 02:00:00:00:00:0e example.com video.example";
+        assert_eq!(parse_sites(line).map(|l| l.line()), Ok(line.to_string()));
+        assert_eq!(parse_sites(line).map(|l| l.set(true)), Ok("site_homework_v6".to_string()));
+        assert!(parse_sites("x 02:00:00:00:00:0e com").is_err_and(|e| e.contains("top-level")));
+        assert!(parse_sites("x 02:00:00:00:00:0e").is_err());
+        assert!(parse_sites("x 02:00:00:00:00:0e exa/mple.com").is_err());
+    }
+
+    #[test]
+    fn an_unread_clock_refuses_time_windows_and_unread_lists_say_not_known() {
+        let s = Settings { rules: vec![rule("x 02:00:00:00:00:0e mon 10:00-11:00")], ..Settings::default() };
+        assert!(AccessRules.check(&s, &Seen::default()).iter().any(|p| p.says.contains("clock could not be read")));
+        let always = Settings { rules: vec![rule("x 02:00:00:00:00:0e always")], ..Settings::default() };
+        assert!(AccessRules.check(&always, &Seen::default()).is_empty());
+        let text = page(&always, &Seen::default()).labels().join("\n");
+        assert!(
+            text.contains("not known (the neighbour table could not be read)") && text.contains("not known (the running rules"),
+            "{text}"
+        );
+        assert!(!text.contains("not heard from lately"));
+        assert!(notices(&always, &Seen::default()).iter().any(|n| n.contains("whether a rule names your own device is not known")));
     }
 
     #[test]

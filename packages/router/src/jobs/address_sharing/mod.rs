@@ -19,20 +19,35 @@
 //!   networks chosen here through whichever connection the road to the
 //!   internet leaves by, and can fix the packet size (MSS clamping).
 //!
+//! Two more rewriting rules, for owners with more than one outside address
+//! (wick-table way only):
+//!
+//! - **rewriting rules** (SNAT): traffic from a network leaves with an
+//!   outside address the owner names, instead of the uplink's own;
+//! - **one-to-one addresses** (1:1 NAT, DD-WRT's "IP Forwarding"): a whole
+//!   outside address belongs to one home device, both ways. Every door of
+//!   that device is then open to the internet on that address (the
+//!   gatekeeper lets through what is rewritten to a home device), so the
+//!   page and the plan say so.
+//!
 //! Expert terms: source NAT with port translation (NAPT, RFC 3022), the
 //! `masquerade` target (the outgoing interface's current address, so a
-//! changing uplink address is fine); NAT behaviour for UDP and TCP (RFC 4787,
-//! RFC 5382: how long the router remembers a conversation); TCP MSS
-//! clamping to the route's MTU (B-07). IPv6 is never shared this way: every
-//! IPv6 device has its own address.
+//! changing uplink address is fine); static SNAT and bidirectional 1:1 NAT
+//! (RFC 2663, section 4.1.1, "static address assignment"); NAT behaviour
+//! for UDP and TCP (RFC 4787, RFC 5382: how long the router remembers a
+//! conversation); TCP MSS clamping to the route's MTU (B-07). IPv6 is never
+//! shared this way: every IPv6 device has its own address.
 
 pub mod nm_shared;
 pub mod wick_table;
 
+use std::net::Ipv4Addr;
+
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Answer, Answers, Changes, ColumnName, Field, FieldKind, Job, Look, Node, Problem, Status};
 
-use crate::firewall::{ipv4_networks, names_text, parse_names};
+use crate::address_plan::Prefix;
+use crate::firewall::{ipv4_networks, names_text, parse_names, Label};
 use crate::net::Cidr;
 use crate::net::IfName;
 use crate::programs::ip;
@@ -69,6 +84,10 @@ pub const UDP_STREAM_FILE: &str = "/proc/sys/net/netfilter/nf_conntrack_udp_time
 /// The longest list of network names the form takes.
 const NAMES_TEXT_MOST: usize = 256;
 
+/// The most rewriting rules, and the most one-to-one addresses, the form
+/// takes (each list).
+const MOST_REWRITES: usize = 32;
+
 pub struct AddressSharing;
 
 /// What the owner wants. Stored as `address-sharing.json`.
@@ -81,6 +100,108 @@ pub struct Settings {
     pub networks: Vec<IfName>,
     /// Fix the packet size for connections through the uplink.
     pub fix_packet_size: bool,
+    /// Rewriting rules (SNAT): a network's traffic leaves with this address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snat: Vec<Rewrite>,
+    /// One-to-one addresses (1:1 NAT): an outside address for one device.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub one_to_one: Vec<OneToOne>,
+}
+
+/// One rewriting rule: `office 10.77.0.0/24 203.0.113.7`, or with
+/// `via end0` to apply only through that uplink.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Rewrite {
+    pub name: Label,
+    /// The home network (or one device, `/32`) whose traffic is rewritten.
+    pub from: Prefix,
+    /// The outside address it leaves with.
+    pub to: Ipv4Addr,
+    /// Only through this uplink; every uplink when `None`.
+    pub via: Option<IfName>,
+}
+
+/// Kept in the settings file as written, read back through [`parse_rewrite`].
+impl TryFrom<String> for Rewrite {
+    type Error = String;
+    fn try_from(line: String) -> Result<Rewrite, String> {
+        parse_rewrite(&line)
+    }
+}
+
+impl From<Rewrite> for String {
+    fn from(value: Rewrite) -> String {
+        value.line()
+    }
+}
+
+impl Rewrite {
+    pub fn line(&self) -> String {
+        match &self.via {
+            Some(via) => format!("{} {} {} via {via}", self.name, self.from, self.to),
+            None => format!("{} {} {}", self.name, self.from, self.to),
+        }
+    }
+}
+
+/// One one-to-one address: `nas 10.77.0.40 203.0.113.8`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OneToOne {
+    pub name: Label,
+    /// The home device (its fixed address).
+    pub inside: Ipv4Addr,
+    /// The outside address that is all its own.
+    pub outside: Ipv4Addr,
+}
+
+/// Kept in the settings file as written, read back through [`parse_one_to_one`].
+impl TryFrom<String> for OneToOne {
+    type Error = String;
+    fn try_from(line: String) -> Result<OneToOne, String> {
+        parse_one_to_one(&line)
+    }
+}
+
+impl From<OneToOne> for String {
+    fn from(value: OneToOne) -> String {
+        value.line()
+    }
+}
+
+impl OneToOne {
+    pub fn line(&self) -> String {
+        format!("{} {} {}", self.name, self.inside, self.outside)
+    }
+}
+
+/// Read `office 10.77.0.0/24 203.0.113.7 [via end0]`.
+pub fn parse_rewrite(line: &str) -> Result<Rewrite, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let (name, from, to, via) = match words.as_slice() {
+        [name, from, to] => (name, from, to, None),
+        [name, from, to, "via", via] => (name, from, to, Some(IfName::parse(via)?)),
+        _ => return Err("write a name, the home network, then the outside address, like: office 10.77.0.0/24 203.0.113.7 (and \"via end0\" for one uplink only)".into()),
+    };
+    let from = Prefix::parse(from)?;
+    if from.is_ipv6() || !from.is_network() {
+        return Err(format!("{from}: write an IPv4 network with no host bits, like {}.", from.network()));
+    }
+    Ok(Rewrite { name: Label::parse(name)?, from, to: ipv4(to)?, via })
+}
+
+/// Read `nas 10.77.0.40 203.0.113.8`.
+pub fn parse_one_to_one(line: &str) -> Result<OneToOne, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let [name, inside, outside] = words.as_slice() else {
+        return Err("write a name, the home device's address, then its outside address, like: nas 10.77.0.40 203.0.113.8".into());
+    };
+    Ok(OneToOne { name: Label::parse(name)?, inside: ipv4(inside)?, outside: ipv4(outside)? })
+}
+
+fn ipv4(text: &str) -> Result<Ipv4Addr, String> {
+    text.parse().map_err(|_| format!("\"{}\" is not an IPv4 address.", wick_core::plan::shown(text, wick_core::plan::ECHO_MOST)))
 }
 
 /// Who shares which network's addresses now.
@@ -111,9 +232,14 @@ pub struct Seen {
     pub uplinks_now: Vec<String>,
     /// The router's IPv4 networks other than the uplink.
     pub networks_now: Vec<(Cidr, String)>,
+    /// The router's own IPv4 addresses on the uplinks.
+    pub uplink_addresses: Vec<Ipv4Addr>,
     pub sharing: Vec<Sharing>,
     pub remembers: Remembers,
     pub ruleset: Option<Ruleset>,
+    /// Both families' routes could be read. When not, `uplinks_now` says
+    /// nothing, and nothing is concluded from it (round-2 board, BD-05).
+    pub routes_read: bool,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -157,6 +283,24 @@ impl Job for AddressSharing {
                 FieldKind::Toggle,
                 on_off(s.fix_packet_size),
             ),
+            Field::new(
+                "snat",
+                "Rewriting rules",
+                "static SNAT: <name> <IPv4 network> <outside address> [via <uplink>]",
+                "For owners with more than one outside address: traffic from a home network leaves with the address you name instead of the uplink's own. One per line.",
+                FieldKind::Lines { example: "office 10.77.0.0/24 203.0.113.7".into(), max_lines: MOST_REWRITES },
+                s.snat.iter().map(Rewrite::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "home network", "outside address", "via uplink (optional)"]),
+            Field::new(
+                "one_to_one",
+                "One-to-one addresses",
+                "1:1 NAT (DNAT and SNAT): <name> <inside address> <outside address>",
+                "A whole outside address for one home device, both ways. Every door of that device is then open to the internet on that address. One per line.",
+                FieldKind::Lines { example: "nas 10.77.0.40 203.0.113.8".into(), max_lines: MOST_REWRITES },
+                s.one_to_one.iter().map(OneToOne::line).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["name", "home device's address", "outside address"]),
         ]
     }
 
@@ -174,6 +318,16 @@ impl Job for AddressSharing {
                 Err(why) => problems.push(Problem::about("networks", why)),
             }
         }
+        match changes.lines("snat", parse_rewrite) {
+            Some(Ok(list)) => s.snat = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
+        match changes.lines("one_to_one", parse_one_to_one) {
+            Some(Ok(list)) => s.one_to_one = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
         problems
     }
 
@@ -190,13 +344,63 @@ impl Job for AddressSharing {
                 ));
             }
         }
+        problems.extend(check_rewrites(s, seen));
         problems
     }
 }
 
+/// Rewriting rules and one-to-one addresses: unique names, sharing on,
+/// home devices inside a home network, and never the router's own home
+/// address or a home address as the outside one.
+fn check_rewrites(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if !s.share && (!s.snat.is_empty() || !s.one_to_one.is_empty()) {
+        problems.push(Problem::about(
+            "share",
+            "Rewriting rules and one-to-one addresses live in the sharing table: turn sharing on, or empty them.",
+        ));
+    }
+    let names: Vec<&Label> = s.snat.iter().map(|r| &r.name).chain(s.one_to_one.iter().map(|o| &o.name)).collect();
+    for (index, name) in names.iter().enumerate() {
+        if names[..index].contains(name) {
+            problems.push(Problem::about("snat", format!("{name} is used twice; give each rule its own name.")));
+        }
+    }
+    let at_home = |address: Ipv4Addr| seen.networks_now.iter().find(|(net, _)| net.contains(address.into()));
+    let routers_own = |address: Ipv4Addr| seen.networks_now.iter().any(|(net, _)| net.address == std::net::IpAddr::V4(address));
+    for (index, one) in s.one_to_one.iter().enumerate() {
+        let problem = |says: String| Problem::about("one_to_one", format!("{}: {says}", one.line()));
+        if at_home(one.inside).is_none() {
+            problems.push(problem(format!("{} is not in a home network of this router.", one.inside)));
+        }
+        if routers_own(one.inside) {
+            problems.push(problem(format!("{} is the router itself; one-to-one is for a home device.", one.inside)));
+        }
+        if at_home(one.outside).is_some() {
+            problems.push(problem(format!("{} is a home address; the outside address must be one the internet reaches.", one.outside)));
+        }
+        let before = &s.one_to_one[..index];
+        if before.iter().any(|o| o.inside == one.inside || o.outside == one.outside) {
+            problems.push(problem("another line already uses this inside or outside address.".into()));
+        }
+    }
+    for rule in &s.snat {
+        if at_home(rule.to).is_some() {
+            problems.push(Problem::about("snat", format!("{}: {} is a home address, not an outside one.", rule.line(), rule.to)));
+        }
+    }
+    problems
+}
+
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut now = vec![Node::anchor("masquerade"), Node::heading("Sharing now")];
-    if seen.sharing.is_empty() {
+    if seen.ruleset.is_none() {
+        // Never a conclusion from rules that were not read (BD-05).
+        now.push(Node::row(vec![
+            Node::badge("not known", Status::Neutral),
+            Node::body("Who shares an address is not known: the running firewall rules could not be read (they need root to read; the reason is below)."),
+        ]));
+    } else if seen.sharing.is_empty() {
         now.push(Node::row(vec![
             Node::badge("nobody shares", Status::Warning),
             Node::body(
@@ -213,7 +417,11 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             vec![ColumnName::new("done by", "program"), ColumnName::new("for", "source"), ColumnName::new("rule in", "nftables table")];
         now.push(Node::Table { columns, rows });
     }
-    let uplink = if seen.uplinks_now.is_empty() { "none found".to_string() } else { seen.uplinks_now.join(", ") };
+    let uplink = match (seen.routes_read, seen.uplinks_now.is_empty()) {
+        (false, _) => "not known (the routes could not be read)".to_string(),
+        (true, true) => "none found".to_string(),
+        (true, false) => seen.uplinks_now.join(", "),
+    };
     now.push(Node::body(format!("The road to the internet leaves through: {uplink}.")));
     let wanted = if s.share { format!("share it with {}", names_text(&s.networks)) } else { "do not share".to_string() };
     now.push(Node::muted(format!("These settings: {wanted}; fix the packet size: {}.", if s.fix_packet_size { "yes" } else { "no" })));
@@ -267,14 +475,36 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             "helpers",
             "VPN passthrough: no helpers are loaded, so IPsec (ESP, IKE) and WireGuard pass as they are. A PPTP helper is not planned: PPTP's encryption is broken.",
         ),
-        ("one-to-one", "One-to-one NAT (a whole outside address for one device): later."),
-        (
-            "snat",
-            "Hand-written address rewriting rules (LuCI's NAT Rules, SNAT): not offered. Sharing the uplink's address, shown above, is the one rule; a door to a home device is door forwarding's.",
-        ),
         ("ipv6", "IPv6 is never shared this way: every IPv6 device has its own address."),
     ]);
-    Node::column(vec![Node::card(now), Node::card(behaviour), not_here])
+    Node::column(vec![Node::card(now), Node::card(behaviour), rewrites_card(s, seen), not_here])
+}
+
+/// The rewriting rules and one-to-one addresses, with what each means.
+fn rewrites_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("snat"), Node::anchor("one-to-one"), Node::heading("Rewriting rules and one-to-one addresses")];
+    if s.snat.is_empty() && s.one_to_one.is_empty() {
+        card.push(Node::muted("None: everything leaves with the uplink's own address. These need more than one outside address from your provider, and the wick-table way (NetworkManager's shared mode cannot do them)."));
+    }
+    for rule in &s.snat {
+        let through = rule.via.as_ref().map_or("every uplink".to_string(), |v| v.to_string());
+        card.push(Node::body(format!("{}: {} leaves through {through} as {}.", rule.name, rule.from, rule.to)));
+    }
+    for one in &s.one_to_one {
+        card.push(Node::row(vec![
+            Node::badge("every door open", Status::Warning),
+            Node::body(format!(
+                "{}: {} is {} on the internet, both ways; every door of that device answers the internet there.",
+                one.name, one.inside, one.outside
+            )),
+        ]));
+    }
+    for address in s.snat.iter().map(|r| r.to).chain(s.one_to_one.iter().map(|o| o.outside)) {
+        if !seen.uplink_addresses.contains(&address) {
+            card.push(Node::muted(format!("{address} is not an address of the uplink now: it works only if your provider routes it to this router (a routed block), or once the uplink holds it too.")));
+        }
+    }
+    Node::card(card)
 }
 
 /// Who shares what, from the running ruleset's masquerade rules.
@@ -333,16 +563,34 @@ pub fn see_machine(answers: &Answers, source: &str) -> Seen {
     }
     let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
     let mut routes = Vec::new();
+    seen.routes_read = true;
     for (look, ipv6) in [(ip::routes_v4(), false), (ip::routes_v6(), true)] {
-        if let Some(Ok(more)) = answers.text(&look).map(|t| ip::parse_routes(t, ipv6)) {
-            routes.extend(more);
+        match answers.text(&look).map(|t| ip::parse_routes(t, ipv6)) {
+            Some(Ok(more)) => routes.extend(more),
+            Some(Err(why)) => {
+                seen.routes_read = false;
+                seen.notes.push(why);
+            }
+            None => {
+                seen.routes_read = false;
+                seen.notes.push(format!("The roads to the internet could not be read ({}).", look.shown()));
+            }
         }
     }
     // Every connection a road to the internet leaves by, in any routing
     // table (a spare uplink waiting with a higher cost included), except a
     // tunnel's (an exit node's road): sharing follows failover (NW-02).
     seen.uplinks_now = crate::firewall::roads_out(&routes).into_iter().filter(|r| !crate::firewall::is_tunnel_interface(r)).collect();
-    seen.networks_now = ipv4_networks(&interfaces).into_iter().filter(|(_, dev)| dev != "lo" && !seen.uplinks_now.contains(dev)).collect();
+    let networks = ipv4_networks(&interfaces);
+    seen.uplink_addresses = networks
+        .iter()
+        .filter(|(_, dev)| seen.uplinks_now.contains(dev))
+        .filter_map(|(cidr, _)| match cidr.address {
+            std::net::IpAddr::V4(v4) => Some(v4),
+            std::net::IpAddr::V6(_) => None,
+        })
+        .collect();
+    seen.networks_now = networks.into_iter().filter(|(_, dev)| dev != "lo" && !seen.uplinks_now.contains(dev)).collect();
     seen.remembers = Remembers {
         tcp_established: seconds_in(answers.text(&Look::file(TCP_ESTABLISHED_FILE))),
         udp_one_way: seconds_in(answers.text(&Look::file(UDP_FILE))),
@@ -398,7 +646,54 @@ mod tests {
         let text = page(&Settings::default(), &seen).labels().join("\n");
         assert!(text.contains("432000 s") && text.contains("meets the RFC"));
         assert!(text.contains("shorter than the RFC asks"), "60 s is under RFC 4787's two minutes");
-        assert!(text.contains("nobody shares"));
+        assert!(text.contains("not known"), "no rules were read here");
+    }
+
+    /// Round-2 board, BD-05: the board's rules need root to read, and the
+    /// page must not say "nobody shares" from a list it never read.
+    #[test]
+    fn rules_that_could_not_be_read_give_not_known_never_nobody_shares() {
+        let unread = Seen { notes: vec!["The running firewall rules could not be read (it needs root)".into()], ..Seen::default() };
+        let text = page(&Settings::default(), &unread).labels().join("\n");
+        assert!(text.contains("not known") && text.contains("Who shares an address is not known"), "{text}");
+        assert!(!text.contains("nobody shares"), "{text}");
+        assert!(text.contains("The road to the internet leaves through: not known (the routes could not be read)."));
+        let read = Seen { ruleset: Some(Ruleset::default()), routes_read: true, ..Seen::default() };
+        assert!(page(&Settings::default(), &read).labels().join("\n").contains("nobody shares"), "a read, empty list is a fact");
+    }
+
+    fn home() -> Seen {
+        let cidr = Cidr::parse("10.77.0.1/24").unwrap_or_else(|| panic!("a network"));
+        Seen { networks_now: vec![(cidr, "br-wick".into())], uplinks_now: vec!["wlx020000000a90".into()], ..Seen::default() }
+    }
+
+    #[test]
+    fn rewriting_lines_read_back_as_written_and_bad_ones_say_why() {
+        for line in ["office 10.77.0.0/24 203.0.113.7", "office 10.77.0.0/24 203.0.113.7 via end0"] {
+            assert_eq!(parse_rewrite(line).map(|r| r.line()), Ok(line.to_string()));
+        }
+        assert!(parse_rewrite("x 10.77.0.5/24 203.0.113.7").is_err_and(|e| e.contains("no host bits")));
+        assert!(parse_rewrite("x fd00::/64 203.0.113.7").is_err());
+        assert!(parse_rewrite("x 10.77.0.0/24 example.com").is_err_and(|e| e.contains("not an IPv4 address")));
+        assert_eq!(parse_one_to_one("nas 10.77.0.40 203.0.113.8").map(|o| o.line()), Ok("nas 10.77.0.40 203.0.113.8".into()));
+        assert!(parse_one_to_one("nas 10.77.0.40").is_err());
+    }
+
+    #[test]
+    fn a_one_to_one_address_must_be_a_home_device_and_its_outside_address_not_a_home_one() {
+        let one = |line: &str| parse_one_to_one(line).unwrap_or_else(|e| panic!("{e}"));
+        let s = Settings {
+            share: true,
+            networks: parse_names("br-wick").unwrap_or_default(),
+            one_to_one: vec![one("a 192.168.50.4 203.0.113.8"), one("b 10.77.0.1 203.0.113.9"), one("c 10.77.0.40 10.77.0.41")],
+            ..Settings::default()
+        };
+        let said: Vec<String> = AddressSharing.check(&s, &home()).into_iter().map(|p| p.says).collect();
+        assert!(said.iter().any(|p| p.contains("192.168.50.4 is not in a home network")), "{said:?}");
+        assert!(said.iter().any(|p| p.contains("10.77.0.1 is the router itself")));
+        assert!(said.iter().any(|p| p.contains("10.77.0.41 is a home address")));
+        let off = Settings { share: false, ..s };
+        assert!(AddressSharing.check(&off, &home()).iter().any(|p| p.says.contains("turn sharing on")));
     }
 
     #[test]

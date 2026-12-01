@@ -285,6 +285,11 @@ pub struct Seen {
     /// Names the lists hold that are kept reachable because the router
     /// needs them.
     pub kept: Vec<String>,
+    /// The blocklist's own files could be read: only then does "no list is
+    /// in use" mean anything (round-2 board, BD-05).
+    pub files_read: bool,
+    /// The catalogue lists whose download is there but could not be read.
+    pub unreadable: Vec<&'static str>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -475,9 +480,10 @@ pub fn read_list(text: &str) -> Fetched {
 }
 
 fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
-    let blocking = match seen.blocking {
-        Some(count) => Node::badge(format!("{count} names answered with nothing"), Status::Ok),
-        None => Node::badge("off: no list is in use", Status::Neutral),
+    let blocking = match (seen.files_read, seen.blocking) {
+        (false, _) => Node::badge("not known: the blocklist's files could not be read", Status::Neutral),
+        (true, Some(count)) => Node::badge(format!("{count} names answered with nothing"), Status::Ok),
+        (true, None) => Node::badge("off: no list is in use", Status::Neutral),
     };
     let mut now = vec![
         Node::anchor("report"),
@@ -492,6 +498,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         .iter()
         .map(|list| {
             let fetched = match seen.fetched(list.id) {
+                None if seen.unreadable.contains(&list.id) => "not known: the download could not be read".into(),
                 Some(f) => format!("{} names, {} lines refused, {} KiB", f.count, f.refused, f.bytes / 1024),
                 None if s.chose(list) => "not fetched yet: Apply fetches it".into(),
                 None => "not fetched".into(),

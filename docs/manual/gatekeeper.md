@@ -122,6 +122,54 @@ rules (`docs/standard.md` A-05).
   NetworkManager's shared mode, Docker and Tailscale keep tables of their own
   on the board; the gatekeeper reads and shows them, and never changes them.
 
+### The owner's lists
+
+The zones say who may go where in big strokes. Six lists say the small
+things, each line read into a checked value (a name, a zone, an address, a
+door), so no typed word can become a rule of its own:
+
+- **Other zones.** More networks, by connection name (a VLAN's bridge, a
+  second guest network), each behaving like home (the router's services but
+  never the admin doors, the internet, the tunnel) or like guests (an
+  address and names, then the internet only). They get the same source
+  check as home and guests (`fib saddr . iif oif missing drop`).
+- **Rules for traffic passing through.** `from to protocol doors decision`,
+  read in order in `forward`, after the shields and before the zones: the
+  first that fits decides. A rule may turn traffic from the uplink away but
+  never let it in: doors in are Door forwarding's (IPv4 doors, and IPv6
+  pinholes that pass by their connection mark `ct mark & 0x08000000`).
+  Traffic between two devices on one bridge never reaches `forward`.
+- **Roads by port or protocol.** A chain `marks` at `prerouting`, priority
+  `mangle` (-150, before the routing decision), sets a road mark 1 to 7 in
+  the bits `0x07000000` (`meta mark set meta mark & 0xf8ffffff | 0x02000000`
+  for road 2), leaving every other bit (Tailscale's `0x00ff0000`) alone.
+  Traffic for the router's own networks is never marked. On the Road rules
+  page, `mark road 2` picks the road map (architecture O17). `only wg0` adds
+  a kill switch in `forward`, before replies:
+  `meta mark & 0x07000000 == 0x02000000 oifname != "wg0" drop`.
+- **Address lists**, typed or downloaded, become interval sets
+  (`list_<name>_v4`, `list_<name>_v6`, `flags interval; auto-merge`).
+  **Lists to turn away** are dropped through the uplink both ways, before
+  replies, so a conversation already open stops too.
+- **Logging.** With "Log what is turned away" on, a rule
+  `limit rate 10/minute log prefix "wick-drop in: "` comes before the
+  uplink's last word in `input`, one with `wick-drop through: ` at the end
+  of `forward`, and one with the rule's name before each rule that drops or
+  rejects. The kernel writes the lines; journald keeps them; the page reads
+  `journalctl -k -o json` and shows the newest.
+
+Every base chain of this table, as the tests check it:
+
+| chain | hook | priority | policy |
+|---|---|---|---|
+| `input` | input | filter (0) | drop |
+| `forward` | forward | filter (0) | drop |
+| `prerouting` | prerouting | filter (0) | accept (only drops) |
+| `marks` | prerouting | mangle (-150) | accept (only marks) |
+
+Another table's base chain at the same hook still runs: an accept here does
+not save a packet from a drop there, and a drop anywhere is final.
+
 ## The ways
 
 One way does this job.
@@ -149,8 +197,14 @@ root.
   `/etc/wick/nftables/wick_gatekeeper.nft`, and
   `/etc/sysctl.d/90-wick-gatekeeper.conf`; at boot, only when the kept file
   will not load, `/etc/wick/nftables/wick_gatekeeper.fail-closed`.
+- Also reads: `journalctl -k -o json --no-pager -n 200` (the kernel's
+  lines, for the logged drops; it needs the `systemd-journal` or `adm`
+  group) and each downloaded list's file.
+- Also writes: `/var/lib/wick-gatekeeper/<name>.download`, with `curl
+  --disable --proto =https --tlsv1.2 --fail --create-dirs --max-filesize ...
+  --max-time ... --output <file> <address>` (needs `apt install curl`).
 - Cannot: take raw rule text (every rule comes from the settings; P-03),
-  log dropped packets yet, or manage tables it does not own.
+  or manage tables it does not own.
 
 ### At boot
 
@@ -230,7 +284,23 @@ both lines.
 - **Other firewalls on this router.** Every table wick does not own, who
   made it, where it runs, how many rules turn traffic away, and every rule,
   as nft prints it.
+- **Rules for traffic passing through**, under the doors, in order.
+- **Address lists**: each typed list's size, each download's state (its
+  networks, not downloaded yet, refused with the line, or not known), and
+  what is turned away.
+- **Roads by port or protocol**: each road with its mark, and its kill
+  switch.
+- **Turned away lately**: the newest logged drops (UTC time, which rule,
+  the connections, the addresses, protocol and door).
+- **Shields**, in one place.
 - **The gatekeeper's own rules, as they run**, each with its reason.
+
+Nothing is concluded from what could not be read (round-2 board run,
+BD-05): with the rules unreadable the page says whether the table is loaded
+is **not known**, never "off"; an unreadable journal is "not known", never
+"nothing turned away"; and with the routes, the connections or (with a
+WireGuard tunnel listed) NetworkManager's list unreadable, nothing is
+planned.
 
 ## Settings
 
@@ -351,7 +421,98 @@ connections per second. Default 25 (firewall4), from 1 to 100000.
 How many new connections may arrive at once before the per-second limit
 starts. Unit: connections. Default 50 (firewall4), from 1 to 100000.
 
+### Other zones
+
+One zone per line: a name, `home` or `guest` (how it behaves), then its
+connections: `iot guest br-iot`. A connection is in one zone at most; a
+bridge's port, loopback and WireGuard tunnels cannot be listed. Rules name
+the zone by its name. A home-like zone of yours never reaches the admin
+doors: only the home connections do. At most 64.
+
+### Rules for traffic passing through
+
+One rule per line: a name, from, to, `tcp`, `udp`, `both` or `any`, the
+doors (`443`, `3074-3076`, or `-` for all), then `accept`, `drop` or
+`reject`: `camera-nvr 10.77.0.20 10.77.0.30 tcp 554 accept`. From and to are
+a zone (`home`, `uplink`, `tunnel`, `guest`, `containers`, or one of yours),
+an address or network, `@` and a list's name, or `any`. Read in order; the
+first that fits decides. An accept whose from is not a zone is held to the
+inside connections. A rule from the uplink (or `any`) may not accept. At
+most 64. Expert: firewall4's traffic rules in `forward`.
+
+### Roads by port or protocol
+
+One road per line: a name, from, protocol, doors, `road` and 1 to 7, and
+`only <connection>` for a kill switch: `games home udp 3074-3076 road 2`,
+`tv 10.77.0.50 any - road 1 only wg0`. The mark is `0x0N000000/0x07000000`;
+the Road rules page picks the road map for `mark road N`. One road has one
+kill switch. At most 64. Expert: `meta mark set` in `prerouting` at
+`mangle`, `ip rule fwmark` (architecture O17).
+
+### Address lists
+
+One list per line: a name, then addresses and networks (IPv4 and IPv6, no
+host bits): `nvr 10.77.0.30 10.77.0.31`. Rules use it as `@nvr`. At most 64.
+
+### Downloaded address lists
+
+One list per line: a name and the `https://` address you choose:
+`cn https://example.org/zones/cn.zone`. The router never makes up a
+country's list: it downloads from the source you name, HTTPS only (and only
+HTTPS on a redirect), size- and time-capped, into a file nothing reads.
+The next plan reads every line: each must be an address or network, or a
+`#` comment; one other line refuses the whole list (the page says which).
+A country's list says where an address was handed out, not who uses it.
+At most 64.
+
+### Lists to turn away
+
+Names of address lists, separated by spaces: their addresses are dropped
+through the uplink both ways. A list that holds one of the router's own
+networks, or the address of someone talking to an admin door now, is
+refused.
+
+### Log what is turned away
+
+On: the kernel writes a line, a few a minute at most, for each knock the
+uplink turns away, each packet a rule drops or rejects, and each packet no
+rule let through. Off by default.
+
+### Download the address lists again now
+
+A request, never stored: download every list again in this plan. The next
+Apply uses the new copies. A schedule can drive it, like the blocklist's.
+
+### Most logged drops per minute
+
+At most this many lines a minute for each logging rule; the rest are
+dropped without a line. Unit: lines per minute. Default 10, from 1 to 600.
+
+### Kernel log lines read
+
+How many of this boot's newest kernel lines the page reads to find the
+logged drops. Unit: lines. Default 200, from 20 to 2000.
+
+### Most addresses in all lists
+
+The most addresses and networks all lists may hold together. Unit:
+addresses. Default 20000, from 100 to 150000.
+
+### Largest address list download
+
+A download larger than this is stopped (`curl --max-filesize`). Unit: KiB.
+Default 1024, from 16 to 4096.
+
+### Longest an address list download may take
+
+Unit: seconds. Default 15, from 5 to 120 (`curl --max-time`).
+
 ## Exactly what Apply does on the board
+
+With a downloaded list that is not downloaded yet (or "Download the address
+lists again now"), the plan only downloads: one low-impact step per list,
+`curl ... --output /var/lib/wick-gatekeeper/<name>.download <address>`,
+undone by removing the file. The rules change with the next Apply.
 
 Turning it on, or changing any setting, is two or three steps:
 
@@ -404,13 +565,23 @@ after the keep window the old rules come back by themselves.
 - **Before the network.** At boot this table is loaded before any
   connection comes up, or the fail-closed table in its place (see "At
   boot").
-- Not built yet: logging dropped packets (rate-limited), IP sets and flow
-  offload.
+- **Lists cannot cut the router off.** A list to turn away that holds one
+  of the router's own networks, or someone talking to an admin door now, is
+  refused before any plan.
+- **Logging cannot fill the disk**: every log rule is rate-limited, and the
+  journal rotates.
+- Not built yet: flow offload.
 
 ## Sources
 
-- nftables wiki: Netfilter hooks, Atomic rule replacement, Simple ruleset for
-  a home router: https://wiki.nftables.org/
+- nftables wiki: Netfilter hooks (priorities: mangle -150, filter 0),
+  Atomic rule replacement, Simple ruleset for a home router, Sets (interval
+  sets, auto-merge), Logging traffic (`log prefix`, `limit rate`), Setting
+  packet metainformation (`meta mark set`): https://wiki.nftables.org/
+- Linux `net/netfilter/nf_log_syslog.c` (v6.8): the kernel's line for a
+  logged packet (`IN= OUT= SRC= DST= PROTO= SPT= DPT=`).
+- OpenWrt firewall4 traffic rules and LuCI's IP Sets; banIP (downloaded
+  address feeds in nftables sets): https://github.com/openwrt/packages/tree/master/net/banip
 - nft(8) and libnftables-json(5), Ubuntu 24.04 (`destroy`, `fib`, `ct
   status`, `limit rate`):
   https://manpages.ubuntu.com/manpages/noble/man8/nft.8.html

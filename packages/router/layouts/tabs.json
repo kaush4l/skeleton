@@ -468,6 +468,11 @@
           "section": "policy"
         },
         {
+          "label": "Firewall: Log Management",
+          "job": "gatekeeper",
+          "section": "log"
+        },
+        {
           "label": "VPN Passthrough",
           "job": "address-sharing",
           "section": "helpers"
@@ -496,6 +501,14 @@
                 "block"
               ]
             }
+          ]
+        },
+        {
+          "label": "WAN Access: Website Blocking by URL Address (one device)",
+          "job": "access-rules",
+          "section": "sites",
+          "fields": [
+            "sites"
           ]
         }
       ]

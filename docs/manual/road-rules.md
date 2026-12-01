@@ -59,11 +59,23 @@ the rules when the router restarts.
 - A rule in wick's range that uses something this page does not write
   (`uidrange`, `ipproto`, `not`, `suppress_prefixlength`...) is refused,
   never changed or removed.
-- Not yet: matching by port or protocol (that needs a firewall mark, which no
-  job sets yet; architecture O17 holds the design). Rules are put back after a
-  restart of the router by `wickd apply-kept --stage after-network`, once
-  the network is up, from the settings you kept (apply mode only;
-  architecture A29).
+- Matching by port or protocol: the gatekeeper's "Roads by port or
+  protocol" put road 1 to 7 on traffic by its kind, in the bits
+  `0x07000000` wick keeps for it, and a rule here with `mark road 2` picks
+  that road's map (`fwmark 0x02000000/0x07000000`; architecture O17). Rules
+  are put back after a restart of the router by `wickd apply-kept --stage
+  after-network`, once the network is up, from the settings you kept (apply
+  mode only; architecture A29).
+- Also reads `nft -j list ruleset` (root), only to name the roads the
+  gatekeeper marks now. Without it, the page says that is not known.
+
+A recipe, "only the TV through the VPN, and never around it": the Tunnel
+page makes the WireGuard client (`wg0`); the Road map puts a default road
+through `wg0` in map 100; the Gatekeeper's roads say `tv 10.77.0.50 any -
+road 1 only wg0`; here, `10010 mark road 1 use 100 else block`. Two kill
+switches then hold: the road rule stops the TV's traffic when map 100 has no
+road, and the gatekeeper drops it if it would leave by any other
+connection.
 
 ## What this page shows
 
@@ -71,8 +83,16 @@ the rules when the router restarts.
   families with its number, what it matches, what it does (and "it has no
   roads: falls through" when its map is empty), and whose it is: wick's, the
   kernel's, Tailscale's or another program's.
+- **Roads by mark**: what `mark road N` means, and the roads the gatekeeper
+  marks now (by its rules' reasons), or "not known" when its rules cannot be
+  read.
 - **Worth knowing**: a strict reverse-path check when you have rules by
   sender, and what "else block" is for. A link to the road maps.
+
+With a rule list that could not be read, the page says **not known** and
+nothing is planned: a plan from an unread list could add a rule twice
+(round-2 board run, BD-05). An empty map is said only when the routes were
+read.
 - The settings form, what this way may read and change, what was read, and
   this guide.
 
@@ -86,12 +106,15 @@ like "else block":
 ```
 10010 from 10.77.0.50/32 use 100 else block
 10020 in br-wick to 10.20.0.0/16 use 100
-10030 mark 0x100/0xff00 use 200
+10030 mark road 2 use 202 else block
 10040 from fd4a:7f13:c290::/64 use 100
+10050 mark 0x100/0xff00 use 200
 ```
 
 The words: `from <range>` (who sends), `to <range>` (where to), `in
-<interface>` (arriving on), `mark <value/mask>` (marked by the firewall),
+<interface>` (arriving on), `mark road <1-7>` (a road the gatekeeper marks)
+or `mark <value/mask>` (marked by another firewall rule; it may not use
+wick's bits `0x0f000000` nor Tailscale's `0x00ff0000`),
 `use <map>` (main, or 1 to 252), `else block`, and `ipv6` for an IPv6 rule
 that names no address. The expert words `iif`, `fwmark`, `lookup` and
 `table` work too. Ranges are whole networks (`10.77.0.50/32`, not
@@ -141,10 +164,15 @@ at once; connections already open may stop and start again.
   owner's too.
 - Rules by sender with a strict reverse-path check can drop replies; the page
   says so.
+- A Tailscale exit node's rule (5270, table 52) comes before every wick
+  rule, so no road rule can send traffic around it.
 
 ## Sources
 
 - ip-rule(8): https://man7.org/linux/man-pages/man8/ip-rule.8.html
+  (`fwmark MARK[/MASK]`)
+- nftables wiki, "Setting packet metainformation" (`meta mark set`):
+  https://wiki.nftables.org/
 - Kernel IP sysctls (`rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
 - RFC 3704, ingress filtering for multihomed networks (reverse-path checks): https://www.rfc-editor.org/rfc/rfc3704.html
 - The research notes behind this chapter: `docs/research/networking-sources.md`, section 8.

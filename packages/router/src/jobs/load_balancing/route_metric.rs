@@ -160,18 +160,43 @@ impl Way<LoadBalancing> for RouteMetric {
     fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
         let mut seen = Seen { source: "NetworkManager (nmcli), ip and the multipath hash setting".into(), ..Seen::default() };
         let mut facts = Facts::default();
+        seen.devices_read = answers.text(&nmcli::device_list()).is_some();
+        if !seen.devices_read {
+            seen.notes.push("NetworkManager's device list could not be read (nmcli), so which uplinks exist is not known.".into());
+        }
         let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
+        // A missing results file is a fact (no check runs); a file that
+        // cannot be read is not known (round-2 board, BD-05).
+        seen.health_read = true;
         let health = match answers.get(&Look::file(health_checks::STATE)) {
             Some(Answer::Text(text)) => match read_verdicts(text) {
                 Ok(checks) => checks,
                 Err(why) => {
+                    seen.health_read = false;
                     seen.notes.push(why);
                     Vec::new()
                 }
             },
+            Some(Answer::Failed(why)) => {
+                seen.health_read = false;
+                seen.notes.push(format!(
+                    "The health checks' results could not be read, so whether an uplink's internet is dead is not known: {why}"
+                ));
+                Vec::new()
+            }
             _ => Vec::new(),
         };
-        let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
+        let routes = match answers.text(&ip::routes_v4()).map(|t| ip::parse_routes(t, false)) {
+            Some(Ok(routes)) => {
+                seen.routes_read = true;
+                routes
+            }
+            _ => {
+                seen.notes
+                    .push("The routes could not be read (ip -j -4 route), so each uplink's road to the internet is not known.".into());
+                Vec::new()
+            }
+        };
         let defaults: Vec<&ip::Route> = routes.iter().filter(|r| r.is_internet_road()).collect();
         for device in candidates(&devices) {
             let road = defaults.iter().find(|r| r.dev.as_deref() == Some(device.interface.as_str()) && r.nexthops.is_empty());
@@ -233,7 +258,7 @@ impl Way<LoadBalancing> for RouteMetric {
             .and_then(|t| ip::parse_rules(t, false).ok())
             .map(|rules| super::roads_back::found(&rules, &routes, numbers));
         seen.roads_back = facts.roads_back.iter().flatten().map(super::roads_back::RoadBack::says).collect();
-        if !seen.uplinks.iter().any(|u| u.gateway.is_some()) {
+        if seen.routes_read && !seen.uplinks.iter().any(|u| u.gateway.is_some()) {
             seen.notes.push("No uplink has a road to the internet now.".into());
         }
         (seen, facts)
