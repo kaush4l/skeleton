@@ -50,6 +50,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use wick_core::{state, Stage};
 use wick_core::{Answer, Command, Look, Plan, Step, WayAbout};
 
 use crate::files::{read_own, write_private};
@@ -430,6 +431,46 @@ fn carry_out(machine: &dyn Machine, journal: &Journal, plan: &str, way: &WayAbou
     if let Err(why) = machine.run(way, command) {
         let _ = journal.note(plan, &format!("undo failed: {why}"));
         report.failures.push(why);
+    }
+}
+
+// ------------------------------------------------ the state view (ST-5)
+
+/// The undo record: none, or one change in flight with the old contents
+/// of every file it rewrote. Those contents may hold any secret, so only
+/// the record's file and size are ever shown.
+pub static UNDO_RECORD: state::Table = state::Table {
+    id: "undo-record",
+    plain: "What to put back",
+    expert: "pending-apply.json: the undo record of the change in flight",
+    row: "the change in flight: its plan, its job and way, and each step done with the old contents of each file it rewrote",
+    columns: &[
+        state::Column { key: "file", plain: "File", expert: "path", shown: state::Shown::Open },
+        state::Column { key: "bytes", plain: "Size", expert: "bytes", shown: state::Shown::Open },
+        state::Column { key: "contents", plain: "Old contents", expert: "steps done, with old files", shown: state::Shown::Secret },
+    ],
+    held: state::Held::Disk,
+    cap: state::Cap::Constant("RECORD_ANSWERS answers of answer_limit_kib", RECORD_ANSWERS),
+    steps: &[
+        state::Touch { at: state::At::Stage(Stage::Apply), writes: true, function: "Pending::save" },
+        state::Touch { at: state::At::Stage(Stage::Keep), writes: true, function: "Pending::clear" },
+        state::Touch { at: state::At::Start, writes: false, function: "recover" },
+    ],
+    source: file!(),
+};
+
+impl Pending {
+    /// The undo record as a table: whether it is there and its size, never
+    /// what it holds; at most `rows` rows copied out (0 for the list).
+    pub fn state(&self, rows: usize) -> (state::Counted, Vec<state::Row>) {
+        let found = self.path.as_ref().and_then(|p| std::fs::metadata(p).ok().map(|m| (p, m.len())));
+        let bytes = found.map_or(0, |(_, size)| usize::try_from(size).unwrap_or(usize::MAX));
+        let mut counted = state::Counted::new(&UNDO_RECORD, usize::from(found.is_some()), bytes);
+        counted.fullest = self.path.as_ref().map(|_| usize::try_from(self.limit).unwrap_or(usize::MAX));
+        let row = found
+            .filter(|_| rows > 0)
+            .map(|(path, size)| state::Row::new().cell("file", path.display().to_string()).cell("bytes", size.to_string()));
+        (counted, row.into_iter().collect())
     }
 }
 

@@ -277,6 +277,45 @@ fn run(life: &mut Lifecycle, entry: &Entry, edge: Edge, now: Duration) {
     }
 }
 
+// ------------------------------------------------ the state view (ST-5)
+
+/// The standing approvals, as kept on disk for the next start.
+pub static APPROVALS_FILE: wick_core::state::Table = wick_core::state::Table {
+    id: "approvals-file",
+    plain: "Standing approvals, kept",
+    expert: "schedule-approvals.json in the state folder",
+    row: "one timetable line the owner approved: the line, its job, and whether it can still run",
+    columns: &[
+        wick_core::state::Column { key: "line", plain: "Line", expert: "timetable entry", shown: wick_core::state::Shown::Open },
+        wick_core::state::Column { key: "job", plain: "Job", expert: "concept", shown: wick_core::state::Shown::Open },
+        wick_core::state::Column { key: "usable", plain: "Can run", expert: "shape checks pass", shown: wick_core::state::Shown::Open },
+    ],
+    held: wick_core::state::Held::Disk,
+    cap: wick_core::state::Cap::Parameter(&schedules::MOST_ENTRIES),
+    steps: &[
+        wick_core::state::Touch { at: wick_core::state::At::Tick, writes: false, function: "tick" },
+        wick_core::state::Touch { at: wick_core::state::At::Start, writes: false, function: "lines" },
+    ],
+    source: file!(),
+};
+
+/// The standing approvals as a table, from what wickd keeps of the file
+/// in memory, with the file's size; at most `rows` rows copied out.
+pub fn approvals_state(
+    standing: &Standing,
+    file: Option<&std::path::Path>,
+    rows: usize,
+) -> (wick_core::state::Counted, Vec<wick_core::state::Row>) {
+    let bytes = file.and_then(|f| std::fs::metadata(f).ok()).map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
+    let approvals = standing.approvals();
+    let counted = wick_core::state::Counted::new(&APPROVALS_FILE, approvals.len(), bytes);
+    let row = |a: &Approval| {
+        let usable = if a.usable() { "yes" } else { "no" };
+        wick_core::state::Row::new().cell("line", a.line.clone()).cell("job", a.job.clone()).cell("usable", usable)
+    };
+    (counted, approvals.iter().take(rows).map(row).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

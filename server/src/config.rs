@@ -17,6 +17,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use wick_core::state;
 use wick_core::{Impact, Parameter, Tuning, KEEP_WINDOW};
 use wick_router::files::{read_own, write_private};
 use wick_router::journal::{JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST};
@@ -810,6 +811,45 @@ pub fn set_key(folder: &Path, key: &str, value: serde_json::Value) -> Result<Pat
         .map_err(|e| format!("Could not write {}: {e}.", path.display()))?;
     write_private(&path, &(text + "\n"))?;
     Ok(path)
+}
+
+// ------------------------------------------------ the state view (ST-5)
+
+/// wickd.json: wickd's own settings. Its hashes are never shown.
+pub static SERVER_SETTINGS: state::Table = state::Table {
+    id: "server-settings",
+    plain: "wickd's own settings",
+    expert: "wickd.json in the settings folder",
+    row: "one setting: a named number with its value in use and where it came from, or a hash kept for logins",
+    columns: &[
+        state::Column { key: "key", plain: "Setting", expert: "key (under \"tuning\" for a number)", shown: state::Shown::Open },
+        state::Column { key: "value", plain: "In use", expert: "value", shown: state::Shown::Open },
+        state::Column { key: "from", plain: "From", expert: "wickd.json or the default", shown: state::Shown::Open },
+        state::Column { key: "hash", plain: "Hash", expert: "Argon2id", shown: state::Shown::Secret },
+    ],
+    held: state::Held::Disk,
+    cap: state::Cap::Parameter(&MOST_TOKENS),
+    steps: &[
+        state::Touch { at: state::At::Start, writes: false, function: "Config::load" },
+        state::Touch { at: state::At::Request, writes: true, function: "set_key" },
+    ],
+    source: file!(),
+};
+
+/// wickd.json as a table: its size, and a row for each named number (from
+/// `tuning`, what wickd read at start) and for each kind of hash it keeps;
+/// at most `rows` rows copied out (0 for the list). The file is not read.
+pub fn settings_state(folder: &Path, tuning: &Tuning, rows: usize) -> (state::Counted, Vec<state::Row>) {
+    let bytes = std::fs::metadata(folder.join("wickd.json")).map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
+    let hashes = ["admin_password_hash", "mcp_tokens"];
+    let mut counted = state::Counted::new(&SERVER_SETTINGS, PARAMETERS.len() + hashes.len(), bytes);
+    counted.cap_in_use = Some(tuning.get(&MOST_TOKENS));
+    let numbers = PARAMETERS.iter().map(|p| {
+        let from = if tuning.keys().contains(&p.key) { "wickd.json" } else { "the default" };
+        state::Row::new().cell("key", p.key).cell("value", format!("{} {}", tuning.get(p), p.unit)).cell("from", from)
+    });
+    let kept = hashes.into_iter().map(|key| state::Row::new().cell("key", key).cell("value", "-").cell("from", "wickd.json"));
+    (counted, numbers.chain(kept).take(rows).collect())
 }
 
 #[cfg(test)]
