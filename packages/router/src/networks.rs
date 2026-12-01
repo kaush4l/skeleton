@@ -130,7 +130,6 @@ mod tests {
     /// The job folders this sweep has not reached yet, one commit each
     /// (ARCH-1); empty when it is done.
     const NOT_SWEPT_YET: &[&str] = &[
-        "address_pool",
         "address_sharing",
         "admin_access",
         "blocklist",
@@ -145,6 +144,29 @@ mod tests {
         "usage",
         "wireless_network",
     ];
+
+    /// A file's lines outside tests and comments, with their 0-based
+    /// numbers: a `#[cfg(test)]` before a one-line `mod x;` leaves out that
+    /// line only; any other starts the tests, which run to the end.
+    fn production_lines(text: &str) -> Vec<(usize, &str)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut kept = Vec::new();
+        let mut at = 0;
+        while at < lines.len() {
+            if lines[at].trim() == "#[cfg(test)]" {
+                match lines.get(at + 1) {
+                    Some(next) if next.trim_end().ends_with(';') => at += 2,
+                    _ => break,
+                }
+                continue;
+            }
+            if !lines[at].trim().starts_with("//") {
+                kept.push((at, lines[at]));
+            }
+            at += 1;
+        }
+        kept
+    }
 
     /// Every place in a job's production code that names an inside network
     /// itself, instead of asking this module: `job/file:line: text`.
@@ -168,8 +190,7 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&file).unwrap_or_default();
-                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-                for (at, line) in code.lines().enumerate().filter(|(_, l)| !l.trim().starts_with("//")) {
+                for (at, line) in production_lines(&text) {
                     if OWN_WORDS.iter().any(|word| line.contains(word)) {
                         found.push(format!("{job}/{name}:{}: {}", at + 1, line.trim()));
                     }

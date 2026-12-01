@@ -69,7 +69,7 @@ use crate::net::{is_interface_name, Cidr};
 use crate::programs::{chrony, dnsmasq, hostname, ip, nmcli, systemctl};
 
 /// The home bridge this way serves, when the settings name none.
-const DEFAULT_INTERFACE: &str = nmcli::HOME_BRIDGE;
+const DEFAULT_INTERFACE: &str = crate::networks::MAIN.bridge;
 
 /// The unit every instance runs from. The owner installs it (a need).
 pub const UNIT_FILE: &str = "/etc/systemd/system/wick-dnsmasq@.service";
