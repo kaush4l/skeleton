@@ -72,7 +72,7 @@ const DEFAULT_SHOWN: usize = 48;
 /// theirs: the wireless scan, the ad block, the security rules, name
 /// lookup). Their gaps are listed in `docs/judging/swarm-engineer.md`
 /// under "Needs from others"; this list can only shrink.
-const CHANGED_BY_OTHERS_NOW: &[&str] = &["blocklist", "gatekeeper", "name-lookup"];
+const CHANGED_BY_OTHERS_NOW: &[&str] = &[];
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(Path::new(ROOT).join(path)).unwrap_or_default()

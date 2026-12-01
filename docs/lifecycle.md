@@ -130,6 +130,7 @@ The owner (on a page) or an agent (through MCP) changes the settings. Every type
 | server | `pages::propose`: POST /c/{job}, with its CSRF token | `server/src/pages.rs` |
 | server | `mcp::propose`: the MCP tool propose | `server/src/mcp.rs` |
 | server | `backups::upload`: POST /backups: a backup file from this computer, only proposed as the backup job's "add the pasted backup"; the owner's only, with its CSRF token | `server/src/backups.rs` |
+| server | `dropin::upload`, `dropin::import`, `dropin::for_agent`: POST /import/dd-wrt and the MCP tool import_dd_wrt: DD-WRT's settings read into each job's form, then each job proposed as if typed on its page; the owner's only (with its CSRF token), or an agent's plans | `server/src/dropin.rs` |
 | each job | `Job::fields`, `Job::take`: what the form shows; put the typed values into a copy of the settings | the job's `mod.rs` |
 | core | `Changes::check`: known keys only, the last value of a repeated key | `core/src/job.rs` |
 | core | `Field::accept`: the right shape and a bounded length, one spelling per kind | `core/src/field.rs` |

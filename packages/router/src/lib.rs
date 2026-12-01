@@ -28,6 +28,8 @@
 //! - [`clock`]: a time of day and days of the week, for every timed job.
 //! - [`address_plan`]: which address blocks the router already uses, and
 //!   the one overlap check every job calls before it claims another.
+//! - [`dropin`]: reads a DD-WRT router's settings into each job's form, for
+//!   plans the owner reviews (architecture A146).
 //!
 //! The package works without the server: `examples/look.rs` looks at the
 //! simulated board and proposes a change, in a few lines.
@@ -36,6 +38,7 @@ pub mod address_plan;
 pub mod applier;
 pub mod clock;
 pub mod concept;
+pub mod dropin;
 pub mod files;
 pub mod firewall;
 pub mod jobs;
@@ -43,6 +46,7 @@ pub mod journal;
 pub mod layout;
 pub mod linux;
 pub mod machine;
+pub mod monitoring;
 pub mod net;
 pub mod no_links;
 pub mod probe;

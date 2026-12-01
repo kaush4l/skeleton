@@ -6,7 +6,8 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` after the look merge (`5528b94`) and the C1 fix.
+Last update: 2026-12-01, `dev/firmware` after the monitor merge (1,712 tests, board binary
+7,631,184 of 8,000,000 bytes).
 
 ## How work is split
 
@@ -23,17 +24,17 @@ Last update: 2026-12-01, `dev/firmware` after the look merge (`5528b94`) and the
 
 | Lane | Branch | What it delivers | Owner's words it answers |
 |---|---|---|---|
-| shield | `dev/swarm-shield` | network-wide ad block, known threat lists, metrics | "the network-wide ad block, [known] security rules" |
-| ux builder | `dev/swarm-ux` | glass look, fluid motion, metrics grid, phone widths | "a UX focussed group that is never satisfied" |
-| monitor | `dev/swarm-monitor` | p50/p95/p99 and drops on pages, timeline, auto check, `wickd check` (A148) | "the p99, or the drop in speed or service should be visible" |
+| ux builder + critic | `dev/swarm-ux` | round 1 merged (glass on unskinned pages, skins untouched); the critic reviews, the builder does round 2 | "a UX focussed group that is never satisfied" |
 | web | `dev/swarm-web` | named limits, panic safety, wickd's own p99, soak test (A147); RQ-H2, RQ-M4, RQ-L5 | "actix web … a stability expectation" |
-| dropin | `dev/swarm-dropin` | DD-WRT drop-in plan, settings import as plans (A146), flash-ready install proposal | "a drop in replacement … just required to flash for the hardware specific" |
 | board | `dev/swarm-board` | board facts (model, radios, antennas, ports, LEDs, temperatures), a "This board" page, `docs/boards/raspberry-pi.md`, TLS on chips without crypto instructions (proposal) | "work out of the box on raspberry … fixed items like the antenna … read them" |
 
 Done and merged: learn (kids' course, `docs/learn/`), ui (`/concepts`, every option, metrics),
 engineer (`docs/engineering/`, the concept test), wifi (channel planner, survey), compare
-(`docs/comparison/dd-wrt.md`), look (DD-WRT and LuCI skins, A149, A150), research (standards,
-quality, black-box reports).
+(`docs/comparison/dd-wrt.md`), look (DD-WRT and LuCI skins, A149, A150), shield (ad block
+catalogue, known-bad addresses, hardening presets), research (standards, quality, black-box
+reports), ux round 1, dropin (`/import/dd-wrt` and the MCP tool `import_dd_wrt`;
+[dropin/dd-wrt.md](dropin/dd-wrt.md)), monitor (p50/p95/p99, drops, timeline, auto check, A151,
+A152).
 
 ## Wave B: merges (sequential, lead)
 
@@ -82,12 +83,12 @@ most files:
 | Plan → apply → keep or undo, crash-safe | built; C1 (a command-only step not undone after a crash) fixed 2026-12-01 | `packages/router/src/applier.rs` |
 | Concepts, options and metrics on every page | built | `/concepts`, each job page |
 | Kids' networking course; engineer manual | built | [learn/](learn/), [engineering/](engineering/) |
-| Wi-Fi channel planner | built; the channel map picture waits for a way to put pictures on pages (W-1) | Wireless network page |
-| Ad block and known threat lists | Wave A (shield) | — |
-| Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look Wave A (ux) | Tabs and Side menu layouts |
-| p99, drops, auto check | Wave A (monitor) | — |
+| Wi-Fi channel planner | built; the channel map picture can now use pictures after anchors (A151) | Wireless network page |
+| Ad block and known threat lists | built: eight lists with keeper and licence, per-device exemptions, Spamhaus DROP, six hardening presets; big lists wait on the memory work (S-1, RQ-H4) | Blocklist and Gatekeeper pages |
+| Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look round 1 built, critic rounds running | Tabs and Side menu layouts; Simple layout |
+| p99, drops, auto check | built: answer times kept an hour (and a p99 a minute for a day), drops with start and end, a timeline, the auto check by drop, button, `wickd check` and MCP `check` | Status and Health checks pages |
 | Web server stability promise | Wave A (web) | — |
-| DD-WRT drop-in, settings import | Wave A (dropin) | — |
+| DD-WRT drop-in, settings import | settings import built (47 names plus about 23 per radio fill 54 fields in 13 jobs, one plan per job); about 80 % parity, 9 items needed for a drop-in claim; the image base is open (O29) | Backup page, `/import/dd-wrt` |
 | Board facts, antennas; Raspberry Pi | Wave A (board) | — |
 | Real-time pages | Wave C (live); today the live speed graph refreshes itself | `/graphs` |
 | Flash-ready binary and service | partly: one static arm64 binary and systemd units exist; one-step install is Wave C | `server/systemd/` |
@@ -109,7 +110,7 @@ most files:
 | Service units (wickd, root helper, apply-kept, first guard) | done (`server/systemd/`) |
 | First start is safe: observe mode, nothing changed | done |
 | A plan stopped by a crash is undone at the next start | done (C1 fixed) |
-| One step to install as a service | Wave C (install) |
+| One step to install as a service | Wave C (install): `wickd install`, then a `.deb`, then per-device images (dropin's order) |
 | Idle memory under 20 MB in real use | Wave D (H1, RQ-H3, RQ-H4) |
 | TLS on chips without crypto instructions (Raspberry Pi 4) | Wave A proposal (board), owner decides |
 | Apply mode proven on a real board | Wave E (owner present) |

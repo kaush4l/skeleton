@@ -71,6 +71,16 @@
       "label": "Safety",
       "pages": [
         {
+          "label": "Shield (ad block and safety rules at a glance)",
+          "job": "blocklist",
+          "section": "shield"
+        },
+        {
+          "label": "Safety rules (hardening presets)",
+          "job": "gatekeeper",
+          "section": "presets"
+        },
+        {
           "label": "Gatekeeper (firewall)",
           "job": "gatekeeper"
         },

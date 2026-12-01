@@ -1,0 +1,16 @@
+# synthetic: written by hand in the shape dnsmasq 2.90 writes with log-queries (journalctl -t dnsmasq --since today -o cat); not recorded on the board, to be confirmed there
+query[A] ads.example.com from 10.77.0.23
+/etc/wick/dnsmasq/hosts.d/blocklist ads.example.com is 0.0.0.0
+query[AAAA] ads.example.com from 10.77.0.23
+/etc/wick/dnsmasq/hosts.d/blocklist ads.example.com is ::
+query[A] x.tracker.example from 10.77.0.40
+config x.tracker.example is NXDOMAIN
+query[AAAA] x.tracker.example from 10.77.0.40
+config x.tracker.example is NXDOMAIN
+query[A] ads.example.org from 10.77.0.40
+config ads.example.org is NXDOMAIN
+query[A] printer.home.arpa from 10.77.0.23
+config printer.home.arpa is NXDOMAIN
+query[A] example.com from 10.77.0.23
+forwarded example.com to 192.168.8.1
+reply example.com is 192.0.2.10

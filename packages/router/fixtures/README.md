@@ -102,6 +102,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `iw-wlp3s0-scan-dump.txt` | `iw dev wlp3s0 scan dump` after a survey (`iw dev wlp3s0 scan ap-force` needs root and makes the access point leave its channel, so it was not run on the board): six networks, among them the hotel's from `nmcli-wifi-list.txt`, one hidden (a name of zero bytes), one on 2.4 GHz and one on a radar channel |
 | `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
 | `proc-net-nf-conntrack.txt` | `/proc/net/nf_conntrack` (usage, the connection list; root only): four entries in the kernel's own format (`ct_seq_show`), documentation addresses (RFC 5737, RFC 3849) and the board's home and uplink addresses; accounting (`packets=`, `bytes=`) on the first only |
+| `journalctl-dnsmasq-today.txt` | `journalctl -t dnsmasq --since today -o cat --no-pager -n <lines>` (blocklist, counting what it turned away): dnsmasq 2.90's `log-queries` lines for a few questions, two answered from the blocklist's hosts file, three from its wildcard names, one local name and one forwarded (documentation address, RFC 5737); counting is off on the board, so nothing was recorded |
 
 Recorded, not synthetic: `ip-link-stats.json` (`ip -j -s link`), `timedatectl.txt`
 (`timedatectl show`), `proc-uptime.txt`, `proc-loadavg.txt` and `proc-meminfo.txt`

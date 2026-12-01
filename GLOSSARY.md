@@ -169,6 +169,12 @@ learners can look it up.
 | **address list** | named set (nftables interval set, LuCI IP Sets) | Addresses and networks by name, typed or downloaded. |
 | **downloaded address list** | IP feed (banIP model) | An address list fetched from an HTTPS address the owner names, checked line by line. |
 | **lists to turn away** | blocklisted sets, dropped both ways | Lists whose addresses the router never talks to through the uplink. |
+| **known address list** | IP reputation feed (Spamhaus DROP, DROPv6) | A well-known list of stolen or criminal networks the gatekeeper can turn away with one switch, downloaded and checked like the owner's own lists, never fetched more often than its keeper allows (`jobs/gatekeeper/known.rs`). |
+| **hardening preset** | egress/ingress filtering preset (CIS Controls v8 4.8, 9.2; RFC 7123) | A well-known safety rule kept as data (why, what might break, risk, references, rules) that the owner turns on one by one; each rule counts what it turns away (`jobs/gatekeeper/presets.rs`). |
+| **the Shield** | DNS filtering and threat-list overview | The card at the top of the Blocklist page: what is on, what it blocks, what it costs, when the lists were fetched, whether forced DNS runs, and the gatekeeper's lists and presets beside it. |
+| **exempt device** | per-device DNS filtering exemption (`dnat` of port 53, `table inet wick_blocklist`) | A device, by hardware address, whose name questions to the router are sent on to a server the owner names, so the blocklist does not apply to it. |
+| **counting** (what is turned away) | dnsmasq `log-queries`, read with `journalctl -t dnsmasq` | Counting the questions the blocklist answered today; off by default, because dnsmasq's diary says which device asked for which name. |
+| **catalogue** (of lists) | curated blocklist sources | The lists the Blocklist page offers, as data: keeper, address, format, usual size and licence (`jobs/blocklist/catalogue.rs`). |
 | **turned away lately** | logged drops (kernel `nf_log` lines) | The newest packets the rules turned away, from the journal. |
 | **sites kept from one device** | per-device DNS-based blocking (dnsmasq `nftset`) | Sites whose looked-up addresses one device may not reach. |
 | **rewriting rule** | static SNAT | A home network's traffic leaves with an outside address the owner names. |
@@ -350,3 +356,28 @@ The basic networking words the course for young learners uses, each explained in
 | **scrambled copy** | password hash (Argon2id) | How the admin password is kept: a copy that cannot be turned back into the password. | 16 |
 | **interface counters** | rx and tx bytes (stats64) | Each connection's byte meter, which starts again at zero when the router starts. | 17 |
 | **keep window** | rollback timeout (`keep_window_seconds`) | The time after Apply to press Keep (90 s unless changed, 30 to 600); without Keep everything is undone. | 18 |
+
+## Words added by the drop-in plan (2026-12-01)
+
+| Plain word | Expert term | Meaning |
+|---|---|---|
+| **drop-in** | drop-in replacement firmware | wick flashed onto a router that ran DD-WRT, keeping its jobs and the owner's settings; only the hardware layer changes per model (A146, `docs/dropin/dd-wrt.md`). |
+| **flashing** | firmware flashing | Writing a whole firmware image into the router's own flash memory, through its upgrade page or its bootloader's recovery (TFTP). |
+| **hardware layer** | board support: kernel, device tree, flash layout, switch, radio calibration, image format, recovery | What changes per router model under the jobs and ways. |
+| **nvram** | DD-WRT nvram (name=value store) | Where DD-WRT keeps every setting as `name=value`; `nvram show` prints them, Administration › Backup saves them as `nvrambak.bin`. |
+| **settings from DD-WRT** | settings import | DD-WRT's nvram read into each job's form and shown as one plan per job, never applied unseen (`/import/dd-wrt`, the MCP tool `import_dd_wrt`, `packages/router/src/dropin/`). |
+| **left out** | not imported, with a reason | A DD-WRT setting that did not come across, listed by name with why; its value is never shown. |
+
+## Words added by the monitor (A148, 2026-12-01)
+
+| Word | Meaning |
+|---|---|
+| **history** (ring buffer) | The last readings of one number, each with its time, at most as many as it was made with; the oldest is dropped when it is full. 24 bytes a reading (`core::history::History`). |
+| **p50, p95, p99** (percentiles, nearest rank) | The usual value (half the readings are at or below it), the value 1 in 20 readings reach or pass, and 1 in 100: the bad moments. Read only with `core::history` (`Summary::of`, `percentile`). On pages: "usually 12 ms; 1 in 100 takes 380 ms or more". |
+| **the monitor** | The health checks' running tally in wickd's memory: verdicts, every answer time for the last hour, each minute's p99 for the last day, the watched numbers and the drops (`health_checks::Monitor`). It only watches (O19). |
+| **drop** (outage, slowdown, speed drop) | A stretch when the network was worse, with a start and an end: an **outage** (a check was down), a **slowdown** (most of the last few minutes' p99s well above usual), a **speed drop** (the uplink's Wi-Fi signal or link rate well below usual; never traffic). Journaled and drawn on the Status page's timeline (`health_checks::drops`). |
+| **usual value** (baseline) | The middle (p50) of what was read before the last few minutes, over the day the monitor keeps; nothing is judged before "Learn what is usual for". |
+| **watched number** | A job's number the drop rules read (`drops::WATCHED`: the uplink's `uplink_signal` and `uplink_rate`), taken from the job's own look every "Read the watched numbers every". |
+| **link rate** (PHY rate, `rx bitrate`) | The speed two radios agreed to talk at, from `iw dev <if> link`; not how much traffic flows. The uplink's number `uplink_rate`. |
+| **auto check** | One fixed list of read-only checks of the whole router (road out, next router, names, internet, uplink signal and rate, addresses lent, Wi-Fi, wickd itself), started by the monitor on a drop, by the owner's button, by `wickd check` and by the MCP tool `check`. Changes nothing (`wick_router::monitoring`, `server/src/auto_check.rs`). |
+| **picture** (server-drawn SVG) | A drawing wickd makes itself with no script, coloured by theme classes: a history with its p50/p95/p99 beside it, or the drops timeline. A page leaves an anchor (`picture-...`) and the server draws after it (`server/src/pictures.rs`, `monitor::with_pictures`). |

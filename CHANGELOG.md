@@ -39,6 +39,10 @@ gate after each; [docs/plan.md](docs/plan.md) says what runs now and what waits.
 - **A change stopped by a crash is now undone completely** (research-blackbox C1): a step
   that only ran a program (a host name, a route, a rule) was left in place after a stop in
   the keep window, while the journal said "undone".
+- **Forms work in a real browser again**: pages were sent with `Referrer-Policy:
+  no-referrer`, under which a browser sends `Origin: null` even on a post to the same site,
+  and wickd refuses that origin, so login, Apply, Keep and the layout form all failed. The
+  policy is now `same-origin`: still no referrer to any other site.
 - **The journal check walks every file whole and fails closed** (research-quality RQ-H1):
   a file too big or unreadable is a break, never a skip.
 
