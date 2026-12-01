@@ -116,6 +116,9 @@ pub const ARMED: &str = "/var/lib/wick/health/checks.json";
 /// (load balancing does); its shape is [`StateFile`].
 pub const STATE: &str = "/var/lib/wick/health/state.json";
 
+/// The port a name server answers on (RFC 1035).
+const DNS_PORT: u16 = 53;
+
 /// The longest check name: short enough for a table and a journal line.
 const NAME_MOST: usize = 32;
 
@@ -465,9 +468,6 @@ pub fn parse_check(line: &str) -> Result<Check, String> {
     };
     Ok(Check { name, target })
 }
-
-/// The port a name server answers on (RFC 1035).
-const DNS_PORT: u16 = 53;
 
 fn shape(kind: &str) -> &'static str {
     match kind {
