@@ -12,11 +12,11 @@ once releases begin. Each line names the decision (`A<n>`, in
 Version 0.1.0, not yet released or tagged. It has run on the real board in observe mode
 only (read-only), and apply mode is not yet tried there.
 
-### The board, round 4 (2026-12-01): six test departments, fifteen lanes of fixes
+### The board, round 4 (2026-12-01): seven test departments, seventeen lanes of fixes
 
-Six departments tested one build and filed 125 tickets; builders fixed them lane by lane,
-each joined alone with every gate after it. The ticket ids (`NET`, `SEC`, `BB`, `RUN`,
-`DOC`, `UI`) are on [the board](docs/board/README.md), and each lane's record is in
+Six departments and the critic of the look tested one build and filed 125 tickets; builders
+fixed them lane by lane, each joined alone with every gate after it. The ticket ids (`NET`,
+`SEC`, `BB`, `RUN`, `DOC`, `UI`, `UX`) are on [the board](docs/board/README.md), and each lane's record is in
 [docs/judging/](docs/judging/) (`b1-…`, `b2-…`, `b3-…`).
 
 #### Added
@@ -58,6 +58,15 @@ each joined alone with every gate after it. The ticket ids (`NET`, `SEC`, `BB`, 
   as on, and the page says what the lab still pretends (UI-4, A167).
 - **Tabs › Security › Firewall shows the Gatekeeper's settings**, as DD-WRT's page does
   (K-12).
+- **The look, third round**: a job page is four to eight times shorter, with its form
+  nearer the top; the menu stays in reach (a rail at a desk, a sheet on a phone that Escape
+  closes); glass only on what floats; seven type sizes where there were thirteen; nothing
+  scrolls sideways at 320 px, 390 px or 200 % zoom; both skins reach 4.5:1 contrast (UX-1 in
+  part, UX-2 to UX-19, UX-21, UX-22, UX-25, UI-7, UI-8, UI-15, UI-20).
+- **Every refusal has its asker's shape**: a page for a person, JSON under `/api/`,
+  JSON-RPC at `/mcp` (BB-L4, BB-L7).
+- **The import of DD-WRT settings takes up to 1 MiB**; every other request keeps the web
+  server's own limit (K-27).
 
 #### Fixed
 
@@ -79,7 +88,8 @@ each joined alone with every gate after it. The ticket ids (`NET`, `SEC`, `BB`, 
 
 - **The owner's right password is not locked out by others' wrong ones** (BB-2), and a
   token is hashed once (BB-H1).
-- **Devices and usage are shown to an agent only with the owner's word** (K-1).
+- **Devices and usage are shown to an agent only with the owner's word** (K-1): a token
+  may be granted "who is at home" when it is made, and is refused otherwise.
 - **A change to the SSH keys always waits for the owner** (SEC-3); names to block and
   allow wait for the owner (SEC-1, in part); plans are counted per asker (SEC-7).
 - **A hostile block list no longer costs quadratic time** (SEC-2), and the helper's folder

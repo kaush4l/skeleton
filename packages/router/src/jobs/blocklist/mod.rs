@@ -151,7 +151,7 @@ pub const MOST_OWN_NAMES: Parameter = Parameter {
     key: "most_own_names",
     label: "Most names in your own lists",
     help:
-        "How many names your allow list and your block list may each hold. A form field also takes at most 16 KiB, about a thousand names.",
+        "How many names your allow list and your block list may each hold. The whole form is at most request_limit_kib (64 KiB unless changed), about three thousand names.",
     unit: "names",
     default: 500,
     min: 1,
@@ -1216,6 +1216,14 @@ pub fn concept() -> crate::concept::Concept {
 
 #[cfg(test)]
 mod tests {
+    /// A form is cut only by the request limit now, not 16 KiB a field
+    /// (the pages lane's LONGEST_LIST_LINE is per line).
+    #[test]
+    fn the_own_names_help_names_the_request_limit_not_a_field_limit() {
+        let help = super::MOST_OWN_NAMES.help;
+        assert!(!help.contains("16 KiB") && help.contains("request_limit_kib"), "{help}");
+    }
+
     use super::*;
 
     fn name(text: &str) -> DomainName {

@@ -426,6 +426,7 @@ pub enum Unit {
     PerMille,
     /// Kept as [`signal_value`]: decibels above [`SIGNAL_FLOOR_DBM`].
     Dbm,
+    Microseconds,
     Milliseconds,
     Seconds,
     Megahertz,
@@ -447,6 +448,7 @@ impl Unit {
             R::BitsPerSecond(n) => (Some(Unit::BitsPerSecond), Some(*n)),
             R::PerMille(n) => (Some(Unit::PerMille), Some(u64::from(*n))),
             R::Dbm(n) => (Some(Unit::Dbm), Some(signal_value(*n))),
+            R::Microseconds(n) => (Some(Unit::Microseconds), Some(*n)),
             R::Milliseconds(n) => (Some(Unit::Milliseconds), Some(*n)),
             R::Seconds(n) => (Some(Unit::Seconds), Some(*n)),
             R::Megahertz(n) => (Some(Unit::Megahertz), Some(u64::from(*n))),
@@ -465,6 +467,7 @@ impl Unit {
             Unit::BitsPerSecond => R::BitsPerSecond(value),
             Unit::PerMille => R::PerMille(u16::try_from(value).unwrap_or(u16::MAX)),
             Unit::Dbm => R::Dbm(signal_dbm(value)),
+            Unit::Microseconds => R::Microseconds(value),
             Unit::Milliseconds => R::Milliseconds(value),
             Unit::Seconds => R::Seconds(value),
             Unit::Megahertz => R::Megahertz(u32::try_from(value).unwrap_or(u32::MAX)),

@@ -443,7 +443,7 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         if seen.router_names.iter().any(|own| own.eq_ignore_ascii_case(name)) {
             problems.push(Problem::about("services", format!("{name} is the router's own name.")));
         }
-        if is_an_admin_name(&seen.admin_names, name, &seen.domain) {
+        if crate::net::is_an_admin_name(&seen.admin_names, name, &seen.domain) {
             problems.push(Problem::about(
                 "services",
                 format!(
@@ -505,17 +505,6 @@ fn check_provider_details(s: &Settings) -> Vec<Problem> {
         problems.push(Problem::about("ipv6_record", why));
     }
     problems
-}
-
-/// Is `name` (alone, or under the local `domain`) one of the names wickd's
-/// own pages answer to? The same rule name lookup keeps for its local
-/// names (architecture A43). It belongs beside [`crate::net::admin_names`],
-/// so both jobs call one function: until it moves there (the move is asked
-/// of the name lookup lane in docs/judging/b3-links.md), it is here, two
-/// lines long.
-fn is_an_admin_name(admin_names: &[String], name: &str, domain: &str) -> bool {
-    let with_domain = format!("{name}.{domain}").to_ascii_lowercase();
-    admin_names.iter().any(|admin| admin.eq_ignore_ascii_case(name) || *admin == with_domain)
 }
 
 /// `myhome` from `myhome.duckdns.org`; `None` for any other shape.

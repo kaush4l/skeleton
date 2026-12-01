@@ -4,7 +4,7 @@
 //! wickd [--settings DIR] [--listen ADDR:PORT]... [--machine linux|simulated]
 //!       [--mode observe|apply] [--helper SOCKET] [--dev]
 //! wickd password [--settings DIR]     set the admin password (asked, not echoed)
-//! wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply]
+//! wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply] [--people]
 //!                                     make a new named MCP token (shown once)
 //! wickd apply-kept [--stage before-network|after-network] [--settings DIR]
 //!       [--machine linux|simulated] [--mode observe|apply] [--helper SOCKET]
@@ -55,6 +55,8 @@ pub enum Command {
         settings: Option<PathBuf>,
         scope: String,
         name: String,
+        /// The token may see who is at home: Devices and Usage (A99, D-10).
+        people: bool,
     },
     /// Put back what the owner kept, once at boot, then exit (`boot.rs`):
     /// one stage, as its unit file says, or both when run by hand.
@@ -128,11 +130,12 @@ wickd: router software you can read.
       Set the admin password (at least 15 characters). It is asked twice and
       not shown; only its Argon2id hash is stored, in wickd.json.
 
-  wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply]
+  wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply] [--people]
       Make a new named MCP token, show it once, and store only its hash
       (mcp_tokens in wickd.json). The name defaults to \"agent\"; the scope
-      is read (look only) unless you say plan or apply. The Admin access
-      page lists, makes and revokes tokens too.
+      is read (look only) unless you say plan or apply. With --people it
+      may also see who is at home (the Devices and Usage pages;
+      people_tokens). The Admin access page lists, makes and revokes tokens too.
 
   wickd apply-kept [--stage before-network|after-network] [--settings DIR]
         [--machine linux|simulated] [--mode observe|apply] [--helper SOCKET]
@@ -233,6 +236,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut stage = Stage::Both;
     let mut scope = "read".to_string();
     let mut name = "agent".to_string();
+    let mut people = false;
     while let Some(word) = words.next() {
         let mut value = |name: &str| words.next().cloned().ok_or_else(|| format!("{name} needs a value after it."));
         match word.as_str() {
@@ -267,6 +271,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 }
             }
             "--name" if sub.as_deref() == Some("token") => name = value("--name")?,
+            "--people" if sub.as_deref() == Some("token") => people = true,
             other => return Err(format!("I do not know \"{other}\". Try wickd --help.")),
         }
     }
@@ -275,7 +280,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
     Ok(match sub.as_deref() {
         Some("password") => Command::Password { settings: serve.settings },
-        Some("token") => Command::Token { settings: serve.settings, scope, name },
+        Some("token") => Command::Token { settings: serve.settings, scope, name, people },
         Some("apply-kept") => Command::ApplyKept(serve, stage),
         Some("check") => Command::Check(Serve { mode: Some("observe".into()), ..serve }),
         _ => Command::Serve(serve),
@@ -461,15 +466,32 @@ mod tests {
     #[test]
     fn subcommands_take_their_own_flags() {
         assert_eq!(parse(&words("password --settings /etc/wick")), Ok(Command::Password { settings: Some("/etc/wick".into()) }));
-        assert_eq!(parse(&words("token --scope plan")), Ok(Command::Token { settings: None, scope: "plan".into(), name: "agent".into() }));
+        assert_eq!(
+            parse(&words("token --scope plan")),
+            Ok(Command::Token { settings: None, scope: "plan".into(), name: "agent".into(), people: false })
+        );
         assert_eq!(
             parse(&words("token")),
-            Ok(Command::Token { settings: None, scope: "read".into(), name: "agent".into() }),
+            Ok(Command::Token { settings: None, scope: "read".into(), name: "agent".into(), people: false }),
             "least power by default"
         );
         assert_eq!(
             parse(&words("token --name desk-agent --scope apply")),
-            Ok(Command::Token { settings: None, scope: "apply".into(), name: "desk-agent".into() })
+            Ok(Command::Token { settings: None, scope: "apply".into(), name: "desk-agent".into(), people: false })
+        );
+    }
+
+    /// K-1: `--people` lets the new token see who is at home; off unless said.
+    #[test]
+    fn a_token_sees_who_is_at_home_only_with_people() {
+        assert_eq!(
+            parse(&words("token --name family-helper --people")),
+            Ok(Command::Token { settings: None, scope: "read".into(), name: "family-helper".into(), people: true })
+        );
+        assert!(parse(&words("--people")).is_err(), "only the token command takes it");
+        assert!(
+            HELP.contains("wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply] [--people]"),
+            "wickd --help names the flag"
         );
     }
 }

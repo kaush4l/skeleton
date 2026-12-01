@@ -30,8 +30,9 @@ const ARMOUR_BEGIN: &str = "-----BEGIN PGP MESSAGE-----";
 const ARMOUR_END: &str = "-----END PGP MESSAGE-----";
 
 /// The most lines a pasted copy may have. The size is limited by "Largest
-/// backup" and by the server's largest form; this only bounds the count
-/// (an armoured line holds 64 characters).
+/// backup" and, first, by the server's largest form; this only bounds the
+/// count (an armoured line holds 64 characters). Not lower: a sealed copy
+/// at the default "Largest backup" (2 MiB) is about 43,700 lines.
 pub const PASTED_LINES_MOST: usize = 50_000;
 
 /// A copy pasted into the form, checked: the text of a sealed copy (an

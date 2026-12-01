@@ -627,8 +627,7 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         if seen.router_names.iter().any(|own| own.eq_ignore_ascii_case(local.name.as_str())) {
             problems.push(Problem::about("local_names", format!("{} is the router's own name.", local.name)));
         }
-        let with_domain = format!("{}.{domain}", local.name).to_ascii_lowercase();
-        if seen.admin_names.iter().any(|admin| admin.eq_ignore_ascii_case(local.name.as_str()) || *admin == with_domain) {
+        if crate::net::is_an_admin_name(&seen.admin_names, local.name.as_str(), &domain.to_string()) {
             problems.push(Problem::about(
                 "local_names",
                 format!(

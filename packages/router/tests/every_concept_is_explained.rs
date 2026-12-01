@@ -177,7 +177,7 @@ fn kind(field: &Field) -> String {
     match &field.kind {
         FieldKind::Text { max_len } => format!("text, up to {max_len} bytes"),
         FieldKind::Secret { max_len } => format!("secret, up to {max_len} bytes, never shown"),
-        FieldKind::Number { min, max, unit } => format!("number, {min} to {max} {unit}"),
+        FieldKind::Number { min, max, unit } => format!("number, {}", wick_core::field::range_words(*min, *max, unit)),
         FieldKind::Choice { options } => {
             let named: Vec<String> = options.iter().take(CHOICES_NAMED).map(|o| format!("`{}`", o.value)).collect();
             if options.len() > CHOICES_NAMED {

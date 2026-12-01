@@ -29,7 +29,7 @@ use wick_router::simulated::Simulated;
 
 use crate::config::{Autonomy, Mode, Scope};
 use crate::guard::{Guard, Limits, Token, SESSION_COOKIE, TOKEN_ID_LENGTH};
-use crate::lifecycle::{Lifecycle, Rules};
+use crate::lifecycle::{Actor, Lifecycle, Rules};
 use crate::{app, health, html, schedule, secrets, Wick};
 
 const HOST: &str = "127.0.0.1:8088";
@@ -757,9 +757,38 @@ fn a_tokens_row_says_whether_it_may_see_who_is_at_home() {
         }
         let page = call_service(&app, get("/c/admin-access").insert_header(("cookie", cookie.as_str())).to_request()).await;
         let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
-        let row = |name: &str| page.split("<tr").find(|r| r.contains(name)).unwrap_or_default().to_string();
+        let row =
+            |name: &str| page.split("<tr").find(|r| r.contains(name)).and_then(|r| r.split("</tr>").next()).unwrap_or_default().to_string();
         assert!(row("family-helper").contains("who is at home"), "{}", row("family-helper"));
         assert!(!row("plain-helper").is_empty() && !row("plain-helper").contains("who is at home"), "{}", row("plain-helper"));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// K-1: the make-token form asks whether the token may see who is at home;
+/// a token made with the box ticked reads Devices, one made without is
+/// refused.
+#[test]
+fn a_token_made_with_the_people_box_reads_devices_and_one_without_is_refused() {
+    let (wick, folder) = wick("people-form");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let page = call_service(&app, get("/c/admin-access").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
+        assert!(page.contains("name=\"people\"") && page.contains("May see who is at home"), "the form asks");
+        for (name, people, status) in [("family-helper", "&people=on", StatusCode::OK), ("plain-helper", "", StatusCode::FORBIDDEN)] {
+            let made = post("/admin/token")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("name={name}&scope=read&password=copper+kettle+river+lamp{people}&csrf={csrf}"))
+                .to_request();
+            let made = String::from_utf8_lossy(&read_body(call_service(&app, made).await).await).into_owned();
+            let secret = made.split("<pre><code>").nth(1).and_then(|r| r.split("</code>").next()).unwrap_or_default().to_string();
+            assert!(!secret.is_empty(), "{name}: the token is shown once");
+            let read = get("/api/jobs/devices").insert_header(("authorization", format!("Bearer {secret}"))).to_request();
+            assert_eq!(call_service(&app, read).await.status(), status, "{name}");
+        }
     });
     let _ = std::fs::remove_dir_all(folder);
 }
@@ -814,14 +843,59 @@ fn a_large_dd_wrt_settings_file_is_read_by_the_import() {
             .set_payload(body)
             .to_request();
         // Sent in chunks, as with no Content-Length: the route's own limit
-        // is what is tested. A Content-Length this large is still refused
-        // first by steady.rs's head check (a need in docs/judging/b2-rest.md).
+        // is what is tested (with a Content-Length: the test below).
         sent.headers_mut().remove("content-length");
         let answer = call_service(&app, sent).await;
         let status = answer.status();
         let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
         assert_eq!(status, StatusCode::OK, "{}", page.get(..400).unwrap_or_default());
         assert!(page.contains("Settings from DD-WRT"), "{}", page.get(..400).unwrap_or_default());
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// K-27: a settings file that says its length in the head (as a browser's
+/// form does) is taken by the import up to its own limit; the same length
+/// to any other address, or more than the import's limit, is still 413.
+#[test]
+fn a_dd_wrt_file_that_says_its_length_is_taken_by_the_import_only() {
+    let (wick, folder) = wick("dd-wrt-length");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let form = |size: usize| {
+            let mut nvram = String::from("router_name=attic\n");
+            let mut n = 0;
+            while nvram.len() < size {
+                nvram.push_str(&format!("filler_setting_{n}=some value nobody reads here\n"));
+                n += 1;
+            }
+            format!("--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"pasted\"\r\n\r\n{nvram}\r\n--b--\r\n")
+        };
+        let over = crate::guard::IMPORT_MOST + 1;
+        let (login, agent) = (("cookie", cookie.clone()), ("authorization", format!("Bearer {TOKEN}")));
+        // A stranger and an agent (whose door is /mcp and /api/) are refused
+        // before a byte of the body is read: the larger limit is the owner's.
+        for (path, size, status, (name, value)) in [
+            (crate::dropin::PATH, 200 * 1024, StatusCode::OK, login.clone()),
+            ("/c/system", 200 * 1024, StatusCode::PAYLOAD_TOO_LARGE, login.clone()),
+            (crate::dropin::PATH, over, StatusCode::PAYLOAD_TOO_LARGE, login),
+            (crate::dropin::PATH, 200 * 1024, StatusCode::UNAUTHORIZED, ("cookie", String::new())),
+            (crate::dropin::PATH, 200 * 1024, StatusCode::UNAUTHORIZED, agent),
+        ] {
+            let body = form(size);
+            let length = body.len().to_string();
+            let sent = post(path)
+                .insert_header((name, value))
+                .insert_header(("content-type", "multipart/form-data; boundary=b"))
+                .insert_header(("content-length", length.as_str()))
+                .set_payload(body)
+                .to_request();
+            let answer = call_service(&app, sent).await;
+            let said = answer.status();
+            let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            assert_eq!(said, status, "{path} with {size} bytes: {}", page.get(..300).unwrap_or_default());
+        }
     });
     let _ = std::fs::remove_dir_all(folder);
 }
@@ -843,6 +917,12 @@ fn a_form_with_another_logins_security_token_is_told_so_on_a_page() {
                 "multipart/form-data; boundary=b",
                 "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\nnot-this-logins\r\n--b--\r\n".to_string(),
             ),
+            (
+                "/backups",
+                "multipart/form-data; boundary=b",
+                "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\nnot-this-logins\r\n--b--\r\n".to_string(),
+            ),
+            ("/admin/auto-check", "application/x-www-form-urlencoded", "csrf=not-this-logins".to_string()),
         ];
         for (path, kind, body) in forms {
             let sent =
@@ -853,6 +933,44 @@ fn a_form_with_another_logins_security_token_is_told_so_on_a_page() {
             let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
             assert!(html && page.contains("is not this login"), "{path}: {page}");
         }
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// An answer's content type and its body as text.
+async fn kind_and_body<B: actix_web::body::MessageBody>(answer: actix_web::dev::ServiceResponse<B>) -> (String, String) {
+    let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    (kind, String::from_utf8_lossy(&read_body(answer).await).into_owned())
+}
+
+/// BB-L4: the guard's refusals come in the asker's shape: a page for a
+/// person, `{"error"}` under `/api/`, JSON-RPC at `/mcp`; a backup that is
+/// not there is a page too. Never a bare line of text.
+#[test]
+fn a_refusal_is_a_page_for_a_person_and_json_for_the_api_and_an_agent() {
+    let (wick, folder) = wick("refusal-shapes");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for path in ["/c/system", "/api/jobs", "/mcp"] {
+            let sent = post(path).insert_header(("origin", "https://elsewhere.example")).set_payload("{}").to_request();
+            let answer = call_service(&app, sent).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+            let (kind, body) = kind_and_body(answer).await;
+            let json: Value = serde_json::from_str(&body).unwrap_or_default();
+            match path {
+                "/mcp" => assert!(json["error"]["message"].as_str().is_some_and(|m| m.contains("other sites")), "{body}"),
+                "/api/jobs" => assert!(json["error"].as_str().is_some_and(|m| m.contains("other sites")), "{body}"),
+                _ => assert!(
+                    kind.starts_with("text/html") && body.contains("<h1>Refused</h1>") && body.contains("other sites"),
+                    "{kind} {body}"
+                ),
+            }
+        }
+        let gone = call_service(&app, get("/backups/no-such-copy").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let (kind, body) = kind_and_body(gone).await;
+        assert!(kind.starts_with("text/html") && body.contains("no kept copy"), "{kind} {body}");
     });
     let _ = std::fs::remove_dir_all(folder);
 }
@@ -870,5 +988,66 @@ fn an_agents_import_says_each_plans_impact_as_low_or_high() {
         let impacts: Vec<&str> = data["plans"].as_array().into_iter().flatten().filter_map(|p| p["impact"].as_str()).collect();
         assert!(!impacts.is_empty() && impacts.iter().all(|i| *i == "low" || *i == "high"), "{data}");
     });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// UI-4: on the showcase board wickd runs with `--machine simulated`, in
+/// apply mode, the walk a person takes works: keep the gatekeeper, and a
+/// Wi-Fi plan then offers Apply (it does not wait for the gatekeeper); with
+/// wickd's own settings folder handed in, Backup's "Make a backup now"
+/// finds the job files and makes a plan.
+#[test]
+fn on_the_showcase_board_the_gatekeeper_then_wi_fi_and_a_backup_can_be_planned() {
+    let folder = std::env::temp_dir().join(format!("wickd-handlers-showcase-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = folder.join("settings");
+    let rules = Rules {
+        mode: Mode::Apply,
+        keep_window: Duration::from_secs(90),
+        plan_lifetime: Duration::from_secs(900),
+        most_plans: 8,
+        look_cache: Duration::ZERO,
+        agent_autonomy: Autonomy::Low,
+        agent_pause: Duration::from_secs(300),
+        without_wicks_firewall: false,
+    };
+    let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+    let board = Simulated::showcase().with_settings(&settings);
+    let life = Lifecycle::start(Box::new(board), settings.clone(), Journal::in_memory(), Pending::nowhere(), layouts, rules);
+    let Ok(mut life) = life else { panic!("the showcase starts") };
+    while life.adopt_one() {}
+    let at = Duration::from_secs;
+    let typed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+    let on = life.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, at(1)).unwrap_or_default();
+    assert!(life.apply(&on, Actor::Owner, at(2)).is_ok(), "the gatekeeper goes on");
+    assert!(life.keep(Actor::Owner, at(3)).is_ok(), "and is kept");
+    let wifi = life.propose("wireless-network", &typed(&[("channel", "36")]), Actor::Owner, at(4)).unwrap_or_default();
+    let page = format!("{:?}", life.plan_screen(&wifi, at(5)));
+    assert!(!page.contains(crate::lifecycle::NO_GUARD) && page.contains("Apply"), "{page}");
+    let backup = life
+        .propose(
+            "backup",
+            &typed(&[
+                ("task", "save"),
+                ("name", "first-copy"),
+                ("passphrase", "copper kettle river lamp"),
+                ("passphrase_again", "copper kettle river lamp"),
+            ]),
+            Actor::Owner,
+            at(6),
+        )
+        .unwrap_or_default();
+    let planned = life.plan(&backup).map(|p| (p.proposal.problems().to_vec(), p.proposal.plan().is_empty()));
+    assert!(planned.as_ref().is_some_and(|(problems, empty)| problems.is_empty() && !empty), "{planned:?}");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The health lane's words (b2-health, need 2): a slowdown is also a link
+/// that loses many tests, and the Status page's card says so.
+#[test]
+fn how_the_network_has_been_says_a_slowdown_may_be_lost_tests() {
+    let (wick, folder) = wick("lossy-words");
+    let cards = format!("{:?}", crate::monitor::status_cards(&wick));
+    assert!(cards.contains("slowdowns (answers took much longer than usual, or many tests got no answer)"), "{cards}");
     let _ = std::fs::remove_dir_all(folder);
 }
