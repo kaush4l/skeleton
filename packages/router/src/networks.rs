@@ -130,7 +130,6 @@ mod tests {
     /// The job folders this sweep has not reached yet, one commit each
     /// (ARCH-1); empty when it is done.
     const NOT_SWEPT_YET: &[&str] = &[
-        "address_sharing",
         "admin_access",
         "blocklist",
         "gatekeeper",
