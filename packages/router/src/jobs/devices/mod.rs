@@ -7,9 +7,15 @@
 //! device made that address up for this network (phones do, to be harder to
 //! follow from place to place).
 //!
-//! This job only shows; it changes nothing on the machine. Its settings are
-//! two parameters: where "strong" and "weak" signal start. Changing them
-//! saves the settings and runs nothing.
+//! This job mostly shows. Its settings are parameters (where "strong" and
+//! "weak" signal start), which change nothing on the machine. The one thing
+//! it does is wake a sleeping computer (row 86): the owner presses "Wake"
+//! beside a device, which writes its hardware address into the form's
+//! "Wake these devices now" box; the plan sends one Wake-on-LAN packet to
+//! the home network, as `wickd wake <MAC> <broadcast>` (wickd sends it
+//! itself: the board has no Wake-on-LAN program). The box is never stored,
+//! so nothing wakes again by itself; a timetable line on the Schedules page
+//! may ask for it at a time (DD-WRT's scheduled WOL).
 //!
 //! Each device has two buttons that lead to other pages, with the device
 //! already written in: "Pause" opens Access rules with a line that keeps
@@ -25,14 +31,15 @@
 pub mod neighbours;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
 use crate::journal::utc_timestamp;
+use crate::net::Mac;
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "devices",
     title: "Devices",
-    expert: "Clients: neighbour table (ARP/NDP), Wi-Fi stations, DHCP leases",
+    expert: "Clients: neighbour table (ARP/NDP), Wi-Fi stations, DHCP leases; Wake-on-LAN",
     summary: "Who is connected, how, and how well.",
     parameters: &[STRONG_SIGNAL, WEAK_SIGNAL, MOST_DEVICES_SHOWN],
     guide: include_str!("../../../../../docs/manual/devices.md"),
@@ -85,13 +92,20 @@ const FIXED_JOB: (&str, &str) = ("address-pool", "fixed");
 
 pub struct Devices;
 
-/// Only parameters: this job changes nothing on the machine.
+/// Parameters, and a request: the devices to wake now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Wake these devices now. A request: never written to the settings
+    /// file, so it runs once, when the owner applies it.
+    #[serde(skip)]
+    pub wake: Vec<Mac>,
     #[serde(default)]
     pub tuning: Tuning,
 }
+
+/// The most devices one plan wakes.
+pub const MOST_WAKES: usize = 16;
 
 /// Every device seen, merged from the three sources by hardware address.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,6 +118,9 @@ pub struct Seen {
     pub homes: Vec<String>,
     /// The access points found.
     pub access_points: Vec<String>,
+    /// Each home network's IPv4 broadcast address, where a wake-up packet
+    /// goes.
+    pub broadcasts: Vec<(String, std::net::Ipv4Addr)>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -140,19 +157,41 @@ impl Job for Devices {
     }
 
     fn fields(&self, s: &Settings) -> Vec<Field> {
-        s.tuning.fields(ABOUT.parameters)
+        let mut fields = vec![Field::new(
+            "wake",
+            "Wake these devices now",
+            "Wake-on-LAN magic packet (never stored)",
+            "One hardware address a line. Apply sends each a wake-up packet on the home network; the device wakes if its network card is set to listen for one. Not remembered: it runs once.",
+            FieldKind::Lines { example: "02:00:00:00:00:0d".into(), max_lines: MOST_WAKES },
+            s.wake.iter().map(Mac::to_string).collect::<Vec<_>>().join("\n"),
+        )];
+        fields.extend(s.tuning.fields(ABOUT.parameters));
+        fields
     }
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        match changes.lines("wake", |line| Mac::parse(line.trim())) {
+            None => {}
+            Some(Ok(macs)) => s.wake = macs,
+            Some(Err(mut bad)) => problems.append(&mut bad),
+        }
         s.tuning.apply(changes, ABOUT.parameters);
-        Vec::new()
+        problems
     }
 
-    fn check(&self, s: &Settings, _seen: &Seen) -> Vec<Problem> {
+    fn check(&self, s: &Settings, seen: &Seen) -> Vec<Problem> {
+        let mut problems = Vec::new();
         if s.tuning.get(&WEAK_SIGNAL) > s.tuning.get(&STRONG_SIGNAL) {
-            return vec![Problem::about(WEAK_SIGNAL.key, "\"Weak signal below\" must not be above \"Strong signal from\".")];
+            problems.push(Problem::about(WEAK_SIGNAL.key, "\"Weak signal below\" must not be above \"Strong signal from\"."));
         }
-        Vec::new()
+        if !s.wake.is_empty() && seen.broadcasts.is_empty() {
+            problems.push(Problem::about(
+                "wake",
+                "No home network with an IPv4 address was found, so there is nowhere to send a wake-up packet.",
+            ));
+        }
+        problems
     }
 
     fn check_file(&self, s: &Settings) -> Vec<Problem> {
@@ -185,7 +224,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         0 => format!("Devices ({here_now} connected now)"),
         lent => format!("Devices ({here_now} connected now, {lent} more with an address still lent)"),
     };
-    let mut card = vec![Node::anchor("list"), Node::anchor("details"), Node::heading(heading)];
+    let mut card = vec![Node::anchor("list"), Node::anchor("details"), Node::anchor("wake"), Node::heading(heading)];
     if seen.devices.is_empty() {
         card.push(Node::muted("No devices seen on the home network."));
     } else {
@@ -217,13 +256,10 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    Node::column(vec![
-        Node::card(card),
-        Node::not_here(&[(
-            "wake",
-            "Waking a sleeping computer from here (Wake-on-LAN: a \"magic packet\" to its hardware address): later. It needs a small program the board does not have (etherwake or wakeonlan), and a way to send it as a plan step.",
-        )]),
-    ])
+    card.push(Node::muted(
+        "Wake writes the device into \"Wake these devices now\" below; Apply sends it a wake-up packet (Wake-on-LAN). A device that is off shows here while its address is still lent.",
+    ));
+    Node::column(vec![Node::card(card)])
 }
 
 fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {
@@ -251,12 +287,16 @@ fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {
     vec![Node::body(name), Node::body(d.addresses.join(", ")), Node::body(how), signal, Node::row(mac), Node::muted(lease), actions(d)]
 }
 
-/// "Pause" and "Fixed address": buttons that open the other job's page
-/// with this device's line suggested in its form.
+/// "Wake" writes the device into this page's wake box; "Pause" and "Fixed
+/// address" open the other job's page with this device's line suggested in
+/// its form. Nothing runs until the owner applies the plan.
 fn actions(d: &Device) -> Node<Action> {
     let name = suggested_name(d);
     let (pause_job, pause_key) = PAUSE_JOB;
-    let mut buttons = vec![Node::button("Pause", Action::suggest(pause_job, pause_key, &format!("{name} {} always", d.mac)), false)];
+    let mut buttons = vec![
+        Node::button("Wake", Action::suggest(ABOUT.id, "wake", &d.mac), false),
+        Node::button("Pause", Action::suggest(pause_job, pause_key, &format!("{name} {} always", d.mac)), false),
+    ];
     if let Some(v4) = d.addresses.iter().find(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) {
         let (fixed_job, fixed_key) = FIXED_JOB;
         buttons.push(Node::button("Fixed address", Action::suggest(fixed_job, fixed_key, &format!("{} {v4} {name}", d.mac)), false));
@@ -313,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn each_device_offers_pause_and_a_fixed_address_with_its_line_written_in() {
+    fn each_device_offers_wake_pause_and_a_fixed_address_with_its_line_written_in() {
         let d = Device {
             mac: "02:00:00:00:00:0d".into(),
             name: Some("Living Room TV!".into()),
@@ -322,8 +362,10 @@ mod tests {
         };
         let Node::Row { children, .. } = actions(&d) else { panic!("not a row") };
         assert!(matches!(&children[0], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
-            if job == "access-rules" && key == "rules" && line == "living-room-tv 02:00:00:00:00:0d always"));
+            if job == "devices" && key == "wake" && line == "02:00:00:00:00:0d"));
         assert!(matches!(&children[1], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
+            if job == "access-rules" && key == "rules" && line == "living-room-tv 02:00:00:00:00:0d always"));
+        assert!(matches!(&children[2], Node::Button { on_press: Action::Suggest { job, key, line }, .. }
             if job == "address-pool" && key == "fixed" && line == "02:00:00:00:00:0d 10.77.0.50 living-room-tv"));
     }
 

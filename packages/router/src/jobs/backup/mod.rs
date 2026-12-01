@@ -59,6 +59,15 @@
 //!   Undo removes what was written.
 //! - **Close** (low impact): remove the opened copy without restoring it.
 //! - **Forget** (low impact): remove the restored settings waiting here.
+//! - **Factory reset** (low impact, row 98): leave every other job's
+//!   defaults in the waiting room, as a restore would, for each job whose
+//!   kept settings differ from them. Each default names the way that job
+//!   runs now (switching ways is not offered), and goes through that job's
+//!   own plan, apply and keep, from this page, like restored settings:
+//!   never a blind wipe. What stays is said on the page: wickd.json (the
+//!   admin password, the agents' tokens, where the pages answer), the
+//!   journal, the kept backups, the usage history, the TLS certificate,
+//!   this job's own settings, and Ubuntu itself.
 
 pub mod archive;
 pub mod carry;
@@ -188,6 +197,7 @@ pub const READS: &[Allow] = &[
     Allow::File { path: "/etc/wick/schedules.json" },
     Allow::File { path: "/etc/wick/software.json" },
     Allow::File { path: "/etc/wick/system.json" },
+    Allow::File { path: "/etc/wick/time-server.json" },
     Allow::File { path: "/etc/wick/traffic-shaping.json" },
     Allow::File { path: "/etc/wick/tunnel.json" },
     Allow::File { path: "/etc/wick/uplink.json" },
@@ -270,10 +280,12 @@ pub enum Task {
     Close,
     /// Remove the restored settings waiting in the waiting room.
     Forget,
+    /// Leave every other job's defaults in the waiting room (row 98).
+    Reset,
 }
 
 impl Task {
-    const ALL: [(Task, &'static str, &'static str); 7] = [
+    const ALL: [(Task, &'static str, &'static str); 8] = [
         (Task::Nothing, "nothing", "Nothing (only save the settings below)"),
         (Task::Save, "save", "Make a backup now"),
         (Task::BringIn, "add-pasted", "Add the backup pasted below to the kept ones"),
@@ -281,6 +293,7 @@ impl Task {
         (Task::Restore, "restore", "Restore the opened backup: each job then plans its own change"),
         (Task::Close, "close", "Close the opened backup without restoring"),
         (Task::Forget, "forget", "Forget the restored settings waiting on this page"),
+        (Task::Reset, "reset", "Factory reset: offer every job's defaults here, each for its own plan"),
     ];
 
     fn value(self) -> &'static str {
@@ -590,6 +603,15 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
                 problems.push(Problem::general("No backup is open, so there is nothing to close."));
             }
         }
+        Task::Reset => {
+            if seen.opened.is_some() || !seen.waiting.is_empty() {
+                problems.push(Problem::general(
+                    "Close the opened backup and finish or forget the restored settings waiting here first: a reset uses the same waiting room.",
+                ));
+            } else if defaults_differing(seen).is_empty() {
+                problems.push(Problem::general("Every job's kept settings are its defaults already: there is nothing to reset."));
+            }
+        }
         Task::Forget => {
             if seen.waiting.is_empty() {
                 problems.push(Problem::general("No restored settings are waiting, so there is nothing to forget."));
@@ -890,6 +912,55 @@ fn close_step() -> Step {
     Step::new("Close the opened backup without restoring it").run(Command::remove_file(OPENED))
 }
 
+/// Every other job's defaults, as a settings file naming the way its kept
+/// file names, for each job whose kept settings differ from them. The
+/// backup job's own settings stay (they are never restored either).
+fn defaults_differing(seen: &Seen) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for concept in crate::registry::built().into_iter().filter(|c| c.about().id != ABOUT.id) {
+        let id = concept.about().id;
+        let Some((_, kept)) = seen.files.iter().find(|(file, _)| file == id) else { continue };
+        let Ok(Value::Object(mut defaults)) = serde_json::from_str::<Value>(&concept.settings()) else { continue };
+        defaults.remove("way_settings");
+        if let Some(way) = kept.0.get("way") {
+            defaults.insert("way".into(), way.clone());
+        }
+        let defaults = Value::Object(defaults);
+        if job_part(&defaults) != job_part(&kept.0) {
+            found.push((id.to_string(), defaults));
+        }
+    }
+    found
+}
+
+/// A settings file without its way's own settings, to compare the job's
+/// part only.
+fn job_part(file: &Value) -> Value {
+    let mut file = file.clone();
+    if let Value::Object(map) = &mut file {
+        map.remove("way_settings");
+    }
+    file
+}
+
+/// The step both ways run for a factory reset: leave each differing job's
+/// defaults in the waiting room. Undo removes what was written.
+fn reset_step(seen: &Seen) -> Option<Step> {
+    let defaults = defaults_differing(seen);
+    if defaults.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = defaults.iter().map(|(id, _)| id.as_str()).collect();
+    let mut step = Step::new(format!("Leave the defaults of {} waiting on the Backup page, each for its own plan", names.join(", ")))
+        .run(Command::program("install", &["-d", "-m", "700", RESTORED_FOLDER]));
+    for (id, file) in &defaults {
+        step = step.run(Command::write_file(&restored_path(id), format!("{file:#}\n")));
+    }
+    Some(step.notice(
+        "No setting in use changes yet. Each job's defaults wait on the Backup page: check that job's plan, apply it and keep it, one job at a time. wickd.json, the journal, the kept backups and the usage history stay.",
+    ))
+}
+
 /// The step both ways run to forget every restored setting waiting here.
 fn forget_step(seen: &Seen) -> Option<Step> {
     if seen.waiting.is_empty() {
@@ -921,7 +992,7 @@ fn bring_in_step(name: &BackupName, pasted: &Pasted) -> Step {
 }
 
 fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
-    Node::column(vec![save_card(seen), kept_card(s, seen), restore_card(seen), waiting_card(seen), shown_card(seen), reset_card()])
+    Node::column(vec![save_card(seen), kept_card(s, seen), restore_card(seen), waiting_card(seen), shown_card(seen), reset_card(seen)])
 }
 
 fn save_card(seen: &Seen) -> Node<Action> {
@@ -1119,12 +1190,21 @@ fn shown_card(seen: &Seen) -> Node<Action> {
     Node::card(card)
 }
 
-fn reset_card() -> Node<Action> {
+fn reset_card(seen: &Seen) -> Node<Action> {
+    let differing: Vec<String> = defaults_differing(seen).into_iter().map(|(id, _)| id).collect();
     Node::card(vec![
         Node::anchor("factory-reset"),
-        Node::row(vec![Node::heading("Factory reset"), Node::badge("not built yet", Status::Neutral)]),
+        Node::heading("Factory reset"),
         Node::body(
-            "Wiping every setting, secret, the journal and the usage history, back to the first start, is not built yet: it must also remove the admin password and the agents' tokens in wickd.json, which no job may touch. Today: stop wickd, remove /etc/wick and /var/lib/wick, and run wickd password again.",
+            "\"Factory reset\" in \"What to do\" offers every job's defaults in the waiting room above, like a restore: each job then plans its own change, which you check, apply and keep one at a time. Nothing is wiped blindly.",
+        ),
+        Node::body(if differing.is_empty() {
+            "Every job's kept settings are its defaults now.".to_string()
+        } else {
+            format!("Jobs whose settings differ from their defaults: {}.", differing.join(", "))
+        }),
+        Node::muted(
+            "What stays: wickd.json (the admin password, the agents' tokens, where the pages answer), the journal, the backups kept here, the usage history, the TLS certificate, this page's own settings, and Ubuntu with its programs. To give the router away, also stop wickd and remove /etc/wick and /var/lib/wick by hand.",
         ),
     ])
 }
@@ -1200,6 +1280,22 @@ mod tests {
             Node::Form { on_submit: Action::Propose { job }, fields, .. } => vec![(job.clone(), fields.clone())],
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_factory_reset_offers_each_changed_jobs_defaults_in_the_waiting_room_and_wipes_nothing() {
+        let board = board_with_settings(Simulated::new());
+        let proposal = propose(&looked(&board), &[("task", "reset")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let shown: Vec<String> = step.commands.iter().map(|c| c.shown()).collect();
+        assert_eq!(shown[0], "install -d -m 700 /etc/wick/restored");
+        assert_eq!(shown.len(), 2, "the Wi-Fi's kept settings differ from its defaults; the devices' do not: {shown:?}");
+        assert!(shown[1].starts_with("write /etc/wick/restored/wireless-network.json:"));
+        assert!(shown[1].contains("\"way\": \"hostapd\""), "the default names the way that runs: {}", shown[1]);
+        assert!(!shown[1].contains("example-passphrase") && !shown.iter().any(|c| c.contains("remove")), "nothing is wiped");
+        assert_eq!(proposal.impact(), wick_core::Impact::Low, "each job's own plan carries its impact");
+        assert!(looked(&board).page().labels().join("\n").contains("What stays: wickd.json"));
     }
 
     fn says(problems: &[Problem]) -> String {

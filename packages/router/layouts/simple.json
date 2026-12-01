@@ -128,6 +128,10 @@
           "job": "system"
         },
         {
+          "label": "Time server (clocks at home)",
+          "job": "time-server"
+        },
+        {
           "label": "Admin access (who may change it)",
           "job": "admin-access"
         },

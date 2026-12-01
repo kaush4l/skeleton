@@ -43,6 +43,26 @@ The shaper must sit **below** the real line speed, or the queue still forms
 in the provider's box. About nine tenths of what you measured is a common
 start (the right margin was not checked for this page).
 
+Two more things, the same with either way, live in the job's own
+firewall table, `table inet wick_shaping` (one `forward` chain at
+`priority mangle`, policy accept, checked with `nft -c` before it loads):
+
+- **A speed limit for one device** (row 70). A policer per device and
+  direction: `ip daddr <device> limit rate over <bytes>/second burst
+  <bytes> drop` for downloads, `ip saddr` for uploads (nft(8), LIMIT
+  STATEMENT; LuCI's "QoS over Nftables" does the same). What is over the
+  rate is dropped and TCP slows down by itself; the burst is a tenth of a
+  second of the rate, at least ten full frames. It runs in the forward path,
+  after address sharing has put the device's own address back. IPv4 only:
+  a device's IPv6 addresses change by themselves (RFC 8981), and wick hands
+  out no public IPv6 today. Give the device a fixed address first.
+- **Priority rules** (row 71). A rule sets the DSCP field of what a device
+  sends, or of what goes out to a door: `ef` for voice (RFC 3246), `af41`
+  for video (RFC 2597), `cs1` for bulk (RFC 4594). CAKE's `diffserv4` sorts
+  by it into four tins (Bulk, Best Effort, Video, Voice; tc-cake(8)). No
+  packet mark is set. Only what leaves for the internet is labelled here;
+  what arrives carries the labels its sender chose.
+
 ## The ways
 
 Two ways build the queue. The one adopted is CAKE when the kernel has the
@@ -67,6 +87,9 @@ sch_cake module.
 - Downloads: `cake bandwidth <down>kbit overhead <bytes> <noatm|atm|ptm> nat dual-dsthost ingress wash`
   on `wick-ifb` (`ingress`: count what arrived; `wash`: clear the priority
   marks strangers set).
+- Priority classes, this way's own setting: `diffserv4` (four), nothing
+  (CAKE's own default, three: settings kept before this setting existed
+  keep it) or `besteffort` (one), added at the end of both commands.
 - Needs: `tc` (`apt install iproute2`) and `modinfo` (`apt install kmod`);
   kernel modules `sch_cake`, and for downloads `ifb`, `act_mirred`,
   `cls_matchall`.
@@ -84,6 +107,8 @@ counted as Ethernet with the overhead you give.
 
 - Needs: `tc` and `modinfo`; kernel modules `sch_htb`, `sch_fq_codel`, and
   for downloads `ifb`, `act_mirred`, `cls_matchall`.
+- Device limits work here too; priority rules are refused (one queue has no
+  classes to sort into).
 
 Both ways read the routes (`ip -j -4 route show table all`, for the uplink:
 the interface with the default route), every queue (`tc -j qdisc show`),
@@ -98,6 +123,8 @@ plans nothing.
   `wlx020000000a90`), its root queue now (`noqueue` on the board: Wi-Fi
   radios queue inside the Wi-Fi driver), whether shaping is in place, and
   the speeds applied.
+- **Per device and by priority**: whether `wick_shaping` is loaded, and
+  each limit and rule.
 - **What the kernel has**: each module, present, missing or "could not
   tell".
 - "not in place: Apply puts it back": queues do not survive a restart of the
@@ -133,6 +160,23 @@ What the line adds to every packet on the way: 0 for plain Ethernet or Wi-Fi;
 more for PPPoE (8), a VLAN tag (4), or a DSL line (ask your provider, or see
 the bufferbloat.net pages). A value too small shapes small packets too late.
 Unit: bytes. Default 0, range 0 to 256.
+
+### Device speed limits
+
+One device a line: its IPv4 address, its download and its upload limit in
+kbit/s, 0 for none (`10.77.0.50 20000 5000`). Each limit must be 0 or at
+least "Slowest speed allowed". At most 64 lines.
+
+### Priority rules
+
+One rule a line: `voice`, `video` or `bulk`, then a device's IPv4 address
+(`bulk 10.77.0.60`) or a protocol and door (`voice udp 3478-3481`). Needs
+the CAKE way. At most 64 lines.
+
+### Priority classes
+
+CAKE only (the way's own setting): four (bulk, normal, video, voice), three
+(bulk, normal, voice; CAKE's default) or one (no classes).
 
 ### Slowest speed allowed
 
@@ -177,6 +221,11 @@ with the speeds applied before, read from wick's note
 Setting both speeds to 0 removes the redirect, `wick-ifb` and the uplink's
 root; undo builds them again. If nothing differs, nothing runs.
 
+The limits and rules: write `/etc/wick/nftables/wick_shaping.check`, `nft
+-c -f` it, then write `wick_shaping.nft` and `nft -f` it (undo: load the old
+file, or `nft destroy table inet wick_shaping`). Empty lists remove the
+table and its file.
+
 ### Impact and what you will notice
 
 Every step is **high impact**: a speed far too low, or a redirect that went
@@ -206,7 +255,10 @@ disconnected. The admin page is never affected: only the uplink is shaped.
 - [tc-cake(8)](https://man7.org/linux/man-pages/man8/tc-cake.8.html),
   [tc-fq_codel(8)](https://man7.org/linux/man-pages/man8/tc-fq_codel.8.html),
   [tc-mirred(8)](https://man7.org/linux/man-pages/man8/tc-mirred.8.html),
-  tc-htb(8), tc-stab(8).
+  tc-htb(8), tc-stab(8); nft(8), "LIMIT STATEMENT" and the `dscp`
+  expressions.
+- RFC 2474 (the DS field), RFC 3246 (EF), RFC 2597 (AF), RFC 4594 (service
+  classes, CS1 low-priority data), RFC 8622 (LE).
 - [sqm-scripts](https://github.com/tohojo/sqm-scripts);
   [bufferbloat.net](https://www.bufferbloat.net/projects/codel/wiki/).
 - `docs/research/networking-sources.md`, section 12; docs/standard.md O-06,

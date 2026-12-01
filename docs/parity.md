@@ -107,6 +107,7 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 25 | [software](#software) | Software and updates | package and self-update | T1 | built | high | 4 |
 | 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | built | low (restore proposes, A50) | 4 |
 | 27 | [admin-access](#admin-access) | Admin access | login, listen, HTTPS, SSH, MCP tokens | T1 | built | high | 4 |
+| 28 | [time-server](#time-server) | Time server | NTP server for the home (chrony) | T2 | built (needs chrony on the board) | high | 5 |
 
 Batch 0 = the writer already on these files (part 4).
 
@@ -406,7 +407,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** rates: no default (must be below the measured line rate; margin unverified, networking §12); overhead per link type, 0 for plain Ethernet; `wash` on ingress; `ack-filter` off (proposed); CoDel target 5 ms, interval 100 ms (RFC 8289).
 - **Impact.** Planned as low (a too-low rate slows everything but cuts nobody off); built as high: the declaration rates every `tc` command high, because a redirect or a rate that went wrong would stop the internet for every device (Status).
 - **Security.** O-06 (validate rates; refuse rather than apply half when a module is missing), M-08, L-09. Re-apply when the uplink device is re-created (PPPoE). The board's uplink is Wi-Fi with a varying rate.
-- **Status.** Built: `jobs/traffic_shaping/`, ways `cake` and `htb-fq-codel`, adopted by whether `modinfo` finds `sch_cake`; ingress through `wick-ifb`. Impact raised to high: the declaration rates every `tc` command high (a redirect or a rate that went wrong would stop the internet for every device). Sections built: line, queue; not yet: per-device, priorities. Queues live in the kernel, so after a restart `wickd apply-kept --stage after-network` plans them again from kept settings (A29). The board's modules were not recorded, so the simulated board plans nothing.
+- **Status.** Built: `jobs/traffic_shaping/`, ways `cake` and `htb-fq-codel`, adopted by whether `modinfo` finds `sch_cake`; ingress through `wick-ifb`. Impact raised to high: the declaration rates every `tc` command high (a redirect or a rate that went wrong would stop the internet for every device). Sections built: line, queue, and (batch 5) per-device and priorities: `table inet wick_shaping` holds a policer per device and direction (row 70, LuCI nft-qos's model) and DSCP marks by device or door (row 71: ef, af41, cs1; no packet mark); the CAKE way's own "Priority classes" (diffserv4 for a fresh start, CAKE's default three for settings kept before); the HTB way refuses marks (one queue). Queues live in the kernel, so after a restart `wickd apply-kept --stage after-network` plans them again from kept settings (A29). The board's modules were not recorded, so the simulated board plans nothing.
 
 ### load-balancing
 
@@ -496,7 +497,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** weak below −70 dBm, poor below −80 dBm (proposed); gone after 300 s inactive (proposed).
 - **Impact.** Low: a kicked device rejoins; blocking lives in wireless-network › who-may-join and access-rules.
 - **Security.** C-07, D-09, D-10 (the device list is personal data in MCP output), K-01, K-04, H-07. No active address sweeps (networking §16).
-- **Status.** Built: one way (`packages/router/src/jobs/devices/`): neighbour table, Wi-Fi stations and leases joined per device; sections list and details; wake (Wake-on-LAN) lands on a "Not here" card.
+- **Status.** Built: one way (`packages/router/src/jobs/devices/`): neighbour table, Wi-Fi stations and leases joined per device; sections list and details; wake (Wake-on-LAN, batch 5, row 86): a Wake button per device fills a request field; the plan runs `wickd wake <MAC> <broadcast>`, and wickd sends the magic packet itself (no WoL program on the board), low impact, never on a look.
 
 ### usage
 
@@ -518,7 +519,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** refresh 30 s; write to disk every 24 h; keep 10 periods; monthly periods (nlbwmon defaults, networking §17).
 - **Impact.** Planned as low. Built: the link counters change nothing; the per-device counting table is rated high, because loading it touches the firewall's forward path and resets every count.
 - **Security.** K-01, K-02, K-04, K-05, D-10 (consent before MCP returns usage), L-05.
-- **Status.** Partly built: two ways, `nft-counters` (connection counters plus per-device counters in `table inet wick_usage`, joined by MAC through the neighbour table) and `link-counters` (`ip -j -s link` only). Sections now and per-device. Per-device counters count after the firewall's filter (`filter + 10`), so packets the firewall drops are not counted (NW-12). Missing: history (per day and month, period start, retention; needs schedules and on-disk data), connections, consent before MCP returns per-device usage (D-10).
+- **Status.** Built: two ways, `nft-counters` (connection counters plus per-device counters in `table inet wick_usage`, joined by MAC through the neighbour table) and `link-counters` (`ip -j -s link` only). Sections now and per-device. Per-device counters count after the firewall's filter (`filter + 10`), so packets the firewall drops are not counted (NW-12). Batch 5 (2026-12-01): traffic by month per connection (row 91: `wickd usage-snapshot <months>` adds `/proc/net/dev` to `/var/lib/wick/usage/history`, usually from a nightly timetable line the page suggests; "Months of history kept", 13), the connection table (row 92: fill and limit always, the list from `/proc/net/nf_conntrack` only when the owner turns it on), and live graphs (row 96: wickd's `/graphs`, SVG, reloads itself). Not built: a period that starts on a chosen day, per-application flows, consent before MCP returns per-device usage (D-10).
 
 ### schedules
 
@@ -607,7 +608,16 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** status refresh 5 s (proposed); 500 log lines per view (proposed).
 - **Impact.** High for reboot and clock changes (a clock jump breaks DNSSEC, TLS and schedules); low for the rest.
 - **Security.** O-04, O-05, A-09 (nothing before login: DD-WRT's "Sys Info" page is not reproduced), L-08, K-01, D-07.
-- **Status.** Built, way `systemd`: status, name, clock with the no-battery-clock warning, time zone and NTP, system log (tail only), wickd's journal with the chain check (E-10), restart (a transient field in the form, high impact; a button of its own waits for O20). The clock card lists every time zone of the router's own region from `timedatectl list-timezones` (the field stays text, checked against that list). Processes, temperature, the pages' language, chrony and remote syslog are later.
+- **Status.** Built, way `systemd`: status, name, clock with the no-battery-clock warning, time zone and NTP, system log (tail only), wickd's journal with the chain check (E-10), restart (a transient field in the form, high impact; a button of its own waits for O20). The clock card lists every time zone of the router's own region from `timedatectl list-timezones` (the field stays text, checked against that list). Batch 5: remote syslog (row 94: one rsyslog `omfwd` drop-in, `rsyslogd -N1`, restart; high impact; the helper refuses any other rsyslog content); `wickd --version` on the status card (BD-07). Serving the time is the new time-server job (row 84). Processes, temperature and the pages' language are later.
+
+### time-server
+
+**Time server** · NTP server for the home network (chrony; RFC 5905) · T2 · built (batch 5; needs chrony, not on the board) · impact high
+
+- **Issue.** Devices need the right time; asking the router keeps every question at home and gives the time to devices that may not reach the internet.
+- **DD-WRT today.** Services > Chronyd [dd-mod-chrony]. **OpenWrt today.** System > System > Time Synchronization ("Provide NTP server"); Services > Chrony [l-system-2410].
+- **Ways.** `chrony`: `/etc/chrony/conf.d/wick-serve.conf` with one `allow <subnet>` per named home network (never the uplink or link-local), `systemctl restart chrony.service`; needs `apt install chrony` (it replaces systemd-timesyncd). Never chrony's `local` directive: a board without a battery clock must not serve 1970.
+- **Status.** Built (row 84). DHCP option 42 pointing at the router is the address pool's part (asked of the lan builder); UDP 123 from home is the gatekeeper's.
 
 ### guest-network
 
@@ -674,7 +684,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** check every 24 h (proposed).
 - **Impact.** High: installing updates is a high-impact change in the standard.
 - **Security.** M-01, M-02, M-05, M-06, M-07, M-08, D-07, K-03 (update checks are disclosed outbound traffic), L-07.
-- **Status.** Built, way `apt`: upgradable packages (`apt list --upgradable`), security-update status, package servers and their signing, each way's needs, wickd's version; an upgrade is a high-impact plan run as a background unit (`systemd-run`), never automatic, with no undo. Every `apt-get` it starts says on its command line that signatures are required, and an upgrade is refused while any package source turns signature checks off or cannot be read (A53). wickd self-update is later (needs a release signing key, M-05).
+- **Status.** Built, way `apt`: upgradable packages (`apt list --upgradable`), security-update status, package servers and their signing, each way's needs, wickd's version; an upgrade is a high-impact plan run as a background unit (`systemd-run`), never automatic, with no undo. Every `apt-get` it starts says on its command line that signatures are required, and an upgrade is refused while any package source turns signature checks off or cannot be read (A53). wickd self-update (row 99, batch 5) is designed and refused with one sentence while no release signing key is pinned (`programs::wickd::RELEASE_SIGNING_KEY`): Ed25519, HTTPS fetch, checked before anything, never a downgrade, the previous binary kept and put back without Keep.
 
 ### backup
 
@@ -695,7 +705,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** `most_backups` 10 (1 to 100); `largest_backup_kib` 2048 (64 to 10240); `shortest_passphrase` 15 characters (8 to 128). An upload is also held to the server's `request_limit_kib` (64 KiB unless changed).
 - **Impact.** Planned as high (restore and reset). Built as low: every step the backup job declares is rated low (make, add a pasted copy, open, restore, close, forget), because a restore only proposes and each restored job's own plan carries its own impact (A50). Factory reset, when built, would be high.
 - **Security.** F-08, F-10, E-08, C-14 (no path traversal or links inside archives), L-01, D-07, K-05.
-- **Status.** Built, two ways: `gpg` (sealed with the owner's passphrase, `gpg --symmetric --cipher-algo AES256 --armor`, the passphrase in a 0600 file, written as text, `.json.asc`) and `plain` (secrets left out, and said so). A restore is a set of proposals (A50): it never writes a settings file the owner kept; each differing job's restored settings wait in `/etc/wick/restored/<job>.json` and go through that job's own check, plan, apply and keep (secrets typed again). Restore, close and forget are low impact. It reads each job's settings file by name, never `wickd.json` (A51). A kept copy can be shown as text and pasted back, downloaded (`GET /backups/{name}`) and uploaded (`POST /backups`, which only proposes adding it, A66). Factory reset is later.
+- **Status.** Built, two ways: `gpg` (sealed with the owner's passphrase, `gpg --symmetric --cipher-algo AES256 --armor`, the passphrase in a 0600 file, written as text, `.json.asc`) and `plain` (secrets left out, and said so). A restore is a set of proposals (A50): it never writes a settings file the owner kept; each differing job's restored settings wait in `/etc/wick/restored/<job>.json` and go through that job's own check, plan, apply and keep (secrets typed again). Restore, close and forget are low impact. It reads each job's settings file by name, never `wickd.json` (A51). A kept copy can be shown as text and pasted back, downloaded (`GET /backups/{name}`) and uploaded (`POST /backups`, which only proposes adding it, A66). Factory reset (row 98, batch 5): every other job's defaults are left in the waiting room as proposals, each through its own plan; the page says what stays (wickd.json, the journal, backups, the usage history, the certificate).
 
 ### admin-access
 
@@ -718,7 +728,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** password at least 15 characters, 64 or more allowed (F-02); idle timeout 15 min, absolute 12 h (proposed; C-05 asks for both); login delay doubles per failure (proposed; C-06); tokens ≥ 128 bits (D-03).
 - **Impact.** High.
 - **Security.** C-01 to C-15, D-01 to D-14, F-01, F-02, F-03, F-09, A-01, A-02, A-09, A-10, E-09, E-10. C-11 asks for TLS on any non-LAN admin path; admin over Tailscale counts.
-- **Status.** Built, way `wickd`: the listen rule shown for every address (one rule, shared with `server/src/listen.rs`), SSH exposure (blocking it is the gatekeeper's), what listens; the owner's cards: password change (current password required), named MCP tokens listed with scope and time and revocable (D-03), logins with sign-out-everywhere, recent logins; re-authentication before a high-impact Apply from a page (C-12, `reauth_window_minutes`). wickd runs as the user `wick` and asks a root helper for every change (A44). HTTPS on every listener that is not loopback (A25: the owner's certificate, or a self-signed one wickd makes once; its fingerprint is printed at start and journaled, not yet shown on this page). More users are later.
+- **Status.** Built, way `wickd`: the listen rule shown for every address (one rule, shared with `server/src/listen.rs`), SSH exposure (blocking it is the gatekeeper's), what listens; the owner's cards: password change (current password required), named MCP tokens listed with scope and time and revocable (D-03), logins with sign-out-everywhere, recent logins; re-authentication before a high-impact Apply from a page (C-12, `reauth_window_minutes`). wickd runs as the user `wick` and asks a root helper for every change (A44). HTTPS on every listener that is not loopback (A25: the owner's certificate, or a self-signed one wickd makes once; its fingerprint is printed at start and journaled; the HTTPS card says so, batch 5). SSH server and keys (row 100, batch 5): when the owner lets wick keep SSH's rules, `/etc/ssh/wick-keys/<account>` and `/etc/ssh/sshd_config.d/01-wick.conf` (password login off only while a key is listed: the lock-out check), `sshd -t`, reload; high impact. More admins with roles (row 102): designed in the guide, not built (server login work).
 
 ---
 
@@ -1354,6 +1364,27 @@ subnets with their own DHCP, partial → built (other home networks, each with N
 pool, shown on the address pool page, fixed addresses on any of them); #72 802.1Q VLAN
 interfaces, missing → built; #73 several bridges, partial → built; #74 bonding, missing → not
 planned (one built-in cable port and one USB port; a bond takes both and needs an LACP switch).
+
+### 3.4 Batch 5, services builder (2026-12-01)
+
+What the services builder moved on the judge's checklist (our re-count on the code, not a
+judge's; nothing was run on the board):
+
+| # | Feature | Before | After | Where |
+|---|---|---|---|---|
+| 70 | Per-device speed limits | missing | built | traffic-shaping, `table inet wick_shaping` policers |
+| 71 | Priority classes, DSCP | missing | built | CAKE `diffserv4`; DSCP rules (HTB way refuses them) |
+| 84 | NTP server for the LAN | missing | built (needs chrony installed; option 42 asked of the lan builder) | time-server (new job) |
+| 86 | Wake-on-LAN | designed only | built | devices, `wickd wake` |
+| 88 | Connection watchdog | partial | partial (recovery designed; waits for O19) | health-checks |
+| 91 | Traffic history (monthly) | designed only | built | usage, `wickd usage-snapshot` |
+| 92 | Connection list (conntrack) | designed only | built | usage, `/proc/net/nf_conntrack` |
+| 94 | Remote syslog | missing | built | system, rsyslog drop-in |
+| 96 | Realtime graphs | missing | built | wickd `/graphs` (SVG, reloads itself) |
+| 98 | Factory reset | designed only | built (as proposals, never a wipe) | backup |
+| 99 | Firmware or package upgrade | partial | partial (self-update designed, refused until signed) | software |
+| 100 | SSH server and keys | missing | built | admin-access |
+| 102 | Several admin users | missing | designed only (reason in the guide) | admin-access |
 
 ---
 

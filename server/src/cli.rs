@@ -12,6 +12,10 @@
 //! wickd helper [--settings DIR] [--socket PATH] [--group NAME] [--state DIR]
 //!                                     the root helper: runs what the ways declared,
 //!                                     for wickd, over a Unix socket (helper.rs)
+//! wickd wake MAC BROADCAST            send one Wake-on-LAN packet (a plan's step)
+//! wickd usage-snapshot MONTHS         add the link counters to their history
+//!                                     (a plan's step, usually a timetable line's)
+//! wickd --version                     the version and the commit it was built from
 //! wickd --help
 //! ```
 //!
@@ -47,6 +51,18 @@ pub enum Command {
     ApplyKept(Serve, Stage),
     /// Serve as the root helper (`helper.rs`).
     Helper(crate::helper::Options),
+    /// Send one Wake-on-LAN packet: the devices job's plan step
+    /// (`wick_router::programs::wickd::send_wake`).
+    Wake {
+        mac: String,
+        broadcast: String,
+    },
+    /// Add the link counters to their history, keeping this many months:
+    /// the usage job's plan step (`wick_router::programs::wickd::take_snapshot`).
+    UsageSnapshot {
+        months: u32,
+    },
+    Version,
     Help,
 }
 
@@ -108,6 +124,19 @@ wickd: router software you can read.
       and run, for wickd, only the programs and files the ways declare,
       journaled in DIR (default /var/lib/wick-helper). wickd uses it when
       wickd.json says \"helper\": \"/run/wick/helper.sock\".
+
+  wickd wake MAC BROADCAST
+      Send one Wake-on-LAN packet for the device MAC to the home network's
+      broadcast address BROADCAST, UDP port 9. The Devices page's plan runs
+      it; it changes nothing else.
+
+  wickd usage-snapshot MONTHS
+      Add every link's byte counters to /var/lib/wick/usage/history and
+      forget lines older than MONTHS. The Usage page's plan runs it, usually
+      from a timetable line once a day.
+
+  wickd --version
+      The version and the commit this wickd was built from.
 ";
 
 /// Read the arguments (without the program name).
@@ -120,6 +149,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             return helper(words.cloned().collect());
         }
         Some("--help") | Some("-h") | Some("help") => return Ok(Command::Help),
+        Some("--version") | Some("-V") | Some("version") if args.len() == 1 => return Ok(Command::Version),
+        Some("wake") => return wake(&args[1..]),
+        Some("usage-snapshot") => return usage_snapshot(&args[1..]),
         _ => None,
     };
     let mut serve = Serve { settings: None, listen: Vec::new(), machine: MachineKind::Linux, mode: None, helper: None, dev: false };
@@ -170,6 +202,25 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("apply-kept") => Command::ApplyKept(serve, stage),
         _ => Command::Serve(serve),
     })
+}
+
+/// `wickd wake MAC BROADCAST`: exactly two words, checked again when sent.
+fn wake(words: &[String]) -> Result<Command, String> {
+    match words {
+        [mac, broadcast] => Ok(Command::Wake { mac: mac.clone(), broadcast: broadcast.clone() }),
+        _ => Err("wickd wake takes a hardware address and a broadcast address: wickd wake 02:00:00:00:00:0d 10.77.0.255".into()),
+    }
+}
+
+/// `wickd usage-snapshot MONTHS`: one whole number of months, 1 to 120.
+fn usage_snapshot(words: &[String]) -> Result<Command, String> {
+    match words {
+        [months] => match months.parse::<u32>() {
+            Ok(months) if (1..=120).contains(&months) => Ok(Command::UsageSnapshot { months }),
+            _ => Err(format!("wickd usage-snapshot takes a number of months from 1 to 120, not \"{months}\".")),
+        },
+        _ => Err("wickd usage-snapshot takes one number of months: wickd usage-snapshot 12".into()),
+    }
 }
 
 /// `wickd helper`'s flags.
@@ -233,6 +284,25 @@ mod tests {
         let Ok(Command::Helper(options)) = parsed else { panic!("{parsed:?}") };
         assert_eq!((options.socket.to_str(), options.group.as_str()), (Some("/run/wick/h.sock"), "wick"));
         assert!(parse(&words("helper --listen 127.0.0.1:1")).is_err(), "it serves no pages");
+    }
+
+    #[test]
+    fn the_version_flag_is_known() {
+        assert_eq!(parse(&words("--version")), Ok(Command::Version));
+        assert_eq!(parse(&words("-V")), Ok(Command::Version));
+        assert!(parse(&words("--version --dev")).is_err(), "nothing else with it");
+    }
+
+    #[test]
+    fn wake_and_the_snapshot_take_exactly_their_words() {
+        assert_eq!(
+            parse(&words("wake 02:00:00:00:00:0d 10.77.0.255")),
+            Ok(Command::Wake { mac: "02:00:00:00:00:0d".into(), broadcast: "10.77.0.255".into() })
+        );
+        assert!(parse(&words("wake 02:00:00:00:00:0d")).is_err());
+        assert_eq!(parse(&words("usage-snapshot 12")), Ok(Command::UsageSnapshot { months: 12 }));
+        assert!(parse(&words("usage-snapshot 0")).is_err());
+        assert!(parse(&words("usage-snapshot 12 13")).is_err());
     }
 
     #[test]

@@ -12,6 +12,7 @@
 use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
+use crate::jobs::time_server;
 use crate::jobs::{
     access_rules, address_pool, address_sharing, admin_access, backup, blocklist, devices, diagnostics, door_forwarding, gatekeeper,
     guest_network, health_checks, home_network, hosting, ipv6, load_balancing, name_lookup, road_map, road_rules, schedules, software,
@@ -44,6 +45,7 @@ pub fn built() -> Vec<Concept> {
         diagnostics::concept(),
         health_checks::concept(),
         system::concept(),
+        time_server::concept(),
         software::concept(),
         backup::concept(),
         schedules::concept(),
@@ -89,7 +91,7 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), count, "no job is both built and planned, or listed twice");
-        assert_eq!(count, 27);
+        assert_eq!(count, 28);
     }
 
     #[test]

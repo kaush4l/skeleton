@@ -172,7 +172,8 @@ lost ones.
   from a file on this computer". A copy sealed as raw bytes (`.json.gpg`)
   can be opened here, not downloaded. wickd draws this card itself (the
   backup job's `About::wickd` card; `server/src/backups.rs`).
-- **Factory reset**: not built yet, and why.
+- **Factory reset**: which jobs' settings differ from their defaults, and
+  what a reset leaves alone.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
@@ -201,6 +202,17 @@ One action per plan:
 - **Close the opened backup without restoring**: removes the opened copy.
 - **Forget the restored settings waiting on this page**: removes them;
   the kept settings stay as they are.
+- **Factory reset** (row 98): leaves every other job's defaults waiting on
+  this page, for each job whose kept settings differ from them, exactly as
+  a restore leaves a backup's: each default names the way the job runs
+  now, and each job's own plan (with its own impact) puts it in place
+  when you apply and keep it, one job at a time. Nothing is wiped. What
+  stays: `wickd.json` (the admin password, the agents' tokens, where the
+  pages answer), the journal, the kept backups, the usage history, the TLS
+  certificate, this job's own settings, and Ubuntu with its programs. A
+  backup must not be open and nothing may be waiting, since it uses the
+  same waiting room. To give the router away, also stop wickd and remove
+  `/etc/wick` and `/var/lib/wick` by hand.
 
 Expert note: backup action (not stored).
 
@@ -443,9 +455,9 @@ and its plan says what people will notice.
   keep it with the others: no route writes a settings file.
 - **Not built yet:** restoring a secret without typing it (forms never carry
   secrets), offering each job's restored settings whole on that job's own
-  page, removing old copies from the page, and the factory reset (it must
-  also remove the admin password and the agents' tokens in `wickd.json`,
-  which no job may touch).
+  page, removing old copies from the page, and a wipe of `wickd.json`,
+  the journal and the history (no job may touch `wickd.json`; the factory
+  reset says what stays instead).
 
 ## Sources
 

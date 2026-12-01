@@ -25,7 +25,11 @@
 //! - time sync: `timedatectl set-ntp true|false` (high impact: the clock
 //!   can jump, or stops being set); undo with the switch read before;
 //! - restart: `systemctl reboot` (high impact), with no undo command: a
-//!   restart cannot be taken back.
+//!   restart cannot be taken back;
+//! - the log's copy (row 94): write `/etc/rsyslog.d/60-wick-remote.conf`
+//!   (or remove it), `rsyslogd -N1`, `systemctl restart rsyslog.service`
+//!   (high impact: the file decides where the router's diary goes); undo
+//!   puts the file back and restarts rsyslog again.
 //!
 //! Undo always puts back what the machine had as read just before, never
 //! what the old settings said. Nothing runs when the machine already
@@ -35,7 +39,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 
 use super::{name_change, ntp_change, zone_change, Seen, Settings, System, TimeZone, CHANGE_JOURNAL, LOG_LINES};
 use crate::net::HostName;
-use crate::programs::{journalctl, proc, timedatectl};
+use crate::programs::{journalctl, proc, rsyslog, timedatectl};
 
 /// The router's static host name.
 const HOSTNAME_FILE: &str = "/etc/hostname";
@@ -44,7 +48,7 @@ pub const WAY: WayAbout = WayAbout {
     job: "system",
     id: "systemd",
     title: "systemd's own tools",
-    trade_off: "Uses what Ubuntu already runs (hostnamectl, timedatectl, the journal, systemctl), so nothing to install; it does not serve the time to home devices (that needs chrony, later), and a restart cannot be undone.",
+    trade_off: "Uses what Ubuntu already runs (hostnamectl, timedatectl, the journal, systemctl, rsyslog), so nothing to install; it does not serve the time to home devices (the Time server page does, with chrony), and a restart cannot be undone.",
     reads: &[
         Allow::File { path: HOSTNAME_FILE },
         proc::READ_UPTIME,
@@ -54,6 +58,7 @@ pub const WAY: WayAbout = WayAbout {
         timedatectl::READ_ZONES,
         journalctl::READ_TAIL,
         Allow::File { path: CHANGE_JOURNAL },
+        rsyslog::READ_MAIN,
     ],
     changes: &[
         Change::low(
@@ -76,6 +81,9 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "systemctl", args: &["reboot"] },
             "restarts the router: everyone is cut off for about a minute, and there is nothing to undo",
         ),
+        rsyslog::WRITE_DROP_IN,
+        rsyslog::CHECK,
+        rsyslog::RESTART,
     ],
     needs: &[
         Need { thing: Thing::Program("hostnamectl"), why: "renames the router", install: "apt install systemd" },
@@ -120,6 +128,8 @@ impl Way<System> for Systemd {
             timedatectl::zones(),
             journalctl::tail(log_lines(settings)),
             change_journal(),
+            rsyslog::main_config(),
+            rsyslog::drop_in(),
         ]
     }
 
@@ -166,6 +176,16 @@ impl Way<System> for Systemd {
             Some(Answer::Failed(why)) => seen.notes.push(format!("The system log could not be read: {why}")),
             _ => {}
         }
+        seen.rsyslog = match answers.get(&rsyslog::main_config()) {
+            Some(Answer::Text(_)) => Some(true),
+            Some(Answer::NoSuchFile) => Some(false),
+            _ => None,
+        };
+        match answers.get(&rsyslog::drop_in()) {
+            Some(Answer::Text(text)) => seen.remote_log = Some(text.clone()),
+            Some(Answer::Failed(why)) => seen.notes.push(format!("wick's rsyslog file could not be read: {why}")),
+            _ => {}
+        }
         match answers.get(&change_journal()) {
             Some(Answer::Text(text)) => {
                 seen.changes = Some(text.lines().filter(|l| !l.trim().is_empty()).map(super::change_line).collect())
@@ -185,7 +205,8 @@ impl Way<System> for Systemd {
         let hostname = seen.hostname.as_deref().and_then(|name| HostName::parse(name).ok());
         let time_zone = seen.clock.as_ref().and_then(|c| TimeZone::parse(&c.time_zone).ok());
         let ntp = seen.clock.as_ref().is_none_or(|c| c.ntp);
-        (Settings { hostname, time_zone, ntp, ..Settings::default() }, ())
+        let log_server = seen.remote_log.as_deref().and_then(rsyslog::parse_drop_in);
+        (Settings { hostname, time_zone, ntp, log_server, ..Settings::default() }, ())
     }
 
     fn check(&self, old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Problem> {
@@ -248,6 +269,7 @@ impl Way<System> for Systemd {
                     .notice(notice),
             );
         }
+        steps.extend(remote_log_step(new, seen));
         if new.reboot {
             steps.push(Step::new("Restart the router").run(Command::program("systemctl", &["reboot"])).notice(
                 "Everyone is cut off for about a minute while the router restarts. A restart has no undo; the router comes back with the settings it has, and wickd notes in its journal that the change was never kept.",
@@ -255,6 +277,33 @@ impl Way<System> for Systemd {
         }
         Plan::new(steps)
     }
+}
+
+/// The step that makes wick's rsyslog file what the settings say, or none
+/// when it already is. `rsyslogd -N1` checks before rsyslog restarts; undo
+/// puts the file back (the applier) and restarts rsyslog again.
+fn remote_log_step(new: &Settings, seen: &Seen) -> Option<Step> {
+    let (says, command) = match &new.log_server {
+        Some(server) => {
+            let text = rsyslog::drop_in_text(server);
+            if seen.remote_log.as_deref() == Some(text.as_str()) {
+                return None;
+            }
+            (format!("Send a copy of the system log to {server}"), Command::write_file(rsyslog::DROP_IN, text))
+        }
+        None => {
+            seen.remote_log.as_ref()?;
+            ("Stop sending a copy of the system log elsewhere".to_string(), Command::remove_file(rsyslog::DROP_IN))
+        }
+    };
+    Some(
+        Step::new(says)
+            .run(command)
+            .run(rsyslog::check())
+            .run(rsyslog::restart())
+            .undo(rsyslog::restart())
+            .notice("rsyslog restarts; lines written meanwhile wait in the journal. Nobody's connection changes."),
+    )
 }
 
 #[cfg(test)]
@@ -291,6 +340,26 @@ mod tests {
         assert!(settings.contains("\"hostname\": \"wick-board\"") && settings.contains("\"time_zone\": \"Etc/UTC\""));
         assert!(settings.contains("\"ntp\": true") && !settings.contains("reboot"));
         assert!(propose(&concept, &[("ntp", "on"), ("reboot", "off")]).plan().is_empty());
+    }
+
+    #[test]
+    fn a_log_server_writes_one_forwarding_file_checks_it_and_restarts_rsyslog() {
+        let proposal = propose(&adopted(), &[("log_server", "192.168.1.20"), ("log_protocol", "tcp")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let commands = shown(&step.commands);
+        assert!(commands[0].starts_with("write /etc/rsyslog.d/60-wick-remote.conf:"));
+        assert!(commands[0].contains("target=\"192.168.1.20\" port=\"514\" protocol=\"tcp\""));
+        assert_eq!(commands[1..], ["rsyslogd -N1".to_string(), "systemctl restart rsyslog.service".to_string()]);
+        assert_eq!(shown(&step.undo), ["systemctl restart rsyslog.service"]);
+        assert_eq!(proposal.impact(), Impact::High, "it decides where the router's diary goes");
+        assert!(proposal.settings().contains("\"log_server\": \"tcp 192.168.1.20:514\""));
+    }
+
+    #[test]
+    fn a_log_server_that_is_not_one_address_is_refused() {
+        let proposal = propose(&adopted(), &[("log_server", "192.0.2.1\" protocol=\"x")]);
+        assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("log_server")), "{:?}", proposal.problems());
     }
 
     #[test]

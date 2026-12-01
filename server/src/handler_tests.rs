@@ -106,6 +106,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         pages,
         wrong_passwords: Mutex::new(Default::default()),
         layout_warnings: Vec::new(),
+        graphs: Mutex::new(Default::default()),
     };
     (web::Data::new(wick), folder)
 }
@@ -212,7 +213,7 @@ fn a_logged_in_owner_gets_job_pages_and_the_api() {
         let api = call_service(&app, get("/api/jobs").insert_header(("cookie", cookie.as_str())).to_request()).await;
         assert_eq!(api.status(), StatusCode::OK);
         let jobs: Value = serde_json::from_slice(&read_body(api).await).unwrap_or_default();
-        assert_eq!(jobs["jobs"].as_array().map(Vec::len), Some(27));
+        assert_eq!(jobs["jobs"].as_array().map(Vec::len), Some(wick_router::registry::built().len()), "every built job");
         let missing = call_service(&app, get("/c/no-such-job").insert_header(("cookie", cookie.as_str())).to_request()).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     });
@@ -400,6 +401,25 @@ fn a_new_tunnel_ends_config_is_shown_once_to_the_owner_with_its_qr_code_and_then
         let again = String::from_utf8_lossy(&read_body(again).await).to_string();
         assert!(again.contains("No new end") && !again.contains("c2VjcmV0"), "shown once only: {again}");
         assert!(wick.journal.recent(50).join("\n").contains("was shown the new tunnel end phone's config once"));
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_live_graphs_are_the_owners_and_reload_themselves() {
+    let (wick, folder) = wick("graphs");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        for _ in 0..2 {
+            let answer = call_service(&app, get("/graphs").insert_header(("cookie", cookie.as_str())).to_request()).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+        }
+        let answer = call_service(&app, get("/graphs").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let body = String::from_utf8(actix_web::test::read_body(answer).await.to_vec()).unwrap_or_default();
+        assert!(body.contains("http-equiv=\"refresh\"") && body.contains("wlx020000000a90"), "the uplink graph: {body}");
+        let nobody = call_service(&app, get("/graphs").to_request()).await;
+        assert_eq!(nobody.status(), StatusCode::SEE_OTHER, "to the login page");
     });
     let _ = std::fs::remove_dir_all(folder);
 }

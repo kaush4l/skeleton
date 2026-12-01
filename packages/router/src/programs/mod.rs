@@ -7,6 +7,8 @@
 //!
 //! - [`apt`]: Ubuntu's package tool: waiting updates, automatic updates,
 //!   package servers. Text.
+//! - [`conntrack`]: the kernel's connection tracking table: how full it is,
+//!   and the conversations in it (`/proc`). Text.
 //! - [`ip`]: iproute2 (`ip -j ...`): addresses, routes, neighbours. JSON.
 //! - [`iw`]: the Wi-Fi tool: radios and the devices joined to them. Text.
 //! - [`nmcli`]: NetworkManager's command line: connection profiles. Text.
@@ -21,12 +23,16 @@
 //! - [`wpa`]: not a reader: the Wi-Fi password (WPA passphrase) type every
 //!   job that hands one to a Wi-Fi program uses.
 //! - [`resolvectl`]: systemd-resolved, the router's own resolver. Text.
+//! - [`rsyslog`]: not a reader: the one drop-in that sends a copy of the
+//!   system log elsewhere, built from a checked log server.
 //! - [`timedatectl`]: systemd's clock, time zone and time sync. `Key=Value` text.
 //! - [`tc`]: the queues in front of each interface (JSON), and `modinfo`.
 //! - [`hostapd`]: `hostapd_cli`, hostapd's own control interface. Text.
 //! - [`nft`]: nftables: every firewall table (JSON), and the steps that put
 //!   one wick table in place atomically.
 //! - [`ss`]: the doors the router listens on and who talks to them. Text.
+//! - [`sshd`]: OpenSSH's server: wick's one drop-in and key file, and the
+//!   checked account names and key lines written into them.
 //! - [`iputils`]: `ping` and `tracepath`, for diagnostics and health checks. Text.
 //! - [`tailscale`]: the mesh VPN's status and preferences. JSON.
 //! - [`curl`]: the internet check through one uplink (the one look that
@@ -38,11 +44,14 @@
 //! - [`journalctl`]: the newest lines of the system log. JSON lines.
 //! - [`proc`]: the kernel's `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.
 //! - [`systemctl`]: one unit's state, and the loaded timers. Text.
+//! - [`wickd`]: wickd itself as a program a plan runs: its version, a
+//!   Wake-on-LAN packet, the daily snapshot of the link counters.
 //!
 //! Parsers never panic and never guess: a line they do not understand is
 //! skipped, a whole answer they cannot read is an error sentence.
 
 pub mod apt;
+pub mod conntrack;
 pub mod curl;
 pub mod date;
 pub mod dnsmasq;
@@ -59,11 +68,14 @@ pub mod nmcli;
 pub mod od;
 pub mod proc;
 pub mod resolvectl;
+pub mod rsyslog;
 pub mod ss;
+pub mod sshd;
 pub mod systemctl;
 pub mod tailscale;
 pub mod tc;
 pub mod timedatectl;
+pub mod wickd;
 pub mod wpa;
 
 /// The text of a fixture recorded on the board, for parser tests.

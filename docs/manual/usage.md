@@ -17,8 +17,15 @@ restarts. And a phone that makes up a new hardware address looks like a new
 device.
 
 Who used how much, and when, is personal. So wick keeps the per-device
-meters only in the router's memory, never in a file, and keeps no history.
-Turn per-device counting on only if the household agrees.
+meters only in the router's memory, never in a file. Turn per-device
+counting on only if the household agrees.
+
+The router can also write the connections' meters down once a day, like
+reading the water meter on the first of each month: then this page adds up
+how much each connection carried in each month (per connection, never per
+device). And it can show the conversations passing through it right now:
+which device talks to which address. That list is personal too, so it is
+off until you turn it on.
 
 ## How it really works
 
@@ -40,6 +47,32 @@ Turn per-device counting on only if the household agrees.
   counted. A set holds at most "Most device addresses counted" elements;
   when full, new addresses are not counted. Loading the table again, or a
   restart, starts every counter from zero.
+- **History by month** (row 91; DD-WRT's "Traffic by Month", OpenWrt's
+  vnstat). A snapshot is `wickd usage-snapshot <months>`: it reads
+  `/proc/net/dev` (proc(5)) and adds one line per connection,
+  `<seconds since 1970> <interface> <bytes received> <bytes sent>`, to
+  `/var/lib/wick/usage/history` (owner-only), forgetting lines older than
+  "Months of history kept" (30-day months) and keeping at most 25,000.
+  It refuses while the clock reads before 2026: the board has no battery
+  clock and reads 1970 until it has synced (docs/standard.md L-08). The
+  page adds up each month (UTC) from the differences between snapshots of
+  the same connection; when a counter went down, the router or the
+  connection restarted, and what it shows is counted from zero. Traffic
+  between the last snapshot and a restart is lost, so a snapshot every
+  night loses at most a day. A plan that runs a program with the same
+  words each night fits a timetable line's approval every time (A49).
+- **The connection table** (row 92; DD-WRT's "IP Connections", LuCI's
+  "Realtime Graphs, Connections"). Netfilter's connection tracking keeps
+  one entry per conversation so replies find their way back through
+  address sharing. `/proc/sys/net/netfilter/nf_conntrack_count` and
+  `nf_conntrack_max` say how full the table is (anyone may read them);
+  when it is full, new conversations are dropped. `/proc/net/nf_conntrack`
+  lists the entries (root only, read through the root helper), one line
+  each: family, protocol, seconds left, TCP state, then the original
+  direction's `src= dst= sport= dport=` (and `bytes=` when
+  `nf_conntrack_acct` is on), then the reply's. The page keeps the original
+  direction: who started it, and to where. The `conntrack` tool is not on
+  the board, and is not needed.
 
 ## The ways
 
@@ -64,6 +97,10 @@ restart, and are personal data.
   and `ip -j neigh`.
 - Writes: `/etc/wick/nftables/wick_usage.check` and
   `/etc/wick/nftables/wick_usage.nft`.
+- Both ways also read the connection table (`/proc/sys/net/netfilter/
+  nf_conntrack_count` and `_max`, and `/proc/net/nf_conntrack` when the list
+  is on) and the history, and run `wickd usage-snapshot <months>` when a
+  snapshot is asked for (low impact).
 
 ### Connection counters (ip -s link)
 
@@ -72,16 +109,31 @@ only, never per device.
 
 - Needs: `ip` (`apt install iproute2`).
 - Reads: `ip -j -s link` and the routes.
-- Writes nothing. "Count each device" is refused with this way.
+- Writes nothing but the history, through `wickd usage-snapshot`. "Count
+  each device" is refused with this way.
 
 ## What this page shows
 
 - **Each connection, since it came up**: received and sent, the uplink
-  marked, bridge ports shown with their bridge.
+  marked, bridge ports shown with their bridge, and a link to **live
+  speed** (row 96): wickd's own page `/graphs` draws each connection's
+  speed received and sent over the last three minutes as a picture (SVG),
+  busiest first, and reloads itself every 3 seconds (`<meta
+  http-equiv="refresh">`, no script). Each reload reads `ip -j -s link`
+  once; speed is the difference in bytes x 8 / the seconds between two
+  readings. wickd keeps the last 60 readings in memory only while someone
+  watches, and nothing is written down.
 - **Each device** (when counting): its hardware address, its addresses,
   what it received and sent, busiest first.
-- **Not yet**: history by day and month, a period that starts on a chosen
-  day, flow counting and live rates.
+- **Traffic by month**: per connection, newest month first, the uplink
+  marked; when the last snapshot was taken; a button that writes the
+  nightly timetable line into the Schedules page's form
+  (`usage-day daily 23:55 usage snapshot=on`), for you to check and apply.
+- **Conversations through the router now**: how full the connection table
+  is, and the list when "Show the connection list" is on: protocol, from
+  (address and door), to, TCP state, bytes when the kernel counts them.
+- Not built: a period that starts on a chosen day (months are calendar
+  months, UTC), and per-flow counting by application (the nlbwmon model).
 
 ## Settings
 
@@ -97,11 +149,32 @@ The home networks whose devices are counted, by connection name, separated
 by spaces: `br-wick`. Not the uplink: its traffic belongs to the home
 devices behind it. Expert: the `iifname`/`oifname` of the counting rules.
 
+### Show the connection list
+
+On: the page lists every conversation passing the router now, which device
+talks to which address and door. Personal, so off by default; nothing is
+stored, and showing it runs nothing.
+
+### Add the counters to the history now
+
+A request, never stored: Apply adds every connection's counters to the
+monthly history once. A timetable line asks for it each night.
+
 ### Most device addresses counted
 
 How many addresses each of the four sets holds. A device with several
 addresses takes several places. Unit: addresses. Default 1024, from 16 to
 65536.
+
+### Months of history kept
+
+How many months the history keeps; each snapshot forgets older lines (a
+month is 30 days here). Unit: months. Default 13, from 1 to 120.
+
+### Most connections listed
+
+The connection list shows at most this many conversations. Unit:
+connections. Default 200, from 10 to 5000.
 
 ## Exactly what Apply does on the board
 
@@ -132,12 +205,24 @@ counting off removes the table and its file; every count is forgotten.
 
 With the connection-counters way, nothing runs.
 
+A snapshot, with either way, is one low-impact step with no undo:
+
+```
+/usr/local/bin/wickd usage-snapshot 13
+```
+
+It runs as root through the helper, which checks it against the way's
+declaration. Showing or hiding the connection list runs nothing.
+
 ## Safety notes
 
 - Per-device usage is personal data (K-01, K-02): kept only in the kernel's
-  memory, never written to disk by wick, no history. An agent reading this
-  page through MCP sees it too; asking the owner's consent first is not
-  built yet (D-10).
+  memory, never written to disk by wick, no per-device history. An agent
+  reading this page through MCP sees it too; asking the owner's consent
+  first is not built yet (D-10).
+- The monthly history is per connection, never per device, and owner-only
+  on disk. The connection list is off until you turn it on, and never
+  written down.
 - The counting chain only counts; it cannot cut anyone off.
 - A device with a new private hardware address counts as new (K-04).
 
@@ -147,3 +232,7 @@ With the connection-counters way, nothing runs.
 - nft(8), sets and the `update` statement, Ubuntu 24.04:
   https://manpages.ubuntu.com/manpages/noble/man8/nft.8.html
 - nlbwmon, the OpenWrt flow-counting model: https://github.com/jow-/nlbwmon
+- proc(5), `/proc/net/dev`: https://man7.org/linux/man-pages/man5/proc_pid_net.5.html
+- The kernel's connection tracking: Documentation/networking/nf_conntrack-sysctl.rst
+  (`nf_conntrack_count`, `nf_conntrack_max`, `nf_conntrack_acct`) and
+  `net/netfilter/nf_conntrack_standalone.c` (`ct_seq_show`, the line format)

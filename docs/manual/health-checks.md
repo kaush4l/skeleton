@@ -199,6 +199,32 @@ list could be used to map the home network (which doors answer), so an
 agent's change waits for you. Changing a number under Advanced details is
 high impact too. Nothing is cut off and no connection drops.
 
+## A watchdog (designed, waiting for your decision)
+
+DD-WRT's "Connection Watchdog" and OpenWrt's watchcat reboot the router,
+or restart a connection, when a test fails for a while (row 88). Here the
+watching is built; acting is not, because it would be the first change wick
+makes without you in answer to the network, and that is yours to allow
+(architecture O19). The design, for when you do:
+
+- A watchdog line names a check, how long it must be down (at least
+  "Down after" tests), and one change of one job's form, like a timetable
+  line (`uplink-kick when wan-ping down 5min uplink restart=on`).
+- When you keep it, its plan is worked out and kept as its approval, bound
+  to the plan's commands and each written file's content, as a schedule's
+  is (A49). At its moment wick proposes the same change through the same
+  lifecycle and runs it only if the plan still fits; otherwise nothing runs
+  and you are told.
+- Capped and backing off: at most a few runs an hour, each wait twice the
+  last, reset after an hour up; never a reboot because a test of something
+  upstream fails (restarting cannot fix the provider, and a reboot loop
+  takes the router away from you).
+- Every run is journaled as "a watchdog the owner approved".
+
+Until then, when a check is down, open the page it concerns and apply the
+change yourself; load balancing already takes a failing uplink out of the
+shared road from these results.
+
 ## Safety notes
 
 - **Watch only.** No check restarts anything. When recovery actions come,

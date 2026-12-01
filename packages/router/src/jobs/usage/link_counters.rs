@@ -7,22 +7,32 @@
 //! turning on "Count each device" is refused with this way, which points at
 //! the nft-counters way.
 //!
+//! Like the other way, it also reads the connection table and the monthly
+//! history, and adds a snapshot when asked (`super::more_looks`,
+//! `super::snapshot_step`).
+//!
 //! It never counts as "running" on its own (it runs nothing), so on first
 //! start a machine with nftables adopts the nft-counters way instead, which
 //! shows the same links and can count devices too.
 
-use wick_core::{Answers, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
 use super::{links_from, Seen, Settings, Usage};
-use crate::programs::ip;
+use crate::programs::{conntrack, ip, wickd};
+
+/// What both ways may change: the history, through `wickd usage-snapshot`.
+pub const SNAPSHOT_CHANGES: [Change; 2] = [
+    Change::low(wickd::SNAPSHOT, "adds every connection's counters to the monthly history; nothing anyone uses changes"),
+    Change::low(Allow::File { path: wickd::HISTORY_FILE }, "the monthly history, which only this page reads"),
+];
 
 pub const WAY: WayAbout = WayAbout {
     job: "usage",
     id: "link-counters",
     title: "Connection counters (ip -s link)",
     trade_off: "Free and always there, and changes nothing; counts per connection only, never per device.",
-    reads: &[ip::READ_LINK_STATS, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6],
-    changes: &[],
+    reads: &[ip::READ_LINK_STATS, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6, conntrack::READ_COUNT, conntrack::READ_MAX, conntrack::READ_LIST],
+    changes: &SNAPSHOT_CHANGES,
     needs: &[Need { thing: Thing::Program("ip"), why: "reads each connection's counters", install: "apt install iproute2" }],
     source: file!(),
 };
@@ -37,12 +47,16 @@ impl Way<Usage> for LinkCounters {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        vec![ip::link_stats(), ip::routes_v4(), ip::routes_v6()]
+    fn looks(&self, settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
+        let mut looks = vec![ip::link_stats(), ip::routes_v4(), ip::routes_v6()];
+        looks.extend(super::more_looks(settings));
+        looks
     }
 
-    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
-        (see_links(answers, "ip -j -s link and ip -j route"), ())
+    fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
+        let mut seen = see_links(answers, "ip -j -s link, ip -j route, the connection table and the history");
+        super::see_more(&mut seen, settings, answers);
+        (seen, ())
     }
 
     fn adopt(&self, seen: &Seen, _facts: &()) -> (Settings, ()) {
@@ -59,9 +73,10 @@ impl Way<Usage> for LinkCounters {
         Vec::new()
     }
 
-    fn plan(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Plan {
-        // Reading counters changes nothing on the machine.
-        Plan::empty()
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Plan {
+        // Reading counters changes nothing on the machine; a snapshot, when
+        // asked for, adds to the history.
+        Plan::new(super::snapshot_step(new).into_iter().collect())
     }
 }
 

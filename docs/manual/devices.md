@@ -14,11 +14,14 @@ and speaker on the home network, and for each one it tells you a few things.
   network they join, so they are harder to follow from place to place. The
   page marks those as **private**.
 
-This page only looks. It changes nothing on the router. Beside each device
-are two buttons that take you to another page with the device already
-written in: **Pause** (Access rules: keep it off the internet) and **Fixed
-address** (Address pool: always give it the same address). There you read
-the line, check the plan and apply it, like any change.
+This page mostly looks. Beside each device are three buttons. **Wake**
+writes the device into this page's "Wake these devices now" box: apply it,
+and the router sends a sleeping computer a wake-up call over the network
+(it starts if its network card is set to listen). **Pause** (Access rules:
+keep it off the internet) and **Fixed address** (Address pool: always give
+it the same address) take you to another page with the device already
+written in. There you read the line, check the plan and apply it, like any
+change.
 
 ## How it really works
 
@@ -60,7 +63,24 @@ may be missing until it talks again.
 - Reads: `ip -j neigh`, `ip -j addr`, `iw dev`, then (once the access
   points and home networks are known) `iw dev <radio> station dump` and the
   lease file of each home network.
-- Changes: nothing.
+- Changes: only a wake-up packet, when asked: `/usr/local/bin/wickd wake
+  <MAC> <broadcast>`, rated low (one packet cannot cut anyone off).
+
+### Waking a device (Wake-on-LAN)
+
+A sleeping computer's network card keeps listening for one pattern, the
+**magic packet**: six bytes `FF`, then the card's own hardware address
+sixteen times (102 bytes; AMD, "Magic Packet Technology", 1995). It finds
+the pattern anywhere in a frame, so a UDP datagram carries it fine. The
+board has no Wake-on-LAN program (`etherwake`, `wakeonlan` are not
+installed), so wickd sends it itself: `wickd wake <MAC> <broadcast>` opens
+one UDP socket, allows broadcast, and sends the 102 bytes to the home
+network's directed broadcast address (`10.77.0.255` for `10.77.0.0/24`;
+RFC 919, RFC 922) on port 9, the discard port (RFC 863), which nothing
+answers. One packet per home network with an IPv4 address, since a device
+that is off could be on any. It works only inside the home network: a
+router does not forward directed broadcasts from elsewhere (RFC 2644), and
+this page sends nothing to the uplink.
 
 ## What this page shows
 
@@ -77,7 +97,7 @@ the first number is only the devices really there.
 | signal | RSSI | strong, ok or weak, beside the number in dBm |
 | hardware address | MAC address | With a **private** badge when made up |
 | address lent until | lease expiry (UTC) | When the lease runs out |
-| on other pages | actions | **Pause** and, when it has an IPv4 address, **Fixed address** |
+| on other pages | actions | **Wake**, **Pause** and, when it has an IPv4 address, **Fixed address** |
 
 **Pause** opens Access rules with one line added to "Devices off the
 internet": `<name> <MAC address> always`. **Fixed address** opens the
@@ -99,8 +119,15 @@ documentation addresses in the synthetic lease file are not.
 
 ## Settings
 
-This job has no settings of its own, only three parameters, under Advanced
-details.
+One request and three parameters, under Advanced details.
+
+### Wake these devices now
+
+One hardware address a line (at most 16), like `02:00:00:00:00:0d`; the
+**Wake** button writes it for you. Apply sends each one a wake-up packet.
+Never stored: it runs once, so nothing wakes again by itself. A timetable
+line on the Schedules page can ask for it at a time
+(`pc-up daily 07:00 devices wake=<MAC>`).
 
 ### Strong signal from
 
@@ -122,9 +149,16 @@ this many. Unit: devices. Default 512, range 16 to 10000.
 
 ## Exactly what Apply does on the board
 
-Nothing runs. Applying only saves the new cut-offs in `devices.json`. The
-plan page says "Nothing on the machine needs to change", and there is no
-waiting for Keep.
+Changing a parameter runs nothing: it is saved in `devices.json`.
+
+Waking: one step per device, low impact, with no undo (a packet cannot be
+taken back):
+
+```
+/usr/local/bin/wickd wake 02:00:00:00:00:0d 10.77.0.255
+```
+
+What you notice: nothing on the router; the device starts if it listens.
 
 ## Safety notes
 
@@ -137,8 +171,16 @@ waiting for Keep.
   devices listed".
 - **Privacy.** This page lists who is at home and when they joined. It needs
   a login, or, for an agent, the MCP token.
+- **Waking is yours to press.** A wake-up packet is sent only by a plan you
+  (or a timetable line you approved) apply, never by looking at the page.
 
 ## Sources
+
+- AMD, "Magic Packet Technology", white paper 20213 (1995): the six `FF`
+  bytes and sixteen copies of the address.
+- RFC 919 and RFC 922 (broadcasting, directed broadcast to a subnet);
+  RFC 2644 section 3 (routers do not forward directed broadcasts by
+  default); RFC 863 (the discard port, 9).
 
 - RFC 826, the Address Resolution Protocol (ARP):
   https://www.rfc-editor.org/rfc/rfc826.html

@@ -100,6 +100,7 @@ impl Way<Backup> for Plain {
             Task::Restore => super::restore_step(seen),
             Task::Close => Some(super::close_step()),
             Task::Forget => super::forget_step(seen),
+            Task::Reset => super::reset_step(seen),
         };
         Plan::new(step.into_iter().collect())
     }

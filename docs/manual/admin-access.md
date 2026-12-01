@@ -26,7 +26,8 @@ the right place.
 
 This page shows where the pages may answer and why, what else listens on the
 router (SSH, the remote shell, included), your password, your helpers'
-tokens, and who is logged in right now.
+tokens, and who is logged in right now. It can also keep SSH's own lock:
+the list of your SSH keys, and whether a password still opens it.
 
 ## How it really works
 
@@ -103,28 +104,58 @@ tokens, and who is logged in right now.
   listens on every address by default (`0.0.0.0:22` and `[::]:22`), the
   uplink included. Keeping it off the uplink is a firewall rule, so it is the
   gatekeeper job's work (docs/standard.md A-01, A-03).
+- **SSH's login rules** (row 100). When you let wick keep them, it writes
+  two files. Your public keys go to `/etc/ssh/wick-keys/<account>`, one
+  `authorized_keys` line each, without options (sshd(8), "AUTHORIZED_KEYS
+  FILE FORMAT"): an option such as `command=` would change what a key may
+  do, so a line is only a key type, its base64 blob and a comment, and the
+  blob must start the way its type says (RFC 4253 section 6.6). The rule
+  file is `/etc/ssh/sshd_config.d/01-wick.conf`. Ubuntu's `sshd_config`
+  reads that folder first, and for each keyword sshd keeps the **first**
+  value it reads (sshd_config(5)), so "01" comes before cloud-init's
+  `50-cloud-init.conf`, which turns passwords on. It says
+  `AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/wick-keys/%u` (keys in
+  your home folder keep working) and, with password login off,
+  `PasswordAuthentication no` and `KbdInteractiveAuthentication no` (both:
+  PAM's keyboard prompt would ask for the password otherwise). `sshd -t`
+  checks the whole configuration before SSH reads it. Root is never the
+  account: log in as yourself and use sudo.
+- **More than one admin** (designed, not built; row 102). Today there is one
+  owner; agents already have their own named tokens with a scope. More
+  people would each need a name, an Argon2id hash and a role in `wickd.json`
+  (`owner`, or `viewer`: sees every page, proposes nothing), their own
+  sessions, and their name on every journal line; only an owner keeps a
+  change, approves an agent's plan or manages users, and the last owner can
+  never be removed. That is work in wickd's login (`server/src/account.rs`,
+  `guard.rs`), not in this job, and it waits for the owner to want it:
+  a home router has one person who answers for it, and a second full owner
+  is a second password to steal.
 
 ## The ways
 
 ### wickd's own login
 
-Trade-off (as the page words it today): one place for the pages, the API
-and MCP: one password, named agent tokens, logins in the journal; HTTPS and
-more than one user are not built yet. The HTTPS part of that line is out of
-date: wickd serves HTTPS (see "How it really works"). More than one user is
-still not built.
+Trade-off: one place for the pages, the API and MCP: one password, named
+agent tokens, logins in the journal, HTTPS on every listener but loopback;
+SSH's login rules when you let it keep them. One owner: more admins with
+roles are not built.
 
-- Needs: `ss` and `ip` (`apt install iproute2`).
+- Needs: `ss` and `ip` (`apt install iproute2`). Keeping SSH's rules needs
+  openssh-server; without it the page says so.
 - Reads: `ss -H -t -u -a -n -p` (what listens; conversations are skipped), `ip -j addr`,
   `ip -j -4 route show table all` and `ip -j -6 route show table all` (which
   interface holds which address, and which holds the road to the internet),
-  and `/etc/wick/wickd.json`, of which it keeps only `listen` and
-  `home_interfaces`. The file also holds the password and token hashes;
-  they are never kept, shown or sent to an agent.
-- Changes: nothing on the machine. The password, the tokens and the logins
-  are wickd's own; the forms on this page change them directly, with the
-  password asked again (they are not plans, because they change wickd and
-  not the router, and an agent can never ask for them).
+  and `/etc/wick/wickd.json`, of which it keeps only `listen`,
+  `home_interfaces` and `tls`. The file also holds the password and token
+  hashes; they are never kept, shown or sent to an agent. For SSH:
+  `/etc/ssh/sshd_config` (is it installed), `/etc/passwd` (account names),
+  wick's drop-in and key file.
+- Changes: only SSH's two files, `sshd -t` and
+  `systemctl try-reload-or-restart ssh.service`, all high impact but the
+  check. The password, the tokens and the logins are wickd's own; the forms
+  on this page change them directly, with the password asked again (they
+  are not plans, because they change wickd and not the router, and an agent
+  can never ask for them).
 
 ## What this page shows
 
@@ -133,14 +164,15 @@ still not built.
   whether the listen rule allows the pages there, with the reason. Below it,
   the home interfaces and listen addresses from `wickd.json`, and how to
   reach the pages from outside (through Tailscale or another tunnel).
-- **SSH**: where it listens, a warning when it answers on the uplink, and
-  that blocking it there is the gatekeeper's work.
+- **SSH**: whose rules it follows now (Ubuntu's, or wick's with how many
+  keys and whether passwords work), where it listens, a warning when it
+  answers on the uplink, and that blocking it there is the gatekeeper's
+  work.
 - **What listens on this machine now**: every listening socket, with the
   program when wickd may see it, and whether it answers on every network.
-- **HTTPS**: a card about HTTPS. Its text, and this way's trade-off line,
-  still say HTTPS is not built: that is out of date since 2026-12-01 (see
-  "How it really works"). The certificate's fingerprint is not on this page
-  yet; wickd prints it at start and writes it in the journal.
+- **HTTPS**: on (every listener but loopback) or off (your `"tls": "off"`),
+  whose certificate it is, and where to find its fingerprint: wickd prints
+  it at start and writes it in the journal.
 - **Admin password**: whether one is set, and the form to change it; where
   wickd listens now and why the rule allowed it; how long a login counts as
   "just now".
@@ -153,8 +185,33 @@ still not built.
 
 ## Settings
 
-This job has no settings of its own, only one parameter, under Advanced
-details. The owner's forms below the facts are described after it.
+SSH's login rules, and one parameter under Advanced details. The owner's
+forms below the facts are described after them.
+
+### Let wick keep SSH's login rules
+
+On: wick writes your key list for SSH and may switch password logins off.
+Off (the default): wick leaves SSH as Ubuntu set it up, and removes its two
+files if they are there.
+
+### SSH account
+
+The account you log in to the router's shell with, like `ubuntu`: lower-case
+letters, digits, `_` and `-`, starting with a letter, at most 32. It must be
+an account the router has. Never `root`.
+
+### SSH keys
+
+One public key a line: the whole line of a `.pub` file from your computer
+(`ssh-ed25519 AAAA... you@laptop`). Taken: ssh-ed25519, ecdsa-sha2-nistp256,
+384 and 521, the `sk-` security-key kinds, and ssh-rsa. Never paste the
+private key. At most 32 keys.
+
+### SSH password login
+
+Under Advanced details. Off: only the keys above may log in, so a guessed
+password is useless. It can be switched off only while the list holds a key
+(the lock-out check). Try a new login with your key before you press Keep.
 
 ### Most listening programs listed
 
@@ -199,7 +256,21 @@ Making a token is a high-impact change: the password is asked again.
 
 ## Exactly what Apply does on the board
 
-The parameter is saved in `admin-access.json`; nothing runs on the machine.
+The parameter is saved in `admin-access.json`; it runs nothing.
+
+When SSH's rules change, one step, high impact:
+
+1. Write `/etc/ssh/wick-keys/<account>` (your keys), if it differs.
+2. Write `/etc/ssh/sshd_config.d/01-wick.conf`, if it differs (and remove
+   the key file of an account the rules no longer name).
+3. `sshd -t`: if the configuration does not pass, the step stops here and
+   both files are put back before SSH ever reads them.
+4. `systemctl try-reload-or-restart ssh.service`: SSH reads its rules
+   again; open sessions stay.
+
+Undo puts both files back and runs the reload again. Switching keeping off
+removes both files the same way. What you notice: nothing in an open SSH
+session; a new login follows the new rules.
 
 The owner's forms do this, each written in the journal with the address it
 came from:
@@ -230,6 +301,10 @@ On the router itself, `wickd password` sets the password and
   login: after a few wrong ones the address pauses, doubling each time.
 - **SSH on the uplink** is the one exposure on the board today; the
   gatekeeper job closes it.
+- **The lock-out check.** Password login can be switched off only while a
+  key is in the list, the change is high impact (an agent's waits for you),
+  and the keep window puts the old rules back if you cannot press Keep.
+  Keys in your home folder's `~/.ssh/authorized_keys` keep working too.
 - **HTTPS everywhere but loopback.** The password and the session cookie
   never cross the home network in clear unless you set `"tls": "off"`
   yourself. Check the certificate's fingerprint the first time your browser
@@ -253,5 +328,11 @@ On the router itself, `wickd password` sets the password and
 - OWASP ASVS 5.0, re-authentication (7.5): https://owasp.org/www-project-application-security-verification-standard/
 - MCP security best practices (tokens, sessions): https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices
 - Tailscale, how it works: https://tailscale.com/blog/how-tailscale-works
+- OpenSSH 9.6 manual pages: sshd_config(5) (`Include`, first value wins,
+  `AuthorizedKeysFile` and `%u`, `PasswordAuthentication`,
+  `KbdInteractiveAuthentication`), sshd(8) ("AUTHORIZED_KEYS FILE FORMAT",
+  `-t`): https://man.openbsd.org/sshd_config
+- RFC 4253 section 6.6 (public key formats), RFC 5656 section 3.1 (ECDSA),
+  RFC 8709 section 4 (Ed25519): https://www.rfc-editor.org/rfc/rfc8709.html
 - `tailscale cert` (a certificate for the router's Tailscale name):
   https://tailscale.com/kb/1153/enabling-https

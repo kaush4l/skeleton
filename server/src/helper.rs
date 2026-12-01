@@ -168,6 +168,9 @@ pub fn content_problem(about: &WayAbout, path: &str, content: &str) -> Option<St
             format!("Refused: {path} may not hold \"{}\": dnsmasq would run or read something wick never writes.", key_of(line))
         });
     }
+    if let Some(why) = services_problem(path, content) {
+        return Some(format!("Refused: {path}: {why}"));
+    }
     if path.starts_with("/etc/sysctl") {
         let other = content
             .lines()
@@ -175,6 +178,34 @@ pub fn content_problem(about: &WayAbout, path: &str, content: &str) -> Option<St
             .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
             .find(|l| !l.starts_with("net."));
         return other.map(|line| format!("Refused: {path} may set network keys (net.) only, not \"{}\".", key_of(line)));
+    }
+    None
+}
+
+/// SSH's and rsyslog's files (rows 94, 100): each may hold only what the
+/// admin access and system jobs write, because sshd and rsyslog run as root
+/// and both can be told to run a program (`AuthorizedKeysCommand`,
+/// `ForceCommand`, a key's `command=` option; rsyslog's `omprog` and
+/// modules).
+fn services_problem(path: &str, content: &str) -> Option<String> {
+    let mut lines = content.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    if path.starts_with("/etc/ssh/sshd_config.d/") {
+        const SSHD_KEYS: [&str; 3] = ["AuthorizedKeysFile", "PasswordAuthentication", "KbdInteractiveAuthentication"];
+        let other =
+            lines.find(|l| !SSHD_KEYS.contains(&l.split_whitespace().next().unwrap_or_default()) || l.replace("%u", "").contains('%'));
+        return other.map(|l| format!("an SSH rule file may set only {}, not \"{}\".", SSHD_KEYS.join(", "), key_of(l)));
+    }
+    if path.starts_with("/etc/ssh/wick-keys/") {
+        let key_types = ["ssh-", "ecdsa-sha2-", "sk-"];
+        let other = lines.find(|l| !key_types.iter().any(|t| l.starts_with(t)));
+        return other.map(|_| "a key file may hold only plain public keys, never options such as command=.".into());
+    }
+    if path.starts_with("/etc/rsyslog.d/") {
+        let forward =
+            |l: &str| l.starts_with("*.* action(type=\"omfwd\" ") && l.ends_with(')') && l.matches(['(', ')', '$', '`']).count() == 2;
+        let other = lines.find(|l| !forward(l));
+        return other
+            .map(|_| "an rsyslog file may only forward the log (one omfwd action a line), never load a module or run a program.".into());
     }
     None
 }
@@ -469,6 +500,31 @@ mod tests {
         assert!(content_problem(&way, "/etc/wick-dnsmasq/br-wick.conf", " conf-dir=/tmp\n").is_some());
         assert!(content_problem(&way, "/etc/sysctl.d/90-wick.conf", "net.ipv4.ip_forward=1\n").is_none());
         assert!(content_problem(&way, "/etc/sysctl.d/90-wick.conf", "kernel.core_pattern=|/tmp/x\n").is_some());
+    }
+
+    #[test]
+    fn ssh_and_rsyslog_files_cannot_make_root_run_something() {
+        let way = hostapd::WAY;
+        let drop_in = "/etc/ssh/sshd_config.d/01-wick.conf";
+        assert!(content_problem(
+            &way,
+            drop_in,
+            "# keys for: ubuntu\nAuthorizedKeysFile .ssh/authorized_keys /etc/ssh/wick-keys/%u\nPasswordAuthentication no\n"
+        )
+        .is_none());
+        assert!(content_problem(&way, drop_in, "AuthorizedKeysCommand /bin/sh -c x\n").is_some());
+        assert!(content_problem(&way, drop_in, "AuthorizedKeysFile /tmp/%h\n").is_some());
+        assert!(content_problem(&way, "/etc/ssh/wick-keys/ubuntu", "ssh-ed25519 AAAAC3Nz you@laptop\n").is_none());
+        assert!(content_problem(&way, "/etc/ssh/wick-keys/ubuntu", "command=\"/bin/sh\" ssh-ed25519 AAAA\n").is_some());
+        let forward = "*.* action(type=\"omfwd\" target=\"192.0.2.10\" port=\"514\" protocol=\"udp\")\n";
+        assert!(content_problem(&way, "/etc/rsyslog.d/60-wick-remote.conf", forward).is_none());
+        assert!(content_problem(&way, "/etc/rsyslog.d/60-wick-remote.conf", "module(load=\"omprog\")\n").is_some());
+        assert!(content_problem(
+            &way,
+            "/etc/rsyslog.d/60-wick-remote.conf",
+            "*.* action(type=\"omfwd\" target=\"x\") action(type=\"omprog\")\n"
+        )
+        .is_some());
     }
 
     #[test]

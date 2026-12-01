@@ -16,7 +16,25 @@
 //!
 //! Per-device counts are personal: who used how much, and when. wick keeps
 //! them only in the router's memory (the kernel's counters), never in a
-//! file, and keeps no history (`docs/standard.md` K-01, K-02).
+//! file (`docs/standard.md` K-01, K-02).
+//!
+//! Three more parts, the same for both ways (rows 91, 92):
+//!
+//! - **History by month** (per connection, never per device): a snapshot
+//!   of every connection's counters is added to `/var/lib/wick/usage/history`
+//!   when the owner asks ("Add the counters to the history now"), usually
+//!   by a timetable line each night. The plan runs
+//!   `wickd usage-snapshot <months>`, which keeps the "Months of history
+//!   kept" parameter's worth and forgets older lines. Its words are the same
+//!   every night, so the line's approval fits every time (A49). The page
+//!   adds up each month from the differences between snapshots; a counter
+//!   that went down (the router restarted) counts from zero.
+//! - **The connection table**: how full the kernel's connection tracking
+//!   table is (anyone may read the two numbers), and, only when the owner
+//!   turns on "Show the connection list", the conversations in it
+//!   (`/proc/net/nf_conntrack`, root only, through the helper). Who talks
+//!   to where is personal too: it is off until the owner turns it on, and
+//!   never stored.
 //!
 //! This file is the **job**: settings, form, checks and page. Two ways do
 //! it, each in its own file:
@@ -38,16 +56,20 @@ pub mod nft_counters;
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
+use wick_core::{Answer, Answers, Look, Step};
+
 use crate::firewall::{amount, names_text, parse_names};
 use crate::net::IfName;
+use crate::programs::conntrack::{self, Connection};
 use crate::programs::ip::LinkStats;
+use crate::programs::wickd::{self, Sample};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "usage",
     title: "Usage",
     expert: "Bandwidth accounting: interface counters, per-device nftables set counters",
     summary: "How much each device or link sent and received.",
-    parameters: &[MOST_DEVICES],
+    parameters: &[MOST_DEVICES, HISTORY_MONTHS, MOST_CONNECTIONS],
     guide: include_str!("../../../../../docs/manual/usage.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
@@ -66,6 +88,29 @@ pub const MOST_DEVICES: Parameter = Parameter {
     max: 65_536,
 };
 
+pub const HISTORY_MONTHS: Parameter = Parameter {
+    key: "history_months",
+    label: "Months of history kept",
+    help: "How many months of the connections' counters the history keeps; each snapshot forgets what is older.",
+    unit: "months",
+    default: 13,
+    min: 1,
+    max: 120,
+};
+
+pub const MOST_CONNECTIONS: Parameter = Parameter {
+    key: "most_connections_listed",
+    label: "Most connections listed",
+    help: "The connection list shows at most this many conversations, so a busy router still shows a short page.",
+    unit: "connections",
+    default: 200,
+    min: 10,
+    max: 5_000,
+};
+
+/// The timetable line the page suggests for a nightly snapshot.
+pub const NIGHTLY_LINE: &str = "usage-day daily 23:55 usage snapshot=on";
+
 /// The longest list of network names the form takes.
 const NAMES_TEXT_MOST: usize = 256;
 
@@ -79,6 +124,12 @@ pub struct Settings {
     pub count_devices: bool,
     /// The home networks whose devices are counted.
     pub networks: Vec<IfName>,
+    /// Show the conversations passing the router now (conntrack).
+    #[serde(default)]
+    pub list_connections: bool,
+    /// Add the counters to the history now. A request: never stored.
+    #[serde(skip)]
+    pub snapshot: bool,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -114,6 +165,12 @@ pub struct Seen {
     /// The per-device table is loaded.
     pub counting: bool,
     pub drift: Option<String>,
+    /// The connection table: entries now, and its limit.
+    pub tracked: Option<(u64, u64)>,
+    /// The conversations in it, when the owner asked for the list.
+    pub conversations: Option<Vec<Connection>>,
+    /// The connections' counters at each snapshot, oldest first.
+    pub history: Vec<Sample>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -148,6 +205,22 @@ impl Job for Usage {
                 FieldKind::Text { max_len: NAMES_TEXT_MOST },
                 names_text(&s.networks),
             ),
+            Field::new(
+                "list_connections",
+                "Show the connection list",
+                "conntrack entries (/proc/net/nf_conntrack)",
+                "On: this page lists every conversation passing the router now: which device talks to which address. It is personal, so it is off until you turn it on; nothing is stored.",
+                FieldKind::Toggle,
+                if s.list_connections { "on" } else { "off" },
+            ),
+            Field::new(
+                "snapshot",
+                "Add the counters to the history now",
+                "wickd usage-snapshot (never stored)",
+                "Adds every connection's counters to the monthly history once. A timetable line on the Schedules page can do it each night.",
+                FieldKind::Toggle,
+                "off",
+            ),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -157,6 +230,12 @@ impl Job for Usage {
         let mut problems = Vec::new();
         if let Some(value) = changes.get("count_devices") {
             s.count_devices = value == "on";
+        }
+        if let Some(value) = changes.get("list_connections") {
+            s.list_connections = value == "on";
+        }
+        if let Some(value) = changes.get("snapshot") {
+            s.snapshot = value == "on";
         }
         if let Some(text) = changes.get("networks") {
             match parse_names(text) {
@@ -187,6 +266,90 @@ impl Job for Usage {
     fn check_file(&self, s: &Settings) -> Vec<Problem> {
         s.tuning.check(ABOUT.parameters)
     }
+}
+
+/// What both ways ask besides their own: the connection table's fill and
+/// limit, the history, and the list when the owner asked for it.
+pub fn more_looks(s: &Settings) -> Vec<Look> {
+    let mut looks = vec![conntrack::count(), conntrack::max(), Look::file(wickd::HISTORY_FILE)];
+    if s.list_connections {
+        looks.push(conntrack::list());
+    }
+    looks
+}
+
+/// The answers to [`more_looks`], into the job's facts.
+pub fn see_more(seen: &mut Seen, s: &Settings, answers: &Answers) {
+    let number = |look: &Look| answers.text(look).and_then(conntrack::parse_number);
+    seen.tracked = number(&conntrack::count()).zip(number(&conntrack::max()));
+    if s.list_connections {
+        let most = usize::try_from(s.tuning.get(&MOST_CONNECTIONS)).unwrap_or(0);
+        match answers.get(&conntrack::list()) {
+            Some(Answer::Text(text)) => seen.conversations = Some(conntrack::parse_list(text, most)),
+            Some(Answer::Failed(why)) => seen.notes.push(format!("The connection list could not be read: {why}")),
+            _ => seen.notes.push("The connection list is not there (the kernel tracks no connections).".into()),
+        }
+    }
+    match answers.get(&Look::file(wickd::HISTORY_FILE)) {
+        Some(Answer::Text(text)) => seen.history = wickd::parse_history(text),
+        Some(Answer::Failed(why)) => seen.notes.push(format!("The history could not be read: {why}")),
+        _ => {}
+    }
+}
+
+/// The snapshot step, when the owner (or a timetable line) asked for one.
+/// The same words every time, so a schedule's approval fits each night.
+pub fn snapshot_step(s: &Settings) -> Option<Step> {
+    let months = u32::try_from(s.tuning.get(&HISTORY_MONTHS)).unwrap_or(1);
+    s.snapshot.then(|| {
+        Step::new(format!("Add every connection's counters to the history (keeping {months} months)"))
+            .run(wickd::snapshot_command(months))
+            .notice("Nothing anyone uses changes; the history file gains one line per connection.")
+    })
+}
+
+/// One month's traffic on one connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonthUse {
+    /// `2026-12` (UTC).
+    pub month: String,
+    pub interface: String,
+    pub received: u64,
+    pub sent: u64,
+}
+
+/// Each month's traffic per connection, newest month first, from the
+/// differences between snapshots. A counter that went down started again
+/// (the router or the connection restarted): what it shows now is counted
+/// from zero. The first snapshot of a connection only sets where it starts.
+pub fn months(history: &[Sample]) -> Vec<MonthUse> {
+    let mut sorted: Vec<&Sample> = history.iter().collect();
+    sorted.sort_by(|a, b| (&a.interface, a.at).cmp(&(&b.interface, b.at)));
+    let mut totals: std::collections::BTreeMap<(String, String), (u64, u64)> = std::collections::BTreeMap::new();
+    for pair in sorted.windows(2) {
+        let (before, after) = (pair[0], pair[1]);
+        if before.interface != after.interface {
+            continue;
+        }
+        let grew = |old: u64, new: u64| if new >= old { new - old } else { new };
+        let month = month_of(after.at);
+        let entry = totals.entry((month, after.interface.clone())).or_default();
+        entry.0 = entry.0.saturating_add(grew(before.received, after.received));
+        entry.1 = entry.1.saturating_add(grew(before.sent, after.sent));
+    }
+    let mut rows: Vec<MonthUse> = totals
+        .into_iter()
+        .filter(|(_, (received, sent))| received + sent > 0)
+        .map(|((month, interface), (received, sent))| MonthUse { month, interface, received, sent })
+        .collect();
+    rows.sort_by(|a, b| b.month.cmp(&a.month).then(a.interface.cmp(&b.interface)));
+    rows
+}
+
+/// `2026-12` for a time in seconds since 1970 (UTC).
+fn month_of(at: u64) -> String {
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+    crate::journal::utc_timestamp(when).chars().take(7).collect()
 }
 
 /// The links as this job shows them: every interface but loopback.
@@ -223,6 +386,10 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     links.push(Node::muted(
         "On the uplink, received is what the home downloaded and sent what it uploaded. Counters start at zero when the router starts.",
     ));
+    // wickd's own page (server/src/graphs.rs): no job draws pictures.
+    links.push(Node::Markdown {
+        text: "[Watch each connection's speed live](/graphs) (a graph that reloads itself every few seconds)".into(),
+    });
     links.push(Node::muted(format!("Read from: {}.", seen.source)));
     for note in &seen.notes {
         links.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
@@ -262,14 +429,91 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         "Traffic between two devices at home is not counted (it never passes the router's forwarding). A phone with a new private hardware address counts as a new device.",
     ));
     devices.push(Node::link("See every device and its name", Action::open("devices")));
-    let later = vec![
-        Node::heading("Not yet"),
-        Node::anchor("history"),
-        Node::anchor("settings"),
-        Node::body("History by day and month, and a period that starts on a chosen day: later (wick keeps nothing on disk for it today; per-device history is personal data)."),
-        Node::body("Per-connection-flow counting (the nlbwmon model) and the live rate: later."),
-    ];
-    Node::column(vec![Node::card(links), Node::card(devices), Node::card(later)])
+    Node::column(vec![Node::card(links), Node::card(devices), history_card(seen), table_card(s, seen)])
+}
+
+/// Traffic by month, per connection (row 91).
+fn history_card(seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("history"), Node::anchor("settings"), Node::heading("Traffic by month")];
+    let rows: Vec<Vec<Node<Action>>> = months(&seen.history)
+        .into_iter()
+        .map(|m| {
+            let mut name = vec![Node::code(m.interface.clone())];
+            if seen.uplinks_now.contains(&m.interface) {
+                name.push(Node::badge("uplink", Status::Neutral));
+            }
+            vec![Node::body(m.month), Node::row(name), Node::body(amount(m.received)), Node::body(amount(m.sent))]
+        })
+        .collect();
+    if rows.is_empty() {
+        card.push(Node::muted("No history yet: it needs two snapshots of the counters, a day apart."));
+    } else {
+        let columns = vec![
+            ColumnName::new("month", "UTC"),
+            ColumnName::new("connection", "interface"),
+            ColumnName::new("received", "rx bytes"),
+            ColumnName::new("sent", "tx bytes"),
+        ];
+        card.push(Node::Table { columns, rows });
+    }
+    if let Some(last) = seen.history.iter().map(|s| s.at).max() {
+        card.push(Node::muted(format!("Last snapshot: {}.", stamp(last))));
+    }
+    card.push(Node::body(
+        "Each snapshot adds every connection's counters to the history; each month is the sum of the differences. Per connection only, never per device.",
+    ));
+    card.push(Node::button("Take a snapshot every night (Schedules)", Action::suggest("schedules", "entries", NIGHTLY_LINE), false));
+    Node::card(card)
+}
+
+/// A time in seconds since 1970, as the journal writes it.
+fn stamp(at: u64) -> String {
+    crate::journal::utc_timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at))
+}
+
+/// The connection tracking table: how full, and the list when asked (row 92).
+fn table_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("conntrack"), Node::heading("Conversations through the router now")];
+    card.push(match seen.tracked {
+        Some((now, most)) => Node::body(format!(
+            "{now} of at most {most} (the kernel's connection tracking table). When it is full, new conversations are refused."
+        )),
+        None => Node::muted("How full the connection table is could not be read."),
+    });
+    match &seen.conversations {
+        None => card.push(Node::muted(
+            "The list is off. Turn on \"Show the connection list\" to see which device talks to which address; nothing is stored.",
+        )),
+        Some(list) if list.is_empty() => card.push(Node::muted("No conversations right now.")),
+        Some(list) => {
+            let port = |p: Option<u16>| p.map_or(String::new(), |p| format!(" port {p}"));
+            let rows = list
+                .iter()
+                .map(|c| {
+                    vec![
+                        Node::body(c.protocol.clone()),
+                        Node::code(format!("{}{}", c.from, port(c.from_port))),
+                        Node::code(format!("{}{}", c.to, port(c.to_port))),
+                        Node::muted(c.state.clone().unwrap_or_default()),
+                        Node::muted(c.bytes.map_or("-".to_string(), amount)),
+                    ]
+                })
+                .collect();
+            let columns = vec![
+                ColumnName::new("kind", "protocol"),
+                ColumnName::new("from", "original source"),
+                ColumnName::new("to", "original destination"),
+                ColumnName::new("state", "TCP state"),
+                ColumnName::new("sent", "bytes (when accounting is on)"),
+            ];
+            card.push(Node::Table { columns, rows });
+            let most = usize::try_from(s.tuning.get(&MOST_CONNECTIONS)).unwrap_or(0);
+            if list.len() >= most {
+                card.push(Node::muted(format!("Only the first {most} are listed (\"Most connections listed\").")));
+            }
+        }
+    }
+    Node::card(card)
 }
 
 /// The concept: this job with its ways, best first.
@@ -297,6 +541,68 @@ mod tests {
         let s = Settings { count_devices: true, networks: parse_names("wlx020000000a90").unwrap_or_default(), ..Settings::default() };
         let seen = Seen { uplinks_now: vec!["wlx020000000a90".into()], ..Seen::default() };
         assert!(Usage.check(&s, &seen)[0].says.contains("is the uplink"));
+    }
+
+    fn adopted() -> crate::Concept {
+        use crate::machine::Machine;
+        let board = crate::simulated::Simulated::new();
+        let mut concept = concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    fn sample(at: u64, interface: &str, received: u64, sent: u64) -> Sample {
+        Sample { at, interface: interface.into(), received, sent }
+    }
+
+    #[test]
+    fn each_month_adds_the_differences_and_a_restart_counts_from_zero() {
+        let day = 86_400;
+        let start = wickd::CLOCK_SET_AFTER + 330 * day; // 2026-11-27
+        let history = [
+            sample(start, "wlx020000000a90", 1_000, 100),
+            sample(start + day, "wlx020000000a90", 5_000, 300), // +4000, +200 in November
+            sample(start + 5 * day, "wlx020000000a90", 2_000, 50), // restarted: +2000, +50 in December
+            sample(start + 6 * day, "wlx020000000a90", 9_000, 150), // +7000, +100 in December
+        ];
+        let rows = months(&history);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].month.as_str(), rows[0].received, rows[0].sent), ("2026-12", 9_000, 150));
+        assert_eq!((rows[1].month.as_str(), rows[1].received, rows[1].sent), ("2026-11", 4_000, 200));
+    }
+
+    #[test]
+    fn a_snapshot_runs_the_same_words_every_time_is_low_impact_and_is_never_stored() {
+        let proposal = adopted().propose(&[("snapshot".to_string(), "on".to_string())]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(|c| c.shown())).collect();
+        assert_eq!(shown, ["/usr/local/bin/wickd usage-snapshot 13"]);
+        assert_eq!(proposal.impact(), wick_core::Impact::Low);
+        assert!(!proposal.settings().contains("snapshot"));
+    }
+
+    #[test]
+    fn the_connection_list_is_off_until_the_owner_turns_it_on() {
+        let concept = adopted();
+        let text = concept.page().labels().join("\n");
+        assert!(text.contains("4 of at most 262144"), "the table's fill is always shown");
+        assert!(text.contains("The list is off") && !text.contains("198.51.100.14"));
+        let proposal = concept.propose(&[("list_connections".to_string(), "on".to_string())]);
+        assert!(proposal.is_ready() && proposal.plan().is_empty(), "showing the list runs nothing");
+    }
+
+    #[test]
+    fn with_the_list_on_each_conversation_shows_who_talks_to_where() {
+        let mut s = Settings { list_connections: true, ..Settings::default() };
+        s.tuning.set(&MOST_CONNECTIONS, 10);
+        let mut answers = Answers::new();
+        answers.insert(conntrack::list(), Answer::Text(crate::programs::fixture("proc-net-nf-conntrack.txt")));
+        let mut seen = Seen::default();
+        see_more(&mut seen, &s, &answers);
+        let text = page(&s, &seen).labels().join("\n");
+        assert!(text.contains("10.77.0.13 port 51234") && text.contains("198.51.100.14 port 443") && text.contains("ESTABLISHED"));
     }
 
     #[test]

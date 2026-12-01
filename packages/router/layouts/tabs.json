@@ -412,6 +412,19 @@
               "job": "usage",
               "label": "WAN Traffic Counter / Bandwidth Monitoring",
               "section": "history"
+            },
+            {
+              "job": "system",
+              "label": "System Log",
+              "section": "remote-log",
+              "fields": [
+                "log_server",
+                "log_protocol"
+              ]
+            },
+            {
+              "job": "time-server",
+              "label": "Chronyd (NTP server)"
             }
           ]
         },
@@ -627,7 +640,14 @@
         {
           "label": "Router",
           "job": "system",
-          "section": "status"
+          "section": "status",
+          "also": [
+            {
+              "job": "usage",
+              "label": "IP Connections",
+              "section": "conntrack"
+            }
+          ]
         },
         {
           "label": "WAN",

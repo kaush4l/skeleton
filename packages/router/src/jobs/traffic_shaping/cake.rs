@@ -14,16 +14,65 @@
 //!   the priority marks strangers set), and everything arriving on the
 //!   uplink is redirected there.
 //!
+//! Its own setting, "Priority classes" (row 71): CAKE sorts traffic into
+//! tins by the DSCP field (tc-cake(8)): `besteffort` one tin, `diffserv3`
+//! (CAKE's default when no word is given) three, `diffserv4` four (Bulk,
+//! Best Effort, Video, Voice), the one a fresh start chooses. The job's
+//! priority rules set DSCP for it to read.
+//!
 //! Needs the kernel's `sch_cake` module (and `ifb`, `act_mirred`,
 //! `cls_matchall` for downloads), asked with `modinfo` before anything is
 //! planned. It is the way adopted when the kernel has `sch_cake` and nothing
 //! of wick's shapes yet. The steps (and their undo) are the job's
 //! [`super::steps`]; this file only says how a CAKE queue is written.
 
-use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use serde::{Deserialize, Serialize};
+use wick_core::{Allow, Answers, Change, Changes, Choice, Command, Field, FieldKind, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
-use super::{Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
+use super::{table, Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
+use crate::programs::nft::{self, TableState};
 use crate::programs::{ip, tc};
+
+/// CAKE's priority classes (its "tins").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tins {
+    /// One class: `besteffort`.
+    One,
+    /// Three: CAKE's own default (no word on the command line), so
+    /// settings kept before this setting existed keep what ran.
+    #[default]
+    Three,
+    /// Four: `diffserv4`, Bulk, Best Effort, Video, Voice.
+    Four,
+}
+
+impl Tins {
+    /// The word on tc's command line, or `None` for CAKE's default.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Tins::One => Some("besteffort"),
+            Tins::Three => None,
+            Tins::Four => Some("diffserv4"),
+        }
+    }
+
+    fn choice(self) -> &'static str {
+        match self {
+            Tins::One => "one",
+            Tins::Three => "three",
+            Tins::Four => "four",
+        }
+    }
+}
+
+/// The CAKE way's own settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    #[serde(default)]
+    pub tins: Tins,
+}
 
 /// The modules this way asks about: its queue, then the download path.
 const MODULES: [&str; 4] = ["sch_cake", "ifb", "act_mirred", "cls_matchall"];
@@ -33,7 +82,7 @@ pub const WAY: WayAbout = WayAbout {
     id: "cake",
     title: "CAKE",
     trade_off: "The best result with the fewest knobs: fair between home devices, and it counts each line type's overhead itself; it needs the kernel's sch_cake module.",
-    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE],
+    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE, nft::READ_RULESET, nft::READ_BOOT_FILE],
     changes: &[
         Change::high(
             Allow::Program {
@@ -52,6 +101,28 @@ pub const WAY: WayAbout = WayAbout {
             },
             "sets how fast downloads may arrive; a speed too low slows every device",
         ),
+        Change::high(
+            Allow::Program {
+                program: "tc",
+                args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-srchost", "*"],
+            },
+            "sets how fast uploads may leave, and how many priority classes they are sorted into",
+        ),
+        Change::high(
+            Allow::Program {
+                program: "tc",
+                args: &[
+                    "qdisc", "replace", "dev", "wick-ifb", "root", "handle", "77:", "cake", "bandwidth", "?", "overhead", "?", "?", "nat", "dual-dsthost",
+                    "ingress", "wash", "*",
+                ],
+            },
+            "sets how fast downloads may arrive, and how many priority classes they are sorted into",
+        ),
+        table::CHANGES[0],
+        table::CHANGES[1],
+        table::CHANGES[2],
+        table::CHANGES[3],
+        table::CHANGES[4],
         super::DEL_ROOT,
         super::ADD_INGRESS,
         super::ADD_REDIRECT,
@@ -71,37 +142,81 @@ pub const WAY: WayAbout = WayAbout {
 pub struct Cake;
 
 impl Way<TrafficShaping> for Cake {
-    type Own = ();
-    type Facts = ();
+    type Own = Own;
+    type Facts = TableState;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        super::looks(&MODULES)
+    fn looks(&self, _settings: &Settings, _own: &Own, _seen: &Seen, _facts: &TableState) -> Vec<Look> {
+        let mut looks = super::looks(&MODULES);
+        looks.extend(nft::table_looks(&table::TABLE));
+        looks
     }
 
-    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
-        (super::see(answers, &MODULES, "cake"), ())
+    fn see(&self, _settings: &Settings, _own: &Own, answers: &Answers) -> (Seen, TableState) {
+        let mut seen = super::see(answers, &MODULES, "cake");
+        let facts = nft::see_table(&table::TABLE, answers);
+        seen.table_loaded = facts.running();
+        (seen, facts)
     }
 
     /// Wick's CAKE queue is on the uplink; or nothing of wick's shapes yet
     /// and the kernel has `sch_cake`, so this is the way to use.
-    fn in_use(&self, seen: &Seen, _facts: &()) -> bool {
+    fn in_use(&self, seen: &Seen, _facts: &TableState) -> bool {
         seen.ours || (!seen.wick_root && !seen.ingress_device && seen.has_module("sch_cake") == Some(true))
     }
 
-    fn adopt(&self, seen: &Seen, _facts: &()) -> (Settings, ()) {
-        (super::adopt(seen), ())
+    /// What runs, and its classes; a fresh start chooses four (diffserv4).
+    fn adopt(&self, seen: &Seen, _facts: &TableState) -> (Settings, Own) {
+        let applied = seen.applied.and_then(|a| a.upload.or(a.download));
+        let tins = match applied.map(|shape| shape.classes) {
+            None => Tins::Four,
+            Some(Some("besteffort")) => Tins::One,
+            Some(Some("diffserv4")) => Tins::Four,
+            Some(_) => Tins::Three,
+        };
+        (super::adopt(seen), Own { tins })
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Problem> {
-        super::check_queues(new, seen, &MODULES[..1], "CAKE")
+    fn fields(&self, own: &Own) -> Vec<Field> {
+        vec![Field::new(
+            "priority_classes",
+            "Priority classes",
+            "CAKE tins: besteffort, diffserv3, diffserv4 (tc-cake(8))",
+            "How many queues CAKE sorts traffic into by its priority label: four puts calls and video before downloads and bulk last.",
+            FieldKind::Choice {
+                options: vec![
+                    Choice::new("four", "Four: bulk, normal, video, voice"),
+                    Choice::new("three", "Three: bulk, normal, voice"),
+                    Choice::new("one", "One: no classes"),
+                ],
+            },
+            own.tins.choice(),
+        )]
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Plan {
-        Plan::new(super::steps(new, seen, build))
+    fn take(&self, own: &mut Own, changes: &Changes) -> Vec<Problem> {
+        own.tins = match changes.get("priority_classes") {
+            Some("one") => Tins::One,
+            Some("three") => Tins::Three,
+            Some("four") => Tins::Four,
+            _ => own.tins,
+        };
+        Vec::new()
+    }
+
+    fn check(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &TableState) -> Vec<Problem> {
+        let mut problems = super::check_queues(new, seen, &MODULES[..1], "CAKE");
+        problems.extend(table::problems(new, facts));
+        problems
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &TableState) -> Plan {
+        let mut steps = super::steps(new, seen, build, own.tins.word());
+        steps.extend(table::steps(new, facts));
+        Plan::new(steps)
     }
 }
 
@@ -134,6 +249,7 @@ fn build(dev: &str, shape: &Shape, direction: Direction) -> Vec<Command> {
         Direction::Upload => args.push("dual-srchost"),
         Direction::Download => args.extend(["dual-dsthost", "ingress", "wash"]),
     }
+    args.extend(shape.classes);
     vec![Command::program("tc", &args)]
 }
 
@@ -194,7 +310,8 @@ mod tests {
         let steps = &proposal.plan().steps;
         assert_eq!(
             shown(&steps[0].commands),
-            ["tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 0 noatm nat dual-srchost"]
+            ["tc qdisc replace dev wlx020000000a90 root handle 77: cake bandwidth 9000kbit overhead 0 noatm nat dual-srchost diffserv4"],
+            "a fresh start sorts into four classes"
         );
         assert_eq!(shown(&steps[0].undo), ["tc qdisc del dev wlx020000000a90 root"], "undo gives back the kernel's own queue");
         let download = shown(&steps[1].commands);
@@ -203,7 +320,7 @@ mod tests {
             [
                 "ip link add name wick-ifb type ifb",
                 "ip link set dev wick-ifb up",
-                "tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 0 noatm nat dual-dsthost ingress wash",
+                "tc qdisc replace dev wick-ifb root handle 77: cake bandwidth 45000kbit overhead 0 noatm nat dual-dsthost ingress wash diffserv4",
                 "tc qdisc add dev wlx020000000a90 handle ffff: ingress",
                 "tc filter add dev wlx020000000a90 parent ffff: protocol all prio 10 matchall action mirred egress redirect dev wick-ifb",
             ]
@@ -251,8 +368,41 @@ mod tests {
     }
 
     #[test]
+    fn queues_kept_before_classes_existed_keep_cakes_own_three_and_a_change_is_planned_with_undo() {
+        let concept = board(true);
+        assert!(propose(&concept, &[("upload_kbit", "9000")]).plan().is_empty(), "an old note means CAKE's default, three");
+        let proposal = propose(&concept, &[("priority_classes", "four")]);
+        let step = &proposal.plan().steps[0];
+        assert!(shown(&step.commands)[0].ends_with("dual-srchost diffserv4"));
+        assert!(shown(&step.undo)[0].ends_with("dual-srchost"), "undo puts back the queue as it ran");
+    }
+
+    #[test]
+    fn a_device_limit_and_a_voice_rule_load_the_shaping_table_after_checking_it() {
+        let proposal = propose(&board(false), &[("limits", "10.77.0.50 20000 5000"), ("priorities", "voice udp 3478-3481")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = &proposal.plan().steps;
+        let first = shown(&steps[0].commands);
+        assert!(first[0].starts_with("write /etc/wick/nftables/wick_shaping.check:"));
+        assert_eq!(first[1], "nft -c -f /etc/wick/nftables/wick_shaping.check");
+        let load = shown(&steps[1].commands);
+        assert!(load[0].contains("ip daddr 10.77.0.50 limit rate over 2500000 bytes/second"));
+        assert!(load[0].contains("ip saddr 10.77.0.50 limit rate over 625000 bytes/second"));
+        assert!(load[0].contains("udp dport 3478-3481 ip dscp set ef"));
+        assert_eq!(load[1], "nft -f /etc/wick/nftables/wick_shaping.nft");
+        assert_eq!(shown(&steps[1].undo), ["nft destroy table inet wick_shaping"]);
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    #[test]
+    fn a_limit_below_the_slowest_speed_is_a_problem() {
+        let proposal = propose(&board(false), &[("limits", "10.77.0.50 100 0")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("at least 256 kbit/s")), "{:?}", proposal.problems());
+    }
+
+    #[test]
     fn the_atm_line_type_and_overhead_reach_cake() {
-        let shape = Shape { kbit: 900, overhead: 44, link: LinkLayer::Atm };
+        let shape = Shape { kbit: 900, overhead: 44, link: LinkLayer::Atm, classes: None };
         assert_eq!(
             shown(&build("ppp0", &shape, Direction::Upload)),
             ["tc qdisc replace dev ppp0 root handle 77: cake bandwidth 900kbit overhead 44 atm nat dual-srchost"]

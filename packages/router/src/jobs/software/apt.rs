@@ -443,10 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn the_page_shows_wickds_own_version_and_says_self_update_is_later() {
+    fn the_page_shows_wickds_own_version_and_says_self_update_is_refused_until_releases_are_signed() {
         let text = adopted().page().labels().join("\n");
         assert!(text.contains(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
-        assert!(text.contains("updating it: later"));
+        assert!(text.contains("self-update refused: releases are not signed yet"));
+        let proposal = adopted().propose(&[("update_wickd".to_string(), "on".to_string())]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("no release signing key")));
     }
 
     #[test]

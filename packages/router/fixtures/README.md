@@ -99,6 +99,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `hostapd-cli-v.txt` | `hostapd_cli -v`, which wick asks (it prints to standard output and ends well; `hostapd -v` ends with an error code): the version recorded in `hostapd-v.txt`, as hostapd_cli prints it, since both come from one source package |
 | `iw-wlp3s0-scan-dump.txt` | `iw dev wlp3s0 scan dump` after a survey (`iw dev wlp3s0 scan ap-force` needs root and makes the access point leave its channel, so it was not run on the board): six networks, among them the hotel's from `nmcli-wifi-list.txt`, one hidden (a name of zero bytes), one on 2.4 GHz and one on a radar channel |
 | `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
+| `proc-net-nf-conntrack.txt` | `/proc/net/nf_conntrack` (usage, the connection list; root only): four entries in the kernel's own format (`ct_seq_show`), documentation addresses (RFC 5737, RFC 3849) and the board's home and uplink addresses; accounting (`packets=`, `bytes=`) on the first only |
 
 Recorded, not synthetic: `ip-link-stats.json` (`ip -j -s link`), `timedatectl.txt`
 (`timedatectl show`), `proc-uptime.txt`, `proc-loadavg.txt` and `proc-meminfo.txt`
@@ -118,6 +119,8 @@ Two answers come from `simulated.rs` itself, not from a file here:
 |---|---|
 | `date -u +%Y-%m-%dT%H:%M:%SZ` | `2026-12-01T00:35:58Z`, the board's clock in `timedatectl.txt` when the recordings were made (synthetic) |
 | `ls -1 -- <folder>` | the names of the files the simulated machine keeps in that folder (written by plans or tests), or `ls`'s "No such file or directory" failure when there are none |
+| `/proc/sys/net/netfilter/nf_conntrack_count` and `_max` | `4` and `262144` (the kernel's default limit on a board with this much memory), matching `proc-net-nf-conntrack.txt` (synthetic) |
+| `/etc/rsyslog.conf` | two lines: a synthetic note and Ubuntu's `$IncludeConfig /etc/rsyslog.d/*.conf`; rsyslog 8.2312 is installed on the board (recorded 2026-12-01), the file was not recorded |
 
 ## Hand-written answers inside tests
 
