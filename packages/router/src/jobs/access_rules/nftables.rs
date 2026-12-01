@@ -237,7 +237,7 @@ mod tests {
         assert!(proposal.is_ready());
         let text = concept.page().labels().join("\n");
         assert!(text.contains("Etc/UTC, set from the network"));
-        assert!(text.contains("needs name-lookup"));
+        assert!(text.contains("Blocking websites for one device is not built") && text.contains("own encrypted DNS"));
         assert!(text.contains("private address"));
     }
 

@@ -240,7 +240,7 @@ mod tests {
         let concept = adopted();
         assert!(concept.settings().contains("\"on\": false"));
         let text = concept.page().labels().join("\n");
-        assert!(text.contains("needs home-network") && text.contains("needs wireless-network"));
+        assert!(text.contains("needs a second network") && text.contains("needs a second Wi-Fi name"));
     }
 
     #[test]

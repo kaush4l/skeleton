@@ -12,8 +12,10 @@
 //! Honest limits, also on the page: a device that changes its hardware
 //! address (phones' "private address", or a new one by hand) escapes its
 //! rule; so does one on mobile data or another network. Blocking websites
-//! for a device needs name lookup (not built yet), and even then the
-//! device's own encrypted DNS can get around it.
+//! for one device is not built: it would need name lookup's dnsmasq to put
+//! a site's addresses into a set in this job's table (architecture O18),
+//! and even then the device's own encrypted DNS gets around it and shared
+//! addresses catch other sites. The page says so.
 //!
 //! This file is the **job**: settings, form, checks and page. One way does
 //! it, [`nftables`]: its own table `table inet wick_access`, enforced by the
@@ -319,7 +321,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::heading("What a rule cannot stop"),
         Node::body("A device that changes its hardware address (a phone's \"private address\" for this Wi-Fi, or one set by hand) is a new device to the router."),
         Node::body("A device on mobile data or another network is not passing through this router at all."),
-        Node::body("Blocking websites for a device: needs name-lookup (not built yet). Even then, a device using its own encrypted DNS gets around it."),
+        Node::anchor("sites"),
+        Node::body("Blocking websites for one device is not built. What is possible, and planned (architecture O18): name lookup's dnsmasq (2.87 or later) puts the addresses a listed site answers with into a set in this job's table (nftset), and this job drops that device's traffic to them. What it cannot do: it misses a device that uses its own encrypted DNS, it catches other sites that share the same address (big hosting and CDN addresses), and until a site is looked up its addresses are unknown. The Blocklist blocks a site for every device today."),
+        Node::link("Blocklist (a site for every device)", Action::open("blocklist")),
         Node::body("Blocking by keyword or web address inside pages: not planned; encryption (HTTPS) hides them."),
     ];
     Node::column(vec![Node::card(rules), Node::card(table), Node::card(limits)])

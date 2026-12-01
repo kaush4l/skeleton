@@ -15,11 +15,12 @@ hotel's network behind the router. And nobody outside can start a
 conversation with a guest.
 
 Building a guest network takes four parts. This page owns the wall. The
-second network (the guest bridge with its own addresses) comes from the
-home network page, and the guest Wi-Fi name from the wireless network page.
-Those are not built yet, so this page says what it is waiting for. The wall
-can go up first: the moment the guest network appears, it is already walled
-in.
+second network (the guest bridge with its own addresses) and the guest
+Wi-Fi name are not built yet: the Home network page runs only the home
+bridge, and the Wireless network page one network name. So this page says
+"needs a second network" and "needs a second Wi-Fi name", and how to make
+the bridge by hand meanwhile. The wall can go up first: the moment the
+guest network appears, it is already walled in.
 
 ## How it really works
 

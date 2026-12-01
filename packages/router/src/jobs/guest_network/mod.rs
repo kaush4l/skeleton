@@ -15,11 +15,12 @@
 //! 1. **The wall** (this job): wick's own table `table inet wick_guest`.
 //! 2. **The guest network** itself, a bridge called `br-guest` with its own
 //!    address range (10.78.0.1/24 unless set otherwise), and the address
-//!    pool and name lookup on it: the home network job makes it (a second
-//!    network). Not built yet: the page says "needs home-network".
+//!    pool and name lookup on it: a second network. The home network job
+//!    runs only the home bridge today, so the page says "needs a second
+//!    network" and how to make one by hand until then.
 //! 3. **The guest Wi-Fi name** on the radio, in that bridge, with guests
-//!    kept apart from each other: the wireless network job (a second
-//!    network name). Not built yet: the page says "needs wireless-network".
+//!    kept apart from each other: the wireless network job runs one
+//!    network name today, so the page says "needs a second Wi-Fi name".
 //! 4. **The gatekeeper** knowing `br-guest` as a guest connection, or its
 //!    own drop-by-default would turn guests away.
 //!
@@ -299,23 +300,26 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         match &bridge_now {
             Some(addresses) if !addresses.is_empty() => format!("2. The guest network {bridge}, with {addresses}."),
             Some(_) => format!("2. The guest network {bridge} exists, without an IPv4 address yet."),
-            None => format!("2. A second network called {bridge} with the address {}: made by the home network job.", s.address()),
+            None => format!(
+                "2. A second network called {bridge} with the address {}. The Home network page runs only the home bridge today; until it makes a second one, make it by hand with NetworkManager (a bridge profile for {bridge}, ipv4.method shared, that address). The wall is ready for it.",
+                s.address()
+            ),
         },
-        "needs home-network",
+        "needs a second network",
     ));
     parts.push(part(
         seen.pool,
-        format!("3. Addresses and names for guests on {bridge} (NetworkManager's shared mode there): set up with the second network."),
-        "needs home-network",
+        format!("3. Addresses and names for guests on {bridge} (NetworkManager's shared mode there): they come with the second network."),
+        "needs a second network",
     ));
     parts.push(part(
         !seen.access_points.is_empty(),
         if seen.access_points.is_empty() {
-            format!("4. A guest Wi-Fi name on the radio, in {bridge}, with guests kept apart from each other: the wireless network job's second network name.")
+            format!("4. A guest Wi-Fi name on the radio, in {bridge}, with guests kept apart from each other. The Wireless network page runs one network name today (a second one, hostapd's multiple BSS, is not built).")
         } else {
             format!("4. The guest Wi-Fi: {} in {bridge}.", seen.access_points.join(", "))
         },
-        "needs wireless-network",
+        "needs a second Wi-Fi name",
     ));
     let gate = match seen.gatekeeper_knows {
         Some(true) => part(true, format!("5. The gatekeeper knows {bridge} as a guest connection."), ""),
@@ -332,7 +336,11 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ]),
     };
     parts.push(gate);
-    parts.push(Node::link("Gatekeeper", Action::open("gatekeeper")));
+    parts.push(Node::row(vec![
+        Node::link("Gatekeeper", Action::open("gatekeeper")),
+        Node::link("Home network", Action::open("home-network")),
+        Node::link("Wireless network", Action::open("wireless-network")),
+    ]));
     if seen.uplinks_now.is_empty() {
         parts.push(Node::muted("No road to the internet was found, so guests would reach nothing beyond the router."));
     }
@@ -427,7 +435,7 @@ mod tests {
     #[test]
     fn the_page_says_which_parts_need_other_jobs() {
         let text = page(&with("10.78.0.1/24"), &board()).labels().join("\n");
-        assert!(text.contains("needs home-network") && text.contains("needs wireless-network"));
+        assert!(text.contains("needs a second network") && text.contains("needs a second Wi-Fi name"));
         assert!(text.contains("this wall alone keeps guests in"));
     }
 

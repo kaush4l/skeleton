@@ -59,8 +59,17 @@ address escapes its rule, and times follow the router's clock and time zone.
   talking to an admin door, so the plan can name your own device).
 - Writes: `/etc/wick/nftables/wick_access.check` and
   `/etc/wick/nftables/wick_access.nft`.
-- Cannot: block websites (needs name lookup), block by port or service yet,
-  or block by words inside pages (not planned: HTTPS hides them).
+- Cannot: block websites for one device (below), block by port or service
+  yet, or block by words inside pages (not planned: HTTPS hides them).
+- **Websites for one device** are not built. What is possible: dnsmasq
+  (2.87 or later, the board has 2.90 when built with it) can put the
+  addresses a listed site answers with into an nftables set (`nftset=`), in
+  this job's table, and a rule drops that device's traffic to them. What it
+  cannot do: a device using its own encrypted DNS never asks the router, so
+  nothing is learned; big hosting and CDN addresses carry many sites, so
+  others are caught too; and a site's addresses are known only once someone
+  looks it up. The design is architecture O18. The Blocklist blocks a site
+  for every device today.
 
 ## What this page shows
 
