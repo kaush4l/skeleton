@@ -18,6 +18,10 @@
 //!   `serverInfo`.
 //! - [`wake_command`], [`magic_packet`], [`send_wake`]: Wake-on-LAN.
 //! - [`snapshot_command`], [`take_snapshot`]: the link counters' history.
+//! - [`HEALTH_RESULTS`]: the health checks' results file wickd's health tick
+//!   writes, which the health checks job shows and load balancing reads
+//!   with a look of its own (named here once, so neither job imports the
+//!   other: A33, round-3 CD3-02).
 //!
 //! Expert terms: Wake-on-LAN's magic packet (AMD, "Magic Packet Technology",
 //! white paper 20213, 1995): six bytes 0xFF, then the target's hardware
@@ -42,6 +46,11 @@ use wick_core::{Allow, Command};
 use crate::net::Mac;
 
 /// Where the units install wickd (`server/systemd/*.service`).
+
+/// The health checks' latest results, written by wickd's health tick
+/// (`server/src/health.rs`); shape: the health checks job's `StateFile`.
+pub const HEALTH_RESULTS: &str = "/var/lib/wick/health/state.json";
+
 pub const PATH: &str = "/usr/local/bin/wickd";
 
 /// The version and the commit this wickd was built from, as `0.1.0 (commit

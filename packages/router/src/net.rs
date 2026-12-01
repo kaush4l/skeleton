@@ -251,6 +251,19 @@ pub fn admin_names(text: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// The longest name from the network that a page shows (a device's name
+/// from its lease, a listen address from a file); anything longer is cut.
+pub const LONGEST_NAME_SHOWN: usize = 63;
+
+/// A name from the network, made safe to show: no control characters, at
+/// most [`LONGEST_NAME_SHOWN`] characters. Escaping for HTML is the
+/// renderer's job. Shared by every job that shows such a name (devices,
+/// admin access, health checks) and the server, so no job imports another
+/// for it (A33, round-3 CD3-02).
+pub fn safe_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME_SHOWN).collect()
+}
+
 /// The longest Wi-Fi network name, in bytes (IEEE 802.11: an SSID is 0 to
 /// 32 octets).
 pub const SSID_MOST_BYTES: usize = 32;

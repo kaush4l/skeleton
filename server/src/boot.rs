@@ -996,7 +996,6 @@ mod tests {
         // provides). The list can only shrink.
         let reaches: &[(&str, &str)] = &[
             ("account.rs", "admin_access"),
-            ("account.rs", "devices"),
             ("account.rs", "system"),
             ("backups.rs", "backup"),
             ("graphs.rs", "usage"),

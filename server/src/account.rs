@@ -206,7 +206,7 @@ async fn revoke(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
     let shared = wick.clone();
     let done = web::block(move || -> Result<String, String> {
         if !shared.guard.revoke_token(&name) {
-            return Err(format!("There is no token called {}.", wick_router::jobs::devices::safe_name(&name)));
+            return Err(format!("There is no token called {}.", wick_router::net::safe_name(&name)));
         }
         save_tokens(&shared)?;
         shared.note(&format!("the owner revoked MCP token {name} from {from}"));

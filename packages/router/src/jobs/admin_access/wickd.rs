@@ -122,8 +122,7 @@ impl Way<AdminAccess> for Wickd {
         match answers.get(&Look::file(WICKD_JSON)) {
             Some(Answer::Text(text)) => match serde_json::from_str::<WickdJson>(text) {
                 Ok(config) => {
-                    seen.listen =
-                        config.listen.iter().map(|l| crate::jobs::devices::safe_name(l).chars().take(LISTEN_MOST).collect()).collect();
+                    seen.listen = config.listen.iter().map(|l| crate::net::safe_name(l).chars().take(LISTEN_MOST).collect()).collect();
                     if let Some(home) = config.home_interfaces {
                         seen.home = home.into_iter().filter(|h| crate::net::is_interface_name(h)).collect();
                     }

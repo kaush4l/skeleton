@@ -77,8 +77,8 @@ pub const MOST_DEVICES_SHOWN: Parameter = Parameter {
     max: 10_000,
 };
 
-/// The longest device name shown; anything longer is cut.
-pub const LONGEST_NAME: usize = 63;
+/// The longest device name shown; anything longer is cut (`net.rs`).
+pub use crate::net::LONGEST_NAME_SHOWN as LONGEST_NAME;
 
 /// The longest name a suggested line gives a device (a rule's or a fixed
 /// address's name), so the other page accepts it.
@@ -211,11 +211,9 @@ pub fn signal_word(dbm: i32, s: &Settings) -> (&'static str, Status) {
     }
 }
 
-/// A name from the network, made safe to show: no control characters, at
-/// most [`LONGEST_NAME`] characters. Escaping for HTML is the renderer's job.
-pub fn safe_name(name: &str) -> String {
-    name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME).collect()
-}
+/// A name from the network, made safe to show (`net.rs`, where every job
+/// that shows one finds it).
+pub use crate::net::safe_name;
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let limit = usize::try_from(s.tuning.get(&MOST_DEVICES_SHOWN)).unwrap_or(0);

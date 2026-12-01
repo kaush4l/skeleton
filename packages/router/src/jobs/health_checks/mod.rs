@@ -115,8 +115,9 @@ pub const MOST_CHECKS: Parameter = Parameter {
 pub const ARMED: &str = "/var/lib/wick/health/checks.json";
 
 /// The latest results, written by the health tick. Other jobs may read it
-/// (load balancing does); its shape is [`StateFile`].
-pub const STATE: &str = "/var/lib/wick/health/state.json";
+/// (load balancing does, by the name in `programs/wickd.rs`); its shape is
+/// [`StateFile`].
+pub const STATE: &str = crate::programs::wickd::HEALTH_RESULTS;
 
 /// The port a name server answers on (RFC 1035).
 const DNS_PORT: u16 = 53;
@@ -751,7 +752,7 @@ fn state_table(armed: Option<&Armed>, state: Option<&StateFile>) -> Node<Action>
             };
             let last = found.and_then(|c| c.last.as_ref()).map_or("-".to_string(), |s| match s.ms {
                 Some(ms) if s.passed => format!("{ms} ms"),
-                _ => crate::jobs::devices::safe_name(&s.says),
+                _ => crate::net::safe_name(&s.says),
             });
             let percent = found.and_then(|c| c.passed_percent).map(|p| format!(" ({p} % passed)")).unwrap_or_default();
             vec![

@@ -94,6 +94,61 @@ mod tests {
         assert_eq!(count, 28);
     }
 
+    /// "Jobs never import jobs" (architecture A33, round-3 CD3-02): what one
+    /// job leaves for another is named once in `programs/` or a shared
+    /// module (`net.rs`, `firewall.rs`), never in the other job. This reads
+    /// every job's code up to its tests and fails on a path into another
+    /// job. The one job that reaches the registry is pinned with why; the
+    /// list can only shrink.
+    #[test]
+    fn no_job_imports_another_job_in_its_production_code() {
+        let jobs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/jobs");
+        // Each reads the list of jobs (never another job's settings); all
+        // three are open in the integration record: the catalogue could be
+        // handed in through the job instead.
+        let reaches_the_registry: &[(&str, &str)] = &[
+            (
+                "backup",
+                "a backup is every other job's settings: it lists the jobs, their secret settings and defaults, and checks a restored file by loading it into a fresh copy of its job",
+            ),
+            ("schedules", "a timetable line names the job it changes, checked against the jobs built and planned"),
+            ("software", "an upgrade lists the packages every way of every job needs"),
+        ];
+        let mut found = Vec::new();
+        let mut folders: Vec<_> = std::fs::read_dir(&jobs).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        folders.retain(|p| p.is_dir());
+        assert!(folders.len() >= 28, "every job folder is read: {}", folders.len());
+        for folder in folders {
+            let job = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            for file in std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()) {
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                for line in code.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
+                    for path in ["crate::jobs::", "super::super::"] {
+                        for rest in line.split(path).skip(1) {
+                            let other: String = rest.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+                            if !other.is_empty() && other != job {
+                                found.push(format!("{job}/{name} reaches {other}: {line}"));
+                            }
+                        }
+                    }
+                    if line.contains("crate::registry::") && !reaches_the_registry.iter().any(|(j, _)| *j == job) {
+                        found.push(format!("{job}/{name} reaches the registry: {line}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "a job imports another job; name the shared thing in programs/ or a shared module:\n{}",
+            found.join("\n")
+        );
+    }
+
     #[test]
     fn every_built_job_has_its_guide_and_its_source_file() {
         for concept in built() {

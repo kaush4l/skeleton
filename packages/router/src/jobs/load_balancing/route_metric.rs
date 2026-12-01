@@ -41,10 +41,9 @@ use serde::Deserialize;
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Verdict, Way, WayAbout};
 
 use super::{cost, Hop, LoadBalancing, Seen, Settings, SharedRoad, UplinkNow, CHECK_SECONDS, SHARED_COST};
-use crate::jobs::health_checks;
 use crate::programs::curl;
 use crate::programs::nft::{self, TableState};
-use crate::programs::{ip, nmcli};
+use crate::programs::{ip, nmcli, wickd};
 
 /// The kernel's choice of what tells conversations apart for multipath:
 /// 0 addresses only, 1 addresses and ports.
@@ -61,7 +60,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ROUTES_V4,
         Allow::File { path: HASH_POLICY },
         curl::READ_PROBE,
-        Allow::File { path: health_checks::STATE },
+        Allow::File { path: wickd::HEALTH_RESULTS },
         ip::READ_ADDRESSES,
         ip::READ_RULES_V4,
         nft::READ_RULESET,
@@ -177,7 +176,7 @@ impl Way<LoadBalancing> for RouteMetric {
             nmcli::device_list(),
             ip::routes_v4(),
             Look::file(HASH_POLICY),
-            Look::file(health_checks::STATE),
+            Look::file(wickd::HEALTH_RESULTS),
             ip::addresses(),
             ip::rules_v4(),
         ];
@@ -201,7 +200,7 @@ impl Way<LoadBalancing> for RouteMetric {
         // A missing results file is a fact (no check runs); a file that
         // cannot be read is not known (round-2 board, BD-05).
         seen.health_read = true;
-        let health = match answers.get(&Look::file(health_checks::STATE)) {
+        let health = match answers.get(&Look::file(wickd::HEALTH_RESULTS)) {
             Some(Answer::Text(text)) => match read_verdicts(text) {
                 Ok(checks) => checks,
                 Err(why) => {
@@ -465,10 +464,10 @@ struct ResultsFile {
 /// Read the results file. A verdict that is not `up`, `down` or `unknown`
 /// makes the whole file unreadable, so a typo can never count as "up".
 pub fn read_verdicts(text: &str) -> Result<Vec<BoundCheck>, String> {
-    let file: ResultsFile =
-        serde_json::from_str(text).map_err(|e| format!("The health checks' results file {} cannot be read: {e}.", health_checks::STATE))?;
+    let file: ResultsFile = serde_json::from_str(text)
+        .map_err(|e| format!("The health checks' results file {} cannot be read: {e}.", wickd::HEALTH_RESULTS))?;
     if file.format != "wick-health" || file.version != 1 {
-        return Err(format!("{} is not a version 1 \"wick-health\" file.", health_checks::STATE));
+        return Err(format!("{} is not a version 1 \"wick-health\" file.", wickd::HEALTH_RESULTS));
     }
     Ok(file.checks)
 }
@@ -674,7 +673,7 @@ mod tests {
             _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => {
                 Answer::Text("ipv4.route-metric:-1\nipv6.route-metric:-1\n".into())
             }
-            _ if look == &Look::file(health_checks::STATE) => health.clone().map_or(Answer::NoSuchFile, Answer::Text),
+            _ if look == &Look::file(wickd::HEALTH_RESULTS) => health.clone().map_or(Answer::NoSuchFile, Answer::Text),
             _ if look == &Look::file(HASH_POLICY) && !hash_readable => Answer::Failed("Permission denied".into()),
             // end0 has an address of its own from its provider (synthetic).
             _ if look == &ip::addresses() => match Simulated::new().look(way, look) {
