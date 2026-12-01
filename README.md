@@ -388,6 +388,7 @@ page:
 | `agent_apply_pause_seconds` | 300 | 0 to 86400 | After an agent's change ends, the wait before it may apply another. |
 | `most_connections` | 256 | 8 to 4096 | Connections served at once (per worker). |
 | `connections_per_address` | 8 | 1 to 256 | Connections one address may hold open; more are closed at once. |
+| `connections_kept_free` | 4 | 1 to 64 | The last places under `most_connections`, kept for addresses that hold no connection yet: an address that already holds one gets no more there. |
 | `request_timeout_seconds` | 3 | 1 to 60 | A connection that has not sent its first line and headers by then is closed. |
 | `body_timeout_seconds` | 5 | 1 to 60 | A request whose body has not arrived whole by then is refused (408). |
 | `disconnect_timeout_seconds` | 2 | 1 to 60 | How long a closing connection may take. |
@@ -395,6 +396,8 @@ page:
 | `keep_alive_seconds` | 5 | 1 to 300 | How long an idle connection is kept. |
 | `workers` | 1 | 1 to 16 | Threads answering requests. |
 | `look_cache_seconds` | 2 | 0 to 60 | How long a look is reused. |
+| `answers_kept_most_kib` | 2048 | 64 to 65536 | What wickd keeps of the machine's answers, one per question; past it the oldest go first. |
+| `survey_kept_minutes` | 5 | 0 to 30 | How long a page still shows a radio's last survey after the kernel forgot it. |
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
 | `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking are counted, not written, lines about logins and tokens may use half a file more, and changes a whole file more. |

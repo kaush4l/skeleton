@@ -863,6 +863,8 @@ mod tests {
             agent_autonomy: Autonomy::Low,
             agent_pause: Duration::from_secs(300),
             without_wicks_firewall: true,
+            answers_kept_most: crate::lifecycle::ANSWERS_KEPT_MOST,
+            survey_kept: crate::lifecycle::SURVEY_KEPT,
         };
         let pending = wick_router::applier::Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();

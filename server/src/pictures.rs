@@ -211,13 +211,36 @@ pub fn numbers_in_words(summary: &Summary, better: Better, show: &dyn Fn(u64) ->
 /// what the list of drops beside it calls the same thing; a slowdown is
 /// slow answers or many tests lost (the health checks judge both, and the
 /// drop's own words say which).
-fn lane(kind: Kind) -> (&'static str, &'static str) {
+pub fn lane(kind: Kind) -> (&'static str, &'static str) {
     match kind {
         Kind::Outage => ("outage", "outage"),
         Kind::Slowdown => ("slow or lossy", "slowdown"),
         Kind::SignalDrop => ("signal drop", "signal-drop"),
         Kind::RateDrop => ("link rate drop", "rate-drop"),
     }
+}
+
+/// The start of a swatch's picture mark: `swatch-slowdown`, made unique on
+/// a page as `swatch-slowdown-2` and so on.
+pub const SWATCH: &str = "swatch-";
+
+/// The mark a drop's row leaves for its swatch (a picture anchor).
+pub fn swatch_mark(kind: Kind) -> String {
+    format!("picture-{SWATCH}{}", lane(kind).1)
+}
+
+/// A small square in a lane's colour, for the mark `swatch-<class>` (with
+/// a number after it when the page has several): it starts a drop's row
+/// in the list, so the row and its bar on the timeline share a colour
+/// (UX-20). Hidden from screen readers: the badge beside it says the lane.
+pub fn swatch(name: &str) -> Option<String> {
+    let class = name.strip_prefix(SWATCH)?;
+    let class = match class.rsplit_once('-') {
+        Some((before, number)) if number.bytes().all(|b| b.is_ascii_digit()) => before,
+        _ => class,
+    };
+    let known = Kind::ALL.iter().map(|kind| lane(*kind).1).find(|known| *known == class)?;
+    Some(format!("<span class=\"swatch {known}\" aria-hidden=\"true\"></span>"))
 }
 
 /// The drops from `from` to `until` (seconds since 1970) as a timeline,

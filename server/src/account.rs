@@ -178,7 +178,7 @@ async fn token(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         }
         let most = usize::try_from(shared.parameter(&MOST_TOKENS)).unwrap_or(0);
         if tokens.len() >= most {
-            return Err(format!("There are {most} tokens already (most_tokens in wickd.json); revoke one first."));
+            return Err(tokens_full(most));
         }
         let secret = secrets::token()?;
         let id = secret.get(..TOKEN_ID_LENGTH).unwrap_or_default().to_string();
@@ -299,4 +299,11 @@ pub fn account(wick: &Wick, session: &str, recent: &[String]) -> Account {
 /// The owner's cards, drawn by the admin-access job from these facts.
 pub fn cards(wick: &Wick, session: &str, recent: &[String]) -> Node<Action> {
     admin_access::account_page(&account(wick, session, recent))
+}
+
+/// What making a token says when there are `most` already, with where
+/// that number is set.
+pub fn tokens_full(most: usize) -> String {
+    let advice = config::tuning_advice(&MOST_TOKENS, i64::try_from(most).unwrap_or(i64::MAX));
+    format!("There are {most} tokens already (raise it with {advice} in wickd.json); revoke one first.")
 }

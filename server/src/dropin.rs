@@ -43,7 +43,7 @@ use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde_json::{json, Value};
 use wick_core::{Action, ColumnName, Impact, Node, Status};
-use wick_router::dropin::nvram::{Form, Nvram};
+use wick_router::dropin::nvram::{Form, Nvram, LARGEST_INPUT};
 use wick_router::dropin::{dd_wrt, LeftOut};
 
 use crate::guard::{Guard, Visitor};
@@ -216,7 +216,7 @@ async fn form(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     };
     let csrf = escape(owner.csrf());
     let body = format!(
-        "{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Bring your settings across from DD-WRT</h1><p>DD-WRT keeps every setting as a name and a value. Give wick-router those, and it fills in each job's form the way DD-WRT had it, then shows you one plan per job. <strong>Nothing changes until you open a plan and apply it.</strong> Your admin password is never brought across; the Wi-Fi password is, and is shown as (hidden) everywhere.</p><p>Two ways to get them from DD-WRT: <em>Administration › Commands</em>, run <code>nvram show</code> and copy what it prints; or <em>Administration › Backup</em>, Backup, which saves <code>nvrambak.bin</code>. The backup file is the surer of the two: in the text, a setting that runs over several lines (a script) cannot always be told apart from the next one.</p><form method=\"post\" action=\"{PATH}\" enctype=\"multipart/form-data\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"field\"><label for=\"pasted\">What nvram show printed</label><textarea id=\"pasted\" name=\"pasted\" rows=\"10\" spellcheck=\"false\" autocomplete=\"off\" aria-describedby=\"pasted-note\"></textarea><p class=\"muted\" id=\"pasted-note\">Or leave this empty and choose the file below.</p></div><div class=\"field\"><label for=\"file\">Or the backup file</label><input type=\"file\" id=\"file\" name=\"file\" accept=\".bin,.txt,text/plain,application/octet-stream\"></div><p class=\"muted\">Up to 1 MiB of settings is read.</p><button class=\"primary\" type=\"submit\">Read and show the plans</button></form><p><a href=\"/c/backup\">Back to Backup</a></p></section></main></div></body></html>"
+        "{head}<div class=\"frame simple\"><main id=\"main\"><div class=\"column\"><h1>Bring your settings across from DD-WRT</h1></div><section class=\"card\"><p>DD-WRT keeps every setting as a name and a value. Give wick-router those, and it fills in each job's form the way DD-WRT had it, then shows you one plan per job. <strong>Nothing changes until you open a plan and apply it.</strong> Your admin password is never brought across; the Wi-Fi password is, and is shown as (hidden) everywhere.</p><p>Two ways to get them from DD-WRT: <em>Administration › Commands</em>, run <code>nvram show</code> and copy what it prints; or <em>Administration › Backup</em>, Backup, which saves <code>nvrambak.bin</code>. The backup file is the surer of the two: in the text, a setting that runs over several lines (a script) cannot always be told apart from the next one.</p><form method=\"post\" action=\"{PATH}\" enctype=\"multipart/form-data\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"field\"><label for=\"pasted\">What nvram show printed</label><textarea id=\"pasted\" name=\"pasted\" rows=\"10\" spellcheck=\"false\" autocomplete=\"off\" aria-describedby=\"pasted-note\"></textarea><p class=\"muted\" id=\"pasted-note\">Or leave this empty and choose the file below.</p></div><div class=\"field\"><label for=\"file\">Or the backup file</label><input type=\"file\" id=\"file\" name=\"file\" accept=\".bin,.txt,text/plain,application/octet-stream\"></div><p class=\"muted\">Up to 1 MiB of settings is read.</p><button class=\"primary\" type=\"submit\">Read and show the plans</button></form><p><a href=\"/c/backup\">Back to Backup</a></p></section></main></div></body></html>"
     );
     HttpResponse::Ok().content_type("text/html; charset=utf-8").insert_header((header::CACHE_CONTROL, "no-store")).body(body)
 }
@@ -241,15 +241,20 @@ async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> Ht
     let nvram = match Nvram::read(given) {
         Ok(nvram) => nvram,
         Err(why) => {
-            let body = Node::column(vec![wick_core::screen::message_screen("Not read", &why, Status::Problem)]);
-            return crate::pages::show(&wick, &req, "Not read", None, body).await;
+            // A refusal is not 200 (BB-10, BB-15): too large is 413, anything
+            // else that cannot be read is 422.
+            let code = if given.len() > LARGEST_INPUT { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::UNPROCESSABLE_ENTITY };
+            return crate::pages::message_with(&wick, &req, code, "Not read", &why).await;
         }
     };
     let shared = wick.clone();
     let made = web::block(move || import(&shared, &nvram, Actor::Owner)).await;
     match made {
         Ok(imported) => crate::pages::show(&wick, &req, "Settings from DD-WRT", None, page(&imported)).await,
-        Err(_) => HttpResponse::InternalServerError().body("wickd could not finish that request."),
+        Err(_) => {
+            let says = "wickd could not finish that request.";
+            crate::pages::message_with(&wick, &req, StatusCode::INTERNAL_SERVER_ERROR, "Not done", says).await
+        }
     }
 }
 

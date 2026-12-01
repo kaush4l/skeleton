@@ -116,11 +116,18 @@ pub struct Question {
 pub struct Said {
     kept: Mutex<Kept>,
     most_bytes: usize,
+    /// How long a page may show a radio's last survey (`survey_kept_minutes`).
+    survey_kept: Duration,
 }
 
 impl Said {
     pub fn new(most_bytes: usize) -> Said {
-        Said { kept: Mutex::new(Kept::default()), most_bytes }
+        Said { kept: Mutex::new(Kept::default()), most_bytes, survey_kept: SURVEY_KEPT }
+    }
+
+    /// The same, showing a radio's last survey for `survey_kept` instead.
+    pub fn keeping_surveys(self, survey_kept: Duration) -> Said {
+        Said { survey_kept, ..self }
     }
 
     /// The terms for a look starting now.
@@ -165,7 +172,7 @@ impl Said {
         }
         let kept = lock(&self.kept);
         match kept.last_survey.get(look) {
-            Some(heard) if asking.now.saturating_sub(heard.when) < SURVEY_KEPT => (Arc::clone(&heard.answer), heard.when),
+            Some(heard) if asking.now.saturating_sub(heard.when) < self.survey_kept => (Arc::clone(&heard.answer), heard.when),
             _ => said,
         }
     }
@@ -231,7 +238,7 @@ impl Said {
     pub fn let_go(&self, now: Duration, longest: Duration) {
         let mut kept = lock(&self.kept);
         let surveys: Vec<Look> =
-            kept.last_survey.iter().filter(|(_, h)| now.saturating_sub(h.when) >= SURVEY_KEPT).map(|(l, _)| l.clone()).collect();
+            kept.last_survey.iter().filter(|(_, h)| now.saturating_sub(h.when) >= self.survey_kept).map(|(l, _)| l.clone()).collect();
         for look in surveys {
             if let Some(gone) = kept.last_survey.remove(&look) {
                 kept.bytes = kept.bytes.saturating_sub(size(&gone.answer));

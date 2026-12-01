@@ -500,7 +500,7 @@ impl Job for Backup {
                 "pasted",
                 "Paste a backup",
                 "backup text: ASCII-armoured OpenPGP or plain JSON (not stored)",
-                "To bring back a copy you kept off the router: paste its whole text here, give it a name above, and choose \"Add the backup pasted below\". It is then kept with the others, ready to open. The whole form must fit in the server's request_limit_kib first (64 KiB unless raised in wickd.json); that cuts before the line count or Largest backup does.",
+                "To bring back a copy you kept off the router: paste its whole text here, give it a name above, and choose \"Add the backup pasted below\". It is then kept with the others, ready to open. The whole form must fit in the server's request_limit_kib first (64 KiB unless raised with \"tuning\": {\"request_limit_kib\": …} in wickd.json); that cuts before the line count or Largest backup does.",
                 FieldKind::Lines { example: "-----BEGIN PGP MESSAGE-----".into(), max_lines: PASTED_LINES_MOST },
                 "",
             ),
