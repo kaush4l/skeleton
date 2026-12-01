@@ -40,9 +40,12 @@ only works with the simulated machine.
 cargo run -p wickd -- --machine simulated --dev --listen 127.0.0.1:8199
 ```
 
-Then open http://127.0.0.1:8199/. Pick a layout (DD-WRT tabs, OpenWrt side menu, or
-simple) in the header; "How a change happens" shows the whole lifecycle and the code
-behind each stage. Agents talk to http://127.0.0.1:8199/mcp.
+Then open http://127.0.0.1:8199/: the status page. Pick a layout (DD-WRT tabs, OpenWrt
+side menu, or simple) in the header; an old page that held several jobs (DD-WRT's Basic
+Setup) opens as one page with each job's part in the old order, and the old items wick
+does not do are on one list at the end of the menu. "Guide" has how to read the guide
+and the glossary; "How a change happens" shows the whole lifecycle and the code behind
+each stage. Agents talk to http://127.0.0.1:8199/mcp.
 
 ### Talking to MCP with curl
 
@@ -209,7 +212,7 @@ page:
 | `look_cache_seconds` | 2 | 0 to 60 | How long a look is reused. |
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
-| `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the overview. |
+| `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the status page. |
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
 | `login_lines_shown` | 10 | 0 to 100 | Login lines on the Admin access page. |
