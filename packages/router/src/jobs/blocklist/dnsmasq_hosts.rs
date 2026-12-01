@@ -326,7 +326,7 @@ impl Way<Blocklist> for DnsmasqHosts {
         if !seen.files_read {
             problems.push(Problem::general("The blocklist's own files could not be read, so what is blocked now is not known and a change could not be compared. Nothing can be planned until they can."));
         }
-        for list in CATALOGUE.iter().filter(|l| new.chose(l) && seen.unreadable.contains(&l.id)) {
+        for list in CATALOGUE.iter().filter(|l| !new.fetch_now && new.chose(l) && seen.unreadable.contains(&l.id)) {
             problems.push(Problem::about(
                 list.key,
                 format!("The download of {} could not be read, so what it holds is not known.", list.title),

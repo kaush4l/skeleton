@@ -1587,6 +1587,9 @@ mod tests {
         assert!(file_of(&used).contains("set list_cn_v4 {") && file_of(&used).contains("elements = { 198.51.100.0/24, 203.0.113.0/24 }"));
         let refused = propose(&with_download(Some("<html>blocked</html>\n")), &[]);
         assert!(refused.problems().iter().any(|p| p.says.contains("The download of cn was refused: line 1")), "{:?}", refused.problems());
+        let again = propose(&with_download(Some("<html>blocked</html>\n")), &[("fetch_lists", "on")]);
+        assert!(again.is_ready(), "a refused list can always be downloaded again: {:?}", again.problems());
+        assert!(again.plan().steps[0].commands[0].shown().starts_with("curl "));
     }
 
     #[test]

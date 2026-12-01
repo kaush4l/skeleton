@@ -505,7 +505,7 @@ pub fn read_download(text: &str) -> Result<Vec<Cidr>, String> {
     if list.is_empty() {
         return Err("it holds no address".into());
     }
-    list.sort_by_key(|c| (c.address, c.prefix));
+    list.sort_unstable_by_key(|c| (c.address, c.prefix));
     list.dedup();
     Ok(list)
 }
@@ -578,7 +578,9 @@ pub fn check_lists(s: &Settings, seen: &Seen) -> Vec<Problem> {
             problems.push(problem("another line puts traffic on this road with another \"only\"; one road has one kill switch.".into()));
         }
     }
-    for feed in &s.feeds {
+    // A refused or unreadable download stops planning, unless this plan
+    // downloads it again (otherwise the owner could never fix it).
+    for feed in s.feeds.iter().filter(|_| !s.fetch_lists) {
         match seen.feed(&feed.name) {
             FeedSeen::Refused(why) => problems.push(Problem::about(
                 "feeds",
