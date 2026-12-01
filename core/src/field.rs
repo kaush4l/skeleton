@@ -67,6 +67,11 @@ pub struct Field {
     /// A secret that asks for the password already in use (the browser
     /// may fill it in), not a new one.
     pub asks_current: bool,
+    /// The page opens with the focus here: the one field a page asks for
+    /// first (the password asked again, UI-26). A page's look, not data
+    /// an agent reads.
+    #[serde(skip)]
+    pub autofocus: bool,
     /// The page this form is on has a guide chapter with a heading for
     /// this field ("More in the guide" links to it).
     pub in_guide: bool,
@@ -192,6 +197,7 @@ impl Field {
             problem: None,
             beside: None,
             asks_current: false,
+            autofocus: false,
             in_guide: true,
             columns: Vec::new(),
         }
@@ -208,6 +214,12 @@ impl Field {
     /// A secret that asks for the password already in use, not a new one.
     pub fn current_password(mut self) -> Field {
         self.asks_current = true;
+        self
+    }
+
+    /// The page opens with the focus in this field (at most one a page).
+    pub fn autofocus(mut self) -> Field {
+        self.autofocus = true;
         self
     }
 

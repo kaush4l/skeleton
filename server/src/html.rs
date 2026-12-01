@@ -485,7 +485,8 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         .map(|(_, part)| format!("{id}-{part}"))
         .collect();
     let invalid = if f.problem.is_some() { " aria-invalid=\"true\"" } else { "" };
-    let extra = if described.is_empty() { invalid.to_string() } else { format!(" aria-describedby=\"{}\"{invalid}", described.join(" ")) };
+    let focus = if f.autofocus { " autofocus" } else { "" };
+    let extra = if described.is_empty() { format!("{invalid}{focus}") } else { format!(" aria-describedby=\"{}\"{invalid}{focus}", described.join(" ")) };
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
     let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its
@@ -1534,6 +1535,17 @@ mod tests {
         ]));
         assert_eq!(out.matches("name=\"csrf\" value=\"token123\"").count(), 2);
         assert!(out.contains("action=\"/c/wireless-network\"") && out.contains("action=\"/keep\""));
+    }
+
+    /// UI-26: a field a page asks for first (the password asked again) takes
+    /// the focus when the page opens; no other field does.
+    #[test]
+    fn a_field_asked_for_first_takes_the_focus() {
+        let asked = Field::new("password", "Password", "p", "help", FieldKind::Secret { max_len: 63 }, "").current_password().autofocus();
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![asked], submit: "Go".into() });
+        assert!(out.contains("autocomplete=\"current-password\" autofocus>"), "{out}");
+        let plain = Field::new("name", "Name", "SSID", "help", FieldKind::Text { max_len: 32 }, "");
+        assert!(!draw(&Node::Form { on_submit: Action::Keep, fields: vec![plain], submit: "Go".into() }).contains("autofocus"));
     }
 
     #[test]
