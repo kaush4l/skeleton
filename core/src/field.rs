@@ -7,9 +7,10 @@
 //! note, and is either **basic** (shown first) or **advanced** (shown under
 //! "Advanced details", where parameters live).
 //! Before a job ever sees a typed value, [`Field::accept`] checks its
-//! shape: not too long, a number in range, one of the offered choices. That
-//! check is the same for every job, so every job gets bounded input
-//! for free and only checks meaning (is this channel allowed?).
+//! shape: no longer than its field states, a number in range, one of the
+//! offered choices. That check is the same for every job, so every job
+//! gets bounded input for free and only checks meaning (is this channel
+//! allowed?).
 //!
 //! A secret field (a password) is never filled in: its value is always
 //! empty, and an empty answer means "keep the current one".
@@ -31,9 +32,14 @@ use crate::plan::{shown, Problem, ECHO_MOST};
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
-/// The longest any single value may be, whatever its field says. A bound for
-/// every input, so nothing typed can grow without limit.
-pub const LONGEST_VALUE: usize = 16 * 1024;
+/// The longest one line of a list may be, in bytes. Every value is bounded
+/// by what its own field states, never by a hidden cap (black-box M2): a
+/// text by its `max_len`, a list by its `max_lines` lines of at most this
+/// many bytes each. The longest line any list takes is an SSH key (an RSA
+/// 16384-bit key is about 2,800 characters; the admin access job reads
+/// lines of up to 4,096). Above every field's limit is the web server's
+/// own: a whole form post or MCP request is at most `request_limit_kib`.
+pub const LONGEST_LIST_LINE: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Field {
@@ -168,9 +174,6 @@ impl Field {
     /// the job's to check; shape is checked here.
     pub fn accept(&self, typed: &str) -> Result<String, Problem> {
         let problem = |says: String| Problem::about(&self.key, says);
-        if typed.len() > LONGEST_VALUE {
-            return Err(problem(format!("{} is far too long.", self.label)));
-        }
         // The form reader puts U+FFFD where the bytes sent were not UTF-8.
         if typed.contains(char::REPLACEMENT_CHARACTER) {
             return Err(problem(format!("{} holds bytes that are not readable text (not UTF-8).", self.label)));
@@ -205,9 +208,18 @@ impl Field {
                 _ => Err(problem(format!("{} must be on or off.", self.label))),
             },
             FieldKind::Lines { max_lines, .. } => {
+                let most_lines = format!("{} can have at most {max_lines} lines, each at most {LONGEST_LIST_LINE} bytes long.", self.label);
+                // Blank lines are dropped below, so the whole value is bounded
+                // here too, by the same two numbers.
+                if typed.len() > max_lines.saturating_mul(LONGEST_LIST_LINE + 1) {
+                    return Err(problem(most_lines));
+                }
                 let lines: Vec<&str> = typed.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
                 if lines.len() > *max_lines {
-                    return Err(problem(format!("{} can have at most {max_lines} lines.", self.label)));
+                    return Err(problem(most_lines));
+                }
+                if let Some(number) = lines.iter().position(|l| l.len() > LONGEST_LIST_LINE) {
+                    return Err(problem(format!("Line {} of {} is longer than {LONGEST_LIST_LINE} bytes.", number + 1, self.label)));
                 }
                 if lines.iter().any(|l| l.chars().any(char::is_control)) {
                     return Err(problem(format!("{} cannot contain control characters.", self.label)));
@@ -346,6 +358,26 @@ mod tests {
     #[test]
     fn bytes_that_were_not_utf8_are_refused() {
         assert!(field(FieldKind::Text { max_len: 30 }).accept("\u{fffd}\u{fffd}abc").is_err_and(|p| p.says.contains("not UTF-8")));
+    }
+
+    /// Black-box M2: a hidden 16 KiB cap on every value cut a list long
+    /// before the line count its field states (900 local names of 4096).
+    #[test]
+    fn a_list_takes_every_line_its_field_states() {
+        let f = field(FieldKind::Lines { example: String::new(), max_lines: 4096 });
+        let names: Vec<String> = (0..4096).map(|n| format!("printer-{n} 10.77.{}.{}", n / 256, n % 256)).collect();
+        assert!(f.accept(&names.join("\n")).is_ok(), "4096 short lines are what the field states");
+    }
+
+    #[test]
+    fn a_list_line_over_its_limit_is_refused_by_a_sentence_that_names_the_limit() {
+        let f = field(FieldKind::Lines { example: String::new(), max_lines: 4 });
+        let long = format!("a\n{}", "x".repeat(LONGEST_LIST_LINE + 1));
+        let said = f.accept(&long).err().map(|p| p.says).unwrap_or_default();
+        assert!(said.contains("Line 2") && said.contains(&LONGEST_LIST_LINE.to_string()), "{said}");
+        assert!(f.accept(&"x".repeat(LONGEST_LIST_LINE)).is_ok(), "a line of exactly the limit is taken");
+        let blanks = "\n".repeat(4 * (LONGEST_LIST_LINE + 1) + 1);
+        assert!(f.accept(&blanks).is_err_and(|p| p.says.contains("at most 4 lines")), "the whole value is bounded too");
     }
 
     #[test]
