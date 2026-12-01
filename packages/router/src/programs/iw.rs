@@ -803,6 +803,155 @@ fn first_signed(text: &str) -> Option<i32> {
     text.split_whitespace().next()?.parse().ok()
 }
 
+// The radio's hardware, beside its rules (added for the board facts,
+// `packages/router/src/board/`). `iw phy` also says how many antennas the
+// driver knows of, how many interfaces the radio can run at once, and, in
+// its HE (802.11ax) abilities, how wide an access point may send on each
+// band. `parse_radios` above reads the rules; this second, separate reader
+// takes only these lines, so neither changes the other.
+
+/// The HT capability bit "Supported Channel Width Set": the radio can send
+/// 40 MHz wide (bit 1 of the HT Capability Information field, IEEE
+/// 802.11-2020).
+pub const HT_CAN_SEND_40_MHZ: u16 = 0x0002;
+
+/// The VHT capability bits "Supported Channel Width Set": 1 means 160 MHz,
+/// 2 means 160 and 80+80 MHz (bits 2 and 3 of the VHT Capabilities
+/// Information field, IEEE 802.11-2020).
+pub const VHT_CAN_SEND_160_MHZ: u32 = 0b1100;
+
+/// Which antennas a radio has, or uses, as `iw phy` prints them: one bit per
+/// antenna, for sending (TX) and for hearing (RX). `0x3` is two antennas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AntennaMasks {
+    /// One bit per antenna used to send.
+    pub transmit: u32,
+    /// One bit per antenna used to hear.
+    pub receive: u32,
+}
+
+impl AntennaMasks {
+    /// How many antennas: the larger of the sending and hearing counts.
+    pub fn count(&self) -> u32 {
+        self.transmit.count_ones().max(self.receive.count_ones())
+    }
+}
+
+/// A radio's hardware facts from `iw phy`, beside the rules
+/// [`parse_radios`] reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RadioHardware {
+    /// `phy0`.
+    pub phy: String,
+    /// `Available Antennas: TX 0x3 RX 0x3`: the antennas the driver says
+    /// the radio has. `None` when the driver does not say (brcmfmac, the
+    /// Raspberry Pi's, has no antenna operations).
+    pub available_antennas: Option<AntennaMasks>,
+    /// `Configured Antennas: ...`: the antennas it uses now.
+    pub configured_antennas: Option<AntennaMasks>,
+    /// The most interfaces of any kind it can run at once (`total <= 16`),
+    /// the largest of its valid interface combinations.
+    pub most_interfaces: Option<u32>,
+    /// For each band, in the order `iw phy` lists them (the order of
+    /// [`RadioRules::bands`]), the widths in MHz its HE abilities allow an
+    /// access point (`HE40/HE80/5GHz`, `HE160/5GHz` under `HE Iftypes:
+    /// AP`). Empty for a band without HE.
+    pub access_point_he_widths: Vec<Vec<u32>>,
+}
+
+impl BandAbilities {
+    /// The widths in MHz this band allows by its HT and VHT abilities: 20
+    /// always, 40 with HT's 40 MHz bit, 80 with VHT on top, 160 with
+    /// VHT's 160 MHz bits. HE (802.11ax) widths are in
+    /// [`RadioHardware::access_point_he_widths`]; 6 GHz has only those.
+    pub fn widths_mhz(&self) -> Vec<u32> {
+        let forty = self.ht.is_some_and(|ht| ht & HT_CAN_SEND_40_MHZ != 0);
+        let mut widths = vec![CHANNEL_MHZ];
+        if forty {
+            widths.push(40);
+        }
+        if forty && self.vht.is_some() {
+            widths.push(80);
+        }
+        if forty && self.vht.is_some_and(|vht| vht & VHT_CAN_SEND_160_MHZ != 0) {
+            widths.push(160);
+        }
+        widths
+    }
+}
+
+/// Read the hardware lines of `iw phy`: per radio, its antennas, the most
+/// interfaces it can run at once and its HE access point widths per band.
+/// Lines it does not know are skipped.
+pub fn parse_radio_hardware(text: &str) -> Vec<RadioHardware> {
+    let mut radios: Vec<RadioHardware> = Vec::new();
+    // Inside the HE abilities an access point has (`HE Iftypes: AP`).
+    let mut in_access_point_he = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("Wiphy ") {
+            radios.push(RadioHardware { phy: name.trim().to_string(), ..RadioHardware::default() });
+            in_access_point_he = false;
+            continue;
+        }
+        let Some(radio) = radios.last_mut() else { continue };
+        if line.starts_with("Band ") {
+            radio.access_point_he_widths.push(Vec::new());
+            in_access_point_he = false;
+        } else if let Some(masks) = line.strip_prefix("Available Antennas:") {
+            radio.available_antennas = read_antenna_masks(masks);
+        } else if let Some(masks) = line.strip_prefix("Configured Antennas:") {
+            radio.configured_antennas = read_antenna_masks(masks);
+        } else if let Some(kinds) = line.strip_prefix("HE Iftypes:") {
+            in_access_point_he = kinds.split(',').any(|kind| kind.trim() == "AP");
+        } else if line.starts_with("EHT Iftypes:") || line.starts_with("Bitrates") || line.starts_with("Frequencies") {
+            in_access_point_he = false;
+        } else if in_access_point_he {
+            if let Some(band) = radio.access_point_he_widths.last_mut() {
+                add_he_widths(band, line);
+            }
+        }
+        if let Some(most) = read_total_limit(line) {
+            radio.most_interfaces = Some(radio.most_interfaces.map_or(most, |seen| seen.max(most)));
+        }
+    }
+    radios
+}
+
+/// ` TX 0x3 RX 0x3` -> the two masks.
+fn read_antenna_masks(text: &str) -> Option<AntennaMasks> {
+    let hex = |word: &str| u32::from_str_radix(word.trim_start_matches("0x"), 16).ok();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    match words.as_slice() {
+        ["TX", transmit, "RX", receive] => Some(AntennaMasks { transmit: hex(transmit)?, receive: hex(receive)? }),
+        _ => None,
+    }
+}
+
+/// `total <= 16, #channels <= 1, ...` -> 16.
+fn read_total_limit(line: &str) -> Option<u32> {
+    let (_, rest) = line.split_once("total <=")?;
+    first_number(rest)
+}
+
+/// One HE PHY capability line, as iw names the "Channel Width Set" bits
+/// (IEEE 802.11ax-2021, the HE PHY Capabilities Information field):
+/// `HE40/2.4GHz` is 40 MHz on 2.4 GHz,
+/// `HE40/HE80/5GHz` is 40 and 80 MHz on 5 and 6 GHz, `HE160/5GHz` and
+/// `HE160/HE80+80/5GHz` are 160 MHz there.
+fn add_he_widths(band: &mut Vec<u32>, line: &str) {
+    let widths: &[u32] = match line {
+        "HE40/2.4GHz" => &[40],
+        "HE40/HE80/5GHz" => &[40, 80],
+        "HE160/5GHz" | "HE160/HE80+80/5GHz" => &[160],
+        _ => &[],
+    };
+    for width in widths {
+        if !band.contains(width) {
+            band.push(*width);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1017,5 +1166,53 @@ mod tests {
     fn lines_it_does_not_know_are_skipped() {
         assert_eq!(parse_stations("garbage\n\tsignal: -50 dBm\n"), []);
         assert_eq!(parse_devices("phy#0\n\tsomething new\n"), []);
+    }
+
+    #[test]
+    fn the_boards_radios_say_how_many_antennas_they_have_and_use() {
+        let radios = parse_radio_hardware(&fixture("iw-phy.txt"));
+        let names: Vec<&str> = radios.iter().map(|r| r.phy.as_str()).collect();
+        assert_eq!(names, ["phy1", "phy0"], "as the board printed them");
+        let two = AntennaMasks { transmit: 0x3, receive: 0x3 };
+        assert_eq!(radios[0].available_antennas, Some(two), "the USB radio: two antennas");
+        assert_eq!(radios[0].configured_antennas, Some(two));
+        let one = AntennaMasks { transmit: 0x1, receive: 0x1 };
+        assert_eq!(radios[1].available_antennas, Some(one), "the access point's radio: one antenna");
+        assert_eq!(one.count(), 1);
+        assert_eq!(two.count(), 2);
+    }
+
+    #[test]
+    fn the_most_interfaces_at_once_is_the_largest_total_of_any_combination() {
+        let radios = parse_radio_hardware(&fixture("iw-phy.txt"));
+        assert_eq!(radios[0].most_interfaces, Some(2), "the USB radio: total <= 2");
+        assert_eq!(radios[1].most_interfaces, Some(16), "total <= 16 and total <= 3: the larger");
+    }
+
+    #[test]
+    fn each_band_lists_the_widths_an_access_point_may_use() {
+        let text = fixture("iw-phy.txt");
+        let hardware = parse_radio_hardware(&text);
+        let rules = parse_radios(&text);
+        let access_point = (&rules[1], &hardware[1]);
+        assert_eq!(access_point.0.bands.len(), access_point.1.access_point_he_widths.len(), "one entry per band");
+        let five = access_point.0.abilities(true).map(BandAbilities::widths_mhz);
+        assert_eq!(five, Some(vec![20, 40, 80, 160]), "VHT with the 160 MHz bit");
+        let two = access_point.0.abilities(false).map(BandAbilities::widths_mhz);
+        assert_eq!(two, Some(vec![20, 40]), "HT40 and no VHT on 2.4 GHz");
+        assert_eq!(access_point.1.access_point_he_widths, [vec![40], vec![40, 80, 160], vec![40, 80, 160]]);
+    }
+
+    #[test]
+    fn a_driver_that_names_no_antennas_leaves_them_unknown() {
+        // Synthetic, in iw's own layout: a radio with no antenna lines (the
+        // brcmfmac driver has no antenna operations).
+        let text = "Wiphy phy0\n\tSupported interface modes:\n\t\t * managed\n\t\t * AP\n\tvalid interface combinations:\n\t\t * #{ managed } <= 1, #{ AP } <= 1,\n\t\t   total <= 2, #channels <= 1\n";
+        let radios = parse_radio_hardware(text);
+        assert_eq!(radios.len(), 1);
+        assert_eq!((radios[0].available_antennas, radios[0].configured_antennas), (None, None));
+        assert_eq!(radios[0].most_interfaces, Some(2));
+        let plain = BandAbilities { ht: Some(0x1020), ..BandAbilities::default() };
+        assert_eq!(plain.widths_mhz(), [20], "no 40 MHz bit: 20 MHz only");
     }
 }
