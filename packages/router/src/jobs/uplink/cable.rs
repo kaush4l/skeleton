@@ -328,10 +328,6 @@ impl Way<Uplink> for Cable {
         WAY
     }
 
-    fn tuning(own: &mut Own) -> Option<&mut Tuning> {
-        Some(&mut own.tuning)
-    }
-
     fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
         let mut looks =
             vec![nmcli::list(), nmcli::device_list(), ip::addresses(), ip::routes_v4(), ip::routes_v6(), Look::file(&port::vlan_path())];
@@ -406,6 +402,10 @@ impl Way<Uplink> for Cable {
             seen.port_rows = port_rows(port, &facts);
         }
         (seen, facts)
+    }
+
+    fn tuning(own: &mut Own) -> Option<&mut Tuning> {
+        Some(&mut own.tuning)
     }
 
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {

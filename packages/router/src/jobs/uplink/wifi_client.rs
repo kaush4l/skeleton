@@ -382,13 +382,6 @@ impl Way<Uplink> for WifiClient {
         problems
     }
 
-    /// Hand the uplink to another way (a cable, a login on the cable):
-    /// leave the other Wi-Fi and keep its profile, with its password, for
-    /// a return ([`super::park_profile`]).
-    fn stop(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
-        facts.profile.as_ref().map(|p| super::park_profile(p, "the other Wi-Fi", settings)).unwrap_or_default()
-    }
-
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         let Some(interface) = &facts.interface else { return Plan::empty() };
         if !rewrites(new, own, facts) {
@@ -415,6 +408,13 @@ impl Way<Uplink> for WifiClient {
             step = step.undo(up);
         }
         Plan::new(vec![step.notice(notice(seen))])
+    }
+
+    /// Hand the uplink to another way (a cable, a login on the cable):
+    /// leave the other Wi-Fi and keep its profile, with its password, for
+    /// a return ([`super::park_profile`]).
+    fn stop(&self, settings: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        facts.profile.as_ref().map(|p| super::park_profile(p, "the other Wi-Fi", settings)).unwrap_or_default()
     }
 }
 
