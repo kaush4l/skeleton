@@ -5,7 +5,8 @@
 //! them keep fixing mistakes, some of which would let a stranger in. This
 //! page lists the programs that have a newer, fixed version waiting, marks
 //! the ones that fix a security problem, says whether the router already
-//! takes security fixes by itself every day, and shows which version of
+//! takes security fixes by itself every day (with a switch for it, adopted
+//! from the machine at first start), and shows which version of
 //! wickd (this program) runs. When you choose programs and press Apply,
 //! the router fetches and installs the new versions. Nothing is upgraded
 //! by itself from this page, and an upgrade cannot be taken back here.
@@ -42,12 +43,15 @@
 //! signature check off or cannot be read (standard M-06). There
 //! is no undo for an upgrade: Undo and the end of the keep window do
 //! nothing to it, and the page and the guide say so before Apply. The
-//! requests are never stored: the settings file holds only the parameters.
+//! requests are never stored: the settings file holds only the switch and
+//! the parameters. The switch, "Security fixes install by themselves",
+//! writes Ubuntu's own `20auto-upgrades` (high impact; undo puts the old
+//! file back); it never runs an upgrade itself.
 
 pub mod apt;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::journal::utc_timestamp;
 use crate::programs::apt::{is_package_name, Package, Source, LONGEST_PACKAGE_NAME};
@@ -84,6 +88,21 @@ pub const MOST_SHOWN: Parameter = Parameter {
 };
 
 pub struct Software;
+
+/// The switch's three choices: as found (never changed), on, off.
+const SWITCH: [(&str, &str); 3] =
+    [("as-found", "As the router has it (not read)"), ("on", "On: every day, by themselves"), ("off", "Off: only what I upgrade here")];
+
+fn switch_word(wanted: Option<bool>) -> &'static str {
+    match wanted {
+        None => "as-found",
+        Some(true) => "on",
+        Some(false) => "off",
+    }
+}
+
+/// The package's install command, said wherever it is missing.
+pub const INSTALL_AUTOMATIC: &str = "apt install unattended-upgrades";
 
 /// A Debian package name, checked (see [`is_package_name`]): it can never
 /// be an option or carry a second word onto a command line.
@@ -145,6 +164,11 @@ pub struct Settings {
     /// release signing key is pinned.
     #[serde(skip)]
     pub update_wickd: bool,
+    /// Security fixes install by themselves every day (Ubuntu's
+    /// unattended-upgrades). `None`: as the router has it (it could not be
+    /// read at first start); never changed then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_by_itself: Option<bool>,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -161,6 +185,9 @@ pub struct Seen {
     pub security_by_itself: Option<bool>,
     /// The automatic-updates service is running.
     pub automatic_running: Option<bool>,
+    /// The package that installs security fixes by itself is installed
+    /// (`None`: dpkg could not be asked).
+    pub automatic_installed: Option<bool>,
     /// wick's own background upgrade is still running (`None`: unknown).
     pub upgrade_running: Option<bool>,
     /// wick's own background list refresh is still running.
@@ -223,6 +250,14 @@ impl Job for Software {
                 "",
             ),
             Field::new(
+                "security_by_itself",
+                "Security fixes install by themselves",
+                "unattended-upgrades (APT::Periodic::Unattended-Upgrade in 20auto-upgrades)",
+                "Once a day, Ubuntu fetches the lists and installs security fixes by itself, without asking. A program being replaced may restart then. Off: only what you upgrade here is installed.",
+                FieldKind::Choice { options: SWITCH.iter().map(|(value, label)| Choice::new(value, label)).collect() },
+                switch_word(s.security_by_itself),
+            ),
+            Field::new(
                 "update_wickd",
                 "Update wickd itself",
                 "signed self-update (Ed25519 release signature, pinned key)",
@@ -240,6 +275,12 @@ impl Job for Software {
         s.refresh = changes.get("refresh") == Some("on");
         s.upgrade_all = changes.get("upgrade_all") == Some("on");
         s.update_wickd = changes.get("update_wickd") == Some("on");
+        match changes.get("security_by_itself") {
+            Some("on") => s.security_by_itself = Some(true),
+            Some("off") => s.security_by_itself = Some(false),
+            Some(_) => s.security_by_itself = None,
+            None => {}
+        }
         if let Some(lines) = changes.get("upgrade") {
             s.upgrade.clear();
             for (number, line) in lines.lines().enumerate() {
@@ -254,7 +295,9 @@ impl Job for Software {
     }
 
     fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
-        check_requests(settings, seen)
+        let mut problems = check_requests(settings, seen);
+        problems.extend(check_switch(settings, seen));
+        problems
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
@@ -365,6 +408,23 @@ fn check_requests(s: &Settings, seen: &Seen) -> Vec<Problem> {
     problems
 }
 
+/// The switch can be turned on only where the package that does the work
+/// is installed; wick never installs it by itself.
+fn check_switch(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let turning_on = s.security_by_itself == Some(true) && seen.security_by_itself != Some(true);
+    match seen.automatic_installed {
+        Some(false) if turning_on => vec![Problem::about(
+            "security_by_itself",
+            format!("Security fixes cannot install by themselves here: the unattended-upgrades package is not installed. Install it on the router first ({INSTALL_AUTOMATIC})."),
+        )],
+        None if turning_on => vec![Problem::about(
+            "security_by_itself",
+            "Whether the unattended-upgrades package is installed could not be read, so the switch is not turned on.",
+        )],
+        _ => Vec::new(),
+    }
+}
+
 fn yes_no(value: Option<bool>, yes: &str, no: &str) -> String {
     match value {
         Some(true) => yes.to_string(),
@@ -423,7 +483,18 @@ fn updates_card(s: &Settings, seen: &Seen) -> Node<Action> {
             card.push(Node::row(vec![Node::badge("running", Status::Neutral), Node::body(says)]));
         }
     }
-    card.push(Node::heading("Security fixes by themselves"));
+    card.extend(by_themselves(seen));
+    card.push(Node::muted(format!("Read from: {}.", seen.source)));
+    for note in &seen.notes {
+        card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
+    }
+    Node::card(card)
+}
+
+/// Whether security fixes install by themselves, and the package that does
+/// it when it is missing (said as every job says a missing program).
+fn by_themselves(seen: &Seen) -> Vec<Node<Action>> {
+    let mut part = vec![Node::heading("Security fixes by themselves")];
     let automatic = match (seen.security_by_itself, seen.lists_daily) {
         (Some(true), Some(true)) => Node::row(vec![
             Node::badge("on", Status::Ok),
@@ -438,18 +509,20 @@ fn updates_card(s: &Settings, seen: &Seen) -> Node<Action> {
             Node::body("Whether security fixes install by themselves could not be read."),
         ]),
     };
-    card.push(automatic);
-    card.push(Node::muted(format!(
-        "Lists refreshed daily: {}. Security fixes installed daily: {}. Its service: {}.",
+    part.push(automatic);
+    if seen.automatic_installed == Some(false) {
+        part.push(Node::row(vec![
+            Node::badge("needs something", Status::Warning),
+            Node::body(format!("The unattended-upgrades package is not installed, so the switch below cannot turn them on. Install it on the router: {INSTALL_AUTOMATIC}")),
+        ]));
+    }
+    part.push(Node::muted(format!(
+        "Lists refreshed daily: {}. Security fixes installed daily: {}. Its service: {}. Switch it with \"Security fixes install by themselves\" below.",
         yes_no(seen.lists_daily, "yes", "no"),
         yes_no(seen.security_by_itself, "yes", "no"),
         yes_no(seen.automatic_running, "running", "not running")
     )));
-    card.push(Node::muted(format!("Read from: {}.", seen.source)));
-    for note in &seen.notes {
-        card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
-    }
-    Node::card(card)
+    part
 }
 
 fn upgradable_table(packages: &[Package]) -> Node<Action> {

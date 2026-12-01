@@ -1,0 +1,2 @@
+# synthetic: written from the provider's documentation, not recorded (No-IP's "Interpret Response" page: "good" and the address set; a documentation address, RFC 5737).
+good 192.0.2.25
