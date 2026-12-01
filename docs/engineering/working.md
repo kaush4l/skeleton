@@ -281,9 +281,12 @@ then calls `Concept::propose` → `Holding::propose` (`packages/router/src/conce
    `Proposal::changing_advanced` makes the whole proposal high impact when an advanced
    setting (a parameter, a safety switch) changes.
 3. Back in `Lifecycle::propose`: a plan id of 128 random bits (`secrets::token`), one
-   journal line (`Journal::note`), the job's secret values before and after the plan
-   (`secret_values`, so "What changes" can hide them on both sides), and a `Planned` pushed
-   on `plans` (at most `most_plans`, 32: the oldest go first).
+   journal line, written as talk (`Journal::note_as(Kind::Talk, …)`: a proposal changes
+   nothing, so a flood of them stops at the journal's limit), the job's secret values before
+   and after the plan (`secret_values`, so "What changes" can hide them on both sides), and a
+   `Planned` pushed on `plans`. One plan per job and asker: a newer plan for the same job
+   replaces the asker's older one; past `most_plans` (32) per asker, the asker's own oldest
+   goes first. Each plan let go this way is remembered as `How::Dropped` (`Lifecycle::drop_plans`).
 4. The browser is sent to `/plans/{id}`: `pages::plan_page` → `Lifecycle::plan_screen`,
    which asks `Lifecycle::may_run` whether Apply can be offered and draws
    `screen::proposal_screen`: what changes, each step, its impact, its commands, its undo.
@@ -316,11 +319,13 @@ sequenceDiagram
     end
     AP-->>LC: Applied
     LC->>K: Keeper::handle(Event::Applied) starts the keep window
-    LC-->>B: "Keep them? 90 s left"
+    LC-->>B: 303 to /plans/{id}: "Applied: waiting for Keep"
 ```
 
 1. `pages::apply` → `pages::act`. First, on the blocking pool and under the lock, it reads
-   whether the plan is high impact (if that cannot be read, the safer answer: yes). A
+   whether the plan is high impact (if that cannot be read, the safer answer: yes). A plan
+   already applied (a double click, Back) only shows its change (`pages::settled`); a refusal
+   is 409, with the reason. A
    high-impact Apply from a page asks for the password again unless the login is fresh
    (`Guard::fresh`, `reauth_window_minutes`); `Guard::confirm` checks it like a login
    (Argon2id in `secrets::verify`, counted against the pause).
@@ -347,7 +352,8 @@ sequenceDiagram
    that ran at once (`applier::undo`) and the reason comes back.
 5. Success: `Keeper::handle(Event::Applied)` starts the keep window; the `InFlight` change
    holds the `Applied` record, the job, the settings text the plan leads to, the actor and
-   the impact. Every other plan is forgotten (they were made against an older machine).
+   the impact. Every other plan is let go (they were made against an older machine), each
+   remembered as `How::Dropped(Dropped::Overtaken)`, so its second Apply says why.
 
 ### 4.6 Keep or undo
 
@@ -358,7 +364,12 @@ sequenceDiagram
    settings back) and `Pending::clear`. If either fails the change is undone instead
    (`Lifecycle::keep_failed`), so the machine and the settings file never disagree. One
    journal line: "kept by the owner". A kept timetable becomes the schedule approvals
-   (`Lifecycle::store_approvals`).
+   (`Lifecycle::store_approvals`). Then the job is looked at again with the kept settings,
+   and what its page's first card newly warns about (`Lifecycle::attention`, compared with
+   the warnings before the apply) is the step still waiting, in the job's own words (UI-10:
+   the ad block fetched its lists and uses them only with the next Apply). The ending,
+   `How::Kept { next }`, is what the change's page (`pages::change_page`) and the Keep
+   answer show.
 2. **Undo:** `pages::undo` → `Lifecycle::undo` → `Keeper::handle(Event::Undo)` →
    `Lifecycle::undo_now` → `applier::undo`: newest step first, each step's files put back
    first (`put_back`), then its undo commands (`carry_out`), each through the machine with

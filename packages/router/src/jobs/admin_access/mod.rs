@@ -49,8 +49,8 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan;
-use crate::firewall::SSH_PORT;
 use crate::net::Cidr;
+use crate::programs::ss::SSH_PORT;
 use crate::programs::ss::{self, Socket};
 use crate::programs::sshd::{SshKey, UserName};
 
@@ -203,7 +203,10 @@ impl Job for AdminAccess {
                 "One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key.",
                 FieldKind::Lines { example: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... you@laptop".into(), max_lines: MOST_KEYS },
                 s.ssh.keys.iter().map(SshKey::to_string).collect::<Vec<_>>().join("\n"),
-            ),
+            )
+            // A login credential: a change waits for the owner even while
+            // wick keeps no SSH rules yet and plans no step (round-4 SEC-3).
+            .advanced(),
             Field::new(
                 "ssh_passwords",
                 "SSH password login",
@@ -762,6 +765,18 @@ mod tests {
         let on_board = crate::simulated::on_the_board(concept());
         assert!(matches!(on_board("doors_listening"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("doors_listening"));
         assert!(matches!(on_board("doors_on_uplink_side"), Some(Reading::Count(_))), "{:?}", on_board("doors_on_uplink_side"));
+    }
+
+    /// LN-5: sshd listens on the recorded board (`ss`), so the lab does
+    /// not say its server is not installed.
+    #[test]
+    fn on_the_recorded_board_the_ssh_server_is_installed() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(
+            matches!(on_board("remote_shell"), Some(Reading::State { words, .. }) if words == "installed"),
+            "{:?}",
+            on_board("remote_shell")
+        );
     }
 
     #[test]

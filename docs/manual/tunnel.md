@@ -202,7 +202,8 @@ Opening it on the uplink is the gatekeeper's job: when it is on and the
 tunnel's connection (`wg0`) is listed in its tunnel zone, it reads this
 profile's port from NetworkManager and opens it. A WireGuard connection is
 zoned by name like any other; one in no zone is turned away. Expert note:
-`ListenPort`.
+`ListenPort`. A port another program already holds (read with `ss`: Tailscale's
+41641, the name server's 53) is refused, with the program's name.
 
 ### Other ends
 

@@ -73,7 +73,7 @@ use super::{carries_everything, full_tunnel_refused, PeerNow, Seen, Settings, Tu
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::{Cidr, DomainName, IfName};
 use crate::programs::keyfile::{self, Keyfile};
-use crate::programs::{ip, nft, nmcli, od};
+use crate::programs::{ip, nft, nmcli, od, ss};
 
 /// The first line of a profile parked by a handover to another way: the
 /// file stays for its keys, and this way no longer claims the job.
@@ -113,6 +113,7 @@ pub const WAY: WayAbout = WayAbout {
         od::READ_RANDOM,
         od::READ_MORE_RANDOM,
         nft::READ_RULESET,
+        ss::READ_SOCKETS,
     ],
     changes: &[
         Change::high(
@@ -429,6 +430,9 @@ pub struct Facts {
     /// Keys for a new end, from 64 fresh random bytes.
     pub fresh_end: Option<EndKeys>,
     pub claims: Vec<Claim>,
+    /// UDP ports other programs hold now, each with who holds it
+    /// (`ss -H -t -u -a -n -p`): the tunnel cannot listen on one of them.
+    pub udp_taken: Vec<(u16, String)>,
 }
 
 impl Facts {
@@ -561,6 +565,7 @@ impl Way<Tunnel> for WireguardNm {
             nft::ruleset(),
             od::more_random(),
             Look::file(new_end::FILE),
+            ss::sockets(),
         ];
         if facts.file_read && facts.private().is_none() {
             looks.push(od::random());
@@ -619,6 +624,7 @@ impl Way<Tunnel> for WireguardNm {
         if !facts.closed_homes.is_empty() {
             seen.notes.push(closed_homes(&facts.closed_homes));
         }
+        facts.udp_taken = udp_taken(answers.text(&ss::sockets()), seen.running == Some(true), seen.listen_port);
         (seen, facts)
     }
 
@@ -781,6 +787,12 @@ impl Way<Tunnel> for WireguardNm {
                 format!("Road map {} cannot be the tunnel's: use 0 (the main one) or 1 to 252, but not 52 (Tailscale's).", own.route_table),
             ));
         }
+        if let Some((port, who)) = facts.udp_taken.iter().find(|(port, _)| *port == own.port()) {
+            problems.push(Problem::about(
+                "wg_port",
+                format!("udp {port} is taken by {who}: the tunnel could not listen there and would not come up. Choose another port, like {DEFAULT_PORT}."),
+            ));
+        }
         problems.extend(check_peers(new, own, facts));
         problems.extend(check_new_end(own, facts));
         if facts.private().is_none() {
@@ -894,6 +906,24 @@ fn new_end_config(own: &Own, facts: &Facts, router: &PublicKey) -> Option<(Strin
 /// in the file, or made now for a new end); a new end needs fresh random
 /// bytes, where other ends find the router, and one address inside the
 /// tunnel's network.
+/// The UDP ports other programs hold, from `ss`, each with its holder.
+/// The port this tunnel itself listens on while it runs is its own (the
+/// kernel's socket shows no program), so it is left out.
+fn udp_taken(text: Option<&str>, running: bool, own_port: Option<u16>) -> Vec<(u16, String)> {
+    let sockets = text.map(ss::parse_sockets).unwrap_or_default();
+    let mut taken: Vec<(u16, String)> = Vec::new();
+    for socket in sockets.iter().filter(|s| s.protocol == "udp" && s.is_listening()) {
+        if running && own_port == Some(socket.local_port) && socket.programs.is_empty() {
+            continue;
+        }
+        let who = if socket.programs.is_empty() { "another program".to_string() } else { socket.programs.join(", ") };
+        if !taken.iter().any(|(port, _)| *port == socket.local_port) {
+            taken.push((socket.local_port, who));
+        }
+    }
+    taken
+}
+
 fn check_new_end(own: &Own, facts: &Facts) -> Vec<Problem> {
     let problem = |key: &str, says: String| Problem::about(key, says);
     let mut problems = Vec::new();
@@ -1105,6 +1135,16 @@ mod tests {
 
     fn says(proposal: &Proposal) -> String {
         proposal.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+    }
+
+    /// NET-6: a UDP port another program holds cannot be bound again
+    /// (bind(2), EADDRINUSE); the tunnel would not come up.
+    #[test]
+    fn a_port_another_program_listens_on_is_refused_with_its_name() {
+        let tunnel = |port: &str| propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.99.0.1/24"), ("wg_port", port)]);
+        assert!(says(&tunnel("41641")).contains("udp 41641 is taken by tailscaled"), "{}", says(&tunnel("41641")));
+        assert!(says(&tunnel("53")).contains("udp 53 is taken by dnsmasq"), "{}", says(&tunnel("53")));
+        assert!(!says(&tunnel("51820")).contains("is taken by"), "{}", says(&tunnel("51820")));
     }
 
     #[test]
