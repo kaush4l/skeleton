@@ -1,0 +1,2 @@
+# synthetic: written by hand from dpkg-query(1) (--showformat ${db:Status-Abbrev}: two state letters and a space); unattended-upgrades runs on the board (systemctl-activestate-unattended-upgrades.txt), its dpkg state was not recorded.
+ii 
