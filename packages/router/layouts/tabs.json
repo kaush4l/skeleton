@@ -438,6 +438,14 @@
               ]
             }
           ]
+        },
+        {
+          "label": "WAN Access: Website Blocking by URL Address (one device)",
+          "job": "access-rules",
+          "section": "sites",
+          "fields": [
+            "sites"
+          ]
         }
       ]
     },

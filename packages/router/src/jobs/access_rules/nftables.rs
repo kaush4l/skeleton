@@ -24,16 +24,44 @@
 //! had open stop too. Packets to the router itself (input) and between
 //! devices on the same network (bridged) never pass this chain.
 //!
+//! Sites kept from one device: for each line, two sets that forget an
+//! address after a while (`set site_<name>_v4 { type ipv4_addr; flags
+//! timeout; timeout 86400s; }`, and `_v6`), a rule
+//! `ether saddr <MAC> ip daddr @site_<name>_v4 reject ...` for each family,
+//! and this job's own drop-in for the home network's dnsmasq,
+//! `/etc/NetworkManager/dnsmasq-shared.d/wick-access.conf`, with one line a
+//! device: `nftset=/example.com/video.example/4#inet#wick_access#site_<name>_v4,6#inet#wick_access#site_<name>_v6`
+//! (dnsmasq(8), `--nftset`: the addresses it answers for those domains, and
+//! every name under them, go into the sets). dnsmasq reads drop-ins only
+//! when it starts, so a change there restarts the home network.
+//!
+//! When some rule has a time window, the file also says which offset from
+//! UTC it was written for (`# windows for offset +0100`), so the page can
+//! tell when daylight saving made the windows an hour off.
+//!
 //! What Apply does: check a scratch copy with `nft -c -f`, load the file with
-//! `nft -f` (one transaction, only this table). No rules: the table and its
-//! file are removed. Every step is high impact: a rule cuts a device off.
+//! `nft -f` (one transaction, only this table); then, when the sites'
+//! drop-in changes, write it and restart the home network (its dnsmasq
+//! reads it at start; the access points are restarted to rejoin the
+//! bridge). No rules and no sites: the table and its file are removed, and
+//! the drop-in too. Every step is high impact: a rule cuts a device off.
 
-use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{clocks, notices, AccessRules, Clocks, Seen, Settings};
+use super::{clocks, notices, AccessRules, Clocks, Seen, Settings, SITE_SECONDS};
+use crate::clock::UtcOffset;
 use crate::net::{mac_text, parse_mac};
+use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
-use crate::programs::{date, ip, ss, timedatectl};
+use crate::programs::{date, hostapd, ip, iw, nmcli, ss, timedatectl};
+
+/// This job's drop-in for the home network's dnsmasq: the sites' nftset
+/// lines. Its own file, named exactly (one job never writes another's).
+pub const SITES_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-access.conf";
+
+/// The line in the table's file that says which offset its windows were
+/// written for (`# windows for offset +0100`).
+const OFFSET_LINE: &str = "# windows for offset ";
 
 pub const TABLE: OwnTable =
     OwnTable { name: "wick_access", file: "/etc/wick/nftables/wick_access.nft", check_file: "/etc/wick/nftables/wick_access.check" };
@@ -43,7 +71,18 @@ pub const WAY: WayAbout = WayAbout {
     id: "nftables",
     title: "nftables: wick's own table",
     trade_off: "The kernel enforces the rules by itself, even while wickd is stopped, for IPv4 and IPv6 alike; a device that changes its hardware address escapes its rule, and times follow the router's clock and time zone.",
-    reads: &[nft::READ_RULESET, nft::READ_BOOT_FILE, timedatectl::READ_SHOW, date::READ_UTC_OFFSET, ip::READ_NEIGHBOURS, ss::READ_SOCKETS],
+    reads: &[
+        nft::READ_RULESET,
+        nft::READ_BOOT_FILE,
+        timedatectl::READ_SHOW,
+        date::READ_UTC_OFFSET,
+        ip::READ_NEIGHBOURS,
+        ss::READ_SOCKETS,
+        nmcli::READ_PROFILE,
+        ip::READ_ADDRESSES,
+        iw::READ_DEVICES,
+        dnsmasq::READ_DROP_IN,
+    ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new rules to a scratch copy that nothing loads"),
         Change::low(Allow::Program { program: "nft", args: &["-c", "-f", TABLE.check_file] }, "checks the scratch copy without loading it; changes nothing"),
@@ -56,6 +95,12 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "nft", args: &["destroy", "table", "inet", TABLE.name] },
             "removes every access rule: every device may use the internet again",
         ),
+        Change::high(
+            Allow::File { path: SITES_FILE },
+            "tells the home network's dnsmasq which sites' addresses to put in each device's set; read when the home network restarts",
+        ),
+        nmcli::BRING_UP,
+        hostapd::RESTART,
     ],
     needs: &[Need { thing: Thing::Program("nft"), why: "loads and reads the firewall's tables", install: "apt install nftables" }],
     source: file!(),
@@ -63,8 +108,16 @@ pub const WAY: WayAbout = WayAbout {
 
 pub struct Nftables;
 
-/// What only this way knows: its own table's state.
-pub type Facts = TableState;
+/// What only this way knows: its own table's state, the shared home
+/// network (for the sites' drop-in), and that drop-in as it is now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub table: TableState,
+    pub home: SharedHome,
+    /// The sites' drop-in now: `Some(None)` when there is none, `None`
+    /// when it could not be read.
+    pub sites_file: Option<Option<String>>,
+}
 
 impl Way<AccessRules> for Nftables {
     type Own = ();
@@ -76,7 +129,8 @@ impl Way<AccessRules> for Nftables {
 
     fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
-        looks.extend([timedatectl::show(), ip::neighbours(), ss::sockets()]);
+        looks.extend([timedatectl::show(), ip::neighbours(), ss::sockets(), Look::file(SITES_FILE)]);
+        looks.extend(dnsmasq::shared_home_looks(dnsmasq::DEFAULT_PROFILE));
         // Second round: a router that does not keep UTC also says how far
         // from UTC it is now.
         if seen.clock.as_ref().is_some_and(|c| !c.is_utc()) {
@@ -86,16 +140,27 @@ impl Way<AccessRules> for Nftables {
     }
 
     fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
-        let facts = nft::see_table(&TABLE, answers);
+        let table = nft::see_table(&TABLE, answers);
         let mut seen = Seen {
-            source: "nft -j list ruleset, timedatectl show, ip -j neigh, ss, and the rules' own file".into(),
-            ruleset: facts.ruleset.clone(),
-            running: facts.running(),
-            drift: facts.drift.clone(),
-            at_boot: facts.at_boot,
-            notes: facts.notes.clone(),
+            source: "nft -j list ruleset, timedatectl show, ip -j neigh, ss, the rules' own file and the sites' drop-in".into(),
+            ruleset: table.ruleset.clone(),
+            running: table.running(),
+            drift: table.drift.clone(),
+            at_boot: table.at_boot,
+            notes: table.notes.clone(),
+            written_for: table.file.as_deref().and_then(written_for),
             ..Seen::default()
         };
+        let sites_file = match answers.get(&Look::file(SITES_FILE)) {
+            Some(Answer::Text(text)) => Some(Some(text.clone())),
+            Some(Answer::NoSuchFile) => Some(None),
+            Some(Answer::Failed(why)) => {
+                seen.notes.push(format!("{SITES_FILE} could not be read: {why}"));
+                None
+            }
+            None => None,
+        };
+        let facts = Facts { table, home: dnsmasq::see_shared_home(answers, dnsmasq::DEFAULT_PROFILE), sites_file };
         match answers.get(&timedatectl::show()) {
             Some(Answer::Text(text)) => match timedatectl::parse_show(text) {
                 Ok(clock) => seen.clock = Some(clock),
@@ -110,7 +175,10 @@ impl Way<AccessRules> for Nftables {
             _ => {}
         }
         let neighbours = match answers.text(&ip::neighbours()).map(ip::parse_neighbours) {
-            Some(Ok(list)) => list,
+            Some(Ok(list)) => {
+                seen.neighbours_read = true;
+                list
+            }
             Some(Err(why)) => {
                 seen.notes.push(why);
                 Vec::new()
@@ -127,6 +195,7 @@ impl Way<AccessRules> for Nftables {
             }
         }
         if let Some(text) = answers.text(&ss::sockets()) {
+            seen.sockets_read = true;
             let sockets = ss::parse_sockets(text);
             let doors = ss::admin_doors(&sockets);
             for talk in ss::admin_conversations(&sockets, &doors) {
@@ -144,33 +213,116 @@ impl Way<AccessRules> for Nftables {
         seen.running
     }
 
-    fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
-        nft::plan_problems(&TABLE, facts)
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        let mut problems = nft::plan_problems(&TABLE, &facts.table);
+        let wanted = sites_text(new);
+        if facts.sites_file.is_none() {
+            problems.push(Problem::about(
+                "sites",
+                format!("{SITES_FILE} could not be read, so whether it would change is not known. Nothing can be planned until it can."),
+            ));
+        } else if wanted.is_some() || facts.sites_file.as_ref().is_some_and(Option::is_some) {
+            problems.extend(facts.home.problem().map(|why| Problem::about("sites", why)));
+        }
+        problems
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
-        if new.rules.is_empty() {
-            return nft::plan_unload(
+        let mut steps = if new.rules.is_empty() && new.sites.is_empty() {
+            nft::plan_unload(
                 &TABLE,
-                facts,
+                &facts.table,
                 "Remove every access rule: the rules' table and its file",
                 "Every device may use the internet again.",
-            );
-        }
-        let text = nft::table_text(&TABLE, "Access rules", &body(new, clocks(seen).unwrap_or(Clocks::UTC)));
-        let mut notice =
-            String::from("A device in a rule loses the internet at once during its window, conversations it had open included.");
-        for said in notices(new, seen) {
-            notice.push(' ');
-            notice.push_str(&said);
-        }
-        nft::plan_load(&TABLE, facts, &text, "Load the access rules (one step)", &notice)
+            )
+            .steps
+        } else {
+            let text = nft::table_text(&TABLE, "Access rules", &body(new, clocks(seen).unwrap_or(Clocks::UTC)));
+            let mut notice =
+                String::from("A device in a rule loses the internet at once during its window, conversations it had open included.");
+            for said in notices(new, seen) {
+                notice.push(' ');
+                notice.push_str(&said);
+            }
+            nft::plan_load(&TABLE, &facts.table, &text, "Load the access rules (one step)", &notice).steps
+        };
+        steps.extend(sites_step(new, facts));
+        Plan::new(steps)
     }
 }
 
+/// The offset a table's file says its windows were written for.
+fn written_for(file: &str) -> Option<UtcOffset> {
+    file.lines().find_map(|l| l.trim().strip_prefix(OFFSET_LINE)).and_then(|o| UtcOffset::parse(o.trim()))
+}
+
+/// `+0100`: an offset as `date +%z` prints it.
+fn offset_word(offset: UtcOffset) -> String {
+    let minutes = offset.minutes();
+    format!("{}{:02}{:02}", if minutes < 0 { '-' } else { '+' }, minutes.abs() / 60, minutes.abs() % 60)
+}
+
+/// The sites' drop-in, or `None` when no device has sites. Every site is a
+/// checked [`crate::net::DomainName`] and every set name comes from a
+/// [`crate::firewall::Label`], so a line can hold nothing else.
+pub fn sites_text(s: &Settings) -> Option<String> {
+    if s.sites.is_empty() {
+        return None;
+    }
+    let mut text = String::from(
+        "# Written by wick-router (access rules). The addresses these sites answer with go into each device's set; change them on the Access rules page.\n",
+    );
+    for line in &s.sites {
+        let sites: Vec<&str> = line.sites.iter().map(crate::net::DomainName::as_str).collect();
+        text.push_str(&format!(
+            "nftset=/{}/4#inet#{table}#{},6#inet#{table}#{}\n",
+            sites.join("/"),
+            line.set(false),
+            line.set(true),
+            table = TABLE.name
+        ));
+    }
+    Some(text)
+}
+
+/// The step that writes (or removes) the sites' drop-in and restarts the
+/// home network so its dnsmasq reads it; none when it would not change.
+fn sites_step(s: &Settings, facts: &Facts) -> Option<Step> {
+    let wanted = sites_text(s);
+    let now = facts.sites_file.clone()?;
+    if wanted == now {
+        return None;
+    }
+    let mut step = match &wanted {
+        Some(text) => {
+            Step::new(format!("Tell the home network's dnsmasq the sites to catch, and restart the home network ({})", facts.home.profile))
+                .run(Command::write_file(SITES_FILE, text))
+        }
+        None => Step::new(format!("Stop catching sites, and restart the home network ({})", facts.home.profile))
+            .run(Command::remove_file(SITES_FILE)),
+    };
+    for command in facts.home.restart_commands() {
+        step = step.run(command);
+    }
+    for command in facts.home.restart_commands() {
+        step = step.undo(command);
+    }
+    Some(step.notice("The home network restarts so its dnsmasq reads the sites: every device drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin the bridge. A site is caught from its next lookup."))
+}
+
 /// The inside of `table inet wick_access`, with each window on the
-/// kernel's days.
+/// kernel's days, and each device's sites as two sets that forget.
 fn body(s: &Settings, clocks: Clocks) -> String {
+    let mut text = String::new();
+    if s.rules.iter().any(|r| r.window.is_some()) {
+        text.push_str(&format!("\t{OFFSET_LINE}{}\n", offset_word(clocks.local)));
+    }
+    let seconds = s.tuning.get(&SITE_SECONDS);
+    for line in &s.sites {
+        for (ipv6, kind) in [(false, "ipv4_addr"), (true, "ipv6_addr")] {
+            text.push_str(&format!("\tset {} {{\n\t\ttype {kind}\n\t\tflags timeout\n\t\ttimeout {seconds}s\n\t}}\n", line.set(ipv6)));
+        }
+    }
     let mut forward = NewChain::new("forward", "type filter hook forward priority filter; policy accept");
     for rule in &s.rules {
         let why = format!("access rule {}: off the internet", rule.name);
@@ -183,7 +335,16 @@ fn body(s: &Settings, clocks: Clocks) -> String {
             }
         }
     }
-    forward.text()
+    for line in &s.sites {
+        for (ip, ipv6) in [("ip", false), ("ip6", true)] {
+            forward.rule(
+                &format!("ether saddr {} {ip} daddr @{} reject with icmpx admin-prohibited", line.device, line.set(ipv6)),
+                &format!("sites {}: kept from this device", line.name),
+            );
+        }
+    }
+    text.push_str(&forward.text());
+    text
 }
 
 #[cfg(test)]
@@ -251,7 +412,7 @@ mod tests {
         assert!(proposal.is_ready());
         let text = concept.page().labels().join("\n");
         assert!(text.contains("Etc/UTC, set from the network"));
-        assert!(text.contains("Blocking websites for one device is not built") && text.contains("own encrypted DNS"));
+        assert!(text.contains("Sites kept from one device are caught by name") && text.contains("its own encrypted DNS"));
         assert!(text.contains("private address"));
     }
 
@@ -314,6 +475,57 @@ mod tests {
         let timed = propose(&concept, "x 02:00:00:00:00:0e mon 21:00-23:00");
         assert!(timed.problems().iter().any(|p| p.says.contains("offset from UTC (date +%z) could not be read")));
         assert!(propose(&concept, "x 02:00:00:00:00:0e always").is_ready());
+    }
+
+    #[test]
+    fn sites_for_one_device_are_sets_dnsmasq_fills_and_a_reject_for_that_device_only() {
+        let proposal = adopted().propose(&[("sites".to_string(), "homework 02:00:00:00:00:0e example.com video.example".to_string())]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        assert!(text.contains("\tset site_homework_v4 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\ttimeout 86400s\n\t}"), "{text}");
+        assert!(text.contains("ether saddr 02:00:00:00:00:0e ip daddr @site_homework_v4 reject with icmpx admin-prohibited"));
+        assert!(text.contains("ether saddr 02:00:00:00:00:0e ip6 daddr @site_homework_v6 reject with icmpx admin-prohibited"));
+        let steps = &proposal.plan().steps;
+        let last = steps.last().map(|s| s.commands.iter().map(Command::shown).collect::<Vec<_>>()).unwrap_or_default();
+        assert!(last[0].starts_with("write /etc/NetworkManager/dnsmasq-shared.d/wick-access.conf"), "{last:?}");
+        assert!(
+            last[0].contains("nftset=/example.com/video.example/4#inet#wick_access#site_homework_v4,6#inet#wick_access#site_homework_v6")
+        );
+        assert!(last.iter().any(|c| c.starts_with("nmcli connection up")), "the home network restarts so dnsmasq reads it: {last:?}");
+        let load = steps.iter().position(|s| s.commands.iter().any(|c| c.short().starts_with("nft -f"))).unwrap_or(usize::MAX);
+        assert!(load < steps.len() - 1, "the sets exist before dnsmasq is told to fill them");
+        assert_eq!(proposal.impact(), Impact::High);
+        let page = adopted().page().labels().join("\n");
+        assert!(page.contains("encrypted DNS") && page.contains("CDN"), "the limits are said");
+    }
+
+    #[test]
+    fn after_daylight_saving_the_page_says_the_windows_are_an_hour_off() {
+        let first = adopted_in("Europe/Berlin", "+0100", false);
+        let proposal = propose(&first, "x 02:00:00:00:00:0e mon 21:00-23:00");
+        let file = file_of(&proposal);
+        assert!(file.contains("# windows for offset +0100"), "{file}");
+        let summer = move |way: &WayAbout, look: &Look| {
+            if look == &timedatectl::show() {
+                Answer::Text("Timezone=Europe/Berlin\nLocalRTC=no\nCanNTP=yes\nNTP=yes\nNTPSynchronized=yes\n".into())
+            } else if look == &date::utc_offset() {
+                Answer::Text("+0200\n".into())
+            } else if look == &Look::file(TABLE.file) {
+                Answer::Text(file.clone())
+            } else {
+                Simulated::new().look(way, look)
+            }
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { summer.clone() });
+        concept.look(&mut { summer.clone() });
+        let typed = [("rules".to_string(), "x 02:00:00:00:00:0e mon 21:00-23:00".to_string())];
+        let settings = concept.propose(&typed).settings().to_string();
+        assert!(concept.load(&settings).is_ok());
+        concept.look(&mut { summer });
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("The windows were written for UTC+01:00; the router's clock is UTC+02:00 now"), "{page}");
     }
 
     #[test]
