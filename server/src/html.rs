@@ -45,6 +45,7 @@
 
 use std::collections::BTreeSet;
 
+use wick_core::field::{number_words, LONGEST_LIST_LINE};
 use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, ThemeName};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
@@ -464,31 +465,27 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
 fn field(f: &Field, pen: &mut Pen, out: &mut String) {
     let id = pen.unique(&format!("f-{}", path_part(&f.key)), FIELD_ID_ENDS);
     let name = escape(&f.key);
-    let mut notes: Vec<String> = Vec::new();
-    match &f.kind {
+    let mut notes: Vec<String> = match &f.kind {
         FieldKind::Lines { example, max_lines } => {
-            notes.push(format!("One per line, at most {max_lines}. For example: <code>{}</code>", escape(example)));
+            vec![format!(
+                "One per line, at most {max_lines}, each at most {LONGEST_LIST_LINE} bytes. For example: <code>{}</code>",
+                escape(example)
+            )]
         }
-        FieldKind::Number { min, max, unit } => notes.push(format!("A whole number from {min} to {max} {}.", escape(unit))),
-        _ => {}
-    }
+        FieldKind::Number { min, max, unit } => vec![format!("Takes {}.", escape(&number_words(*min, *max, unit)))],
+        _ => Vec::new(),
+    };
     if let Some(default) = &f.default {
         notes.push(format!("Default: {}", escape(default)));
     }
-    let mut described = Vec::new();
-    if !notes.is_empty() {
-        described.push(format!("{id}-note"));
-    }
-    if f.problem.is_some() {
-        described.push(format!("{id}-problem"));
-    }
-    let mut extra = String::new();
-    if !described.is_empty() {
-        extra.push_str(&format!(" aria-describedby=\"{}\"", described.join(" ")));
-    }
-    if f.problem.is_some() {
-        extra.push_str(" aria-invalid=\"true\"");
-    }
+    // What describes the control: its note and its problem, when it has them.
+    let described: Vec<String> = [(!notes.is_empty(), "note"), (f.problem.is_some(), "problem")]
+        .iter()
+        .filter(|(has, _)| *has)
+        .map(|(_, part)| format!("{id}-{part}"))
+        .collect();
+    let invalid = if f.problem.is_some() { " aria-invalid=\"true\"" } else { "" };
+    let extra = if described.is_empty() { invalid.to_string() } else { format!(" aria-describedby=\"{}\"{invalid}", described.join(" ")) };
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
     let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its

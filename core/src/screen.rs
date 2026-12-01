@@ -305,12 +305,14 @@ fn may_be(kind: &FieldKind) -> String {
     match kind {
         FieldKind::Text { max_len } => format!("text, at most {max_len} characters"),
         FieldKind::Secret { max_len } => format!("a secret, at most {max_len} characters"),
-        FieldKind::Number { min, max, unit } => format!("a whole number from {min} to {max} {unit}").trim_end().to_string(),
+        FieldKind::Number { min, max, unit } => crate::field::number_words(*min, *max, unit),
         FieldKind::Choice { options } => {
             format!("one of: {}", options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", "))
         }
         FieldKind::Toggle => "on or off".to_string(),
-        FieldKind::Lines { example, max_lines } => format!("one per line, at most {max_lines} lines, like: {example}"),
+        FieldKind::Lines { example, max_lines } => {
+            format!("one per line, at most {max_lines} lines of at most {} bytes, like: {example}", crate::field::LONGEST_LIST_LINE)
+        }
     }
 }
 
