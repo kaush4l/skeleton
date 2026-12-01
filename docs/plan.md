@@ -6,9 +6,9 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` at the web merge (`ee61a38`): every Wave A lane is merged,
-1,788 tests pass, the board binary is 7,821,304 of 12,000,000 bytes (A153). Tickets are moving to
-a board (`docs/board/`, which the planner is filling); this page keeps the waves.
+Last update: 2026-12-01, `dev/firmware` at the health merge (`eb716bf`): 1,891 tests pass, the
+board binary is 8,101,352 of 12,000,000 bytes (A153). Tickets live on the board
+([board/README.md](board/README.md)); this page keeps the waves and the feature tracker.
 
 ## How work is split
 
@@ -34,24 +34,41 @@ A154 to A156) and web (limits, panics caught, wickd's own answer times, soak, A1
 worked in its own worktree and branch and was merged alone, with the gate after it; each one's
 record is in [judging/](judging/).
 
-## Now: round 4, on a board (parallel)
+## Now: the board's rounds (parallel)
 
 The owner, 2026-12-01: "Use jira board style of passing work to complete a task, pass them in
 parallel to the testing for different departments, they add issues and we clean the backlog. We
 include every possible feature any user can expect. A sub network, tailscale, ad block, relay and
-even monitoring and observability."
+even monitoring and observability." And: "Nothing below a 9.5/10 in each area."
 
 | Role | Runs on | What it delivers |
 |---|---|---|
-| architect | Claude Fable 5.2 | how sub networks, Tailscale, relays and observability fit jobs and ways; where modules should be deeper (`ARCH` tickets) |
-| planner | Claude Fable 5.2 | every feature a user can expect against what is built (`F` tickets); every open finding as a ticket; lanes in an order that runs side by side |
-| critic | Claude Fable 5.2 | the look after ux round 2 (`UX` tickets) |
-| test departments | Claude Opus 5.5 | networking (`NET`), security (`SEC`), documents (`DOC`) and use (`UI`) on `2ee50c7`; black box (`BB`) and stability (`RUN`) on `ee61a38` |
-| builders | Claude Opus 5.5 | take Ready tickets by lane once the board is filled |
+| architect | Claude Fable 5.2 | two sets of designs ([swarm-architect](judging/swarm-architect.md), [swarm-architect-2](judging/swarm-architect-2.md)): networks, the anywhere network, relays, the monitor; the state view, the two memory profiles, the code rule (`ARCH` tickets) |
+| planner | Claude Fable 5.2 | every feature a user can expect against what is built ([board/features.md](board/features.md), `F` tickets); every finding as a ticket; lanes that run side by side |
+| critic | Claude Fable 5.2 | the look, scored after each ux round (`UX` tickets) |
+| test departments | Claude Opus 5.5 | networking (`NET`), security (`SEC`), documents (`DOC`), use (`UI`), black box (`BB`), stability (`RUN`) |
+| builders | Claude Opus 5.5 | one lane each, in its own worktree: the Ready tickets of the files it owns |
 
 A ticket moves Backlog → Ready → Doing → Testing → Done; what waits for the owner has its own
-column. After each testing round the lead reports that round's numbers: tickets by department and
-severity, how many were real, fixed and still open, the tests, the binary's size.
+column. After each testing round the lead reports that round's numbers, and every department
+scores its area out of 10. The rounds go on until no area is under 9.5.
+
+**Round 4** (on `2ee50c7` and `7db7acf`): 125 tickets, none Critical, 18 High. Scores: security
+8.4, black box 7.0, code structure 7.0, networking 6.5, documents 6.5, use 6.5, stability 6.0,
+the look 5.5.
+
+**Wave 1 of the fixes**, merged one lane at a time with the gate after each: docs, firewall,
+lifecycle, shield (two passes), wifi, flow, door, steady, health. **In work now**: ux (round 3),
+machine, rest (what the server lanes left), structure (the code rule as a gate test), install
+(`wickd install`), links (public names, security fixes by themselves), and the planner's third
+pass over the board. **Round 5** starts when these are in: each department checks its Testing
+tickets, sweeps what round 4 did not reach, and scores again.
+
+**Then**, one at a time because each sweeps shared files: ARCH-1 (one module finds the inside
+networks), ARCH-4 (the board in a test becomes a module), ARCH-2 (the monitor becomes a module).
+**Then wave 2**, four lanes side by side: networks, the anywhere network, relays, the monitor;
+with them the state view (F-83) and the two memory profiles (F-84), whose numbers the owner
+chooses from the space study ([research/space.md](research/space.md)).
 
 ## Wave B: merges (sequential, lead)
 
@@ -101,15 +118,18 @@ most files:
 | Concepts, options and metrics on every page | built | `/concepts`, each job page |
 | Kids' networking course; engineer manual | built | [learn/](learn/), [engineering/](engineering/) |
 | Wi-Fi channel planner | built; the channel map picture can now use pictures after anchors (A151) | Wireless network page |
-| Ad block and known threat lists | built: eight lists with keeper and licence, per-device exemptions, Spamhaus DROP, six hardening presets; big lists wait on the memory work (S-1, RQ-H4) | Blocklist and Gatekeeper pages |
+| Ad block and known threat lists | built: eight lists with keeper and licence, a list of your own by its HTTPS address (F-31), per-device exemptions, Spamhaus DROP, six hardening presets; no list text is held in wickd's memory, a look or a plan (S-1) | Blocklist and Gatekeeper pages |
 | Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look built in two rounds; the critic's third look is on the board (`UX`) | Tabs and Side menu layouts; Simple layout |
-| p99, drops, auto check | built: answer times kept an hour (and a p99 a minute for a day), drops with start and end, a timeline, the auto check by drop, button, `wickd check` and MCP `check` | Status and Health checks pages |
+| p99, drops, auto check | built: answer times kept an hour (and a p99 a minute for a day), drops with start and end, a timeline, the auto check by drop, button, `wickd check` and MCP `check`; a lossy link is judged apart from a slow one (NET-3), each check reports its jitter | Status and Health checks pages |
 | Web server stability promise | built: named limits, a page's bug answered 500 while wickd goes on, wickd's own p50/p95/p99, static files kept and gzipped; a 30-minute soak of 1.46 M answers with none broken, on a Mac (the board's run is Wave E; memory under a crowd is O31) | Status page, `GET /api/wickd`, `server/src/steady.rs` |
 | DD-WRT drop-in, settings import | settings import built (47 names plus about 23 per radio fill 54 fields in 13 jobs, one plan per job); about 80 % parity, 9 items needed for a drop-in claim; the image base is open (O29) | Backup page, `/import/dd-wrt` |
 | Board facts, antennas; Raspberry Pi | built: the machine's name, each radio's bands, widths, antennas and access point limits, ports, lights, heat; known Raspberry Pi boards from a table with sources. Nothing has run on a Pi yet; TLS on a Pi 4 is open (O30) | This board page, [boards/raspberry-pi.md](boards/raspberry-pi.md) |
 | Real-time pages | Wave C (live); today the live speed graph refreshes itself | `/graphs` |
-| Flash-ready binary and service | partly: one static arm64 binary and systemd units exist; one-step install is Wave C | `server/systemd/` |
-| Every line to the standard | Wave D | research reports |
+| Sub networks, Tailscale as a job of its own, relays, monitoring and observability | designed by the architect; the board's wave 2 (four lanes), after ARCH-1, ARCH-4 and ARCH-2 | [swarm-architect](judging/swarm-architect.md), [board/README.md](board/README.md) |
+| The state view for engineers (every table wickd keeps, and what it means) | designed: a `/state` page, `GET /api/state` and an MCP tool over 59 tables (F-83) | [swarm-architect-2](judging/swarm-architect-2.md) |
+| Memory: small and roomy (about 1 GB) profiles | designed: one `profile` setting that sets 23 caps (F-84); the numbers are the owner's, from the space study | [research/space.md](research/space.md) |
+| Flash-ready binary and service | partly: one static arm64 binary and systemd units exist; the one-step install (`wickd install`, F-55) is in work | `server/systemd/` |
+| Every line to the standard | the code rule with nine measured numbers is designed (F-85) and its gate test is in work; the standards pass is the board's wave 3 | [swarm-architect-2](judging/swarm-architect-2.md), research reports |
 | C libraries where they measurably help (A144) | none linked; the wait loop in `linux.rs` is fixed in plain Rust first | [dd-wrt.md](comparison/dd-wrt.md) |
 
 ## Parity snapshot
@@ -123,11 +143,11 @@ most files:
 
 | Item | State |
 |---|---|
-| One static binary for arm64, under budget | done (7,821,304 of 12,000,000 bytes at `ee61a38`) |
+| One static binary for arm64, under budget | done (8,101,352 of 12,000,000 bytes at `eb716bf`) |
 | Service units (wickd, root helper, apply-kept, first guard) | done (`server/systemd/`) |
 | First start is safe: observe mode, nothing changed | done |
 | A plan stopped by a crash is undone at the next start | done (C1 fixed) |
-| One step to install as a service | Wave C (install): `wickd install`, then a `.deb`, then per-device images (dropin's order) |
+| One step to install as a service | in work (F-55): `wickd install`; then a `.deb`, then per-device images (dropin's order) |
 | Idle memory under 20 MB in real use | Wave D (H1, RQ-H3, RQ-H4); under a crowd it needs the board (O31) |
 | TLS on chips without crypto instructions (Raspberry Pi 4) | proposal written (O30); the owner decides |
 | Apply mode proven on a real board | Wave E (owner present) |
