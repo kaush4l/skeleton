@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::field::Changes;
-use crate::field::{Field, FieldKind, Level};
+use crate::field::{range_words, Field, FieldKind, Level};
 use crate::plan::Problem;
 
 /// A number that tunes behaviour.
@@ -43,7 +43,7 @@ impl Parameter {
     /// The form field for this parameter, showing its unit and default.
     pub fn field(&self, current: i64, level: Level) -> Field {
         let kind = FieldKind::Number { min: self.min, max: self.max, unit: self.unit.to_string() };
-        let expert = format!("parameter {} ({} to {} {}, default {})", self.key, self.min, self.max, self.unit, self.default);
+        let expert = format!("parameter {} ({}, default {})", self.key, range_words(self.min, self.max, self.unit), self.default);
         let mut field = Field::new(self.key, self.label, &expert, self.help, kind, current.to_string());
         field.level = level;
         field.default = Some(self.default.to_string());
@@ -112,8 +112,9 @@ impl Tuning {
         for (key, value) in &self.values {
             match parameters.iter().find(|p| p.key == key) {
                 None => problems.push(Problem::general(format!("There is no parameter called \"{key}\" here."))),
-                Some(p) if !p.allows(*value) => problems
-                    .push(Problem::about(key, format!("{} must be from {} to {} {}; it is {value}.", p.label, p.min, p.max, p.unit))),
+                Some(p) if !p.allows(*value) => {
+                    problems.push(Problem::about(key, format!("{} must be {}; it is {value}.", p.label, range_words(p.min, p.max, p.unit))))
+                }
                 Some(_) => {}
             }
         }
@@ -151,7 +152,15 @@ mod tests {
     #[test]
     fn a_value_outside_its_range_is_a_problem_not_a_silent_default() {
         let tuning = Tuning { values: BTreeMap::from([("weak_signal_dbm".to_string(), 20)]) };
-        assert_eq!(tuning.check(&[WEAK]).len(), 1);
+        let problems = tuning.check(&[WEAK]);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].says.contains("must be from -100 to 0 dBm; it is 20"), "{}", problems[0].says);
+    }
+
+    #[test]
+    fn a_unit_that_names_the_number_comes_before_its_range() {
+        let port = Parameter { key: "tunnel_port", label: "Tunnel port", help: "", unit: "UDP port", default: 41641, min: 0, max: 65535 };
+        assert_eq!(port.field(41641, Level::Advanced).expert, "parameter tunnel_port (a UDP port from 0 to 65535, default 41641)");
     }
 
     #[test]

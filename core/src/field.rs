@@ -104,6 +104,65 @@ pub enum FieldKind {
     Lines { example: String, max_lines: usize },
 }
 
+/// A whole number's range with its unit, in the words a person would say
+/// (black-box L6): "from 1 to 60 seconds", "from -100 to 0 dBm", or, when
+/// the unit names what the number is, "a UDP port from 0 to 65535" (never
+/// "from 0 to 65535 UDP port"). For a sentence that ends "must be from ...;
+/// it is 7" and for a parameter's expert note.
+pub fn range_words(min: i64, max: i64, unit: &str) -> String {
+    if unit.is_empty() || said_after_a_number(unit) {
+        format!("from {min} to {max} {unit}").trim_end().to_string()
+    } else {
+        format!("{} {unit} from {min} to {max}", article(unit))
+    }
+}
+
+/// What a whole-number field takes, as a person would say it: "a whole
+/// number from 1 to 60 seconds", or "a priority from 1 to 32765".
+pub fn number_words(min: i64, max: i64, unit: &str) -> String {
+    let range = range_words(min, max, unit);
+    if range.starts_with("from ") {
+        format!("a whole number {range}")
+    } else {
+        range
+    }
+}
+
+/// Words that end the part of a unit that names what is counted: in
+/// "lines per minute" the count is of "lines", in "% of usual" of "%".
+const COUNTED_ENDS_AT: &[&str] = &[" per ", " of ", " in ", " to ", " outside ", " written ", " ("];
+
+/// Is `unit` said after a number? It is when the word that names what is
+/// counted is a word for many ("seconds", "lines", "ms") or a symbol
+/// ("dBm", "KiB", "MB", "%", "°C", "kbit/s"; a word in capitals alone is
+/// taken as a symbol). One thing ("priority", "UDP port", "VLAN id") is the
+/// name of the number itself, said before its range.
+fn said_after_a_number(unit: &str) -> bool {
+    let counted = COUNTED_ENDS_AT.iter().filter_map(|end| unit.find(end)).min().map_or(unit, |at| &unit[..at]);
+    let word = counted.rsplit(' ').next().unwrap_or(counted);
+    let many = word.ends_with('s') && !word.ends_with("ss");
+    let symbol = word.chars().any(|c| !c.is_ascii_lowercase());
+    many || symbol
+}
+
+/// "a" or "an" before a unit's name, by how its first word sounds: "an
+/// address", "a UDP port", "an SNMP port" (capitals are read letter by
+/// letter).
+fn article(unit: &str) -> &'static str {
+    let first = unit.split(' ').next().unwrap_or(unit);
+    let spelled = first.len() > 1 && first.chars().all(|c| c.is_ascii_uppercase());
+    let vowel_sound = match first.chars().next() {
+        Some(letter) if spelled => "AEFHILMNORSX".contains(letter),
+        Some(letter) => "aeioAEIO".contains(letter),
+        None => false,
+    };
+    if vowel_sound {
+        "an"
+    } else {
+        "a"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Choice {
     pub value: String,
@@ -193,7 +252,7 @@ impl Field {
                 let plain = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
                 match typed.parse::<i64>() {
                     Ok(n) if plain && n >= *min && n <= *max => Ok(n.to_string()),
-                    _ => Err(problem(format!("{} must be a whole number from {min} to {max} {unit}.", self.label))),
+                    _ => Err(problem(format!("{} must be {}.", self.label, number_words(*min, *max, unit)))),
                 }
             }
             FieldKind::Choice { options } => match options.iter().find(|o| o.value == typed) {
@@ -336,6 +395,17 @@ mod tests {
         for odd in ["7.5", " 7 ", "+7", "07x", ""] {
             assert!(f.accept(odd).is_err(), "{odd:?} has one spelling only");
         }
+    }
+
+    #[test]
+    fn a_range_reads_as_a_person_says_it() {
+        assert_eq!(number_words(1, 60, "seconds"), "a whole number from 1 to 60 seconds");
+        assert_eq!(number_words(1, 32765, "priority"), "a priority from 1 to 32765");
+        assert_eq!(range_words(0, 65535, "UDP port"), "a UDP port from 0 to 65535");
+        assert_eq!(range_words(1, 9, "address"), "an address from 1 to 9");
+        assert_eq!(range_words(1, 9, "SNMP port"), "an SNMP port from 1 to 9");
+        assert_eq!(range_words(1, 9, "% of usual"), "from 1 to 9 % of usual");
+        assert_eq!(number_words(1, 9, ""), "a whole number from 1 to 9");
     }
 
     #[test]
