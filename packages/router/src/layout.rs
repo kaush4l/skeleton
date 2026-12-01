@@ -47,6 +47,13 @@
 //! Because the tabs and sidebar layouts follow DD-WRT and OpenWrt, they also
 //! tell a not-yet-built page where those products keep the same job
 //! ([`elsewhere`]).
+//!
+//! A layout may also name a `skin` (A145, "a layout is an order plus a
+//! skin"): how the frame looks, from the short list [`SKINS`] the server
+//! knows how to draw. `tabs.json` uses `blue-tabs` (the look of the old tabbed
+//! pages), `sidebar.json` uses `dark-bar` (a dark bar on top, white sections
+//! below). Without one, pages keep wick's own look. [`check`] refuses a skin
+//! that is not on the list.
 
 use std::collections::BTreeMap;
 
@@ -61,6 +68,11 @@ const BUILT_IN: &[(&str, &str)] = &[
 
 /// The most a layout file may be.
 pub const LONGEST_LAYOUT: u64 = 256 * 1024;
+
+/// The skins a layout may name (`"skin": "blue-tabs"`). Each is one
+/// stylesheet in the server (`server/src/skins/<name>.css`), written from
+/// scratch, and the frame pieces that look needs.
+pub const SKINS: &[&str] = &["blue-tabs", "dark-bar"];
 
 /// The jobs the first page shows when a layout names none: is the internet
 /// there, is the Wi-Fi on, who is connected, is the home network up, are
@@ -94,6 +106,9 @@ pub struct Layout {
     /// page" card, and their pages still open by address.
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// How the frame looks: one of [`SKINS`], or none for wick's own look.
+    #[serde(default)]
+    pub skin: Option<String>,
     pub sections: Vec<Section>,
 }
 
@@ -341,6 +356,9 @@ pub fn check(layout: &Layout, known: &[&str]) -> Result<(), String> {
     if let Some(unknown) = layout.hidden.iter().find(|id| !known.contains(&id.as_str())) {
         return Err(format!("The layout {name} hides \"{unknown}\", which is not a job here."));
     }
+    if let Some(skin) = layout.skin.as_deref().filter(|skin| !SKINS.contains(skin)) {
+        return Err(format!("The layout {name} asks for the skin \"{skin}\"; the skins are {}.", quoted(SKINS)));
+    }
     if let Some(key) = layout.words.keys().find(|key| !key.split_once('.').is_some_and(|(job, _)| known.contains(&job))) {
         return Err(format!("The layout {name} has a word for \"{key}\"; write it as <job>.<setting key>, for a job here."));
     }
@@ -484,6 +502,21 @@ mod tests {
         assert_eq!(tabs, ["Setup", "Wireless", "Services", "Security", "Access Restrictions", "NAT / QoS", "Administration", "Status"]);
         let sidebar: Vec<&str> = layouts[1].sections.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(sidebar, ["Status", "System", "Services", "Network", "VPN", "Statistics"]);
+    }
+
+    #[test]
+    fn the_tabs_and_side_menu_layouts_name_their_skins_and_simple_keeps_wicks_look() {
+        let layouts = built_in(&all_ids()).unwrap_or_default();
+        let skins: Vec<(&str, Option<&str>)> = layouts.iter().map(|l| (l.id.as_str(), l.skin.as_deref())).collect();
+        assert_eq!(skins, [("tabs", Some("blue-tabs")), ("sidebar", Some("dark-bar")), ("simple", None)]);
+    }
+
+    #[test]
+    fn a_layout_asking_for_a_skin_nobody_drew_is_refused() {
+        let mut layout = built_in(&all_ids()).unwrap_or_default().remove(0);
+        layout.skin = Some("glitter".into());
+        let refused = check(&layout, &all_ids());
+        assert!(refused.as_ref().is_err_and(|why| why.contains("\"glitter\"") && why.contains("\"blue-tabs\"")), "{refused:?}");
     }
 
     #[test]

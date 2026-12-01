@@ -3,6 +3,7 @@
   "title": "Side menu (OpenWrt LuCI order)",
   "frame": "sidebar",
   "follows": "OpenWrt",
+  "skin": "dark-bar",
   "words": {
     "uplink.way": "Protocol (DHCP or static on the cable, PPPoE, client Wi-Fi)",
     "uplink.addressing": "Protocol: DHCP client / Static address",

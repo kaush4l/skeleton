@@ -13,10 +13,11 @@
 //! - **Links and forms come from actions**, never from strings: an
 //!   [`Action`] becomes a fixed path built from our own ids, and every form
 //!   carries the CSRF token.
-//! - **No inline script or style.** The page loads `/style.css` and, only
-//!   while a change waits for Keep, `/keep.js` (a countdown); the content
-//!   security policy forbids anything else. Without JavaScript everything
-//!   still works.
+//! - **No inline script or style.** The page loads `/style.css`, its
+//!   layout's skin (`/skins/<name>.css`, `look.rs`) if it names one, and,
+//!   only while a change waits for Keep, `/keep.js` (a countdown); the
+//!   content security policy forbids anything else. Without JavaScript
+//!   everything still works.
 //! - **Every id once.** A page may draw several jobs' forms (an old page
 //!   that held several jobs), and two of them may have a field with the
 //!   same key. The [`Pen`] remembers every id written on the page and gives
@@ -34,6 +35,13 @@
 //! first, for keyboards and screen readers. The page's own title (its h1)
 //! comes before the banners (a change waiting for Keep, an agent's plan),
 //! so the heading order starts with the page's name.
+//!
+//! A layout may name a skin (A145, `look.rs`): the old products' looks. The
+//! renderer then marks `<html>` with the skin's class, links its
+//! stylesheet, draws the router at a glance in the header, draws the menu
+//! in the top bar when the skin wants it there (no section open), and the
+//! help column after the page when the skin has one. Every form ends with
+//! its button in a `div.actions`, the bar the skins draw.
 
 use std::collections::BTreeSet;
 
@@ -41,6 +49,7 @@ use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, 
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
+use crate::look::Skin;
 
 /// Escape text for HTML text and quoted attributes.
 pub fn escape(text: &str) -> String {
@@ -303,7 +312,8 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
         }
         out.push_str("</details>");
     }
-    out.push_str(&format!("<button class=\"primary\" type=\"submit\">{}</button></form>", escape(submit)));
+    // The button bar under a form (a wrapper the skins draw as a bar).
+    out.push_str(&format!("<div class=\"actions\"><button class=\"primary\" type=\"submit\">{}</button></div></form>", escape(submit)));
 }
 
 /// One field: its label (with the old product's name or the expert term
@@ -786,6 +796,8 @@ pub struct Frame<'a> {
     pub countdown: bool,
     /// This page's own path, so the layout and theme picker comes back here.
     pub path: &'a str,
+    /// The router at a glance, for a skin's box at the top (`look.rs`).
+    pub glance: Option<crate::look::Glance>,
 }
 
 /// A whole page: head, a skip link, header, menu, banners and body.
@@ -795,10 +807,17 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
         _ => String::new(),
     };
+    // The layout's skin (A145, `look.rs`): a class every rule of its
+    // stylesheet starts with, and the stylesheet after wick's own.
+    let skin = Skin::of(frame.layout);
+    let skin_class = skin.map(|s| format!(" class=\"{}\"", s.class())).unwrap_or_default();
     out.push_str(&format!(
-        "<!doctype html><html lang=\"en\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
+        "<!doctype html><html lang=\"en\"{skin_class}{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
         escape(title)
     ));
+    if let Some(skin) = skin {
+        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", skin.href()));
+    }
     if frame.countdown {
         out.push_str("<script src=\"/keep.js\" defer></script>");
     }
@@ -806,7 +825,9 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     header(frame, &mut out);
     let shape = frame.layout.frame;
     out.push_str(&format!("<div class=\"frame {}\">", shape_class(shape)));
-    menu(frame, &mut out);
+    if !skin.is_some_and(Skin::menu_on_top) {
+        menu(frame, &mut out);
+    }
     out.push_str("<main id=\"main\">");
     let mut pen = Pen::new(frame.csrf);
     pen.ids.insert("main".into());
@@ -823,6 +844,9 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         drawn.insert_str(at, &aside);
     }
     out.push_str(&drawn);
+    if skin.is_some_and(Skin::has_help_column) {
+        crate::look::help_column(body, &mut out);
+    }
     out.push_str("</main></div></body></html>");
     out
 }
@@ -841,7 +865,14 @@ fn header(frame: &Frame, out: &mut String) {
         Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
     };
     let machine = if frame.machine == "simulated" { "<span class=\"badge warning\">simulated machine</span>" } else { "" };
-    out.push_str(&format!("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\"><a href=\"/\">Status</a><a href=\"/guide\">Guide</a><a href=\"/concepts\">Concepts</a><a href=\"/lifecycle\">How a change happens</a>"));
+    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>");
+    if let Some(glance) = &frame.glance {
+        crate::look::draw_glance(glance, out);
+    }
+    if Skin::of(frame.layout).is_some_and(Skin::menu_on_top) {
+        menu(frame, out);
+    }
+    out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\"><a href=\"/\">Status</a><a href=\"/guide\">Guide</a><a href=\"/concepts\">Concepts</a><a href=\"/lifecycle\">How a change happens</a>"));
     if frame.logged_in {
         out.push_str(&format!(
             "<form method=\"post\" action=\"/prefs\" class=\"inline prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
@@ -941,7 +972,10 @@ fn menu(frame: &Frame, out: &mut String) {
                 if pages.is_empty() {
                     continue;
                 }
-                let open = if Some(index) == open_section || layout.frame == Shape::Simple { " open" } else { "" };
+                // A menu drawn in a skin's top bar opens no section by itself
+                // (it would cover the page); each opens when chosen.
+                let on_top = Skin::of(layout).is_some_and(Skin::menu_on_top);
+                let open = if (Some(index) == open_section && !on_top) || layout.frame == Shape::Simple { " open" } else { "" };
                 out.push_str(&format!("<details{open}><summary>{}</summary><ul>", escape(&section.label)));
                 for (number, page) in pages {
                     menu_item(frame, number, page, true, out);
@@ -1361,6 +1395,7 @@ mod tests {
             banners: vec![Node::card(vec![Node::body("An agent asks")])],
             countdown: false,
             path: "/",
+            glance: None,
         };
         let out = page("Status", &frame, &Node::column(vec![Node::title("Status"), Node::body("now")]));
         let (h1, aside) = (out.find("<h1>Status</h1>"), out.find("<aside class=\"banners\""));

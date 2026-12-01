@@ -51,6 +51,7 @@ mod helper_files;
 mod html;
 mod lifecycle;
 mod listen;
+mod look;
 mod mcp;
 mod new_end;
 mod pages;

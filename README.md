@@ -329,7 +329,9 @@ page's "Every page" list). A file that breaks a rule is skipped, and every page 
 rule and every job it missed; a file whose `id` is a built-in one replaces it, and every
 page says so; a section, field or word that names nothing a job has is listed on the status
 page. `words` show beside the labels after `follows` (the old product) or, without it, the
-layout's title.
+layout's title. `skin` picks the look (A145): `blue-tabs` (the Tabs layout: a black page,
+grey and blue tabs, a help column) or `dark-bar` (the Side menu layout: a dark bar with
+the menu on top, white sections); without one, pages keep wick's own look.
 
 Server parameters (`tuning`), each shown with its help on the "How a change happens"
 page:
