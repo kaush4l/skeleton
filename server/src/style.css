@@ -1443,7 +1443,9 @@ figure.history p.axis { grid-row: 2; margin: 0; font-size: var(--caption); lette
 svg.timeline .lane { fill: rgb(var(--text-rgb) / .03); stroke: var(--hairline) }
 svg.timeline .outage { fill: var(--problem) }
 svg.timeline .slowdown { fill: var(--warning) }
-svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--sent) }
+/* Three hues for three kinds of drop: an outage red, a slowdown amber, a
+   signal or rate drop the blue of what comes in. */
+svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--received) }
 
 /* A badge and its sentence (a drop, a banner): from 560 px the sentence
    wraps beside its badge; on a phone it takes the full width under it. */

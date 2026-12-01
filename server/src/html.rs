@@ -2389,6 +2389,17 @@ mod tests {
         }
     }
 
+    /// UX-20: on the timeline the three kinds of drop differ in hue: an
+    /// outage red, a slowdown amber, a signal or rate drop the blue of
+    /// what comes in (not the orange of what goes out, an amber's
+    /// neighbour).
+    #[test]
+    fn each_kind_of_drop_has_a_hue_of_its_own() {
+        assert!(rules_for("svg.timeline .signal-drop").contains("fill: var(--received)"));
+        assert!(rules_for("svg.timeline .slowdown").contains("fill: var(--warning)"));
+        assert!(rules_for("svg.timeline .outage").contains("fill: var(--problem)"));
+    }
+
     /// UX-5: the bar floats with the same gap all round, its ends on the
     /// cards' edges, and never cuts a tool: where room is short a mode badge
     /// is one word, its sentence kept for screen readers and in its title.

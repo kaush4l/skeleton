@@ -19,11 +19,13 @@
 //! numbers are written out, so the words say everything the picture shows
 //! and a screen reader reads them.
 //!
-//! A timeline has one lane per kind of drop (outage, slowdown, signal drop,
-//! link rate drop), each lane named in words at its left, and one bar per
-//! drop from its start to its end. Colour is never the only sign: the lane
-//! says what a bar is, and the page lists every drop in words beside it
-//! (the picture itself is hidden from screen readers, which read the list).
+//! A timeline has one lane per kind of drop (outage, slow or lossy, signal
+//! drop, link rate drop), each lane named at its left in the words the
+//! list of drops uses, and one bar per drop from its start to its end, in
+//! a hue of its own: an outage red, a slowdown amber, a signal or rate drop
+//! blue. Colour is never the only sign: the lane says what a bar is, and
+//! the page lists every drop in words beside it (the picture itself is
+//! hidden from screen readers, which read the list).
 //!
 //! Anyone with a [`History`] can draw it: [`history_svg`] takes the window
 //! to draw and a function that writes one value with its unit. The web
@@ -205,13 +207,16 @@ pub fn numbers_in_words(summary: &Summary, better: Better, show: &dyn Fn(u64) ->
     )
 }
 
-/// The lane's word and the bar's class for each kind of drop.
+/// The lane's word and the bar's class for each kind of drop. A lane says
+/// what the list of drops beside it calls the same thing; a slowdown is
+/// slow answers or many tests lost (the health checks judge both, and the
+/// drop's own words say which).
 fn lane(kind: Kind) -> (&'static str, &'static str) {
     match kind {
-        Kind::Outage => ("down", "outage"),
-        Kind::Slowdown => ("slow", "slowdown"),
-        Kind::SignalDrop => ("signal", "signal-drop"),
-        Kind::RateDrop => ("link rate", "rate-drop"),
+        Kind::Outage => ("outage", "outage"),
+        Kind::Slowdown => ("slow or lossy", "slowdown"),
+        Kind::SignalDrop => ("signal drop", "signal-drop"),
+        Kind::RateDrop => ("link rate drop", "rate-drop"),
     }
 }
 
@@ -357,7 +362,17 @@ mod tests {
         let outage = Event { kind: Kind::Outage, what: "internet".into(), started: 1_000, ended: Some(1_005), says: "no answer".into() };
         let slow = Event { kind: Kind::Slowdown, what: "dns".into(), started: 50_000, ended: None, says: "<slow>".into() };
         let svg = timeline_svg(&[&outage, &slow], 0, 86_400);
-        for word in ["<li>down</li>", "<li>slow</li>", "<li>signal</li>", "<li>link rate</li>", ">24 h ago<", ">12 h ago<", ">now<"] {
+        // The lanes say what the list under them says (UX-20); a slowdown
+        // covers a lossy link too (the health checks judge both).
+        for word in [
+            "<li>outage</li>",
+            "<li>slow or lossy</li>",
+            "<li>signal drop</li>",
+            "<li>link rate drop</li>",
+            ">24 h ago<",
+            ">12 h ago<",
+            ">now<",
+        ] {
             assert!(svg.contains(word), "{word}");
         }
         assert!(svg.contains("<rect class=\"outage\"") && svg.contains("width=\"2.0\""), "a 5 s outage is still seen");
