@@ -82,9 +82,12 @@ temporary folder (`wickd-simulated`); delete it to start afresh.
 ## Run it on the board
 
 The board is an arm64 Linux machine with no Rust toolchain. One command makes a
-static, stripped binary for it (6,120,760 bytes when last measured, all 27 jobs, TLS
+static, stripped binary for it, linked with `rust-lld` (see `.cargo/config.toml`). It
+was 6,734,376 bytes when last measured (2026-12-01, by the docs pass: all 27 jobs, TLS
 and the root helper included; the simulated machine and `--dev` are left out of this
-build), linked with `rust-lld` (see `.cargo/config.toml`):
+build). The binary has a **budget**: `scripts/check.sh` refuses one larger than
+7,000,000 bytes (`BOARD_BINARY_MOST`), so growing it is a decision someone writes
+down, not an accident:
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
@@ -190,8 +193,11 @@ table is the first lock on the uplink; this is the second.
 
 On the router the settings folder is `/etc/wick` and the state folder (journal, undo
 record, backups, health results, the timetable) is `/var/lib/wick`; the jobs keep their
-files there, so wickd refuses to start with other folders on the real machine. With
-the simulated machine any folders work. If wickd cannot write the state folder, it says
+files there, so on the real machine apply mode (and the boot put-back) refuses to start
+with other folders. Observe mode, which writes no job file, may use a test folder (a
+read-only try-out as a normal user): it starts with a notice that the jobs still read
+their own files in `/etc/wick` and `/var/lib/wick`. With the simulated machine any
+folders work. If wickd cannot write the state folder, it says
 so at start: observe mode still runs, and apply mode refuses to start.
 
 ### TLS
@@ -199,8 +205,9 @@ so at start: observe mode still runs, and apply mode refuses to start.
 Whenever wickd listens on anything but loopback, it speaks HTTPS only (`"tls": "auto"`,
 the default; `"on"` and `"off"` also work). It uses the owner's certificate when
 `tls_certificate` and `tls_key` name PEM files (for example from `tailscale cert`);
-otherwise it makes a P-256 key and a self-signed certificate once, for the listen
-addresses and `hostnames`, in `/var/lib/wick/tls/` (`key.pem` owner-only). The browser
+otherwise, at its first start, it makes a P-256 key and a self-signed certificate for
+the listen addresses and `hostnames`, in `/var/lib/wick/tls/` (`key.pem` owner-only),
+and uses them from then on. The browser
 warns about a self-signed certificate the first time: compare the SHA-256 fingerprint it
 shows with the one wickd prints at start (and writes in the journal). Over TLS the
 session cookie is `__Host-wick_session` (`Secure`), the Origin must be `https://`, and
@@ -307,24 +314,31 @@ calls) cannot push out what changed: see `journal_keep_days`. wickd also keeps
 ## The gates
 
 One script runs every gate, in order, the same on a laptop and in CI
-(`.github/workflows/check.yml`):
+(`.github/workflows/check.yml`). Exit code 0 means every gate that ran passed:
 
 ```sh
 scripts/check.sh
 ```
 
+0. the compiler: `rustc` must be exactly the version the gates last passed with
+   (`RUST_VERSION` in the script, 1.100.0); any other stops here and says how to get it
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings` (the workspace also forbids
    `unsafe` code and denies `unwrap` and `expect`)
 3. `cargo test --workspace --locked`
 4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
-   size against a budget, and no simulated-machine fixture inside it
+   size against the budget (7,000,000 bytes), and no simulated-machine fixture inside it
 5. `cargo deny check` (`deny.toml`: advisories, licences, no C or OpenSSL crates,
    crates.io only) and `cargo audit`, when they are installed; the script says plainly
    "NOT CHECKED" when they are not (CI installs them and requires them)
 
-The compiler is pinned in `rust-toolchain.toml` (1.100.0). Add the board's target to
-it once: `rustup target add aarch64-unknown-linux-musl --toolchain 1.100.0`.
+**The pinned toolchain.** `rust-toolchain.toml` asks rustup for the `stable` channel with
+rustfmt and clippy, and the script's step 0 refuses any compiler but 1.100.0, so a newer
+compiler's new lints change nothing until someone moves `RUST_VERSION` on purpose (the
+file says why the channel is not the exact version). CI installs exactly 1.100.0. Add
+the board's target once per machine: `rustup target add aarch64-unknown-linux-musl`.
+
+New to the code? Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## The lifecycle in five lines
 
@@ -366,38 +380,63 @@ GLOSSARY.md           the words, plain first and expert beside them
 
 ## What is verified, and what is not
 
-Verified on macOS (Apple Silicon), 2026-11-30, after the four build batches were joined:
+Verified on macOS (Apple Silicon), 2026-12-01, after the five round-2 fixes were joined
+(`docs/judging/round2-integration.md`, section 6); the test count and the binary size are
+from the docs pass after it (`docs/judging/round2-docs.md`, section 6), the memory
+figures from the integration:
 
-- `cargo test`: 889 tests, all green (core 71, router package 710, wickd 108): parsers
-  against the board's recordings, every job's checks, plans, exact undo and impact,
-  RFC 7748's X25519 vectors, every layout link against an anchor its page draws, the
-  apply-keep-undo paths with the simulated machine, crash and panic recovery, putting
-  back kept settings at boot, observe mode, HTML escaping, the listen rule, login and
-  token limits, CSRF, Host and Origin checks, the MCP tools and headers, and the
-  lifecycle view against the code and `docs/lifecycle.md`.
-- `cargo clippy --all-targets -- -D warnings`: clean. `cargo fmt`: applied.
-- `cargo build --release -p wickd --target aarch64-unknown-linux-musl`: a static,
-  stripped binary of 4,572,368 bytes. Crates (`cargo tree -e normal`): wick-core 8,
-  wick-router 18, wickd 120, all pure Rust.
-- Running with the simulated machine (release build): every job page in every layout
-  answers 200 (87 requests), all 125 layout links find their anchor in the HTML; idle
-  memory about 8.9 MB after start and 11.9 MB after drawing every page.
+- `scripts/check.sh`, whole: exit 0. Tests: 1,113, all green (core 82, router package
+  841, wickd 190): parsers against the board's recordings, every job's checks, plans,
+  exact undo and impact, RFC 7748's X25519 vectors, every layout link against an anchor its page draws, the apply-keep-undo
+  paths with the simulated machine, crash and panic recovery, the two boot stages and
+  the fail-closed table, the root helper's refusals, TLS, the peer check, observe mode,
+  HTML escaping, the listen rule, login and token limits, CSRF, Host and Origin checks,
+  the MCP tools and headers, fixtures free of private values, and the lifecycle view
+  against the code and `docs/lifecycle.md` (its tables and its prose).
+- Formatting and `clippy -D warnings`: clean.
+- The board binary: static and stripped, 6,734,376 bytes (4,572,368 before round 2,
+  6,712,240 when the five fixes were joined; TLS is about 1.55 MB of the growth),
+  within its 7,000,000-byte budget, with no simulated-machine fixture inside. Crates
+  (`cargo tree -e normal`, integration): wickd 134 on the board's target, all pure Rust.
+- Running with the simulated machine (release build, a fresh settings folder): all 27
+  job pages, the status page, the guide, the glossary, the lifecycle page, the "Not in
+  wick-router" lists and the backup form in all three layouts (99 pages) and the 55
+  place pages answer 200; idle memory about 10.5 MB after start and 13.9 MB after that
+  walk (budget 20 MB).
+- **Not checked here:** `cargo deny` and `cargo audit` are not installed on the machine
+  that ran the gates, so no advisory check has run yet (CI requires both).
 
 Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)):
 
-- It has run on the real board in observe mode only (round 1); apply mode, the boot
-  unit and the shared dnsmasq folders (A24) are not yet tried there.
-- The root helper, the unprivileged wickd unit and TLS on the board's processor
-  (built and tested on a laptop only).
-- Switching a job from one way to another (handover plans). Until then the form offers
-  no way choice, and a hand edit of `"way"` is refused or, at start, named on the page
-  with nothing planned.
-- A second factor; token expiry.
+- It has run on the real board in observe mode only: round 1, and after round 2 as a
+  normal user with a test folder, read-only (`docs/judging/round2-board.md`: all 27 jobs
+  answer; 5.5 MB resident when listening, 6.6 MB after every look; three bugs found,
+  BD-05 to BD-07). Apply mode, the boot order, the root helper and its sandbox, TLS on
+  the board's processor and the shared dnsmasq folders (A24) are not yet tried there
+  (O22).
+- Switching a job from one way to another (handover plans, O6). Until then the form
+  offers no way choice, and a hand edit of `"way"` is refused or, at start, named on
+  the page with nothing planned.
+- One-time requests outside the form: "run this diagnostics tool now" and a restart
+  button (O20); a dead upstream taken out without the owner (O19); the radio's
+  capability flags read from the radio (O21).
+- The TLS certificate's fingerprint on the Admin access page (it is printed at start
+  and written in the journal); the Admin access page's HTTPS card still says HTTPS is
+  not built, which is out of date.
+- A second factor; token expiry; signed updates of wickd itself.
 - Parts of jobs, each said on its page: a second network and Wi-Fi name for guests,
-  IPv6 doors, websites blocked for one device, packet marks for road rules, usage
-  history, recovery actions for health checks, factory reset, backup files as browser
-  downloads and uploads (the Backup page shows a copy as text and takes one pasted).
+  IPv6 doors (pinholes), websites blocked for one device, packet marks for road rules, usage history,
+  recovery actions for health checks, factory reset, restored settings offered whole
+  on each job's page (today the Backup page fills each job's form, and secrets are
+  typed again).
 
-## Licence
+## Licence, security, contributing
 
-MIT OR Apache-2.0.
+wick-router is licensed under either of the [MIT licence](LICENSE-MIT) or the [Apache
+License, Version 2.0](LICENSE-APACHE), at your option. Unless you say otherwise, any
+contribution you submit for inclusion is licensed the same way, with no additional
+terms.
+
+- Found a security problem? Do not open a public issue: see [SECURITY.md](SECURITY.md).
+- Want to help? [CONTRIBUTING.md](CONTRIBUTING.md) says where to start.
+- What changed, release by release: [CHANGELOG.md](CHANGELOG.md).
