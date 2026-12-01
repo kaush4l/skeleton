@@ -100,6 +100,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         settings: folder.join("settings"),
         listening: Vec::new(),
         health: health::new_monitor(),
+        checks: Mutex::new(Default::default()),
         clock: Mutex::new(schedule::Runner::default()),
         journal,
         looking: Mutex::new(Default::default()),
@@ -241,7 +242,7 @@ fn an_agent_gets_only_the_tools_its_scope_allows_and_never_the_owners_forms() {
         let body: Value = serde_json::from_slice(&read_body(answer).await).unwrap_or_default();
         let names: Vec<&str> =
             body["result"]["tools"].as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
-        assert_eq!(names, ["look"], "a read token sees look only");
+        assert_eq!(names, ["look", "check"], "a read token sees the tools that only look");
         let form = post("/admin/token")
             .insert_header(("authorization", bearer.as_str()))
             .insert_header(("content-type", "application/x-www-form-urlencoded"))
