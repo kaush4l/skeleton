@@ -222,11 +222,12 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
         }
         Node::Metrics { items } => metrics(items, out),
         Node::Fold { summary, children } => {
-            out.push_str(&format!("<details class=\"fold\"><summary>{}</summary>", escape(summary)));
+            // One child after the summary, so every engine can fold it (UX-28).
+            out.push_str(&format!("<details class=\"fold\"><summary>{}</summary><div class=\"folded\">", escape(summary)));
             for child in children {
                 draw(child, pen, out);
             }
-            out.push_str("</details>");
+            out.push_str("</div></details>");
         }
     }
 }
@@ -459,11 +460,11 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
         // A problem must be seen where it is (docs/judging UI3-05): the
         // section opens when a field inside it has one.
         let open = if advanced.iter().any(|f| f.problem.is_some()) { " open" } else { "" };
-        out.push_str(&format!("<details class=\"advanced\"{open}><summary>Advanced details</summary>"));
+        out.push_str(&format!("<details class=\"advanced\"{open}><summary>Advanced details</summary><div class=\"folded\">"));
         for f in advanced {
             field(f, pen, out);
         }
-        out.push_str("</details>");
+        out.push_str("</div></details>");
     }
     // The button bar under a form (a wrapper the skins draw as a bar).
     let class = if destructive(action) { "primary destructive" } else { "primary" };
@@ -577,7 +578,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         FieldKind::Lines { max_lines, .. } if as_rows => {
             rows::draw(f, &id, &described, *max_lines, out);
             out.push_str(&format!(
-                "<details class=\"lines\"><summary>Type the lines instead</summary><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></details>",
+                "<details class=\"lines\"><summary>Type the lines instead</summary><div class=\"folded\"><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></div></details>",
                 escape(&f.value)
             ));
         }
@@ -2672,6 +2673,26 @@ mod tests {
         for wanted in ["opacity: 0", "animation-timeline: scroll(root)", "animation-range: 0 40px"] {
             assert!(edge.contains(wanted), "the edge has {wanted}: {edge}");
         }
+    }
+
+    /// UX-28: a fold moves in Safari's engine too: each fold has one child
+    /// after its summary, in one grid row that grows from 0fr to 1fr (which
+    /// WebKit animates); where `interpolate-size` is missing the slot stays
+    /// drawn and the shut child is hidden after the motion, and the help
+    /// note folds by a height cap.
+    #[test]
+    fn a_fold_moves_in_every_engine() {
+        let fold = draw(&Node::Fold { summary: "More".into(), children: vec![Node::body("a"), Node::body("b")] });
+        assert_eq!(fold, "<details class=\"fold\"><summary>More</summary><div class=\"folded\"><p>a</p><p>b</p></div></details>");
+        let slot = rules_for("details::details-content");
+        assert!(slot.contains("grid-template-rows: 0fr") && slot.contains("transition: grid-template-rows"), "{slot}");
+        assert!(slot.contains("content-visibility: visible"), "Safari's engine keeps the slot drawn: {slot}");
+        assert!(rules_for("details[open]::details-content").contains("grid-template-rows: 1fr"));
+        assert!(rules_for("details > :not(summary)").contains("min-height: 0"));
+        assert!(rules_for("details:not([open]) > :not(summary)").contains("visibility: hidden"), "shut, nothing in it takes focus");
+        assert!(rules_for("details.help:not([open]) > .help-body").contains("max-height: 0"));
+        assert!(minify(STYLE)
+            .contains("@supports not (interpolate-size: allow-keywords){details::details-content{content-visibility: visible}"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the

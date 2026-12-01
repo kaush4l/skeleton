@@ -778,14 +778,34 @@ nav.sidebar details[open] > summary::after, nav.simple details[open] > summary::
 summary::-webkit-details-marker { display: none }
 summary { list-style: none }
 
-/* Folding open and shut, smoothly (where the browser can). */
+/* Folding open and shut, smoothly, in every engine (UX-28): a fold's one
+   child (html.rs: `.folded`, a help note, a menu section's list) sits in
+   one grid row that grows from 0fr to its own height, which WebKit
+   animates as Chromium does, by the same spring. */
 details::details-content {
-  block-size: 0;
-  overflow-y: clip;
-  overflow-clip-margin: 6px;
-  transition: block-size var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete;
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete;
 }
-details[open]::details-content { block-size: auto }
+details[open]::details-content { grid-template-rows: 1fr }
+details > :not(summary) { min-height: 0; overflow-y: clip; overflow-clip-margin: 6px }
+/* Safari's engine hides a fold's slot the moment it shuts (it cannot hold
+   content-visibility for the motion): there the slot stays drawn and the
+   shut child is hidden by visibility, after the motion, so it still leaves
+   the keyboard's path and a screen reader's. Its help note is laid out in
+   the field's own grid, so it folds by a height cap. */
+/* The help note's slot is laid out by the field (its details is
+   `display: contents`): where the browser can, it folds by its height. */
+@supports (interpolate-size: allow-keywords) {
+  details.help::details-content { display: block; block-size: 0; overflow-y: clip; overflow-clip-margin: 6px; transition: block-size var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete }
+  details.help[open]::details-content { block-size: auto }
+}
+@supports not (interpolate-size: allow-keywords) {
+  details::details-content { content-visibility: visible }
+  details:not([open]) > :not(summary) { visibility: hidden; transition: visibility 0s linear var(--spring-ms) }
+  details.help > .help-body { max-height: 16rem; transition: max-height var(--spring-ms) cubic-bezier(.45, 0, .85, .55), padding-block var(--spring-ms) var(--spring), margin-top var(--spring-ms) var(--spring) }
+  details.help:not([open]) > .help-body { max-height: 0; padding-block: 0; margin-top: 0; transition: max-height var(--spring-ms) var(--spring), padding-block var(--spring-ms) var(--spring), margin-top var(--spring-ms) var(--spring), visibility 0s linear var(--spring-ms) }
+}
 
 /* One left edge for words: a page's title, the lines between its cards
    and its folds' names start where the words in a card start. */
@@ -886,7 +906,7 @@ details.fold[open] > summary { margin-bottom: 4px }
 .column > details.fold:last-child { border-bottom: 1px solid var(--hairline) }
 .column > details.fold > summary { min-height: 48px; padding-inline: calc(var(--card-pad) + 1px); color: var(--text); font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600 }
 .column > details.fold > summary::before { color: var(--muted) }
-.column > details.fold[open] > .card { margin-bottom: var(--gap-md) }
+.column > details.fold[open] > .folded > .card { margin-bottom: var(--gap-md) }
 
 /* A job's numbers: tiles of one size, with the plain name, the expert term
    in small print on one line, and the value large at the bottom; good or
@@ -1031,7 +1051,7 @@ td :is(button, .button).destructive { color: var(--problem) }
 /* Forms */
 
 form.settings { display: flex; flex-direction: column; gap: 0 }
-form.settings > .field, details.advanced > .field {
+form.settings > .field, details.advanced > .folded > .field {
   padding: 14px 0;
   border-top: 1px solid var(--hairline);
 }
