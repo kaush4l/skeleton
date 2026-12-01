@@ -40,8 +40,16 @@
 //! `fib daddr type != local`), and the gatekeeper's preset "Devices ask
 //! only the router for names" lets it pass (its first destination was the
 //! router). Checked with `nft -c -f`, loaded with `nft -f`; high impact.
-//! The kernel forgets it at a restart and boot does not load it yet, so
-//! until the next Apply the exempt devices get the lists (the safe side).
+//! The kernel forgets it at a restart; wickd's boot loads it again.
+//!
+//! **Pausing** (round-4 F-32) uses the same table: for a few minutes, every
+//! device's questions to the router are sent on to the owner's server, by
+//! rules that match only while the clock is before the pause's end (`meta
+//! time < <seconds since 1970>`, nft(8)). So blocking comes back by itself,
+//! with nothing left to run and nobody to remember it; "Block again now"
+//! removes the rules sooner. The end is kept in the rules' comment, so the
+//! page reads it back from the table's file. To verify on the board: that
+//! nft 1.0.9 takes `meta time` with seconds since 1970 in a nat chain.
 //!
 //! What is read: the shared home network and wick's drop-in (the folders
 //! must be on), each catalogue list's download in `/var/lib/wick-blocklist/`
@@ -81,8 +89,8 @@ use super::catalogue::{
     HAGEZI_DOH, HAGEZI_FAKE, HAGEZI_GAMBLING_MINI, HAGEZI_LIGHT, OISD_NSFW_SMALL, OISD_SMALL, PHISHING_ARMY, STEVENBLACK,
 };
 use super::{
-    needed_names, read_list, within, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, KEPT_SHOWN, LARGEST_DOWNLOAD,
-    MOST_NAMES, QUERY_LINES, TOP_NAMES,
+    needed_names, read_list, within, Blocklist, Fetched, Matches, Pause, Seen, Settings, CATALOGUE, FETCH_TIME, KEPT_SHOWN,
+    LARGEST_DOWNLOAD, MOST_NAMES, QUERY_LINES, TOP_NAMES,
 };
 use crate::net::{Cidr, DomainName};
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
@@ -412,6 +420,7 @@ impl Way<Blocklist> for DnsmasqHosts {
         seen.turned_away = settings.count_turned_away.then(|| turned_away(settings, answers, wildcard_text));
         facts.inside_networks = inside_networks(&facts, answers);
         facts.exempt_table = nft::see_table(&EXEMPT_TABLE, answers);
+        seen.paused_until = facts.exempt_table.file.as_deref().and_then(paused_until_in);
         seen.exemptions_running = facts.exempt_table.running();
         if let Some(ruleset) = &facts.exempt_table.ruleset {
             seen.forced_dns =
@@ -439,7 +448,7 @@ impl Way<Blocklist> for DnsmasqHosts {
         if !seen.files_read {
             problems.push(Problem::general("The blocklist's own files could not be read, so what is blocked now is not known and a change could not be compared. Nothing can be planned until they can."));
         }
-        problems.extend(exempt_problems(new, facts));
+        problems.extend(exempt_problems(new, seen, facts));
         for list in CATALOGUE.iter().filter(|l| !new.fetch_now && new.chose(l) && seen.unreadable.contains(&l.id)) {
             problems.push(Problem::about(
                 list.key,
@@ -489,7 +498,7 @@ impl Way<Blocklist> for DnsmasqHosts {
                 );
             }
             steps.extend(forget_unchosen(new, seen));
-            steps.extend(exempt_steps(new, facts));
+            steps.extend(exempt_steps(new, seen, facts));
             return Plan::new(steps);
         }
         let names = blocked(new, seen, &facts.dot_names);
@@ -537,7 +546,7 @@ impl Way<Blocklist> for DnsmasqHosts {
             }
         }
         steps.extend(forget_unchosen(new, seen));
-        steps.extend(exempt_steps(new, facts));
+        steps.extend(exempt_steps(new, seen, facts));
         Plan::new(steps)
     }
 }
@@ -636,14 +645,16 @@ fn inside_networks(facts: &Facts, answers: &Answers) -> Vec<Cidr> {
 /// itself, sent on to the owner's server. Every value came through a
 /// checked type ([`crate::net::Mac`], [`std::net::Ipv4Addr`], interface
 /// names read from NetworkManager).
-pub fn exempt_text(s: &Settings, inside: &[String]) -> String {
+pub fn exempt_text(s: &Settings, inside: &[String], pause: Option<u64>) -> String {
     let mut body = String::new();
-    if let (Some(server), false) = (s.exempt_server, s.exempt.is_empty()) {
-        let inside = crate::firewall::nft_strings(inside);
+    let Some(server) = s.exempt_server else { return nft::table_text(&EXEMPT_TABLE, "Blocklist", &body) };
+    let inside = crate::firewall::nft_strings(inside);
+    let mut chain = NewChain::new("prerouting", "type nat hook prerouting priority dstnat; policy accept");
+    let servers = [("ipv4", "ip", Some(server.to_string())), ("ipv6", "ip6", s.exempt_server_ipv6.map(|a| a.to_string()))];
+    let servers: Vec<(&str, &str, &String)> = servers.iter().filter_map(|(f, n, a)| a.as_ref().map(|a| (*f, *n, a))).collect();
+    if !s.exempt.is_empty() {
         let devices = crate::firewall::nft_list(s.exempt.iter().map(|m| m.to_string()).collect());
-        let mut chain = NewChain::new("prerouting", "type nat hook prerouting priority dstnat; policy accept");
-        let servers = [("ipv4", "ip", Some(server.to_string())), ("ipv6", "ip6", s.exempt_server_ipv6.map(|a| a.to_string()))];
-        for (family, nat, server) in servers.iter().filter_map(|(f, n, a)| a.as_ref().map(|a| (f, n, a))) {
+        for (family, nat, server) in &servers {
             for protocol in ["udp", "tcp"] {
                 chain.rule(
                     &format!(
@@ -653,15 +664,59 @@ pub fn exempt_text(s: &Settings, inside: &[String]) -> String {
                 );
             }
         }
+    }
+    // Every device, until the clock passes `until`: then the rules match
+    // nothing and blocking is back, with nothing left to run.
+    if let Some(until) = pause {
+        for (family, nat, server) in &servers {
+            for protocol in ["udp", "tcp"] {
+                chain.rule(
+                    &format!(
+                        "iifname {inside} meta nfproto {family} {protocol} dport 53 fib daddr type local meta time < {until} dnat {nat} to {server}"
+                    ),
+                    &format!("{PAUSED_UNTIL}{until}: every device's name questions ({protocol}, {family}) go to {server}"),
+                );
+            }
+        }
+    }
+    if !chain.is_empty() {
         body.push_str(&chain.text());
     }
     nft::table_text(&EXEMPT_TABLE, "Blocklist", &body)
 }
 
+/// The start of a pause rule's comment, before the end in seconds since 1970.
+const PAUSED_UNTIL: &str = "the blocklist is paused until ";
+
+/// The end of the pause the table's file holds, read from its rules'
+/// comments (this job's own file: nothing else writes it).
+fn paused_until_in(file: &str) -> Option<u64> {
+    file.lines().find_map(|line| {
+        let after = line.split(PAUSED_UNTIL).nth(1)?;
+        after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    })
+}
+
+/// When the pause the plan wants ends, if one is wanted: a new one from the
+/// router's clock, none after "Block again now", else the one running (an
+/// unrelated change leaves it as it is, even when its end has passed: the
+/// rule then matches nothing, and rewriting it would be a change).
+fn pause_until(s: &Settings, seen: &Seen) -> Option<u64> {
+    match s.pause {
+        Some(Pause::For(minutes)) => seen.now.map(|now| now + u64::from(minutes) * 60),
+        Some(Pause::Resume) => None,
+        None => seen.paused_until,
+    }
+}
+
 /// Why the exemption rules cannot be planned now, if they cannot: only
 /// when a device is listed or the table is there.
-fn exempt_problems(s: &Settings, facts: &Facts) -> Vec<Problem> {
-    let wanted = !s.exempt.is_empty();
+fn exempt_problems(s: &Settings, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    let pausing = matches!(s.pause, Some(Pause::For(_)));
+    if pausing && seen.now.is_none() {
+        return vec![Problem::about("pause", "The router's clock could not be read, so the end of the pause cannot be set.")];
+    }
+    let wanted = !s.exempt.is_empty() || pausing;
     let mut problems = if wanted || facts.exempt_table.loaded != Loaded::Absent {
         nft::plan_problems(&EXEMPT_TABLE, &facts.exempt_table)
     } else {
@@ -675,7 +730,10 @@ fn exempt_problems(s: &Settings, facts: &Facts) -> Vec<Problem> {
             ));
         }
         if facts.home.bridge.is_none() {
-            problems.push(Problem::about("exempt", "The home network's bridge is not known, so the exemption rules cannot name it."));
+            problems.push(Problem::about(
+                if pausing { "pause" } else { "exempt" },
+                "The home network's bridge is not known, so the exemption rules cannot name it.",
+            ));
         }
         // A server at home would get the question with the device's own
         // address on it and answer the device straight back, from its own
@@ -702,8 +760,23 @@ fn exempt_problems(s: &Settings, facts: &Facts) -> Vec<Problem> {
 }
 
 /// The steps that put the exemption table as the settings want it.
-fn exempt_steps(s: &Settings, facts: &Facts) -> Vec<Step> {
+fn exempt_steps(s: &Settings, seen: &Seen, facts: &Facts) -> Vec<Step> {
     let inside = inside_bridges(facts);
+    let pause = pause_until(s, seen);
+    if let (Some(Pause::For(minutes)), Some(until), Some(server), false) = (s.pause, pause, s.exempt_server, inside.is_empty()) {
+        let notice = format!(
+            "Nobody drops. For {minutes} minutes every device on {} gets its names from {server} instead of the router, unblocked, and local names (printer.home.arpa) do not answer. Blocking comes back by itself at {} UTC, with nothing left to run; \"Block again now\" ends it sooner.",
+            inside.join(", "),
+            clock_words(until)
+        );
+        let text = exempt_text(s, &inside, Some(until));
+        return nft::plan_load(&EXEMPT_TABLE, &facts.exempt_table, &text, "Pause the blocklist (table inet wick_blocklist)", &notice).steps;
+    }
+    // An unrelated change keeps a pause's rules as they are, ended or not.
+    let kept_pause = if s.pause.is_none() { pause } else { None };
+    if s.exempt.is_empty() && s.pause.is_none() && seen.paused_until.is_some() {
+        return Vec::new();
+    }
     match (s.exempt.is_empty(), inside.is_empty()) {
         (false, false) => {
             let mut notice = format!(
@@ -721,7 +794,7 @@ fn exempt_steps(s: &Settings, facts: &Facts) -> Vec<Step> {
             nft::plan_load(
                 &EXEMPT_TABLE,
                 &facts.exempt_table,
-                &exempt_text(s, &inside),
+                &exempt_text(s, &inside, kept_pause),
                 "Load the blocklist's exemptions (table inet wick_blocklist)",
                 &notice,
             )
@@ -733,12 +806,22 @@ fn exempt_steps(s: &Settings, facts: &Facts) -> Vec<Step> {
             nft::plan_unload(
                 &EXEMPT_TABLE,
                 &facts.exempt_table,
-                "Remove the blocklist's exemptions (table inet wick_blocklist)",
+                if s.pause == Some(Pause::Resume) {
+                    "Block again now: remove the pause (table inet wick_blocklist)"
+                } else {
+                    "Remove the blocklist's exemptions (table inet wick_blocklist)"
+                },
                 "Nobody drops. Every device gets the blocklist again.",
             )
             .steps
         }
     }
+}
+
+/// A time of day from seconds since 1970, in UTC: `13:35`.
+fn clock_words(seconds: u64) -> String {
+    let day = seconds % 86_400;
+    format!("{:02}:{:02}", day / 3600, day % 3600 / 60)
 }
 
 /// Is a chosen list still to be downloaded? Then this plan only fetches.
@@ -1308,6 +1391,64 @@ mod tests {
         assert!(!file.contains("type != local"), "only questions to the router itself: forced DNS keeps the rest");
     }
 
+    /// The recorded board with this job's table file as given (and the
+    /// running rules saying the table is loaded from it).
+    fn with_table_file(file: String) -> Concept {
+        let board = Simulated::new();
+        let ruleset = serde_json::json!({ "nftables": [ { "table": { "family": "inet", "name": "wick_blocklist" } } ] }).to_string();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == EXEMPT_TABLE.file => Answer::Text(file.clone()),
+            _ if look == &nft::ruleset() => Answer::Text(ruleset.clone()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    /// Round-4 F-32: a pause sends every device's questions on to the
+    /// owner's server only until a time, so blocking comes back by itself;
+    /// "Block again now" ends it sooner; an agent's pause waits for the owner.
+    #[test]
+    fn a_pause_ends_by_itself_at_its_time_and_block_again_now_ends_it_sooner() {
+        let now = stat::seconds_since_1970("2026-12-01T00:35:58Z").unwrap_or_default();
+        let paused = propose(&adopted(), &[("exempt_server", "9.9.9.9"), ("pause", "5")]);
+        assert!(paused.is_ready(), "{:?}", paused.problems());
+        assert_eq!(paused.impact(), Impact::High, "an agent's pause waits for the owner");
+        let shown: Vec<String> = paused.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        let file = shown.iter().find(|c| c.starts_with("write /etc/wick/nftables/wick_blocklist.nft")).cloned().unwrap_or_default();
+        let until = now + 300;
+        assert!(
+            file.contains(&format!("meta nfproto ipv4 udp dport 53 fib daddr type local meta time < {until} dnat ip to 9.9.9.9")),
+            "{file}"
+        );
+        assert!(!file.contains("ether saddr"), "every device, not chosen ones: {file}");
+        let notices: Vec<&str> = paused.plan().steps.iter().filter_map(|s| s.notice.as_deref()).collect();
+        assert!(notices.iter().any(|n| n.contains("comes back by itself at 00:40 UTC")), "{notices:?}");
+        assert!(!paused.settings().contains("pause"), "the request is never stored");
+
+        let running = with_table_file(exempt_text(
+            &Settings { exempt_server: "9.9.9.9".parse().ok(), ..Settings::default() },
+            &["br-wick".into()],
+            Some(until),
+        ));
+        let page = running.page().labels().join("\n");
+        assert!(page.contains("paused") && page.contains("until 00:40 UTC"), "{page}");
+        let unrelated = propose(&running, &[("exempt_server", "9.9.9.9"), ("count_turned_away", "on")]);
+        assert!(unrelated.plan().steps.iter().all(|s| !s.says.contains("table inet wick_blocklist")), "{:?}", unrelated.plan());
+        let resume = propose(&running, &[("exempt_server", "9.9.9.9"), ("pause", "resume")]);
+        let shown: Vec<String> = resume.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(shown.iter().any(|c| c == "nft destroy table inet wick_blocklist"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_pause_needs_a_server_to_send_the_questions_to() {
+        let proposal = propose(&adopted(), &[("pause", "30")]);
+        assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("pause")), "{:?}", proposal.problems());
+    }
+
     /// Round-4 NET-2: the router can be the IPv6 name server too, so an
     /// exemption covers IPv6 when an IPv6 server is named, and says so when
     /// it is not.
@@ -1350,13 +1491,13 @@ mod tests {
             },
             ..Facts::default()
         };
-        let steps = exempt_steps(&Settings::default(), &loaded);
+        let steps = exempt_steps(&Settings::default(), &Seen::default(), &loaded);
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].commands[0].shown(), "nft destroy table inet wick_blocklist");
-        assert!(exempt_steps(&Settings::default(), &Facts::default()).is_empty(), "nothing there, nothing to do");
+        assert!(exempt_steps(&Settings::default(), &Seen::default(), &Facts::default()).is_empty(), "nothing there, nothing to do");
         let device = crate::net::Mac::parse("02:00:00:00:00:0d").unwrap_or_else(|e| panic!("{e}"));
         let wanted = Settings { exempt: vec![device], exempt_server: "9.9.9.9".parse().ok(), ..Settings::default() };
-        assert!(exempt_problems(&wanted, &Facts::default()).iter().any(|p| p.says.contains("could not be read")));
+        assert!(exempt_problems(&wanted, &Seen::default(), &Facts::default()).iter().any(|p| p.says.contains("could not be read")));
     }
 
     #[test]

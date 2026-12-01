@@ -358,6 +358,25 @@ today, never which device asked. Expert note: top sinkholed names.
 
 Default: off.
 
+### Pause blocking
+
+Lets every name through for a while, when a list breaks a site you need
+now: 5, 30 or 60 minutes, or "Block again now" to end a pause sooner. While
+paused, every device's name questions to the router go to the server under
+"Name server for those devices" (so it must be set), unblocked, and local
+names (`printer.home.arpa`) do not answer. Blocking comes back by itself at
+the pause's end: the rules match only while the router's clock is before
+it, so nothing has to run then, and a restart in between changes nothing.
+The Shield says "paused" and until when. High impact (this job's firewall
+table), so an AI agent's pause waits for you. It is a request, never
+stored: the pause's end lives in the rules. Expert note: `iifname <home
+bridges> meta nfproto ipv4 udp dport 53 fib daddr type local meta time <
+<seconds since 1970> dnat ip to <server>` (and TCP, and IPv6 with an IPv6
+server), in `table inet wick_blocklist`; to verify on the board, that
+nft 1.0.9 takes `meta time` with seconds since 1970.
+
+Default: As it is (a request, never stored).
+
 ### Fetch the chosen lists again now
 
 On: this plan downloads every chosen list again. The new copies are used
@@ -538,6 +557,19 @@ like everyone else (the safe side), and the page says the rules are not
 loaded. With no device listed, the table and its file are removed. Undo
 puts the old table back, or removes the new one.
 
+A pause (5 minutes, here at 00:35:58 UTC) writes, checks and loads the
+same table with rules for every device on the home bridges, which stop
+matching at the pause's end:
+
+```
+iifname "br-wick" meta nfproto ipv4 udp dport 53 fib daddr type local meta time < 1796085658 dnat ip to 9.9.9.9 comment "the blocklist is paused until 1796085658: ..."
+iifname "br-wick" meta nfproto ipv4 tcp dport 53 fib daddr type local meta time < 1796085658 dnat ip to 9.9.9.9 comment "..."
+```
+
+"Block again now" loads the table without them, or removes it when no
+device is listed. A later, unrelated plan leaves a pause's rules as they
+are.
+
 If nothing differs from what the machine has, nothing runs.
 
 ### Impact and what you will notice
@@ -554,6 +586,7 @@ If nothing differs from what the machine has, nothing runs.
   restarts) and has a privacy cost (above).
 - Listing or removing an exempt device is **high impact** (a firewall
   table).
+- Pausing, and ending a pause, is **high impact** (a firewall table).
 - Changing your own names to allow or to block is **high impact**: a name
   blocked cuts everyone at home off it, and a name allowed lets it through,
   so an agent's change waits for you. A list's refresh stays low.

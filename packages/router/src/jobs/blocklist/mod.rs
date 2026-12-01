@@ -77,7 +77,7 @@ pub mod dnsmasq_hosts;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 pub use catalogue::{
     Kind, List, Matches, CATALOGUE, HAGEZI_DOH_URL, HAGEZI_FAKE_URL, HAGEZI_GAMBLING_MINI_URL, HAGEZI_LIGHT_URL, OISD_NSFW_SMALL_URL,
@@ -224,6 +224,10 @@ pub struct Settings {
     /// Never stored, so it is off again after Keep.
     #[serde(skip)]
     pub fetch_now: bool,
+    /// A request, not a setting: pause blocking for a few minutes, or end
+    /// a pause now. Never stored: the pause's end lives in the rules.
+    #[serde(skip)]
+    pub pause: Option<Pause>,
     /// A request, not a setting: write the blocked names from the lists
     /// downloaded last, even when the file looks the same. With
     /// `fetch_now`, it makes a refresh that schedules can drive: one line
@@ -234,6 +238,17 @@ pub struct Settings {
     #[serde(default)]
     pub tuning: Tuning,
 }
+
+/// A pause the owner asks for: blocking stops for so many minutes, or
+/// starts again now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pause {
+    For(u32),
+    Resume,
+}
+
+/// How long a pause may be, in minutes: the choices the page offers.
+pub const PAUSE_MINUTES: [u32; 3] = [5, 30, 60];
 
 /// A catalogue id. Only ids in [`CATALOGUE`] read, so a hand-edited file
 /// cannot name a list (or an address) the page does not offer.
@@ -325,6 +340,9 @@ pub struct Seen {
     pub gatekeeper_shields: Vec<String>,
     /// The exemption table is loaded.
     pub exemptions_running: bool,
+    /// When the pause in the exemption table's file ends (seconds since
+    /// 1970), if it holds one.
+    pub paused_until: Option<u64>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -450,6 +468,19 @@ impl Job for Blocklist {
                 if s.top_names { "on" } else { "off" },
             ),
             Field::new(
+                "pause",
+                "Pause blocking",
+                "disable blocking for a while (every device's DNS to the router sent on to the server below until a time: nft meta time)",
+                "Lets every name through for a while, for a site the lists break. Every device's name questions go to the name server below instead of the router, so it must be set; local names (printer.home.arpa) do not answer meanwhile. Blocking comes back by itself. Changing it is high impact.",
+                FieldKind::Choice {
+                    options: std::iter::once(Choice::new("keep", "As it is"))
+                        .chain(PAUSE_MINUTES.iter().map(|m| Choice::new(&m.to_string(), &format!("Pause for {m} minutes"))))
+                        .chain([Choice::new("resume", "Block again now")])
+                        .collect(),
+                },
+                "keep",
+            ),
+            Field::new(
                 "fetch_now",
                 "Fetch the chosen lists again now",
                 "refresh: download again (staging copies, last-known-good kept)",
@@ -518,6 +549,11 @@ impl Job for Blocklist {
                 *slot = value == "on";
             }
         }
+        s.pause = match changes.get("pause") {
+            Some("resume") => Some(Pause::Resume),
+            Some(minutes) => PAUSE_MINUTES.iter().find(|m| m.to_string() == minutes).map(|m| Pause::For(*m)),
+            None => None,
+        };
         s.fetch_now = changes.get("fetch_now") == Some("on");
         s.use_downloaded = changes.get("use_downloaded") == Some("on");
         s.tuning.apply(changes, ABOUT.parameters);
@@ -579,6 +615,12 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
         problems.push(Problem::about(
             "exempt_server_ipv6",
             format!("{server} cannot answer name questions (it is no one, the router itself, a group or a link's own address)."),
+        ));
+    }
+    if matches!(s.pause, Some(Pause::For(_))) && s.exempt_server.is_none() {
+        problems.push(Problem::about(
+            "pause",
+            "Name a server under \"Name server for those devices\" first (9.9.9.9, say): while paused, every device's questions go there.",
         ));
     }
     if s.top_names && !s.count_turned_away {
@@ -887,6 +929,18 @@ fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
     // After the fetch was kept, the next step is the owner's: say it here,
     // where the page opens (round-4 UI-10).
     let all_fetched = !s.lists.is_empty() && s.chosen().all(|l| seen.fetched(l.id).is_some());
+    if let (Some(until), true) = (seen.paused_until, seen.paused_until.zip(seen.now).is_none_or(|(until, now)| until > now)) {
+        let day = until % 86_400;
+        card.push(Node::row(vec![
+            Node::badge("paused", Status::Warning),
+            Node::body(format!(
+                "Blocking is paused: every device's name questions go to {} until {:02}:{:02} UTC, unblocked. It comes back by itself; \"Pause blocking\", \"Block again now\" ends it sooner.",
+                s.exempt_server.map_or("the server named below".to_string(), |a| a.to_string()),
+                day / 3600,
+                day % 3600 / 60
+            )),
+        ]));
+    }
     let (badge, status, says) = match (seen.files_read, seen.blocking.unwrap_or(0), chosen) {
         (false, _, _) => ("not known", Status::Neutral, "Whether names are blocked now is not known: the blocklist's files could not be read."),
         (true, 0, false) => ("off", Status::Neutral, "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."),
