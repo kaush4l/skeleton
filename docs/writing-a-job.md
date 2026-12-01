@@ -1,8 +1,9 @@
 # Writing a job (and its ways)
 
-This is the standard every job in `packages/router/src/jobs/` follows. Read it with the four
-built jobs open beside you: `wireless_network/`, `address_pool/`, `road_map/`, `devices/`. If this
-page and those files ever disagree, the files win and this page is wrong: fix it.
+This is the standard every job in `packages/router/src/jobs/` follows. All 27 jobs are built.
+Read this page with a few of them open beside you: `wireless_network/` (two ways, and a way with
+numbers of its own), `address_pool/` (two ways), `road_map/` and `devices/` (one way each). If
+this page and those files ever disagree, the files win and this page is wrong: fix it.
 
 Words in **bold** are in [`GLOSSARY.md`](../GLOSSARY.md). A **job** is one issue the router solves
 for people. A job is done in one or more **ways**: one program that does the work, and how to
@@ -26,7 +27,10 @@ You never write:
 - the glue that holds a job with its ways (`Concept`, `packages/router/src/concept.rs`);
 - the impact of a step (core works it out from your way's declaration);
 - anything in the server: pages, the JSON API, MCP, the lifecycle view and the layouts find a new
-  job through the registry (section 14), with no change of their own.
+  job through the registry (section 14), with no change of their own. When a job needs one more
+  thing from the server (putting its work back at boot, a card of facts only wickd knows,
+  something after Keep), it says so in its own declaration, `About::wickd` (section 4), and the
+  server reads it there. The server keeps no list of job ids (a test checks, section 13).
 
 The server only ever talks to a `Concept`. That type keeps every rule for you: only declared
 looks are asked, typed values are checked before your job sees them, the job's and the way's
@@ -40,6 +44,8 @@ high impact, and a plan with problems cannot run.
 packages/router/src/jobs/<job_id>/   (snake_case of the GLOSSARY id)
     mod.rs          the job: About, parameters, Settings, Seen, impl Job, form, checks, page, concept()
     <way>.rs        one file per way: WayAbout, its Own and Facts, impl Way<YourJob>, its plan, its tests
+    <shared>.rs     only if two ways of this job share code: the ways import it, no other job does
+                    (name_lookup/dnsmasq_common.rs)
 docs/manual/<job-id>.md                  its chapter of the manual (built into the program)
 ```
 
@@ -52,8 +58,10 @@ pub fn concept() -> crate::concept::Concept {
 }
 ```
 
-Ways are listed best first. On first start, the first available way that is already running is
-adopted; if none is running, the first available one, with whatever it saw (section 15.10).
+Ways are listed best first. On first start, every available way looks, and the one that says it
+is running (`Way::in_use`, section 8) is adopted. If several say so, the first listed is used and
+the page says so; if none does, the first available one is adopted with whatever it saw (section
+15.10). After that the job keeps that one way: there is no way choice on the form (section 15.9).
 **A new way is a new file and one more `.way(...)` here.** The job's types never name a way: if
 your way needs something the job's `Settings` or `Seen` do not hold, it goes in the way's own
 types (section 6).
@@ -83,14 +91,40 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[SHORTEST_LEASE, LONGEST_LEASE, MOST_FIXED],
     guide: include_str!("../../../../../docs/manual/address-pool.md"),
     source: file!(),
+    wickd: wick_core::FromWickd::NOTHING,
 };
 ```
 
 - `id` is the GLOSSARY id and the layouts' id. It is also the settings file name
-  (`<settings folder>/<id>.json`).
-- `title` and `summary` are plain; `expert` holds the expert terms.
+  (`/etc/wick/<id>.json` on the router); the backup job must name that file (section 14).
+- `title` and `summary` are plain; `expert` holds the expert terms. Other pages and problems
+  name your page by its `title` ("the Address pool page", section 9.2).
 - `guide` embeds the manual chapter: the page shows it under "Learn".
 - `source: file!()` feeds the lifecycle view (`/lifecycle`); a registry test checks the file exists.
+- `wickd` says what the job asks of wickd beyond the lifecycle every job shares
+  (`wick_core::FromWickd`, `core/src/job.rs`). Most jobs ask nothing more:
+  `FromWickd::NOTHING`. Otherwise change only the part you need and keep the rest, as in
+  `FromWickd { card: Some(WickdCard::Logins), ..FromWickd::NOTHING }`. It has three parts:
+  - `at_restart` (`AtRestart`): what a restart does to the job's work, and so what
+    `wickd apply-kept` does at boot (`server/src/boot.rs`, architecture A29):
+    - `Kept`: the work lives in files programs read by themselves (a NetworkManager profile, a
+      dnsmasq drop-in, a systemd timer); nothing needs putting back. Most jobs.
+    - `Guard { table_file, fail_closed_file, fail_closed }`: the router's own guard. Only the
+      gatekeeper has it. Its table is loaded first, before the network comes up; if its kept
+      file will not load, the fail-closed table goes up instead (architecture A37).
+    - `FirewallTable { table_file }`: one firewall table of its own, loaded from its kept file
+      before the network comes up, after the guard (door forwarding, address sharing, access
+      rules, guest network, usage).
+    - `PlannedAgain { why }`: other work the kernel forgets (roads, rules, queues, whether the
+      access point is on): once the network is up, wickd plans the job from its kept settings
+      and applies what differs. `why` says what a restart wipes, in a few words.
+  - `card` (`Option<WickdCard>`): a card of facts only wickd knows, drawn after the job's own
+    page (`Logins`, `JournalChain`, `TimetableApprovals`, `BackupFiles`). The job draws
+    nothing of it; `server/src/pages.rs` `wickds_own_card` hands it in. A new kind of card is
+    a new `WickdCard` variant and one arm there: the only server change a job can need.
+  - `after_keep` (`AfterKeep`): what wickd does once the job's plan is kept, besides saving
+    its settings. `SaveSettings` for every job but the schedules job
+    (`StoreTimetableApprovals`).
 
 ## 5. Parameters: no magic numbers
 
@@ -122,6 +156,30 @@ pub const SHORTEST_LEASE: Parameter = Parameter {
 - Server-level numbers (keep window, timeouts, size limits, session limits) are not yours: they
   are in `server/src/config.rs` `PARAMETERS` and `wickd.json`.
 
+**A way may have numbers of its own** (architecture A30). A number that only one way is tuned by
+(the hostapd way's "Most devices at once", hostapd's `max_num_sta`) is not the job's: another way
+of the same job may have other numbers, or none. Declare it as a `Parameter` like any other, list
+it in the way's `const PARAMETERS`, keep a `Tuning` in the way's `Own`, and say where it is:
+
+```rust
+impl Way<WirelessNetwork> for Hostapd {
+    type Own = Own;   // pub struct Own { ..., #[serde(default)] pub tuning: Tuning }
+    type Facts = Facts;
+    const PARAMETERS: &'static [Parameter] = PARAMETERS;
+    fn tuning(own: &mut Own) -> Option<&mut Tuning> {
+        Some(&mut own.tuning)
+    }
+    ...
+}
+```
+
+The concept does the rest: it draws them under "Advanced details" after the job's own, takes and
+checks them, refuses a hand-edited file with one out of range, and rates a change to one as high
+impact. Their values are stored in the settings file under `"way_settings"`. Their keys must not
+reuse the job's (a registry test checks), and each needs its `### <label>` heading in the guide
+like every field (section 12). Most ways have none: the default `PARAMETERS` is empty and the
+default `tuning` returns `None`.
+
 ## 6. Settings and seen state, the job's and each way's
 
 - `Settings`: what the owner wants. `#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize,
@@ -147,10 +205,11 @@ pub const SHORTEST_LEASE: Parameter = Parameter {
   read) and show both on the page. Seen state is never stored.
 - **What only one way needs goes in that way's own types**, never in the job's:
   - `type Own` (the way's own settings): the hostapd way's bridge, the NetworkManager way's profile
-    name. `Clone + Default + PartialEq + Serialize + Deserialize`, `deny_unknown_fields`. Stored
-    under `"way_settings"`, left out when it is the default. It comes from `Way::adopt`; the owner
-    changes it by editing the file, or on the form if the way gives `Way::fields` and `Way::take`
-    (their keys must not reuse the job's: a registry test checks).
+    name, and the values of the way's own parameters (section 5). `Clone + Default + PartialEq +
+    Serialize + Deserialize`, `deny_unknown_fields`. Stored under `"way_settings"`, left out when
+    it is the default. It comes from `Way::adopt`; the owner changes it by editing the file, or on
+    the form if the way gives `Way::fields` and `Way::take` (their keys must not reuse the job's:
+    a registry test checks).
   - `type Facts` (what only the way needs from the machine): the hostapd file as it is now, the
     NetworkManager profile, the version of NetworkManager. Made by `Way::see` on every look, never
     stored.
@@ -249,7 +308,43 @@ instead of breaking. Layouts still list the job.
 
 One line that tells a person why to pick this way over another. Be honest about the cost. The
 NetworkManager hotspot way says it cannot set the width, mix WPA2 with WPA3, or change the
-password safely; the hostapd way says wickd must write its file as root.
+password safely; the hostapd way says its file must be written as root. The ways card shows
+every way's trade-off, even though the job keeps the way it found (section 15.9).
+
+### 7.4 The root helper: who runs what you declared
+
+On the router, wickd runs as the user `wick`, with no special powers. Anything that needs root
+(running `nmcli`, writing `/etc/hostapd/*.conf`) it asks of the **root helper**: a small part of
+the same program that runs as root and faces no network (`wickd helper`,
+`server/src/helper.rs`, its own unit `server/systemd/wick-helper.service`; architecture A44).
+The helper trusts nothing it is sent. For each request it finds the asking way in its own
+compiled-in list, checks the program and its arguments (or the file's path) against that way's
+declaration, and only then runs it, as an argument list, never a shell.
+
+What that means for you:
+
+- **The helper's list of ways is your declaration.** `helper::known_ways` is every way of every
+  job in `registry::built()`, so a registered way is known with no list of its own. A command
+  your way did not declare is refused by the helper too: a fourth lock after the three of
+  section 7.1.
+- **A new folder you write in must be in the helper's unit.** systemd lets root write only the
+  folders the unit names. If your way declares a file change in a folder no way used before,
+  add that folder to `ReadWritePaths=` (with a leading `-`, so a missing folder never stops the
+  helper at boot) and to the `mkdir -p` list on the `ExecStartPre=` line of
+  `server/systemd/wick-helper.service`. The test
+  `the_helpers_unit_lets_root_write_exactly_the_declared_folders` (`server/src/helper.rs`)
+  works the list out from every declaration and fails until the unit says exactly the same.
+- **Some files may not make root run anything** (`helper::content_problem`). A systemd unit
+  under `/etc/systemd/system/` may hold only the keys the schedules job writes, and its one
+  program leaves a note file. A dnsmasq file may not hold an option that runs a program or reads
+  more settings (`dhcp-script`, `conf-file`, `conf-dir`, `servers-file` and the rest of
+  `DNSMASQ_RUNS`). A sysctl file may set network keys (`net.`) only. If your way must write
+  something else there, the helper refuses it: change that rule on purpose, with the reason,
+  never around it.
+- **The router's folders are fixed** (architecture A47): settings in `/etc/wick`, wickd's state
+  in `/var/lib/wick`. A file your job keeps for wickd is spelled out with those paths (a
+  declaration is a fixed pattern), and the test `every_file_the_jobs_keep_for_wickd_is_in_its_two_folders`
+  (`server/src/main.rs`) ties the ones wickd reads to the two constants.
 
 ## 8. Looking: questions in rounds
 
@@ -271,9 +366,15 @@ fn see(&self, settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts
   `ip -j -6 ...`), and test that nothing appears twice.
 - `see` turns every answer so far into a fresh `Seen` (and the way's own `Facts`). A failed look
   must not crash anything: record what could not be read in `notes` and show it.
-- `in_use(seen, facts)` says whether this way is the one running now; `adopt(seen, facts)` turns
-  what is running into settings, the job's and the way's own, so the first start changes
-  nothing.
+- `in_use(seen, facts)` says whether this way is the one running now. **It is a positive claim**
+  (architecture A32): say yes only for what your own program shows it is doing ("my profile is
+  up", "my drop-in names servers"), never for "the other way is not running". Two ways of one job
+  must never both say yes on the same machine, or a third way could not be added without changing
+  them. The concept warns on the page when two do, and the test
+  `on_the_recorded_board_at_most_one_way_of_each_job_says_it_runs` (`concept.rs`) checks the
+  recorded board. The default says no.
+- `adopt(seen, facts)` turns what is running into settings, the job's and the way's own, so the
+  first start changes nothing.
 
 ### 8.1 Readers in `programs/`
 
@@ -295,8 +396,12 @@ pub fn routes() -> Look {
 - Parsers are strict and tolerant at once: unknown lines are skipped, missing fields are `None`,
   a whole answer that cannot be read is an error sentence. Never `unwrap` on outside input.
 - Test every parser against real output recorded on the board, in
-  `packages/router/fixtures/board/` (private values replaced as `fixtures/README.md` says). When a
-  real output cannot be recorded (it needs root, or the board does not run that way), write a
+  `packages/router/fixtures/board/`. Before a new recording is committed, clean it with
+  `python3 -I scripts/sanitize-fixtures.py packages/router/fixtures/board` (it reports; add
+  `--write` to change): hardware addresses, connection ids, the host name and the Tailscale
+  network become stand-ins, and `fixtures/README.md` lists what was replaced. The tests in
+  `programs::private_values` fail if a private value is left (architecture A36). When a real
+  output cannot be recorded (it needs root, or the board does not run that way), write a
   synthetic one: its first line says **synthetic** and why, and `fixtures/README.md` lists it.
 - If the simulated machine should answer a new command, add the recording to `RECORDED` in
   `packages/router/src/simulated.rs`, by its exact argument list.
@@ -320,6 +425,17 @@ details". Every field has plain `help` (shown behind its `?`) and an `expert` no
 
 Basic fields are what most people change; advanced ones are fine tuning and parameters. Labels
 must match the `### <label>` headings in your guide exactly (section 12).
+
+Two more touches a field may ask for:
+
+- `.rows(&["name", "hardware address (MAC)", "always, or days", "time span (21:00-07:00)"])` on a
+  `Lines` field draws the list as rows, one input per word, named in order; the last word takes
+  the rest of the line (architecture A60). It stays lines underneath: the server joins the rows
+  back into lines before your job sees them, and the plain-lines box wins when it was changed.
+  So `Job::take` reads lines either way. Use it for lists people edit often (door forwarding's
+  doors, the address pool's fixed addresses, access rules, the timetable).
+- `.current_password()` on a `Secret` that asks for the password already in use (to check it is
+  the owner), not a new one, so the browser offers the saved password.
 
 ### 9.2 Who checks what
 
@@ -345,6 +461,36 @@ that loosens a check there (the road map's "Allow changing the road to the inter
 
 Problems are plain sentences a person can act on, attached to their setting when they have one:
 `Problem::about("first", format!("The pool must be inside the home network {home}."))`.
+
+When a problem sends the owner to another job, name that page as **"the <Title> page"**, with the
+other job's exact `title`: "Give that device a fixed address on the Address pool page first." The
+page turns those words into a link (`server/src/pages.rs` `named_pages`, test
+`a_problem_that_names_another_page_links_to_it`).
+
+### 9.3 The page
+
+`Job::page` draws the job's facts as a `Node` tree; the concept adds the title, the ways card, the
+form, the declaration, what was read and the guide around it.
+
+- **Start with the "now" card**: the first card says what the job is doing right now, in one card
+  (architecture A57). The status page and a layout's state pages show only that card
+  (`Node::first_card`), so it must make sense alone.
+- **Anchors for the old menus.** Draw `Node::anchor("<section>")` at the card each old menu item
+  means, and a `Node::not_here(&[("<section>", "why")])` card for a part you do not do yet
+  (section 14).
+- **A line for another job.** Your page may offer a button that opens another job's page with one
+  line added to one of its list settings: `Action::suggest("access-rules", "rules", &line)`
+  (the devices page's "Pause"; architecture A58). The line is only written into that form.
+  Nothing is checked or planned until the owner sends it, so one job still never changes
+  another job's settings.
+- **Place pages** (architecture A55). An old page often held several jobs (DD-WRT's Basic Setup).
+  A layout lists such an item's other jobs in `also`, each with the old page's words for it and
+  the `fields` it showed, by key. wickd draws that item as one page (`/old/<layout>/<n>`): your
+  part shows only those fields (all of them when the layout lists none), or only your "now" card
+  when the item shows state. Each part's form makes its own job's plan, never one across jobs.
+  So keep two promises: `Job::take` changes only the keys it is sent (a field the place did not
+  show is not in `changes`), and a field's key, once a layout names it, does not change (test
+  `every_word_and_field_a_built_in_layout_names_is_a_real_field`, `layout.rs`).
 
 ## 10. The plan: safety rules
 
@@ -387,23 +533,28 @@ fn plan(&self, old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &F
    matters (the hostapd way compares the file's meaningful lines).
 10. **Know the board's side effects.** A step that re-activates the home bridge must also restart
     hostapd on the bridge's access points, because hostapd adds the radio to the bridge itself
-    (`address_pool/nm_shared.rs`).
+    (`programs/nmcli.rs` `bring_up_bridge`, which every job that does it uses).
 11. **Check a generated file with its program before it goes live**, when the program has a
     checker: write a staging copy first, run the checker on it as the step's first command, and only
     then write the live file and restart (`dnsmasq --test --conf-file=<staging>`,
     `nft -c -f <staging>`). Declare the staging path and the checker (rated low: they change
     nothing anyone uses). A failing checker fails the step before the live file is touched.
 
-## 11. Rules for later jobs (from `docs/research/networking-sources.md`)
+## 11. Rules the networking jobs follow (from `docs/research/networking-sources.md`)
 
-These are agreed; follow them when you write these jobs.
+These were agreed before the jobs were written, and every built job follows them. A new way of
+one of these jobs follows them too.
 
-- **Gatekeeper (firewall).** Generate one nftables file; validate it with `nft -c -f <file>`; load
-  it atomically with `nft -f <file>`. Use the `inet` family so IPv4 and IPv6 cannot diverge:
-  default-deny inbound on the uplink for **both**. Keep `ct state established,related accept`
-  first and an explicit allow for the admin's current source to the admin port. Keep the essential
-  ICMPv6 types and the DHCP/DHCPv6 client replies on the uplink open. Show foreign nft tables
-  (Docker, ufw). Every firewall step is high impact.
+- **Gatekeeper and the other firewall jobs.** One nftables table per job (`table inet
+  wick_<job>`, architecture A22). Generate the whole table as one file; validate it with
+  `nft -c -f <file>`; load it atomically with `nft -f <file>`. Use the `inet` family so IPv4 and
+  IPv6 cannot diverge: default-deny inbound on the uplink for **both**. Keep
+  `ct state established,related accept` first. Answer the admin doors only on loopback, the home
+  connections and the tunnels named for them, by input interface, whatever address is knocked on
+  (A40). Keep the ICMPv6 types RFC 4890 lists and the DHCP/DHCPv6 client replies on the uplink
+  open. Show foreign nft tables (NetworkManager's, Docker's, Tailscale's) and never change them.
+  Every firewall step is high impact. A table the kernel forgets at a restart is put back at
+  boot, before the network (`AtRestart::FirewallTable`, section 4).
 - **Address pool and IPv6.** DHCPv6 is **RFC 9915** (January 2026), which obsoletes RFC 8415. The
   pool must exclude the router, the network and broadcast addresses, and must never lend a fixed
   address to another device (dnsmasq skips reserved addresses, so a fixed address may sit inside
@@ -413,7 +564,9 @@ These are agreed; follow them when you write these jobs.
   return it through MCP; parse only the public fields. Key files are mode 0600. AllowedIPs must not
   overlap between peers. A full tunnel keeps the endpoint route outside the tunnel.
 - **Name lookup.** Never answer DNS on the uplink. Keep IPv4 and IPv6 DNS settings in step. The
-  local domain defaults to `home.arpa`.
+  local domain defaults to `home.arpa`. Writing local names is high impact (a wrong name
+  redirects the whole home), and a local name may never be one of the names wickd's own pages
+  answer to, which wickd publishes in `/run/wick/admin-names` at start (architecture A43).
 - **Blocklist.** Only ever answer "no such name" or the null address; ignore the IP column of
   hosts-format lists. Lists are fetched at runtime by the owner's choice over HTTPS, size-capped,
   strictly parsed, last-known-good kept. Never block the router's own needs (NTP, updates, list
@@ -425,9 +578,11 @@ These are agreed; follow them when you write these jobs.
   ports; detect double NAT (an RFC 1918 or 100.64.0.0/10 uplink address) and say forwarding cannot
   work.
 - **Traffic shaping.** Shape the uplink only, below the real line rate, with the right overhead.
-- **Health checks.** Probes leave through the interface under test; recovery actions are capped
-  and back off; never start a reboot loop because the upstream is down. The up/down rule is
-  `wick_core::health` (thresholds are parameters).
+- **Health checks.** Probes leave through the interface under test, each with one time limit for
+  the whole test (A52). The up/down rule is `wick_core::health` (thresholds are parameters), and
+  the results are written as a typed `Verdict` for other jobs to read. Recovery actions are not
+  built; when they are, they are capped and back off, and never start a reboot loop because the
+  upstream is down.
 - **Devices, usage.** Host names and vendor strings come from the network: escape them (the
   renderers do), strip control characters and cap length before they reach text or an agent
   (`devices::safe_name`). Per-device history is personal data.
@@ -437,22 +592,34 @@ These are agreed; follow them when you write these jobs.
 ## 12. The manual chapter
 
 `docs/manual/<job-id>.md`, embedded by `guide: include_str!(...)` and shown on the page under
-"Learn". Sections in this order:
+"Learn". It has two readers at once: a ten-year-old learning networking, and an expert who wants
+to check every claim. Plain short sentences; define a word before you use it. Sections in this
+order:
 
 1. `# <Title>` and a story a ten-year-old can follow.
-2. `## How it really works` — standard names; RFC numbers only where you are sure.
-3. `## The ways` — every way, its trade-off, what it needs, what it reads, what it cannot do.
+2. `## How it really works`: standard names; RFC numbers only where you are sure.
+3. `## The ways`: every way, its trade-off, what it needs, what it reads, what it cannot do.
 4. `## What this page shows`.
-5. `## Settings` — a `### <exact field label>` heading for **every** field, parameters included
-   (and `### Way` when the job has more than one way). Each field's `?` links to
-   `#guide-<slug of the label>`, so the heading text must match the label exactly.
-6. `## Exactly what Apply does on the board` — the exact commands, the undo, the impact, what
+5. `## Settings`: a `### <exact field label>` heading for **every** field, the job's parameters
+   and each way's own parameters included. Each field's `?` links to
+   `#guide-<slug of the label>`, so the heading text must match the label exactly (the registry
+   test `every_field_has_a_heading_in_its_guide_so_its_help_can_link_there` checks). Under a
+   number's heading, give its **unit, default and range** as the code declares them:
+   "Unit: devices. Default 32, range 1 to 2007." There is no `### Way` heading: the form has no
+   way choice (section 15.9).
+6. `## Exactly what Apply does on the board`: the exact commands, the undo, the impact, what
    people notice.
 7. `## Safety notes`.
+8. `## Sources`: the primary sources the chapter leans on (RFCs, the program's own manual or
+   source at a named version, the kernel's documentation), each with the section the claim comes
+   from: "RFC 4787, section 4.3 (REQ-5)", not only "RFC 4787". A number quoted from a document
+   (a timer, a limit) names its section where it is used too.
 
 Only the safe Markdown subset the renderer understands: `#` to `###` headings, paragraphs, `-` and
-`1.` lists (no nesting), fenced code, inline `code`, `**bold**`, `[links](https://...)` or relative
-links, simple pipe tables. No HTML.
+`1.` lists (an item may run over several lines, indented; a list may hold a list; a numbered list
+keeps counting), fenced code, inline `code`, `**bold**`, `[links](https://...)` or relative links,
+simple pipe tables. No HTML. The test `no_list_item_in_any_chapter_is_cut` (`server/src/html.rs`)
+renders every chapter and checks no list item is cut in two.
 
 ## 13. Tests
 
@@ -501,31 +668,64 @@ Or put files on the simulated board first, through the machine, with your way's 
 (`Machine::run(&board, &dnsmasq::WAY, &Command::write_file(...))`, as `server/src/lifecycle.rs`
 tests do). Hand-written answers are **synthetic**: say so in a comment.
 
-The registry tests (`packages/router/src/registry.rs`) check every built job for you:
-`every_built_job_has_its_guide_and_its_source_file` (guide longer than 200 bytes, `source` files
-exist, each way names its job), `every_field_has_a_heading_in_its_guide_so_its_help_can_link_there`,
-`every_forms_keys_are_unique_job_and_way_together` and
-`every_way_rates_every_change_it_declares_with_a_reason`. The server's
-`every_function_named_is_in_its_file` (`server/src/places.rs`) checks your job and way files have
-the functions the lifecycle view points at.
+Tests that check every built job for you, so a new job is held to them with no work of yours:
+
+- the registry's (`packages/router/src/registry.rs`):
+  `every_built_job_has_its_guide_and_its_source_file` (guide longer than 200 bytes, `source`
+  files exist, each way names its job),
+  `every_field_has_a_heading_in_its_guide_so_its_help_can_link_there`,
+  `every_forms_keys_are_unique_job_and_way_together`,
+  `every_way_rates_every_change_it_declares_with_a_reason`, and
+  `every_job_has_exactly_one_entry` (it also counts the jobs: change its 27 when you add one);
+- `on_the_recorded_board_at_most_one_way_of_each_job_says_it_runs` (`concept.rs`, section 8);
+- `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` and
+  `every_word_and_field_a_built_in_layout_names_is_a_real_field` (`layout.rs`);
+- `the_declaration_names_every_jobs_settings_file_and_never_wickd_json` (`jobs/backup/mod.rs`,
+  section 14);
+- `the_helpers_unit_lets_root_write_exactly_the_declared_folders` (`server/src/helper.rs`,
+  section 7.4);
+- `the_server_keeps_no_list_of_job_ids_of_its_own` (`server/src/boot.rs`, section 4);
+- `every_function_named_is_in_its_file` (`server/src/places.rs`): your job file and every way's
+  file have the functions the lifecycle view points at;
+- `each_fields_help_links_to_its_heading_in_the_guide` and `no_list_item_in_any_chapter_is_cut`
+  (`server/src/html.rs`, section 12);
+- `programs::private_values` (no private value left in a fixture, section 8.1).
 
 ## 14. Registering the job
 
 1. Add `pub mod <job_id>;` to `packages/router/src/jobs/mod.rs` (and a line in its header list).
-2. Move the job from `registry::PLANNED` to `registry::built()` in
-   `packages/router/src/registry.rs`.
-3. Programs and files: add them to your way's `reads` / `changes` (there is no global list). New
-   readers go in `programs/`; new recordings in the simulated machine's `RECORDED`.
-4. Layouts: every layout already lists all 27 job ids (`packages/router/layouts/*.json`); check
-   your id lands on the right menu items and add a `section` where the old menus point at one.
-   A layout that misses or invents a job is refused at start. Every `section` must be drawn on
-   your page as `Node::anchor("<section>")` at the card it means; a part you do not do yet gets
-   its anchor on a `Node::not_here(&[("<section>", "why")])` card. The test
-   `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` (`layout.rs`) checks it.
-5. If the job is new to `GLOSSARY.md`, add its row (plain word, expert term, one line).
+2. Add `<job_id>::concept()` to `registry::built()` in `packages/router/src/registry.rs`, where
+   the overview should list it, and change the count in `every_job_has_exactly_one_entry`.
+   (`registry::PLANNED` is empty today: all 27 jobs are built. A job named before it is written
+   goes there as `About::planned(...)`, and its line comes out when it is built.)
+3. Fill in `About::wickd` (section 4): `FromWickd::NOTHING` unless a restart wipes the job's
+   work, its page needs a card of wickd's facts, or wickd must do something after Keep.
+4. **Backups**: add the job's settings file, `Allow::File { path: "/etc/wick/<id>.json" }`, to
+   `READS` in `packages/router/src/jobs/backup/mod.rs`, in alphabetical order. The backup job
+   reads every settings file by its exact name, never `/etc/wick/*.json`, because that `*` would
+   also cover `wickd.json`, which holds the admin password's hash (architecture A51). The test
+   `the_declaration_names_every_jobs_settings_file_and_never_wickd_json` fails until the file is
+   there, and says so.
+5. Programs and files: add them to your way's `reads` / `changes` (there is no global list). New
+   readers go in `programs/`; new recordings in the simulated machine's `RECORDED`. A folder no
+   way wrote in before goes in the root helper's unit (section 7.4).
+6. Layouts: every layout must reach every job (`layout::check` refuses one that misses or
+   invents a job). Add your id to `tabs.json`, `sidebar.json` and `simple.json` in
+   `packages/router/layouts/`, on the menu items where DD-WRT and OpenWrt keep the same work
+   (`docs/parity.md` part 2 lists them), with a `section` where an old item means one part of
+   your page, and in an `also` list where an old page held your job with others (section 9.3).
+   Every `section` must be drawn on your page as `Node::anchor("<section>")` at the card it means;
+   a part you do not do yet gets its anchor on a `Node::not_here(&[("<section>", "why")])` card.
+   The test `every_section_a_layout_links_to_is_an_anchor_its_job_page_draws` (`layout.rs`)
+   checks it.
+7. Schedules: if the clock must never change your job while nobody watches (as for backup,
+   admin access and software), add it to `schedules::NOT_SCHEDULABLE` with the reason. (Moving
+   this fact into `About::wickd` is an open item.)
+8. If the job is new to `GLOSSARY.md`, add its row (plain word, expert term, one line).
 
 Nothing else: the pages, the JSON API, MCP (its `look` and `propose` tools take any built job's
-id), the lifecycle view and the overview find the job through `registry::built()`.
+id), the lifecycle view, the root helper and the overview find the job through
+`registry::built()`, and what it asks of wickd through `About::wickd`.
 
 ## 15. Questions the first writers hit, answered
 
@@ -549,7 +749,9 @@ meanwhile.
    same pairs to your job through the same lifecycle, and runs the plan only if it uses the
    approved commands at no higher impact (`server/src/schedule.rs`). So give your job a field the
    clock can set (a transient one, never stored, like the system job's `reboot`, works), and do
-   not add a timer inside a job. Four jobs can never be scheduled (`schedules::NOT_SCHEDULABLE`).
+   not add a timer inside a job. Four jobs can never be scheduled (`schedules::NOT_SCHEDULABLE`,
+   section 14 step 7). A schedule's approval binds the content of every file it writes (a hash,
+   architecture A49): if the file would differ, the line does not run and the owner is told.
    A plan must have the same shape every time it runs (the same commands; a written file counts
    by its path). When what to write is only known after a download, split it into two requests
    and two lines: the blocklist's `fetch_now` then `use_downloaded`.
@@ -557,13 +759,20 @@ meanwhile.
    `answer_limit_kib` parameter, and the undo record keeps old files (it may hold
    `RECORD_ANSWERS` = 4 full-size files; a step that would make it bigger fails before it runs).
    The plan page shows a written file whole. So write a small configuration that points at a big
-   list file the program reads itself (`addn-hosts=`, `conf-file=`), and produce the big file with
-   a declared program step, not as a `WriteFile` command.
+   list file the program reads itself (`addn-hosts=`, or a file in a folder dnsmasq re-reads by
+   itself, `hostsdir=`), and produce the big file with a declared program step, not as a
+   `WriteFile` command. Not `conf-file=` or `conf-dir=`: the root helper refuses a dnsmasq file
+   that reads more settings from elsewhere (section 7.4).
 5. **Two jobs touching one program or folder.** Each job writes its own file, named exactly in
    its allowance (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`, not `*.conf`, so one
-   job can never overwrite another's). A step builder two jobs need (the home network's
-   "bring the profile up, then restart its access points") belongs in `programs/<program>.rs`, not
-   in one job imported by another. Both jobs then run the same command, rated the same.
+   job can never overwrite another's). **Jobs never import jobs** (architecture A33). What one job
+   leaves on the machine for another (a file, a folder, a table name) is named once, in
+   `programs/<program>.rs` beside the program that reads it: the address pool's fixed-address
+   file is `programs::dnsmasq::FIXED_ADDRESSES`, which door forwarding and the home network read
+   too (`programs::dnsmasq::fixed_addresses`); door forwarding's table is `programs::nft::DOORS`,
+   which hosting reads. A step builder two jobs need (the home network's
+   "bring the profile up, then restart its access points", `programs::nmcli::bring_up_bridge`)
+   belongs there too. Both jobs then use the same path and run the same command, rated the same.
 6. **Reading another job's settings.** Not possible: a job sees only its own settings. Read the
    machine instead, with your own declared looks (the upstream resolver from `/etc/resolv.conf`,
    the router's name from `/etc/hostname`, as the address pool does).
@@ -572,10 +781,14 @@ meanwhile.
 8. **A secret for a remote service** (an API token): a secret never rides on a command line.
    Write it into a 0600 file with `Command::write_file(path, text).hiding(secret)` and pass the
    file's path (`curl -K <file>`); declare that path. `Command` has no stdin and no environment.
-9. **Switching ways.** Refused today: handover plans (stop one program, start the other) are not
-   written. The form shows a "Way" field (and the guide needs a `### Way` heading) when a job has
-   more than one way, but choosing another way is a problem that says so. The active way is the one
-   adopted at first start.
+9. **Switching ways.** Not offered (architecture A31; open item O6). One way does a job: the one
+   adopted at first start (section 2). There is no "Way" field on the form, and so no `### Way`
+   heading in the guide; the ways card lists every way with its trade-off and says that switching
+   is not written. A typed `way` that names another way (from an old form or an agent) is refused
+   with one sentence (`concept.rs` `NO_SWITCH`); a settings file that names another way is
+   refused when it is loaded while wickd runs; at start, if another way is the one running, the
+   page says so and nothing is planned until the file names the running way again. Switching
+   needs handover plans (stop one program, start the other), which are not written.
 10. **Nothing running at first start.** `adopt` is then called on the first available way with
     whatever it saw: return the defaults (or what little you saw), and let `Job::check` and
     `Way::check` ask for what is missing (the dnsmasq way asks for a range).
@@ -587,24 +800,50 @@ meanwhile.
     checker as the first command, then the live file.
 13. **Test answers that depend on settings or versions.** Section 13: a closure board, or files
     put on the simulated board through `Machine::run`.
-14. **The server side.** Nothing to change (section 14). Three jobs have a card of facts only
-    wickd knows (the owner's logins, the journal's chain, the schedules' approvals): the job
-    draws it with a `pub fn` from a plain struct, and `server/src/pages.rs` hands the facts in
-    (`wickds_own_card`). A job that must work in the background (the health checks) writes what
-    it found to a file under `/var/lib/wick/` through the machine, so other jobs read it with a
-    look of their own (architecture A23).
+14. **The server side.** Nothing to change (section 14). Four jobs have a card of facts only
+    wickd knows (admin access: the owner's logins; system: the journal's chain; schedules: the
+    timetable's approvals; backup: the download links and the file upload). Each says so in its
+    declaration (`About::wickd.card`, section 4); the job draws the card with a `pub fn` from a
+    plain struct, and `server/src/pages.rs` hands the facts in (`wickds_own_card`). A job that must
+    work in the background (the health checks) writes what it found to a file under
+    `/var/lib/wick/` through the machine, so other jobs read it with a look of their own
+    (architecture A23).
 
 ## 16. Checklist before you say it is done
 
+One script runs every gate, in order, the same on a laptop and in CI
+(`.github/workflows/check.yml`, architecture A48):
+
 ```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --release -p wickd --target aarch64-unknown-linux-musl   # still pure Rust, still builds
+cargo fmt --all      # first, so the format gate has nothing to say
+scripts/check.sh
+```
+
+0. **The compiler**: `rustc` must be exactly the version the gates last passed with
+   (`RUST_VERSION` in the script, 1.100.0; `rust-toolchain.toml` says why). Another version
+   stops here, saying how to get the right one.
+1. **Formatting**: `cargo fmt --all --check`.
+2. **Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (the workspace also forbids
+   `unsafe` code and denies `unwrap` and `expect`).
+3. **Tests**: `cargo test --workspace --locked`.
+4. **The board binary**: `cargo build --release --locked -p wickd --target
+   aarch64-unknown-linux-musl` (still pure Rust, still builds), then its size against the budget
+   (`BOARD_BINARY_MOST`, 7,000,000 bytes) and a check that no simulated-machine fixture is inside
+   it. A job that pushes the binary over the budget is a decision: say why, with the size, and
+   raise the budget in the same commit, or make the job smaller.
+5. **Supply chain**: `cargo deny check` and `cargo audit`, when they are installed; the script
+   says "NOT CHECKED" plainly when they are not (CI installs and requires them).
+
+Exit code 0 means every gate that ran passed. Then run the program with the simulated machine:
+
+```sh
 cargo run -p wickd -- --machine simulated --dev --listen 127.0.0.1:8199
 ```
 
-Then open `http://127.0.0.1:8199/c/<job-id>` and read the page as a stranger would: the ways and
-their trade-offs, the facts, "Read from:", the form with its `?` help, the declaration, what was
-read, the guide. Propose a change and read the plan: every command, every undo, the impact, the
-notice. Look at `/lifecycle`: your job and way files appear in it.
+Open `http://127.0.0.1:8199/c/<job-id>` and read the page as a stranger would: the "now" card
+first, the ways and their trade-offs, the facts, "Read from:", the form with its `?` help, the
+declaration, what was read, the guide. Propose a change and read the plan: every command, every
+undo, the impact, the notice, and "What changes". Pick each layout in the header and follow its
+menu items that lead to your job, including any old page that holds it with others. Look at
+`/lifecycle`: your job's file appears in it, with the file of the way in use now (the page shows
+the active way only; `every_function_named_is_in_its_file` checks every way's file).
