@@ -337,8 +337,11 @@ inside the home network. Expert note: dynamic range end.
 
 In seconds. 0 means the program's own default (one hour for both ways). One
 hour (3600) suits most homes. Any other value must lie between the two
-parameters below. Unit: seconds. Default 0, range 0 to 31,536,000 (one
-year). Expert note: lease time.
+parameters below, "Shortest lease allowed" and "Longest lease allowed", and
+the field says so: its largest is the longest lease allowed now. Unit:
+seconds. Default 0, range 0, or 120 to 604,800 (one week) at the parameters'
+first-start values; the longest can be raised to 31,536,000 (one year).
+Expert note: lease time.
 
 ### Fixed addresses
 

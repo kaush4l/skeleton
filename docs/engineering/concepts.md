@@ -526,7 +526,7 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `first` | First address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Leave both empty for the program's own range. |
 | `last` | Last address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Must not be lower than the first, and must leave out the router's own address. |
-| `lease_seconds` | How long an address is lent | number, from 0 to 31536000 seconds | `0` | as default | basic | job | 0 means the program's own default. One hour (3600) suits most homes. |
+| `lease_seconds` | How long an address is lent | number, from 0 to 604800 seconds | `0` | as default | basic | job | 0 means the program's own default; any other time is from 120 to 604800 seconds (the two lease limits under Advanced details). One hour (3600) suits most homes. |
 | `fixed` | Fixed addresses | list, up to 256 lines | (empty) | as default | basic | job | One device per line: its hardware (MAC) address, the address it should always get, and a name if you like. |
 | `options` | DHCP options | list, up to 32 lines | (empty) | as default | advanced | job | What the pool tells devices besides their address, one per line: the network's bridge, the option and its value, like br-wick ntp 10.77.0.5. Options: router, dns, domain, ntp, tftp-server, boot (file, server name, server address). Leave empty and the router names itself. |
 | `shortest_lease_seconds` | Shortest lease allowed | number, from 120 to 86400 seconds | `120` | as default | advanced | job | The shortest time this page accepts for lending an address. Very short leases make devices ask again and again. |

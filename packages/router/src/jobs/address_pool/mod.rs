@@ -264,8 +264,12 @@ impl Job for AddressPool {
                 "lease_seconds",
                 "How long an address is lent",
                 "lease time",
-                "0 means the program's own default. One hour (3600) suits most homes.",
-                FieldKind::Number { min: 0, max: LONGEST_LEASE.max, unit: "seconds".into() },
+                &format!(
+                    "0 means the program's own default; any other time is from {} to {} seconds (the two lease limits under Advanced details). One hour (3600) suits most homes.",
+                    s.tuning.get(&SHORTEST_LEASE),
+                    s.tuning.get(&LONGEST_LEASE)
+                ),
+                FieldKind::Number { min: 0, max: s.tuning.get(&LONGEST_LEASE), unit: "seconds".into() },
                 s.lease_seconds.to_string(),
             ),
             Field::new(
@@ -715,6 +719,23 @@ mod tests {
         assert!(says(&check_settings(&s, &seen())).contains("from 120 to 604800 seconds"));
         let s = Settings { lease_seconds: 3600, ..with_range("", "") };
         assert!(check_settings(&s, &seen()).is_empty());
+    }
+
+    /// BB-17 (A171): the lease field states the range the job takes: its
+    /// largest is the longest lease allowed now, which is taken, and one
+    /// more is refused; its help says what lies between 0 and the shortest.
+    #[test]
+    fn the_lease_field_states_the_longest_lease_the_job_takes() {
+        let s = with_range("", "");
+        let fields = AddressPool.fields(&s);
+        let Some(lease) = fields.iter().find(|f| f.key == "lease_seconds") else { panic!("no lease field") };
+        let FieldKind::Number { min, max, .. } = &lease.kind else { panic!("not a number") };
+        let longest = s.tuning.get(&LONGEST_LEASE);
+        assert_eq!((*min, *max), (0, longest));
+        assert!(lease.help.contains(&format!("from {} to {longest}", s.tuning.get(&SHORTEST_LEASE))), "{}", lease.help);
+        let at = |seconds: i64| Settings { lease_seconds: u32::try_from(seconds).unwrap_or(0), ..with_range("", "") };
+        assert!(check_settings(&at(*max), &seen()).is_empty());
+        assert!(!check_settings(&at(*max + 1), &seen()).is_empty());
     }
 
     #[test]
