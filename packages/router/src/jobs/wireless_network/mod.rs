@@ -512,6 +512,10 @@ pub struct Seen {
     /// The country whose rules the radio follows now (`iw reg get`): its
     /// own when it keeps one, else the kernel's. `None` when not read.
     pub regulatory: Option<Regulatory>,
+    /// The radio's hardware, as the board facts read it from the same
+    /// `iw phy` and `iw dev` (whether it can serve, how many access points,
+    /// its antennas); `None` when not read.
+    pub hardware: Option<crate::board::Radio>,
 }
 
 /// What a radio in access-point mode is sending.
@@ -596,6 +600,14 @@ pub fn see_country(seen: &mut Seen, answers: &wick_core::Answers) {
         Some(radio) => iw::country_of(&list, &radio.phy).cloned(),
         None => list.into_iter().find(|r| r.phy.is_none()),
     };
+}
+
+/// The radio's hardware facts for [`Seen::hardware`], from the board facts
+/// (`board::radios`), which read the `iw phy` and `iw dev` both ways ask
+/// already. Call it after [`Seen::radio`] is filled.
+pub fn see_hardware(seen: &mut Seen, answers: &wick_core::Answers) {
+    let Some(phy) = seen.radio.as_ref().map(|r| r.phy.clone()) else { return };
+    seen.hardware = crate::board::radios::read(answers).ok().and_then(|radios| radios.into_iter().find(|r| r.phy == phy));
 }
 
 /// A new country is a change of its own: the radio's list says what the
@@ -1395,6 +1407,12 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
             format!("This radio ({}) does not list two access points at once among its interface combinations (iw phy), so it cannot send a second network name.", radio.phy),
         ));
     }
+    if !radio.modes.iter().any(|mode| mode == "AP") {
+        problems.push(Problem::about(
+            "on",
+            format!("This radio ({}) cannot be an access point: iw phy lists no \"AP\" among the kinds of interface it can be.", radio.phy),
+        ));
+    }
     let wpa3_asked = matches!(s.security, Security::Wpa2Wpa3 | Security::Wpa3)
         || (s.guest.on && matches!(s.guest.security, GuestSecurity::Wpa2Wpa3 | GuestSecurity::Wpa3));
     if wpa3_asked && radio.sae() == crate::programs::iw::Sae::No {
@@ -1555,6 +1573,29 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     ])
 }
 
+/// What the radio can do, from the board facts (K-6): whether it can be an
+/// access point, how many at once, and its antennas.
+fn hardware_table(seen: &Seen) -> Node<Action> {
+    let Some(radio) = &seen.hardware else {
+        return Node::muted("What the radio can do (access point, how many, antennas) could not be read (iw phy).");
+    };
+    let not_said = "not said by its driver".to_string();
+    let antennas = match (radio.antennas, radio.antennas_in_use) {
+        (Some(has), Some(uses)) => format!("{has} (uses {uses})"),
+        (Some(has), None) => has.to_string(),
+        _ => not_said.clone(),
+    };
+    facts_table(&[
+        ("Can be an access point", "AP in supported interface modes", yes_no(radio.can_serve)),
+        (
+            "Access points at once",
+            "#{ AP } in valid interface combinations",
+            radio.most_access_points.map_or(not_said, |n| format!("at most {n}")),
+        ),
+        ("Antennas", "available (configured) antenna masks", antennas),
+    ])
+}
+
 /// Whether WPA3's handshake can run on the radio, in words.
 fn sae_words(sae: crate::programs::iw::Sae) -> &'static str {
     use crate::programs::iw::Sae;
@@ -1609,6 +1650,7 @@ fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
         ("Band and channel", "hw_mode / channel", format!("{} GHz, channel {}, {} MHz", band_label(s.band), s.channel, s.width)),
         ("Transmit power", "txpower", s.most_power_dbm.map_or("as the radio decides".into(), |dbm| format!("at most {dbm} dBm"))),
     ]));
+    card.push(hardware_table(seen));
     if is_radar(seen.radio.as_ref(), s.band, s.channel, s.width) {
         let wait = radar_wait_seconds(seen.radio.as_ref(), s.band, s.channel, s.width);
         card.push(Node::row(vec![

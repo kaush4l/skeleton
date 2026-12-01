@@ -298,7 +298,12 @@ password safely from here.
   person's own login**: with Enterprise security, the RADIUS server, the
   second server, accounting and whether the secret is set; otherwise a
   line saying it is off. **The radio**: the country (and whose rules the
-  radio follows), band, channel and width, and the transmit power choice.
+  radio follows), band, channel and width, the transmit power choice, and
+  what the radio can do, from the board facts (the same `iw phy`): whether
+  it can be an access point, how many at once, and its antennas (how many
+  its driver says it has, and uses; some drivers, such as the Raspberry
+  Pi's brcmfmac, say nothing). A radio that cannot be an access point
+  ("AP" missing from its interface modes) is refused before any plan.
   A radar channel gets a warning badge with its wait; a 2.4 GHz channel
   other than 1, 6 or 11 gets one naming the channels it overlaps; a
   country the radio does not follow gets one saying why. Below, "Moving

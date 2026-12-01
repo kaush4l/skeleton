@@ -86,8 +86,8 @@ use wick_core::{
 
 use super::{
     air_looks, channel_check_step, check_alone, check_country_change, interface, is_radar, mobility_domain, notice, radio_rules, see_air,
-    see_country, Band, Country, Guest, GuestSecurity, OnAir, Radius, RadiusSecret, Security, Seen, Settings, Ssid, WirelessNetwork,
-    BLOCKS_80, WIDTHS_MHZ,
+    see_country, see_hardware, Band, Country, Guest, GuestSecurity, OnAir, Radius, RadiusSecret, Security, Seen, Settings, Ssid,
+    WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
 };
 use crate::net::{is_interface_name, parse_mac};
 use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_BRIDGE, GUEST_SUFFIX};
@@ -347,6 +347,7 @@ impl Way<WirelessNetwork> for Hostapd {
         };
         seen.radio = radio_rules(settings, &seen, answers.text(&iw::devices()), answers.text(&iw::radios()));
         see_country(&mut seen, answers);
+        see_hardware(&mut seen, answers);
         let mine = radios.iter().find(|r| r.interface == interface);
         seen.power_mbm = mine.and_then(|r| r.power_mbm);
         facts.radio_address = mine.and_then(|r| r.address.as_deref()).and_then(parse_mac);
@@ -1249,6 +1250,27 @@ mod tests {
         assert!(propose(&concept, &[("name", "Wick home")]).is_ready(), "not known is not a refusal");
         let page = concept.page().labels().join("\n");
         assert!(page.contains("WPA3 (SAE) on this radio: not known"), "{page}");
+    }
+
+    #[test]
+    fn the_page_shows_what_the_radio_can_do_and_a_radio_that_cannot_serve_is_refused() {
+        let page = adopted().page().labels().join("\n");
+        for expected in [
+            "Can be an access point\nAP in supported interface modes\nyes",
+            "Access points at once\n#{ AP } in valid interface combinations\nat most 16",
+            "Antennas\navailable (configured) antenna masks\n1 (uses 1)",
+        ] {
+            assert!(page.contains(expected), "{expected} in {page}");
+        }
+        // The board's phy0 with "AP" taken out of its interface modes:
+        // a radio made only to join other networks (synthetic).
+        let client_only = radar_ready_radio().replace("\t\t * managed\n\t\t * AP\n\tBand 1:", "\t\t * managed\n\tBand 1:");
+        let proposal = propose(&adopted_with(&[(iw::radios(), client_only)]), &[("name", "Wick home")]);
+        assert!(
+            proposal.problems().iter().any(|p| p.setting.as_deref() == Some("on") && p.says.contains("cannot be an access point")),
+            "{:?}",
+            proposal.problems()
+        );
     }
 
     /// "On this page" names each part once (UI-13, WCAG 2.4.6).

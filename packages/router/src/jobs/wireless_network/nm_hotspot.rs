@@ -34,8 +34,8 @@ use std::collections::BTreeMap;
 use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{
-    air_looks, channel_check_step, check_alone, interface, notice, radio_rules, see_air, see_country, Band, OnAir, Security, Seen,
-    Settings, Ssid, WirelessNetwork, WIDTHS_MHZ,
+    air_looks, channel_check_step, check_alone, interface, notice, radio_rules, see_air, see_country, see_hardware, Band, OnAir, Security,
+    Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ,
 };
 use crate::programs::{iw, nmcli};
 
@@ -190,6 +190,7 @@ impl Way<WirelessNetwork> for NmHotspot {
         let Some(interface) = interface(settings, &seen) else { return (seen, None) };
         seen.radio = radio_rules(settings, &seen, answers.text(&iw::devices()), answers.text(&iw::radios()));
         see_country(&mut seen, answers);
+        see_hardware(&mut seen, answers);
         seen.on_air = radios.iter().find(|r| r.interface == interface && r.is_access_point()).map(|r| OnAir {
             interface: r.interface.clone(),
             name: r.ssid.clone(),
