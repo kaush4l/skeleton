@@ -112,11 +112,19 @@ rules (`docs/standard.md` A-05).
   some of them (Linux resets some per-connection values when forwarding
   changes) is to be verified on the board.
 - **Door forwarding.** Forwarded doors are DNAT rules in another table
-  (`wick_doors`). The gatekeeper accepts `ct status dnat` in forward, so those
-  knocks pass; so do ports Docker publishes with its own DNAT. Nothing else
-  new from the uplink passes, except IPv6 pings to home devices when pings
-  are answered (rate-limited; RFC 4890 §4.3.1 says transit echo requests must
-  not be dropped).
+  (`wick_doors`). The gatekeeper accepts `ct status dnat` in forward only
+  from the uplink to home, guest and your own zones
+  (`iifname <uplink> oifname <those> ct status dnat accept`), so those
+  knocks pass, while another program's address rewriting (ports Docker
+  publishes, a tunnel's) does not open a way in from the uplink or between
+  zones (round-3 judging WB3-09). Nothing else new from the uplink passes,
+  except IPv6 pings to home devices when pings are answered (rate-limited;
+  RFC 4890 §4.3.1 says transit echo requests must not be dropped) and IPsec
+  to home devices' IPv6 addresses unless you turn it off (below).
+- **REC-3 in full.** Besides loopback, IPv4-mapped, unique local and
+  multicast addresses, IPv6 sources from the uplink in `::/96`,
+  `2001:db8::/32` (documentation), `2001:10::/28` (ORCHID) and `fec0::/10`
+  (site-local) are dropped too (round-3 judging NW3-13).
 - **Other tables.** Every base chain on a hook runs. An `accept` in one table
   does not stop a `drop` in another: a packet must get past all of them.
   NetworkManager's shared mode, Docker and Tailscale keep tables of their own
@@ -143,7 +151,10 @@ door), so no typed word can become a rule of its own:
   `mangle` (-150, before the routing decision), sets a road mark 1 to 7 in
   the bits `0x07000000` (`meta mark set meta mark & 0xf8ffffff | 0x02000000`
   for road 2), leaving every other bit (Tailscale's `0x00ff0000`) alone.
-  Traffic for the router's own networks is never marked. On the Road rules
+  Traffic for the router's own networks is never marked; with Tailscale
+  inside, that is the whole tailnet (`100.64.0.0/10`,
+  `fd7a:115c:a1e0::/48`), not only the router's own address in it (round-3
+  judging NW3-18). On the Road rules
   page, `mark road 2` picks the road map (architecture O17). `only wg0` adds
   a kill switch in `forward`, before replies:
   `meta mark & 0x07000000 == 0x02000000 oifname != "wg0" drop`.
@@ -383,8 +394,9 @@ may go on to the uplink only. Expert: zone guest (A-06).
 
 Docker's networks: `docker0` and its `br-` bridges. Containers may reach the
 internet and each other, never the router or the home. Docker's own tables
-decide the rest; doors Docker publishes pass as `ct status dnat`. The first
-start puts here the connections Docker's tables name.
+decide the rest; doors Docker publishes do not pass from the uplink (open a
+door with door forwarding instead). The first start puts here the
+connections Docker's tables name.
 
 ### Doors open to the internet
 
@@ -399,6 +411,16 @@ are refused. Expert: input accept on the uplink zone.
 On: the router answers echo requests (ping) on the uplink, rate-limited. It
 helps tell whether the line works and costs nothing. Expert: ICMP and ICMPv6
 echo-request accept.
+
+### Let IPsec reach home devices over IPv6
+
+On (the default): a home device with its own IPv6 address can take an IPsec
+VPN connection from outside: ESP and AH, and the key exchange (IKE, UDP 500
+and 4500), pass from the uplink to the home zone over IPv6, as RFC 6092 asks
+of a home router (REC-21 to REC-24; OpenWrt ships the same rules). Off: only
+the doors you open pass. IPv4 needs a forwarded door, as always. Expert:
+`iifname <uplink> oifname <home> meta l4proto { esp, ah } meta nfproto ipv6
+accept`, and `udp dport { 500, 4500 }`.
 
 ### Tunnel devices may reach home devices
 
@@ -516,9 +538,11 @@ At most 64.
 ### Lists to turn away
 
 Names of address lists, separated by spaces: their addresses are dropped
-through the uplink both ways. A list that holds one of the router's own
-networks, or the address of someone talking to an admin door now, is
-refused.
+through the uplink both ways, for devices passing through and for the
+router itself (an `output` chain, policy accept, that drops only what goes
+to these lists; round-3 judging NW3-19). A list that holds one of the
+router's own networks, or the address of someone talking to an admin door
+now, is refused.
 
 ### Log what is turned away
 

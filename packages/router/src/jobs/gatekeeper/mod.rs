@@ -240,6 +240,11 @@ pub struct Settings {
     /// Doors on the router itself opened to the internet.
     pub open_doors: Vec<OpenDoor>,
     pub answer_pings: bool,
+    /// Let IPsec (ESP, AH, IKE) from the internet reach home devices' IPv6
+    /// addresses, as RFC 6092 asks of a home router by default (REC-21 to
+    /// REC-24). On unless the owner turns it off.
+    #[serde(default = "ipsec_by_default")]
+    pub ipsec_to_home: bool,
     pub tunnel_to_home: bool,
     pub tunnel_to_uplink: bool,
     /// What the router does with a knock from the uplink it does not let in.
@@ -271,6 +276,12 @@ pub struct Settings {
     /// A request, not a setting: download the lists again in this plan.
     #[serde(skip)]
     pub fetch_lists: bool,
+}
+
+/// RFC 6092 REC-21 to REC-24: a home router lets IPsec through to its
+/// IPv6 devices unless told not to.
+fn ipsec_by_default() -> bool {
+    true
 }
 
 /// A door on the router opened to the internet: `tcp 443`.
@@ -613,6 +624,14 @@ impl Job for Gatekeeper {
                 on_off(s.answer_pings),
             ),
             Field::new(
+                "ipsec_to_home",
+                "Let IPsec reach home devices over IPv6",
+                "accept ESP, AH and IKE (UDP 500, 4500) from the uplink to home IPv6 addresses (RFC 6092 REC-21 to REC-24)",
+                "On: a home device with its own IPv6 address can take a VPN (IPsec) connection from outside, as RFC 6092 asks of a home router. Off: only the doors you open below get through.",
+                FieldKind::Toggle,
+                on_off(s.ipsec_to_home),
+            ),
+            Field::new(
                 "tunnel_to_home",
                 "Tunnel devices may reach home devices",
                 "forward tunnel -> home",
@@ -718,7 +737,13 @@ impl Job for Gatekeeper {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        for (key, slot) in [("on", &mut s.on), ("answer_pings", &mut s.answer_pings), ("tunnel_to_home", &mut s.tunnel_to_home)] {
+        let switches = [
+            ("on", &mut s.on),
+            ("answer_pings", &mut s.answer_pings),
+            ("ipsec_to_home", &mut s.ipsec_to_home),
+            ("tunnel_to_home", &mut s.tunnel_to_home),
+        ];
+        for (key, slot) in switches {
             if let Some(value) = changes.get(key) {
                 *slot = value == "on";
             }
@@ -994,6 +1019,7 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
         containers,
         open_doors: Vec::new(),
         answer_pings: true,
+        ipsec_to_home: true,
         tunnel_to_home: false,
         tunnel_to_uplink: false,
         knocks: Knock::Reject,
