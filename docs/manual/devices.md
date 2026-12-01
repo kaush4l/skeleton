@@ -14,7 +14,11 @@ and speaker on the home network, and for each one it tells you a few things.
   network they join, so they are harder to follow from place to place. The
   page marks those as **private**.
 
-This page only looks. It changes nothing on the router.
+This page only looks. It changes nothing on the router. Beside each device
+are two buttons that take you to another page with the device already
+written in: **Pause** (Access rules: keep it off the internet) and **Fixed
+address** (Address pool: always give it the same address). There you read
+the line, check the plan and apply it, like any change.
 
 ## How it really works
 
@@ -58,8 +62,10 @@ may be missing until it talks again.
 
 ## What this page shows
 
-A table, **Connected devices (n)**, with these columns (plain name, then the
-expert name):
+A table, **Devices (n connected now, m more with an address still lent)**,
+with these columns (plain name, then the expert name). A device that is not
+seen now but still holds a lent address is listed, and counted apart, so
+the first number is only the devices really there.
 
 | Column | Expert name | What it holds |
 |---|---|---|
@@ -69,6 +75,16 @@ expert name):
 | signal | RSSI | strong, ok or weak, beside the number in dBm |
 | hardware address | MAC address | With a **private** badge when made up |
 | address lent until | lease expiry (UTC) | When the lease runs out |
+| on other pages | actions | **Pause** and, when it has an IPv4 address, **Fixed address** |
+
+**Pause** opens Access rules with one line added to "Devices off the
+internet": `<name> <MAC address> always`. **Fixed address** opens the
+Address pool with one line added to "Fixed addresses": `<MAC address>
+<address> <name>`. The name is the device's own name in lower case, with
+letters, digits and `-` only (at most 32 characters), or `device-` and the
+last six digits of its hardware address when it gave no usable name.
+Nothing changes until you press "Check and show the plan" there and apply
+it: one job never changes another job's settings.
 
 Below the table: what a private address means, how many neighbours on other
 networks were left out, where the facts came from, and anything that could
