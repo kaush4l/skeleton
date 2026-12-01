@@ -80,7 +80,9 @@ the list of your SSH keys, and whether a password still opens it.
   example from `tailscale cert`). Otherwise, at its first start with TLS,
   it makes a P-256 key from the operating system's random source and a
   self-signed certificate for the listen addresses and `hostnames`, kept in
-  `/var/lib/wick/tls/` (`key.pem` readable by wickd's user only). A browser
+  `/var/lib/wick/tls/` (`key.pem` readable by wickd's user only), valid
+  for ten years from that day and for a web server only (not a CA: a
+  copied key cannot sign other certificates). A browser
   warns about a self-signed certificate the first time: compare the
   SHA-256 fingerprint it shows with the one wickd prints at start and
   writes in the journal. Over TLS the Origin must be `https://`, and every

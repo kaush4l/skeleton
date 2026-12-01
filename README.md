@@ -267,7 +267,8 @@ the default; `"on"` and `"off"` also work). It uses the owner's certificate when
 `tls_certificate` and `tls_key` name PEM files (for example from `tailscale cert`);
 otherwise, at its first start, it makes a P-256 key and a self-signed certificate for
 the listen addresses and `hostnames`, in `/var/lib/wick/tls/` (`key.pem` owner-only),
-and uses them from then on. The browser
+and uses them from then on. The certificate is valid for ten years from that day, for a
+web server only (not a CA). Remove both files to have a new one made. The browser
 warns about a self-signed certificate the first time: compare the SHA-256 fingerprint it
 shows with the one wickd prints at start (and writes in the journal). Over TLS the
 session cookie is `__Host-wick_session` (`Secure`), the Origin must be `https://`, and
