@@ -811,3 +811,56 @@ fn an_unknown_layout_or_theme_is_refused_with_a_word() {
     assert_eq!(answers[2].0, 303, "an empty layout keeps the one chosen");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// RUN-12: while clients that never read hold nearly every place, an
+/// answer they leave untaken is cut at the shorter limit, not the send
+/// limit, so a reading client is answered while their answers are still
+/// within `answer_send_seconds`: what it waits is counted in cuts, not in
+/// the send limit's 30 s.
+#[test]
+fn a_reading_client_is_answered_while_clients_that_never_read_hold_nearly_every_place() {
+    let mut steady = Steady::new(&wick_core::Tuning::default());
+    steady.answer_send = Duration::from_secs(60);
+    steady.answer_send_crowded = Duration::from_secs(1);
+    let crowd = 8;
+    steady.crowded_at = crowd - 2;
+    let (wick, folder) = wick_with("web-crowded", steady);
+    let running = start(&wick, WebLimits { most_connections: crowd, ..limits() }, 64);
+    let target = target(running.address, &wick);
+    let mut never_reading = load::never_read(&target, "/test/big?kib=256", crowd, 64);
+    assert_eq!(never_reading.len(), crowd);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut reading = connect(running.address);
+    let _ = reading.set_read_timeout(Some(Duration::from_secs(20)));
+    assert_eq!(ask(&mut reading, &target, "/login"), Some(303), "the reading client is answered");
+    let cut = wick.steady.not_taken();
+    assert!(cut >= 1, "by cutting never-taken answers, not by waiting for them");
+    assert!(cut <= u64::try_from(crowd).unwrap_or(0));
+    drop(never_reading.drain(..));
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// RUN-12: while answers not taken hold more than `answers_held_most_mib`,
+/// a new page is refused 503 before it is made, so the bytes held stay
+/// within the limit and one answer more.
+#[test]
+fn while_answers_not_taken_hold_too_much_no_new_page_is_made() {
+    let mut steady = Steady::new(&wick_core::Tuning::default());
+    steady.held_most = 1024 * 1024;
+    let (wick, folder) = wick_with("web-held", steady);
+    let running = start(&wick, limits(), 64);
+    let target = target(running.address, &wick);
+    let never_reading = load::never_read(&target, "/test/big?kib=2048", 4, 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let held = wick.steady.held_bytes();
+    assert!(held > 1024 * 1024, "the never-taken answers are counted: {held}");
+    let mut asking = connect(running.address);
+    assert_eq!(ask(&mut asking, &target, "/c/system"), Some(503), "no new page while they hold too much");
+    assert!(wick.steady.held_bytes() <= held, "and none was made");
+    drop(never_reading);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(wick.steady.held_bytes(), 0, "a closed connection's answer is let go");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}

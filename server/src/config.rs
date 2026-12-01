@@ -321,6 +321,30 @@ pub const ANSWER_SEND: Parameter = Parameter {
     max: 600,
 };
 
+/// How long an answer may wait to be taken while wickd is nearly full
+/// (RUN-12), read by the web layer (`steady.rs`).
+pub const ANSWER_SEND_CROWDED: Parameter = Parameter {
+    key: "answer_send_crowded_seconds",
+    label: "Longest time to send one answer when nearly full",
+    help: "While all but Connections kept for newcomers of Most connections at once are open, an answer its client has not taken this long after it was ready has its connection closed, so clients that never read cannot keep a reading one waiting for Longest time to send one answer.",
+    unit: "seconds",
+    default: 2,
+    min: 1,
+    max: 30,
+};
+
+/// The most bytes of answers ready and not yet taken by their clients
+/// (RUN-12), read by the web layer (`steady.rs`).
+pub const ANSWERS_HELD_MOST: Parameter = Parameter {
+    key: "answers_held_most_mib",
+    label: "Most answers waiting to be taken",
+    help: "While answers that their clients have not taken yet hold more than this, a new request for a page, the API or MCP is answered 503 (try again in a moment) before its page is made, so clients that never read cannot fill wickd's memory.",
+    unit: "MiB",
+    default: 32,
+    min: 4,
+    max: 512,
+};
+
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
 /// The web server's own hard ceilings (actix-http: 96 header lines, a
@@ -441,6 +465,8 @@ pub const PARAMETERS: &[Parameter] = &[
     ANSWER_TIMES_KEPT,
     AUTO_CHECK_SPACING,
     ANSWER_SEND,
+    ANSWER_SEND_CROWDED,
+    ANSWERS_HELD_MOST,
 ];
 
 /// Where a tuning value is set, as a page tells the owner: the key under
