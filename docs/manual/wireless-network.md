@@ -347,6 +347,11 @@ password safely from here.
   logged-in owner's page only, which is sent with `Cache-Control:
   no-store`. With Enterprise security there is no code (each person logs
   in), nor while the Wi-Fi is off or wickd does not know the password.
+  With WPA3 only, the code also says `R:1` (the WPA3 specification's
+  "transition disable" for WPA3-Personal, the same bit hostapd sends as
+  `transition_disable=0x01`): a phone joins with WPA3 and never falls back
+  to WPA2 for this name. WPA2 + WPA3 and WPA2 say nothing more, so a phone
+  may still use WPA2 there.
 - **Not here**, with the reason: a list of devices that may join (a MAC
   address is easy to copy); one-button pairing (WPS: its eight-digit PIN is
   checked in two halves, so about 11,000 guesses find it, US-CERT
@@ -982,6 +987,9 @@ a minute while the radio listens.
   `WIFI:T:WPA;S:...;P:...;H:true;;` text and its backslash escapes):
   https://github.com/zxing/zxing/wiki/Barcode-Contents; ISO/IEC 18004 (QR
   code).
+- Wi-Fi Alliance, WPA3 Specification v3.1 and later, the Wi-Fi URI
+  section (`R:`, the transition disable bitmap in hex: 1 WPA3-Personal, 2
+  SAE-PK, 4 WPA3-Enterprise, 8 Enhanced Open).
 - Linux `include/uapi/linux/nl80211.h` (`NL80211_FEATURE_SAE`,
   `NL80211_EXT_FEATURE_SAE_OFFLOAD_AP`) and iw's `info.c`, which prints
   them as "Device supports SAE with AUTHENTICATE command" and

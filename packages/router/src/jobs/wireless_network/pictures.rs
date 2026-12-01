@@ -51,6 +51,11 @@ pub const GUEST_JOIN_CODE: &str = "wifi-guest-join-code";
 /// The job's settings file in wickd's settings folder.
 const SETTINGS_FILE: &str = "wireless-network.json";
 
+/// The join code's transition disable field for WPA3-Personal only: bit
+/// 0x01 of the WPA3 specification's bitmap, written in hex (2 is SAE-PK, 4
+/// WPA3-Enterprise, 8 Enhanced Open; none of them is offered by this job).
+const TRANSITION_DISABLE_WPA3_PERSONAL: &str = "R:1;";
+
 /// The smallest the join code is drawn, in pixels: big enough for a phone
 /// held at arm's length.
 const CODE_PIXELS: u32 = 256;
@@ -102,7 +107,7 @@ pub fn join_text(s: &Settings) -> Option<String> {
     if s.security == Security::Enterprise || s.password.is_empty() || !s.on {
         return None;
     }
-    Some(wifi_text(&s.name, Some(&s.password), s.hidden))
+    Some(wifi_text(&s.name, Some((&s.password, s.security)), s.hidden))
 }
 
 /// What the guest network's join code says, when the guest network is on.
@@ -112,18 +117,25 @@ pub fn guest_join_text(s: &Settings) -> Option<String> {
         return None;
     }
     match g.security {
-        GuestSecurity::Open => Some(wifi_text(&g.name, None, false)),
-        _ if g.password.is_empty() => None,
-        _ => Some(wifi_text(&g.name, Some(&g.password), false)),
+        _ if g.password.is_empty() && g.security != GuestSecurity::Open => None,
+        security => Some(wifi_text(&g.name, security.as_security().map(|it| (&g.password, it)), false)),
     }
 }
 
 /// `WIFI:T:WPA;S:<name>;P:<password>;;`. `T:WPA` covers WPA2 and WPA3:
-/// the network itself says which it offers. An open network is
-/// `T:nopass` with no password.
-fn wifi_text(name: &Ssid, password: Option<&Passphrase>, hidden: bool) -> String {
+/// the network itself says which it offers. WPA3 only adds `R:1` (NET-29):
+/// the WPA3 specification's Wi-Fi URI carries the transition disable
+/// bitmap there, and its first bit (1) is WPA3-Personal, the one hostapd is told
+/// (`transition_disable=0x01`), so a phone joins with SAE and never falls
+/// back to WPA2 for this name. WPA2 + WPA3 says nothing: a phone told
+/// `R:1` would refuse the WPA2 the network also offers. An open network
+/// is `T:nopass` with no password.
+fn wifi_text(name: &Ssid, password: Option<(&Passphrase, Security)>, hidden: bool) -> String {
     let mut text = match password {
-        Some(password) => format!("WIFI:T:WPA;S:{};P:{};", escaped(name.as_str()), escaped(password.expose())),
+        Some((password, security)) => {
+            let only_wpa3 = if security == Security::Wpa3 { TRANSITION_DISABLE_WPA3_PERSONAL } else { "" };
+            format!("WIFI:T:WPA;{only_wpa3}S:{};P:{};", escaped(name.as_str()), escaped(password.expose()))
+        }
         None => format!("WIFI:T:nopass;S:{};", escaped(name.as_str())),
     };
     if hidden {
@@ -164,6 +176,7 @@ fn code_svg(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::wireless_network::Guest;
     use crate::simulated::Simulated;
 
     fn home() -> Settings {
@@ -185,6 +198,29 @@ mod tests {
         assert_eq!(join_text(&Settings { password: Passphrase::default(), ..home() }), None);
         let svg = code_svg(&join_text(&home()).unwrap_or_default()).unwrap_or_default();
         assert!(svg.starts_with("<svg") && !svg.contains("style=") && !svg.contains("<script"));
+    }
+
+    /// The WPA3 specification's Wi-Fi URI (section 7) gives `R:` the
+    /// transition disable bitmap in hex: 1 WPA3-Personal only, 2 SAE-PK, 4
+    /// WPA3-Enterprise, 8 Enhanced Open. Only WPA3 only says `R:1`, the
+    /// same bit hostapd is told (`transition_disable=0x01`); WPA2 + WPA3
+    /// must not, or a phone would refuse the WPA2 the network also offers.
+    #[test]
+    fn only_a_wpa3_only_join_code_says_transition_disable() {
+        let code = |security| join_text(&Settings { security, ..home() });
+        assert_eq!(code(Security::Wpa2).as_deref(), Some("WIFI:T:WPA;S:Wick;P:correct horse\\;battery;;"));
+        assert_eq!(code(Security::Wpa2Wpa3).as_deref(), Some("WIFI:T:WPA;S:Wick;P:correct horse\\;battery;;"));
+        assert_eq!(code(Security::Wpa3).as_deref(), Some("WIFI:T:WPA;R:1;S:Wick;P:correct horse\\;battery;;"));
+        assert_eq!(code(Security::Enterprise), None);
+        let mut s = home();
+        s.guest.on = true;
+        s.guest.name = Ssid::parse("Guests").unwrap_or_default();
+        s.guest.password = Passphrase::parse("guests only").unwrap_or_default();
+        let guest = |security| guest_join_text(&Settings { guest: Guest { security, ..s.guest.clone() }, ..s.clone() });
+        assert_eq!(guest(GuestSecurity::Wpa3).as_deref(), Some("WIFI:T:WPA;R:1;S:Guests;P:guests only;;"));
+        assert_eq!(guest(GuestSecurity::Wpa2Wpa3).as_deref(), Some("WIFI:T:WPA;S:Guests;P:guests only;;"));
+        assert_eq!(guest(GuestSecurity::Wpa2).as_deref(), Some("WIFI:T:WPA;S:Guests;P:guests only;;"));
+        assert_eq!(guest(GuestSecurity::Open).as_deref(), Some("WIFI:T:nopass;S:Guests;;"), "open, not Enhanced Open: no R:8");
     }
 
     #[test]
