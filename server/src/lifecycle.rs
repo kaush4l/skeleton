@@ -793,7 +793,9 @@ impl Lifecycle {
         } else {
             format!("{} proposed a change to {id}: {} problem(s), nothing can run", by.says(), proposal.problems().len())
         };
-        let _ = self.journal.note(&plan_id, &note);
+        // A proposal changes nothing: talk, so a flood of them cannot push
+        // the oldest journal file (and its changes) out early (RUN-1).
+        let _ = self.journal.note_as(wick_router::journal::Kind::Talk, &plan_id, &note);
         let approvals = if self.after_keep(id) == AfterKeep::StoreTimetableApprovals && proposal.is_ready() {
             // Each line's job is looked at first, so its plan is worked out
             // against what the machine does now.
@@ -2448,5 +2450,36 @@ mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows.first().map(|r| (r.before.as_str(), r.after.as_str())), Some(("(hidden)", "changed (hidden)")));
         assert!(!format!("{rows:?}").contains(password), "the value never shows");
+    }
+
+    /// RUN-1 (the lifecycle's line): a proposal changes nothing, so it is
+    /// written as talk. A flood of proposals into a full journal then stops
+    /// at its limit instead of pushing the oldest file, and the change
+    /// lines in it, out early.
+    #[test]
+    fn many_proposals_leave_every_change_line_in_the_journal() {
+        let folder = folder("proposal-talk");
+        let path = folder.join("journal.log");
+        let journal = Journal::in_file(path, 4096, 1).keeping_files_for(30);
+        let layouts = wick_router::layout::built_in(&registry::all_ids()).unwrap_or_default();
+        let pending = Pending::in_file(folder.join("state/pending-apply.json"), LIMIT);
+        let started =
+            Lifecycle::start(Box::new(Simulated::new()), folder.join("settings"), journal.clone(), pending, layouts, rules(Mode::Apply));
+        let Ok(life) = started else { panic!("start failed") };
+        let mut t = Test { life, folder };
+        while t.life.adopt_one() {}
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(matches!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })));
+        assert!(t.life.keep(Actor::Owner, secs(3)).is_ok());
+        let changes = |j: &Journal| -> Vec<String> {
+            let everything: String = j.files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+            everything.lines().filter(|l| l.contains(&plan) && !l.contains("proposed")).map(str::to_string).collect()
+        };
+        let before = changes(&journal);
+        assert!(before.iter().any(|l| l.contains("kept by")), "{before:?}");
+        for n in 0..400u64 {
+            let _ = t.life.propose("wireless-network", &typed(&[("channel", "40")]), AGENT, secs(4 + n));
+        }
+        assert_eq!(changes(&journal), before, "every change line is still in the journal");
     }
 }
