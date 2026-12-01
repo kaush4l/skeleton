@@ -139,8 +139,9 @@ pub struct Step {
     /// The way whose declaration this step runs and is undone under, when
     /// it is not the plan's own way: in a handover plan, the old way's stop
     /// steps run as the old way (`Proposal::handover`). `None`: the plan's
-    /// way. Set only by core; a way cannot set it.
-    pub(crate) way: Option<WayAbout>,
+    /// way. Set only by core; a way cannot set it. Boxed, so the many
+    /// steps that never name a way stay small.
+    pub(crate) way: Option<Box<WayAbout>>,
 }
 
 impl Step {
@@ -157,7 +158,7 @@ impl Step {
     /// old way's steps in a handover). The applier runs and undoes the
     /// step with this way's declaration.
     pub fn way(&self) -> Option<&WayAbout> {
-        self.way.as_ref()
+        self.way.as_deref()
     }
 
     /// Add a command this step runs.

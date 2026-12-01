@@ -707,7 +707,7 @@ impl Proposal {
     pub fn handover(old: WayAbout, new: WayAbout, settings: String, stop: Vec<Step>, start: Plan) -> Proposal {
         let (mut stopping, mut refused) = rated(&old, stop);
         for step in &mut stopping {
-            step.way = Some(old);
+            step.way = Some(Box::new(old));
             step.says = format!("Old way ({}): {}", old.title, step.says);
         }
         let (mut starting, more) = rated(&new, start.steps);

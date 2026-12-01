@@ -410,7 +410,13 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
         W::HANDOVER
     }
 
+    // The handover methods below start with `if !W::HANDOVER`: for a way
+    // that takes no part, the compiler drops the rest (it is a constant), so
+    // the many ways that never hand over cost no code for it.
     fn look_beside(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers {
+        if !W::HANDOVER {
+            return Answers::new();
+        }
         let (answers, seen) = self.look(settings, answer);
         self.beside = Some(seen);
         answers
@@ -421,14 +427,23 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     }
 
     fn fields_beside(&self) -> Vec<Field> {
+        if !W::HANDOVER {
+            return Vec::new();
+        }
         self.adopted_beside().map(|own| self.fields_for(&own)).unwrap_or_default()
     }
 
     fn stop(&self, settings: &J::Settings, seen: &J::Seen) -> Vec<Step> {
+        if !W::HANDOVER {
+            return Vec::new();
+        }
         self.way.stop(settings, &self.own, seen, &self.facts)
     }
 
     fn take_over(&self, old: &J::Settings, new: &J::Settings, changes: &Changes) -> Result<(Option<Value>, Plan), Vec<Problem>> {
+        if !W::HANDOVER {
+            return Err(vec![Problem::general(NO_SWITCH)]);
+        }
         let (Some(seen), Some(own)) = (self.beside.as_ref(), self.adopted_beside()) else {
             return Err(vec![Problem::general(NOT_LOOKED_BESIDE)]);
         };
@@ -488,6 +503,44 @@ const NO_SWITCH: &str = "Moving this job to another way needs a handover plan (t
 /// The label of the way choice on the form (and its guide heading, `### Way`).
 const WAY_LABEL: &str = "Way";
 
+// What follows names no job's types, so it is built once for every job.
+
+/// The way choice: `options` are the active way and every way it may hand
+/// the job to; the value is the active way.
+fn way_choice_field(options: Vec<Choice>, active: &str) -> Field {
+    let field = Field::new(
+        WAY_KEY,
+        WAY_LABEL,
+        "the program that does this job; another one takes over through a handover plan",
+        "Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back.",
+        FieldKind::Choice { options },
+        active,
+    );
+    field.advanced()
+}
+
+/// The typed pairs a way taking the job over reads: the old way's own
+/// fields come with the whole form, mean nothing to the new way, and are
+/// left out.
+fn typed_for_the_new_way(typed: &[(String, String)], old_fields: Vec<Field>, new_fields: &[Field]) -> Vec<(String, String)> {
+    let old_only: Vec<String> = old_fields.into_iter().map(|f| f.key).filter(|key| !new_fields.iter().any(|f| &f.key == key)).collect();
+    typed.iter().filter(|(key, _)| !old_only.contains(key)).cloned().collect()
+}
+
+/// The page's first sentence when the settings file names the way `named`
+/// but `running` is the one doing job `id`; `offered`: the two hand over.
+fn runs_elsewhere(named: &str, running: &str, id: &str, offered: bool) -> String {
+    if offered {
+        format!(
+            "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. Nothing else is planned until they agree: choose \"{running}\" under Way (Advanced details) to hand the job to it in one plan, or put \"way\": \"{running}\" back in {id}.json and start wickd again."
+        )
+    } else {
+        format!(
+            "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. These two ways do not hand over (no plan takes one off and puts the other on), so nothing is planned here: put \"way\": \"{running}\" back in {id}.json and start wickd again."
+        )
+    }
+}
+
 impl<J: Job> Holding<J> {
     fn available(&self, index: usize) -> bool {
         self.missing.get(index).is_some_and(Vec::is_empty)
@@ -537,15 +590,7 @@ impl<J: Job> Holding<J> {
             let about = w.about();
             Choice::new(about.id, about.title)
         });
-        let field = Field::new(
-            WAY_KEY,
-            WAY_LABEL,
-            "the program that does this job; another one takes over through a handover plan",
-            "Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back.",
-            FieldKind::Choice { options: options.collect() },
-            self.id_of(self.active),
-        );
-        Some(field.advanced())
+        Some(way_choice_field(options.collect(), self.id_of(self.active)))
     }
 
     /// The way the typed pairs choose to hand the job to: `None` when they
@@ -576,46 +621,6 @@ impl<J: Job> Holding<J> {
                 answers.insert(look.clone(), reply.clone());
             }
         }
-    }
-
-    /// Hand the job from the active way to the way at `index`: the job's
-    /// changes and checks as for any plan (with what the new way saw), the
-    /// new way's own settings adopted from the machine and changed by the
-    /// owner, then one plan: the old way's stop steps, the new way's start.
-    /// Always high impact: the way choice is an advanced setting.
-    fn propose_handover(&self, index: usize, typed: &[(String, String)]) -> Proposal {
-        let (Some(old), Some(new)) = (self.active_way(), self.ways.get(index)) else {
-            return Proposal::refused(Problem::general(NO_SWITCH));
-        };
-        let Some(seen) = new.seen_beside() else { return Proposal::refused(Problem::general(NOT_LOOKED_BESIDE)) };
-        let mut fields = self.job.fields(&self.settings);
-        fields.extend(self.way_choice());
-        let new_fields = new.fields_beside();
-        // The old way's own fields come with the whole form; they mean
-        // nothing to the new way, so they are left out.
-        let old_only: Vec<String> =
-            old.fields().into_iter().map(|f| f.key).filter(|key| !new_fields.iter().any(|f| &f.key == key)).collect();
-        fields.extend(new_fields);
-        let typed: Vec<(String, String)> = typed.iter().filter(|(key, _)| !old_only.contains(key)).cloned().collect();
-        let changes = match Changes::check(&typed, &fields) {
-            Ok(changes) => changes,
-            Err(problems) => return Proposal::new(String::new(), problems, Plan::empty()),
-        };
-        let mut wanted = self.settings.clone();
-        let mut problems = self.job.take(&mut wanted, &changes);
-        problems.extend(self.job.check(&wanted, seen));
-        let (own, start) = match new.take_over(&self.settings, &wanted, &changes) {
-            Ok(done) if problems.is_empty() => done,
-            Ok(_) => return Proposal::new(String::new(), problems, Plan::empty()),
-            Err(more) => {
-                problems.extend(more);
-                return Proposal::new(String::new(), problems, Plan::empty());
-            }
-        };
-        let stop = old.stop(&self.settings, &self.seen);
-        let (from, to) = (old.about(), new.about());
-        let advanced = self.advanced_changes(&fields, &changes);
-        Proposal::handover(from, to, self.file_text(to.id, &wanted, own), stop, start).changing_advanced(advanced)
     }
 
     /// The first look after loading: if the active way is not the one
@@ -664,16 +669,9 @@ impl<J: Job> Held for Holding<J> {
     fn way_note(&self) -> Option<String> {
         let named = self.id_of(self.active);
         if let Standing::RunsElsewhere(running) = &self.standing {
-            let id = self.job.about().id;
             let index = self.ways.iter().position(|w| w.about().id == *running);
-            if index.is_some_and(|i| self.handover_targets().contains(&i)) {
-                return Some(format!(
-                    "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. Nothing else is planned until they agree: choose \"{running}\" under Way (Advanced details) to hand the job to it in one plan, or put \"way\": \"{running}\" back in {id}.json and start wickd again."
-                ));
-            }
-            return Some(format!(
-                "The settings file names the way \"{named}\", but \"{running}\" is the one doing this job on the machine. These two ways do not hand over (no plan takes one off and puts the other on), so nothing is planned here: put \"way\": \"{running}\" back in {id}.json and start wickd again."
-            ));
+            let offered = index.is_some_and(|i| self.handover_targets().contains(&i));
+            return Some(runs_elsewhere(named, running, self.job.about().id, offered));
         }
         if let Standing::Crowded(running) = &self.standing {
             return Some(format!(
@@ -735,6 +733,13 @@ impl<J: Job> Held for Holding<J> {
         fields
     }
 
+    /// One flow for every plan, so it is written (and built) once per job:
+    /// the active way plans, or, when the typed pairs choose another way,
+    /// that way takes the job over (see the file header): the job's changes
+    /// and checks with what the new way saw, the new way's own settings
+    /// adopted from its look and changed by the owner, then one plan, the
+    /// old way's stop steps and the new way's start. A handover is always
+    /// high impact: the way choice is an advanced field.
     fn propose(&self, typed: &[(String, String)]) -> Proposal {
         let Some(way) = self.active_way() else {
             let says =
@@ -747,25 +752,42 @@ impl<J: Job> Held for Holding<J> {
         };
         if let (Standing::RunsElsewhere(running), Some(note)) = (&self.standing, self.way_note()) {
             // Only a handover to the way that runs puts this right here.
-            return match chosen.filter(|&i| self.id_of(i) == *running) {
-                Some(index) => self.propose_handover(index, typed),
-                None => Proposal::refused(Problem::general(note)),
-            };
+            if !chosen.is_some_and(|i| self.id_of(i) == *running) {
+                return Proposal::refused(Problem::general(note));
+            }
         }
-        if let Some(index) = chosen {
-            return self.propose_handover(index, typed);
-        }
-        let typed: Vec<(String, String)> = typed.iter().filter(|(key, _)| key != WAY_KEY).cloned().collect();
-        let about = way.about();
-        let fields = self.fields();
+        let taking_over = chosen.and_then(|i| self.ways.get(i)).map(|w| w.as_ref());
+        let seen = match taking_over.map(|new| new.seen_beside()) {
+            None => &self.seen,
+            Some(Some(seen)) => seen,
+            Some(None) => return Proposal::refused(Problem::general(NOT_LOOKED_BESIDE)),
+        };
+        let mut fields = self.job.fields(&self.settings);
+        fields.extend(self.way_choice());
+        let typed = match taking_over {
+            Some(new) => {
+                let new_fields = new.fields_beside();
+                let typed = typed_for_the_new_way(typed, way.fields(), &new_fields);
+                fields.extend(new_fields);
+                typed
+            }
+            None => {
+                fields.extend(way.fields());
+                typed.iter().filter(|(key, _)| key != WAY_KEY).cloned().collect()
+            }
+        };
         let changes = match Changes::check(&typed, &fields) {
             Ok(changes) => changes,
             Err(problems) => return Proposal::new(String::new(), problems, Plan::empty()),
         };
         let mut wanted = self.settings.clone();
         let mut problems = self.job.take(&mut wanted, &changes);
-        problems.extend(self.job.check(&wanted, &self.seen));
-        let (own, plan) = match way.propose(&self.settings, &wanted, &self.seen, &changes) {
+        problems.extend(self.job.check(&wanted, seen));
+        let planned = match taking_over {
+            Some(new) => new.take_over(&self.settings, &wanted, &changes),
+            None => way.propose(&self.settings, &wanted, &self.seen, &changes),
+        };
+        let (own, plan) = match planned {
             Ok(done) if problems.is_empty() => done,
             Ok(_) => return Proposal::new(String::new(), problems, Plan::empty()),
             Err(more) => {
@@ -774,7 +796,13 @@ impl<J: Job> Held for Holding<J> {
             }
         };
         let advanced = self.advanced_changes(&fields, &changes);
-        Proposal::from_way(about, self.file_text(about.id, &wanted, own), plan).changing_advanced(advanced)
+        let about = taking_over.unwrap_or(way).about();
+        let text = self.file_text(about.id, &wanted, own);
+        let proposal = match taking_over {
+            Some(_) => Proposal::handover(way.about(), about, text, way.stop(&self.settings, &self.seen), plan),
+            None => Proposal::from_way(about, text, plan),
+        };
+        proposal.changing_advanced(advanced)
     }
 
     fn adopt(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) {
