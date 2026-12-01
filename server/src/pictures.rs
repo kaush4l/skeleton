@@ -326,7 +326,7 @@ fn monitors_and_jobs(wick: &Wick, mut html: String) -> String {
     // is drawn after the monitor's lock is let go: a slow answer must not
     // hold up the health tick or another page (K-41).
     drawn.extend(jobs.into_iter().filter_map(|job| {
-        let svg = wick_router::registry::picture(&job, wick.machine.as_ref(), &wick.settings)?;
+        let svg = crate::lifecycle::draw_picture(&wick.life, &job, wick.now(), wick.machine.as_ref())?;
         Some((job, svg))
     }));
     for (name, svg) in drawn {

@@ -16,8 +16,11 @@
 //!   answer are all made from that tree, and none of them ever holds it.
 //!   Only the owner's HTML page does, which only a logged-in owner gets.
 //!
-//! Both are made from the job's settings file and what the radio reports
-//! now, read here with the way's own declaration, outside the lifecycle.
+//! Both are made from the job's settings (the text of its file, as the
+//! lifecycle holds it) and what the radio reports, asked through `ask`:
+//! wickd answers from what the machine said lately (P-24, ARCH-17), so a
+//! page and its pictures run `iw` once between them. This file reads no
+//! file and never names the machine (K-55).
 //!
 //! Expert terms: Wi-Fi network config QR code, the `WIFI:` URI
 //! (`WIFI:T:WPA;S:<ssid>;P:<password>;H:true;;`, with `\`, `;`, `,`, `"`
@@ -25,14 +28,12 @@
 //! it), ISO/IEC 18004 at error correction level M, drawn as SVG by the
 //! `qrcode` crate (no script, no `style` attribute).
 
-use std::path::Path;
-
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use wick_core::{Answers, Look, WayAbout};
 
 use super::{air_looks, channel_map, GuestSecurity, Security, Settings, Ssid};
-use crate::machine::Machine;
+use crate::concept::Ask;
 use crate::programs::iw;
 use crate::programs::wpa::Passphrase;
 
@@ -48,22 +49,25 @@ pub const JOIN_CODE: &str = "wifi-join-code";
 /// The guest network's join code's mark.
 pub const GUEST_JOIN_CODE: &str = "wifi-guest-join-code";
 
-/// The job's settings file in wickd's settings folder.
-const SETTINGS_FILE: &str = "wireless-network.json";
+/// The join code's transition disable field for WPA3-Personal only: bit
+/// 0x01 of the WPA3 specification's bitmap, written in hex (2 is SAE-PK, 4
+/// WPA3-Enterprise, 8 Enhanced Open; none of them is offered by this job).
+const TRANSITION_DISABLE_WPA3_PERSONAL: &str = "R:1;";
 
 /// The smallest the join code is drawn, in pixels: big enough for a phone
 /// held at arm's length.
 const CODE_PIXELS: u32 = 256;
 
 /// The picture for a mark, as an `<svg>` element, or `None` when there is
-/// nothing to draw (no settings file yet, no radio, no password, a network
-/// joined by a personal login): the mark then stays empty.
-pub fn draw(name: &str, machine: &dyn Machine, settings_folder: &Path) -> Option<String> {
-    let file = std::fs::read_to_string(settings_folder.join(SETTINGS_FILE)).ok()?;
+/// nothing to draw (no radio, no password, a network joined by a personal
+/// login): the mark then stays empty. `settings` is the text of the job's
+/// settings file; `way` the way doing the job, which every question is
+/// asked as.
+pub fn draw(name: &str, settings: &str, way: &WayAbout, ask: &mut Ask) -> Option<String> {
     match name {
-        CHANNEL_MAP => channel_map_from(&file, machine),
-        JOIN_CODE => code_svg(&join_text(&settings_of(&file)?)?),
-        GUEST_JOIN_CODE => code_svg(&guest_join_text(&settings_of(&file)?)?),
+        CHANNEL_MAP => channel_map_from(settings, way, ask),
+        JOIN_CODE => code_svg(&join_text(&settings_of(settings)?)?),
+        GUEST_JOIN_CODE => code_svg(&guest_join_text(&settings_of(settings)?)?),
         _ => None,
     }
 }
@@ -74,15 +78,9 @@ fn settings_of(file: &str) -> Option<Settings> {
     serde_json::from_value(value.get("settings")?.clone()).ok()
 }
 
-/// The channel map, from the settings file and the radio's answers now,
-/// asked with the declaration of the way the file names (both ways
-/// declare these reads).
-fn channel_map_from(file: &str, machine: &dyn Machine) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(file).ok()?;
-    let way: &WayAbout = match value.get("way").and_then(serde_json::Value::as_str) {
-        Some(id) if id == super::nm_hotspot::WAY.id => &super::nm_hotspot::WAY,
-        _ => &super::hostapd::WAY,
-    };
+/// The channel map, from the settings and the radio's answers, asked as
+/// the way doing the job (both ways declare these reads).
+fn channel_map_from(file: &str, way: &WayAbout, ask: &mut Ask) -> Option<String> {
     let interface = settings_of(file)?.interface;
     if !crate::net::is_interface_name(&interface) {
         return None;
@@ -90,8 +88,8 @@ fn channel_map_from(file: &str, machine: &dyn Machine) -> Option<String> {
     let mut answers = Answers::new();
     let looks: Vec<Look> = [iw::devices(), iw::radios()].into_iter().chain(air_looks(&interface)).collect();
     for look in looks {
-        let answer = machine.look(way, &look);
-        answers.insert(look, answer);
+        let answer = ask(way, &look);
+        answers.insert_shared(look, answer);
     }
     channel_map::from_look(file, &answers).map(|(picture, _, _)| picture)
 }
@@ -102,7 +100,7 @@ pub fn join_text(s: &Settings) -> Option<String> {
     if s.security == Security::Enterprise || s.password.is_empty() || !s.on {
         return None;
     }
-    Some(wifi_text(&s.name, Some(&s.password), s.hidden))
+    Some(wifi_text(&s.name, Some((&s.password, s.security)), s.hidden))
 }
 
 /// What the guest network's join code says, when the guest network is on.
@@ -112,18 +110,25 @@ pub fn guest_join_text(s: &Settings) -> Option<String> {
         return None;
     }
     match g.security {
-        GuestSecurity::Open => Some(wifi_text(&g.name, None, false)),
-        _ if g.password.is_empty() => None,
-        _ => Some(wifi_text(&g.name, Some(&g.password), false)),
+        _ if g.password.is_empty() && g.security != GuestSecurity::Open => None,
+        security => Some(wifi_text(&g.name, security.as_security().map(|it| (&g.password, it)), false)),
     }
 }
 
 /// `WIFI:T:WPA;S:<name>;P:<password>;;`. `T:WPA` covers WPA2 and WPA3:
-/// the network itself says which it offers. An open network is
-/// `T:nopass` with no password.
-fn wifi_text(name: &Ssid, password: Option<&Passphrase>, hidden: bool) -> String {
+/// the network itself says which it offers. WPA3 only adds `R:1` (NET-29):
+/// the WPA3 specification's Wi-Fi URI carries the transition disable
+/// bitmap there, and its first bit (1) is WPA3-Personal, the one hostapd is told
+/// (`transition_disable=0x01`), so a phone joins with SAE and never falls
+/// back to WPA2 for this name. WPA2 + WPA3 says nothing: a phone told
+/// `R:1` would refuse the WPA2 the network also offers. An open network
+/// is `T:nopass` with no password.
+fn wifi_text(name: &Ssid, password: Option<(&Passphrase, Security)>, hidden: bool) -> String {
     let mut text = match password {
-        Some(password) => format!("WIFI:T:WPA;S:{};P:{};", escaped(name.as_str()), escaped(password.expose())),
+        Some((password, security)) => {
+            let only_wpa3 = if security == Security::Wpa3 { TRANSITION_DISABLE_WPA3_PERSONAL } else { "" };
+            format!("WIFI:T:WPA;{only_wpa3}S:{};P:{};", escaped(name.as_str()), escaped(password.expose()))
+        }
         None => format!("WIFI:T:nopass;S:{};", escaped(name.as_str())),
     };
     if hidden {
@@ -164,6 +169,7 @@ fn code_svg(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::wireless_network::Guest;
     use crate::simulated::Simulated;
 
     fn home() -> Settings {
@@ -187,6 +193,29 @@ mod tests {
         assert!(svg.starts_with("<svg") && !svg.contains("style=") && !svg.contains("<script"));
     }
 
+    /// The WPA3 specification's Wi-Fi URI (section 7) gives `R:` the
+    /// transition disable bitmap in hex: 1 WPA3-Personal only, 2 SAE-PK, 4
+    /// WPA3-Enterprise, 8 Enhanced Open. Only WPA3 only says `R:1`, the
+    /// same bit hostapd is told (`transition_disable=0x01`); WPA2 + WPA3
+    /// must not, or a phone would refuse the WPA2 the network also offers.
+    #[test]
+    fn only_a_wpa3_only_join_code_says_transition_disable() {
+        let code = |security| join_text(&Settings { security, ..home() });
+        assert_eq!(code(Security::Wpa2).as_deref(), Some("WIFI:T:WPA;S:Wick;P:correct horse\\;battery;;"));
+        assert_eq!(code(Security::Wpa2Wpa3).as_deref(), Some("WIFI:T:WPA;S:Wick;P:correct horse\\;battery;;"));
+        assert_eq!(code(Security::Wpa3).as_deref(), Some("WIFI:T:WPA;R:1;S:Wick;P:correct horse\\;battery;;"));
+        assert_eq!(code(Security::Enterprise), None);
+        let mut s = home();
+        s.guest.on = true;
+        s.guest.name = Ssid::parse("Guests").unwrap_or_default();
+        s.guest.password = Passphrase::parse("guests only").unwrap_or_default();
+        let guest = |security| guest_join_text(&Settings { guest: Guest { security, ..s.guest.clone() }, ..s.clone() });
+        assert_eq!(guest(GuestSecurity::Wpa3).as_deref(), Some("WIFI:T:WPA;R:1;S:Guests;P:guests only;;"));
+        assert_eq!(guest(GuestSecurity::Wpa2Wpa3).as_deref(), Some("WIFI:T:WPA;S:Guests;P:guests only;;"));
+        assert_eq!(guest(GuestSecurity::Wpa2).as_deref(), Some("WIFI:T:WPA;S:Guests;P:guests only;;"));
+        assert_eq!(guest(GuestSecurity::Open).as_deref(), Some("WIFI:T:nopass;S:Guests;;"), "open, not Enhanced Open: no R:8");
+    }
+
     #[test]
     fn the_guest_code_is_drawn_only_while_the_guest_network_is_on() {
         let mut s = home();
@@ -198,18 +227,21 @@ mod tests {
     }
 
     #[test]
-    fn the_pictures_come_from_the_settings_file_and_the_radio_now() {
-        let folder = std::env::temp_dir().join(format!("wick-wifi-pictures-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    fn the_pictures_come_from_the_settings_and_the_answers_they_are_handed() {
         let board = Simulated::new();
-        assert_eq!(draw(CHANNEL_MAP, &board, &folder), None, "no settings file yet: nothing drawn");
+        let mut asked = Vec::new();
+        let mut ask = |way: &WayAbout, look: &Look| {
+            asked.push(look.shown());
+            std::sync::Arc::new(crate::machine::Machine::look(&board, way, look))
+        };
         let file = serde_json::json!({ "way": "hostapd", "settings": home() }).to_string();
-        std::fs::write(folder.join(SETTINGS_FILE), file).unwrap_or_else(|e| panic!("{e}"));
-        let map = draw(CHANNEL_MAP, &board, &folder).unwrap_or_default();
+        let way = super::super::hostapd::WAY;
+        assert_eq!(draw(CHANNEL_MAP, "not a settings file", &way, &mut ask), None, "no settings: nothing drawn");
+        let map = draw(CHANNEL_MAP, &file, &way, &mut ask).unwrap_or_default();
         assert!(map.contains("Channel map, 5 GHz") && map.contains("Hotel-Staff"), "{map}");
-        assert!(draw(JOIN_CODE, &board, &folder).is_some_and(|svg| svg.starts_with("<svg")));
-        assert_eq!(draw(GUEST_JOIN_CODE, &board, &folder), None, "the guest network is off");
-        assert_eq!(draw("wifi-other", &board, &folder), None);
-        std::fs::remove_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+        assert!(draw(JOIN_CODE, &file, &way, &mut ask).is_some_and(|svg| svg.starts_with("<svg")));
+        assert_eq!(draw(GUEST_JOIN_CODE, &file, &way, &mut ask), None, "the guest network is off");
+        assert_eq!(draw("wifi-other", &file, &way, &mut ask), None);
+        assert_eq!(asked.len(), 5, "the map asks its five questions through the asker, the codes none: {asked:?}");
     }
 }
