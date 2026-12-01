@@ -1491,9 +1491,9 @@ mod tests {
     fn a_token_that_is_not_shaped_like_one_is_refused_without_hashing() {
         let g = guard(false);
         let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", "Bearer short")]);
-        let started = Instant::now();
         assert_eq!(g.admit(&Method::POST, "/mcp", "", &h, None, HERE), Err(Refusal::Unauthorised("The MCP token is missing or wrong.")));
-        assert!(started.elapsed() < Duration::from_millis(5), "no Argon2 hash ran");
+        // Counted, not timed: a clock bound failed on a busy machine.
+        assert_eq!(g.token_hashes.load(Ordering::Relaxed), 0, "no Argon2 hash ran");
     }
 
     #[test]
