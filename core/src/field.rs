@@ -61,6 +61,13 @@ pub struct Field {
     /// The page this form is on has a guide chapter with a heading for
     /// this field ("More in the guide" links to it).
     pub in_guide: bool,
+    /// For a list: the name of each word of a line ("name", "hardware
+    /// address", "always or days", "time span"). Set, the list is drawn as
+    /// rows, one input per word and one row per line, with blank rows to
+    /// add and a remove box per row; the plain lines stay one click away.
+    /// The server joins the rows back into lines before the job sees them,
+    /// so the job still reads lines. Empty: one box of lines.
+    pub columns: Vec<String>,
 }
 
 /// Where a field sits on the page.
@@ -118,7 +125,16 @@ impl Field {
             beside: None,
             asks_current: false,
             in_guide: true,
+            columns: Vec::new(),
         }
+    }
+
+    /// Draw this list as rows, one input per word, named in order:
+    /// `.rows(&["name", "hardware address", "always or days", "time span"])`.
+    /// The last word takes the rest of a line.
+    pub fn rows(mut self, columns: &[&str]) -> Field {
+        self.columns = columns.iter().map(|c| c.to_string()).collect();
+        self
     }
 
     /// A secret that asks for the password already in use, not a new one.

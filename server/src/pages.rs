@@ -500,6 +500,8 @@ async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>
     let made = blocking(move || -> Result<Sent, String> {
         let now = shared.now();
         let mut life = shared.life();
+        let fields = life.concept(&id).map(|c| c.fields()).unwrap_or_default();
+        let typed = rows_to_lines(typed, &fields);
         let plan = life.propose(&id, &typed, Actor::Owner, now)?;
         let problems: Vec<Problem> = match life.plan(&plan) {
             Some(planned) if !planned.proposal.is_ready() => planned.proposal.problems().to_vec(),
@@ -518,6 +520,69 @@ async fn propose(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String>
         Some(Err(why)) => message(&wick, &req, "Not checked", &why, Status::Problem),
         None => message(&wick, &req, "Not checked", "wickd could not finish that request.", Status::Problem),
     }
+}
+
+/// One row of a list drawn as rows, as the browser sent it.
+#[derive(Default)]
+struct TypedRow {
+    /// Each word with its place in the line.
+    words: Vec<(usize, String)>,
+    /// The row's remove box was ticked.
+    removed: bool,
+}
+
+impl TypedRow {
+    /// The row as one line: its words in order, joined by spaces.
+    fn line(mut self) -> String {
+        self.words.sort_by_key(|(place, _)| *place);
+        self.words.into_iter().map(|(_, word)| word).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// Join a list drawn as rows (`<key>.<row>.<word>`, `<key>.<row>.remove`)
+/// back into its lines, as the job reads them: each row's words in order,
+/// joined by spaces; a removed or empty row is left out. The plain-lines
+/// box (`<key>`) wins when the owner changed it, so typing lines still
+/// works; otherwise the rows are the list.
+fn rows_to_lines(typed: Vec<(String, String)>, fields: &[Field]) -> Vec<(String, String)> {
+    let tidy = |text: &str| text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut lists: Vec<(String, std::collections::BTreeMap<usize, TypedRow>)> = Vec::new();
+    for (key, value) in typed {
+        let Some((list, row, word)) = row_part(&key, fields) else {
+            out.push((key, value));
+            continue;
+        };
+        if !lists.iter().any(|(name, _)| *name == list) {
+            lists.push((list.clone(), Default::default()));
+        }
+        let Some((_, rows)) = lists.iter_mut().find(|(name, _)| *name == list) else { continue };
+        let typed_row = rows.entry(row).or_default();
+        match word {
+            Some(place) => typed_row.words.push((place, value.trim().to_string())),
+            None => typed_row.removed = value == "on",
+        }
+    }
+    for (list, rows) in lists {
+        let lines: Vec<String> = rows.into_values().filter(|r| !r.removed).map(TypedRow::line).filter(|l| !l.is_empty()).collect();
+        let current = fields.iter().find(|f| f.key == list).map(|f| tidy(&f.value)).unwrap_or_default();
+        let plain_box = out.iter().rev().find(|(k, _)| *k == list).map(|(_, v)| tidy(v));
+        if plain_box.is_none_or(|text| text == current) {
+            out.retain(|(k, _)| *k != list);
+            out.push((list, lines.join("\n")));
+        }
+    }
+    out
+}
+
+/// `doors.2.1` -> (`doors`, row 2, word 1); `doors.2.remove` -> (`doors`,
+/// row 2, no word), for a field drawn as rows; anything else -> `None`.
+fn row_part(key: &str, fields: &[Field]) -> Option<(String, usize, Option<usize>)> {
+    fields.iter().filter(|f| !f.columns.is_empty()).find_map(|f| {
+        let (row, word) = key.strip_prefix(&f.key)?.strip_prefix('.')?.split_once('.')?;
+        let word = if word == "remove" { None } else { Some(word.parse().ok()?) };
+        Some((f.key.clone(), row.parse().ok()?, word))
+    })
 }
 
 /// A job's page after its form came back with problems: every field holds
@@ -1208,6 +1273,44 @@ mod tests {
         html::node(&page, "t", &mut html);
         assert!(html.contains("aria-describedby=\"f-doors-note f-doors-problem\"") && html.contains("aria-invalid=\"true\""));
         assert!(html.contains("Problems: nothing was planned"));
+    }
+
+    fn rows_field() -> Vec<Field> {
+        let lines = FieldKind::Lines { example: String::new(), max_lines: 9 };
+        vec![Field::new("rules", "Devices off", "", "", lines, "tv 02:00:00:00:00:01 always").rows(&["name", "hardware address", "when"])]
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn rows_are_joined_back_into_lines_and_a_removed_row_is_left_out() {
+        let typed = pairs(&[
+            ("csrf", "t"),
+            ("rules.0.0", "tv"),
+            ("rules.0.1", "02:00:00:00:00:01"),
+            ("rules.0.2", "always"),
+            ("rules.0.remove", "on"),
+            ("rules.1.0", "kid"),
+            ("rules.1.1", "02:00:00:00:00:02"),
+            ("rules.1.2", "sun-thu 21:00-07:00"),
+            ("rules.2.0", ""),
+            ("rules", "tv 02:00:00:00:00:01 always"),
+        ]);
+        let lines = rows_to_lines(typed, &rows_field());
+        assert_eq!(lines, pairs(&[("csrf", "t"), ("rules", "kid 02:00:00:00:00:02 sun-thu 21:00-07:00")]));
+    }
+
+    #[test]
+    fn lines_typed_in_the_plain_box_win_over_unchanged_rows() {
+        let typed = pairs(&[
+            ("rules.0.0", "tv"),
+            ("rules.0.1", "02:00:00:00:00:01"),
+            ("rules.0.2", "always"),
+            ("rules", "a 02:00:00:00:00:03 always"),
+        ]);
+        assert_eq!(rows_to_lines(typed, &rows_field()), pairs(&[("rules", "a 02:00:00:00:00:03 always")]));
     }
 
     #[test]

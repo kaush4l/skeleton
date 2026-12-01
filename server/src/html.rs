@@ -299,6 +299,13 @@ fn field(f: &Field, out: &mut String) {
                 "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\" id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
             ));
         }
+        FieldKind::Lines { max_lines, .. } if !f.columns.is_empty() => {
+            rows_editor(f, &id, *max_lines, out);
+            out.push_str(&format!(
+                "<details class=\"lines\"><summary>Type the lines instead</summary><textarea id=\"{id}\" name=\"{name}\" rows=\"5\" spellcheck=\"false\"{extra}>{}</textarea></details>",
+                escape(&f.value)
+            ));
+        }
         FieldKind::Lines { .. } => {
             out.push_str(&format!(
                 "<textarea id=\"{id}\" name=\"{name}\" rows=\"5\" spellcheck=\"false\"{extra}>{}</textarea>",
@@ -316,6 +323,54 @@ fn field(f: &Field, out: &mut String) {
         ));
     }
     out.push_str("</div>");
+}
+
+/// How many blank rows a list drawn as rows offers for new lines.
+pub const BLANK_ROWS: usize = 3;
+
+/// A list drawn as rows: one row per line, one text input per word
+/// (`<key>.<row>.<word>`), a remove box per row (`<key>.<row>.remove`), and
+/// blank rows to add new lines; no JavaScript. The server joins the rows
+/// back into lines (`pages::rows_to_lines`).
+fn rows_editor(f: &Field, id: &str, max_lines: usize, out: &mut String) {
+    let key = escape(&f.key);
+    let lines: Vec<&str> = f.value.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let blank = BLANK_ROWS.min(max_lines.saturating_sub(lines.len()));
+    out.push_str(&format!("<div class=\"table-wrap\"><table class=\"rows\" aria-label=\"{}\"><thead><tr>", escape(&f.label)));
+    for column in &f.columns {
+        out.push_str(&format!("<th scope=\"col\">{}</th>", escape(column)));
+    }
+    out.push_str("<th scope=\"col\">remove</th></tr></thead><tbody>");
+    for (row, line) in lines.iter().copied().chain(std::iter::repeat_n("", blank)).enumerate() {
+        let words = split_words(line, f.columns.len());
+        out.push_str("<tr>");
+        for (word, column) in f.columns.iter().enumerate() {
+            out.push_str(&format!(
+                "<td><input type=\"text\" name=\"{key}.{row}.{word}\" value=\"{}\" aria-label=\"{}, row {}\" aria-describedby=\"{id}-note\"></td>",
+                escape(words.get(word).map(String::as_str).unwrap_or("")),
+                escape(column),
+                row + 1
+            ));
+        }
+        let remove = if line.is_empty() {
+            String::new()
+        } else {
+            format!("<input type=\"checkbox\" name=\"{key}.{row}.remove\" value=\"on\" aria-label=\"Remove row {}\">", row + 1)
+        };
+        out.push_str(&format!("<td>{remove}</td></tr>"));
+    }
+    out.push_str("</tbody></table></div>");
+}
+
+/// A line's words for `columns` inputs: one each, the last taking the rest.
+fn split_words(line: &str, columns: usize) -> Vec<String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if columns == 0 || words.len() <= columns {
+        return words.into_iter().map(str::to_string).collect();
+    }
+    let mut cut: Vec<String> = words[..columns - 1].iter().map(|w| w.to_string()).collect();
+    cut.push(words[columns - 1..].join(" "));
+    cut
 }
 
 /// A small Markdown subset, safely: `#`-`###` headings (with anchors),
@@ -900,6 +955,7 @@ nav.menu li.current>a{font-weight:700;color:var(--text)}nav.menu ul.parts{margin
 .skip{position:absolute;left:-9999px;top:0}.skip:focus{left:8px;top:8px;z-index:9;background:var(--surface);padding:6px 10px}\
 .field small.beside{font-weight:normal}.field .problem{color:var(--problem);grid-column:1/-1}.field.has-problem input,.field.has-problem textarea,.field.has-problem select{border-color:var(--problem)}\
 aside.banners{display:grid;gap:var(--gap-md)}\
+.field .table-wrap,.field details.lines{grid-column:1/-1}table.rows input[type=text]{width:100%;min-width:6em}details.lines summary{cursor:pointer}\
 .tabbar,.subtabs{display:flex;flex-wrap:wrap;gap:4px 14px;padding:6px 0}.subtabs{border-top:1px solid var(--border)}\
 nav.sidebar details,nav.simple details{margin-bottom:8px}nav.sidebar li{padding:2px 0 2px 10px}\
 nav.simple{display:flex;flex-wrap:wrap;gap:var(--gap-md)}nav.simple li{display:inline-block;margin-right:10px}\
@@ -968,6 +1024,23 @@ mod tests {
         let out = draw(&Node::Form { on_submit: Action::Keep, fields, submit: "Go".into() });
         assert!(out.contains("href=\"#guide-network-name\""));
         assert!(markdown("### Network name\n").contains("id=\"guide-network-name\""));
+    }
+
+    #[test]
+    fn a_list_with_named_words_is_drawn_as_rows_with_blank_rows_to_add() {
+        let lines = FieldKind::Lines { example: "game tcp 3074 10.77.0.20".into(), max_lines: 64 };
+        let doors = Field::new("doors", "Doors", "port forwards", "help", lines, "game tcp 3074 10.77.0.20:3075 extra").rows(&[
+            "name",
+            "tcp, udp or both",
+            "outside door",
+            "device address",
+        ]);
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![doors], submit: "Go".into() });
+        assert!(out.contains("name=\"doors.0.0\" value=\"game\""));
+        assert!(out.contains("name=\"doors.0.3\" value=\"10.77.0.20:3075 extra\""), "the last word takes the rest");
+        assert!(out.contains("name=\"doors.0.remove\""));
+        assert!(out.contains(&format!("name=\"doors.{BLANK_ROWS}.0\" value=\"\"")), "blank rows to add");
+        assert!(out.contains("Type the lines instead") && out.contains("<textarea id=\"f-doors\" name=\"doors\""));
     }
 
     #[test]
