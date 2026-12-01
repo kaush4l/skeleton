@@ -77,6 +77,22 @@ test uses the board's recordings or text in the programs' own shape.
   `acs_exclude_dfs`, `[HT40+]`, no seg0), and K-54's map.
 - **Stability:** the Wi-Fi page's p50 against round 4 (RUN-14's own check).
 
+## Seen for the architect
+
+- `mod.rs` went over the 2,055 lines `KNOWN` allows it, because of NET-15. The Best channel card
+  moved whole into `best_channel.rs` (`05d023f`), so the file now stands at 2,000. The row keeps
+  2,055; no limit was changed. The next natural cut is the settings card with its three parts.
+- `channel_map::from_look` still parses the settings text again for the picture. With K-55 the
+  picture could take the job's `Settings` itself, if `registry::picture` carried a typed value.
+
 ## The gate
 
-(filled in below after the gate run)
+`scripts/check.sh` on `05d023f` (this branch with `dev/firmware` `3270f8a` merged) exited 0.
+fmt, clippy `-D warnings`, no local paths, no merge leftovers. Tests: core 142, router 1,515
+(1 ignored), concepts and course 19, router's other suites 2 + 1, wickd 489, wickd's others 2:
+2,170 in all. The concept index was made again (`docs/engineering/concepts.md`). Supply chain
+NOT CHECKED: cargo-deny and cargo-audit are not installed.
+
+Board binary (aarch64-unknown-linux-musl, release, the gate's remap flags): **8,496,872 bytes
+before** (`3270f8a`, built from `git archive` in the scratch folder) and **8,509,552 after**
+(+12,680). The budget is 12,000,000; the binary is under the 10,000,000 note.
