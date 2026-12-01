@@ -438,6 +438,10 @@ The tick then, every round: reads the armed list, asks the machine the tests
 that are due, counts each result with the up/down rule, writes the results
 file (`write /var/lib/wick/health/state.json`, low impact), and writes a
 journal line when a verdict changes ("health check uplink-router: down, ...").
+These lines, and the monitor's lines about drops, are talk, not changes:
+while the journal is full they are counted, not written, so a link that
+goes up and down all night cannot use the room the journal keeps for
+logins and changes.
 
 ### Impact and what you will notice
 
