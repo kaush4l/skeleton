@@ -13,6 +13,7 @@
 use serde::Serialize;
 
 use crate::field::Field;
+use crate::metric::{Metric, Reading};
 
 /// One element of a page.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -80,6 +81,36 @@ pub enum Node<M> {
     Anchor {
         id: String,
     },
+    /// The numbers a job measures now, as a compact grid: each with its
+    /// plain name, its value and unit, its expert term (on hover and in
+    /// small print) and whether it is good news ([`Metric::status`]). A
+    /// number that could not be read says so, with the reason, never a
+    /// zero (BD-05).
+    Metrics {
+        items: Vec<Metric>,
+    },
+    /// Children folded away under a one-line summary that opens them (a
+    /// long reference table, every option of a job). Opens with a click,
+    /// with no script; renderers that cannot fold (plain text) show the
+    /// summary and then the children.
+    Fold {
+        summary: String,
+        children: Vec<Node<M>>,
+    },
+}
+
+impl Metric {
+    /// What a reading means, for its colour and its words: good news (a
+    /// state the job calls good), bad news, a number nobody could read
+    /// (a warning: the page cannot tell), or plain information.
+    pub fn status(&self) -> Status {
+        match &self.reading {
+            Reading::State { good: Some(true), .. } => Status::Ok,
+            Reading::State { good: Some(false), .. } => Status::Problem,
+            Reading::Unknown(_) => Status::Warning,
+            _ => Status::Neutral,
+        }
+    }
 }
 
 /// The heading of a [`Node::not_here`] card.
@@ -210,6 +241,8 @@ impl<M> Node<M> {
             Node::Form { on_submit, fields, submit } => Node::Form { on_submit: f(on_submit), fields, submit },
             Node::Markdown { text } => Node::Markdown { text },
             Node::Anchor { id } => Node::Anchor { id },
+            Node::Metrics { items } => Node::Metrics { items },
+            Node::Fold { summary, children } => Node::Fold { summary, children: all(children) },
         }
     }
 
@@ -228,6 +261,8 @@ impl<M> Node<M> {
             }
             Node::Form { fields, submit, .. } => fields.iter().map(|f| f.label.as_str()).chain([submit.as_str()]).collect(),
             Node::Anchor { .. } => Vec::new(),
+            Node::Metrics { items } => items.iter().map(|m| m.plain.as_str()).collect(),
+            Node::Fold { summary, children } => std::iter::once(summary.as_str()).chain(children.iter().flat_map(Node::labels)).collect(),
         }
     }
 
@@ -237,7 +272,7 @@ impl<M> Node<M> {
     /// and to show the old product's names beside the labels.
     pub fn each_form(&mut self, change: &mut dyn FnMut(&M, &mut Vec<Field>)) {
         match self {
-            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } | Node::Fold { children, .. } => {
                 children.iter_mut().for_each(|c| c.each_form(change));
             }
             Node::Table { rows, .. } => rows.iter_mut().flatten().for_each(|c| c.each_form(change)),
@@ -299,7 +334,7 @@ impl<M> Node<M> {
                     .filter_map(|c| if let Node::Text { text, role: TextRole::Body } = c { Some(text.as_str()) } else { None })
                     .collect()
             }
-            Node::Card { children } | Node::Column { children, .. } | Node::Row { children, .. } => {
+            Node::Card { children } | Node::Column { children, .. } | Node::Row { children, .. } | Node::Fold { children, .. } => {
                 children.iter().flat_map(Node::not_here_parts).collect()
             }
             _ => Vec::new(),
@@ -315,7 +350,9 @@ impl<M> Node<M> {
                 let here = children.iter().any(|c| matches!(c, Node::Anchor { id: own } if own == id));
                 inner.or(here.then_some(self))
             }
-            Node::Column { children, .. } | Node::Row { children, .. } => children.iter().find_map(|c| c.card_with_anchor(id)),
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Fold { children, .. } => {
+                children.iter().find_map(|c| c.card_with_anchor(id))
+            }
             _ => None,
         }
     }
@@ -324,7 +361,7 @@ impl<M> Node<M> {
     /// item can link to (`#section-<id>`).
     pub fn anchors(&self) -> Vec<&str> {
         match self {
-            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } | Node::Fold { children, .. } => {
                 children.iter().flat_map(Node::anchors).collect()
             }
             Node::Table { rows, .. } => rows.iter().flatten().flat_map(Node::anchors).collect(),
@@ -409,5 +446,28 @@ mod tests {
             Node::Table { columns: vec![ColumnName::new("to", "destination")], rows: vec![vec![Node::badge("up", Status::Ok)]] },
         ]);
         assert_eq!(page.labels(), ["Roads", "to", "up"]);
+    }
+    #[test]
+    fn a_fold_is_searched_like_a_column_and_metrics_name_themselves() {
+        let metric = Metric::new("devices", "Devices", "hosts", Reading::Count(3));
+        let page: Node<u8> = Node::card(vec![
+            Node::Metrics { items: vec![metric] },
+            Node::Fold { summary: "All options".into(), children: vec![Node::anchor("inside"), Node::link("go", 1)] },
+        ]);
+        assert_eq!(page.labels(), ["Devices", "All options", "go"]);
+        assert_eq!(page.anchors(), ["inside"]);
+        let mapped = page.map(&|m| u32::from(m) + 1);
+        let Node::Card { children } = mapped else { panic!("a card") };
+        assert!(matches!(&children[1], Node::Fold { children, .. } if matches!(children[1], Node::Link { to: 2, .. })));
+    }
+
+    #[test]
+    fn a_metric_says_good_bad_or_not_known() {
+        let state = |good| Metric::new("x", "X", "x", Reading::State { words: "w".into(), good });
+        assert_eq!(state(Some(true)).status(), Status::Ok);
+        assert_eq!(state(Some(false)).status(), Status::Problem);
+        assert_eq!(state(None).status(), Status::Neutral);
+        assert_eq!(Metric::new("x", "X", "x", Reading::Unknown("needs root".into())).status(), Status::Warning);
+        assert_eq!(Metric::new("x", "X", "x", Reading::Count(0)).status(), Status::Neutral);
     }
 }
