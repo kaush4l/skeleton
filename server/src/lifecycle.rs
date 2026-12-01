@@ -597,6 +597,13 @@ impl Lifecycle {
         Some(answers)
     }
 
+    /// Has this job looked at the machine since wickd started? Until it
+    /// has, its page shows defaults, not readings (the frame's info box
+    /// says "not read yet" then, `look.rs`).
+    pub fn looked_at(&self, id: &str) -> bool {
+        self.looked.contains_key(id)
+    }
+
     /// A look to run without holding the lifecycle (docs/judging WB2-07),
     /// or `None` when no look is needed (a recent one can be reused, or
     /// there is no such job). The copy has this job's settings and the same

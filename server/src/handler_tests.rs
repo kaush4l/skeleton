@@ -425,3 +425,44 @@ fn the_live_graphs_are_the_owners_and_reload_themselves() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// A145: each layout draws its own skin (a class, its stylesheet) and the
+/// frame pieces that look needs; the Simple layout keeps wick's own look.
+#[test]
+fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
+    let (wick, folder) = wick("skins");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let mut pages = Vec::new();
+        for layout in ["tabs", "sidebar", "simple"] {
+            let request = get("/c/wireless-network").insert_header(("cookie", format!("{cookie}; wick_layout={layout}"))).to_request();
+            let answer = call_service(&app, request).await;
+            assert_eq!(answer.status(), StatusCode::OK, "{layout}");
+            pages.push(String::from_utf8_lossy(&read_body(answer).await).to_string());
+        }
+        let (tabs, side, simple) = (&pages[0], &pages[1], &pages[2]);
+        assert!(tabs.starts_with("<!doctype html><html lang=\"en\" class=\"skin-blue-tabs\""), "{tabs}");
+        assert!(tabs.contains("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css\">"));
+        assert!(tabs.contains("<dl class=\"glance\" aria-label=\"This router now\">") && tabs.contains("<dt>Router name</dt>"));
+        assert!(tabs.contains("<aside class=\"help-column\" aria-label=\"Help\">"), "the help column beside the form");
+        assert!(tabs.contains("<div class=\"actions\"><button class=\"primary\" type=\"submit\">"), "the button bar");
+        assert!(side.starts_with("<!doctype html><html lang=\"en\" class=\"skin-dark-bar\""), "{side}");
+        let (menu, header_end) = (side.find("<nav class=\"menu sidebar\"").unwrap_or(usize::MAX), side.find("</header>").unwrap_or(0));
+        assert!(menu < header_end, "the menu is drawn in the top bar");
+        assert!(!side.contains("<details open><summary>"), "no section starts open over the page");
+        assert!(!side.contains("help-column"));
+        for drawn in [tabs, side, simple] {
+            assert_eq!(drawn.matches("<nav class=\"menu").count(), 1, "one menu");
+        }
+        assert!(!simple.contains("skin-") && !simple.contains("class=\"glance\"") && !simple.contains("/skins/"), "{simple}");
+        let css = call_service(&app, get("/skins/dark-bar.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(css.status(), StatusCode::OK);
+        assert_eq!(css.headers().get("content-type").and_then(|v| v.to_str().ok()), Some("text/css; charset=utf-8"));
+        let none = call_service(&app, get("/skins/../style.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_ne!(none.status(), StatusCode::OK);
+        let unknown = call_service(&app, get("/skins/glitter.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
