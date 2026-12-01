@@ -91,8 +91,8 @@ Then you write that name on your own **allow** list, and the allow list always w
 - **Fresh lists.** A list is fetched only when you (or a schedule you approved) ask.
   The download uses HTTPS only, at most 4096 KiB and 15 seconds by default; a failed
   download leaves the last good copy in use.
-- About **85,000 names** fit by default ("Most blocked names"); each ad list fits
-  on its own, two together usually do not.
+- About **150,000 names** fit by default ("Most blocked names"); every list fits
+  on its own, two big ones together usually do not.
 
 ## Try it in the lab
 
@@ -100,12 +100,13 @@ Then you write that name on your own **allow** list, and the allow list always w
    "off: no list is in use". The **Lists** table shows the eight lists, each "not
    chosen" and "not fetched", with its usual size and its licence.
 2. Turn on **Use StevenBlack unified hosts** and press **Check and show the plan**.
-   Step 1: "Download StevenBlack unified hosts (ads and malware) (it is used with the
-   next Apply)", low impact. You will notice: "The router downloads the list from
+   Step 1: "Download StevenBlack unified hosts (ads and malware) (nothing is blocked
+   yet: blocking starts with the next check and Apply)", low impact. You will notice: "The router downloads the list from
    raw.githubusercontent.com; that site learns the router's internet address." The
    command is one `curl` with `--proto =https`, `--max-filesize 4194304` and
    `--max-time 15`: HTTPS only, at most 4 MiB, at most 15 seconds.
-3. Go back, clear the list, and in **Names to block** type `ads.example.com`. Check
+3. Go back, clear the list, and in **Names to block** (under **Advanced details**)
+   type `ads.example.com`. Check
    the plan. Step 1 (once only) turns on wick's dnsmasq folders and restarts the home
    network: "Every device drops for a few seconds". Step 2, low impact: "Answer 1
    blocked names with nothing (0.0.0.0 and ::)", writing the lines
@@ -170,13 +171,13 @@ And how the file dnsmasq reads is written, in
 [`packages/router/src/jobs/blocklist/dnsmasq_hosts.rs`](../../packages/router/src/jobs/blocklist/dnsmasq_hosts.rs):
 
 ```rust
-    for address in ["0.0.0.0", "::"] {
-        for chunk in names.chunks(NAMES_PER_LINE) {
-            text.push_str(address);
+const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
+    for chunk in names.chunks(NAMES_PER_LINE) {
+        text.push_str(address);
 ```
 
-Every name is written twice: once after `0.0.0.0`, once after `::`, a few names to a
-line. That is the sinkhole in three lines.
+Every name is written twice, in two files: once after `0.0.0.0`, once after `::`, a
+few names to a line. That is the sinkhole in three lines.
 
 ## What it cannot stop
 
