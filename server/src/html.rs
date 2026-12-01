@@ -2380,7 +2380,9 @@ mod tests {
             let narrow = skin.css().split("@media (max-width: 720px) {").nth(1).unwrap_or("");
             for rule in [
                 format!(".{class} header.top nav.tools a {{ display: inline-flex; align-items: center; justify-content: center; min-block-size: 44px; min-inline-size: 44px; }}"),
-                format!(".{class} header.top :is(select, button, nav.menu summary, nav.menu ul.after a) {{ min-block-size: 44px; }}"),
+                format!(
+                    ".{class} header.top select, .{class} header.top button, .{class} header.top nav.menu summary, .{class} header.top nav.menu ul.after a {{ min-block-size: 44px; }}"
+                ),
             ] {
                 assert!(narrow.contains(&rule), "{rule}");
             }
