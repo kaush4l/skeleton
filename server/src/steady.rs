@@ -813,11 +813,18 @@ impl AssetAsk {
         let versioned = req.query_string().split('&').any(|pair| pair.strip_prefix("v=") == Some(version));
         let tags = [format!("\"{version}\""), format!("\"{version}-gz\""), "*".to_string()];
         let values = |name| req.headers().get_all(name).filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim);
-        let holds_it = values(header::IF_NONE_MATCH).any(|tag| tags.iter().any(|t| t == tag));
-        // "gzip", or "gzip;q=0.8", but not "gzip;q=0".
+        // A weak tag ("W/") matches too: If-None-Match compares weakly.
+        let holds_it =
+            values(header::IF_NONE_MATCH).map(|tag| tag.strip_prefix("W/").unwrap_or(tag)).any(|tag| tags.iter().any(|t| t == tag));
+        // "gzip" in any case, unless its weight is 0 however written
+        // ("q=0", "Q=0.000"): weight 0 means "not acceptable".
         let gzip = values(header::ACCEPT_ENCODING).any(|coding| {
             let mut parts = coding.split(';').map(str::trim);
-            parts.next() == Some("gzip") && !parts.any(|p| p.replace(' ', "").trim_end_matches('0').trim_end_matches('.') == "q=")
+            let weight_zero = |p: &str| {
+                let (name, value) = p.split_once('=').unwrap_or((p, ""));
+                name.trim().eq_ignore_ascii_case("q") && value.trim().parse::<f32>() == Ok(0.0)
+            };
+            parts.next().is_some_and(|name| name.eq_ignore_ascii_case("gzip")) && !parts.any(weight_zero)
         });
         AssetAsk { versioned, holds_it, gzip }
     }
@@ -1227,6 +1234,26 @@ pub mod tests {
         assert_eq!(tail.get(4..), Some(&u32::try_from(text.len()).unwrap_or(0).to_le_bytes()[..]));
         let inner = zipped.get(10..zipped.len() - 8).and_then(|d| miniz_oxide::inflate::decompress_to_vec(d).ok());
         assert_eq!(inner.as_deref(), Some(text.as_bytes()));
+    }
+
+    /// RUN-8: RFC 9110 12.4.2 (a qvalue of 0, however written, is "not
+    /// acceptable"), 8.4.1 (codings ignore case), 13.1.2 (If-None-Match
+    /// compares weakly).
+    #[test]
+    fn gzip_and_etag_asks_are_read_as_rfc_9110_says() {
+        let ask =
+            |name: &str, value: &str| AssetAsk::of(&actix_web::test::TestRequest::get().insert_header((name, value)).to_srv_request());
+        for refused in ["gzip;q=0", "gzip; q=0.0", "gzip;q=0.000", "GZIP;Q=0", "br, gzip;q=0.00"] {
+            assert!(!ask("accept-encoding", refused).gzip, "{refused}");
+        }
+        for accepted in ["gzip", "GZIP", "Gzip;q=0.5", "br, gzip;q=1.0", "gzip;q=0.001"] {
+            assert!(ask("accept-encoding", accepted).gzip, "{accepted}");
+        }
+        let version = asset_version();
+        for held in [format!("\"{version}\""), format!("W/\"{version}\""), format!("\"x\", W/\"{version}-gz\""), "*".into()] {
+            assert!(ask("if-none-match", &held).holds_it, "{held}");
+        }
+        assert!(!ask("if-none-match", "W/\"0be9b260562e647c\"").holds_it, "another version");
     }
 
     #[test]
