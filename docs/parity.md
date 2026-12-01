@@ -153,12 +153,12 @@ How to read each job below: the bold line under its name gives its tier, status 
 | NM bridge, manual addressing | same bridge, `ipv4.method manual`; pool, names and sharing come from address-pool, name-lookup, address-sharing | NM + those jobs | every part validated and owned by wick; the take-over is one high-impact change | yes |
 | systemd-networkd | `.netdev` / `.network` files | networkd (present, not managing) | a second link owner | not planned while NM owns links (architecture O1) |
 
-- **Sections.** address (router address, subnet size) · members (ports and radios in the bridge) · stp · vlans (later) · not planned: bonding, multicast (→ group-tv).
+- **Sections.** address (router address, subnet size) · members (ports and radios in the bridge) · stp · networks (other home networks, one bridge each) · vlans (802.1Q VLAN ports) · not planned: bonding (one built-in cable port and one USB port: a bond takes both, needs an LACP switch, and one conversation never goes faster than one cable, IEEE 802.1AX clause 6), multicast (→ group-tv).
 - **Settings.** router address; subnet size; members; STP on/off; bridge MAC pinned.
 - **Parameters.** STP off (kernel default, unverified); `forward_delay` 15 s (about 30 s link-up delay when STP is on, networking §3); MTU 1500 (the bridge follows its smallest member).
 - **Impact.** High: a new router address or moving the admin's port cuts the admin off; devices keep old addresses until their leases end.
 - **Security.** N-01, N-02, N-04 (must not overlap the uplink 192.168.8.0/22, Docker 172.17–19.0.0/16, Tailscale 100.64.0.0/10, other networks), B-10, E-07. Never bridge the uplink into the home network (networking §3).
-- **Status.** Built: one way, NetworkManager bridge in shared mode (`packages/router/src/jobs/home_network/`), sections address (router address and size, with lock-out notice, E-07), members (shown), stp. The shared overlap check (N-04) is `packages/router/src/address_plan.rs`; a new address that strands the address pool's fixed addresses is refused. Not yet: adding or removing ports, vlans, the manual-addressing way.
+- **Status.** Built: one way, NetworkManager bridges in shared mode (`packages/router/src/jobs/home_network/`), sections address (router address and size, with lock-out notice, E-07), members (shown), stp, networks (batch 5: other home networks, each a bridge profile `wick-net-<name>` on `br-<name>` in shared mode, so each has its own pool and name server; the guest network is `guest` on `br-guest`), vlans (batch 5: 802.1Q VLAN ports, `wick-vlan-<id>` on a cable port, a port of a network's bridge). The shared overlap check (N-04) is `packages/router/src/address_plan.rs`; a new address that strands the address pool's fixed addresses is refused. Bonding not planned (reason above and on the page). Not yet: joining a plain (untagged) cable port into a network, the manual-addressing way.
 
 ### uplink
 
@@ -202,12 +202,12 @@ How to read each job below: the bold line under its name gives its tier, status 
 | wick-run dnsmasq | own config (`dhcp-range`, `dhcp-host`), `dnsmasq --test` before apply, own unit; home network in manual mode | dnsmasq binary (present), a service unit (unverified) | full control and a syntax check; replaces NM's instance | partly |
 | systemd-networkd `DHCPServer=` | — | — | second link owner | not planned |
 
-- **Sections.** pool · fixed · leases (live; also shown on devices) · options (DNS, NTP, domain handed out) · not planned: relay, pxe.
+- **Sections.** pool · networks (the pool on every other home network) · fixed · leases (live; also shown on devices) · options (gateway, DNS, domain, NTP, TFTP server and network boot handed out; batch 5) · not planned: relay (each network has its own pool), a TFTP server on the router (the boot option points at one on the home network).
 - **Settings.** first and last address; lease time; fixed addresses (device MAC or client id → address, name).
 - **Parameters.** lease 3600 s (dnsmasq default; NM's `shared-dhcp-lease-time 0` means its own default, unverified); pool range defaults to NM's (unverified).
 - **Impact.** High: a bad pool stops new devices joining; re-activating the network bounces everyone.
 - **Security.** H-07, H-08, A-08, N-01, N-02, N-04, K-04 (warn on randomised MACs), C-07 and D-09 (hostnames are attacker-controlled).
-- **Status.** Built: two ways in `packages/router/src/jobs/address_pool/`, NetworkManager shared mode (adopted on the board; fixed addresses through the shared dnsmasq folders, A24) and a dnsmasq of its own; section fixed. The files it leaves for other jobs are named once in `programs/dnsmasq.rs`, whose `fixed_addresses` door forwarding and the home network read (A33, NW-04). In shared mode NetworkManager 1.46 fixes the range and the lease, so only the dnsmasq way changes them; switching ways is not offered (A31).
+- **Status.** Built: two ways in `packages/router/src/jobs/address_pool/`, NetworkManager shared mode (adopted on the board; fixed addresses through the shared dnsmasq folders, A24) and a dnsmasq of its own; sections fixed, networks and options (batch 5). The files it leaves for other jobs are named once in `programs/dnsmasq.rs`, whose `fixed_addresses` door forwarding and the home network read (A33, NW-04). In shared mode NetworkManager 1.46 fixes the range and the lease, so only the dnsmasq way changes them; the handover plans between the two ways are written (`handover.rs`, batch 5: NetworkManager's pool silenced on the bridge with `dhcp-ignore=tag:<bridge>`, fixed addresses and leases carried across) and are offered once the concept's handover seam calls them (O6). DHCP options work with either way, on NetworkManager 1.46 too (one drop-in, each line limited to its bridge by dnsmasq's interface tag).
 
 ### name-lookup
 
@@ -814,8 +814,8 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 63 | Roaming help | wireless-network › roaming | not built (one access point) |
 | 64 | One-button pairing | wireless-network › wps | not planned (G-06) |
 | 65 | Company-style Wi-Fi login | wireless-network › enterprise | not planned |
-| 66 | Port groups | home-network › vlans | not built ("Not here") |
-| 67 | Joined cables | home-network (members shown); bonding not planned | partly built (members shown; adding or removing ports not built) |
+| 66 | Port groups | home-network › vlans | built (batch 5: 802.1Q VLAN ports on a cable port; the board has no switch chip) |
+| 67 | Joined cables | home-network (members shown); bonding not planned | partly built (members shown; VLAN ports added and removed; plain ports not built; bonding not planned, with the reason) |
 | 68 | Next-generation addresses | ipv6 | built (local addresses and announcements; prefix delegation not built) |
 | 69 | Wake a computer | devices › wake | not built (later) |
 | 70 | USB drive | file-sharing | not planned |
@@ -869,7 +869,7 @@ settings sit in Basic Settings) and Roaming does.
 | 3 | Setup › DDNS | `DDNS.asp` | always | hosting › public-name |
 | 4 | Setup › MAC Address Clone | `WanMAC.asp` | always | uplink › mac-clone (a "Not here" card: not built; clone of the wireless MAC: not planned) |
 | 5 | Setup › Advanced Routing | `Routing.asp` | always | A place: address-sharing › masquerade (Operating Mode: Gateway), road-map › routes (Routing Tables), road-rules › by-device (Routing Policies). OSPF, BGP, RIP2, Zebra, Dynamic Routing: not planned (road-map › dynamic) |
-| 6 | Setup › Switch Config | `Vlan.asp` | configurable switch | home-network › vlans (a "Not here" card: VLANs are not built; DD-WRT shows this item only with a configurable switch, which the board has not got) |
+| 6 | Setup › Switch Config | `Vlan.asp` | configurable switch | home-network › vlans (VLAN ports on a cable port; DD-WRT shows this item only with a configurable switch, which the board has not got, so there are no switch port groups to set) |
 | 7 | Setup › Networking | `Networking.asp` | `HAVE_VLANTAGGING` | A place: home-network › vlans (VLAN Tagging and Bridging: not built; the members are shown), uplink › kind (Port Setup: WAN Port), address-sharing › masquerade (Masquerade / NAT), guest-network (Net Isolation), name-lookup › upstream (Forced DNS Redirection: the servers are there, forcing is not built), address-pool (Multiple DHCP Servers: the one pool). Wired 802.1X, Bonding, IP Virtual Server (extra-servers): not planned |
 | 8 | Setup › Tunnels | `eop-tunnel.asp` | `HAVE_EOP_TUNNEL` | A place: tunnel › wireguard (WireGuard), road-rules › by-device (Source Routing; the kill switch is road rules' "else block"), name-lookup › upstream (Split DNS), health-checks › checks (Watchdog), load-balancing › uplinks (Failover Member). EoIP, VXLAN: not planned (tunnel › other) |
 | 9 | Wireless › Basic Settings | `Wireless_Basic.asp` | wireless present | A place: wireless-network › radio (on or off, name, band, channel, width, hidden, AP isolation), uplink › wifi (Client mode), guest-network (unbridged interface with isolation), schedules › wifi-off (Radio Time Restrictions; placement unverified). Virtual interfaces (a second name on the radio): not built. Repeater Bridge, WDS, Ad-Hoc, Mesh: not planned (wireless-network › wds, mesh) |
@@ -1086,7 +1086,7 @@ install ([l-collections]); everything else is an add-on package.
 | **Network** | admin/network | a heading of the menu, not an item |
 | Network › Interfaces | …/network | core | A place: home-network (Interface lan: address, STP), uplink › kind (Interface wan: protocol), ipv6 › uplink-v6 (wan6 and lan IPv6), address-pool (lan DHCP Server), gatekeeper › zones (Firewall Settings). Devices → home-network (members shown; adding ports and VLANs not built); ULA prefix → ipv6 (made once and kept); packet steering → not planned (kernel-knobs) |
 | Network › Wireless | …/wireless | core | A place: wireless-network (Wireless Overview), uplink › wifi (Scan and Join Network), guest-network (a second network). MAC-Filter → wireless-network › who-may-join (not offered); WLAN roaming → wireless-network › roaming (not built); WPS → not planned |
-| Network › Switch | …/switch | core (swconfig devices only) | home-network › vlans (a "Not here" card: not built; no swconfig on the board) |
+| Network › Switch | …/switch | core (swconfig devices only) | home-network › vlans (VLAN ports on a cable port; no swconfig switch on the board) |
 | Network › Routing | …/routes | core | A place: road-map › routes (Static Routes), road-rules › by-device (IPv4 and IPv6 Rules) |
 | Network › DHCP and DNS | …/dhcp (24.10; split in 25.12, below) | core | A place: name-lookup › upstream (General Settings, Forwards, Cache), address-pool › fixed (Static Leases), address-pool (lan DHCP range). Hostnames → name-lookup's local names; DNSSEC, Filter, Limits, Log, Resolv and Hosts Files, other records (SRV, MX, CNAME, DNS-RR): not built; IP Sets → access-rules › sites (not built, O18); Relay, PXE/TFTP → not planned |
 | Network › Diagnostics | …/diagnostics | core | diagnostics › ping (tracepath and lookup are tools on the same card); Arp-scan → not planned |
@@ -1290,16 +1290,26 @@ The judge's ten gaps an expert would miss most
 ([Top 10 gaps](judging/round2-networking.md#top-10-gaps-an-expert-would-miss-most)), each with
 what round 2 changed:
 
-1. **A second network and Wi-Fi name for guests.** Unchanged: the guest wall exists, the bridge, pool and name do not.
+1. **A second network and Wi-Fi name for guests.** Unchanged in round 2: the guest wall exists, the bridge, pool and name do not. Batch 5: the home network page makes the guest network (`guest 10.78.0.1/24`: bridge `br-guest` in shared mode, with its own pool); the Wi-Fi name is the wireless page's.
 2. **Uplink types: PPPoE, MTU, MAC clone, a provider's VLAN.** Unchanged.
 3. **IPv6 from the provider (prefix delegation, DHCPv6, pinholes).** Not built. The judge's "do NW-05 first" is done: the gatekeeper now guards IPv6 (NW-05), and public IPv6 at home is refused until its table runs (WB2-01).
-4. **VLANs on the home side (802.1Q).** Unchanged.
+4. **VLANs on the home side (802.1Q).** Unchanged in round 2. Batch 5: built (home network › vlans); the gatekeeper's zone per network is the firewall builder's.
 5. **Forward rules by host and port, with drop logging.** Unchanged.
 6. **DNSSEC, forced DNS, DNS over HTTPS; DNS over TLS usable on the board.** Partly: DNS over TLS no longer depends on DNS to set the clock (NW-14); it still cannot be chosen while the plain way runs (A31, O6); the rest is not built.
 7. **WireGuard that reaches home, with a pre-shared key and a phone config.** Partly: the page and the plan now say why home devices are out of reach while NetworkManager's shared table refuses them (NW-01); the key and the config are not built.
 8. **Routing by port or protocol, and a table per uplink.** Partly: each uplink has its own table and source rule (NW-09); packet marks are designed only (O17).
 9. **History and logs off the box (monthly traffic, connection list, remote syslog).** Unchanged.
 10. **Wi-Fi depth: transmit power, 802.11k/v, site survey.** Unchanged (radar channels improved, NW-07, which is not on this list).
+
+**Batch 5, the LAN rows** (`docs/judging/batch5-lan.md`, not yet re-judged or run on the
+board): #12 DHCP range and lease time, partial → built in code (the handover plan from
+NetworkManager's pool to dnsmasq of its own, which chooses both; offered once the concept's
+handover seam calls it, O6); #14 custom DHCP options, missing → built (router, DNS, domain,
+NTP, TFTP server, network boot; with either way, on NetworkManager 1.46 too); #15 several LAN
+subnets with their own DHCP, partial → built (other home networks, each with NetworkManager's
+pool, shown on the address pool page, fixed addresses on any of them); #72 802.1Q VLAN
+interfaces, missing → built; #73 several bridges, partial → built; #74 bonding, missing → not
+planned (one built-in cable port and one USB port; a bond takes both and needs an LACP switch).
 
 ---
 

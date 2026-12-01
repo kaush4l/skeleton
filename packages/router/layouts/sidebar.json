@@ -15,6 +15,9 @@
     "address-pool.last": "Limit (here: the last address)",
     "address-pool.lease_seconds": "Lease time",
     "address-pool.fixed": "Static Leases",
+    "address-pool.options": "DHCP-Options (Advanced Settings)",
+    "home-network.networks": "Add new interface (bridge device, static address, DHCP server)",
+    "home-network.vlans": "Devices: Add device configuration (VLAN 802.1q)",
     "name-lookup.servers": "DNS forwardings",
     "name-lookup.local_names": "Hostnames",
     "name-lookup.rebinding_protection": "Rebind protection",
@@ -598,7 +601,9 @@
           "part": "Interface lan",
           "fields": [
             "address",
-            "spanning_tree"
+            "spanning_tree",
+            "networks",
+            "vlans"
           ],
           "also": [
             {
@@ -617,7 +622,8 @@
               "fields": [
                 "first",
                 "last",
-                "lease_seconds"
+                "lease_seconds",
+                "options"
               ]
             },
             {
