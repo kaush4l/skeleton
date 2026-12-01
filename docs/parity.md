@@ -131,12 +131,12 @@ How to read each job below: the bold line under its name gives its tier, status 
 | NetworkManager access point | NM Wi-Fi profile in AP mode; NM drives wpa_supplicant | NM | one owner for uplink, home network and radio; fewer AP options; WPA3 in AP mode depends on the driver (unverified) | profiles exist, inactive |
 | Live changes over the control socket | `hostapd_cli -i <if> reload`, `set` + `update_beacon` | hostapd_cli (ships with hostapd; unverified on board) | no full restart for some changes (which ones: unverified) | likely |
 
-- **Sections.** network (name, password, security, hidden) · radio (band, channel, width, country, power) · networks (extra names on one radio, DD-WRT's "virtual interfaces") · who-may-join (MAC allow/deny list) · advanced (beacon, DTIM, most devices, client isolation, multicast-to-unicast) · scan (neighbour networks, channel use) · roaming (802.11r/k/v; later) · not planned: wps, enterprise (RADIUS/802.1X), mesh (802.11s, batman-adv), wds (4-address bridge; use uplink › wifi, routed).
-- **Settings.** name; password; security (WPA2 + WPA3 recommended / WPA3 only / WPA2 only); hidden; band; channel; width; country; allow or deny list.
+- **Sections.** network (name, password, security, hidden) · radio (band, channel, width, country, power) · guest (a second name on one radio, DD-WRT's "virtual interfaces") · enterprise (WPA2/WPA3-Enterprise, the RADIUS server) · who-may-join (MAC allow/deny list; not offered) · advanced (beacon, DTIM, most devices, client isolation, transmit power) · scan (survey: neighbour networks, channel use, quietest channel) · roaming (802.11k/v/r) · not planned: wps, mesh (802.11s, batman-adv), wds (4-address bridge; use uplink › wifi, routed).
+- **Settings.** name; password; security (WPA2 + WPA3 recommended / WPA3 only / WPA2 only / Enterprise); hidden; band; channel; width; country; guest network (on, name, password, security or open, guests apart); 802.11k, 802.11v, 802.11r; transmit power cap; RADIUS server, port, secret; survey (one-time, never stored).
 - **Parameters.** The job has none of its own. The hostapd way has three (A30, `packages/router/src/jobs/wireless_network/hostapd.rs` `PARAMETERS`; NetworkManager's hotspot cannot set them): `most_devices` 32 (1 to 2007), `beacon_interval` 100 TU of 1.024 ms (15 to 65535), `dtim_period` 2 (1 to 255). Not parameters: `sae_pwe=2`, `ieee80211w` and `transition_disable` are lines the security choice writes; 40 MHz on 2.4 GHz stays off (networking §2).
 - **Impact.** High: changing name, security, channel or width disconnects every device on that radio, the admin's too.
 - **Security.** G-01, G-02, G-03, G-04 (no configuration injection into the hostapd file), G-05, G-06 (WPS off), G-08, F-04, F-06 (password file owner-only, shown "(hidden)"), C-07 and D-09 (SSIDs from scans are network-sourced), K-04 (MAC lists are bypassable), E-07. On a self-managed `phy#0`, a `country_code` line may not change what the radio allows (unverified).
-- **Status.** Built: two ways in `packages/router/src/jobs/wireless_network/`, hostapd (adopted on the board) and NetworkManager's hotspot, with sections radio, network, advanced and a "Wi-Fi on" switch schedules can drive; who-may-join (MAC filter), roaming and scan land on a "Not here" card that says why. Round 2: protected frames are required with WPA3 in both ways, WPA3 only also writes `transition_disable=0x01`, the hostapd way has a key-reinstallation switch (`wpa_disable_eapol_key_retries`, off by default) and refuses WPA3 with a hostapd older than 2.10 (read with `hostapd_cli -v`) (WB2-15); a radar channel is offered only on a radio whose `iw phy` lists it, with `ieee80211h=1` (NW-07). `ht_capab` and `vht_capab` stay the board's template (architecture O21). One way does the job; switching ways is not offered (A31). Not yet: extra network names on one radio, transmit power.
+- **Status.** Built: two ways in `packages/router/src/jobs/wireless_network/`, hostapd (adopted on the board) and NetworkManager's hotspot, with sections radio, network, advanced and a "Wi-Fi on" switch schedules can drive; who-may-join (MAC filter) lands on a "Not here" card that says why. Batch 5 (`docs/judging/batch5-wifi.md`): a guest network as a second `bss=` block in the hostapd file, in `br-guest`, `ap_isolate=1` by default, its own BSSID, on the air only while the guest bridge exists and the guest wall is loaded (row 20); 802.11k (`rrm_neighbor_report`) and 802.11v (`bss_transition`), 802.11r as FT-PSK with `ft_psk_generate_local`, off by default (row 22); a transmit power cap with `iw dev <if> set txpower limit`, within the channel's limit from `iw phy` (row 26); a survey only when the owner asks (`iw dev <if> scan ap-force`, refused on a radio without "AP scan"), channel use and the quietest allowed channel (row 27); WPA2/WPA3-Enterprise with hostapd's RADIUS client, the secret written-only (row 29); `ht_capab`, `vht_capab` and the HE lines made from `iw phy`, each template flag only when the radio reports its bit, a width the radio cannot use refused (row 30, NW-07; proposes closing O21). Not planned, with the reason on the page: WPS (row 28: PIN brute force, VU#723755; push-button), mesh and WDS (row 23: the radio lists only `managed` and `AP`). NetworkManager's hotspot refuses all of these with a reason. Round 2: protected frames are required with WPA3 in both ways, WPA3 only also writes `transition_disable=0x01`, the hostapd way has a key-reinstallation switch (`wpa_disable_eapol_key_retries`, off by default) and refuses WPA3 with a hostapd older than 2.10 (read with `hostapd_cli -v`) (WB2-15); a radar channel is offered only on a radio whose `iw phy` lists it, with `ieee80211h=1` (NW-07). One way does the job; switching ways is not offered (A31). Not yet: FT-SAE and FT-EAP (key lists between access points), RADIUS accounting, a RADIUS server on the router, OWE (Enhanced Open) for an open guest network.
 
 ### home-network
 
@@ -611,7 +611,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 
 ### guest-network
 
-**Guest network** · isolated SSID on its own subnet and zone · T2 · partly built (not yet: its own network and Wi-Fi name) · impact high
+**Guest network** · isolated SSID on its own subnet and zone · T2 · partly built (the wall here; the guest Wi-Fi name built in wireless-network; the bridge and pool from home-network and address-pool) · impact high
 
 - **Issue.** Visitors need the internet, but should not see the family's computers, printers or the router's settings.
 - **DD-WRT today.** Composed: a virtual interface in Wireless > Basic Settings set Unbridged with Net Isolation, plus Setup > Networking (bridges, multiple DHCP) [dd-wlbasic] [dd-portsetup] [dd-mdhcp]. No single page.
@@ -620,7 +620,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 
 | Way | Linux mechanism | Needs | Trade-off | On board |
 |---|---|---|---|---|
-| Own network | a second name on the radio (wireless-network › networks, `ap_isolate=1`) on its own bridge `br-guest` (NM shared profile) and subnet; zone "guest": internet only, DHCP and DNS from the router, nothing else | NM, hostapd, nftables; the radio must allow two access points (`iw phy` combinations, unverified) | real separation; one more subnet | unverified (radio) |
+| Own network | a second name on the radio (wireless-network › networks, `ap_isolate=1`) on its own bridge `br-guest` (NM shared profile) and subnet; zone "guest": internet only, DHCP and DNS from the router, nothing else | NM, hostapd, nftables; the radio must allow two access points (`iw phy` combinations: the board's lists `#{ AP } <= 16`) | real separation; one more subnet | radio allows it; bridge and pool not yet |
 | Isolated ports on the home bridge | `bridge link set dev <if> isolated on` + bridge-family nft rules | iproute2, nftables | no new subnet; weaker (same addresses, same DHCP) | yes (T3) |
 | Guest VLAN for wired guests | a VLAN on a home port | VLAN support | wired guests | later |
 
@@ -629,7 +629,7 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **Parameters.** subnet 10.78.0.0/24 (proposed, overlap-checked); lease 1 h (proposed; guests come and go, networking §5).
 - **Impact.** High: wrong isolation exposes the home.
 - **Security.** A-06, G-07, A-01, A-08, B-10, K-04; H-10 only if a portal is ever built.
-- **Status.** Partly built: the isolation part, `table inet wick_guest` (input DHCP/DHCPv6/DNS/ICMP only; forward to the uplink only, never to private, shared, link-local or ULA destinations; BCP 38 on the guest range), with the guest range checked against every other network. The page shows "needs home-network" for the `br-guest` bridge and its pool, "needs wireless-network" for the guest SSID with `ap_isolate`, and "needs gatekeeper" when its table does not know `br-guest`. Missing: limits (traffic-shaping), the parts other jobs own (A26).
+- **Status.** Partly built: the isolation part, `table inet wick_guest` (input DHCP/DHCPv6/DNS/ICMP only; forward to the uplink only, never to private, shared, link-local or ULA destinations; BCP 38 on the guest range), with the guest range checked against every other network. The page shows each part as there or missing, read from the machine, with the page that makes it: the `br-guest` bridge (Home network), its pool (Address pool: NetworkManager's shared table or `wick-dnsmasq@br-guest.service`), the guest SSID with `ap_isolate` (Wireless network, built in batch 5: on the air only while this wall is loaded), and "needs gatekeeper" when its table does not know `br-guest`. Taking the wall down is refused while a guest Wi-Fi is in the bridge. Missing: limits (traffic-shaping), the parts other jobs own (A26).
 
 ### ipv6
 
@@ -750,8 +750,8 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | # | Concept | Job › section | Status |
 |---|---|---|---|
 | 1 | Wireless network | wireless-network › network | built |
-| 2 | Wi-Fi radio tuning | wireless-network › radio, advanced | built (transmit power not built) |
-| 3 | Wi-Fi neighbourhood scan | wireless-network › scan | not built ("Not here": the radio is busy being the access point) |
+| 2 | Wi-Fi radio tuning | wireless-network › radio, advanced | built (transmit power cap within the channel's limit; capability lines from `iw phy`) |
+| 3 | Wi-Fi neighbourhood scan | wireless-network › scan | built (survey only when asked, `scan ap-force` on a radio with "AP scan"; channel use, quietest channel) |
 | 4 | Home network | home-network | built |
 | 5 | Uplink | uplink › kind | built |
 | 6 | Mobile data and DSL uplink | uplink › modem, dsl | not planned (no hardware) |
@@ -808,12 +808,12 @@ The 84 rows of parity-sources §3, in order (that file's footer says 83; the tab
 | 57 | Custom scripts | custom-commands | not planned |
 | 58 | Add-on software | software › missing | built |
 | 59 | Wi-Fi allow/deny list | wireless-network › who-may-join | not offered ("Not here": a MAC address is easy to copy, K-04) |
-| 60 | Guest network | guest-network | partly built (the wall; its own network and Wi-Fi name not built) |
+| 60 | Guest network | guest-network; wireless-network › guest | partly built (the wall and the guest Wi-Fi name; the bridge and pool are home-network's and address-pool's) |
 | 61 | Wireless bridge / repeater | uplink › wifi (routed); wireless-network › wds not planned | built (routed client) |
-| 62 | Mesh | wireless-network › mesh | not planned |
-| 63 | Roaming help | wireless-network › roaming | not built (one access point) |
-| 64 | One-button pairing | wireless-network › wps | not planned (G-06) |
-| 65 | Company-style Wi-Fi login | wireless-network › enterprise | not planned |
+| 62 | Mesh | wireless-network › mesh | not planned (the radio lists only `managed` and `AP` interface kinds; one radio) |
+| 63 | Roaming help | wireless-network › roaming | built (802.11k, 802.11v; 802.11r FT-PSK, off by default) |
+| 64 | One-button pairing | wireless-network › wps | not planned (G-06; PIN brute force VU#723755, push-button) |
+| 65 | Company-style Wi-Fi login | wireless-network › enterprise | built (WPA2/WPA3-Enterprise, hostapd's RADIUS client to the owner's server) |
 | 66 | Port groups | home-network › vlans | not built ("Not here") |
 | 67 | Joined cables | home-network (members shown); bonding not planned | partly built (members shown; adding or removing ports not built) |
 | 68 | Next-generation addresses | ipv6 | built (local addresses and announcements; prefix delegation not built) |
