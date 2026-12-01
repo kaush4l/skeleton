@@ -68,6 +68,18 @@ pub fn find_way(job: &str, way: &str) -> Option<WayAbout> {
 mod tests {
     use super::*;
 
+    /// The lists people edit most are drawn as rows, one input per word
+    /// (docs/judging UI-07); the settings stay lines underneath.
+    #[test]
+    fn the_most_used_lists_are_drawn_as_rows() {
+        let wanted = [("door-forwarding", "doors"), ("address-pool", "fixed"), ("access-rules", "rules"), ("schedules", "entries")];
+        for (job, key) in wanted {
+            let concept = built().into_iter().find(|c| c.about().id == job).unwrap_or_else(|| panic!("{job}"));
+            let field = concept.fields().into_iter().find(|f| f.key == key).unwrap_or_else(|| panic!("{job} {key}"));
+            assert!(field.columns.len() >= 3, "{job}'s {key} is drawn as rows");
+        }
+    }
+
     #[test]
     fn every_job_has_exactly_one_entry() {
         let mut ids = all_ids();

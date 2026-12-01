@@ -205,7 +205,8 @@ impl Job for AddressPool {
                 "One device per line: its hardware (MAC) address, the address it should always get, and a name if you like.",
                 FieldKind::Lines { example: "02:00:00:00:00:0d 10.77.0.50 printer".into(), max_lines: most },
                 fixed_lines.join("\n"),
-            ),
+            )
+            .rows(&["hardware address (MAC)", "address", "name (if you like)"]),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields

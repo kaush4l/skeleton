@@ -475,7 +475,10 @@ impl Job for Schedules {
             "One change per line: a name, the days (daily, weekdays, weekends or mon,tue,...), a time or a window like 23:00-07:00, the page's job id, and the settings to change, as that page's form keys. A window needs the value to put back at its end after a /.",
             FieldKind::Lines { example: "wifi-off daily 23:00-07:00 wireless-network on=off/on".into(), max_lines: most },
             lines.join("\n"),
-        )];
+        )
+        // The last word takes the rest of a line, so a line with several
+        // changes still fits.
+        .rows(&["name", "days", "time (HH:MM or HH:MM-HH:MM)", "page (job)", "change (key=value/end value)"])];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
     }

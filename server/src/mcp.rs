@@ -42,7 +42,8 @@ use actix_web::http::StatusCode;
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use wick_core::{Answer, Command};
+use wick_core::screen::{changed_fields, file_changes, Changed, FileChange, MOST_CHANGED_LINES};
+use wick_core::{Answer, Command, Look};
 
 use crate::config::Scope;
 use crate::guard::Visitor;
@@ -480,7 +481,8 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
             Err(why) => return refused(&why),
         };
         let Some(planned) = life.plan(&plan_id) else { return refused("The plan disappeared.") };
-        let proposal = &planned.proposal;
+        let (planned_job, proposal) = (planned.job.clone(), planned.proposal.clone());
+        let proposal = &proposal;
         let problems: Vec<Value> = proposal.problems().iter().map(|p| json!({ "setting": p.setting, "says": clean(&p.says) })).collect();
         let steps: Vec<Value> = proposal
             .plan()
@@ -497,8 +499,14 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
             })
             .collect();
         let impact = proposal.impact();
+        let (changed, files) = if proposal.is_ready() {
+            what_changes(&mut life, &planned_job, proposal, now)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let text = if proposal.is_ready() {
             let mut lines = vec![format!("Plan {plan_id} ({}). Nothing has run.", impact.says())];
+            lines.extend(what_changes_text(&changed, &files));
             for (n, s) in proposal.plan().steps.iter().enumerate() {
                 lines.push(format!("Step {}: {}", n + 1, s.says));
                 lines.extend(s.commands.iter().map(|c| format!("    {}", c.shown().replace('\n', "\n    "))));
@@ -513,14 +521,56 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
                 proposal.problems().iter().map(|p| format!("- {}", clean(&p.says))).collect::<Vec<_>>().join("\n")
             )
         };
+        let changes = json!({
+            "settings": changed.iter().map(|c| json!({ "setting": c.label, "before": c.before, "after": c.after })).collect::<Vec<_>>(),
+            "files": files.iter().map(|f| json!({ "path": f.path, "read_before": f.known, "lines_taken_out": f.gone, "lines_added": f.added })).collect::<Vec<_>>(),
+        });
         result(
             text,
-            json!({ "plan": plan_id, "ready": proposal.is_ready(), "impact": impact, "problems": problems, "steps": steps }),
+            json!({ "plan": plan_id, "ready": proposal.is_ready(), "impact": impact, "problems": problems, "what_changes": changes, "steps": steps }),
             !proposal.is_ready(),
         )
     })
     .await;
     made.unwrap_or_else(|_| refused("wickd could not finish the proposal."))
+}
+
+/// What a ready plan changes, as the plan page's "What changes" shows it
+/// to the owner (docs/judging UI-05): each setting old to new, and each
+/// written file's lines taken out and added, secrets hidden on both sides.
+fn what_changes(
+    life: &mut crate::lifecycle::Lifecycle,
+    job: &str,
+    proposal: &wick_core::Proposal,
+    now: std::time::Duration,
+) -> (Vec<Changed>, Vec<FileChange>) {
+    let before = life.concept(job).map(|c| c.fields()).unwrap_or_default();
+    let after = crate::pages::fields_after(job, proposal.settings()).unwrap_or_else(|| before.clone());
+    let answers = life.look(job, now).unwrap_or_default();
+    let files = file_changes(proposal.plan(), &|path| answers.text(&Look::file(path)).map(str::to_string));
+    (changed_fields(&before, &after), files)
+}
+
+/// The same, as lines for the agent's text: at most
+/// [`MOST_CHANGED_LINES`] lines of each file.
+fn what_changes_text(changed: &[Changed], files: &[FileChange]) -> Vec<String> {
+    if changed.is_empty() && files.is_empty() {
+        return vec!["What changes: no setting changes value, and no file is written.".into()];
+    }
+    let mut lines = vec!["What changes:".to_string()];
+    for c in changed {
+        lines.push(format!("- {}: {} -> {}", clean(&c.label), clean(&c.before), clean(&c.after)));
+    }
+    for file in files {
+        if !file.known {
+            lines.push(format!("- {}: written whole (it was not read before)", file.path));
+            continue;
+        }
+        lines.push(format!("- {}: {} line(s) taken out, {} added", file.path, file.gone.len(), file.added.len()));
+        let shown = file.gone.iter().map(|l| format!("    - {}", clean(l))).chain(file.added.iter().map(|l| format!("    + {}", clean(l))));
+        lines.extend(shown.take(MOST_CHANGED_LINES));
+    }
+    lines
 }
 
 async fn apply(wick: &web::Data<Wick>, plan: String, agent: Actor) -> Value {
@@ -583,6 +633,44 @@ pub async fn not_allowed() -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent's proposal says what changes, as the owner's plan page
+    /// does (docs/judging UI-05): the setting old to new, and the file's
+    /// lines taken out and added.
+    #[test]
+    fn an_agents_proposal_says_what_changes_from_what() {
+        use crate::config::{Autonomy, Mode};
+        use crate::lifecycle::{Lifecycle, Rules};
+        use std::time::Duration;
+        let folder = std::env::temp_dir().join(format!("wickd-mcp-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let rules = Rules {
+            mode: Mode::Observe,
+            keep_window: Duration::from_secs(90),
+            plan_lifetime: Duration::from_secs(900),
+            most_plans: 8,
+            look_cache: Duration::ZERO,
+            agent_autonomy: Autonomy::Low,
+            agent_pause: Duration::from_secs(300),
+            without_wicks_firewall: true,
+        };
+        let pending = wick_router::applier::Pending::in_file(folder.join("state/pending-apply.json"), 4 << 20);
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let board = Box::new(wick_router::simulated::Simulated::new());
+        let journal = wick_router::journal::Journal::in_memory();
+        let mut life = Lifecycle::start(board, folder.join("settings"), journal, pending, layouts, rules).unwrap_or_else(|e| panic!("{e}"));
+        let now = Duration::from_secs(1);
+        let typed = vec![("channel".to_string(), "36".to_string())];
+        let plan = life.propose("wireless-network", &typed, Actor::Owner, now).unwrap_or_default();
+        let proposal = life.plan(&plan).map(|p| p.proposal.clone()).unwrap_or_else(|| panic!("a plan"));
+        let (changed, files) = what_changes(&mut life, "wireless-network", &proposal, now);
+        let text = what_changes_text(&changed, &files).join("\n");
+        assert!(text.starts_with("What changes:"), "{text}");
+        assert!(text.contains("-> 36"), "the setting, old to new: {text}");
+        assert!(text.contains("- channel=") && text.contains("+ channel=36"), "the file's lines: {text}");
+        assert!(!text.contains("wpa_passphrase=") || text.contains("(hidden)"), "no secret: {text}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn there_are_exactly_five_tools_with_closed_schemas() {

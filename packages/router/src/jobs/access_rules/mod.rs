@@ -204,7 +204,8 @@ impl Job for AccessRules {
             "One rule per line: a name, the device's hardware (MAC) address, then always, or the days (daily, weekdays, mon-fri, sat,sun) and the time span. 21:00-07:00 runs past midnight.",
             FieldKind::Lines { example: "bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00".into(), max_lines: most },
             lines.join("\n"),
-        )];
+        )
+        .rows(&["name", "hardware address (MAC)", "always, or days", "time span (21:00-07:00)"])];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
     }

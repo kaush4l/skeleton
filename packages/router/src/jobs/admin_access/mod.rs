@@ -382,7 +382,8 @@ pub fn account_page(account: &Account) -> Node<Action> {
                 "The password you log in with now.",
                 FieldKind::Secret { max_len: 256 },
                 "",
-            ),
+            )
+            .current_password(),
             Field::new(
                 "new",
                 "New password",
@@ -476,7 +477,8 @@ pub fn account_page(account: &Account) -> Node<Action> {
                 "Making a token is a high-impact change, so the password is asked again.",
                 FieldKind::Secret { max_len: 256 },
                 "",
-            ),
+            )
+            .current_password(),
         ],
         submit: "Make a token (shown once)".into(),
     });

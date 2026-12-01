@@ -184,7 +184,8 @@ impl Job for DoorForwarding {
                 "One door per line: a name, tcp, udp or both, the door number outside (or a range), and the device's fixed address (with its own door number if it differs).",
                 FieldKind::Lines { example: "console tcp 8080 10.77.0.50:80".into(), max_lines: most },
                 lines.join("\n"),
-            ),
+            )
+            .rows(&["name", "tcp, udp or both", "outside door (or range)", "device address (:its door)"]),
             Field::new(
                 "dmz",
                 "Everything else to one device",

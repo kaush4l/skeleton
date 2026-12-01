@@ -802,7 +802,7 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
 /// The form a job would show once these settings (a plan's settings file)
 /// were kept: a fresh copy of the job, loaded with them. Only for showing
 /// what changes; nothing is saved.
-fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
+pub fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
     let mut fresh = registry::built().into_iter().find(|c| c.about().id == job)?;
     fresh.load(settings).ok()?;
     Some(fresh.fields())
