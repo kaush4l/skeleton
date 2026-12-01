@@ -416,7 +416,9 @@ header.top::before { background: var(--bar-rim) }
 }
 form.prefs::backdrop, nav.menu.simple::backdrop { background: rgb(0 0 0 / var(--scrim, .32)) }
 form.prefs::before { background: var(--bar-rim) }
-form.prefs label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
+/* The names of the two choices are small and quiet; the choices themselves
+   are the form's own segments, in the text colour (UX-34). */
+form.prefs > label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
 form.prefs select { font-weight: 400; color: var(--text) }
 form.prefs fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 6px }
 form.prefs legend { padding: 0; margin-bottom: 6px }
