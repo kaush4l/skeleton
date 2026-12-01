@@ -234,6 +234,19 @@ Undo puts the old drop-in back (or removes it) and restarts the home
 network again. Turning every wildcard list off removes the drop-in, with
 the same restart.
 
+With a guest network (or any other network wick made) beside the home one,
+its dnsmasq reads the same folder (NetworkManager gives every shared
+network's dnsmasq one folder), so the step brings every active network's
+profile up, then restarts the radio once, and its sentence names them:
+
+```
+nmcli connection up wick-lan
+nmcli connection up wick-net-guest
+systemctl restart hostapd@wlp3s0.service
+```
+
+Guests are then kept from the same names as everyone at home.
+
 If nothing differs from what the machine has, nothing runs.
 
 ### Impact and what you will notice

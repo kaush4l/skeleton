@@ -54,7 +54,7 @@ use super::{
 };
 use super::{HAGEZI_LIGHT_URL, OISD_SMALL_URL, STEVENBLACK_URL};
 use crate::net::DomainName;
-use crate::programs::dnsmasq::{self, SharedHome};
+use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
 use crate::programs::{hostapd, ip, iw, nmcli};
 
 /// This job's file in wick's shared hosts folder: names blocked exactly.
@@ -89,6 +89,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
         dnsmasq::READ_DROP_IN,
+        dnsmasq::READ_NETWORK_LIST,
         Allow::File { path: "/var/lib/wick-blocklist/*.download" },
         Allow::File { path: RESOLVED_FILE },
         Allow::File { path: WILDCARD_FILE },
@@ -220,6 +221,9 @@ pub struct Facts {
     /// The wildcard drop-in as it is (size and fingerprint).
     pub wildcard_live: Option<(usize, u64)>,
     pub dot_names: Vec<DomainName>,
+    /// The other shared networks: their dnsmasq reads the wildcard drop-in
+    /// too, so a change restarts them as well (round-3 judging NW3-11).
+    pub others: Vec<OtherNetwork>,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -232,7 +236,7 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([Look::file(HOSTS_FILE), Look::file(RESOLVED_FILE), Look::file(WILDCARD_FILE)]);
+        looks.extend([Look::file(HOSTS_FILE), Look::file(RESOLVED_FILE), Look::file(WILDCARD_FILE), dnsmasq::other_networks_look()]);
         looks.extend(CATALOGUE.iter().map(|list| Look::file(list.download)));
         looks
     }
@@ -245,6 +249,10 @@ impl Way<Blocklist> for DnsmasqHosts {
             ..Seen::default()
         };
         let mut facts = Facts { home, ..Facts::default() };
+        match dnsmasq::see_other_networks(answers) {
+            Ok(others) => facts.others = others,
+            Err(why) => seen.notes.push(format!("{why} A change to the wildcard lists restarts only the home network.")),
+        }
         seen.files_read = true;
         match answers.get(&Look::file(HOSTS_FILE)) {
             Some(Answer::Text(text)) => {
@@ -392,7 +400,7 @@ impl Way<Blocklist> for DnsmasqHosts {
             if below.is_empty() { facts.wildcard_live.is_some() } else { facts.wildcard_live != Some(fingerprint(&wildcard_text(&below))) };
         let mut folders_on = facts.home.ready();
         if wildcard_changes {
-            steps.push(wildcard_step(&below, &facts.home, !folders_on && !names.is_empty()));
+            steps.push(wildcard_step(&below, facts, !folders_on && !names.is_empty()));
             folders_on = true;
         }
         if exact_changes && names.is_empty() {
@@ -416,17 +424,17 @@ fn waiting(s: &Settings, seen: &Seen) -> bool {
 }
 
 /// The step that writes (or removes) the wildcard drop-in and restarts the
-/// home network so its dnsmasq reads it; with `folders`, it also turns on
-/// wick's shared folders, so the network restarts once.
-fn wildcard_step(below: &[&str], home: &SharedHome, folders: bool) -> Step {
+/// home network, and every other shared network (each one's dnsmasq reads
+/// the drop-in, and only when it starts), so dnsmasq reads it; with
+/// `folders`, it also turns on wick's shared folders, so each network
+/// restarts once.
+fn wildcard_step(below: &[&str], facts: &Facts, folders: bool) -> Step {
+    let home: &SharedHome = &facts.home;
+    let networks = dnsmasq::networks_words(&facts.others);
     let says = if below.is_empty() {
-        format!("Stop blocking names with everything under them, and restart the home network ({})", home.profile)
+        format!("Stop blocking names with everything under them, and restart {networks} ({})", home.profile)
     } else {
-        format!(
-            "Block {} names and everything under them, and restart the home network ({}) so dnsmasq reads them",
-            below.len(),
-            home.profile
-        )
+        format!("Block {} names and everything under them, and restart {networks} ({}) so dnsmasq reads them", below.len(), home.profile)
     };
     let mut step = Step::new(says);
     if folders {
@@ -439,13 +447,14 @@ fn wildcard_step(below: &[&str], home: &SharedHome, folders: bool) -> Step {
     } else {
         step.run(Command::write_file(WILDCARD_FILE, wildcard_text(below)))
     };
-    for command in home.restart_commands() {
-        step = step.run(command);
+    let restarts = dnsmasq::restart_every_network(home, &facts.others);
+    for command in &restarts {
+        step = step.run(command.clone());
     }
-    for command in home.restart_commands() {
+    for command in restarts {
         step = step.undo(command);
     }
-    step.notice("The home network restarts so its dnsmasq reads the wildcard names: every device drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin the bridge.")
+    step.notice(format!("Every device on {networks} drops for a few seconds while its dnsmasq restarts to read the wildcard names, and Wi-Fi devices too, because the access point is restarted to rejoin its bridge."))
 }
 
 /// The names from the chosen wildcard lists ([`Matches::AndBelow`]), each
@@ -673,6 +682,30 @@ mod tests {
         assert_eq!(proposal.impact(), Impact::High, "every device drops for a few seconds");
         assert!(proposal.plan().steps.iter().all(|s| s.commands.iter().all(|c| !c.shown().contains(HOSTS_FILE))), "no exact names chosen");
         assert!(wildcard(None).page().labels().join("\n").contains("ubuntu.com"), "the page says which listed names the router keeps");
+    }
+
+    /// NW3-11: the guest network's dnsmasq reads the wildcard drop-in
+    /// too, so a change restarts it as well.
+    #[test]
+    fn a_wildcard_change_restarts_the_guest_network_too() {
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } if path == "/var/lib/wick-blocklist/oisd-small.download" => Answer::Text(OISD.into()),
+            Look::File { path } if path == WILDCARD_FILE => Answer::NoSuchFile,
+            _ => dnsmasq::with_guest_network(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        let proposal = propose(&concept, &[("list_oisd_small", "on")]);
+        let step = &proposal.plan().steps[0];
+        let restarts: Vec<String> = step.commands[1..].iter().map(Command::shown).collect();
+        assert_eq!(
+            restarts,
+            ["nmcli connection up wick-lan", "nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]
+        );
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("the home network and br-guest")), "{:?}", step.notice);
     }
 
     #[test]
