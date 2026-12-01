@@ -833,24 +833,23 @@ impl AssetAsk {
 /// A file smaller than this is sent as it is: gzip would save too little.
 const GZIP_FROM_BYTES: usize = 1024;
 
-/// Gzipped copies of the static files, by path, with a hash of the bytes
-/// each was made from: compressed once (about 5 ms for the stylesheet),
-/// then reused, and made again only if the file's bytes change. One entry
-/// per static file, so it stays small (about 12 KB for the stylesheet).
+/// Gzipped copies of the static files, by path: compressed once (about
+/// 5 ms for the stylesheet), then reused. The files are built into wickd,
+/// so a path's bytes never change while it runs; their length is checked
+/// anyway (cheap), and a copy made again if it differs. Nothing here reads
+/// the file's bytes on a request: hashing 79 KB each time halved gzip's
+/// speed (RUN-9). One entry per static file, about 12 KB for the
+/// stylesheet.
 fn gzipped(path: &str, plain: &[u8]) -> web::Bytes {
-    use std::hash::{Hash, Hasher};
-    static STORE: OnceLock<Mutex<HashMap<String, (u64, web::Bytes)>>> = OnceLock::new();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    plain.hash(&mut hasher);
-    let made_from = hasher.finish();
+    static STORE: OnceLock<Mutex<HashMap<String, (usize, web::Bytes)>>> = OnceLock::new();
     let store = STORE.get_or_init(Default::default);
-    if let Some((from, kept)) = lock(store).get(path) {
-        if *from == made_from {
+    if let Some((length, kept)) = lock(store).get(path) {
+        if *length == plain.len() {
             return kept.clone();
         }
     }
     let made = web::Bytes::from(gzip(plain));
-    lock(store).insert(path.to_string(), (made_from, made.clone()));
+    lock(store).insert(path.to_string(), (plain.len(), made.clone()));
     made
 }
 
@@ -1254,6 +1253,20 @@ pub mod tests {
             assert!(ask("if-none-match", &held).holds_it, "{held}");
         }
         assert!(!ask("if-none-match", "W/\"0be9b260562e647c\"").holds_it, "another version");
+    }
+
+    /// RUN-9: a gzip answer reuses its copy without reading the file's
+    /// bytes again (hashing 79 KB on each request halved gzip's speed).
+    #[test]
+    fn a_gzipped_copy_is_reused_without_reading_the_file_again() {
+        let css = crate::html::stylesheet();
+        let first = gzipped("/style.css", css.as_bytes());
+        let began = Instant::now();
+        for _ in 0..2000 {
+            assert_eq!(gzipped("/style.css", css.as_bytes()).as_ptr(), first.as_ptr(), "the same copy");
+        }
+        let each = began.elapsed() / 2000;
+        assert!(each < Duration::from_micros(25), "{each:?} a request: nothing proportional to the file's size");
     }
 
     #[test]
