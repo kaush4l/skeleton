@@ -96,6 +96,8 @@ pub const CHECK_THE_COPY: Change = Change::low(
 ///   first (its names are answered here, never from the internet, so it is
 ///   let through by name: a server added for it later could not be cut off
 ///   by the protection), then the owner's exceptions;
+/// - `cname=`, `mx-host=`, `srv-host=`, `txt-record=`: the other records
+///   (F-18), each checked in `records`;
 /// - then the lines the way in use hands in for where unanswered questions
 ///   go (`upstream`): the plain-DNS way's `no-resolv` and `server=` lines,
 ///   or none, so dnsmasq asks the router's own resolver as
@@ -123,6 +125,7 @@ pub fn drop_in_text(s: &Settings, upstream: &[String]) -> String {
         lines.push(format!("local=/{}/", forced::FIREFOX_CANARY));
     }
     lines.extend(s.domain_servers.iter().map(|d| format!("server=/{}/{}", d.domain, d.address)));
+    lines.extend(s.records.iter().map(super::records::Record::dnsmasq_line));
     lines.extend(upstream.iter().cloned());
     lines.join("\n") + "\n"
 }
@@ -154,6 +157,8 @@ pub fn read_drop_in(text: &str, hosts: Option<&str>) -> Settings {
             let local = s.domain();
             let listed = domains.split('/').filter(|d| !d.is_empty()).filter_map(|d| DomainName::parse(d).ok());
             s.rebinding_exceptions = listed.filter(|d| *d != local).collect();
+        } else if let Some(record) = super::records::read_line(line) {
+            s.records.push(record);
         } else if let Some(entry) = line.strip_prefix("server=/").and_then(read_domain_server) {
             s.domain_servers.push(entry);
         } else if let Some(Ok(address)) = line.strip_prefix("server=").map(str::parse::<IpAddr>) {

@@ -62,6 +62,7 @@
 
 pub mod dnsmasq_common;
 pub mod forced;
+pub mod records;
 pub mod resolved_dot;
 pub mod upstream;
 
@@ -78,7 +79,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Name lookup",
     expert: "DNS forwarder and cache (dnsmasq): upstream servers, per-domain servers, local names (home.arpa, RFC 8375), rebinding protection, DNSSEC, forced DNS, DNS over TLS (RFC 7858)",
     summary: "Turns names like example.com into addresses, and remembers answers.",
-    parameters: &[NAMES_REMEMBERED, MOST_SERVERS, MOST_LOCAL_NAMES, MOST_EXCEPTIONS, MOST_DOMAIN_SERVERS],
+    parameters: &[NAMES_REMEMBERED, MOST_SERVERS, MOST_LOCAL_NAMES, MOST_EXCEPTIONS, MOST_DOMAIN_SERVERS, MOST_RECORDS],
     guide: include_str!("../../../../../docs/manual/name-lookup.md"),
     source: file!(),
     // Forced DNS is a firewall table, which the kernel forgets at a restart:
@@ -137,6 +138,16 @@ pub const MOST_DOMAIN_SERVERS: Parameter = Parameter {
     default: 16,
     min: 1,
     max: 256,
+};
+
+pub const MOST_RECORDS: Parameter = Parameter {
+    key: "most_records",
+    label: "Most other records",
+    help: "How many lines the list of other records (CNAME, MX, SRV, TXT) may hold.",
+    unit: "records",
+    default: 64,
+    min: 1,
+    max: 1_024,
 };
 
 /// The local domain when the settings name none: `home.arpa`, the
@@ -231,6 +242,10 @@ pub struct Settings {
     /// plain DNS (dnsmasq `server=/domain/address`).
     #[serde(default)]
     pub domain_servers: Vec<DomainServer>,
+    /// Other records for names in the local domain: CNAME, MX, SRV, TXT
+    /// (round-4 F-18).
+    #[serde(default)]
+    pub records: Vec<records::Record>,
     /// Check the signatures on answers (DNSSEC) and refuse forged ones.
     #[serde(default)]
     pub dnssec: bool,
@@ -407,6 +422,14 @@ impl Job for NameLookup {
                 s.domain_servers.iter().map(DomainServer::line).collect::<Vec<_>>().join("\n"),
             ),
             Field::new(
+                "records",
+                "Other records",
+                "CNAME, MX, SRV and TXT records (dnsmasq cname=, mx-host=, srv-host=, txt-record=)",
+                "One per line, for names in the local domain: cname, another name for a local name; mx, where mail for a domain goes; srv, which computer and door offer a service; txt, a note on a name.",
+                FieldKind::Lines { example: "cname nas.home.arpa printer.home.arpa".into(), max_lines: lines(&MOST_RECORDS) },
+                s.records.iter().map(records::Record::line).collect::<Vec<_>>().join("\n"),
+            ),
+            Field::new(
                 "dnssec",
                 "Check signatures (DNSSEC)",
                 "DNSSEC validation (RFC 4033 to 4035) with the root zone's trust anchors",
@@ -458,6 +481,9 @@ impl Job for NameLookup {
         }
         if let Some(lines) = changes.get("domain_servers") {
             s.domain_servers = read_lines(lines, "domain_servers", parse_domain_server, &mut problems);
+        }
+        if let Some(lines) = changes.get("records") {
+            s.records = read_lines(lines, "records", records::parse, &mut problems);
         }
         for (key, switch) in [
             ("rebinding_protection", &mut s.rebinding_protection),
@@ -625,6 +651,11 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         ));
     }
     problems.extend(check_domain_servers(s, &domain, seen));
+    if count(s.records.len(), &MOST_RECORDS) {
+        problems.push(Problem::about("records", format!("At most {} records (Most other records).", s.tuning.get(&MOST_RECORDS))));
+    }
+    let names: Vec<String> = s.local_names.iter().map(|l| format!("{}.{domain}", l.name).to_ascii_lowercase()).collect();
+    problems.extend(records::problems(&s.records, &domain, &names).into_iter().map(|says| Problem::about("records", says)));
     problems
 }
 
@@ -776,16 +807,39 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::card(now),
         Node::card(local),
         domain_servers_card(s),
+        records_card(s),
         checks_card(s),
         Node::not_here(&[
             (
                 "doh",
                 "DNS over HTTPS: not built. Neither dnsmasq nor systemd-resolved speaks it, so it would be a third way that runs a proxy on the router (dnscrypt-proxy, apt install dnscrypt-proxy) and points dnsmasq at it; the guide has the design. DNS over TLS, a way of this page, hides the questions on the way just as well with what the board already has.",
             ),
-            ("records", "Other records (MX, SRV, CNAME): not built yet; local names give A and AAAA records."),
             ("log", "A log of the questions asked: not built; it would be personal data about everyone at home."),
         ]),
     ])
+}
+
+/// Other records (CNAME, MX, SRV, TXT), as the settings hold them.
+fn records_card(s: &Settings) -> Node<Action> {
+    let mut card = vec![Node::anchor("records"), Node::heading("Other records")];
+    if s.records.is_empty() {
+        card.push(Node::muted("None: local names give each name its address (A and AAAA records)."));
+        return Node::card(card);
+    }
+    let rows = s
+        .records
+        .iter()
+        .map(|r| {
+            let says = r.line();
+            let rest = says.split_once(' ').and_then(|(_, rest)| rest.split_once(' ')).map_or(String::new(), |(_, rest)| rest.to_string());
+            vec![Node::code(r.owner()), Node::muted(r.kind()), Node::body(rest)]
+        })
+        .collect();
+    card.push(Node::Table {
+        columns: vec![ColumnName::new("name", "owner"), ColumnName::new("kind", "type"), ColumnName::new("answer", "data")],
+        rows,
+    });
+    Node::card(card)
 }
 
 /// Servers for one domain, and what rebinding protection does to them.
@@ -927,6 +981,25 @@ mod tests {
         let words = crate::simulated::looked_at(concept()).page().labels().join(" | ");
         assert!(words.contains("not yet: on with the first plan"), "{words}");
         assert!(!words.contains("off (wick has written no settings yet)"), "{words}");
+    }
+
+    /// F-18: other records go into the drop-in, and a record for a name
+    /// outside the local domain is refused.
+    #[test]
+    fn other_records_are_planned_into_the_drop_in_and_kept_at_home() {
+        let lookup = crate::simulated::looked_at(concept());
+        let typed = |records: &str| {
+            let pairs = [("local_names", "printer 10.77.0.50"), ("records", records)];
+            lookup.propose(&pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
+        };
+        let proposal = typed("cname nas.home.arpa printer.home.arpa\ntxt home.arpa the family network");
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let written: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(|c| c.shown())).collect();
+        let drop_in = written.iter().find(|c| c.starts_with(&format!("write {DROP_IN}"))).cloned().unwrap_or_default();
+        assert!(drop_in.contains("cname=nas.home.arpa,printer.home.arpa"), "{drop_in}");
+        assert!(drop_in.contains("txt-record=home.arpa,\"the family network\""), "{drop_in}");
+        assert!(says(typed("cname www.example.com printer.home.arpa").problems()).contains("not in the local domain"));
+        assert!(lookup.page().labels().contains(&"Other records"), "the page draws the records card");
     }
 
     #[test]

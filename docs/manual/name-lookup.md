@@ -211,7 +211,8 @@ where port 853 is blocked.
   rebinding protection would drop the private addresses it answers with.
 - **Signatures (DNSSEC)** and **Every question to the router (forced DNS)**:
   what each switch does now, and what it cannot do.
-- "Not here": DNS over HTTPS (designed above), other records, a query log.
+- **Other records**: each record's name, its kind and its answer.
+- "Not here": DNS over HTTPS (designed above), a query log.
 - The settings form, what this way may read and change, and what was read.
 
 ## What this job measures
@@ -294,6 +295,34 @@ an address the router holds, and the same domain twice. With rebinding protectio
 in its answers are dropped unless the domain is also under "Domains allowed
 to point inside". Expert note: per-domain servers, split DNS (dnsmasq
 `server=/domain/address`).
+
+### Other records
+
+One per line, each about a name in the local domain:
+
+```
+cname nas.home.arpa printer.home.arpa
+mx home.arpa mail.home.arpa 10
+srv _ldap._tcp.home.arpa nas.home.arpa 389 0 5
+txt home.arpa the family network
+```
+
+- `cname`: the first name is another name for the second, which must be one
+  of the local names (dnsmasq answers a CNAME only for a name it holds). A
+  local name cannot also be another name, and a name has one CNAME.
+- `mx`: mail for the domain goes to that host, the lower preference first
+  (1 when left out, as dnsmasq does). The host may be outside the home.
+- `srv`: a service (`_name._tcp` or `_name._udp`, then the domain) runs on
+  that computer and door, with a priority and a weight (both 0 when left
+  out).
+- `txt`: a note on a name, up to 255 bytes, without quotes, backslashes,
+  commas or `#`.
+
+A record for a name outside the local domain is refused: it would hide the
+real one on the internet from everyone at home. Default: none. Expert note:
+CNAME (RFC 1034), MX (RFC 5321), SRV (RFC 2782), TXT (RFC 1035), written as
+dnsmasq's `cname=`, `mx-host=`, `srv-host=` and `txt-record=` lines in the
+drop-in.
 
 ### Check signatures (DNSSEC)
 
@@ -385,6 +414,11 @@ Default 32, range 1 to 1024.
 
 How many lines the list of servers for one domain may hold. Unit: lines.
 Default 16, range 1 to 256.
+
+### Most other records
+
+How many lines the list of other records (CNAME, MX, SRV, TXT) may hold.
+Unit: records. Default 64, range 1 to 1024.
 
 ## Exactly what Apply does on the board
 
