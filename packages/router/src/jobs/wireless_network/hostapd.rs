@@ -1251,6 +1251,18 @@ mod tests {
         assert!(page.contains("WPA3 (SAE) on this radio: not known"), "{page}");
     }
 
+    /// "On this page" names each part once (UI-13, WCAG 2.4.6).
+    #[test]
+    fn on_this_page_names_each_part_of_the_wireless_page_once() {
+        let page = adopted().page();
+        let headings: Vec<&str> = page.sections().into_iter().map(|(_, heading)| heading).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        assert!(headings.iter().all(|h| seen.insert(*h)), "{headings:?}");
+        for anchor in ["radio", "network", "advanced", "enterprise", "roaming", "guest", "channels", "scan"] {
+            assert!(page.sections().iter().any(|(id, _)| *id == anchor), "the layouts' anchor {anchor} is still drawn");
+        }
+    }
+
     #[test]
     fn the_us_board_refuses_channel_12_saying_whose_rules_say_so() {
         let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "12"), ("width", "20")]);

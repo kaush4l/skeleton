@@ -291,13 +291,19 @@ password safely from here.
 - **On the air now** also shows how loud the radio sends, every other
   network this radio sends (the guest network), and whether the radio's
   rules and abilities could be read from `iw phy`.
-- **Settings**: the name, whether a password is set (never the password
-  itself), security (with Enterprise: the RADIUS server, and whether its
-  secret is set), band, channel and width, the transmit power choice,
-  whether the name is hidden, and whether devices are kept apart. A radar
-  channel gets a warning badge. Below, "Moving between access points":
-  802.11k, 802.11v and 802.11r, with the mobility domain when 802.11r is
-  on.
+- **The settings, in three parts**, each with its own heading so "On this
+  page" names each once. **The network**: the name, security, whether a
+  password is set (never the password itself), whether the Wi-Fi is on,
+  whether the name is hidden, and whether devices are kept apart. **Each
+  person's own login**: with Enterprise security, the RADIUS server, the
+  second server, accounting and whether the secret is set; otherwise a
+  line saying it is off. **The radio**: the country (and whose rules the
+  radio follows), band, channel and width, and the transmit power choice.
+  A radar channel gets a warning badge with its wait; a 2.4 GHz channel
+  other than 1, 6 or 11 gets one naming the channels it overlaps; a
+  country the radio does not follow gets one saying why. Below, "Moving
+  between access points": 802.11k, 802.11v and 802.11r, with the mobility
+  domain when 802.11r is on.
 - **Guest Wi-Fi**: off, or its name, whether its password is set, and
   whether guests are kept apart; an open guest network gets a warning.
 - **Best channel**: the goal; the recommendation (a green "this channel is

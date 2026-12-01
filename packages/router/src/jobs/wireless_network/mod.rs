@@ -1567,35 +1567,48 @@ fn sae_words(sae: crate::programs::iw::Sae) -> &'static str {
 }
 
 fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
-    let mut card = vec![Node::anchor("network"), Node::anchor("advanced"), Node::anchor("enterprise"), Node::heading("Settings")];
+    // Three parts, each with its own heading, so "On this page" names
+    // each once (UI-13); the anchors are the ones the layouts link to.
+    let mut card = vec![Node::anchor("network"), Node::heading("The network")];
     let mut rows =
         vec![("Network name", "SSID", s.name.as_str().to_string()), ("Security", "key management", security_label(s.security).into())];
-    if s.security == Security::Enterprise {
-        let server = s.radius.server.map_or("not set".into(), |a| format!("{a}, port {}", s.radius.port));
-        rows.push(("RADIUS server", "auth_server_addr", server));
-        rows.push(("Second RADIUS server", "failover", s.radius.backup.map_or("none".into(), |a| a.to_string())));
-        rows.push((
-            "Who joined, told to the servers",
-            "accounting",
-            if s.radius.accounting { format!("on, port {RADIUS_ACCOUNTING_PORT}") } else { "off".into() },
-        ));
-        rows.push((
-            "RADIUS secret",
-            "auth_server_shared_secret",
-            if s.radius.secret.is_empty() { "not set".into() } else { "set (never shown)".into() },
-        ));
-    } else {
+    if s.security != Security::Enterprise {
         rows.push(("Password", "passphrase", if s.password.is_empty() { "not known to wickd".into() } else { "set (never shown)".into() }));
     }
     rows.extend([
-        ("Country", "country_code (regulatory domain)", country_text(s, seen)),
-        ("Band and channel", "hw_mode / channel", format!("{} GHz, channel {}, {} MHz", band_label(s.band), s.channel, s.width)),
-        ("Transmit power", "txpower", s.most_power_dbm.map_or("as the radio decides".into(), |dbm| format!("at most {dbm} dBm"))),
         ("Wi-Fi on", "access point enabled", yes_no(s.on)),
         ("Name hidden", "ignore_broadcast_ssid", yes_no(s.hidden)),
         ("Devices kept apart", "ap_isolate", yes_no(s.isolation)),
     ]);
     card.push(facts_table(&rows));
+    card.extend([Node::anchor("enterprise"), Node::heading("Each person's own login")]);
+    if s.security == Security::Enterprise {
+        let server = s.radius.server.map_or("not set".into(), |a| format!("{a}, port {}", s.radius.port));
+        card.push(facts_table(&[
+            ("RADIUS server", "auth_server_addr", server),
+            ("Second RADIUS server", "failover", s.radius.backup.map_or("none".into(), |a| a.to_string())),
+            (
+                "Who joined, told to the servers",
+                "accounting",
+                if s.radius.accounting { format!("on, port {RADIUS_ACCOUNTING_PORT}") } else { "off".into() },
+            ),
+            (
+                "RADIUS secret",
+                "auth_server_shared_secret",
+                if s.radius.secret.is_empty() { "not set".into() } else { "set (never shown)".into() },
+            ),
+        ]));
+    } else {
+        card.push(Node::muted(
+            "Off: everyone joins with the one password. With Enterprise security, each person logs in with their own name and password, checked by a RADIUS server.",
+        ));
+    }
+    card.extend([Node::anchor("advanced"), Node::heading("The radio")]);
+    card.push(facts_table(&[
+        ("Country", "country_code (regulatory domain)", country_text(s, seen)),
+        ("Band and channel", "hw_mode / channel", format!("{} GHz, channel {}, {} MHz", band_label(s.band), s.channel, s.width)),
+        ("Transmit power", "txpower", s.most_power_dbm.map_or("as the radio decides".into(), |dbm| format!("at most {dbm} dBm"))),
+    ]));
     if is_radar(seen.radio.as_ref(), s.band, s.channel, s.width) {
         let wait = radar_wait_seconds(seen.radio.as_ref(), s.band, s.channel, s.width);
         card.push(Node::row(vec![
