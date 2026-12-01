@@ -97,5 +97,8 @@ loss too; the lead may fold them.
 
 ## The gate
 
-`scripts/check.sh` on the last commit: see the end of this record. Binary bytes, board build
-(`aarch64-unknown-linux-musl`, release): before 8,052,728 (at `2150066`), after: see below.
+`scripts/check.sh` exit 0 at the record's commit (the commit after it changes only this
+section): fmt, clippy `-D warnings`, 1,884 tests passed, 0 failed. The supply chain was not
+checked (cargo-deny and cargo-audit are not installed). Board binary
+(`aarch64-unknown-linux-musl`, release): 8,052,728 bytes before (`2150066`), 8,064,640 after
+(+11,912), against a budget of 12,000,000.
