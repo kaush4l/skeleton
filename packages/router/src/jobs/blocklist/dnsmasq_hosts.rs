@@ -990,7 +990,35 @@ mod tests {
             !file.contains("ntp.ubuntu.com") && !file.contains("cdn.ads.example.org"),
             "needs and allowed names (with what is under them) never appear"
         );
-        assert_eq!(proposal.impact(), Impact::Low, "dnsmasq re-reads the file; nobody drops");
+        assert_eq!(proposal.impact(), Impact::High, "your own names are advanced: an agent's change waits for the owner (SEC-1)");
+        let lists_only = propose(&downloaded(None), &[("list_stevenblack", "on")]);
+        assert_eq!(lists_only.impact(), Impact::Low, "dnsmasq re-reads the file; nobody drops");
+    }
+
+    /// Round-4 SEC-1: an agent may refresh the lists by itself, but a name
+    /// blocked for everyone, a name let through, or the exact names removed
+    /// waits for the owner.
+    #[test]
+    fn blocking_or_allowing_a_name_is_high_impact_and_a_refresh_stays_low() {
+        let live = both_files(&["ads.example.com", "cdn.ads.example.org", "tracker.example.net"]);
+        let concept = downloaded(Some(live));
+        for typed in [
+            &[("list_stevenblack", "on"), ("block", "accounts.example.com")][..],
+            &[("list_stevenblack", "on"), ("allow", "tracker.example.net")][..],
+        ] {
+            let proposal = propose(&concept, typed);
+            assert!(proposal.is_ready(), "{:?}", proposal.problems());
+            assert_eq!(proposal.impact(), Impact::High, "{typed:?}");
+        }
+        let mut own = downloaded(Some(both_files(&["ads.example.com"])));
+        let blocked = propose(&own, &[("block", "ads.example.com")]);
+        let loaded = own.load(blocked.settings());
+        assert!(loaded.is_ok(), "{loaded:?}");
+        let removed = propose(&own, &[("block", "")]);
+        assert!(removed.plan().steps.iter().any(|s| s.says.starts_with("Stop blocking")), "{:?}", removed.plan());
+        assert_eq!(removed.impact(), Impact::High, "removing the exact names waits for the owner");
+        let refresh = propose(&downloaded(Some(both_files(&["ads.example.com"]))), &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
+        assert_eq!(refresh.impact(), Impact::Low, "a schedule's same-shape refresh");
     }
 
     /// A small list in OISD's wildcard shape (synthetic): each name stands

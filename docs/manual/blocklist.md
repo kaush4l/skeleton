@@ -278,13 +278,22 @@ Default: off.
 ### Names to allow
 
 One name per line, like `example.com`. It and every name under it are never
-blocked, whatever the lists say. Expert note: allowlist.
+blocked, whatever the lists say. It sits under Advanced details: a change is
+high impact, so an AI agent's change waits for your approval (a name let
+through is a protection turned off). Expert note: allowlist.
+
+Default: empty.
 
 ### Names to block
 
 One name per line, like `ads.example.com`, blocked exactly (not the names
 under it), unless it is also allowed. A single name or a top-level domain is
-refused, and so is a name the router needs. Expert note: own blocklist.
+refused, and so is a name the router needs. It sits under Advanced details:
+a change is high impact, so an AI agent's change waits for your approval
+(blocking a name, an account's login say, cuts everyone at home off it).
+Expert note: own blocklist.
+
+Default: empty.
 
 ### Devices that skip the blocklist
 
@@ -536,6 +545,9 @@ If nothing differs from what the machine has, nothing runs.
   restarts) and has a privacy cost (above).
 - Listing or removing an exempt device is **high impact** (a firewall
   table).
+- Changing your own names to allow or to block is **high impact**: a name
+  blocked cuts everyone at home off it, and a name allowed lets it through,
+  so an agent's change waits for you. A list's refresh stays low.
 - Changing a parameter is high impact for an agent too.
 
 ## Safety notes

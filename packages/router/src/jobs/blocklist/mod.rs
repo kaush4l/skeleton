@@ -390,18 +390,25 @@ impl Job for Blocklist {
                 "allow",
                 "Names to allow",
                 "allowlist (wins over every list)",
-                "One name per line. It, and every name under it, is never blocked.",
+                "One name per line. It, and every name under it, is never blocked. Changing it is high impact, so an agent's change waits for your approval.",
                 FieldKind::Lines { example: "example.com".into(), max_lines: most },
                 s.allow.iter().map(DomainName::to_string).collect::<Vec<_>>().join("\n"),
-            ),
+            )
+            // An advanced field, so a change is high impact: an agent cannot
+            // let a phishing name through by itself (round-4 SEC-1).
+            .advanced(),
             Field::new(
                 "block",
                 "Names to block",
                 "own blocklist (exact names)",
-                "One name per line, blocked whatever the lists say (unless it is also allowed).",
+                "One name per line, blocked whatever the lists say (unless it is also allowed). Changing it is high impact, so an agent's change waits for your approval.",
                 FieldKind::Lines { example: "ads.example.com".into(), max_lines: most },
                 s.block.iter().map(DomainName::to_string).collect::<Vec<_>>().join("\n"),
-            ),
+            )
+            // Blocking a name (a bank's, an account login's) cuts everyone
+            // at home off it: an agent's change waits for the owner
+            // (round-4 SEC-1).
+            .advanced(),
             Field::new(
                 "exempt",
                 "Devices that skip the blocklist",
