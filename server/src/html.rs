@@ -332,10 +332,17 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     // Names and their values (what, expert term, now) are drawn as a list:
     // the name with its expert term under it, the value beside it.
     let pairs = columns.len() == 3 && columns[1].expert == "term";
+    // A table of records (many columns, most of them words: devices, every
+    // option) reads as a list of records where its card is narrow
+    // (style.css); each cell then says its column's name (UX-27).
+    let numbers = looks.iter().filter(|look| **look == "num").count();
+    let records = columns.len() >= RECORD_COLUMNS && numbers * 2 < columns.len();
     let class = if looks.contains(&"was") && looks.contains(&"will") {
         " class=\"diff\""
     } else if pairs {
         " class=\"pairs\""
+    } else if records {
+        " class=\"records\""
     } else {
         ""
     };
@@ -351,7 +358,10 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
         for (index, cell) in row.iter().enumerate() {
             // The first cell names the row: a header for screen readers.
             let look = looks.get(index).copied().unwrap_or("");
-            let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+            let mut class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
+            if let Some(column) = columns.get(index).filter(|_| records) {
+                class.push_str(&format!(" data-label=\"{}\"", escape(&column.plain)));
+            }
             if index == 0 {
                 out.push_str("<th scope=\"row\">");
                 draw(cell, pen, out);
@@ -389,6 +399,10 @@ fn timestamp(text: &str) -> bool {
 
 /// The longest text a table's cell keeps on one line, in characters.
 const SHORT_VALUE: usize = 16;
+
+/// From this many columns, a table whose columns are mostly words is a
+/// table of records: a list of them where its card is narrow (UX-27).
+const RECORD_COLUMNS: usize = 6;
 
 /// A number and the short word after it ("-111 dBm", "3600 s", "2 more")
 /// joined by a space that never breaks, so a narrow column cannot leave a

@@ -37,6 +37,9 @@ main{display:grid;gap:var(--gap-md);min-width:0}
 pre{margin:0;padding:10px;border:1px solid var(--border);border-radius:8px;overflow-x:auto;font-size:var(--small);white-space:pre-wrap;word-break:break-word}
 .table-wrap{overflow-x:auto;max-width:100%}table{border-collapse:collapse;width:100%}
 th,td{text-align:left;vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--border)}
+/* In a cell a word breaks only where it would overflow, and an address, a
+   hardware address or a moment never (UX-27). */
+:is(td,th) :is(p,li){overflow-wrap:break-word}.nowrap,td.time>*,:is(td,th) :is(pre,code){white-space:nowrap;overflow-wrap:normal}
 button,.button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--control);cursor:pointer;text-decoration:none;display:inline-block}
 .primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}.secondary{background:var(--surface);color:var(--text)}
 form.inline{display:inline}form.prefs{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}

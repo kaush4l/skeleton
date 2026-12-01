@@ -1358,8 +1358,73 @@ table.pairs > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2 
 th p, td p { margin: 0 }
 .num { text-align: right }
 /* (`text-wrap: pretty` on a paragraph would wrap it again: say it there too.) */
-:is(td.num, th.num, td.time), :is(td.num, td.time) > * { white-space: nowrap }
+:is(td.num, td.time), :is(td.num, td.time) > * { white-space: nowrap }
 td.num, td.num * { font-variant-numeric: tabular-nums }
+/* A column's name may take two lines, broken between words in balance
+   ("Slowest, / 1 in 100"); its numbers never do. */
+thead th { text-wrap: balance }
+
+/* A table of records (html.rs: six columns or more, mostly words) is a
+   list of records wherever its card is under 1,100 px: each record its
+   name, then its facts in even columns, each under its column's name, a
+   sentence across the whole width, its actions last. Nothing is out of
+   sight and no word breaks (UX-27). */
+.table-wrap:has(> table.records) { container-type: inline-size }
+@container (max-width: 1099px) {
+  table.records, table.records > tbody { display: block; width: 100% }
+  table.records > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+  table.records > tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+    grid-auto-flow: row dense;
+    gap: 8px 16px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  table.records > tbody > tr:first-child { padding-top: 4px }
+  table.records > tbody > tr:last-child { border-bottom: 0 }
+  table.records > tbody > tr > * { display: block; min-width: 0; padding: 0; border: 0 }
+  table.records > tbody > tr > th { grid-column: 1 / -1; font-size: var(--heading); letter-spacing: var(--heading-tracking) }
+  table.records > tbody > tr > td::before {
+    content: attr(data-label) / "";
+    display: block;
+    margin-bottom: 2px;
+    font-size: var(--caption);
+    letter-spacing: var(--caption-tracking);
+    font-weight: 500;
+    color: var(--muted);
+  }
+  table.records .num { text-align: start }
+  table.records > tbody > tr > td:has(> p:not(.nowrap):not(.muted)) { grid-column: span 2 }
+  /* A record's actions: their own row on a phone; beside its name where
+     two columns are free for them. */
+  table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: 1 / -1; order: 1 }
+  table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline))::before { content: none }
+  @container (min-width: 520px) {
+    table.records > tbody > tr:has(> td > .row > :is(button, .button, form.inline)) > th { grid-column: 1 / -3 }
+    table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: -3 / -1; grid-row: 1; order: 0; justify-self: end; align-self: center }
+  }
+  table.records > tbody > tr > th > p { overflow: hidden; text-overflow: ellipsis }
+}
+
+/* A table that must scroll sideways fades on the side where it goes on
+   (24 px, as the chips do): where the browser can follow the scroll, the
+   fade comes and goes with it; a table that fits has none (K-15). */
+@property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px }
+@property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px }
+@supports (animation-timeline: scroll()) {
+  .table-wrap {
+    -webkit-mask: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+    mask: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+    animation: table-edges linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+@keyframes table-edges {
+  0% { --fade-start: 0px; --fade-end: 24px }
+  4%, 96% { --fade-start: 24px; --fade-end: 24px }
+  100% { --fade-start: 24px; --fade-end: 0px }
+}
 
 /* A plan's "What changes": what goes, and what comes. */
 table.diff td :is(pre) { padding: 8px 10px }
@@ -1553,6 +1618,10 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption) }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2; text-align: right }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) .row { justify-content: flex-end }
+  /* A sentence in the third column starts on its own line under the
+     name, flush left, the whole width (UX-27). */
+  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3):has(p:not(.nowrap)) { grid-row: 3; grid-column: 1 / -1; margin-top: 4px; text-align: start }
+  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3):has(p:not(.nowrap)) .row { justify-content: flex-start }
 }
 
 /* ---------- Wider screens ---------- */
