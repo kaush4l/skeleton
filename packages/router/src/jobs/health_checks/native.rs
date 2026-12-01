@@ -3,8 +3,10 @@
 //!
 //! - TCP, HTTP and DNS checks are probes the machine does itself
 //!   ([`wick_core::Probe`], `packages/router/src/probe.rs`): no program is
-//!   started, each has the "Wait for an answer" time limit, and each reads at
-//!   most a kilobyte back. They leave by the main routing table.
+//!   started, each has the "Wait for an answer" time limit as one deadline
+//!   for the whole test (a slow or chatty server cannot stretch it), and
+//!   each reads at most a kilobyte back. They leave by the main routing
+//!   table.
 //! - Ping checks run `ping -n -c 1 -w <seconds> [-I <interface>] --
 //!   <address>` (iputils, `programs/iputils.rs`, the same reader diagnostics
 //!   uses): an ICMP socket needs a system call the standard library does not

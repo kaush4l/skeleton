@@ -75,11 +75,13 @@ pub const TEST_EVERY: Parameter = Parameter {
     max: 3_600,
 };
 
-/// How long one test waits for an answer (mwan3track's `timeout`).
+/// How long one whole test may take (mwan3track's `timeout`): one deadline
+/// from the first byte sent to the last byte read, kept by the probes
+/// (`probe.rs`) and by ping's `-w`.
 pub const WAIT_FOR_ANSWER: Parameter = Parameter {
     key: "wait_for_answer_seconds",
     label: "Wait for an answer",
-    help: "How long one test waits before it counts as no answer. It must be shorter than \"Test every\".",
+    help: "How long one whole test may take, from the first byte sent to the last byte read, before it counts as no answer. It must be shorter than \"Test every\".",
     unit: "seconds",
     default: 4,
     min: 1,
@@ -114,6 +116,9 @@ pub const ARMED: &str = "/var/lib/wick/health/checks.json";
 /// The latest results, written by the health tick. Other jobs may read it
 /// (load balancing does); its shape is [`StateFile`].
 pub const STATE: &str = "/var/lib/wick/health/state.json";
+
+/// The port a name server answers on (RFC 1035).
+const DNS_PORT: u16 = 53;
 
 /// The longest check name: short enough for a table and a journal line.
 const NAME_MOST: usize = 32;
@@ -464,9 +469,6 @@ pub fn parse_check(line: &str) -> Result<Check, String> {
     };
     Ok(Check { name, target })
 }
-
-/// The port a name server answers on (RFC 1035).
-const DNS_PORT: u16 = 53;
 
 fn shape(kind: &str) -> &'static str {
     match kind {

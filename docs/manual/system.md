@@ -100,7 +100,9 @@ cannot read it, the page says so instead of showing an empty log.
   whether it has set the clock since the start, and the battery clock. A
   **no battery clock** warning appears when the battery clock reads a year
   before 2000 or is missing, and a **not synchronized** one while time sync
-  has not worked.
+  has not worked. Below, the regions every time zone name starts with, and
+  every zone this router knows in its own region (up to 160), so "Time
+  zone" never needs guessing.
 - **System log, newest first**: when (UTC), how important (error, warning,
   info...), which program wrote it, and what it said. Every message is shown
   as plain text, cleaned of control characters and cut to 300 characters.
@@ -126,7 +128,9 @@ host name (`hostnamectl set-hostname`).
 
 Where the router lives, written as in the time zone database:
 `Europe/Berlin`, `America/New_York`, `Asia/Kolkata`, or `Etc/UTC` for world
-time. It must be a name this router lists (`timedatectl list-timezones`).
+time. It must be a name this router lists (`timedatectl list-timezones`);
+the clock card above lists the regions, and the zones in the router's own
+region.
 It decides which local hour a schedule means and how pages show the time.
 Leave it empty to keep the zone the router has. Expert note: IANA time zone
 (`timedatectl set-timezone`).

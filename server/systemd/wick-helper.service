@@ -30,7 +30,7 @@ UMask=0022
 # read-only.
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/hostapd /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick /etc/wick-dnsmasq /var/lib/wick-blocklist /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules /var/lib/wick-helper
+ReadWritePaths=/etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/hostapd /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick-dnsmasq /etc/wick/dnsmasq/dhcp-hosts.d /etc/wick/dnsmasq/hosts.d /etc/wick/hosting /etc/wick/nftables /etc/wick/restored /var/lib/wick-blocklist /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules /var/lib/wick-helper
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes

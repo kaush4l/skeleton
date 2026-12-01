@@ -142,8 +142,12 @@ tests to the places you check. Unit: seconds. Default 10, range 5 to 3600.
 
 ### Wait for an answer
 
-How long one test waits before it counts as no answer. It must be shorter
-than "Test every". Unit: seconds. Default 4, range 1 to 30.
+How long one whole test may take, from the first byte sent to the last
+byte read, before it counts as no answer. It is one deadline for the whole
+test: a web server that answers a byte at a time, or stray packets that are
+not the name server's answer, cannot make a test last longer (ping's own
+`-w` is the same kind of deadline). It must be shorter than "Test every".
+Unit: seconds. Default 4, range 1 to 30.
 
 ### Down after failures in a row
 

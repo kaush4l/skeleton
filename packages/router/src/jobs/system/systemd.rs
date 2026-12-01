@@ -358,6 +358,12 @@ mod tests {
     }
 
     #[test]
+    fn the_page_lists_the_time_zone_names_it_accepts() {
+        let text = adopted().page().labels().join("\n");
+        assert!(text.contains("written Region/City. Regions: Africa, America"), "{text}");
+    }
+
+    #[test]
     fn a_hostile_time_zone_never_reaches_a_command() {
         let proposal = propose(&adopted(), &[("time_zone", "Etc/UTC --adjust-system-clock")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("not a time zone name")));

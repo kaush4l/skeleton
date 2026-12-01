@@ -378,7 +378,8 @@ Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)
 - A second factor; token expiry.
 - Parts of jobs, each said on its page: a second network and Wi-Fi name for guests,
   IPv6 doors, websites blocked for one device, packet marks for road rules, usage
-  history, recovery actions for health checks, factory reset.
+  history, recovery actions for health checks, factory reset, backup files as browser
+  downloads and uploads (the Backup page shows a copy as text and takes one pasted).
 
 ## Licence
 
