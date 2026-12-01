@@ -183,7 +183,7 @@ pub const PLACES: &[Spot] = &[
         "what the form shows; put the typed values into a copy of the settings",
         "",
     ),
-    spot(Stage::Choose, Part::Core, &["Changes::check"], "known keys only, the last value of a repeated key", CORE_JOB),
+    spot(Stage::Choose, Part::Core, &["Changes::check"], "known keys only, the last value of a repeated key", CORE_FIELD),
     spot(Stage::Choose, Part::Core, &["Field::accept"], "the right shape and a bounded length, one spelling per kind", CORE_FIELD),
     spot(
         Stage::Check,

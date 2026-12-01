@@ -32,7 +32,8 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::job::WayAbout;
+pub use crate::declare::Impact;
+use crate::declare::WayAbout;
 
 /// What a person sees in place of a secret.
 pub const HIDDEN: &str = "(hidden)";
@@ -66,35 +67,6 @@ impl Problem {
     /// A problem with the settings as a whole, or with the machine.
     pub fn general(says: impl Into<String>) -> Problem {
         Problem { setting: None, says: says.into() }
-    }
-}
-
-/// How much harm a step could do if it were wrong.
-///
-/// The rule for an agent (MCP) is: low-impact plans it may apply itself;
-/// a plan with any high-impact step waits for the owner to approve it on the
-/// page (docs/standard.md, D-07). A step's impact is the highest impact of
-/// everything it runs, undo included, as the way's declaration rates each
-/// command (`Change::high` / `Change::low` in `reach.rs`); a step nobody
-/// rated is high.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Impact {
-    /// Cannot cut anyone off or open the router up, whatever the value: a
-    /// program re-reading a list of fixed addresses without restarting.
-    Low,
-    /// Could cut connectivity or widen exposure: Wi-Fi security or radio,
-    /// the home network's address, the firewall, door forwarding, the uplink,
-    /// tunnels, admin settings.
-    #[default]
-    High,
-}
-
-impl Impact {
-    pub fn says(self) -> &'static str {
-        match self {
-            Impact::Low => "low impact: cannot cut anyone off or open the router up",
-            Impact::High => "high impact: could cut someone off or open the router up",
-        }
     }
 }
 
