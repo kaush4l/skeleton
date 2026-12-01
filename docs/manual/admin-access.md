@@ -43,6 +43,17 @@ the list of your SSH keys, and whether a password still opens it.
   this router). It ends after a while idle and after a longest
   time (server parameters), or on "Sign out everywhere". Every form carries a
   CSRF token, and requests from another site are refused.
+- **A login is good only from where it was made.** A browser sends the
+  router's cookie to every port of the router's name, so a service answering
+  on another port could be handed it (RFC 6265, section 8.5). The same place
+  is the same IPv4 address, the same IPv6 /64 (a phone's privacy address
+  changes inside it), and every loopback address as one. From anywhere else
+  the cookie is refused with a page that says so, "Log in again", and a
+  link to the login form; the journal gets one line for that login, however
+  often it is tried, and the login itself goes on where it was made. A
+  browser that moves to another network, or from IPv4 to IPv6, logs in again.
+  Devices behind one address (a relay, a mesh node that shares its address)
+  are one place: there the cookie alone tells them apart.
 - **Re-authentication** (docs/standard.md C-12). Applying or approving a
   high-impact plan from a page asks for the password again unless the
   session logged in (or confirmed its password) within the
