@@ -1029,12 +1029,11 @@ async fn change_page(wick: &web::Data<Wick>, req: &HttpRequest, plan: &str) -> H
     let title_of = |job: &str| wick.about(job).map_or_else(|| job.to_string(), |a| a.title.to_string());
     let mut asked = Asked::of(req);
     let (title, says, status, job) = match (flight, ended) {
-        (Some((flying, job, seconds)), _) if flying == plan => (
+        // The Keep banner above says how long is left and what happens if
+        // nobody keeps it; this card says only what to check (UX-39).
+        (Some((flying, job, _)), _) if flying == plan => (
             "Applied: waiting for Keep".to_string(),
-            format!(
-                "The change to {} is applied. Check that everything still works, then press Keep within {seconds} s. If nobody does, every step is undone and the machine goes back to how it was.",
-                title_of(&job)
-            ),
+            format!("The change to {} is applied. Check that what it changes still works, then answer the banner above.", title_of(&job)),
             Status::Warning,
             job,
         ),
