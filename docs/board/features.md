@@ -7,8 +7,9 @@ This page is the catalogue. One row is one thing a person would look for on a ro
 words, with the name other products give it. It was written by the planner on 2026-12-01 against
 `dev/firmware` at `2ee50c7` (29 jobs, 41 ways), and corrected the same day at `8437f28` with what
 round 4's eight departments found, what the architect designed and what the owner's bar adds.
-It was brought up to date at `c81df48`, after ten lanes of fixes merged: what they built reads
-"built, in Testing", and every reference on the page was checked again. The board
+It was brought up to date at `2aed58c`, after fifteen lanes of fixes merged: what they built
+reads "built, in Testing", and every reference on the page was checked again. The same day the
+owner put storage and hosting in scope (decision A164): section 13 grew for it. The board
 ([README.md](README.md)) holds the tickets named here.
 
 ## How to read a row
@@ -23,7 +24,7 @@ It was brought up to date at `c81df48`, after ten lanes of fixes merged: what th
 
 | State | Meaning |
 |---|---|
-| **built** | wickd serves it and tests cover it. Checked for this page: the section or field is on the page the running program draws (last on a build of `eb716bf`, whose pages are those of `c81df48`) |
+| **built** | wickd serves it and tests cover it. Checked for this page: the section or field is on the page the running program draws (last on the build that has `wickd install`, `c74dc8f`) |
 | **partly** | It is there, but a part a person would count on is missing. The row says which |
 | **missing** | Not built. No decision says it never will be |
 | **not planned** | The project decided against it; the row gives the reason and where it was decided |
@@ -76,7 +77,7 @@ The uplink (expert: WAN) is the router's own road to the internet.
 
 | # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
 |---|---|---|---|---|---|---|
-| 2.1 | Choose the router's address and the size of the home network | Router IP, subnet mask | **built** `home-network › settings` (`address`) | T2 | | warns when the change would cut you off (LN-2: it warns too often) |
+| 2.1 | Choose the router's address and the size of the home network | Router IP, subnet mask | **built** `home-network › settings` (`address`) | T2 |  | warns when the change would cut you off; a change of the size alone now says the network grows, not that the router moves (LN-2, in Testing) |
 | 2.2 | Cable ports and Wi-Fi in one network | bridge (`br-lan`) | **built** `home-network › ports` | T1 | | members are shown |
 | 2.3 | Put a plain cable port into a network, or take it out | bridge ports | **missing**: a port joins only as a VLAN port | T2 | F-3 | |
 | 2.4 | Stop loops between switches | STP | **built** `home-network › settings` (`spanning_tree`) | T3 | | |
@@ -171,17 +172,17 @@ home with its own address range, kept apart from the first.
 | 5.5 | See who holds which address | DHCP leases | **built** `devices › list` | T1 | | |
 | 5.6 | No address pool at all, because another server lends | DHCP server off | **missing**: the pool has no off switch | T2 | F-4 | |
 | 5.7 | Names for home devices (`printer.home.arpa`) | local DNS records, Hostnames | **built** `name-lookup › settings` (`local_names`, `local_domain`) | T2 | | |
-| 5.8 | Choose the name servers | upstream DNS | **built** `name-lookup › upstream` (`servers`) | T2 |  | it accepts the router's own address as a server (NET-5) |
+| 5.8 | Choose the name servers | upstream DNS | **built** `name-lookup › upstream` (`servers`) | T2 |  | an address the router itself holds is now refused as a server (NET-5, in Testing) |
 | 5.9 | Questions leave the router scrambled | DNS over TLS | **built** `name-lookup › upstream` | T2 | | the systemd-resolved way, chosen by one plan |
 | 5.10 | The same over HTTPS | DNS over HTTPS (https-dns-proxy) | **missing**: designed only `name-lookup › doh` | T2 | F-17 | |
 | 5.11 | Forged answers refused | DNSSEC | **built** `name-lookup › dnssec` | T3 | | |
 | 5.12 | Every device must ask the router | forced DNS redirection | **built** `name-lookup › forced-dns` | T2 | | |
 | 5.13 | Public names may not point inside the home | DNS rebinding protection | **built** `name-lookup › rebinding` | T2 | | on by default |
 | 5.14 | Another server for one domain | split DNS, conditional forwarding | **built** `name-lookup › forwards` | T3 | | |
-| 5.15 | Other kinds of records | CNAME, MX, SRV, TXT | **missing** `name-lookup › records` | T3 | F-18 | |
+| 5.15 | Other kinds of records | CNAME, MX, SRV, TXT | **built** `name-lookup › records` (`records`), in Testing: lines for names in the local domain, 64 at most | T3 | F-18 | a CNAME points only at a local name; the helper's checker knows the four options |
 | 5.16 | A log of the questions asked | query log | **missing** `name-lookup › log`: it is personal data about everyone at home; not decided | T2 | F-33 | |
 | 5.17 | The router finds every answer itself | recursive resolver (Unbound) | **missing** | T3 | F-19 | |
-| 5.18 | A public name that follows my home | dynamic DNS (DDNS) | **partly** `hosting › public-name`: two providers (DuckDNS, deSEC); no custom address, no IPv6 record | T2 | F-20 | |
+| 5.18 | A public name that follows my home | dynamic DNS (DDNS) | **built** `hosting › public-name` (`provider`, `update_address`, `ipv6_record`), in Testing: DuckDNS, deSEC, any dyndns2 server, or an update address of the owner's own over HTTPS; an IPv6 record as a second request over IPv6 | T2 | F-20 | Cloudflare is not built (F-93); an address cannot be written into the request yet (K-72); read in the code for this page, because no build with the links lane was at hand |
 | 5.19 | The right time on the router | NTP client, time zone | **built** `system › clock` | T1 | | |
 | 5.20 | The router gives the time to the home | NTP server (chrony) | **built** `time-server › server` | T2 | | needs chrony installed |
 | 5.21 | The new long addresses at home | IPv6: SLAAC, DHCPv6, ULA | **built** `ipv6 › settings` (`enabled`, `dhcpv6`, `local_prefix`) | T2 | | on the first home network only (3.17) |
@@ -226,7 +227,7 @@ home with its own address range, kept apart from the first.
 
 | # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
 |---|---|---|---|---|---|---|
-| 7.1 | Reach home from my phone | WireGuard server | **partly** `tunnel › wireguard`: the tunnel is made; reaching home devices on the board waits for the way out of shared mode | T2 | NW3-01 | its port may collide with one already in use (NET-6) |
+| 7.1 | Reach home from my phone | WireGuard server | **partly** `tunnel › wireguard`: the tunnel is made; reaching home devices on the board waits for the way out of shared mode | T2 | NW3-01 | a port another program already holds is now refused, with its name (NET-6, in Testing) |
 | 7.2 | A phone's settings as a code to scan, shown once | peer config, QR code | **built** `tunnel › new-end` | T2 | | |
 | 7.3 | An extra shared key per phone | pre-shared key | **built** `tunnel › settings` (`wg_peers`) | T3 | | |
 | 7.4 | Send traffic out through a VPN provider | WireGuard client | **built** `tunnel › settings` (`wg_peers`, `wg_table`) | T2 | | |
@@ -260,7 +261,7 @@ tailnet) of the owner's devices. Names from Tailscale's own pages (see Sources).
 | 7.30 | Tailnet names answer for home devices | MagicDNS | **partly**: names under `ts.net` are let through the router's rebinding protection; there is no switch for Tailscale's own name service; not tried | T3 | F-28 | the design: a switch for its name servers, and one suggested line for name lookup |
 | 7.31 | The admin pages over Tailscale, with HTTPS | — | **built** `admin-access › listen`, `admin-access › https` | T2 | | a self-signed certificate |
 | 7.32 | A real certificate for the router's tailnet name | `tailscale cert` | **missing** | T3 | F-28 | the design: later, a story of the admin access job |
-| 7.33 | Show a home service to my tailnet, or to the internet | Serve, Funnel | **not planned**: a door to the internet that the gatekeeper and door forwarding would not see (the architect's design 2.8; A86) | T3 |  | the Hosting page compares it with a door and a tunnel |
+| 7.33 | Show a home service to my tailnet, or to the internet | Serve, Funnel | **missing**: showing it to the tailnet is planned and waits for the hosting study; showing it to the internet stays decided against (A86, kept by A164: hosting opens no door to the internet) | T3 | F-92 | until 2026-12-01 both halves read "not planned" (the architect's design 2.8; A86). The owner put reach over one's own tailnet in scope (A164); the Hosting page compares it with a door and a tunnel |
 | 7.34 | A shell on the router through Tailscale | Tailscale SSH | **not planned**: it hands logins to the tailnet's policy, past the SSH rules on Admin access (the architect's design 2.8; A94) | T3 |  |  |
 | 7.35 | See whether a device is reached directly or through a relay, and which | direct, DERP, peer relay (`tailscale status`, `tailscale netcheck`) | **missing** | T2 | F-29 | |
 | 7.36 | Carry my other devices' traffic when they cannot meet directly | peer relay (`--relay-server-port`) | **missing** | T3 | F-72 |  |
@@ -277,7 +278,7 @@ Pi-hole and AdGuard Home.
 
 | # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
 |---|---|---|---|---|---|---|
-| 8.1 | Ads and trackers blocked for every device | DNS sinkhole (Pi-hole, AdGuard Home; OpenWrt Adblock; DD-WRT "Block ads using DNS") | **built** `blocklist › lists` | T1 |  | turning it on takes two applies; after the first the Shield now says "fetched, not in use yet" and what to press next, while the Keep page still says only "Kept" (UI-10, its rest in the rest lane) |
+| 8.1 | Ads and trackers blocked for every device | DNS sinkhole (Pi-hole, AdGuard Home; OpenWrt Adblock; DD-WRT "Block ads using DNS") | **built** `blocklist › lists` | T1 |  | turning it on takes two applies; after the first, Keep now says "Kept: one more step" and names it (UI-10, in Testing) |
 | 8.2 | Ready lists by kind: ads, phishing, scams, adult sites, gambling | adlists, a blocklist catalogue | **built** `blocklist › lists`, in Testing: every offered list can be chosen alone at the limits wick ships (seen again for this page: the first list makes a plan) | T1 | UI-1 | eight lists, each with its keeper and its licence; two big lists together still need a limit raised |
 | 8.3 | Add any list by its address | custom adlist | **built** `blocklist › lists` (`own_lists`), in Testing: up to four lists by their HTTPS address, under Advanced details; an agent's change waits for the owner | T2 | F-31 | a site that resolves to an address at home is not caught (K-51) |
 | 8.4 | Names I always allow | allowlist | **built** `blocklist › allow` | T1 | | |
@@ -299,7 +300,7 @@ Pi-hole and AdGuard Home.
 | 8.20 | Ads inside pages and videos removed | HTTPS filtering proxy (Privoxy) | **not planned**: a proxy is blind to HTTPS unless it breaks it | T3 | | |
 | 8.21 | Known-bad addresses turned away, not only names | IP blocklists (banIP, pfBlockerNG) | **built** `gatekeeper › known-lists` | T2 | | |
 | 8.22 | Fixes for the router's own programs | package updates | **built** `software › updates` | T1 | | signatures are always required |
-| 8.23 | Security fixes that install by themselves | unattended upgrades | **partly** `software › updates`: wick shows whether they do; it has no switch for it | T1 | F-35 | |
+| 8.23 | Security fixes that install by themselves | unattended upgrades | **built** `software › updates` (`security_by_itself`), in Testing: a switch, adopted from the machine at first start; turning it on without its package says how to install the package | T1 | F-35 | read in the code for this page, because no build with the links lane was at hand |
 | 8.24 | Watch for attacks inside the traffic | IDS, IPS (Snort, Suricata) | **missing** | T3 | F-36 | |
 | 8.25 | Be told when a new device joins | new-device alert | **missing** | T2 | F-46 | |
 
@@ -433,8 +434,8 @@ person, or a program, work out why.
 | 11.47 | SNMP | SNMP | **missing**: decided against earlier, with 11.46; designed as a small job of its own, built last | T3 | F-80 |  |
 | 11.48 | Flow records sent out | NetFlow, IPFIX (RFlow) | **not planned** | T3 | | |
 | 11.49 | Capture packets | tcpdump | **not planned** | T3 | | |
-| 11.50 | wickd's own answer times and memory | — | **built** `/api/wickd`, in Testing: the wait before wickd turns to a request is shown beside its answer times | T3 | RUN-6 | also on the Status page; an answer under 1 ms still reads as 1 ms (the rest lane) |
-| 11.51 | The router starts its own program again when it hangs | watchdog, heartbeat | **partly**: started again after a crash; not after a hang | T2 | O32 |  |
+| 11.50 | wickd's own answer times and memory | — | **built** `/api/wickd`, in Testing: the wait before wickd turns to a request is shown beside its answer times | T3 | RUN-6 | also on the Status page; an answer under 1 ms still reads as 1 ms (K-63, the joins lane) |
+| 11.51 | The router starts its own program again when it hangs | watchdog, heartbeat | **partly**: started again after a crash; not after a hang | T2 | O32 | the install lane is merged, so the unit's file is free; the check itself needs the board |
 | 11.52 | wick's own journal carried off the router | — | **missing** | T3 | O7 | the design: its lines also go to the system log, which the log server carries |
 | 11.53 | See everything wick holds: each table in memory, on disk and read from the machine, what a row means, and which step reads and writes it | state view, introspection | **missing** | T3 | F-83 | the owner's bar, 2026-12-01: for advanced engineers; a page, an API and an MCP read |
 
@@ -449,12 +450,12 @@ person, or a program, work out why.
 | 12.5 | Save my settings and put them back | backup, restore | **built** `backup › save`, `backup › restore` | T1 | | a restore only proposes: each job gets its own plan |
 | 12.6 | Keep a copy off the router | download and upload a backup | **built** `backup › export` | T2 | | sealed with a passphrase |
 | 12.7 | Start over | factory reset | **built** `backup › factory-reset` | T1 | | as proposals; `wickd reset` erases wick's own stores |
-| 12.8 | Bring my settings from DD-WRT | — | **partly** `/import/dd-wrt`: a two-radio router's second network is not brought across; doors for chosen senders and the Wi-Fi's country are still left out, though wick has both now | T2 | K-28, K-43 | 47 names plus about 23 per radio fill 54 fields of 13 jobs; one plan per job; NET-16; the pool's range and an unknown security word are mended (NET-12, NET-13, in Testing) |
+| 12.8 | Bring my settings from DD-WRT | — | **partly** `/import/dd-wrt`: a two-radio router's second network is not brought across; doors for chosen senders and the Wi-Fi's country are still left out, though wick has both now | T2 | K-28, K-43 | 47 names plus about 23 per radio fill 54 fields of 13 jobs; one plan per job; NET-16; the pool's range and an unknown security word are mended (NET-12, NET-13, in Testing); a big settings file is read when sent in chunks, and still refused when sent with its length (K-27, the joins lane) |
 | 12.9 | Bring my settings from OpenWrt | — | **missing** | T2 | F-61 | |
 | 12.10 | Install what a feature needs | package install | **built** `software › missing` | T2 | | |
 | 12.11 | wick updates itself, with a way back | firmware upgrade | **missing** `software › wickd`: designed; refused until releases are signed with a pinned key | T1 | F-58 | |
-| 12.12 | Install wick in one step | — | **partly**: one static binary and five service units exist; today it is about a dozen commands by hand | T1 | F-55 | |
-| 12.13 | Set it up from the browser the first time | first-run wizard | **missing**: the first password is set on the command line (`wickd password`) | T1 | F-56 | |
+| 12.12 | Install wick in one step | — | **built**, in Testing: `wickd install` shows the steps as a plan, `--apply` takes them as root, and a second run upgrades; with no home network yet the first guard is held, so SSH is not cut off | T1 | F-55 | never run on a Linux machine: the owner's first run is on the board; `wickd uninstall` is 12.29 |
+| 12.13 | Set it up from the browser the first time | first-run wizard | **missing**: the first password is set on the command line (`wickd password`) | T1 | F-56 | the install lane is merged; who may set the first password is security's to say first |
 | 12.14 | Works out of the box on a Raspberry Pi | — | **partly**: by the documents it runs with today's ways on Raspberry Pi OS; no Pi has run it; HTTPS is refused on a Pi 4 and earlier | T1 | F-57 | `docs/boards/raspberry-pi.md` now gives the safe order of a first start, so the first guard does not cut off SSH (DOC-2, in Testing); WPA3 on the Pi's own radio reads "not known" (NET-8, in Testing) |
 | 12.15 | A ready image to flash onto my router | firmware image (factory, sysupgrade) | **missing**: today's base is Ubuntu or Raspberry Pi OS with NetworkManager | T1 | F-59 | the base is the owner's to choose (O29) |
 | 12.16 | Upgrade by flashing a new image | sysupgrade | **not planned** (parity, software: image flashing) † | T1 | F-59 | the drop-in plan needs it |
@@ -470,23 +471,47 @@ person, or a program, work out why.
 | 12.26 | Pages in my language | translations | **missing** `system › look` | T2 | F-62 | |
 | 12.27 | Runs within a small router's memory | memory footprint (the 20 MB budget) | **partly**: 5.5 to 6.6 MB on the board in round 2, read-only; on a Mac 14.4 to 14.7 MB after every page was opened (21.3 MB before wave 1), and 1.4 MB of heap in use after a soak; never measured on the board since | T1 | F-84 | RUN-4, RUN-5, O31; the allocator on the board (musl) decides; the budgets are the owner's choice Q2 |
 | 12.28 | Uses the memory of a bigger machine to be fast (about 1 GB) | a performance profile | **missing**: wick has one way of using memory, the lean one | T3 | F-84 | the owner's second scenario, 2026-12-01 |
+| 12.29 | Take wick off a machine again in one step | uninstall | **missing**: the units, the program and the guard files are removed by hand | T2 | F-87 | proposed by the install builder: it keeps the settings, the journal and the backups unless the owner asks for more |
 
 ## 13. Storage and extras
 
+The owner put storage and hosting in scope on 2026-12-01 (decision A164): *"The local servers
+should be possible to hold or host personal servers or services … Those are basic expected
+features … a router with a space and hosting"*; and, on add-ons: *"For a personal VPN, backup
+server, streaming server or other services. Based on hardware, these can addon the best
+value."* Five rows that read "not planned" are planned now, and rows 13.13 to 13.26 were added
+for what a user expects of a router that stores and hosts. They are written from the
+catalogues the planner knows; the hosting study (`docs/research/hosting.md`) will refine them.
+Nothing here is built before that study and the owner's answers to it (the board's OW-26).
+
 | # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
 |---|---|---|---|---|---|---|
-| 13.1 | A USB drive shared at home | Samba, NFS, FTP (Services › NAS; Network Shares) | **not planned** in the router package: it belongs to a storage package (parity 1.28 file-sharing) † | T2 | F-63 | the drop-in plan calls it needed for owners who use it |
-| 13.2 | Films and music served; downloads | DLNA, Plex, torrent clients | **not planned** (media-and-downloads) | T3 | | |
+| 13.1 | A USB drive shared at home | Samba, NFS, FTP (Services › NAS; Network Shares) | **missing**: planned; it waits for the hosting study | T2 | F-89, F-63 | until 2026-12-01 "not planned" in the router package: it belonged to a storage package (parity 1.28 file-sharing). The owner put storage in scope (A164). The drop-in plan calls it needed for owners who use it |
+| 13.2 | Films and music played on a TV, a phone or a speaker | a streaming or media server: DLNA, Plex, Jellyfin | **missing**: planned as an add-on; it waits for the hosting study | T2 | F-90 | until 2026-12-01 "not planned" (media-and-downloads), and T3. The owner named a streaming server among the add-ons (A164). Downloads go with one-step apps (13.20) |
 | 13.3 | A shared printer | print server (p910nd) | **not planned** | T3 | | |
-| 13.4 | A name at home for a service | local service names | **built** `hosting › settings` (`services`) | T2 | | |
+| 13.4 | A name at home for a service | local service names | **built** `hosting › settings` (`services`) | T2 |  | a name the router's own pages answer to is now refused (K-4, in Testing) |
 | 13.5 | Help choosing how to reach a service from outside | — | **built** `hosting › settings` | T2 | | the card "Reach from outside" compares a door, a tunnel and the mesh VPN, and says when another router stands in front |
 | 13.6 | Padlock certificates for home services | ACME (Let's Encrypt) | **missing** `hosting › certificates`: later | T3 | F-64 | |
 | 13.7 | One front door for web services at home | reverse proxy | **missing** `hosting › reverse-proxy`: later | T3 | F-64 | |
-| 13.8 | A web server on the router | lighttpd, uHTTPd | **not planned** | T3 | | |
+| 13.8 | A web server on the router | lighttpd, uHTTPd | **missing**: planned; it waits for the hosting study | T3 | F-88 | until 2026-12-01 "not planned"; a web server is one kind of hosted service (A164) |
 | 13.9 | Tor and web proxies | Tor, Squid, Privoxy, Tinyproxy | **not planned** (anonymity-proxies) | T3 | | |
-| 13.10 | Apps and containers on the router | Docker, LXC | **not planned** (extra-servers) | T3 | | |
+| 13.10 | Apps and containers on the router | Docker, LXC | **missing**: planned; it waits for the hosting study | T3 | F-88 | until 2026-12-01 "not planned" (extra-servers); how an app is kept apart from the router's own work is 13.25 (A164) |
 | 13.11 | A company's tunnel to reach home | Cloudflare Tunnel, frp | **not planned** now | T3 | | |
 | 13.12 | The provider manages my router | TR-069 (CWMP) | **not planned**: it hands control to the provider | T3 | | |
+| 13.13 | Folders shared with Windows, macOS and phones | SMB (Samba), NFS; the Files app on a phone | **missing**: planned; it waits for the hosting study | T2 | F-89 | 13.1 is the drive itself |
+| 13.14 | A place for a Mac's Time Machine backups | Time Machine over SMB | **missing**: planned; it waits for the hosting study | T2 | F-90 | the owner's own example of a built-in server is the backup server |
+| 13.15 | Photos from phones backed up by themselves | photo backup (Immich, Synology Photos, Nextcloud's auto upload) | **missing**: planned; it waits for the hosting study | T2 | F-90 |  |
+| 13.16 | Files kept the same on all my devices | sync (Syncthing, Nextcloud) | **missing**: planned; it waits for the hosting study | T2 | F-88 |  |
+| 13.17 | Go back to an earlier version of a file | versions, snapshots (btrfs, ZFS; "Previous Versions") | **missing**: planned; it waits for the hosting study | T2 | F-89 |  |
+| 13.18 | Be told before a drive fails | disk health (S.M.A.R.T.) | **missing**: planned; it waits for the hosting study | T2 | F-89 |  |
+| 13.19 | Take a drive out safely | eject, safe removal | **missing**: planned; it waits for the hosting study | T2 | F-89 |  |
+| 13.20 | Add an app in one step, and keep it up to date | app store, one-click apps (Docker Compose; Umbrel, CasaOS, Synology's Package Center) | **missing**: planned; it waits for the hosting study | T2 | F-88 | downloads (torrent clients) would be one of these |
+| 13.21 | What is stored is itself backed up somewhere else | backup of the storage: a second drive, another machine, a bucket (restic, rclone); the 3-2-1 rule | **missing**: planned; it waits for the hosting study | T2 | F-89 |  |
+| 13.22 | A limit on how much each person or share may fill | quotas | **missing**: planned; it waits for the hosting study | T3 | F-89 |  |
+| 13.23 | A server I already run at home is known to the router: its name, its door, whether it is up, who may reach it | a service list (Uptime Kuma, Homepage) | **missing**: planned; it waits for the hosting study | T2 | F-91 | a name for it and help choosing how to reach it are built (13.4, 13.5) |
+| 13.24 | Each service reached over my own tailnet or mesh, only by the people I choose | Tailscale grants and Serve; per-service access | **missing**: planned; it waits for the hosting study | T2 | F-92 | 7.33 is Tailscale's own way of it |
+| 13.25 | A service on the router is kept apart from the router's own work: its own user, its own folder, its own share of memory and processor, its own network | sandboxing (systemd units, cgroups, namespaces, containers) | **missing**: planned; it waits for the hosting study | T2 | F-88 | the owner's question: "how can we separate out the security?" |
+| 13.26 | This machine is offered only the add-ons it can carry, and is told why not | hardware requirements for an app | **missing**: planned; it waits for the hosting study | T2 | F-90 | the owner: "Based on hardware, these can addon the best value as they add direct integration and support"; what the machine has is on This board |
 
 ## 14. The admin pages and agents
 
@@ -502,7 +527,7 @@ person, or a program, work out why.
 | 14.8 | See every command before anything changes | — | **built** `/lifecycle` | T1 |  | every change is a plan; a changed password is now a row of "What changes", hidden on both sides (UI-9, in Testing) |
 | 14.9 | A change that cuts me off undoes itself | apply with rollback | **built** `/lifecycle` | T1 |  | Keep within 90 s, or everything is undone, after a crash too; Apply, Keep and Undo now answer with the change's own page, so a reload reads the same (UI-2, in Testing) |
 | 14.10 | Look and plan without changing anything | — | **built** `/lifecycle` | T2 | | observe mode, the default |
-| 14.11 | An AI agent may drive the router, within limits | MCP | **partly** `/mcp`, `admin-access › tokens`: an agent that may apply can still turn a list off with no approval; blocking or allowing a name now waits for the owner | T3 | SEC-1 | seven tools; a token has a scope; who is at home is shown to an agent only with the owner's word, and no token can be given that word yet (K-1's other half, the rest lane; K-58); SEC-3 is the same kind of gap for SSH keys |
+| 14.11 | An AI agent may drive the router, within limits | MCP | **partly** `/mcp`, `admin-access › tokens`: an agent that may apply can still turn a list off with no approval; blocking or allowing a name now waits for the owner | T3 | SEC-1 | seven tools; a token has a scope; who is at home is shown to an agent only with the owner's word, and no token can be given that word yet (K-58, the joins lane); a change to the SSH keys now waits for the owner (SEC-3, in Testing) |
 | 14.12 | Agent tokens that run out | token expiry | **missing** | T3 | O10 | "O10 (rest)": waits for a clock the board can trust |
 | 14.13 | The menus I know from DD-WRT or OpenWrt | — | **built** `/old/tabs`, `/old/sidebar` | T2 | | every old item lands on a page, or on one list with the reason |
 | 14.14 | The look I know from DD-WRT or OpenWrt | themes | **built** `system › look` | T2 |  | two skins written from scratch; 9 of 10 page pairs scored 8 or more of 10; two of their colours are below AA contrast (UI-7) |
@@ -514,17 +539,17 @@ person, or a program, work out why.
 | 14.20 | A networking course for children | — | **built** `docs/learn/`, `/guide/course`, in Testing: the lab steps were tried again on the program, and the Guide links the course map | T2 | DOC-3 | 18 lessons; the lessons are files, not pages of the program; no test keeps the lab steps true yet (K-39) |
 | 14.21 | An engineer's manual | — | **built** `docs/engineering/` | T3 | | |
 | 14.22 | Buttons that do a thing once: run now, renew, restart | — | **missing**: a job has only settings | T2 | O20 | |
-| 14.23 | The pages keep answering under load; one page's bug never stops the rest | — | **built** `/api/wickd`, in Testing: a client that never reads is closed at the send limit, a full journal stays bounded, and the chain check goes on from where it ended | T2 | RUN-3 | BB-1, RUN-1, RUN-2; the Status page is still answered one at a time (RUN-7, the rest lane); no soak in the gate yet (K-40) |
+| 14.23 | The pages keep answering under load; one page's bug never stops the rest | — | **built** `/api/wickd`, in Testing: a client that never reads is closed at the send limit, a full journal stays bounded, and the chain check goes on from where it ended | T2 | RUN-3 | BB-1, RUN-1, RUN-2; the Status page is drawn once for each look now: 937 answers a second where it gave 194 (RUN-7, in Testing); no soak in the gate yet (K-40) |
 | 14.24 | Tools on the command line | — | **built** `docs/manual/` | T3 | | `wickd password`, `token`, `check`, `reset`, `apply-kept`, `helper` (`wickd --help`) |
-| 14.25 | Try it on a laptop before trusting it with a router | the simulated board | **partly**: looking and planning work; the gatekeeper, door and backup tasks cannot be finished there | T2 | UI-4 |  |
+| 14.25 | Try it on a laptop before trusting it with a router | the simulated board | **built**, in Testing: the lab remembers the firewall tables, units and settings files a plan touches, so the gatekeeper, door and backup tasks can be finished there | T2 | UI-4 | by the machine builder's walk in apply mode, not walked again for this page; what the lab still pretends is on no page yet (K-65); a server test of the walk is K-64 |
 | 14.26 | Be told what to do first on a new router | first-start checklist | **missing**: the Status page never says "do these three things first" | T1 | F-86 | UI, round 4; tied to the guided path of 3.10 |
 
 ---
 
 ## Counts
 
-350 rows: 337 features, and 13 rows that repeat a feature of another area (marked "=").
-Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `c81df48`.
+365 rows: 352 features, and 13 rows that repeat a feature of another area (marked "=").
+Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `2aed58c`.
 
 ### By area (each feature counted once)
 
@@ -534,48 +559,55 @@ Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `c81df48`.
 | 2. The home network | 4 | 1 | 4 | 2 | 0 | 11 |
 | 3. Sub networks | 12 | 7 | 5 | 1 | 0 | 25 |
 | 4. Wi-Fi | 19 | 1 | 8 | 3 | 0 | 31 |
-| 5. Names and addresses | 15 | 1 | 5 | 0 | 0 | 21 |
+| 5. Names and addresses | 17 | 0 | 4 | 0 | 0 | 21 |
 | 6. The firewall and doors | 19 | 5 | 1 | 4 | 0 | 29 |
-| 7. VPN and Tailscale | 12 | 6 | 12 | 5 | 0 | 35 |
-| 8. Ad block and safety | 17 | 1 | 6 | 1 | 0 | 25 |
+| 7. VPN and Tailscale | 12 | 6 | 13 | 4 | 0 | 35 |
+| 8. Ad block and safety | 18 | 0 | 6 | 1 | 0 | 25 |
 | 9. Relays | 2 | 0 | 7 | 6 | 0 | 15 |
 | 10. Speed and fairness | 7 | 1 | 3 | 1 | 0 | 12 |
 | 11. Monitoring and observability | 23 | 3 | 17 | 2 | 0 | 45 |
-| 12. The router itself | 11 | 4 | 6 | 6 | 1 | 28 |
-| 13. Storage and extras | 2 | 0 | 2 | 8 | 0 | 12 |
-| 14. The admin pages and agents | 17 | 4 | 5 | 0 | 0 | 26 |
-| **All** | 174 | 36 | 84 | 41 | 2 | 337 |
+| 12. The router itself | 12 | 3 | 7 | 6 | 1 | 29 |
+| 13. Storage and extras | 2 | 0 | 20 | 4 | 0 | 26 |
+| 14. The admin pages and agents | 18 | 3 | 5 | 0 | 0 | 26 |
+| **All** | 179 | 32 | 103 | 36 | 2 | 352 |
 
 ### By tier (each feature counted once)
 
 | Tier | built | partly | missing | not planned | out of reach | All |
 |---|---|---|---|---|---|---|
-| T1 | 44 | 8 | 6 | 2 | 0 | 60 |
-| T2 | 94 | 21 | 38 | 10 | 1 | 164 |
-| T3 | 36 | 7 | 40 | 29 | 1 | 113 |
+| T1 | 46 | 6 | 6 | 2 | 0 | 60 |
+| T2 | 96 | 19 | 54 | 9 | 1 | 179 |
+| T3 | 37 | 7 | 43 | 25 | 1 | 113 |
 
 ### The five named areas (every row of the area, repeats included)
 
 | Named area | built | partly | missing | not planned | out of reach | All |
 |---|---|---|---|---|---|---|
 | Sub networks | 12 | 8 | 7 | 1 | 0 | 28 |
-| Tailscale | 7 | 3 | 10 | 2 | 0 | 22 |
+| Tailscale | 7 | 3 | 11 | 1 | 0 | 22 |
 | Ad block | 16 | 0 | 4 | 1 | 0 | 21 |
 | Relays (every kind) | 5 | 1 | 11 | 6 | 0 | 23 |
 | Monitoring and observability | 24 | 3 | 17 | 2 | 0 | 46 |
 
 Read with care:
 
-- 174 of 337 features are built (52 %), 36 partly (11 %), 84 missing (25 %), 41 not planned
-  (12 %), 2 out of reach. Counting partly as half: 57 % of everything a user can expect, and
-  65 % of what wick has not decided against (192 of 294).
-- **Twenty-eight rows say "in Testing".** Ten lanes of fixes merged after round 4. They moved
-  nineteen features to built (fourteen that were partly there, five that were missing) and
-  one from missing to partly (10.13). Eight more rows name a defect that was mended (4.2,
-  6.15, 6.18, 11.42, 12.8, 12.14, 14.8, 14.9). No test department has seen any of it yet.
-  The count above takes the builders' tests at their word; round 5 confirms it, or sends a
-  ticket back and its row with it. At the round's end (`8437f28`) the count was 155 built,
-  49 partly, 90 missing.
+- 179 of 352 features are built (51 %), 32 partly (9 %), 103 missing (29 %), 36 not planned
+  (10 %), 2 out of reach. Counting partly as half: 55 % of everything a user can expect, and
+  62 % of what wick has not decided against (195 of 314).
+- **39 rows say "in Testing".** Fifteen lanes of fixes merged after round 4. They moved
+  24 features to built (eighteen that were partly there, six that were missing) and one from
+  missing to partly (10.13). 14 more rows name a defect that was mended, or a part that
+  was. No test department has seen any of it yet. The count above takes the builders' tests
+  at their word; round 5 confirms it, or sends a ticket back and its row with it. At the
+  round's end (`8437f28`) the count was 155 built, 49 partly, 90 missing.
+- **The owner widened the scope on 2026-12-01 (decision A164): storage and hosting are in.**
+  Five rows that read "not planned" are planned now and read "missing" (7.33, 13.1, 13.2,
+  13.8, 13.10); each keeps its earlier reason in its note. Fourteen rows were added to section
+  13 (13.13 to 13.26), and one to section 12 for taking wick off a machine again (12.29).
+  Without those rows and the five opened again the share above would be 66 % (195 of 295);
+  with them it is 62 %: more was built, and more is wanted. The fourteen are written from
+  what the planner knows of such products; the hosting study will refine them, and nothing
+  of them is built before the owner answers it.
 - **Why "built" fell from 166 to 155 in one day.** Nothing was taken out of the program. Round
   4's departments showed eleven "built" features to be only partly there (4.5, 4.6, 8.2, 8.6,
   11.20, 11.30, 12.8, 14.11, 14.16, 14.18, 14.20). The web lane's merge finished two more
@@ -590,17 +622,19 @@ Read with care:
 - This is a wider list than the expert checklist in [parity.md](../parity.md) 3.3 (109 rows,
   80 % against DD-WRT). It adds what Tailscale, Pi-hole, UniFi and pfSense users expect, so
   the number is lower. The two are not the same measure.
-- 8 rows carry †: decided against before the owner's words of 2026-12-01, with a ticket that
-  asks to open the decision again (7.10, 9.3, 9.4, 9.5, 9.13, 12.16, 12.19, 13.1).
-- Of the 60 features nearly everyone expects (T1), 44 are built, 8 partly and 6 missing: two
+- 7 rows carry †: decided against before the owner's words of 2026-12-01, with a ticket that
+  asks to open the decision again (7.10, 9.3, 9.4, 9.5, 9.13, 12.16, 12.19). The eighth, a
+  drive shared at home (13.1), was opened by the owner (A164).
+- Of the 60 features nearly everyone expects (T1), 46 are built, 6 partly and 6 missing: two
   radios at once (4.11), a message when something is wrong (11.35), wick updating itself
   (12.11), a first-start page (12.13), an image to flash (12.15), being told what to do
-  first (14.26). Five of the 44 are in Testing: the Wi-Fi's country (4.10), the first list
-  accepted (8.2), pausing the ad block (8.8), blocking whole after a restart (8.18), the
-  chapters (14.18).
+  first (14.26). Seven of the 46 are in Testing: the Wi-Fi's country (4.10), the first list
+  accepted (8.2), pausing the ad block (8.8), blocking whole after a restart (8.18), security
+  fixes that install by themselves (8.23), installing in one step (12.12), the chapters
+  (14.18).
 - **The planner's score for this area in round 4 was 6.0 of 10**, by the scale on the board: a
   feature nearly everyone expects that is missing or partly there counts as a High, and
-  nineteen were. Fourteen are now, if round 5 confirms the five. The score is given again
+  nineteen were. Twelve are now, if round 5 confirms the seven. The score is given again
   with round 5.
 
 ## How the states were checked
@@ -635,21 +669,27 @@ Read with care:
   two rows the web lane finished point at `/api/wickd`, which is in the code at `ee61a38`
   (`server/src/steady.rs`) and was not opened in a browser for this pass.
 
-### The third pass (ten lanes merged, `c81df48`)
+### The third pass (fifteen lanes merged, `2aed58c`)
 
 - The built program was copied from the lead's worktree and run with `--machine simulated
-  --dev` on `127.0.0.1:8339`: first a build of `8e71689`, then one of `eb716bf`, which has the
-  health lane's work. The structure lane's merge (`c81df48`) changes no page. All 29 job pages
-  were fetched again, and the same script checked every `job › section` and field key on this
-  page against them: no reference failed.
+  --dev` on `127.0.0.1:8339`, three times as lanes merged: a build of `8e71689`, one of
+  `eb716bf` with the health lane's work, and one that has `wickd install`, so the code of
+  `c74dc8f`. Each time all 29 job pages were fetched again, and the same script checked every
+  `job › section` and field key on this page against them: no reference failed.
 - A row moved to "built, in Testing" only where its ticket is merged and the thing is on the
   running page: the `country` field, the join code's card and its picture, the channel map's
   picture, a fifth column for a door's senders, `most_connections_per_home_device`,
-  `own_lists`, `pause`, `exempt_server_ipv6`, `lossy_percent`, the wait and the answers not
-  taken at `/api/wickd`, the course map at `/guide/course`.
+  `own_lists`, `pause`, `exempt_server_ipv6`, `lossy_percent`, the `records` field and its
+  card, the wait and the answers not taken at `/api/wickd`, the course map at `/guide/course`.
+  Two rows rest on a builder's word alone and say so: installing in one step (12.12: the
+  command exists and refuses on a Mac; it never ran on Linux) and the lab's three tasks
+  (14.25: walked by the machine builder in apply mode, which this pass did not run). Two
+  more were read in the code and say so, because no build with the links lane was at hand:
+  the public name's new providers (5.18) and the switch for security fixes (8.23).
 - Checked by doing: the first offered list (StevenBlack) makes a plan at the limits wick
   ships (8.2); a bad pasted backup still gets two problems (K-46); Uplink's "On this page"
-  repeats a heading three times (K-42); two names overlap on the channel map (K-54).
+  repeats a heading three times (K-42); two names overlap on the channel map (K-54); a form
+  saved unchanged still plans a step for name lookup and for health checks (K-66).
 - Not checked: whether each mend holds against its ticket's own steps. That is round 5's work,
   and the reason the rows say "in Testing".
 
@@ -667,5 +707,8 @@ Read on 2026-12-01. Nothing was copied; names are quoted as names.
   [DERP servers](https://tailscale.com/kb/1232/derp-servers) (`tailscale netcheck`).
 - OPNsense: [mDNS Repeater](https://docs.opnsense.org/manual/how-tos/multicast-dns.html).
 - Pi-hole, AdGuard Home, UniFi and pfSense names are the products' common menu words, written
-  from memory and not fetched; treat them as pointers, not quotes. openwrt.org refused
+  from memory and not fetched; treat them as pointers, not quotes. The same holds for the
+  storage and hosting names in section 13 (Samba, Time Machine, Immich, Syncthing, Nextcloud,
+  Jellyfin, Plex, Umbrel, CasaOS, Synology's packages, Uptime Kuma, restic, rclone): nothing
+  was fetched for them, and the hosting study's field research replaces them. openwrt.org refused
   automated reading on this day.
