@@ -1492,7 +1492,7 @@ svg.timeline .slowdown { fill: var(--warning) }
    signal or rate drop the blue of what comes in. */
 svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--received) }
 /* The swatch before each drop in the monitor's list: its lane's colour. */
-.swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; align-self: center }
+.swatch { display: inline-block; width: 8px; height: 8px; border-radius: 0; flex: none; align-self: center }
 .swatch.outage { background: var(--problem) }
 .swatch.slowdown { background: var(--warning) }
 .swatch.signal-drop, .swatch.rate-drop { background: var(--received) }
