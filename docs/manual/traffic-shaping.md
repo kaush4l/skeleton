@@ -213,7 +213,8 @@ the line type changed keeps no old minimum. Set the overhead when you know
 the line's own: a DOCSIS cable modem 18, PPPoA 10, a DSL line (ask your
 provider, or see the bufferbloat.net pages); both ways use your number as
 it is, and both use the same usual numbers for 0 (HTB's size table writes
-them as `stab overhead <bytes> mpu <bytes>`). A value too small shapes small packets too late. Unit: bytes.
+them as `stab overhead <bytes> mpu <bytes>`). A value too small shapes small
+packets too late. Unit: bytes.
 Default 0, range 0 to 256.
 
 ### Device speed limits

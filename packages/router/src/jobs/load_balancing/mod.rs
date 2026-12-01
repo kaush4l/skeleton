@@ -242,7 +242,6 @@ impl UplinkNow {
     pub fn upstream_dead(&self) -> bool {
         self.upstream.as_ref().is_some_and(Upstream::is_dead)
     }
-
 }
 
 /// The uplinks in the order the plan uses: the owner's order, with every

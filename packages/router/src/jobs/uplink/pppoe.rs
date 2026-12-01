@@ -700,7 +700,8 @@ mod tests {
         assert!(smaller.settings().contains("kept-line-secret"));
         let mut kept = super::super::concept();
         kept.load(smaller.settings()).unwrap_or_else(|why| panic!("{why}"));
-        let labels: Vec<String> = wick_core::screen::changed_fields(&concept.fields(), &kept.fields()).into_iter().map(|r| r.label).collect();
+        let labels: Vec<String> =
+            wick_core::screen::changed_fields(&concept.fields(), &kept.fields()).into_iter().map(|r| r.label).collect();
         assert!(!labels.iter().any(|l| l == "Login password") && !labels.is_empty(), "{labels:?}");
         let written = smaller.plan().steps[0].commands[0].shown();
         assert!(written.contains("password=(hidden)") && !written.contains("kept-line-secret"), "{written}");

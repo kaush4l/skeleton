@@ -356,7 +356,9 @@ fn radio(out: &mut Out, device: &Section) {
             out.set("wireless-network", "channel", crate::jobs::wireless_network::CHANNEL_AUTO, &[device.name_of("channel")]);
         }
         Some("auto") => out.leave(device.name_of("channel"), "the radio's band does not come across, so neither does its channel."),
-        Some(channel) if channel.parse::<u8>().is_ok_and(|c| c > 0) => out.set("wireless-network", "channel", channel, &[device.name_of("channel")]),
+        Some(channel) if channel.parse::<u8>().is_ok_and(|c| c > 0) => {
+            out.set("wireless-network", "channel", channel, &[device.name_of("channel")])
+        }
         Some(_) => out.leave(device.name_of("channel"), "it is neither a channel number nor auto."),
         None => {}
     }

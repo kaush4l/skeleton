@@ -42,7 +42,25 @@ const MODULES: [&str; 6] = ["sch_htb", "sch_fq_codel", "sch_cake", "ifb", "act_m
 const ROOT_LIMITER: Change = Change::high(
     Allow::Program {
         program: "tc",
-        args: &["qdisc", "replace", "dev", "*", "root", "handle", "77:", "stab", "overhead", "?", "mpu", "?", "linklayer", "?", "htb", "default", "1"],
+        args: &[
+            "qdisc",
+            "replace",
+            "dev",
+            "*",
+            "root",
+            "handle",
+            "77:",
+            "stab",
+            "overhead",
+            "?",
+            "mpu",
+            "?",
+            "linklayer",
+            "?",
+            "htb",
+            "default",
+            "1",
+        ],
     },
     "puts a rate limiter in front of an interface",
 );

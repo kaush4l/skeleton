@@ -297,7 +297,8 @@ impl Way<LoadBalancing> for RouteMetric {
             Some(SharedRoad { cost: r.metric.unwrap_or(0), hops: r.nexthops.iter().map(hop).collect::<Option<Vec<_>>>()? })
         });
         seen.shared = facts.shared.clone();
-        seen.links_down = shared.map(|r| r.nexthops.iter().filter(|h| h.link_down()).filter_map(|h| h.dev.clone()).collect()).unwrap_or_default();
+        seen.links_down =
+            shared.map(|r| r.nexthops.iter().filter(|h| h.link_down()).filter_map(|h| h.dev.clone()).collect()).unwrap_or_default();
         read_kernel_settings(&mut seen, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
         for uplink in &seen.uplinks {

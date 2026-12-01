@@ -1123,7 +1123,8 @@ fn a_session_cookie_from_another_address_is_told_to_log_in_again_and_journaled_o
 #[test]
 fn a_secret_left_empty_keeps_the_one_it_has_and_shows_no_change() {
     type Typed = &'static [(&'static str, &'static str)];
-    let enterprise: Typed = &[("security", "enterprise"), ("radius_server", "192.168.1.10"), ("radius_secret", "kept-K37-radius-secret-0123")];
+    let enterprise: Typed =
+        &[("security", "enterprise"), ("radius_server", "192.168.1.10"), ("radius_secret", "kept-K37-radius-secret-0123")];
     let hosting: Typed = &[("provider", "duckdns"), ("public_name", "myhome.duckdns.org"), ("token", "kept-K37-0123-4567-89ef-0123abcdef")];
     // (job, what makes the secret kept, the secret's field, another change).
     // The guest password and the PPPoE password are checked in their ways'
@@ -1146,7 +1147,8 @@ fn a_secret_left_empty_keeps_the_one_it_has_and_shows_no_change() {
         if let Err(why) = life.keep(Actor::Owner, Duration::ZERO) {
             assert!(why.contains("no change waiting"), "{job}: {why}");
         }
-        let plan = life.propose(job, &typed(&[(key, ""), other]), Actor::Owner, Duration::ZERO).unwrap_or_else(|why| panic!("{job}: {why}"));
+        let plan =
+            life.propose(job, &typed(&[(key, ""), other]), Actor::Owner, Duration::ZERO).unwrap_or_else(|why| panic!("{job}: {why}"));
         let ready = life.plan(&plan).map(|p| p.proposal.problems().to_vec()).unwrap_or_default();
         assert!(ready.is_empty(), "{job} {key}: {ready:?}");
         let rows = life.setting_changes(&plan);

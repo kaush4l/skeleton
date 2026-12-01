@@ -316,6 +316,10 @@ mod tests {
         assert_eq!(removed.steps.len(), 1, "removing it plans its removal");
         let other_connection = parse_road("10.20.0.0/24 via 10.77.0.5 out eth9 cost 10").unwrap_or_else(|e| panic!("{e}"));
         let moved = Settings { roads: vec![other_connection], ..Settings::default() };
-        assert_eq!(Iproute2.plan(&kept, &moved, &(), &seen, &()).steps.len(), 1, "a road whose connection was typed is still compared whole");
+        assert_eq!(
+            Iproute2.plan(&kept, &moved, &(), &seen, &()).steps.len(),
+            1,
+            "a road whose connection was typed is still compared whole"
+        );
     }
 }
