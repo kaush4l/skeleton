@@ -277,7 +277,8 @@ impl Job for DoorForwarding {
                 FieldKind::Lines { example: "console tcp 8080 10.77.0.50:80".into(), max_lines: most },
                 lines.join("\n"),
             )
-            .rows(&["name", "tcp, udp or both", "outside door (or range)", "device address (:its door)", "only from (optional)"]),
+            .rows(&DOOR_COLUMNS)
+            .column_choices(1, &PROTOCOLS),
             Field::new(
                 "dmz",
                 "Everything else to one device",
@@ -303,7 +304,8 @@ impl Job for DoorForwarding {
                 FieldKind::Lines { example: "nas tcp 443 2001:db8:77::50".into(), max_lines: most },
                 s.pinholes.iter().map(Pinhole::line).collect::<Vec<_>>().join("\n"),
             )
-            .rows(&["name", "tcp, udp or both", "door (or range)", "device IPv6 address"]),
+            .rows(&PINHOLE_COLUMNS)
+            .column_choices(1, &PROTOCOLS),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -311,7 +313,7 @@ impl Job for DoorForwarding {
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         let mut problems = Vec::new();
-        match changes.lines("doors", parse_door) {
+        match changes.rows("doors", &DOOR_COLUMNS, parse_door) {
             Some(Ok(list)) => s.doors = list,
             Some(Err(bad)) => problems.extend(bad),
             None => {}
@@ -327,7 +329,7 @@ impl Job for DoorForwarding {
         if let Some(value) = changes.get("hairpin") {
             s.hairpin = value == "on";
         }
-        match changes.lines("pinholes", parse_pinhole) {
+        match changes.rows("pinholes", &PINHOLE_COLUMNS, parse_pinhole) {
             Some(Ok(list)) => s.pinholes = list,
             Some(Err(bad)) => problems.extend(bad),
             None => {}
@@ -387,46 +389,65 @@ fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
     ]
 }
 
+/// The words a door's row is drawn with, one per column of its line.
+const DOOR_COLUMNS: [&str; 5] =
+    ["name", "tcp, udp or both", "outside door (or range)", "device address (:its door)", "only from (optional)"];
+const PINHOLE_COLUMNS: [&str; 4] = ["name", "tcp, udp or both", "door (or range)", "device IPv6 address"];
+const PROTOCOLS: [&str; 3] = ["tcp", "udp", "both"];
+
+/// Which column of a row a reading problem is about (`None`: the whole
+/// line), so the page marks that cell and names it (UI-16).
+type RowProblem = (Option<usize>, String);
+
+fn at<T>(column: usize, read: Result<T, String>) -> Result<T, RowProblem> {
+    read.map_err(|why| (Some(column), why))
+}
+
 /// `console tcp 8080 10.77.0.50:80`, `games udp 3074-3076 10.77.0.50`.
-pub fn parse_door(line: &str) -> Result<Door, String> {
+pub fn parse_door(line: &str) -> Result<Door, RowProblem> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let (name, protocol, outside, to, only_from) = match words.as_slice() {
         [name, protocol, outside, to] => (name, protocol, outside, to, None),
-        [name, protocol, outside, to, from] => (name, protocol, outside, to, Some(Senders::parse(from)?)),
+        [name, protocol, outside, to, from] => (name, protocol, outside, to, Some(at(4, Senders::parse(from))?)),
         _ => {
-            return Err(
+            return Err((None,
                 "write a name, tcp, udp or both, the outside door, the device's address, and only if the door is for some senders their network, like: console tcp 8080 10.77.0.50:80 198.51.100.0/24".into()
-            )
+            ))
         }
     };
     let (address, inside) = match to.split_once(':') {
-        Some((address, port)) => (address, Some(Ports::parse(port)?)),
+        Some((address, port)) => (address, Some(at(3, Ports::parse(port))?)),
         None => (*to, None),
     };
-    let outside = Ports::parse(outside)?;
+    let outside = at(2, Ports::parse(outside))?;
     let inside = match inside {
-        Some(port) if port.is_range() => return Err(format!("{to}: the inside door is one number; a range keeps its own numbers.")),
+        Some(port) if port.is_range() => {
+            return Err((Some(3), format!("{to}: the inside door is one number; a range keeps its own numbers.")))
+        }
         Some(_) if outside.is_range() => {
-            return Err(format!(
-                "{outside} is a range, so it keeps its own numbers inside; leave out \":{}\".",
-                to.split(':').nth(1).unwrap_or("")
+            return Err((
+                Some(3),
+                format!("{outside} is a range, so it keeps its own numbers inside; leave out \":{}\".", to.split(':').nth(1).unwrap_or("")),
             ))
         }
         Some(port) => Some(port.first),
         None => None,
     };
-    let to = address.parse::<Ipv4Addr>().map_err(|_| format!("\"{address}\" is not an IPv4 address like 10.77.0.50."))?;
-    Ok(Door { name: Label::parse(name)?, protocol: Protocol::parse(protocol)?, outside, to, inside, only_from })
+    let to = address.parse::<Ipv4Addr>().map_err(|_| (Some(3), format!("\"{address}\" is not an IPv4 address like 10.77.0.50.")))?;
+    Ok(Door { name: at(0, Label::parse(name))?, protocol: at(1, Protocol::parse(protocol))?, outside, to, inside, only_from })
 }
 
 /// `nas tcp 443 2001:db8:77::50`, `games udp 3074-3076 2001:db8:77::51`.
-pub fn parse_pinhole(line: &str) -> Result<Pinhole, String> {
+pub fn parse_pinhole(line: &str) -> Result<Pinhole, RowProblem> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let [name, protocol, ports, to] = words.as_slice() else {
-        return Err("write a name, tcp, udp or both, the door, and the device's IPv6 address, like: nas tcp 443 2001:db8:77::50".into());
+        return Err((
+            None,
+            "write a name, tcp, udp or both, the door, and the device's IPv6 address, like: nas tcp 443 2001:db8:77::50".into(),
+        ));
     };
-    let to = to.parse::<Ipv6Addr>().map_err(|_| format!("\"{to}\" is not an IPv6 address like 2001:db8:77::50."))?;
-    Ok(Pinhole { name: Label::parse(name)?, protocol: Protocol::parse(protocol)?, ports: Ports::parse(ports)?, to })
+    let to = to.parse::<Ipv6Addr>().map_err(|_| (Some(3), format!("\"{to}\" is not an IPv6 address like 2001:db8:77::50.")))?;
+    Ok(Pinhole { name: at(0, Label::parse(name))?, protocol: at(1, Protocol::parse(protocol))?, ports: at(2, Ports::parse(ports))?, to })
 }
 
 fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
@@ -744,11 +765,27 @@ mod tests {
     }
 
     fn with(lines: &str) -> Settings {
-        Settings { doors: lines.lines().map(|l| parse_door(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect(), ..Settings::default() }
+        Settings { doors: lines.lines().map(|l| parse_door(l).unwrap_or_else(|e| panic!("{l}: {e:?}"))).collect(), ..Settings::default() }
     }
 
     fn says(s: &Settings) -> String {
         check(s, &seen()).iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+    }
+
+    /// UI-16: a bad address in a row names that row and that column, by
+    /// the words its input is labelled with, and the protocol is a choice.
+    #[test]
+    fn a_bad_door_names_its_row_and_column_and_the_protocol_is_a_choice() {
+        let fields = DoorForwarding.fields(&Settings::default());
+        let typed = [("doors".to_string(), "game tcp 25565 10.77.0.999".to_string())];
+        let changes = Changes::check(&typed, &fields).unwrap_or_else(|p| panic!("{p:?}"));
+        let problems = DoorForwarding.take(&mut Settings::default(), &changes);
+        let says: Vec<_> = problems.iter().map(|p| p.says.as_str()).collect();
+        assert_eq!(says, ["Row 1, device address (:its door): \"10.77.0.999\" is not an IPv4 address like 10.77.0.50."]);
+        for key in ["doors", "pinholes"] {
+            let list = fields.iter().find(|f| f.key == key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!(list.column_choices, [(1, vec!["tcp".to_string(), "udp".into(), "both".into()])], "{key}");
+        }
     }
 
     #[test]
@@ -760,18 +797,18 @@ mod tests {
 
     #[test]
     fn a_badly_written_door_says_what_is_wrong() {
-        assert!(parse_door("console tcp 0 10.77.0.50").is_err_and(|e| e.contains("1 to 65535")));
-        assert!(parse_door("console tcp 9000-8000 10.77.0.50").is_err_and(|e| e.contains("must not be above")));
-        assert!(parse_door("console tcp 3074-3076 10.77.0.50:80").is_err_and(|e| e.contains("keeps its own numbers")));
+        assert!(parse_door("console tcp 0 10.77.0.50").is_err_and(|(_, e)| e.contains("1 to 65535")));
+        assert!(parse_door("console tcp 9000-8000 10.77.0.50").is_err_and(|(_, e)| e.contains("must not be above")));
+        assert!(parse_door("console tcp 3074-3076 10.77.0.50:80").is_err_and(|(_, e)| e.contains("keeps its own numbers")));
         assert!(parse_door("console icmp 1 10.77.0.50").is_err());
         assert!(parse_door("con\"sole tcp 80 10.77.0.50").is_err(), "a name cannot carry a quote into a comment");
-        assert!(parse_door("console tcp 80 example.com").is_err_and(|e| e.contains("not an IPv4 address")));
-        let only = parse_door("console tcp 8080 10.77.0.50:80 198.51.100.0/24").unwrap_or_else(|e| panic!("{e}"));
+        assert!(parse_door("console tcp 80 example.com").is_err_and(|(_, e)| e.contains("not an IPv4 address")));
+        let only = parse_door("console tcp 8080 10.77.0.50:80 198.51.100.0/24").unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(only.only_from.map(|f| f.to_string()).as_deref(), Some("198.51.100.0/24"));
         assert_eq!(only.line(), "console tcp 8080 10.77.0.50:80 198.51.100.0/24", "the line reads back as written");
-        assert!(parse_door("console tcp 8080 10.77.0.50 198.51.100.7/24").is_err_and(|e| e.contains("198.51.100.0/24")), "host bits");
-        assert!(parse_door("console tcp 8080 10.77.0.50 0.0.0.0/0").is_err_and(|e| e.contains("everyone")));
-        assert!(parse_door("console tcp 8080 10.77.0.50 2001:db8::/32").is_err_and(|e| e.contains("IPv4")));
+        assert!(parse_door("console tcp 8080 10.77.0.50 198.51.100.7/24").is_err_and(|(_, e)| e.contains("198.51.100.0/24")), "host bits");
+        assert!(parse_door("console tcp 8080 10.77.0.50 0.0.0.0/0").is_err_and(|(_, e)| e.contains("everyone")));
+        assert!(parse_door("console tcp 8080 10.77.0.50 2001:db8::/32").is_err_and(|(_, e)| e.contains("IPv4")));
         let kept: Door = serde_json::from_str(&serde_json::to_string(&only).unwrap_or_default()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(kept, only, "the senders are stored and read back");
     }

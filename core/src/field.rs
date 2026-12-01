@@ -41,6 +41,35 @@ pub const SOURCE: &str = file!();
 /// own: a whole form post or MCP request is at most `request_limit_kib`.
 pub const LONGEST_LIST_LINE: usize = 4096;
 
+/// Unicode "format" characters (general category Cf) that can hide or
+/// reorder text: the soft hyphen, Arabic and Syriac marks, the Mongolian
+/// vowel separator, zero-width spaces and joiners, left-to-right and
+/// right-to-left marks, embeddings, overrides and isolates, invisible
+/// operators, the byte-order mark, interlinear annotation, and tags.
+pub const FORMAT_CHARACTERS: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{0600}', '\u{0605}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{06DD}', '\u{06DD}'),
+    ('\u{070F}', '\u{070F}'),
+    ('\u{180E}', '\u{180E}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{E0001}', '\u{E0001}'),
+    ('\u{E0020}', '\u{E007F}'),
+];
+
+/// Is this one of the [`FORMAT_CHARACTERS`]: invisible, and able to hide
+/// or reorder the text around it? A field refuses it (BB-L1); the page and
+/// the agent's text show none of it.
+pub fn is_invisible(c: char) -> bool {
+    FORMAT_CHARACTERS.iter().any(|(first, last)| (*first..=*last).contains(&c))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Field {
     /// The name the form sends back: `channel`.
@@ -67,6 +96,15 @@ pub struct Field {
     /// A secret that asks for the password already in use (the browser
     /// may fill it in), not a new one.
     pub asks_current: bool,
+    /// The page opens with the focus here: the one field a page asks for
+    /// first (the password asked again, UI-26). A page's look, not data
+    /// an agent reads.
+    #[serde(skip)]
+    pub autofocus: bool,
+    /// Left empty, this field keeps what the machine has ("Leave it empty
+    /// to keep the name the router has"), so emptying it is no change a
+    /// person sees (K-37).
+    pub empty_keeps: bool,
     /// The page this form is on has a guide chapter with a heading for
     /// this field ("More in the guide" links to it).
     pub in_guide: bool,
@@ -77,6 +115,9 @@ pub struct Field {
     /// The server joins the rows back into lines before the job sees them,
     /// so the job still reads lines. Empty: one box of lines.
     pub columns: Vec<String>,
+    /// For a list drawn as rows: a column that takes one of a fixed set of
+    /// words (`(1, ["tcp", "udp", "both"])`), drawn as a choice (UI-16).
+    pub column_choices: Vec<(usize, Vec<String>)>,
 }
 
 /// Where a field sits on the page.
@@ -192,8 +233,11 @@ impl Field {
             problem: None,
             beside: None,
             asks_current: false,
+            autofocus: false,
+            empty_keeps: false,
             in_guide: true,
             columns: Vec::new(),
+            column_choices: Vec::new(),
         }
     }
 
@@ -205,9 +249,29 @@ impl Field {
         self
     }
 
+    /// A column of the rows that takes one of these words, drawn as a
+    /// choice: `.column_choices(1, &["tcp", "udp", "both"])`.
+    pub fn column_choices(mut self, column: usize, words: &[&str]) -> Field {
+        self.column_choices.push((column, words.iter().map(|w| w.to_string()).collect()));
+        self
+    }
+
     /// A secret that asks for the password already in use, not a new one.
     pub fn current_password(mut self) -> Field {
         self.asks_current = true;
+        self
+    }
+
+    /// The page opens with the focus in this field (at most one a page).
+    pub fn autofocus(mut self) -> Field {
+        self.autofocus = true;
+        self
+    }
+
+    /// Left empty, this field keeps what the machine has: emptying it is
+    /// not shown as a change.
+    pub fn empty_keeps(mut self) -> Field {
+        self.empty_keeps = true;
         self
     }
 
@@ -236,6 +300,13 @@ impl Field {
         // The form reader puts U+FFFD where the bytes sent were not UTF-8.
         if typed.contains(char::REPLACEMENT_CHARACTER) {
             return Err(problem(format!("{} holds bytes that are not readable text (not UTF-8).", self.label)));
+        }
+        if let Some(hidden) = typed.chars().find(|c| is_invisible(*c)) {
+            return Err(problem(format!(
+                "{} holds an invisible character (U+{:04X}) that hides or reorders text. Type it again without it.",
+                self.label,
+                u32::from(hidden)
+            )));
         }
         match &self.kind {
             FieldKind::Text { max_len } | FieldKind::Secret { max_len } => {
@@ -299,8 +370,9 @@ pub struct Changes {
 impl Changes {
     /// Check typed pairs against the fields. Unknown keys and badly shaped
     /// values are problems. When a key comes twice the last one wins (that is
-    /// how an HTML checkbox says "on" after its hidden "off"). An empty
-    /// secret means "keep the current one" and is left out.
+    /// how an HTML checkbox says "on" after its hidden "off"), except a list
+    /// given two different ways, which is a problem. An empty secret means
+    /// "keep the current one" and is left out.
     pub fn check(typed: &[(String, String)], fields: &[Field]) -> Result<Changes, Vec<Problem>> {
         let mut values = BTreeMap::new();
         let mut problems = Vec::new();
@@ -314,6 +386,14 @@ impl Changes {
                 continue;
             }
             match field.accept(value) {
+                // A list given twice, two different ways (its rows and its
+                // typed lines), is not settled by whichever came last (BB-L8).
+                Ok(tidy) if matches!(field.kind, FieldKind::Lines { .. }) && values.get(key).is_some_and(|first| *first != tidy) => {
+                    problems.push(Problem::about(
+                        key,
+                        format!("{} was changed two ways at once, in its rows and in its typed lines. Change it one way.", field.label),
+                    ));
+                }
                 Ok(tidy) => {
                     values.insert(key.clone(), tidy);
                 }
@@ -333,25 +413,75 @@ impl Changes {
     }
 
     /// A list setting (one entry per line), each line read with `read`:
-    /// `None` when the owner did not change it, else every entry, or one
-    /// problem per line that does not read, saying which line ("Line 2:
-    /// ..."). Blank lines were already dropped by the field, so the numbers
-    /// count the lines the owner sees.
+    /// `None` when the owner did not change it, else every entry, or the
+    /// problems, each reason once with every line it is about ("Line 2:
+    /// ...", "Lines 1 and 3: ...", K-37). Blank lines were already dropped
+    /// by the field, so the numbers count the lines the owner sees.
     pub fn lines<T>(&self, key: &str, read: impl Fn(&str) -> Result<T, String>) -> Option<Result<Vec<T>, Vec<Problem>>> {
+        self.read_lines(key, ("Line", "Lines"), &[], |line| read(line).map_err(|why| (None, why)))
+    }
+
+    /// A list drawn as rows (`Field::rows`), read like [`Changes::lines`],
+    /// but a reader may name the column (counted from 0) it could not read,
+    /// and a problem says the row and the column by the words its inputs
+    /// are labelled with: "Row 1, device address: ..." (UI-16).
+    pub fn rows<T>(
+        &self,
+        key: &str,
+        columns: &[&str],
+        read: impl Fn(&str) -> Result<T, (Option<usize>, String)>,
+    ) -> Option<Result<Vec<T>, Vec<Problem>>> {
+        self.read_lines(key, ("Row", "Rows"), columns, read)
+    }
+
+    fn read_lines<T>(
+        &self,
+        key: &str,
+        named: (&str, &str),
+        columns: &[&str],
+        read: impl Fn(&str) -> Result<T, (Option<usize>, String)>,
+    ) -> Option<Result<Vec<T>, Vec<Problem>>> {
         let text = self.get(key)?;
         let mut entries = Vec::new();
-        let mut problems = Vec::new();
+        // Each reason once, with every line it is about (K-37).
+        let mut reasons: Vec<(Option<usize>, String, Vec<usize>)> = Vec::new();
         for (number, line) in text.lines().enumerate() {
             match read(line) {
                 Ok(entry) => entries.push(entry),
-                Err(why) => problems.push(Problem::about(key, format!("Line {}: {why}", number + 1))),
+                Err((column, why)) => match reasons.iter_mut().find(|(at, said, _)| *at == column && *said == why) {
+                    Some((_, _, numbers)) => numbers.push(number + 1),
+                    None => reasons.push((column, why, vec![number + 1])),
+                },
             }
         }
-        Some(if problems.is_empty() { Ok(entries) } else { Err(problems) })
+        if reasons.is_empty() {
+            return Some(Ok(entries));
+        }
+        let said = |(column, why, numbers): (Option<usize>, String, Vec<usize>)| {
+            let place = match column.and_then(|c| columns.get(c)) {
+                Some(column) => format!("{}, {column}", line_words(named, &numbers)),
+                None => line_words(named, &numbers),
+            };
+            Problem::about(key, format!("{place}: {why}"))
+        };
+        Some(Err(reasons.into_iter().map(said).collect()))
     }
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+}
+
+/// "Line 2", or "Lines 1, 3 and 4" (or "Row", "Rows"): the lines a
+/// problem is about.
+fn line_words((one_word, many_word): (&str, &str), numbers: &[usize]) -> String {
+    match numbers {
+        [one] => format!("{one_word} {one}"),
+        [first @ .., last] => {
+            let first: Vec<String> = first.iter().map(usize::to_string).collect();
+            format!("{many_word} {} and {last}", first.join(", "))
+        }
+        [] => String::new(),
     }
 }
 
@@ -368,6 +498,54 @@ mod tests {
 
     fn field(kind: FieldKind) -> Field {
         Field::new("k", "Thing", "thing", "", kind, "")
+    }
+
+    /// BB-L1: an invisible character that hides or reorders text is
+    /// refused with a sentence that names it, the same for a page and an
+    /// agent, never stripped and written without a word.
+    #[test]
+    fn an_invisible_character_is_refused_by_name() {
+        let text = field(FieldKind::Text { max_len: 32 });
+        let refused = text.accept("abc\u{202E}").err().map(|p| p.says);
+        assert_eq!(
+            refused.as_deref(),
+            Some("Thing holds an invisible character (U+202E) that hides or reorders text. Type it again without it.")
+        );
+        assert!(text.accept("a\u{200B}b").is_err() && text.accept("\u{FEFF}abc").is_err());
+        let lines = field(FieldKind::Lines { example: String::new(), max_lines: 3 });
+        assert!(lines.accept("ok\nab\u{2066}c").is_err_and(|p| p.says.contains("U+2066")));
+        assert!(text.accept("Café ☕ 家").is_ok(), "letters of every language are welcome");
+        assert!(is_invisible('\u{202E}') && !is_invisible('é'));
+    }
+
+    /// BB-L8: a list given two different ways in one change (its rows and
+    /// its typed lines, both changed) is refused, not settled silently by
+    /// whichever came last.
+    #[test]
+    fn a_list_given_two_ways_is_refused() {
+        let fields = [field(FieldKind::Lines { example: String::new(), max_lines: 9 })];
+        let two = [("k".to_string(), "a\nb".to_string()), ("k".to_string(), "a\nc".to_string())];
+        let says: Vec<String> = Changes::check(&two, &fields).err().unwrap_or_default().into_iter().map(|p| p.says).collect();
+        assert_eq!(says, ["Thing was changed two ways at once, in its rows and in its typed lines. Change it one way."]);
+        let same = [("k".to_string(), "a\nb".to_string()), ("k".to_string(), "a\r\nb\n".to_string())];
+        assert!(Changes::check(&same, &fields).is_ok(), "the same lines twice are one change");
+    }
+
+    /// UI-16: a list drawn as rows names the row and the column a problem
+    /// is about, in the words its inputs are labelled with.
+    #[test]
+    fn a_row_problem_names_its_row_and_column() {
+        let fields = [field(FieldKind::Lines { example: String::new(), max_lines: 9 })];
+        let typed = [("k".to_string(), "game tcp 1.2.3.999\nok\nweb tcp 9.9.9.999\nx".to_string())];
+        let Ok(changes) = Changes::check(&typed, &fields) else { panic!("the lines are taken") };
+        let read = |line: &str| match line.split_whitespace().count() {
+            1 if line == "ok" => Ok(()),
+            3 => Err((Some(2), "that is not an address.".to_string())),
+            _ => Err((None, "write a name, a protocol and an address.".to_string())),
+        };
+        let Some(Err(problems)) = changes.rows("k", &["name", "protocol", "address"], read) else { panic!("rows do not read") };
+        let says: Vec<_> = problems.iter().map(|p| p.says.as_str()).collect();
+        assert_eq!(says, ["Rows 1 and 3, address: that is not an address.", "Row 4: write a name, a protocol and an address."]);
     }
 
     #[test]
@@ -448,6 +626,18 @@ mod tests {
         assert!(f.accept(&"x".repeat(LONGEST_LIST_LINE)).is_ok(), "a line of exactly the limit is taken");
         let blanks = "\n".repeat(4 * (LONGEST_LIST_LINE + 1) + 1);
         assert!(f.accept(&blanks).is_err_and(|p| p.says.contains("at most 4 lines")), "the whole value is bounded too");
+    }
+
+    /// K-37: the same problem on several lines is said once, naming them.
+    #[test]
+    fn one_problem_on_many_lines_is_said_once() {
+        let fields = [field(FieldKind::Lines { example: String::new(), max_lines: 9 })];
+        let typed = [("k".to_string(), "bad\nok\nbad\nbad\nworse".to_string())];
+        let Ok(changes) = Changes::check(&typed, &fields) else { panic!("the lines are taken") };
+        let read = |line: &str| if line == "ok" { Ok(()) } else { Err(format!("{line} is not a door.")) };
+        let Some(Err(problems)) = changes.lines("k", read) else { panic!("two lines do not read") };
+        let says: Vec<_> = problems.iter().map(|p| p.says.as_str()).collect();
+        assert_eq!(says, ["Lines 1, 3 and 4: bad is not a door.", "Line 5: worse is not a door."]);
     }
 
     #[test]

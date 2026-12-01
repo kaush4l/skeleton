@@ -48,8 +48,8 @@ Then open http://127.0.0.1:8199/: the status page. Pick a layout (DD-WRT tabs, O
 side menu, or simple) in the header; an old page that held several jobs (DD-WRT's Basic
 Setup) opens as one page with each job's part in the old order, and the old items wick
 does not do are on one list at the end of the menu. "Guide" has how to read the guide
-and the glossary; "How a change happens" shows the whole lifecycle and the code behind
-each stage. Agents talk to http://127.0.0.1:8199/mcp.
+and the glossary; "Lifecycle" opens "How a change happens": the whole lifecycle and the
+code behind each stage. Agents talk to http://127.0.0.1:8199/mcp.
 
 ### Talking to MCP with curl
 
@@ -380,7 +380,7 @@ the rest by hand (and keep the file `chmod 600`).
 | `tls_certificate`, `tls_key` | The owner's certificate and key (PEM), both or neither; otherwise wickd makes a self-signed one. |
 | `state` | Folder for the journal and the pending-apply record. Default `/var/lib/wick`, which on the router cannot move. |
 | `layout` | The layout pages start in: `tabs`, `sidebar` or `simple`. |
-| `tuning` | Server parameters that differ from their defaults (below). |
+| `tuning` | Server parameters that differ from their defaults (below). One written at the top of the file instead is still used, unless `tuning` sets it too; wickd journals it and every page tells the owner to move it. A key wickd does not know stops the start. |
 
 Your own layouts: copy one of `packages/router/layouts/*.json` into `<settings>/layouts/`,
 give it a new `id` and change it; wickd reads that folder when it starts and adds each file

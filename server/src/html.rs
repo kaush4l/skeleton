@@ -52,6 +52,8 @@ use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 use crate::config::Mode;
 use crate::look::Skin;
 
+mod rows;
+
 /// Escape text for HTML text and quoted attributes.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -62,7 +64,9 @@ pub fn escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            c if c.is_control() && c != '\n' && c != '\t' => out.push('\u{FFFD}'),
+            // A control or invisible format character (BB-L1) is shown as
+            // a mark: it can neither break nor hide nor reorder the words.
+            c if (c.is_control() && c != '\n' && c != '\t') || wick_core::field::is_invisible(c) => out.push('\u{FFFD}'),
             c => out.push(c),
         }
     }
@@ -247,7 +251,7 @@ fn metrics(items: &[wick_core::Metric], out: &mut String) {
         let (status, term, plain, value) =
             (status_class(metric.status()), escape(&metric.term), escape(&metric.plain), escape(&metric.reading.text()));
         out.push_str(&format!(
-            "<div class=\"metric {status}\"><dt title=\"{term}\">{plain} <small>{term}</small></dt><dd>{value}</dd></div>"
+            "<div class=\"metric {status}\"><dt title=\"{plain}: {term}\"><span class=\"name\">{plain}</span> <small>{term}</small></dt><dd>{value}</dd></div>"
         ));
     }
     out.push_str("</dl>");
@@ -485,7 +489,9 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         .map(|(_, part)| format!("{id}-{part}"))
         .collect();
     let invalid = if f.problem.is_some() { " aria-invalid=\"true\"" } else { "" };
-    let extra = if described.is_empty() { invalid.to_string() } else { format!(" aria-describedby=\"{}\"{invalid}", described.join(" ")) };
+    let focus = if f.autofocus { " autofocus" } else { "" };
+    let tied = if described.is_empty() { String::new() } else { format!(" aria-describedby=\"{}\"", described.join(" ")) };
+    let extra = format!("{tied}{invalid}{focus}");
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
     let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its
@@ -555,7 +561,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             ));
         }
         FieldKind::Lines { max_lines, .. } if as_rows => {
-            rows_editor(f, &id, &described, *max_lines, out);
+            rows::draw(f, &id, &described, *max_lines, out);
             out.push_str(&format!(
                 "<details class=\"lines\"><summary>Type the lines instead</summary><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></details>",
                 escape(&f.value)
@@ -604,72 +610,6 @@ fn segmented(f: &Field) -> bool {
         }
         _ => false,
     }
-}
-
-/// How many blank rows a list drawn as rows offers for new lines.
-pub const BLANK_ROWS: usize = 3;
-
-/// A list drawn as rows: one row per line, one text input per word
-/// (`<key>.<row>.<word>`), a remove box per row (`<key>.<row>.remove`), and
-/// blank rows to add new lines; no JavaScript. The server joins the rows
-/// back into lines (`pages::rows_to_lines`). Every input is described by
-/// the field's notes and problem (`described`); the rows a problem names
-/// are marked wrong.
-fn rows_editor(f: &Field, id: &str, described: &[String], max_lines: usize, out: &mut String) {
-    let key = escape(&f.key);
-    let lines: Vec<&str> = f.value.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let blank = BLANK_ROWS.min(max_lines.saturating_sub(lines.len()));
-    let wrong = f.problem.as_deref().map(lines_named).unwrap_or_default();
-    let tied = if described.is_empty() { String::new() } else { format!(" aria-describedby=\"{}\"", described.join(" ")) };
-    // The table holds the field's id, so a link to the field ("at <setting>"
-    // beside a problem) lands on the rows, not on the folded-away box.
-    out.push_str(&format!("<div class=\"table-wrap\"><table class=\"rows\" id=\"{id}\" aria-labelledby=\"{id}-name\"><thead><tr>"));
-    for column in &f.columns {
-        out.push_str(&format!("<th scope=\"col\">{}</th>", escape(column)));
-    }
-    out.push_str("<th scope=\"col\">remove</th></tr></thead><tbody>");
-    for (row, line) in lines.iter().copied().chain(std::iter::repeat_n("", blank)).enumerate() {
-        let words = split_words(line, f.columns.len());
-        let invalid = if wrong.contains(&(row + 1)) { " aria-invalid=\"true\"" } else { "" };
-        out.push_str("<tr>");
-        for (word, column) in f.columns.iter().enumerate() {
-            out.push_str(&format!(
-                "<td><input type=\"text\" name=\"{key}.{row}.{word}\" value=\"{}\" aria-label=\"{}, row {}\"{tied}{invalid}></td>",
-                escape(words.get(word).map(String::as_str).unwrap_or("")),
-                escape(column),
-                row + 1
-            ));
-        }
-        let remove = if line.is_empty() {
-            String::new()
-        } else {
-            format!("<input type=\"checkbox\" name=\"{key}.{row}.remove\" value=\"on\" aria-label=\"Remove row {}\">", row + 1)
-        };
-        out.push_str(&format!("<td>{remove}</td></tr>"));
-    }
-    out.push_str("</tbody></table></div>");
-}
-
-/// The line numbers a problem names: "Line 2: ..." or "line 12 is ...",
-/// counted from 1, as the jobs write them.
-fn lines_named(problem: &str) -> Vec<usize> {
-    let words: Vec<&str> = problem.split_whitespace().collect();
-    words
-        .windows(2)
-        .filter(|pair| pair[0].eq_ignore_ascii_case("line"))
-        .filter_map(|pair| pair[1].trim_end_matches([':', ',', '.', ';']).parse().ok())
-        .collect()
-}
-
-/// A line's words for `columns` inputs: one each, the last taking the rest.
-fn split_words(line: &str, columns: usize) -> Vec<String> {
-    let words: Vec<&str> = line.split_whitespace().collect();
-    if columns == 0 || words.len() <= columns {
-        return words.into_iter().map(str::to_string).collect();
-    }
-    let mut cut: Vec<String> = words[..columns - 1].iter().map(|w| w.to_string()).collect();
-    cut.push(words[columns - 1..].join(" "));
-    cut
 }
 
 /// A small Markdown subset, safely: `#`-`###` headings (with anchors),
@@ -990,24 +930,25 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
         shape_class(frame.layout.frame),
         escape(title),
-        crate::steady::asset_url("/style.css")
+        crate::assets::asset_url("/style.css")
     ));
     if let Some(skin) = skin {
-        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", crate::steady::asset_url(&skin.href())));
+        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", crate::assets::asset_url(&skin.href())));
     }
     if frame.countdown {
-        out.push_str(&format!("<script src=\"{}\" defer></script>", crate::steady::asset_url("/keep.js")));
+        out.push_str(&format!("<script src=\"{}\" defer></script>", crate::assets::asset_url("/keep.js")));
     }
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
     header(title, frame, &mut out);
     let shape = frame.layout.frame;
-    // Simple's menu is the index of every page; the page comes first and
-    // the menu follows it, in the order it is read and tabbed. On the
+    // The menu comes before the page in every layout, so the keyboard and
+    // a screen reader meet it where the eye does (UI-22): Simple's rail
+    // sits left of the page at a desk, and is a sheet in the top layer
+    // below that. The skip link, the first stop, goes past it. On the
     // status page (`home`) every section of it is open.
-    let menu_after = shape == Shape::Simple;
     let home = if shape == Shape::Simple && frame.path == "/" { " home" } else { "" };
     out.push_str(&format!("<div class=\"frame {}{home}\">", shape_class(shape)));
-    if !skin.is_some_and(Skin::menu_on_top) && !menu_after {
+    if !skin.is_some_and(Skin::menu_on_top) {
         menu(frame, &mut out);
     }
     out.push_str("<main id=\"main\">");
@@ -1019,6 +960,11 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     let mut notes = String::new();
     if !frame.banners.is_empty() {
         notes.push_str("<aside class=\"banners\" aria-label=\"Waiting for you\">");
+        if frame.countdown {
+            notes.push_str(&format!(
+                "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
+            ));
+        }
         for banner in &frame.banners {
             draw(banner, &mut pen, &mut notes);
         }
@@ -1035,11 +981,7 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     if skin.is_some_and(Skin::has_help_column) {
         crate::look::help_column(body, &mut out);
     }
-    out.push_str("</main>");
-    if menu_after {
-        menu(frame, &mut out);
-    }
-    out.push_str("</div></body></html>");
+    out.push_str("</main></div></body></html>");
     out
 }
 
@@ -1061,7 +1003,7 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> St
     format!(
         "<!doctype html><html lang=\"en\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
         escape(title),
-        crate::steady::asset_url("/style.css")
+        crate::assets::asset_url("/style.css")
     )
 }
 
@@ -1074,12 +1016,14 @@ fn shape_class(shape: Shape) -> &'static str {
 }
 
 /// The tools in the bar: where each goes, its words, and the sign a phone's
-/// tab bar draws over them (`sign-<name>` in the stylesheet).
+/// tab bar draws over them (`sign-<name>` in the stylesheet). A word fits a
+/// phone's tab whole, so at most nine letters: "Lifecycle" opens the page
+/// titled "How a change happens" (K-73).
 const TOOLS: [(&str, &str, &str); 4] = [
     ("/", "Status", "status"),
     ("/guide", "Guide", "guide"),
     ("/concepts", "Concepts", "concepts"),
-    ("/lifecycle", "How a change happens", "lifecycle"),
+    ("/lifecycle", "Lifecycle", "lifecycle"),
 ];
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when
@@ -1483,16 +1427,16 @@ fn minify(css: &str) -> String {
     tight
 }
 
-/// The countdown on the keep banner. Without it the page still shows the
-/// seconds left when it was drawn; with it, the number counts down and the
-/// page reloads at zero to show the undo. The banner sits in a labelled
-/// `<aside>` with no live region, so a screen reader is not told the number
-/// every second.
-pub const KEEP_SCRIPT: &str = "\
-document.addEventListener('DOMContentLoaded',function(){\
-var p=[].slice.call(document.querySelectorAll('aside.banners p')).filter(function(e){return /\\? \\d+ s left$/.test(e.textContent)})[0];\
-if(!p){return}var n=parseInt(p.textContent.match(/(\\d+) s left$/)[1],10);\
-setInterval(function(){n=Math.max(0,n-1);p.textContent=p.textContent.replace(/\\d+ s left$/,n+' s left');if(n===0){setTimeout(function(){location.reload()},1500)}},1000);});";
+/// The countdown on the keep banner (`keep.js`, served as `/keep.js`):
+/// without it the page still shows the seconds left when it was drawn;
+/// with it, the number counts down, a screen reader is told once at
+/// [`KEEP_WARNING_SECONDS`] left (UI-30), and at zero the page reloads at
+/// its title to show the undo.
+pub const KEEP_SCRIPT: &str = include_str!("keep.js");
+
+/// How many seconds before the keep window ends a screen reader is told,
+/// once, that time is nearly up (UI-30): long enough to find Keep.
+pub const KEEP_WARNING_SECONDS: u64 = 20;
 
 #[cfg(test)]
 mod tests {
@@ -1513,6 +1457,15 @@ mod tests {
         assert!(out.contains("&lt;svg onload=alert(1)&gt;&quot;&#39;&amp;"));
     }
 
+    /// BB-L1: an invisible character from the machine (a device's name)
+    /// is shown as a mark, as a control character is, so it can neither
+    /// hide nor reorder the words around it.
+    #[test]
+    fn an_invisible_character_is_shown_not_obeyed() {
+        assert_eq!(escape("a\u{202E}b\u{200B}c\u{FEFF}"), "a\u{FFFD}b\u{FFFD}c\u{FFFD}");
+        assert_eq!(escape("Café 家"), "Café 家");
+    }
+
     #[test]
     fn a_hostile_device_name_in_a_table_cell_stays_text() {
         let table =
@@ -1530,6 +1483,17 @@ mod tests {
         ]));
         assert_eq!(out.matches("name=\"csrf\" value=\"token123\"").count(), 2);
         assert!(out.contains("action=\"/c/wireless-network\"") && out.contains("action=\"/keep\""));
+    }
+
+    /// UI-26: a field a page asks for first (the password asked again) takes
+    /// the focus when the page opens; no other field does.
+    #[test]
+    fn a_field_asked_for_first_takes_the_focus() {
+        let asked = Field::new("password", "Password", "p", "help", FieldKind::Secret { max_len: 63 }, "").current_password().autofocus();
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![asked], submit: "Go".into() });
+        assert!(out.contains("autocomplete=\"current-password\" autofocus>"), "{out}");
+        let plain = Field::new("name", "Name", "SSID", "help", FieldKind::Text { max_len: 32 }, "");
+        assert!(!draw(&Node::Form { on_submit: Action::Keep, fields: vec![plain], submit: "Go".into() }).contains("autofocus"));
     }
 
     #[test]
@@ -1560,7 +1524,7 @@ mod tests {
         assert!(out.contains("name=\"doors.0.0\" value=\"game\""));
         assert!(out.contains("name=\"doors.0.3\" value=\"10.77.0.20:3075 extra\""), "the last word takes the rest");
         assert!(out.contains("name=\"doors.0.remove\""));
-        assert!(out.contains(&format!("name=\"doors.{BLANK_ROWS}.0\" value=\"\"")), "blank rows to add");
+        assert!(out.contains(&format!("name=\"doors.{}.0\" value=\"\"", rows::BLANK_ROWS)), "blank rows to add");
         assert!(out.contains("Type the lines instead") && out.contains("<textarea id=\"f-doors-lines\" name=\"doors\""));
         assert!(out.contains("<table class=\"rows\" id=\"f-doors\" aria-labelledby=\"f-doors-name\">"));
     }
@@ -1726,7 +1690,25 @@ mod tests {
             "the name labels the rows, not a hidden box"
         );
         assert!(!out.contains("<label for=\"f-fixed\""));
-        assert_eq!(lines_named("Line 2: x Line 12: y; line 3 is bad"), [2, 12, 3]);
+        assert_eq!(rows::cells_named("Line 2: x Line 12: y; line 3 is bad", &[]), [(2, None), (12, None), (3, None)]);
+        // UI-16: a problem that names a row's column marks that cell only,
+        // and a column of fixed words is a choice.
+        let lines = FieldKind::Lines { example: "game tcp 25565 10.77.0.50".into(), max_lines: 9 };
+        let mut doors = Field::new("doors", "Doors", "", "help", lines, "game tcp 25565 10.77.0.999")
+            .rows(&["name", "tcp, udp or both", "outside door", "device address"])
+            .column_choices(1, &["tcp", "udp", "both"]);
+        doors.problem = Some("Row 1, device address: \"10.77.0.999\" is not an IPv4 address.".into());
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![doors], submit: "Go".into() });
+        let table = out.split("</table>").next().unwrap_or("");
+        assert_eq!(table.matches("aria-invalid=\"true\"").count(), 1, "one cell of the rows: {out}");
+        assert!(out.contains("name=\"doors.0.3\" value=\"10.77.0.999\" aria-label=\"device address, row 1\" aria-describedby=\"f-doors-note f-doors-problem\" aria-invalid=\"true\""), "{out}");
+        assert!(out.contains("<select name=\"doors.0.1\" aria-label=\"tcp, udp or both, row 1\" aria-describedby=\"f-doors-note f-doors-problem\"><option value=\"\"></option><option value=\"tcp\" selected>tcp</option><option value=\"udp\">udp</option><option value=\"both\">both</option></select>"), "{out}");
+        assert_eq!(
+            rows::cells_named("Rows 1 and 3, device address: x. Row 4: y", &["name", "device address"]),
+            [(1, Some(1)), (3, Some(1)), (4, None)]
+        );
+        // K-37: one problem on several lines names them all.
+        assert_eq!(rows::cells_named("Lines 1, 3 and 4: bad. Line 7: worse", &[]), [(1, None), (3, None), (4, None), (7, None)]);
     }
 
     #[test]
@@ -2063,6 +2045,58 @@ mod tests {
         assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
     }
 
+    /// UI-30 (WCAG 2.2.1): the countdown is quiet, but once, near its end,
+    /// a polite live region says how long is left; at zero the page comes
+    /// back at its title, not at the top of the bar.
+    #[test]
+    fn the_keep_countdown_warns_once_before_it_ends() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/");
+        frame.countdown = true;
+        frame.banners = vec![Node::card(vec![Node::body("Keep the change to Gatekeeper? 89 s left")])];
+        let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
+        let region = format!(
+            "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
+        );
+        assert!(out.contains(&format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{region}")), "{out}");
+        frame.countdown = false;
+        assert!(!page("Status", &frame, &Node::column(vec![Node::title("Status")])).contains("keep-warning"), "no countdown, no warning");
+        for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null, '', '#main')"] {
+            assert!(KEEP_SCRIPT.contains(part), "the script has {part}");
+        }
+        for css in [STYLE, BASE] {
+            assert!(css.contains(
+                ".spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }"
+            ));
+        }
+    }
+
+    /// UI-14: one thing, one name. The gatekeeper's presets are "Hardening
+    /// presets" on their page, so Simple's menu says the same.
+    #[test]
+    fn simples_menu_calls_the_presets_what_their_page_does() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(out.contains(">Hardening presets</a>") && !out.contains("Safety rules ("), "{out}");
+    }
+
+    /// UI-22: the keyboard meets things in the order the eye does. At a
+    /// desk Simple's rail is left of the page, so it comes before `main` in
+    /// the page, right after the bar; the skip link is the first stop.
+    #[test]
+    fn the_menu_comes_before_the_page_it_sits_beside() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out =
+            page("Wireless network", &simple_frame(&layouts, "/c/wireless-network"), &Node::column(vec![Node::title("Wireless network")]));
+        let (Some(skip), Some(menu), Some(main)) = (out.find("class=\"skip\""), out.find("<nav class=\"menu simple\""), out.find("<main"))
+        else {
+            panic!("a skip link, a menu and a page: {out}");
+        };
+        assert!(skip < menu && menu < main, "skip link, then the menu, then the page: {out}");
+        // A narrow browser with no popovers draws the sheet in place: under the page, as before.
+        assert!(rules_for(".frame.simple > nav.menu.simple").contains("order: 1"), "the in-place menu stays last");
+    }
+
     /// UX-14, UI-15: layout and theme is a sheet in the top layer (a
     /// popover: Escape and a tap outside close it, focus goes back to its
     /// button, no script), dimming the page; on a phone it rises over the
@@ -2150,6 +2184,16 @@ mod tests {
             assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
         }
         assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
+        // K-73: a tool's word fits a phone's tab under its sign whole: nine
+        // letters at most. The fourth is "Lifecycle"; its page keeps its title.
+        for (_, label, _) in TOOLS {
+            assert!(label.chars().count() <= 9, "{label} is too long for the tab bar");
+        }
+        assert!(status.contains("<a href=\"/lifecycle\" class=\"sign-lifecycle\"><span>Lifecycle</span></a>"), "{status}");
+        assert!(
+            rules_for("nav.tools :is(a, .menu-tab)").contains("flex-basis: auto"),
+            "on the narrowest phones a tab is as wide as its word"
+        );
     }
 
     /// UX-16: names and their values (what, expert term, now) read as a
@@ -2239,12 +2283,63 @@ mod tests {
                 read(white, on, token);
             }
         }
+        // UI-23: what a banner asks a decision with: its links on the pale
+        // note, "Undo now" on its light button, Keep's white on its green.
+        for (night, link) in values(side, "db-note-link").into_iter().enumerate() {
+            for ground in ["db-note-top", "db-note-bottom"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(link, *on, &format!("a banner's link on {ground} ({night})"));
+                }
+            }
+        }
+        for (night, undo) in values(side, "db-undo").into_iter().enumerate() {
+            for ground in ["db-page", "db-panel"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(undo, *on, &format!("Undo now on {ground} ({night})"));
+                }
+            }
+        }
+        for token in ["db-keep-top", "db-keep-low", "db-note-link", "db-undo"] {
+            assert_eq!(values(side, token).len(), 3, "{token} by day and by night");
+        }
+        for on in values(side, "db-keep-top").into_iter().chain(values(side, "db-keep-low")) {
+            read(white, on, "Keep");
+        }
+        for rule in [
+            "aside.banners .card a:not(.button) { color: var(--db-note-link)",
+            "form[action=\"/keep\"] button { background: linear-gradient(var(--db-keep-top), var(--db-keep-low))",
+            "form[action=\"/undo\"] button { border-color: var(--db-undo); color: var(--db-undo)",
+        ] {
+            assert!(side.contains(rule), "the side menu skin has {rule}");
+        }
         for badge in [".badge.ok { background: var(--db-green-low)", ".badge.problem { background: var(--db-red-low)"] {
             assert_eq!(side.matches(badge).count(), 2, "{badge}, in the bar and on the page");
         }
         let tabs = Skin::BlueTabs.css();
         for (ink, tab) in values(tabs, "bt-tab-ink").into_iter().zip(values(tabs, "bt-tab")) {
             read(ink, tab, "a tab's name");
+        }
+    }
+
+    /// UI-24 (WCAG 2.5.8): on a phone a skin's content controls a finger
+    /// presses alone, "On this page" chips, folds, the parts and sub-tabs,
+    /// a card's own links, are 44 px tall, and a "?" note is 24 by 24.
+    #[test]
+    fn a_skins_content_controls_fit_a_finger_on_a_phone() {
+        for skin in [Skin::BlueTabs, Skin::DarkBar] {
+            let class = skin.class();
+            let narrow = skin.css().split("@media (max-width: 720px) {").nth(1).unwrap_or("");
+            for rule in [
+                format!(
+                    ".{class} main .row > a, .{class} main .card > a, .{class} main .help-head a, .{class} nav.menu ul.parts a, .{class} .subtabs > li > a {{ display: flex; align-items: center; min-block-size: 44px; }}"
+                ),
+                format!(".{class} main details > summary {{ min-block-size: 44px; padding-block: 12px; box-sizing: border-box; }}"),
+                format!(
+                    ".{class} main details.help > summary {{ width: 24px; height: 24px; min-block-size: 0; padding: 0; box-sizing: border-box; line-height: 22px; text-align: center; }}"
+                ),
+            ] {
+                assert!(narrow.contains(&rule), "{rule}");
+            }
         }
     }
 
@@ -2275,6 +2370,19 @@ mod tests {
         assert!(rules_for("svg.timeline .signal-drop").contains("fill: var(--received)"));
         assert!(rules_for("svg.timeline .slowdown").contains("fill: var(--warning)"));
         assert!(rules_for("svg.timeline .outage").contains("fill: var(--problem)"));
+        // UX-20's rest: the swatch at the start of each drop in the monitor's
+        // list is its lane's colour, in wick's look and in the skins' base.
+        assert!(rules_for(".swatch").contains("width: 8px"));
+        assert!(rules_for(".swatch.signal-drop").contains("background: var(--received)"));
+        assert!(rules_for(".swatch.slowdown").contains("background: var(--warning)"));
+        assert!(rules_for(".swatch.outage").contains("background: var(--problem)"));
+        for rule in [
+            ".swatch.outage{background:var(--problem)}",
+            ".swatch.slowdown{background:var(--warning)}",
+            ".swatch.signal-drop,.swatch.rate-drop{background:var(--sent)}",
+        ] {
+            assert!(BASE.contains(rule), "the skins' base has {rule}");
+        }
     }
 
     /// UX-21: every state of a control is finished: a disabled row of
@@ -2338,6 +2446,13 @@ mod tests {
         assert!(rules_for("dl.metrics .metric").contains("min-block-size: 104px"));
         let term = rules_for("dl.metrics dt small");
         assert!(term.contains("white-space: nowrap") && term.contains("text-overflow: ellipsis"), "{term}");
+        // UX-23: a tile's name is at most two lines; the whole name stays in
+        // the page for a screen reader and in the tile's title.
+        assert!(out.contains("<dt title=\"Up: link state\"><span class=\"name\">Up</span> <small>link state</small></dt>"), "{out}");
+        let name = rules_for("dl.metrics dt .name");
+        for part in ["-webkit-line-clamp: 2", "line-clamp: 2", "-webkit-box-orient: vertical", "overflow: hidden"] {
+            assert!(name.contains(part), "{part} in {name}");
+        }
     }
 
     /// UX-24: the live speeds' pace is one track of equal segments that
