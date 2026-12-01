@@ -114,7 +114,7 @@ enable-ra
 dhcp-range=::,constructor:br-wick,ra-only,64,2700
 ra-param=br-wick,600,0
 listen-address=fd4a:7f13:c290::1
-dhcp-option=option6:dns-server,[fd4a:7f13:c290::1]
+dhcp-option=tag:br-wick,option6:dns-server,[fd4a:7f13:c290::1]
 ```
 
 `constructor:br-wick` takes the prefix from the bridge's own address,
@@ -137,21 +137,36 @@ so `listen-address` adds the router's IPv6 address, and the announcements
 name it as the devices' name server (RDNSS, RFC 8106). The Name lookup page
 shows both addresses.
 
+**Only beside no other shared network.** NetworkManager gives every shared
+network's dnsmasq the same folder (`--conf-dir`), so the guest network's
+dnsmasq and each VLAN network's read this file too. The announcing lines name
+the home bridge (`constructor:br-wick`, `ra-param=br-wick`, `tag:br-wick`)
+and do nothing elsewhere, but `listen-address` cannot name a network: every
+other dnsmasq would try to listen on the router's IPv6 address too, find it
+taken, and stop (and if one starts first, the home network's stops). So the
+page reads the profile list (`nmcli connection show`) and refuses to turn
+IPv6 on while another `wick-net-*` network exists, and warns if it finds
+both running. Turning IPv6 off is always allowed. IPv6 on every network
+needs a dnsmasq of each network's own (not built yet).
+
 - Needs: `nmcli` (`apt install network-manager`) and `dnsmasq`
   (`apt install dnsmasq-base`).
 - Reads: the home profile's fields
   (`nmcli -t -f ...,ipv6.method,ipv6.addresses connection show wick-lan`),
   `ip -j addr`, `ip -j -4 route show table all` (to find the uplink),
   `ip -j -6 route show table all` (an IPv6 road to the internet, if any),
-  `iw dev`, the announcement file, and random bytes only while no local prefix
-  is chosen.
+  `iw dev`, the announcement file, the profile list
+  (`nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME connection show`, for
+  other shared networks), and random bytes only while no local prefix is
+  chosen.
 - Its own setting: the home profile's name (`wick-lan`), in `ipv6.json` under
   `way_settings`.
 - It cannot: announce "this prefix is gone" when the local prefix changes
   (RFC 7084 L-13): devices drop old addresses when they expire; or answer
   DHCPv6 next to a delegated prefix (NetworkManager runs no DHCPv6 server
-  for shared IPv6). Whether dnsmasq also names itself as a name server in the
-  announcements is unverified on the board; names keep working over IPv4.
+  for shared IPv6); or run beside another shared network (above). Whether
+  dnsmasq also names itself as a name server in the announcements is
+  unverified on the board; names keep working over IPv4.
 
 ### Not built, with the reasons
 

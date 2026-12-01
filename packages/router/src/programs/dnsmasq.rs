@@ -419,6 +419,96 @@ pub fn see_shared_home(answers: &Answers, profile: &str) -> SharedHome {
     home
 }
 
+/// **The other networks whose dnsmasq reads the shared folder.**
+/// NetworkManager starts one dnsmasq for each profile in shared mode and
+/// hands each the same folder (`--conf-dir=/etc/NetworkManager/dnsmasq-shared.d`,
+/// NetworkManager 1.46 `nm-dnsmasq-manager.c`; there is no folder per
+/// network). So every line wick writes there is read by the guest
+/// network's dnsmasq and every other network's too, and a change reaches
+/// one only when that one restarts (round-3 judging NW3-03, NW3-11). The
+/// home network job makes those networks as `wick-net-<name>` bridge
+/// profiles on `br-<name>`, always shared (A72, named in `programs/nmcli.rs`),
+/// so they are found by name in the profile list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtherNetwork {
+    /// Its profile (`wick-net-guest`).
+    pub profile: String,
+    /// Its bridge (`br-guest`).
+    pub bridge: String,
+    /// NetworkManager has it up now, so its dnsmasq runs.
+    pub active: bool,
+    /// Access points that are ports of its bridge (restarted with it).
+    pub access_points: Vec<String>,
+}
+
+/// Reading the profile list, to find the other shared networks.
+pub const READ_NETWORK_LIST: Allow = nmcli::READ_LIST;
+
+/// The question behind [`see_other_networks`]; the bridges' ports and the
+/// radios come from [`shared_home_looks`] (`ip -j addr`, `iw dev`).
+pub fn other_networks_look() -> Look {
+    nmcli::list()
+}
+
+/// The other shared networks wick made, from the answers to
+/// [`other_networks_look`] and [`shared_home_looks`]. `Err` with why when
+/// the profile list could not be read: then nobody can say no other
+/// dnsmasq reads the folder.
+pub fn see_other_networks(answers: &Answers) -> Result<Vec<OtherNetwork>, String> {
+    let list = match answers.get(&other_networks_look()) {
+        Some(Answer::Text(text)) => nmcli::parse_list(text),
+        Some(Answer::Failed(why)) => return Err(format!("The profile list could not be read ({why}).")),
+        _ => return Err("The profile list was not read.".into()),
+    };
+    let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+    let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
+    let networks = nmcli::network_profiles(&list).into_iter().filter_map(|profile| {
+        let name = profile.name.strip_prefix(nmcli::NETWORK_PROFILE_PREFIX)?;
+        let bridge = profile.device.clone().unwrap_or_else(|| nmcli::network_bridge(name));
+        is_interface_name(&bridge).then(|| OtherNetwork {
+            profile: profile.name.clone(),
+            access_points: iw::access_points_in(&bridge, &interfaces, &radios),
+            bridge,
+            active: profile.active,
+        })
+    });
+    Ok(networks.collect())
+}
+
+/// Bring the home profile and every other active shared network up again,
+/// so each network's dnsmasq reads the shared folder as it is now; then
+/// restart hostapd once for each radio with an access point in any of
+/// them (it puts each one back into its bridge), and the address pool's
+/// own dnsmasq where it runs. Every profile comes up before any radio, so
+/// a radio serving two networks (the home's and the guest's names) is
+/// restarted once, after both bridges are back.
+pub fn restart_every_network(home: &SharedHome, others: &[OtherNetwork]) -> Vec<Command> {
+    let active: Vec<&OtherNetwork> = others.iter().filter(|o| o.active).collect();
+    let profiles = std::iter::once(home.profile.as_str()).chain(active.iter().map(|o| o.profile.as_str()));
+    let mut commands: Vec<Command> = profiles.flat_map(|profile| nmcli::bring_up_bridge(profile, &[])).collect();
+    let access_points = home.access_points.iter().chain(active.iter().flat_map(|o| o.access_points.iter()));
+    for restart in access_points.map(|ap| crate::programs::hostapd::restart(ap)) {
+        if !commands.contains(&restart) {
+            commands.push(restart);
+        }
+    }
+    if let (true, Some(bridge)) = (home.pool_runs, &home.bridge) {
+        commands.push(restart_pool_unit(bridge));
+    }
+    commands
+}
+
+/// The words for a step that restarts these networks, for its notice:
+/// `the home network` or `the home network and br-guest, br-iot`.
+pub fn networks_words(others: &[OtherNetwork]) -> String {
+    let active: Vec<&str> = others.iter().filter(|o| o.active).map(|o| o.bridge.as_str()).collect();
+    if active.is_empty() {
+        "the home network".to_string()
+    } else {
+        format!("the home network and {}", active.join(", "))
+    }
+}
+
 /// The one step that turns the shared folders on (A24): make both folders
 /// (an empty file in each), write the drop-in, bring the home profile up
 /// again and restart its access points. Undo: the applier puts the old
