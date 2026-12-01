@@ -757,7 +757,8 @@ fn a_tokens_row_says_whether_it_may_see_who_is_at_home() {
         }
         let page = call_service(&app, get("/c/admin-access").insert_header(("cookie", cookie.as_str())).to_request()).await;
         let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
-        let row = |name: &str| page.split("<tr").find(|r| r.contains(name)).and_then(|r| r.split("</tr>").next()).unwrap_or_default().to_string();
+        let row =
+            |name: &str| page.split("<tr").find(|r| r.contains(name)).and_then(|r| r.split("</tr>").next()).unwrap_or_default().to_string();
         assert!(row("family-helper").contains("who is at home"), "{}", row("family-helper"));
         assert!(!row("plain-helper").is_empty() && !row("plain-helper").contains("who is at home"), "{}", row("plain-helper"));
     });
