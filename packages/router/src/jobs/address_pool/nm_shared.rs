@@ -27,11 +27,32 @@
 //! (`ipv4.shared-dhcp-range`, `ipv4.shared-dhcp-lease-time`) it reads and
 //! changes them.
 //!
+//! **Other home networks.** Every other bridge NetworkManager keeps on disk
+//! and runs in shared mode (the guest network `br-guest`, a VLAN's network)
+//! has its own dnsmasq, started the same way. This way finds them in the
+//! profile list, shows each one's pool (NetworkManager's own range, one
+//! hour), lets fixed addresses sit on any of them (the one fixed-address
+//! file is read by every shared dnsmasq, and each serves only its own
+//! subnet), and restarts each one whose options change.
+//!
+//! **DHCP options** go in one more drop-in,
+//! `/etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf`, each line
+//! limited to its network by the bridge's tag (see [`super::options`]).
+//! dnsmasq reads it only when it starts, so a change is checked first
+//! (`dnsmasq --test` on a copy), then restarts each network whose lines
+//! changed (high impact). This works on NetworkManager 1.46: options are
+//! not one of the things it fixes itself.
+//!
+//! **Handed over.** When the pool on the bridge was handed to the dnsmasq
+//! way ([`super::handover`]), the drop-in `wick-no-pool-<bridge>.conf`
+//! makes NetworkManager's dnsmasq ignore DHCP there; this way then says it
+//! does not run the pool (`Way::in_use` is a positive claim, A32).
+//!
 //! What only this way has: its own setting, the profile's name ([`Own`],
 //! `wick-lan` unless the settings file says otherwise), and its own facts
 //! ([`Facts`]: the version, the profile's pool fields, the fixed-address
-//! files as they are, and the shared home network: its bridge, its access
-//! points and wick's drop-in).
+//! files as they are, the options file, the other shared networks, and the
+//! shared home network: its bridge, its access points and wick's drop-in).
 //!
 //! What Apply does, in up to two steps: write the fixed-address file (low
 //! impact); then, only when it is needed, one high-impact step that turns
@@ -48,10 +69,11 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{AddressPool, Fixed, Seen, Settings};
+use super::options::{self, DhcpOption};
+use super::{AddressPool, Fixed, OtherPool, Seen, Settings};
 use crate::net::Cidr;
 use crate::programs::dnsmasq::{self, SharedHome};
-use crate::programs::nmcli::{self, Version, POOL_FIELDS_SINCE};
+use crate::programs::nmcli::{self, Profile, Version, POOL_FIELDS_SINCE};
 use crate::programs::{hostapd, hostname, ip, iw};
 
 /// This way's file in wick's shared fixed-address folder. Named in
@@ -83,6 +105,9 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_DROP_IN,
         Allow::File { path: OLD_FIXED_FILE },
         hostname::READ,
+        nmcli::READ_LIST,
+        dnsmasq::READ_OPTIONS,
+        dnsmasq::READ_NO_POOL,
     ],
     changes: &[
         Change::low(
@@ -105,6 +130,14 @@ pub const WAY: WayAbout = WayAbout {
         ),
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::WRITE_OPTIONS_CHECK_COPY,
+        dnsmasq::CHECK_OPTIONS,
+        dnsmasq::WRITE_OPTIONS,
+        // The handover back from the dnsmasq way (super::handover): put
+        // NetworkManager's pool back on the bridge and stop the other one.
+        dnsmasq::WRITE_NO_POOL,
+        dnsmasq::DISABLE_POOL_UNIT,
+        dnsmasq::ENABLE_POOL_UNIT,
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the pool", install: "apt install network-manager" },
@@ -150,6 +183,29 @@ pub struct Facts {
     pub old_file: Option<String>,
     /// The shared home network: profile, bridge, access points, drop-in.
     pub home: SharedHome,
+    /// The options drop-in as it is now (`None`: there is none).
+    pub options_file: Option<String>,
+    /// NetworkManager's profile list.
+    pub list: Vec<Profile>,
+    /// The other shared home networks.
+    pub others: Vec<OtherHome>,
+    /// The pool on the main bridge was handed to the dnsmasq way: the
+    /// no-pool drop-in for it is there.
+    pub handed_over: bool,
+}
+
+/// Another shared home network, as this way restarts it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OtherHome {
+    pub profile: String,
+    pub bridge: String,
+    pub access_points: Vec<String>,
+}
+
+/// The other bridges NetworkManager keeps on disk and runs (the only ones
+/// that can be shared), the main profile left out.
+fn other_profiles<'a>(list: &'a [Profile], main: &str) -> Vec<&'a Profile> {
+    nmcli::active_bridges_on_disk(list).into_iter().filter(|p| p.name != main).collect()
 }
 
 impl Facts {
@@ -220,6 +276,12 @@ impl Way<AddressPool> for NmShared {
         if facts.has_pool_fields() {
             looks.push(nmcli::pool(own.profile()));
         }
+        looks.extend([nmcli::list(), Look::file(dnsmasq::OPTIONS_DROP_IN)]);
+        if let Some(bridge) = &seen.bridge {
+            looks.push(Look::file(&dnsmasq::no_pool(bridge)));
+        }
+        looks.extend(other_profiles(&facts.list, own.profile()).iter().map(|p| nmcli::profile(&p.name)));
+        looks.extend(facts.others.iter().map(|o| dnsmasq::leases(&o.bridge)));
         looks
     }
 
@@ -273,12 +335,22 @@ impl Way<AddressPool> for NmShared {
                 Some(Answer::Failed(why)) => seen.notes.push(format!("The lease file could not be read: {why}")),
                 _ => {}
             }
+            facts.handed_over = matches!(answers.get(&Look::file(&dnsmasq::no_pool(bridge))), Some(Answer::Text(_)));
         }
+        match answers.get(&Look::file(dnsmasq::OPTIONS_DROP_IN)) {
+            Some(Answer::Text(text)) => facts.options_file = Some(text.clone()),
+            Some(Answer::Failed(why)) => seen.notes.push(format!("The DHCP options file could not be read: {why}")),
+            _ => {}
+        }
+        facts.list = answers.text(&nmcli::list()).map(nmcli::parse_list).unwrap_or_default();
+        see_others(&mut seen, &mut facts, answers, profile);
         (seen, facts)
     }
 
     fn in_use(&self, seen: &Seen, facts: &Facts) -> bool {
-        facts.home.shared && seen.home.is_some()
+        // A positive claim (A32): NetworkManager's dnsmasq lends addresses
+        // on the bridge, unless the pool there was handed over.
+        facts.home.shared && seen.home.is_some() && !facts.handed_over
     }
 
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
@@ -289,7 +361,9 @@ impl Way<AddressPool> for NmShared {
             }
             None => (None, None, 0),
         };
-        let settings = Settings { first, last, lease_seconds, fixed: seen.fixed.clone(), tuning: Default::default() };
+        let options: Vec<DhcpOption> =
+            facts.options_file.as_deref().unwrap_or_default().lines().filter_map(options::from_dnsmasq_line).collect();
+        let settings = Settings { first, last, lease_seconds, fixed: seen.fixed.clone(), options, tuning: Default::default() };
         (settings, Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
 
@@ -323,30 +397,134 @@ impl Way<AddressPool> for NmShared {
         let (old_range, old_lease) = facts.pool.clone().unwrap_or_default();
         let pool_changes = facts.has_pool_fields() && (new_range != old_range || new.lease_seconds != old_lease);
         let folders_off = !facts.home.ready();
+        let options = OptionsChange::of(new, facts);
+        let main_bridge = facts.home.bridge.clone().unwrap_or_default();
         let restart = pool_changes
             || facts.old_file.is_some()
             || (file_changes && !only_additions)
-            || (folders_off && (file_changes || !new.fixed.is_empty()));
+            || (folders_off && (file_changes || !new.fixed.is_empty()))
+            || options.networks.contains(&main_bridge);
         let mut steps = Vec::new();
         if file_changes {
             steps.push(Step::new("Write the fixed addresses into wick's dnsmasq folder").run(Command::write_file(FIXED_FILE, file)));
         }
+        let mut writes = options.commands();
         if restart {
-            steps.push(restart_step(&profile, new, &new_range, (&old_range, old_lease), pool_changes, facts));
+            let first = std::mem::take(&mut writes);
+            steps.push(restart_step(&profile, new, &new_range, (&old_range, old_lease), pool_changes, facts, first));
+        }
+        for other in facts.others.iter().filter(|o| options.networks.contains(&o.bridge)) {
+            steps.push(restart_other_step(other, std::mem::take(&mut writes)));
+        }
+        if !writes.is_empty() {
+            let step = writes.into_iter().fold(Step::new("Write the DHCP options"), Step::run);
+            steps.push(step.notice("Nobody notices: no network that is up reads these lines."));
         }
         Plan::new(steps)
     }
 }
 
-/// The one high-impact step: whatever needs dnsmasq to start again, then
-/// the restart of the home network and its access points.
-fn restart_step(profile: &str, new: &Settings, new_range: &str, old: (&str, u32), pool_changes: bool, facts: &Facts) -> Step {
+/// What a change to the DHCP options does: the file's new text (`None`: no
+/// options, so no file) and the bridges whose lines differ.
+struct OptionsChange {
+    text: Option<String>,
+    changes: bool,
+    networks: Vec<String>,
+}
+
+impl OptionsChange {
+    fn of(new: &Settings, facts: &Facts) -> OptionsChange {
+        let text = (!new.options.is_empty()).then(|| options::file_text(&new.options));
+        let changes = text != facts.options_file;
+        let networks = if changes {
+            options::networks_changed(facts.options_file.as_deref().unwrap_or_default(), text.as_deref().unwrap_or_default())
+        } else {
+            Vec::new()
+        };
+        OptionsChange { text, changes, networks }
+    }
+
+    /// Check a copy, then write the file (or remove it when the list is
+    /// empty). Nothing when nothing changes.
+    fn commands(&self) -> Vec<Command> {
+        match (&self.text, self.changes) {
+            (_, false) => Vec::new(),
+            (Some(text), true) => vec![
+                Command::write_file(dnsmasq::OPTIONS_CHECK_COPY, text.clone()),
+                dnsmasq::check_options(),
+                Command::write_file(dnsmasq::OPTIONS_DROP_IN, text.clone()),
+            ],
+            (None, true) => vec![Command::remove_file(dnsmasq::OPTIONS_DROP_IN)],
+        }
+    }
+}
+
+/// Restart another shared network so its dnsmasq reads the new options,
+/// after `first` (the options' writes, when this is the first such step).
+fn restart_other_step(other: &OtherHome, first: Vec<Command>) -> Step {
+    let restarts = nmcli::bring_up_bridge(&other.profile, &other.access_points);
+    let mut step = Step::new(format!("Restart the network {} ({}) so its dnsmasq reads the new DHCP options", other.bridge, other.profile));
+    for command in first.into_iter().chain(restarts.iter().cloned()) {
+        step = step.run(command);
+    }
+    for command in restarts {
+        step = step.undo(command);
+    }
+    step.notice(format!("Every device on {} drops for a few seconds; devices keep their addresses.", other.bridge))
+}
+
+/// The other bridges in shared mode: their pools for the page, and what
+/// restarting them needs.
+fn see_others(seen: &mut Seen, facts: &mut Facts, answers: &Answers, main: &str) {
+    let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+    let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
+    for profile in other_profiles(&facts.list.clone(), main) {
+        let Some(Answer::Text(text)) = answers.get(&nmcli::profile(&profile.name)) else { continue };
+        let fields = nmcli::parse_fields(text);
+        let get = |key: &str| fields.get(key).cloned().unwrap_or_default();
+        let bridge = get("connection.interface-name");
+        let home = Cidr::parse(get("ipv4.addresses").split(',').next().unwrap_or_default().trim());
+        let (Some(home), true, true) = (home, get("ipv4.method") == "shared", crate::net::is_interface_name(&bridge)) else { continue };
+        let leases = match answers.get(&dnsmasq::leases(&bridge)) {
+            Some(Answer::Text(text)) => Some(dnsmasq::parse_leases(text)),
+            Some(Answer::NoSuchFile) => Some(Vec::new()),
+            _ => None,
+        };
+        let chosen_by = facts.version.map_or("NetworkManager".to_string(), |v| format!("NetworkManager {v}"));
+        seen.others.push(OtherPool {
+            bridge: bridge.clone(),
+            home,
+            range: networkmanager_range(home),
+            lease_seconds: Some(NETWORKMANAGER_LEASE_SECONDS),
+            chosen_by: Some(chosen_by),
+            leases,
+        });
+        let access_points = iw::access_points_in(&bridge, &interfaces, &radios);
+        facts.others.push(OtherHome { profile: profile.name.clone(), bridge, access_points });
+    }
+}
+
+/// The one high-impact step: whatever needs dnsmasq to start again (`first`:
+/// the options' writes, when they change), then the restart of the home
+/// network and its access points.
+fn restart_step(
+    profile: &str,
+    new: &Settings,
+    new_range: &str,
+    old: (&str, u32),
+    pool_changes: bool,
+    facts: &Facts,
+    first: Vec<Command>,
+) -> Step {
     let modify = |range: &str, lease: u32| {
         let args = ["connection", "modify", profile, "ipv4.shared-dhcp-range", range, "ipv4.shared-dhcp-lease-time", &lease.to_string()]
             .map(String::from);
         Command::program_with("nmcli", args.to_vec())
     };
     let mut step = Step::new(format!("Restart the home network ({profile}) so its dnsmasq reads the pool again"));
+    for command in first {
+        step = step.run(command);
+    }
     if !facts.home.ready() {
         for command in dnsmasq::folder_commands() {
             step = step.run(command);
@@ -596,6 +774,161 @@ mod tests {
         assert!(proposal.is_ready() && proposal.plan().is_empty());
         let proposal = propose(&folders_on(), &[("fixed", "02:00:00:00:00:0d 10.77.0.203 pixel-9")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
+    }
+
+    // Synthetic (the board has no second network yet): the board with the
+    // guest network the home network page makes (`wick-net-guest`, shared,
+    // 10.78.0.1/24 on br-guest), as NetworkManager 1.46 would list it, with
+    // one lease on it.
+    const GUEST_LIST: &str = "wick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\nwick-net-guest:00000000-0000-4000-8000-000000000021:bridge:br-guest:yes:/etc/NetworkManager/system-connections/wick-net-guest.nmconnection\ndocker0:00000000-0000-4000-8000-000000000004:bridge:docker0:yes:\n";
+    const GUEST_PROFILE: &str = "connection.interface-name:br-guest\nipv4.method:shared\nipv4.addresses:10.78.0.1/24\n";
+    const GUEST_LEASES: &str = "1796088963 02:00:00:00:00:21 10.78.0.37 visitor *\n";
+
+    fn with_guest(options_file: Option<&'static str>) -> Concept {
+        let board = Simulated::new();
+        let board = &board;
+        let answer = move |way: &WayAbout, look: &Look| {
+            if look == &nmcli::list() {
+                Answer::Text(GUEST_LIST.into())
+            } else if look == &nmcli::profile("wick-net-guest") {
+                Answer::Text(GUEST_PROFILE.into())
+            } else if look == &dnsmasq::leases("br-guest") {
+                Answer::Text(GUEST_LEASES.into())
+            } else if look == &Look::file(dnsmasq::DROP_IN) {
+                Answer::Text(dnsmasq::drop_in())
+            } else if let (Look::File { path }, Some(text)) = (look, options_file) {
+                if path == dnsmasq::OPTIONS_DROP_IN {
+                    Answer::Text(text.into())
+                } else {
+                    board.look(way, look)
+                }
+            } else {
+                board.look(way, look)
+            }
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    #[test]
+    fn the_guest_networks_pool_is_shown_and_docker_is_never_asked() {
+        let board = Simulated::new();
+        let mut asked = Vec::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| {
+            asked.push(look.shown());
+            board.look(way, look)
+        });
+        assert!(asked.iter().all(|l| !l.contains("docker0")), "Docker's in-memory profiles are not asked: {asked:?}");
+        let text = with_guest(None).page().labels().join("\n");
+        for expected in
+            ["Pools on the other home networks", "br-guest", "10.78.0.1/24", "10.78.0.10 to 10.78.0.254 (chosen by NetworkManager 1.46.0)"]
+        {
+            assert!(text.contains(expected), "{expected} in {text}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_address_on_the_guest_network_is_one_more_line_in_the_same_file() {
+        let proposal = propose(&with_guest(None), &[("fixed", "02:00:00:00:00:21 10.78.0.37 visitor-laptop")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(shown(&proposal), ["write /etc/wick/dnsmasq/dhcp-hosts.d/address-pool (1 lines)"]);
+        let taken = propose(&with_guest(None), &[("fixed", "02:00:00:00:00:22 10.78.0.37")]);
+        assert!(
+            taken.problems().iter().any(|p| p.says.contains("lent right now to another device (02:00:00:00:00:21)")),
+            "leases on every network count"
+        );
+        let nowhere = propose(&with_guest(None), &[("fixed", "02:00:00:00:00:22 10.79.0.5")]);
+        assert!(
+            nowhere.problems().iter().any(|p| p.says.contains("a home network (10.77.0.1/24, 10.78.0.1/24)")),
+            "{:?}",
+            nowhere.problems()
+        );
+    }
+
+    #[test]
+    fn options_on_the_boards_networkmanager_are_checked_written_and_restart_only_their_network() {
+        let proposal = propose(&with_guest(None), &[("options", "br-guest dns 10.78.0.1,192.0.2.53")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(
+            shown(&proposal),
+            [
+                "write /etc/wick-dnsmasq/shared-options.check (2 lines)",
+                "dnsmasq --test --conf-file=/etc/wick-dnsmasq/shared-options.check",
+                "write /etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf (2 lines)",
+                "nmcli connection up wick-net-guest",
+            ]
+        );
+        assert!(proposal.plan().steps[0].commands[2].shown().contains("dhcp-option=tag:br-guest,option:dns-server,10.78.0.1,192.0.2.53"));
+        assert_eq!(proposal.plan().steps[0].undo.iter().map(Command::shown).collect::<Vec<_>>(), ["nmcli connection up wick-net-guest"]);
+        assert_eq!(proposal.impact(), Impact::High, "every network reading new options restarts");
+        let all = shown(&proposal).join("\n");
+        assert!(!all.contains("wick-lan"), "br-wick and its leases are not touched");
+    }
+
+    #[test]
+    fn an_option_for_the_home_network_restarts_it_once_with_the_folders() {
+        let proposal = propose(&adopted(), &[("options", "br-wick ntp 10.77.0.5\nbr-wick boot pxelinux.0 nas 10.77.0.5")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let commands = shown(&proposal);
+        assert_eq!(commands[0], "write /etc/wick-dnsmasq/shared-options.check (3 lines)");
+        assert!(
+            commands.contains(&"nmcli connection up wick-lan".to_string())
+                && commands.contains(&"systemctl restart hostapd@wlp3s0.service".to_string())
+        );
+        assert_eq!(proposal.plan().steps.len(), 1, "one restart of the home network");
+        let file = proposal.plan().steps[0].commands[2].shown();
+        assert!(file.contains("dhcp-boot=tag:br-wick,pxelinux.0,nas,10.77.0.5"), "{file}");
+    }
+
+    #[test]
+    fn options_read_back_from_their_file_and_unchanged_options_plan_nothing() {
+        let file = "# Written by wick-router (address pool: DHCP options). wickd rewrites it; change them on the Address pool page.\ndhcp-option=tag:br-guest,option:ntp-server,10.78.0.1\n";
+        let concept = with_guest(Some(file));
+        assert!(concept.settings().contains("br-guest ntp 10.78.0.1"), "{}", concept.settings());
+        assert!(propose(&concept, &[("options", "br-guest ntp 10.78.0.1")]).plan().is_empty());
+        let removed = propose(&concept, &[("options", "")]);
+        assert_eq!(
+            shown(&removed),
+            ["remove /etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf", "nmcli connection up wick-net-guest"]
+        );
+    }
+
+    #[test]
+    fn options_for_a_network_the_pool_does_not_serve_or_a_gateway_elsewhere_are_refused() {
+        let says = |typed: &str| {
+            let p = propose(&with_guest(None), &[("options", typed)]);
+            p.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+        };
+        assert!(says("br-cameras ntp 10.79.0.1").contains("not a network this pool serves (br-wick, br-guest)"));
+        assert!(says("br-guest router 10.77.0.1").contains("not on br-guest's network"));
+        assert!(says("br-wick ntp 10.77.0.5\nbr-wick ntp 10.77.0.6").contains("two ntp lines"));
+    }
+
+    #[test]
+    fn a_pool_handed_to_dnsmasq_is_not_claimed_by_networkmanager() {
+        let board = Simulated::new();
+        let handed = Command::write_file(&dnsmasq::no_pool("br-wick"), dnsmasq::no_pool_text("br-wick"));
+        assert!(board.run(&WAY, &handed).is_ok());
+        let mut facts_seen = None;
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| {
+            if way.id == "nm-shared" && look == &Look::file(&dnsmasq::no_pool("br-wick")) {
+                facts_seen = Some(board.look(way, look));
+            }
+            board.look(way, look)
+        });
+        assert!(matches!(facts_seen, Some(Answer::Text(_))), "the NetworkManager way asks for the no-pool drop-in");
+        assert!(concept.way_note().is_none(), "no way says it runs, and NetworkManager's is no longer one: {:?}", concept.way_note());
+        concept.look(&mut |way, look| board.look(way, look));
+        let p = propose(&concept, &[("fixed", "02:00:00:00:00:0e 10.77.0.50")]);
+        assert!(p.is_ready(), "nothing runs the pool, so the first way can still plan: {:?}", p.problems());
     }
 
     #[test]

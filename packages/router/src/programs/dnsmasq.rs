@@ -53,6 +53,13 @@
 //! root. Every value in them comes in a checked type ([`crate::net`]), so a
 //! line can never carry a second line or an option.
 //!
+//! The address pool leaves two more files in NetworkManager's folder, and
+//! a unit other jobs must know about (each named below, where it is used):
+//! [`OPTIONS_DROP_IN`] (DHCP options for every shared network, each line
+//! limited to one bridge by its tag), [`NO_POOL`] (one bridge whose
+//! addresses another dnsmasq lends) and `wick-dnsmasq@<bridge>.service`
+//! ([`pool_unit`]), which a job that rebuilds the bridge restarts.
+//!
 //! **To verify on the board** (NetworkManager 1.46, dnsmasq 2.90): that the
 //! shared dnsmasq reads the drop-in, watches both folders and starts when a
 //! folder holds only an empty file. Apply mode must not be used on the
@@ -63,7 +70,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Step};
 
 use crate::net::{is_interface_name, mac_text, parse_mac, Cidr, DomainName, HostName, Mac};
-use crate::programs::{ip, iw, nmcli};
+use crate::programs::{ip, iw, nmcli, systemctl};
 
 pub const READ_LEASES: Allow = Allow::File { path: "/var/lib/NetworkManager/dnsmasq-*.leases" };
 pub const READ_OWN_LEASES: Allow = Allow::File { path: "/var/lib/wick-dnsmasq/*.leases" };
@@ -127,6 +134,113 @@ pub const MAKE_HOSTS_DIR: Change =
     Change::low(Allow::File { path: HOSTS_MARKER }, "makes the folder of name files (an empty file; nothing reads it)");
 pub const MAKE_DHCP_HOSTS_DIR: Change =
     Change::low(Allow::File { path: DHCP_HOSTS_MARKER }, "makes the folder of fixed-address files (an empty file; nothing reads it)");
+
+/// **DHCP options** (the address pool). With NetworkManager's shared mode,
+/// one wick drop-in holds every home network's options, each line limited
+/// to requests that arrive on that network's bridge by dnsmasq's own tag
+/// for the interface (dnsmasq(8), NOTES: "a tag whose name is the name of
+/// the interface on which the request arrived is also set"): so the one
+/// folder every shared dnsmasq reads can hold options for each network.
+/// Read when dnsmasq starts, so a change restarts the network it is for.
+pub const OPTIONS_DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-dhcp-options.conf";
+pub const READ_OPTIONS: Allow = Allow::File { path: OPTIONS_DROP_IN };
+pub const WRITE_OPTIONS: Change = Change::high(
+    Allow::File { path: OPTIONS_DROP_IN },
+    "sets the extra things the address pool tells devices (gateway, name servers, time servers, boot server); read when a home network restarts, and a wrong file would stop its dnsmasq",
+);
+
+/// A copy of the options that `dnsmasq --test` checks before the real file
+/// is written (docs/writing-a-job.md, rule 11). In the address pool's own
+/// folder, outside `dnsmasq-shared.d`, which every shared dnsmasq reads.
+pub const OPTIONS_CHECK_COPY: &str = "/etc/wick-dnsmasq/shared-options.check";
+pub const WRITE_OPTIONS_CHECK_COPY: Change =
+    Change::low(Allow::File { path: OPTIONS_CHECK_COPY }, "writes a copy of the options for dnsmasq to check; nothing uses it");
+pub const CHECK_OPTIONS: Change = Change::low(
+    Allow::Program { program: "dnsmasq", args: &["--test", "--conf-file=/etc/wick-dnsmasq/shared-options.check"] },
+    "checks the copy's spelling; it changes nothing",
+);
+
+/// `dnsmasq --test --conf-file=<the options' check copy>`
+pub fn check_options() -> Command {
+    Command::program("dnsmasq", &["--test", "--conf-file=/etc/wick-dnsmasq/shared-options.check"])
+}
+
+/// **A home network whose addresses another dnsmasq lends** (the address
+/// pool handed to its own dnsmasq, architecture O6). NetworkManager's shared
+/// mode always starts its dnsmasq with a range for the bridge; this drop-in
+/// makes that dnsmasq ignore every DHCPv4 request arriving on the bridge
+/// (`dhcp-ignore=tag:<bridge>`, dnsmasq(8), with the interface's own tag),
+/// while it keeps answering names and sending IPv6 router announcements
+/// there. `wick-dnsmasq@<bridge>.service` lends the addresses. One file per
+/// bridge, read when that home network restarts.
+pub const NO_POOL: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-no-pool-*.conf";
+pub const READ_NO_POOL: Allow = Allow::File { path: NO_POOL };
+pub const WRITE_NO_POOL: Change = Change::high(
+    Allow::File { path: NO_POOL },
+    "stops NetworkManager's dnsmasq lending addresses on one home network (another dnsmasq lends them); read when that network restarts",
+);
+
+/// The no-pool drop-in of one bridge.
+pub fn no_pool(bridge: &str) -> String {
+    NO_POOL.replace('*', bridge)
+}
+
+/// The no-pool drop-in's text, exactly.
+pub fn no_pool_text(bridge: &str) -> String {
+    format!(
+        "# Written by wick-router (address pool, handed to dnsmasq of its own). wickd rewrites it.\n# NetworkManager's dnsmasq still answers names and IPv6 announcements on {bridge}; wick-dnsmasq@{bridge}.service lends the addresses.\ndhcp-ignore=tag:{bridge}\n"
+    )
+}
+
+/// **The address pool's own dnsmasq**, one unit per home network:
+/// `wick-dnsmasq@<bridge>.service`. Other jobs that bring a home network up
+/// again ask whether it runs there, and restart it after the bridge is
+/// back: bringing a profile up rebuilds the bridge, and a dnsmasq bound to
+/// the old one (`bind-interfaces`) would answer nobody.
+pub const READ_POOL_UNIT: Allow =
+    Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "wick-dnsmasq@*.service"] };
+pub const RESTART_POOL_UNIT: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["restart", "wick-dnsmasq@*.service"] },
+    "restarts the address pool's own dnsmasq: devices asking for an address wait a few seconds",
+);
+
+/// Starting the pool's own dnsmasq on a bridge for good: now and at every
+/// boot (the handover to the dnsmasq way).
+pub const ENABLE_POOL_UNIT: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["enable", "--now", "wick-dnsmasq@*.service"] },
+    "starts the address pool's own dnsmasq on a home network, now and at every boot",
+);
+
+/// Stopping it for good (the handover back, or undoing the handover).
+pub const DISABLE_POOL_UNIT: Change = Change::high(
+    Allow::Program { program: "systemctl", args: &["disable", "--now", "wick-dnsmasq@*.service"] },
+    "stops the address pool's own dnsmasq on a home network, now and at boot",
+);
+
+/// `systemctl enable --now wick-dnsmasq@<bridge>.service`
+pub fn enable_pool_unit(bridge: &str) -> Command {
+    Command::program_with("systemctl", vec!["enable".into(), "--now".into(), pool_unit(bridge)])
+}
+
+/// `systemctl disable --now wick-dnsmasq@<bridge>.service`
+pub fn disable_pool_unit(bridge: &str) -> Command {
+    Command::program_with("systemctl", vec!["disable".into(), "--now".into(), pool_unit(bridge)])
+}
+
+/// `wick-dnsmasq@<bridge>.service`
+pub fn pool_unit(bridge: &str) -> String {
+    format!("wick-dnsmasq@{bridge}.service")
+}
+
+/// Is the address pool's own dnsmasq running on this bridge?
+pub fn pool_unit_state(bridge: &str) -> Look {
+    systemctl::active_state(&pool_unit(bridge))
+}
+
+/// `systemctl restart wick-dnsmasq@<bridge>.service`
+pub fn restart_pool_unit(bridge: &str) -> Command {
+    Command::program_with("systemctl", vec!["restart".into(), pool_unit(bridge)])
+}
 
 /// The lease file of NetworkManager's pool on `interface`.
 pub fn leases(interface: &str) -> Look {
@@ -487,6 +601,16 @@ mod tests {
         let undo: Vec<String> = step.undo.iter().map(Command::shown).collect();
         assert_eq!(undo, ["nmcli connection up wick-lan", "systemctl restart hostapd@wlp3s0.service"]);
         assert!(step.notice.as_deref().is_some_and(|n| n.contains("Wi-Fi devices too")));
+    }
+
+    #[test]
+    fn the_no_pool_drop_in_ignores_dhcp_on_one_bridge_only_and_changes_nothing_that_listens() {
+        assert_eq!(no_pool("br-wick"), "/etc/NetworkManager/dnsmasq-shared.d/wick-no-pool-br-wick.conf");
+        let text = no_pool_text("br-wick");
+        let settings: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(settings, ["dhcp-ignore=tag:br-wick"]);
+        assert_eq!(restart_pool_unit("br-wick").shown(), "systemctl restart wick-dnsmasq@br-wick.service");
+        assert_eq!(pool_unit_state("br-wick").shown(), "systemctl show -p ActiveState --value wick-dnsmasq@br-wick.service");
     }
 
     #[test]

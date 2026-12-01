@@ -18,6 +18,18 @@ If you change the router's number, or the street's name, the whole street
 moves. Every device has to ask for a new number, and for a moment nobody can
 reach anybody.
 
+A home can have more than one street. Visitors can live on a guest street,
+so they never share the family's; cameras or smart plugs can have a street
+of their own. Each street has its own name, its own bridge, its own numbers
+and its own address pool, and the gatekeeper decides who may cross from one
+street to another.
+
+A street can also reach a switch down a cable as a **VLAN**. The router and
+the switch stick a small label with a number on every message of that
+street (VLAN 20, say), so one cable carries several streets and keeps them
+apart. A switch that understands labels (a "managed" switch) hands the
+messages labelled 20 only to the ports of street 20.
+
 ## How it really works
 
 - **Bridge.** A Linux bridge is a software switch (a learning bridge, IEEE
@@ -40,6 +52,23 @@ reach anybody.
   the bridge (handing out addresses and answering names: the address pool
   and name lookup pages) and shares the uplink's address with the home
   network (NAT).
+- **More than one network.** Each other home network is one more Linux
+  bridge with its own private subnet, run the same way as the main one: a
+  NetworkManager bridge profile in shared mode, so NetworkManager starts a
+  dnsmasq for it too (its own address pool and name server) and adds its
+  own NAT table (`nm-shared-br-<name>`). Two networks never share an
+  address (the overlap check above), and nothing joins them but the router,
+  whose gatekeeper decides who may cross.
+- **VLANs (IEEE 802.1Q).** A VLAN tag is four bytes inside the Ethernet
+  frame: a 12-bit VLAN id (VID) and a priority. VIDs 1 to 4094 name
+  networks; 0 marks a frame that carries only a priority and 4095 is
+  reserved (IEEE 802.1Q, the table of reserved VID values). A VLAN interface
+  (`vlan20` on the cable port `end0`) sends and receives only the frames
+  tagged 20 on that port, untagged; made a port of a bridge, it joins those
+  frames to that network. Untagged frames on the cable port are not
+  touched. The board has no switch chip of its own (DD-WRT's and OpenWrt's
+  "switch" pages configure one), so VLANs ride on a cable port to a
+  managed switch that tags the same numbers.
 - **Spanning tree.** STP switches off one path when cables make a loop
   (switch A to switch B and back). With it on, a port listens and learns for
   about twice the forward delay (2 x 15 s) before it carries anything, long
@@ -51,40 +80,60 @@ reach anybody.
 
 One way does this job today.
 
-### NetworkManager bridge, shared mode
+### NetworkManager bridges, shared mode
 
-Trade-off: one setting gives the bridge, the address pool, local names and
-sharing the uplink, with nothing extra to install; NetworkManager chooses
-dnsmasq's options and its own NAT rules, and every change brings the whole
-bridge down and up (every device drops for a few seconds).
+Trade-off: one setting gives each network its bridge, address pool, local
+names and a share of the uplink, with nothing extra to install, and VLAN
+ports are NetworkManager profiles too; NetworkManager chooses dnsmasq's
+options and its own NAT rules, and every change to a network brings its
+whole bridge down and up (its devices drop for a few seconds).
 
-On the board the home network is the NetworkManager profile `wick-lan`:
-bridge `br-wick`, address `10.77.0.1/24`, shared mode. hostapd puts the Wi-Fi
-radio `wlp3s0` into the bridge itself.
+On the board the main home network is the NetworkManager profile
+`wick-lan`: bridge `br-wick`, address `10.77.0.1/24`, shared mode. hostapd
+puts the Wi-Fi radio `wlp3s0` into the bridge itself. Every other network
+this page makes is a bridge profile `wick-net-<name>` with the bridge
+`br-<name>` (the guest network: `wick-net-guest` on `br-guest`), in shared
+mode, IPv6 off, spanning tree off. Every VLAN port is a VLAN profile
+`wick-vlan-<id>` with the interface `vlan<id>` (`<port>.<id>` would not fit
+the 15 bytes of an interface name for a USB port such as
+`enx020000000e70`), a port of its network's bridge. The prefixes keep the
+declaration narrow: this way may delete `wick-net-*` and `wick-vlan-*`
+profiles, never `wick-lan` or the uplink's.
 
 - Needs: `nmcli` (`apt install network-manager`).
-- Reads: the profile's fields
+- Reads: the main profile's fields
   (`nmcli -t -f connection.id,connection.uuid,connection.interface-name,ipv4.method,ipv4.addresses,bridge.stp,ipv6.method,ipv6.addresses connection show wick-lan`),
-  NetworkManager's device list, `ip -j addr` (the bridge, its ports and every
-  other network), `ip -j -4 route show table all` (which interface is the
-  uplink), `iw dev` (which port is the Wi-Fi access point), and the
-  address pool's fixed-address files, read only, so a new address never
-  strands a fixed one: `/etc/wick/dnsmasq/dhcp-hosts.d/address-pool`, the
-  older `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`,
+  the same fields of each `wick-net-*` profile, each `wick-vlan-*`
+  profile's VLAN fields
+  (`nmcli -t -f connection.id,connection.interface-name,vlan.parent,vlan.id,connection.master,connection.slave-type connection show wick-vlan-<id>`),
+  the profile list (`nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME connection show`),
+  NetworkManager's device list (which cable ports exist), `ip -j addr` (the
+  bridges, their ports and every other network), `ip -j -4 route show table all`
+  (which interface is the uplink), `iw dev` (which port is a Wi-Fi access
+  point), the address pool's fixed-address files, read only, so a new
+  address never strands a fixed one: `/etc/wick/dnsmasq/dhcp-hosts.d/address-pool`,
+  the older `/etc/NetworkManager/dnsmasq-shared.d/wick-fixed-addresses.conf`,
   and `/etc/wick-dnsmasq/<bridge>.hosts`, through the one reader the door
-  forwarding page uses too (`programs/dnsmasq.rs`).
-- Its own setting: the profile's name, kept in `home-network.json` under
-  `way_settings` (`wick-lan` unless it says otherwise).
-- It cannot add or remove ports yet, and it changes only a profile that is
-  already in shared mode.
+  forwarding page uses too (`programs/dnsmasq.rs`); and whether the address
+  pool's own dnsmasq runs on a bridge
+  (`systemctl show -p ActiveState --value wick-dnsmasq@<bridge>.service`).
+- Its own setting: the main profile's name, kept in `home-network.json`
+  under `way_settings` (`wick-lan` unless it says otherwise).
+- It changes only a main profile that is already in shared mode, and it
+  cannot join a plain (untagged) cable port into a network yet.
 
 ## What this page shows
 
 - **The home network now**: the bridge and its profile, the router's
   address, the network and how many devices fit, how NetworkManager runs it,
   and whether loop protection is on. "Read from" says where it came from.
-- **What is joined into it**: each port of the bridge, what it is (the Wi-Fi
-  access point, a cable port) and its state.
+- **What is joined into it**: each port of the main bridge, what it is (the
+  Wi-Fi access point, a cable port, a VLAN port) and its state.
+- **Other home networks**: each one's name, bridge, router address, room,
+  how NetworkManager runs it, whether it is up, and its ports.
+- **VLAN ports**: each VLAN number, its cable port, the bridge it joins and
+  whether it is up ("waiting" until a cable is there); then the router's
+  cable ports and their state.
 - **Other networks on this router**: every other address block (the uplink,
   Docker's bridges, Tailscale, tunnels), which the home network may not
   overlap.
@@ -110,6 +159,44 @@ loop. It makes every port wait about 30 s before it carries anything, which
 can make devices give up asking for an address. Leave it off unless you plug
 switches into each other. Expert note: STP, `bridge.stp`.
 
+### Other networks
+
+One network per line: a short name and the router's address on it with its
+size, separated by a space:
+
+```
+guest 10.78.0.1/24
+cameras 10.79.0.1/24
+```
+
+The name is 1 to 12 lower-case letters, digits or `-`, starting with a
+letter (the bridge `br-<name>` must fit 15 bytes); `home` is the main
+network's word. Each address follows the same rules as the main one
+(private, not the first or last address, from the widest size to /30), and
+no two networks may overlap each other, the main one, the uplink, Docker,
+Tailscale or a tunnel. The network called `guest` is the one the Guest
+network page walls in (`br-guest`). A network whose bridge holds a Wi-Fi
+name cannot be removed here: take the Wi-Fi name off first. Expert note:
+more LAN bridges, one subnet and DHCP server each (NetworkManager shared
+mode); at most the parameter "Most other networks".
+
+### VLAN ports
+
+One per line: the VLAN number (1 to 4094), the cable port, and the network
+it joins (`home`, or another network's name):
+
+```
+20 end0 cameras
+30 end0 home
+```
+
+The port must be one of the router's cable ports, not the uplink (a
+provider's VLAN belongs on the Uplink page) and not already a plain port of
+a bridge (the bridge would take every frame first). One VLAN number appears
+once. The network must be in the list above. Expert note: 802.1Q VLAN
+interfaces (`vlan<id>`), each a port of its network's bridge; at most the
+parameter "Most VLAN ports".
+
 ### Widest home network
 
 The largest home network this page accepts, as a prefix length (8 to 24, 16
@@ -117,21 +204,58 @@ unless you change it: up to 65,534 devices). Wider networks overlap other
 networks easily and make every broadcast reach more devices. Expert note:
 parameter `widest_home_prefix`.
 
+### Most other networks
+
+How many networks the Other networks list may hold. Each is a bridge with
+its own dnsmasq, which costs memory on a small router. Unit: networks.
+Default 8, range 1 to 32. Expert note: parameter `most_other_networks`.
+
+### Most VLAN ports
+
+How many lines the VLAN ports list may hold. Unit: VLAN ports. Default 16,
+range 1 to 64. Expert note: parameter `most_vlans`.
+
 ## Exactly what Apply does on the board
 
-One step, **high impact**:
+Only the parts that change, each its own step, every one **high impact**,
+removals first:
 
-1. `nmcli connection modify wick-lan ipv4.addresses <address> bridge.stp <yes|no>`
-2. `nmcli connection up wick-lan`
-3. `systemctl restart hostapd@wlp3s0.service`, for every access point in the
-   bridge: bringing the profile up can rebuild the bridge without the radio,
-   and hostapd puts it back.
+1. A VLAN port taken away (or moved): `nmcli connection delete wick-vlan-<id>`.
+   Undo makes it again as it was read
+   (`nmcli connection add type vlan con-name wick-vlan-<id> ifname vlan<id> vlan.parent <port> vlan.id <id> connection.master <bridge> connection.slave-type bridge`).
+2. A network taken away: `nmcli connection delete wick-net-<name>`. Undo
+   makes it again from its fields as read, and brings it up.
+3. The main network, when its address or loop protection changes:
+   1. `nmcli connection modify wick-lan ipv4.addresses <address> bridge.stp <yes|no>`
+   2. `nmcli connection up wick-lan`
+   3. `systemctl restart hostapd@wlp3s0.service`, for every access point in
+      the bridge: bringing the profile up can rebuild the bridge without the
+      radio, and hostapd puts it back.
+   4. `systemctl restart wick-dnsmasq@br-wick.service`, only when the
+      address pool's own dnsmasq runs there: it was bound to the old bridge.
 
-Undo sets both fields back exactly as they were read, then brings the profile
-up and restarts the access points again.
+   Undo sets both fields back exactly as they were read, then brings the
+   profile up and restarts the same things again.
+4. Another network moved: `nmcli connection modify wick-net-<name> ipv4.addresses <address>`,
+   `nmcli connection up wick-net-<name>`, and the same restarts for its
+   bridge. Undo puts the address back as read.
+5. A new network:
+   `nmcli connection add type bridge con-name wick-net-<name> ifname br-<name> ipv4.method shared ipv4.addresses <address> ipv6.method disabled bridge.stp no`,
+   then `nmcli connection up wick-net-<name>`. Undo:
+   `nmcli connection delete wick-net-<name>`.
+6. A new VLAN port:
+   `nmcli connection add type vlan con-name wick-vlan-<id> ifname vlan<id> vlan.parent <port> vlan.id <id> connection.master <bridge> connection.slave-type bridge`.
+   NetworkManager brings it up by itself (autoconnect) once a cable is
+   there, so the plan does not wait for one; the page shows "waiting" until
+   then. Undo: `nmcli connection delete wick-vlan-<id>`.
 
-What you notice: every device drops for a few seconds, Wi-Fi devices too.
-When the address moves, devices keep their old addresses until they ask again
+Adding a guest network on the board is step 5 alone: `br-wick`, its address
+and its leases are not touched.
+
+What you notice: a change to the main network drops every device for a few
+seconds, Wi-Fi devices too; a change to another network drops only its
+devices; a new network or VLAN port is not noticed. When the main address
+moves, devices keep their old addresses until they ask again
 (reconnect them), and this page stops answering at the old address. wickd
 listens only on the addresses `wickd.json` lists: add the new address there
 first, or come back through Tailscale, or the change is undone when the keep
@@ -148,6 +272,22 @@ window ends.
   answer strangers on the provider's network.
 - Loop protection on costs about 30 s at every link-up; off, a cable loop
   floods the network until someone pulls a cable.
+- A new network is shared to the internet by NetworkManager, but while the
+  gatekeeper is on it turns away the new network's devices (even from an
+  address) until the network is named in one of its zones: a new street is
+  closed until you say who may use it.
+- A VLAN is a separation only as good as the switch: a switch port that
+  sends every VLAN to every device, or a device that tags frames itself,
+  reaches the network of any number it uses. Give untrusted devices
+  untagged ports on the switch.
+- **Bonding** (joining two cables into one link, IEEE 802.1AX, LACP) is not
+  planned. The board has one built-in cable port (`end0`) and one USB cable
+  port (`enx020000000e70`); a bond takes both, leaving none for the uplink
+  or a second network; it needs a switch that speaks LACP; and one
+  conversation never goes faster than one cable, because the bond hashes
+  each flow onto one link (IEEE 802.1AX, clause 6). OpenWrt's
+  default web menu has no bonding page either. On a router with more ports it would be
+  another way of this page (`nmcli connection add type bond`).
 
 ## Sources
 
@@ -155,5 +295,13 @@ window ends.
 - RFC 6598, shared address space: https://www.rfc-editor.org/rfc/rfc6598.html
 - RFC 4632, CIDR: https://www.rfc-editor.org/rfc/rfc4632.html
 - Linux kernel, Ethernet bridging: https://docs.kernel.org/networking/bridge.html
-- NetworkManager: `man nmcli`, `man nm-settings-nmcli` (`bridge.stp`, `ipv4.method shared`).
+- IEEE 802.1Q-2018, Bridges and Bridged Networks: clause 9.6, the VLAN tag
+  control information (the 12-bit VID), and its table of reserved VID
+  values (0 and FFF).
+- IEEE 802.1AX-2020, Link Aggregation: clause 6, the Frame Distributor,
+  which keeps each conversation on one link.
+- NetworkManager 1.46: `man nmcli` (`connection add`, `connection delete`),
+  `man nm-settings-nmcli` (`bridge.stp`, `ipv4.method shared`, `vlan.parent`,
+  `vlan.id`, `connection.master`, `connection.slave-type`):
+  https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html
 - The research notes behind this chapter: `docs/research/networking-sources.md`, sections 1 and 3.

@@ -14,6 +14,9 @@
     "address-pool.last": "Maximum DHCP Users (here: the last address)",
     "address-pool.lease_seconds": "Client Lease Time",
     "address-pool.fixed": "Static Leases",
+    "address-pool.options": "Additional DHCPd Options",
+    "home-network.networks": "Bridging: Create Bridge (and its IP / Subnet Mask)",
+    "home-network.vlans": "VLAN Tagging: Tagging (interface, tag number, bridge)",
     "name-lookup.servers": "Static DNS",
     "name-lookup.local_domain": "Domain Name",
     "name-lookup.forced_dns": "Forced DNS Redirection",
@@ -323,7 +326,8 @@
           "section": "fixed",
           "part": "DHCP Server: Static Leases",
           "fields": [
-            "fixed"
+            "fixed",
+            "options"
           ],
           "also": [
             {

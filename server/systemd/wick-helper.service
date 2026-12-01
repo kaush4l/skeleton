@@ -34,7 +34,7 @@ ExecStart=/usr/local/bin/wickd helper --settings /etc/wick --socket /run/wick/he
 # can make it writable. mkdir -p makes only the missing ones and leaves an
 # existing folder's owner and mode alone (system-connections stays 0700).
 # "+": this one line runs outside the sandbox.
-ExecStartPre=+/usr/bin/mkdir -p -m 0755 /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/dnssec-trust-anchors.d /etc/hostapd /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick-dnsmasq /etc/wick/dnsmasq/dhcp-hosts.d /etc/wick/dnsmasq/hosts.d /etc/wick/hosting /etc/wick/nftables /etc/wick/restored /run/wick /run/wick-tunnel /var/lib/wick-blocklist /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules
+ExecStartPre=+/usr/bin/mkdir -p -m 0755 /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/dnssec-trust-anchors.d /etc/hostapd /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick-dnsmasq /etc/wick/dnsmasq/dhcp-hosts.d /etc/wick/dnsmasq/hosts.d /etc/wick/hosting /etc/wick/nftables /etc/wick/restored /run/wick /run/wick-tunnel /var/lib/wick-blocklist /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules /var/lib/wick-dnsmasq
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=wick
@@ -49,7 +49,7 @@ UMask=0022
 # skipped rather than stopping the helper.
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=-/etc/NetworkManager/dnsmasq-shared.d -/run/wick -/etc/NetworkManager/system-connections -/etc/dnssec-trust-anchors.d -/etc/hostapd -/etc/sysctl.d -/etc/systemd/resolved.conf.d -/etc/systemd/system -/etc/systemd/timesyncd.conf.d -/etc/wick-dnsmasq -/etc/wick/dnsmasq/dhcp-hosts.d -/etc/wick/dnsmasq/hosts.d -/etc/wick/hosting -/etc/wick/nftables -/etc/wick/restored -/run/wick-tunnel -/var/lib/wick-blocklist -/var/lib/wick-ipv6 -/var/lib/wick-name-lookup -/var/lib/wick-traffic-shaping -/var/lib/wick/backup-staging -/var/lib/wick/backups -/var/lib/wick/health -/var/lib/wick/schedules -/var/lib/wick-helper
+ReadWritePaths=-/etc/NetworkManager/dnsmasq-shared.d -/run/wick -/etc/NetworkManager/system-connections -/etc/dnssec-trust-anchors.d -/etc/hostapd -/etc/sysctl.d -/etc/systemd/resolved.conf.d -/etc/systemd/system -/etc/systemd/timesyncd.conf.d -/etc/wick-dnsmasq -/etc/wick/dnsmasq/dhcp-hosts.d -/etc/wick/dnsmasq/hosts.d -/etc/wick/hosting -/etc/wick/nftables -/etc/wick/restored -/run/wick-tunnel -/var/lib/wick-blocklist -/var/lib/wick-ipv6 -/var/lib/wick-name-lookup -/var/lib/wick-traffic-shaping -/var/lib/wick/backup-staging -/var/lib/wick/backups -/var/lib/wick/health -/var/lib/wick/schedules -/var/lib/wick-helper -/var/lib/wick-dnsmasq
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes
