@@ -59,6 +59,9 @@ pub enum Reading {
     Seconds(u64),
     /// A radio frequency, in megahertz (`5745` is Wi-Fi channel 149).
     Megahertz(u32),
+    /// A temperature, in thousandths of a degree Celsius, as Linux counts
+    /// it (`48312` is 48.3 °C; the thermal zones' `temp`).
+    MilliCelsius(i32),
     /// A state in words ("on", "synced"), and whether it is good news.
     State { words: String, good: Option<bool> },
     /// Not known, and why (the source needs root, the program is missing).
@@ -77,6 +80,7 @@ impl Reading {
             Reading::Milliseconds(n) => format!("{n} ms"),
             Reading::Seconds(n) => longer_time(*n),
             Reading::Megahertz(n) => format!("{n} MHz"),
+            Reading::MilliCelsius(n) => celsius(*n),
             Reading::State { words, .. } => words.clone(),
             Reading::Unknown(why) => format!("not known: {why}"),
         }
@@ -105,6 +109,14 @@ fn longer_time(seconds: u64) -> String {
     }
     let said: Vec<String> = parts.into_iter().filter(|p| !p.starts_with("0 ")).collect();
     format!("{} ({seconds} s)", said.join(" "))
+}
+
+/// Thousandths of a degree as a person says it, to one decimal, cut not
+/// rounded: `48312` is "48.3 °C", `-5500` is "-5.5 °C".
+fn celsius(milli: i32) -> String {
+    let tenths = milli.unsigned_abs() / 100;
+    let sign = if milli < 0 && tenths > 0 { "-" } else { "" };
+    format!("{sign}{}.{} °C", tenths / 10, tenths % 10)
 }
 
 /// A whole number of some unit with an SI prefix and one decimal:
@@ -138,6 +150,9 @@ mod tests {
         assert_eq!(Reading::PerMille(425).text(), "42.5 %");
         assert_eq!(Reading::Dbm(-41).text(), "-41 dBm");
         assert_eq!(Reading::Megahertz(5745).text(), "5745 MHz");
+        assert_eq!(Reading::MilliCelsius(48_312).text(), "48.3 °C");
+        assert_eq!(Reading::MilliCelsius(-5_500).text(), "-5.5 °C");
+        assert_eq!(Reading::MilliCelsius(-50).text(), "0.0 °C", "no minus on a zero");
         assert_eq!(Reading::Seconds(45).text(), "45 s");
         assert_eq!(Reading::Seconds(75_816).text(), "21 h 3 min (75816 s)");
         assert_eq!(Reading::Seconds(3_600).text(), "1 h (3600 s)");
