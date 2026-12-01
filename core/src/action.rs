@@ -31,6 +31,9 @@ pub enum Action {
     Apply { plan: String },
     /// The owner approves an agent's high-impact plan, which then runs.
     Approve { plan: String },
+    /// The owner turns down an agent's waiting plan: it is dropped and
+    /// journaled, and nothing runs (round-3 UI3-06).
+    Decline { plan: String },
     /// Keep the change that was just applied.
     Keep,
     /// Undo the change that was just applied, now.

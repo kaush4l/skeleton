@@ -888,6 +888,25 @@ impl Lifecycle {
         self.run(plan_id, Actor::Owner, now)
     }
 
+    /// The owner turns down an agent's waiting plan (round-3 UI3-06): it is
+    /// dropped, nothing runs, and the journal says who asked for what. The
+    /// sentence it returns is the one journaled. Saying no needs no
+    /// password: it changes nothing.
+    pub fn decline(&mut self, plan_id: &str) -> Result<String, String> {
+        let index = self.plans.iter().position(|p| p.id == plan_id).ok_or("There is no plan with that id.")?;
+        if !self.plans[index].waiting_for_owner {
+            return Err("This plan is not waiting for approval.".into());
+        }
+        let planned = self.plans.remove(index);
+        let asker = match planned.by {
+            Actor::Agent(_, name) => format!("the agent \"{}\"", name.as_str()),
+            other => other.says().to_string(),
+        };
+        let says = format!("The owner turned down {asker}'s plan to change {}. Nothing ran.", planned.job);
+        let _ = self.journal.note(plan_id, &says);
+        Ok(says)
+    }
+
     fn run(&mut self, plan_id: &str, by: Actor, now: Duration) -> Result<Outcome, String> {
         let index = self.plans.iter().position(|p| p.id == plan_id).ok_or("The plan disappeared.")?;
         let planned = self.plans.remove(index);
@@ -1535,6 +1554,22 @@ mod tests {
         assert_eq!(t.life.approve(&plan, secs(3)), Ok(Outcome::Applied { seconds: 90 }));
         assert!(t.life.keep(AGENT, secs(4)).is_err_and(|e| e.contains("Only the owner")));
         assert!(t.life.keep(Actor::Owner, secs(5)).is_ok());
+    }
+
+    #[test]
+    fn the_owner_can_turn_down_an_agents_waiting_plan_and_the_journal_names_the_agent() {
+        let mut t = start("decline", Mode::Apply, Simulated::new());
+        let plan = propose_channel(&mut t, AGENT);
+        assert!(t.life.decline(&plan).is_err_and(|e| e.contains("not waiting")), "only a waiting plan is turned down");
+        assert_eq!(t.life.apply(&plan, AGENT, secs(2)), Ok(Outcome::WaitingForOwner));
+        let page = t.life.plan_screen(&plan, secs(2)).map(|n| n.labels().join("\n")).unwrap_or_default();
+        assert!(page.contains("Turn it down"), "{page}");
+        let says = t.life.decline(&plan).unwrap_or_default();
+        assert!(says.contains("turned down the agent \"desk-agent\"'s plan to change wireless-network"), "{says}");
+        assert_eq!(t.life.waiting_for_owner().count(), 0);
+        assert!(t.life.plan(&plan).is_none() && t.life.in_flight(secs(3)).is_none(), "dropped, and nothing ran");
+        assert!(t.life.approve(&plan, secs(3)).is_err(), "a plan turned down cannot be approved after");
+        assert!(t.life.recent(20).join("\n").contains("turned down the agent \"desk-agent\""));
     }
 
     #[test]

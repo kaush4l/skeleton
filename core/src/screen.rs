@@ -191,7 +191,10 @@ pub fn approval_banner(plan_id: &str, concept_title: &str, who: &str) -> Node<Ac
     Node::card(vec![
         Node::row(vec![Node::badge("waiting for you", Status::Warning), Node::body(format!("{who} asks to change {concept_title}."))]),
         Node::body("It could cut someone off or open the router up, so it only runs if you approve it. Read the plan first."),
-        Node::row(vec![Node::link("Read the plan", Action::OpenPlan { plan: plan_id.to_string() })]),
+        Node::row(vec![
+            Node::link("Read the plan", Action::OpenPlan { plan: plan_id.to_string() }),
+            Node::button("Turn it down", Action::Decline { plan: plan_id.to_string() }, false),
+        ]),
     ])
 }
 
@@ -675,7 +678,10 @@ fn offer_card(save_only: bool, plan_id: &str, offer: Offer) -> Node<Action> {
             Node::badge("waiting for you", Status::Warning),
             Node::body("An agent asked to apply this plan. It could cut someone off or open the router up, or it changes advanced settings, so it only runs if you approve it here."),
             Node::body(keep_text(keep_seconds)),
-            Node::button("Approve and apply", Action::Approve { plan }, true),
+            Node::row(vec![
+                Node::button("Approve and apply", Action::Approve { plan: plan.clone() }, true),
+                Node::button("Turn it down", Action::Decline { plan }, false),
+            ]),
         ]),
         Offer::Off(why) => Node::card(vec![Node::badge("apply is off", Status::Warning), Node::body(why)]),
     }
@@ -970,6 +976,8 @@ mod tests {
         let Node::Card { children } = &banner else { panic!("not a card") };
         let headings = |n: &Node<Action>| matches!(n, Node::Text { role: crate::node::TextRole::Heading, .. });
         assert!(!children.iter().any(|c| headings(c) || matches!(c, Node::Row { children, .. } if children.iter().any(headings))));
+        assert!(format!("{banner:?}").contains("Decline { plan: \"p-1\" }"), "saying no is part of approving (UI3-06)");
+        assert!(text(&banner).contains("Turn it down"));
     }
 
     #[test]

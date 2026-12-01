@@ -91,6 +91,7 @@ pub fn target(action: &Action) -> (&'static str, String) {
         Action::OpenPlan { plan } => ("GET", format!("/plans/{}", path_part(plan))),
         Action::Apply { plan } => ("POST", format!("/plans/{}/apply", path_part(plan))),
         Action::Approve { plan } => ("POST", format!("/plans/{}/approve", path_part(plan))),
+        Action::Decline { plan } => ("POST", format!("/plans/{}/decline", path_part(plan))),
         Action::Keep => ("POST", "/keep".into()),
         Action::Undo => ("POST", "/undo".into()),
         Action::Admin { act } => ("POST", format!("/admin/{}", path_part(act))),

@@ -21,6 +21,7 @@
 //! | `GET /plans/{plan}` | a plan: what changes (old to new), then the steps and commands |
 //! | `POST /plans/{plan}/apply` | apply it (refused in observe mode); a high-impact plan asks for the password again unless the login is fresh |
 //! | `POST /plans/{plan}/approve` | the owner approves an agent's waiting plan (the password again, the same way) |
+//! | `POST /plans/{plan}/decline` | the owner turns down an agent's waiting plan: dropped and journaled, nothing runs (no password: saying no changes nothing) |
 //! | `POST /keep`, `POST /undo` | keep or undo the change in flight |
 //! | `GET /old/{layout}` | every old menu item wick-router does not do, with the reason |
 //! | `GET /old/{layout}/{n}` | an old menu item: a page that held several jobs (each part in order), or why it is not planned |
@@ -106,6 +107,7 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/plans/{plan}", web::get().to(plan_page))
         .route("/plans/{plan}/apply", web::post().to(apply))
         .route("/plans/{plan}/approve", web::post().to(approve))
+        .route("/plans/{plan}/decline", web::post().to(decline))
         .route("/keep", web::post().to(keep))
         .route("/undo", web::post().to(undo))
         .route("/old/{layout}", web::get().to(old_list))
@@ -921,6 +923,10 @@ async fn approve(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<String
     act(&req, &wick, &form, Step::Approve(plan.into_inner())).await
 }
 
+async fn decline(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<String>, form: Form) -> HttpResponse {
+    act(&req, &wick, &form, Step::Decline(plan.into_inner())).await
+}
+
 async fn keep(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     act(&req, &wick, &form, Step::Keep).await
 }
@@ -932,11 +938,12 @@ async fn undo(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespon
 enum Step {
     Apply(String),
     Approve(String),
+    Decline(String),
     Keep,
     Undo,
 }
 
-/// Apply, approve, keep or undo, for the logged-in owner. Applying or
+/// Apply, approve, turn down, keep or undo, for the logged-in owner. Applying or
 /// approving a high-impact plan asks for the password again unless the
 /// login (or the last confirmation) is within the re-authentication window
 /// (docs/standard.md C-12).
@@ -949,7 +956,7 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
     // high impact, and which job's page do the links go back to? If that
     // cannot be read, the password is asked again (the safer answer).
     let asked_plan = match &step {
-        Step::Apply(plan) | Step::Approve(plan) => Some(plan.clone()),
+        Step::Apply(plan) | Step::Approve(plan) | Step::Decline(plan) => Some(plan.clone()),
         Step::Keep | Step::Undo => None,
     };
     let shared = wick.clone();
@@ -993,6 +1000,7 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
         match step {
             Step::Apply(plan) => life.apply(&plan, Actor::Owner, now).map(outcome_says),
             Step::Approve(plan) => life.approve(&plan, now).map(outcome_says),
+            Step::Decline(plan) => life.decline(&plan),
             Step::Keep => life.keep(Actor::Owner, now),
             Step::Undo => life.undo(Actor::Owner, now),
         }
