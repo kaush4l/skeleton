@@ -337,7 +337,8 @@ fn put_back_guard(life: &mut Lifecycle, guard: &Guard, unreadable: Option<&str>)
     };
     if first_guard_held(life) {
         return format!(
-            "{id}: the first guard is held, so it is not loaded although {why}: nothing in systemd starts it at boot (install holds it on a machine with no home bridge br-wick, or the owner turned it off), and wick never loads it in systemd's place. Nothing of wick's guards the router's own doors at this boot; SSH answers from every network as before wick. Turn it on with: sudo wickd install --apply --first-guard-on"
+            "{id}: the first guard is held, so it is not loaded although {why}: {}, and wick never loads it in systemd's place. Nothing of wick's guards the router's own doors at this boot; SSH answers from every network as before wick. Turn it on with: sudo wickd install --apply --first-guard-on",
+            held_because(life)
         );
     }
     match run(life, &way, &load(first_guard_file)) {
@@ -357,9 +358,47 @@ fn put_back_guard(life: &mut Lifecycle, guard: &Guard, unreadable: Option<&str>)
 /// takes both away. Only root writes those places, so a wickd that was
 /// taken over cannot hold the guard by writing a file of its own; and the
 /// boot then does what systemd does, never loading the guard in its place.
+/// A masked unit is held too: systemd never starts it, whatever links it.
 pub fn first_guard_held(life: &Lifecycle) -> bool {
     let machine = life.machine();
-    !crate::install::GUARD_STARTERS.iter().any(|path| machine.has(&wick_core::Thing::File(path)))
+    !crate::install::GUARD_STARTERS.iter().any(|path| machine.has(&wick_core::Thing::File(path))) || first_guard_masked(life)
+}
+
+/// Which hold it is, in the boot's words.
+fn held_because(life: &Lifecycle) -> &'static str {
+    if first_guard_masked(life) {
+        "its unit is masked by the owner (systemctl mask), the owner's word that systemd never start it"
+    } else {
+        "nothing in systemd starts it at boot (install holds it on a machine with no home bridge br-wick, or the owner turned it off)"
+    }
+}
+
+/// Where the first guard's unit may be masked: `/etc/systemd/system`
+/// (`systemctl mask`) and `/run/systemd/system` (`mask --runtime`), both
+/// folders only root can change (A185). A link there is read only when
+/// root made it (`no_links`).
+const GUARD_UNIT_PLACES: [&str; 2] = [crate::install::UNITS[0].path, "/run/systemd/system/wick-first-guard.service"];
+
+/// What the boot reads to see a mask, and nothing else.
+const MASK_READS: WayAbout = WayAbout {
+    job: "wickd",
+    id: "boot",
+    title: "the first guard's unit, read at boot to see whether the owner masked it",
+    trade_off: "",
+    reads: &[wick_core::Allow::File { path: GUARD_UNIT_PLACES[0] }, wick_core::Allow::File { path: GUARD_UNIT_PLACES[1] }],
+    changes: &[],
+    needs: &[],
+    source: file!(),
+};
+
+/// The owner masked the first guard's unit. systemd.unit(5), "Description":
+/// a unit file that is empty (size 0) or a link to /dev/null is not loaded,
+/// its load state is "masked", and it cannot be started. Read through the
+/// link, both are no text at all.
+fn first_guard_masked(life: &Lifecycle) -> bool {
+    GUARD_UNIT_PLACES
+        .iter()
+        .any(|path| matches!(life.machine().look(&MASK_READS, &Look::file(path)), Answer::Text(text) if text.is_empty()))
 }
 
 /// `"without_wicks_firewall": true` and no kept table: the owner's other
