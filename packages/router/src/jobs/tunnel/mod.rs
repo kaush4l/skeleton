@@ -270,6 +270,12 @@ fn page(seen: &Seen) -> Node<Action> {
         Node::card(vec![
             Node::link("The road rules (send one device through the tunnel)", Action::open("road-rules")),
             Node::link("The gatekeeper (the tunnel zone and its door)", Action::open("gatekeeper")),
+            // Round-3 UI3-07: the kill switch where people look for it.
+            Node::body("Keep a device off the internet when the tunnel is down (a kill switch): on the gatekeeper's Roads by port or protocol, a rule ending in only wg0."),
+            Node::link(
+                "Add a kill switch (Gatekeeper, Roads by port or protocol)",
+                Action::OpenSection { job: "gatekeeper".into(), section: "marks".into() },
+            ),
         ]),
         Node::not_here(&[(
             "openvpn",

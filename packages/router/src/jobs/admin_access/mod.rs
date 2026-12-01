@@ -398,7 +398,11 @@ fn ssh_card(s: &Settings, seen: &Seen) -> Node<Action> {
         card.push(Node::body("Nothing listens on port 22: SSH is off, or on another port."));
         return Node::card(card);
     }
-    let places: Vec<String> = ssh.iter().map(|l| l.shown()).collect();
+    // IPv4 and IPv6 sockets on "every address" read the same: say each
+    // place once (round-3 UI3-13).
+    let mut places: Vec<String> = ssh.iter().map(|l| l.shown()).collect();
+    places.sort();
+    places.dedup();
     card.push(Node::body(format!("SSH listens on: {}.", places.join("; "))));
     let uplinks = seen.connections.as_ref().map(|c| c.uplinks.clone()).unwrap_or_default();
     if ssh.iter().any(|l| ss::everywhere(l)) && !uplinks.is_empty() {
@@ -556,7 +560,7 @@ pub fn account_page(account: &Account) -> Node<Action> {
             Field::new(
                 "current",
                 "Current password",
-                "re-authentication (C-12, F-02)",
+                "re-authentication: the current password before it is changed",
                 "The password you log in with now.",
                 FieldKind::Secret { max_len: 256 },
                 "",
@@ -651,7 +655,7 @@ pub fn account_page(account: &Account) -> Node<Action> {
             Field::new(
                 "password",
                 "Your password",
-                "re-authentication (C-12)",
+                "re-authentication: the password again before a high-impact change",
                 "Making a token is a high-impact change, so the password is asked again.",
                 FieldKind::Secret { max_len: 256 },
                 "",

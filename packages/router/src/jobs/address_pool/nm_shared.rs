@@ -400,7 +400,10 @@ impl Way<AddressPool> for NmShared {
             let says = format!(
                 "NetworkManager {version} chooses the range and the lease time itself{range}: it has no setting for them before version {POOL_FIELDS_SINCE}. Leave the range and lease empty (0) with this way, or choose the dnsmasq way under Advanced details › Way: one handover plan moves the pool to a dnsmasq of its own, with the range and lease you choose."
             );
-            return vec![Problem::about("first", says)];
+            // The problem sits at the setting the owner typed: the range, or
+            // only the lease time (round-3 UI3-13).
+            let at = if new.first.is_some() || new.last.is_some() { "first" } else { "lease_seconds" };
+            return vec![Problem::about(at, says)];
         }
         Vec::new()
     }

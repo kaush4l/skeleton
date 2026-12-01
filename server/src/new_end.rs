@@ -160,7 +160,7 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
     match shown {
         Ok((name, qr, text, not_removed)) => {
             let qr = qr
-                .map(|svg| format!("<div class=\"qr\">{svg}</div>"))
+                .map(|svg| format!("<div class=\"qr\" role=\"img\" aria-label=\"QR code of the new end's config\">{svg}</div>"))
                 .unwrap_or_else(|| "<p>This config is too long for a QR code; copy the text.</p>".into());
             let warning = match not_removed {
                 None => {
