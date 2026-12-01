@@ -166,6 +166,12 @@ learners can look it up.
 | **address list** | named set (nftables interval set, LuCI IP Sets) | Addresses and networks by name, typed or downloaded. |
 | **downloaded address list** | IP feed (banIP model) | An address list fetched from an HTTPS address the owner names, checked line by line. |
 | **lists to turn away** | blocklisted sets, dropped both ways | Lists whose addresses the router never talks to through the uplink. |
+| **known address list** | IP reputation feed (Spamhaus DROP, DROPv6) | A well-known list of stolen or criminal networks the gatekeeper can turn away with one switch, downloaded and checked like the owner's own lists, never fetched more often than its keeper allows (`jobs/gatekeeper/known.rs`). |
+| **hardening preset** | egress/ingress filtering preset (CIS Controls v8 4.8, 9.2; RFC 7123) | A well-known safety rule kept as data (why, what might break, risk, references, rules) that the owner turns on one by one; each rule counts what it turns away (`jobs/gatekeeper/presets.rs`). |
+| **the Shield** | DNS filtering and threat-list overview | The card at the top of the Blocklist page: what is on, what it blocks, what it costs, when the lists were fetched, whether forced DNS runs, and the gatekeeper's lists and presets beside it. |
+| **exempt device** | per-device DNS filtering exemption (`dnat` of port 53, `table inet wick_blocklist`) | A device, by hardware address, whose name questions to the router are sent on to a server the owner names, so the blocklist does not apply to it. |
+| **counting** (what is turned away) | dnsmasq `log-queries`, read with `journalctl -t dnsmasq` | Counting the questions the blocklist answered today; off by default, because dnsmasq's diary says which device asked for which name. |
+| **catalogue** (of lists) | curated blocklist sources | The lists the Blocklist page offers, as data: keeper, address, format, usual size and licence (`jobs/blocklist/catalogue.rs`). |
 | **turned away lately** | logged drops (kernel `nf_log` lines) | The newest packets the rules turned away, from the journal. |
 | **sites kept from one device** | per-device DNS-based blocking (dnsmasq `nftset`) | Sites whose looked-up addresses one device may not reach. |
 | **rewriting rule** | static SNAT | A home network's traffic leaves with an outside address the owner names. |

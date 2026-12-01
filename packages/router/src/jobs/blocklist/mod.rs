@@ -810,19 +810,18 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
 /// shields beside it. Its numbers are [`metrics`].
 fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("shield"), Node::heading("Shield")];
-    let on = !s.lists.is_empty() || !s.block.is_empty();
-    card.push(Node::row(vec![
-        Node::badge(if on { "on" } else { "off" }, if on { Status::Ok } else { Status::Neutral }),
-        Node::body(if on {
-            "Names on the chosen lists get \"no such place\", for every device on every home network wick made, guests included (each network's name server reads the same lists)."
-        } else {
-            "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."
-        }),
-    ]));
+    let chosen = !s.lists.is_empty() || !s.block.is_empty();
+    let (badge, status, says) = match (seen.files_read, seen.blocking.unwrap_or(0), chosen) {
+        (false, _, _) => ("not known", Status::Neutral, "Whether names are blocked now is not known: the blocklist's files could not be read."),
+        (true, 0, false) => ("off", Status::Neutral, "No list is chosen, so nothing is blocked. Choose lists below: ads first, then whatever else the home wants kept out."),
+        (true, 0, true) => ("chosen, not in use yet", Status::Warning, "Lists are chosen but no name is blocked yet: Apply fetches them, and the next Apply uses what was fetched."),
+        (true, _, _) => ("on", Status::Ok, "Names on the chosen lists get \"no such place\", for every device on every home network wick made, guests included (each network's name server reads the same lists)."),
+    };
+    card.push(Node::row(vec![Node::badge(badge, status), Node::body(says)]));
     let groups: Vec<String> = catalogue::Kind::ALL
         .iter()
         .filter_map(|kind| {
-            let titles: Vec<&str> = s.chosen().filter(|l| l.kind == *kind).map(|l| l.title).collect();
+            let titles: Vec<&str> = s.chosen().filter(|l| l.kind == *kind).map(|l| short_title(l)).collect();
             (!titles.is_empty()).then(|| format!("{} ({})", kind.words(), titles.join(", ")))
         })
         .collect();
@@ -832,9 +831,9 @@ fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let ages: Vec<String> = s
         .chosen()
         .map(|list| match (seen.fetched(list.id), seen.age(list.id)) {
-            (_, Some(age)) => format!("{} {} ago", list.title, age_words(age)),
-            (None, _) => format!("{} not fetched yet", list.title),
-            (Some(_), None) => format!("{} at a time not known", list.title),
+            (_, Some(age)) => format!("{} {} ago", short_title(list), age_words(age)),
+            (None, _) => format!("{} not fetched yet", short_title(list)),
+            (Some(_), None) => format!("{} at a time not known", short_title(list)),
         })
         .collect();
     if !ages.is_empty() {
@@ -896,6 +895,12 @@ fn shield_card(s: &Settings, seen: &Seen) -> Node<Action> {
     card.push(Node::body(format!("Beside it, the gatekeeper turns away known-bad addresses and keeps the hardening presets: {shields}.")));
     card.push(Node::link("Gatekeeper: known address lists and hardening presets", Action::open("gatekeeper")));
     Node::card(card)
+}
+
+/// A list's title without what it blocks in brackets ("Hagezi Fake"), for
+/// sentences that already say what it blocks.
+fn short_title(list: &List) -> &'static str {
+    list.title.split(" (").next().unwrap_or(list.title)
 }
 
 /// The devices that skip the blocklist, and where their questions go.
@@ -1088,5 +1093,20 @@ mod tests {
         let no_clock = Seen { now: None, ..seen };
         let age = metrics(&s, &no_clock).into_iter().find(|m| m.id == "list_age_stevenblack").map(|m| m.reading);
         assert!(matches!(age, Some(Reading::Unknown(why)) if why.contains("clock")));
+    }
+
+    #[test]
+    fn the_shield_says_on_only_when_names_are_blocked_and_never_guesses() {
+        let chosen = Settings { lists: vec![ListChoice("hagezi-fake".into())], ..Settings::default() };
+        let text = |s: &Settings, seen: &Seen| draw_page(s, seen).labels().join("\n");
+        let unread = text(&chosen, &Seen::default());
+        assert!(unread.contains("Whether names are blocked now is not known"), "{unread}");
+        let waiting = text(&chosen, &Seen { files_read: true, ..Seen::default() });
+        assert!(
+            waiting.contains("chosen, not in use yet") && waiting.contains("What is on: scams and fake shops (Hagezi Fake)."),
+            "{waiting}"
+        );
+        let on = text(&chosen, &Seen { files_read: true, blocking: Some(10_717), ..Seen::default() });
+        assert!(on.contains("for every device on every home network wick made, guests included"), "{on}");
     }
 }
