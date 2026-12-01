@@ -2742,6 +2742,17 @@ mod tests {
         assert!(rules_for("nav.tools").contains("backdrop-filter: var(--bar-filter)"), "the tab bar keeps its glass");
     }
 
+    /// UX-37: with a finger, a link that stands alone answers across its
+    /// whole 44 px (above the sentence its row wraps under it), and the
+    /// pace and a file to send are 44 px tall.
+    #[test]
+    fn a_finger_reaches_a_links_whole_height() {
+        let css = minify(STYLE);
+        let coarse = &css[css.find("@media (pointer: coarse){").unwrap_or(0)..];
+        assert!(coarse.contains("margin-block: -10px;position: relative;z-index: 1}"), "{coarse}");
+        assert!(coarse.contains(".pace a,input[type=file]{min-height: 44px}"));
+    }
+
     /// UX-12: under reduced motion a fold and a list change in place: the
     /// rule names the parts `*` does not reach.
     #[test]

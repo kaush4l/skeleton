@@ -1699,7 +1699,10 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   /* A finger's room for what stands alone, and nothing moves for it: a
      card's name, a link on its own line, the brand, a switch. A link
      inside a sentence stays a word. */
-  :is(.card, .column) > a:not(.button), .card > .row:not(:has(> a ~ a ~ a)) > a:not(.button) { padding-block: 10px; margin-block: -10px }
+  :is(.card, .column) > a:not(.button), .card > .row:not(:has(> a ~ a ~ a)) > a:not(.button) { padding-block: 10px; margin-block: -10px; position: relative; z-index: 1 }
+  /* (Above its own row: the sentence the row wraps under it would take
+     the lower part of its reach, UX-37.) The pace, a file to send. */
+  .pace a, input[type=file] { min-height: 44px }
   .brand { min-height: 44px; margin-block: -4px }
   input.switch::after { content: ""; position: absolute; inset: -7px 0 }
 }
