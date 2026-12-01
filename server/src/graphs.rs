@@ -155,10 +155,12 @@ async fn show(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     };
     let speeds = wick.graphs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).speeds();
     let pace = pace_asked(req.query_string(), wick.parameter(&RELOAD));
+    let theme = crate::html::theme_of(&req);
     HttpResponse::Ok().content_type("text/html; charset=utf-8").insert_header(("cache-control", "no-store")).body(page(
         &speeds,
         note.as_deref(),
         pace,
+        theme.as_deref(),
     ))
 }
 
@@ -190,11 +192,10 @@ fn read_counters(wick: &Wick) -> Result<Reading, String> {
 
 /// The whole page: one picture per connection, busiest first. `pace` is
 /// how often it reloads itself, in seconds; `None` when paused.
-pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>) -> String {
+pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>, theme: Option<&str>) -> String {
     let refresh = pace.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
-    let mut out = format!(
-        "<!doctype html><html lang=\"en\" data-layout=\"simple\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{refresh}<title>Live speed · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>"
-    );
+    let mut out = crate::html::bare_page_start("Live speed", theme, &refresh);
+    out.push_str("<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>");
     match pace {
         Some(seconds) => {
             let _ = write!(out, "<p>This page reloads itself every {seconds} s. Each reload reads every connection's counters once; wickd keeps the last {READINGS_KEPT} readings in its memory, only while you watch.</p>");
@@ -332,7 +333,7 @@ mod tests {
         let mut readings = Readings::default();
         readings.add(reading(0, 0, 0));
         readings.add(reading(3, 3_000_000, 300_000));
-        let html = page(&readings.speeds(), None, Some(10));
+        let html = page(&readings.speeds(), None, Some(10), None);
         assert!(html.contains("<meta http-equiv=\"refresh\" content=\"10\">"));
         assert!(html.contains("<svg") && html.contains("<polyline class=\"received\""));
         assert!(!html.contains("<script") && !html.contains("style=\""), "the content security policy allows neither");
@@ -341,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_paused_page_does_not_reload_and_offers_to_read_once_more() {
-        let html = page(&[], None, None);
+        let html = page(&[], None, None, None);
         assert!(!html.contains("http-equiv=\"refresh\""));
         assert!(html.contains("Paused: read once more") && html.contains("href=\"/graphs?every=5\""));
     }
