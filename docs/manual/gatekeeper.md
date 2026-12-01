@@ -169,6 +169,76 @@ door), so no typed word can become a rule of its own:
   rejects. The kernel writes the lines; journald keeps them; the page reads
   `journalctl -k -o json` and shows the newest.
 
+### Known address lists
+
+Well-known lists of networks no home should talk to, one switch each. A list
+that is on becomes a downloaded address list under its own name (its id),
+fetched by the same pipeline as yours (HTTPS only, `curl --proto =https`,
+the size and time caps, a staging file nothing reads, every line checked,
+the last good copy kept), and turned away through the uplink both ways, for
+devices and for the router itself. Your own lists cannot take its name.
+Its keeper's limit on how often it may be fetched is kept: a download asked
+for sooner is refused, and the page says how long ago the last one was.
+
+| List | Kept by | Address | Format | Usual size (2026-12-01) | Terms |
+|---|---|---|---|---|---|
+| Spamhaus DROP (IPv4) | The Spamhaus Project | `https://www.spamhaus.org/drop/drop.txt` | one IPv4 network per line, `; SBL...` after it, `;` comment lines | 1,756 networks, 46 KiB | free for everyone, any size or kind of user, with credit to The Spamhaus Project; keep its copyright line with the data; at most one download a day, never two within an hour (its DROP page and FAQ) |
+| Spamhaus DROPv6 (IPv6) | The Spamhaus Project | `https://www.spamhaus.org/drop/dropv6.txt` | the same, IPv6 | 90 networks, 3 KiB | the same |
+
+DROP is "Don't Route Or Peer": networks stolen from their owners or handed
+to criminals. Nothing a home does should reach them. The download keeps
+Spamhaus's copyright line (it is a comment, read and kept in the file).
+
+Looked at and left out (2026-12-01): FireHOL level 1 (it holds the private
+ranges a home itself uses, 10.0.0.0/8 among them, so the check that keeps
+the router's own networks off any turned-away list refuses it); abuse.ch's
+Feodo Tracker and URLhaus (downloads now need a personal key, and Feodo's
+list was empty that day, which this reader refuses as "holds no address");
+DShield's block list (start, end and mask columns, not one network per line;
+non-commercial terms); Emerging Threats' compromised list (no licence stated
+for the list itself). Any of them can still be named as your own downloaded
+list, at your own judgement of its terms.
+
+### Hardening presets
+
+Well-known safety rules, kept as data in `jobs/gatekeeper/presets.rs` (name,
+why, what might break, risk, references, rules), turned on one by one. None
+is on until you turn it on. Each rule counts what it turns away (`counter`),
+and the page and the metrics show the count since the table last loaded.
+
+| Preset | What it does | Why | What might break | Risk | References |
+|---|---|---|---|---|---|
+| Windows file sharing stays at home | refuses TCP 139, 445 and UDP 137, 138 from home devices to the internet | SMB to the internet hands a login fingerprint (NTLM hash) to whoever answers; WannaCry spread over 445 | a file share across the internet without the tunnel | low | CISA TA17-132A; Microsoft Learn, "Secure SMB traffic in Windows Server"; RFC 1001, RFC 1002 |
+| No telnet logins to the internet | refuses TCP 23 and 2323 out | passwords in plain text; Mirai spread over them | managing old equipment over telnet | low | RFC 854; US-CERT TA16-288A; CIS Controls v8 4.8 |
+| Devices do not send mail straight out (door 25) | refuses TCP 25 out | mail programs submit on 587 or 465; door 25 from a home is a spam robot | a home mail server, an old mail program set to 25 (one device can be let through by a rule) | medium | RFC 6409; RFC 8314; M3AAWG, "Managing Port 25 for Residential or Dynamic IP Space" |
+| Nobody on the internet answers the devices' "who is there?" | drops UDP 1900, 5350, 5351, 5353, 5355 and TCP 2869 from the uplink, in `input` and `forward`, before any door | SSDP amplification; CallStranger (CVE-2020-12695) | nothing at home; a door you open on these stays shut (the check says so) | low | US-CERT TA14-017A; CERT/CC VU#339275; RFC 6886, 6887, 6762, 4795; UPnP Device Architecture |
+| Devices ask only the router for names | refuses TCP and UDP 53 and 853 from home devices to the internet, except a question first asked of the router (`ct original ip daddr != <router>`) | the blocklist and name lookup then apply to every device | without forced DNS, a device with a fixed name server finds no names; DoH on 443 is not stopped | high | RFC 7858, RFC 9250; CIS Controls v8 9.2 |
+| No IPv6 tunnels around the gate | refuses IP protocol 41 (6to4, 6in4) and UDP 3544 (Teredo) out | what comes back through such a tunnel reaches the device past the IPv6 rules | a tunnel broker; Teredo party chat on older Xbox consoles | medium | RFC 7123; RFC 4380; RFC 3056 |
+
+Where their rules go, so the zones and the lock-out check stay in charge:
+
+- **Out** rules (home devices to the internet: home, guest and your own
+  zones' connections, out through the uplink) sit in `forward` after
+  replies, the shields and your own rules for traffic passing through (so a
+  rule of yours can let one device through:
+  `mail 10.77.0.9 uplink tcp 25 accept`), and before door forwarding and the
+  zones. They answer `reject with icmpx admin-prohibited`, so a program fails
+  at once.
+- **In** rules (from the internet) sit in `input` after the admin doors,
+  replies and the shields and before any door you opened, and in `forward`
+  before door forwarding. They drop without a word.
+- The admin doors' rule comes before every preset, and no preset names an
+  admin door or the tunnel's door: the tests check both, and that with every
+  preset on the board's own sessions (the phone on `br-wick`, SSH over
+  Tailscale) are still let in. The lock-out check knows which doors an In
+  preset closes.
+
+Always on, not a preset: addresses that cannot come from the internet
+(bogons and reserved ranges, RFC 6890, RFC 6092 REC-3) are turned away on
+the uplink, and home devices may send only from their own addresses (BCP
+38). Turning those off would only weaken the router, so they are shields,
+not switches.
+
 Every base chain of this table, as the tests check it:
 
 | chain | hook | priority | policy |
@@ -334,7 +404,16 @@ both lines.
 - **Rules for traffic passing through**, under the doors, in order.
 - **Address lists**: each typed list's size, each download's state (its
   networks, not downloaded yet, refused with the line, or not known), and
-  what is turned away.
+  what is turned away; then the **known address lists**, each on or off,
+  its networks and age now, its usual size, terms and keeper.
+- **Hardening presets**: each preset, on or off, why, what might break, its
+  risk, where the advice comes from, and how many packets it turned away
+  since the rules last loaded ("not known" when the running rules cannot be
+  read). With "Devices ask only the router for names" on, whether name
+  lookup's forced DNS runs, with a link to it.
+- **Its numbers** (the job's metrics): networks turned away through the
+  uplink, presets on, each downloaded list's size and age, and each
+  preset's count (or "off", or not known with why).
 - **Roads by port or protocol**: each road with its mark, and its kill
   switch.
 - **Turned away lately**: the newest logged drops (UTC time, which rule,
@@ -557,6 +636,17 @@ to these lists; round-3 judging NW3-19). A list that holds one of the
 router's own networks, or the address of someone talking to an admin door
 now, is refused.
 
+### Turn away Spamhaus DROP (IPv4): stolen and criminal networks
+
+On: download Spamhaus's DROP list and turn its networks away through the
+uplink, both ways. Kept by The Spamhaus Project; free for everyone with
+credit; fetched at most once an hour (ask for it once a day). Expert note:
+IP reputation feed, `list_spamhaus_drop_v4`.
+
+### Turn away Spamhaus DROPv6 (IPv6): stolen and criminal networks
+
+The same for IPv6. Expert note: `list_spamhaus_dropv6_v6`.
+
 ### Log what is turned away
 
 On: the kernel writes a line, a few a minute at most, for each knock the
@@ -565,8 +655,50 @@ rule let through. Off by default.
 
 ### Download the address lists again now
 
-A request, never stored: download every list again in this plan. The next
-Apply uses the new copies. A schedule can drive it, like the blocklist's.
+A request, never stored: download every list again in this plan, your own
+and the known ones. The next Apply uses the new copies. A schedule can drive
+it, like the blocklist's (once a day is what Spamhaus asks). A known list
+downloaded less than its keeper's hours ago is refused.
+
+### Preset: Windows file sharing stays at home
+
+On: home devices may not reach Windows file sharing (SMB, TCP 445) or its
+old NetBIOS doors (TCP 139, UDP 137 and 138) on the internet. Low risk:
+only a file share across the internet without the tunnel breaks. Expert
+note: egress filter, CISA TA17-132A.
+
+### Preset: No telnet logins to the internet
+
+On: home devices may not open telnet (TCP 23 and 2323) to the internet.
+Low risk. Expert note: RFC 854, US-CERT TA16-288A (Mirai).
+
+### Preset: Devices do not send mail straight out (door 25)
+
+On: home devices may not deliver mail straight to the internet on door 25;
+mail programs use 587 or 465. Medium risk: a mail server at home stops,
+unless a rule lets its address through. Expert note: RFC 6409, M3AAWG port
+25 management.
+
+### Preset: Nobody on the internet answers the devices' "who is there?"
+
+On: SSDP, NAT-PMP, PCP, mDNS and LLMNR (UDP 1900, 5350, 5351, 5353, 5355)
+and Windows' UPnP host (TCP 2869) from the internet are dropped before any
+door. Low risk. Expert note: ingress filter for discovery protocols,
+TA14-017A, CVE-2020-12695.
+
+### Preset: Devices ask only the router for names
+
+On: home devices may not ask a name server on the internet (TCP and UDP 53
+and 853); a question they asked of the router itself, which the router sent
+on, still passes. High risk without name lookup's forced DNS on: a device
+with a fixed server finds no names. DNS over HTTPS is not stopped. Expert
+note: RFC 7858, RFC 9250, CIS Controls v8 9.2.
+
+### Preset: No IPv6 tunnels around the gate
+
+On: home devices may not open 6to4 or 6in4 (IP protocol 41) or Teredo (UDP
+3544) tunnels to the internet. Medium risk: a tunnel broker and Teredo on
+older Xbox consoles stop. Expert note: RFC 7123.
 
 ### Most logged drops per minute
 
@@ -650,6 +782,11 @@ after the keep window the old rules come back by themselves.
 - **Before the network.** At boot this table is loaded before any
   connection comes up, or the first guard stays in its place (see "At
   boot").
+- **Presets cannot shut the owner out.** The admin doors' rule comes first
+  in `input`, no preset names an admin door or the tunnel's own, a door you
+  open that a preset would drop is refused, and the lock-out check knows
+  what each In preset drops. Every preset is high impact (it changes this
+  table) and waits for Keep.
 - **Lists cannot cut the router off.** A list to turn away that holds one
   of the router's own networks, or someone talking to an admin door now, is
   refused before any plan.
@@ -684,6 +821,13 @@ after the keep window the old rules come back by themselves.
 - RFC 6890, special-purpose address registries (the sources the uplink
   turns away): https://www.rfc-editor.org/rfc/rfc6890.html
 - BCP 38 (RFC 2827), ingress filtering: https://www.rfc-editor.org/rfc/rfc2827.html
+- Spamhaus DROP lists and FAQ: https://www.spamhaus.org/blocklists/do-not-route-or-peer/
+- Hardening presets: CISA alert TA17-132A (WannaCry), US-CERT TA16-288A
+  (Mirai), TA14-017A (UDP amplification), CERT/CC VU#339275 (CallStranger);
+  Microsoft Learn, "Secure SMB traffic in Windows Server"; M3AAWG, "Managing
+  Port 25 for Residential or Dynamic IP Space"; RFC 854, 1001, 1002, 3056,
+  4380, 4795, 6409, 6762, 6886, 6887, 7123, 7858, 8314, 9250; CIS Controls
+  v8 safeguards 4.8 and 9.2.
 - RFC 2131 §4.1 (DHCP's ports 67 and 68); RFC 9915 §7.2 (DHCPv6's ports 546
   and 547).
 - Linux `ip-sysctl` documentation (`rp_filter`, `accept_redirects`,
