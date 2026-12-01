@@ -128,10 +128,11 @@ and in the profile file.
 
 ### Way
 
-Which way does the job: a cable, or someone else's Wi-Fi. Each way's
-trade-off is at the top of the page. Switching ways is not written yet: the
-way is the one wickd found running when it first started. Expert note:
-implementation.
+There is no way choice on the form. Switching ways needs a handover plan
+(stop one program, start the other), which is not written yet, so the way is
+the one wickd found running when it first started; a hand edit of `"way"` in
+the settings file does not switch either (see the Wireless network chapter,
+"The ways"). Expert note: implementation.
 
 ### How the uplink gets its address
 

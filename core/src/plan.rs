@@ -29,6 +29,18 @@ use serde::Serialize;
 /// What a person sees in place of a secret.
 pub const HIDDEN: &str = "(hidden)";
 
+/// How many characters of a value someone typed a problem shows back
+/// ("\"12:60\" is not a time"): enough to recognise it, never a page of it.
+pub const ECHO_MOST: usize = 40;
+
+/// Text someone typed (or a file held), made safe to show back in a
+/// problem: control characters (a line break, an escape) left out, and at
+/// most `most` characters, so a value can never start a new line or fill
+/// the page. Every problem that quotes a value uses this.
+pub fn shown(text: &str, most: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(most).collect()
+}
+
 /// Why settings cannot be applied, in one sentence a person can act on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Problem {

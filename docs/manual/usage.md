@@ -80,9 +80,11 @@ only, never per device.
 
 ### Way
 
-Which program does this job. Switching is not written yet: the way is the
-one wickd found running when it first started (on a machine with nftables,
-the per-device way, with counting off).
+There is no way choice on the form. Switching ways needs a handover plan
+(stop one program, start the other), which is not written yet, so the way is
+the one wickd found running when it first started; a hand edit of `"way"` in
+the settings file does not switch either (see the Wireless network chapter,
+"The ways"). On a machine with nftables that is the per-device way, with counting off. Expert note: implementation.
 
 ### Count each device
 
