@@ -79,6 +79,8 @@ const SERVER_GUARD: &str = crate::guard::SOURCE;
 const SERVER_HEALTH: &str = crate::health::SOURCE;
 const SERVER_SCHEDULE: &str = crate::schedule::SOURCE;
 const SERVER_BOOT: &str = crate::boot::SOURCE;
+const SERVER_HELPER: &str = crate::helper::SOURCE;
+const SERVER_BACKUPS: &str = crate::backups::SOURCE;
 
 /// Every place, stage by stage, in the order a change goes through them.
 pub const PLACES: &[Spot] = &[
@@ -87,6 +89,20 @@ pub const PLACES: &[Spot] = &[
         Part::Server,
         &["Lifecycle::look", "Lifecycle::screen_with"],
         "reuse a look younger than look_cache_seconds, or look again; draw the page",
+        SERVER_LIFECYCLE,
+    ),
+    spot(
+        Stage::Look,
+        Part::Server,
+        &["look_first"],
+        "before a page or a tool takes the lifecycle, look first, off the web server's thread, one look per job at a time",
+        SERVER_MAIN,
+    ),
+    spot(
+        Stage::Look,
+        Part::Server,
+        &["Lifecycle::order_look", "Lifecycle::take_look"],
+        "a copy of the job looks with nothing locked; its answers are handed back to the job (dropped if the settings changed meanwhile)",
         SERVER_LIFECYCLE,
     ),
     spot(Stage::Look, Part::Router, &["Concept::look"], "ask the active way's questions, in rounds (at most LOOK_ROUNDS)", ROUTER_CONCEPT),
@@ -108,6 +124,13 @@ pub const PLACES: &[Spot] = &[
     ),
     spot(
         Stage::Look,
+        Part::Server,
+        &["backups::download"],
+        "GET /backups/{name}: a kept backup as a file, read through the backup job's own way; the owner's only",
+        SERVER_BACKUPS,
+    ),
+    spot(
+        Stage::Look,
         Part::Core,
         &["screen::job_screen"],
         "ways, facts, form, declaration with each change's impact, what was read, guide",
@@ -115,6 +138,13 @@ pub const PLACES: &[Spot] = &[
     ),
     spot(Stage::Choose, Part::Server, &["pages::propose"], "POST /c/{job}, with its CSRF token", SERVER_PAGES),
     spot(Stage::Choose, Part::Server, &["mcp::propose"], "the MCP tool propose", SERVER_MCP),
+    spot(
+        Stage::Choose,
+        Part::Server,
+        &["backups::upload"],
+        "POST /backups: a backup file from this computer, only proposed as the backup job's \"add the pasted backup\"; the owner's only, with its CSRF token",
+        SERVER_BACKUPS,
+    ),
     spot(
         Stage::Choose,
         Part::Job,
@@ -209,8 +239,8 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Apply,
         Part::Server,
-        &["Lifecycle::apply", "Lifecycle::run"],
-        "mode, blocking problems, age, one change at a time, the agent's rules; a panic is undone from the record",
+        &["Lifecycle::apply", "Lifecycle::may_run", "Lifecycle::run"],
+        "mode, blocking problems, age, one change at a time, the agent's rules (its own token's plans only); in apply mode a high-impact plan waits until the gatekeeper's table runs, unless without_wicks_firewall; a panic is undone from the record",
         SERVER_LIFECYCLE,
     ),
     spot(Stage::Apply, Part::Core, &["Keeper::handle"], "Apply, then Applied or ApplyFailed", CORE_KEEP),
@@ -227,6 +257,13 @@ pub const PLACES: &[Spot] = &[
         &["Machine::run", "machine::admit_command"],
         "the declaration checked again, then the command",
         ROUTER_MACHINE,
+    ),
+    spot(
+        Stage::Apply,
+        Part::Server,
+        &["helper::answer", "helper::content_problem"],
+        "on the board, the root helper (wick-helper.service) runs it: it finds the asking way in its own compiled-in list, checks the command or file against that way's declaration, refuses content that would make root run something, runs argument lists only, journals each change",
+        SERVER_HELPER,
     ),
     spot(
         Stage::Apply,
@@ -249,7 +286,7 @@ pub const PLACES: &[Spot] = &[
         "save the settings; a kept schedules plan becomes the lines' approvals (a kept restore changes no kept settings: each job's own plan uses its restored file)",
         SERVER_LIFECYCLE,
     ),
-    spot(Stage::Keep, Part::Server, &["tick_forever"], "tell the lifecycle the time once a second, then run any due timetable line", SERVER_MAIN),
+    spot(Stage::Keep, Part::Server, &["tick_forever"], "tell the lifecycle the time once a second, then run any due timetable line and sum the wrong passwords of a minute that is over", SERVER_MAIN),
     spot(Stage::Keep, Part::Core, &["Keeper::handle"], "Keep in time, Undo, or Tick past the keep window's deadline", CORE_KEEP),
     spot(
         Stage::Keep,
@@ -342,10 +379,12 @@ mod tests {
         }
     }
 
+    /// The markers around the part of `docs/lifecycle.md` made from [`PLACES`].
+    const START: &str = "<!-- stages: made by markdown() in server/src/places.rs; a test checks this part -->\n";
+    const END: &str = "<!-- end of the stages -->";
+
     #[test]
     fn the_lifecycle_doc_matches_the_code() {
-        const START: &str = "<!-- stages: made by markdown() in server/src/places.rs; a test checks this part -->\n";
-        const END: &str = "<!-- end of the stages -->";
         let doc = source("docs/lifecycle.md");
         let made = markdown();
         // `WICK_WRITE_DOCS=1 cargo test -p wickd` writes the part afresh
@@ -360,6 +399,70 @@ mod tests {
         }
         let part = doc.split_once(START).and_then(|(_, rest)| rest.split_once(END)).map(|(part, _)| part.to_string());
         assert_eq!(part.as_deref(), Some(made.as_str()), "docs/lifecycle.md must hold, between its two markers, exactly:\n\n{made}");
+    }
+
+    /// Every Rust file of the three parts, with its path from the root.
+    fn every_source_file() -> Vec<(String, String)> {
+        fn walk(folder: &Path, found: &mut Vec<(String, String)>) {
+            let Ok(entries) = std::fs::read_dir(folder) else { return };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let name = path.strip_prefix(ROOT).unwrap_or(&path).to_string_lossy().into_owned();
+                    found.push((name, std::fs::read_to_string(&path).unwrap_or_default()));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for part in ["core/src", "packages/router/src", "server/src"] {
+            walk(&Path::new(ROOT).join(part), &mut found);
+        }
+        found
+    }
+
+    /// `module::function` or `Type::function`, split in two, or `None` for
+    /// any other code word (a variant like `Actor::Agent`, a path, a key).
+    fn named_function(code: &str) -> Option<(&str, &str)> {
+        let (owner, name) = code.split_once("::")?;
+        let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let starts_small = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_');
+        (word(owner) && word(name) && starts_small).then_some((owner, name))
+    }
+
+    /// Is `owner` this file's module (`guard` for `guard.rs` or
+    /// `guard/mod.rs`) or a type the file defines or implements?
+    fn file_has_owner(path: &str, text: &str, owner: &str) -> bool {
+        if owner.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return path.ends_with(&format!("/{owner}.rs")) || path.ends_with(&format!("/{owner}/mod.rs"));
+        }
+        ["struct ", "enum ", "trait ", "impl "]
+            .iter()
+            .any(|kind| text.contains(&format!("{kind}{owner} ")) || text.contains(&format!("{kind}{owner}<")))
+            || text.contains(&format!("for {owner} "))
+    }
+
+    /// The prose of `docs/lifecycle.md` (outside the made tables) names
+    /// functions too; each must be a real function of the module or type it
+    /// is written with (docs/judging CD-09: the prose once named a
+    /// `Lifecycle::screen` that did not exist).
+    #[test]
+    fn every_function_the_lifecycle_prose_names_is_in_the_code() {
+        let doc = source("docs/lifecycle.md");
+        let (head, rest) = doc.split_once(START).unwrap_or((doc.as_str(), ""));
+        let tail = rest.split_once(END).map_or("", |(_, tail)| tail);
+        let files = every_source_file();
+        let mut checked = 0;
+        for prose in [head, tail] {
+            for code in prose.split('`').skip(1).step_by(2) {
+                let Some((owner, name)) = named_function(code.trim()) else { continue };
+                let found = files.iter().any(|(path, text)| file_has_owner(path, text, owner) && has_function(text, name));
+                assert!(found, "docs/lifecycle.md names `{owner}::{name}`, but no file of {owner} has fn {name}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 10, "the prose names functions; found only {checked}");
     }
 
     #[test]

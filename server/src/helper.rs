@@ -49,6 +49,9 @@ use wick_router::registry;
 use crate::config::{Config, REQUEST_TIMEOUT};
 use crate::{listen, secrets};
 
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
+
 /// How many requests the helper serves at the same time.
 pub const AT_ONCE: Parameter = Parameter {
     key: "helper_requests_at_once",

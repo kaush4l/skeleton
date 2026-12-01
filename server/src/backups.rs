@@ -38,6 +38,9 @@ use crate::html::escape;
 use crate::lifecycle::{Actor, Lifecycle};
 use crate::Wick;
 
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
+
 /// The longest boundary a multipart body may name (RFC 2046, 5.1.1).
 const LONGEST_BOUNDARY: usize = 70;
 
