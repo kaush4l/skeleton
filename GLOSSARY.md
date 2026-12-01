@@ -10,7 +10,7 @@ learners can look it up.
 |---|---|
 | **job** | One issue a router solves for people, such as handing out addresses or forwarding a door. One folder per job in `packages/router/src/jobs/`: the job in `mod.rs`, one file per way. Written once: its settings, checks, page and guide (`wick_core::Job`, in `core/src/job.rs`). |
 | **concept** | Only this: the `Concept` the server holds, one per job: the job together with its ways, its current settings and its latest look (`packages/router/src/concept.rs`). It keeps the rules every job follows. In plain talk, say "job". |
-| **way** | One alternative implementation of a job: a program that does the work (hostapd, or NetworkManager's hotspot, for the wireless network). A way supplies only what differs: what it needs installed, what it reads and changes, how it looks at the machine, and its plan (`wick_core::Way`). The owner's settings say which way is active. |
+| **way** | One alternative implementation of a job: a program that does the work (hostapd, or NetworkManager's hotspot, for the wireless network). A way supplies only what differs: what it needs installed, what it reads and changes, how it looks at the machine, and its plan (`wick_core::Way`). The way is the one found running at first start (or the first that can run); the settings file records it, and switching ways is not offered until handover plans exist (architecture A31). |
 | **way settings** | Settings only one way has, which the job never sees (the hostapd way's bridge, the NetworkManager way's profile name): the way's `Own` type, stored in the job's settings file under `"way_settings"`. |
 | **way facts** | What only one way needs to know from the machine to plan (the hostapd file as it is now): the way's `Facts` type, made on every look, never stored. |
 | **declaration** | What a job or way says about itself, as data at the top of its file (the code types are `About` and `WayAbout`): its name, what it reads, what it changes and how much harm each change could do, what it needs, its parameters. Each page shows it ("What this page may read and change on the machine"). |
@@ -59,14 +59,15 @@ learners can look it up.
 | **agent token** | A bearer token for MCP: 256 random bits, shown once, stored only as an Argon2id hash with its name, first characters (to tell tokens apart), **scope** (`read` by default, `plan`, `apply`) and when it was made (`mcp_tokens` in `wickd.json`). Listed, made and revoked on the Admin access page. |
 | **re-authentication** | The password asked again: always for a new password or a new token, and before a high-impact Apply or Approve from a page unless the login is **fresh** (given within `reauth_window_minutes`). Counted like a login attempt. |
 | **listen rule** | Where the admin pages and MCP may answer: loopback, a private address on a home interface, Tailscale's range on `tailscale0`; never an uplink (architecture A7). One function, used at start and shown on Admin access. |
-| **probe** | A small network test the machine does itself, without starting a program: TCP connect, HTTP status, a DNS question (`Look::Probe`, declared as `Allow::Probe`). Health checks ask them. |
+| **probe** | A small network test the machine does itself, without starting a program: TCP connect, HTTP status, a DNS question (`Look::Probe`, declared as `Allow::Probe`). Health checks ask them, with one time limit for the whole test (architecture A52). |
 | **armed** | Put on the machine by a plan for a background tick to follow: the health checks' armed list, the schedules' timetable. Settings say what the owner wants; the armed file is what runs. |
 | **health tick** | wickd's background task that sleeps until an armed health check is due, asks its probes, counts them with the up/down rule (the job's monitor, with a ring of results per check), and writes the results file `/var/lib/wick/health/state.json` that other jobs read. |
 | **timetable** | The schedules job's list of timed changes, one line each (`night-hide daily 23:00-07:00 wireless-network hidden=on/off`); armed in `/var/lib/wick/schedules/timetable.json`. A line with a start and an end time is a **window**: the end puts back the end values. |
 | **due note** | The empty file a systemd timer leaves in `/var/lib/wick/schedules/due/`; wickd picks it up, removes it, and runs the approved line. |
 | **schedule approval** | What a timetable line was approved to run: its start's (and end's) plan commands and impact, worked out when the owner kept the timetable. At its time a line runs only within it, with the clock synced, as the **clock** actor; otherwise nothing runs and the owner is told. |
-| **sealed backup** | A backup encrypted with the owner's passphrase (`gpg --symmetric --cipher-algo AES256`, the passphrase in a 0600 file, never on a command line). A **plain backup** leaves every secret out and says so. Neither ever holds `wickd.json`. |
-| **opened backup** | A backup unsealed or copied into the 0700 staging folder, checked before a restore; after the owner keeps a restore, every restored job's settings are loaded. |
+| **sealed backup** | A backup encrypted with the owner's passphrase (`gpg --symmetric --cipher-algo AES256 --armor`, the passphrase in a 0600 file, never on a command line), written as text (`.json.asc`) so the page can show it, download it and take it back pasted or as a file. A **plain backup** leaves every secret out and says so. Neither ever holds `wickd.json`. |
+| **opened backup** | A backup unsealed or copied into the 0700 staging folder and checked (size, format, known jobs only, each file loaded by its own job) before it can be restored. |
+| **restored settings** (waiting room) | Staged configuration import: a restore's settings of one job, in `<settings>/restored/<job id>.json`, shown on the Backup page against what is kept; used only when that job's own plan is applied and kept; never read at boot (architecture A50). |
 | **battery clock** | The RTC. The board has none: its clock reads 1970 at boot and is right only after NTP sync, which matters for schedules, certificates and token times (docs/standard.md L-08). |
 | **background unit** | A transient systemd unit (`systemd-run --no-block`) that runs past wickd's command time limit: the software job's upgrade, which must never be stopped half way. |
 | **own table** | One nftables table a firewall job keeps, `table inet wick_<job>`, as one file under `/etc/wick/nftables/`: checked with `nft -c -f`, then loaded with one `nft -f` transaction that replaces only that table (`programs/nft.rs`, architecture A22). Every rule in it carries a comment saying why it is there. |
@@ -76,8 +77,46 @@ learners can look it up.
 | **home interfaces** | The interfaces of the home network (`home_interfaces` in `wickd.json`, `br-wick` by default). wickd listens only on loopback, their private addresses and Tailscale's. |
 | **section** | A part of a job's page an old menu item points at (`/c/<job>#section-<id>`): the page draws `Node::Anchor` there, and a test checks every layout link lands on one. |
 | **not here** | A card on a job's page for parts the old menus have and this page does not do (yet), each with its anchor and one sentence saying why, so a menu link never lands nowhere. |
-| **put back at boot** | `wickd apply-kept`, run once at boot before wickd: for each job whose work a restart wipes (firewall tables, queues, road rules), plan from the kept settings and apply what differs, as "wickd at boot" (architecture A29). |
+| **put back at boot** | `wickd apply-kept`, run at boot before wickd, as the user `wick` through the root helper: **before the network** (`--stage before-network`, `Before=network-pre.target`) the firewall tables from their kept files, the guard first; once the network is up (`--stage after-network`) the rest a restart wipes (queues, road rules), planned from kept settings, as "wickd at boot" (architecture A29, A63). |
 | **request** | A form switch that asks for one action in this plan and is never stored (fetch the lists now, send an update now, restart): a kept settings file never holds one, so nothing repeats it by itself. |
+
+## Words added in round 2 (2026-12-01)
+
+| Plain word | Expert term | Meaning |
+|---|---|---|
+| **way parameter** | way-level tuning (`Way::PARAMETERS`) | A number only one way is tuned by (how many devices hostapd lets join); shown under "Advanced details" while that way is in use, kept in `way_settings` (A30). |
+| **way note** | — | The sentence a job's page shows first when something about its way needs the owner: the settings file names a way that is not the one running, two ways say they run, or the named way cannot run here. |
+| **wildcard list** | wildcard blocklist (OISD `domainswild2`, Hagezi `wildcard`) | A blocklist whose every name blocks itself and every name under it; written as `local=/name/` in a dnsmasq drop-in, so changing it restarts the home network (A35). |
+| **day clock** | the kernel's weekday clock (`sys_tz`) | The clock the kernel judges a time rule's day on: UTC, unless the battery clock keeps local time (A34). |
+| **radar channel** | DFS channel (802.11h) | A 5 GHz channel shared with radar (52 to 144): the access point must listen first and leave when it hears radar, which only some radios can do. |
+| **stand-in** | sanitized fixture value | A harmless value put in a recording in place of a private one (`02:00:00:00:00:NN`, `example.ts.net`, `wick-board`) (A36). |
+| **fail-closed table** | fail-closed default ruleset (B-02) | The gatekeeper's stand-in, loaded at boot when its kept file will not load or its settings cannot be used: only loopback, `br-wick` and Tailscale reach the router; nothing new comes in (A37). |
+| **before the network** | `Before=network-pre.target` | The first boot stage of `wickd apply-kept`: wick's firewall tables are loaded from their kept files before any connection is up. |
+| **road out** | default route (any routing table) | A connection a road to the internet leaves by now; the gatekeeper and address sharing follow these, so a spare uplink is guarded and shared (A41). |
+| **road back** | source-based policy routing (per-WAN table and `ip rule from`) | An uplink's own table and rule, so replies from its address leave through it. |
+| **admin tunnels** | admin access over VPN interfaces | The tunnel connections whose devices may reach SSH and wickd's pages (Tailscale at first) (A40). |
+| **kernel switches** | sysctl hardening (I-06) | Redirects, source routing, martian logging, SYN cookies and the reverse-path check, kept by the gatekeeper. |
+| **wickd's part** | `About::wickd` (`FromWickd`) | What a job asks of the server beyond the lifecycle: put back at boot, a card of wickd's facts, an action after Keep (A39). |
+| **root helper** | privileged helper, privilege separation | `wickd helper`: the only part that runs as root; it runs only what the ways declared, for wickd, over a Unix socket (A44). |
+| **who may connect** | source address allow-list | Loopback, the home networks wickd listens on, Tailscale's ranges; anything else is closed as it connects (A7). |
+| **journal key** | keyed hash chain (BLAKE2b keyed mode, a MAC) | The secret that makes the journal's hashes; without it a forged line cannot be given a hash that fits (O7). |
+| **self-signed certificate** | self-signed X.509 certificate | The certificate wickd makes for itself; the browser warns once, and the owner compares its fingerprint (A25). |
+| **fingerprint** | SHA-256 certificate fingerprint | The certificate's SHA-256, as `AB:CD:...`, to tell the router's certificate from another. |
+| **HTTPS only** | HSTS (`Strict-Transport-Security`) | Tells the browser to use HTTPS for this router for a year. |
+| **body deadline** | request body timeout (slowloris defence) | A request's body must arrive whole within `body_timeout_seconds`. |
+| **content hash** | content binding | What a schedule approval keeps for each file: a hash of exactly what it will write (A49). |
+| **gates** | CI quality gates | `scripts/check.sh`: the compiler's version, format, lints, tests, board build and size, supply chain (A48). |
+| **place** | old page; a DD-WRT/LuCI page that held several jobs | One old menu item drawn as one page with each job's part in the old page's order (`/old/<layout>/<n>`) (A55). |
+| **part** | section of an old page | One job on a place, under the old page's words for it, with its form or its state. |
+| **status page** | dashboard, overview | The first page: what waits for the owner, the "now" card of the layout's home jobs, every page, the journal. |
+| **now card** | status card | The first card of a job's page: what the job is doing right now (A57). |
+| **what changes** | diff | The top of a plan page (and of an agent's proposal): each setting old to new, each written file's lines taken out and added, secrets hidden (A59). |
+| **suggested line** | prefill | A line another page writes into a job's form (Pause, Fixed address); nothing changes until the owner applies the plan (A58). |
+| **old name** | legacy label | The old product's name for a setting, shown beside the plain label in the DD-WRT and OpenWrt layouts. |
+| **showcase board** | simulated machine with synthetic extras | The recorded board plus a fixed address and answers to the diagnostics tools, for showing every page's paths from outside; what `--machine simulated` serves. |
+| **gatekeeper banner** | — | The line every page shows in apply mode while wick's gatekeeper is not running: other high-impact changes wait for it (A38). |
+| **left out at boot** | — | A job whose settings file `wickd apply-kept` cannot read or load: it alone is skipped, journaled, and the rest go on; if it is the guard, the fail-closed table goes up (A64). |
+| **backup file** | configuration export and import | A kept copy downloaded from `/backups/<name>`, or brought back from a file on `/backups`, which only proposes the backup job's plan (A66). |
 
 ## Networking concepts
 
@@ -116,8 +155,8 @@ learners can look it up.
 | **access rules** | per-device internet access (MAC/IP rules) | Which devices may use the internet, and when. |
 | **diagnostics** | ping, traceroute, DNS lookup | Tools to find out where a connection breaks. |
 | **system** | hostname, time/NTP, status, logs, reboot | The router's own housekeeping: its name, the time, how it is feeling, what happened. |
-| **software and updates** | OS package updates, missing programs, wick self-update | Take the fixes safely, install what a chosen way needs, and have a way back. |
-| **backup** | save, restore, factory reset | Keep a copy of the settings, put it back, or wipe everything before giving the router away. |
+| **software and updates** | OS package updates (apt, signed), missing programs | Which programs have fixes waiting, and installing them, signed, when you say so. An upgrade cannot be undone. |
+| **backup** | save, restore | Keep a copy of the settings, take it off the router, and put it back one job at a time. (Wiping is not built.) |
 | **admin access** | admin login, listen addresses, HTTPS, SSH, MCP tokens | Only the owner may change the router: a strong password, and a page that answers only at home. |
 | **shared dnsmasq folders** | `hostsdir=` and `dhcp-hostsdir=` in NetworkManager's shared dnsmasq (architecture A24) | Two folders, `/etc/wick/dnsmasq/hosts.d` (names) and `/etc/wick/dnsmasq/dhcp-hosts.d` (fixed addresses), turned on once by `/etc/NetworkManager/dnsmasq-shared.d/wick.conf`; each job writes one file there, which dnsmasq re-reads by itself (`programs/dnsmasq.rs`). |
 | **local domain** | local DNS zone, `home.arpa` (RFC 8375) | The domain home names live under (`printer.home.arpa`); the router answers it itself and never asks the internet. |
