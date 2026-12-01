@@ -1552,24 +1552,29 @@ mod tests {
     }
 
     /// Round-4 SEC-2: a list full of names under one the router needs is
-    /// read in time that grows with its length, not its square, and only a
-    /// few of those names are kept. With S-1 the reading is the summary's,
-    /// in a process of its own.
+    /// read with work that grows with its length, not its square, and only
+    /// a few of those names are kept. With S-1 the reading is the
+    /// summary's, in a process of its own. The work is counted (the
+    /// comparisons between kept names, where the square was: a list
+    /// searched again for every name), never timed, so a busy machine
+    /// changes nothing (RUN-15: 10.1 s against a 10 s bound at a load of 130).
     #[test]
     fn a_list_full_of_names_the_router_needs_is_read_quickly_and_keeps_only_a_few() {
-        let hostile: String = (0..200_000).map(|i| format!("0.0.0.0 h{i}.tailscale.com\n")).collect();
-        let files = files(&[(SB, &hostile)]);
-        let started = std::time::Instant::now();
-        let said = build::summary(&files, &[]);
-        let took = started.elapsed();
-        // About 1 s in a debug build on the M4 Max run alone, most of it
-        // reading the list, and a few seconds beside the other tests; the
-        // square took 15 s in a release build at 160,000 names, minutes in
-        // a debug one at 200,000. The bound leaves room for a busy machine,
-        // not for a square.
-        assert!(took < std::time::Duration::from_secs(10), "one summary took {took:?}");
-        let summary = build::parse_summary(&said);
-        assert_eq!((summary.kept.len(), summary.kept_count), (super::super::KEPT_SHOWN, 200_000));
+        const HALF: usize = 100_000;
+        let read = |count: usize| {
+            let hostile: String = (0..count).map(|i| format!("0.0.0.0 h{i}.tailscale.com\n")).collect();
+            let files = files(&[(SB, &hostile)]);
+            build::COMPARISONS.with(|c| c.set(0));
+            let summary = build::parse_summary(&build::summary(&files, &[]));
+            assert_eq!((summary.kept.len(), summary.kept_count), (super::super::KEPT_SHOWN, count));
+            (build::COMPARISONS.with(std::cell::Cell::get), files)
+        };
+        let (half, _) = read(HALF);
+        let (whole, files) = read(2 * HALF);
+        // Twice the names: a little more than twice the comparisons (a
+        // sorted set, n log n: 4,067,850 then 8,828,344); the square was
+        // four times as many. Counted, so the same on any machine.
+        assert!(whole * 2 <= half * 5, "{half} comparisons for {HALF} names, then {whole} for twice as many");
         let page = board(&files).page().labels().join("\n");
         assert!(page.contains(", and 199980 more."), "{}", page.lines().find(|l| l.contains("Kept reachable")).unwrap_or_default());
     }
