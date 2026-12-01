@@ -1,8 +1,8 @@
 # Wave 1: ux builder
 
 Lane: ux (the look). Worktree `wick-router-s6`, branch `dev/b1-ux`, from `dev/firmware` `c16fc7f`
-(the same code as `044ec8c`: only documents differ); `dev/firmware` merged three times, last at
-`c74dc8f`, before the gate. Files: `server/src/style.css`, `server/src/html.rs`,
+(the same code as `044ec8c`: only documents differ); `dev/firmware` merged four times, last at
+`2aed58c`, before the gate. Files: `server/src/style.css`, `server/src/html.rs`,
 `server/src/graphs.rs`, `server/src/pictures.rs` (history and timeline), `core/src/screen.rs`,
 `core/src/node.rs`, `core/src/theme.rs`; in `server/src/skins/` only UI-7 and UI-8;
 `server/src/structure.rs` one row deleted, as its DONE asked.
@@ -47,10 +47,13 @@ moved to a popover, copies with the new selector are `motion2.js`, `states2.js`,
 | UI-15 | fixed | (with UX-14) | `d307b43` | The sheet is a popover: Escape closes it and focus goes back to its button. |
 | UI-20 | fixed | `html::tests::the_bar_floats_and_never_cuts_a_tool` | `1c50dd2` | The overflow was the phone bar's long mode badges; UX-5 made them one word. `ui20.js`: scrollX 0 on `/lifecycle` at 320, 390 and 200 % in all three layouts. |
 
-Two asks done beside the tickets: the health builder's "slow or lossy" lane (in UX-20), and the
+Three asks done beside the tickets: the health builder's "slow or lossy" lane (in UX-20); the
 machine builder's line on the simulated machine (`92c90b0`,
 `html::tests::the_simulated_machine_says_what_it_remembers`: `WHAT_IT_PRETENDS` as a muted line
-under the banners on every page of the simulated machine, never on a real one).
+under the banners on every page of the simulated machine, never on a real one); and the pages
+builder's words for a number's range and a list's line limit (`7e847f8`, b3-pages needs 1 and 2:
+`wick_core::field::number_words` and `LONGEST_LIST_LINE` in an option's "may be" and a field's
+note; `packages/router/tests/every_range_reads_plainly.rs` passes).
 
 ### UX-1: page heights and the form's top, before and after (`ux1.js`, folds shut)
 
@@ -184,8 +187,10 @@ is the health builder's row).
 
 `html.rs` was its known row (ARCH-10, 1,558 lines outside its tests); this lane had grown it to
 1,619. The CSS token writers moved to `core/src/theme.rs` (`Theme::css`, `Sizes::css`, `f64f1a6`),
-which took it under 1,500, so its row is deleted (DONE). No row was set. `cargo test -p wickd
-structure` passes.
+which took it under 1,500, so its row is deleted (DONE). The one-line `is_home` helper went where it
+is used (`92c90b0`), and `field` (known at 128 lines) stayed within it through the pages builder's
+change by building its notes and attributes in fewer lines (`7e847f8`, 124 now). No row was set.
+`cargo test -p wickd structure` passes.
 
 ## The gate
 
