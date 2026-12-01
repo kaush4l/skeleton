@@ -688,6 +688,24 @@ mod tests {
         assert!(propose(&adopted(), &[("check_internet", "on")]).plan().is_empty(), "nothing to rewrite, no password asked");
     }
 
+    /// K-37: with a login password saved, sending the field empty keeps it:
+    /// the form shows no change for it, and the rewritten profile hides it.
+    #[test]
+    fn an_empty_login_password_keeps_the_saved_one() {
+        let mut concept = adopted();
+        let saved = concept.settings().replace("\"password\": \"\"", "\"password\": \"kept-line-secret\"");
+        concept.load(&saved).unwrap_or_else(|why| panic!("{why}"));
+        let smaller = propose(&concept, &[("pppoe_password", ""), ("mtu", "1480")]);
+        assert!(smaller.is_ready(), "the saved password is used, none asked: {}", says(&smaller));
+        assert!(smaller.settings().contains("kept-line-secret"));
+        let mut kept = super::super::concept();
+        kept.load(smaller.settings()).unwrap_or_else(|why| panic!("{why}"));
+        let labels: Vec<String> = wick_core::screen::changed_fields(&concept.fields(), &kept.fields()).into_iter().map(|r| r.label).collect();
+        assert!(!labels.iter().any(|l| l == "Login password") && !labels.is_empty(), "{labels:?}");
+        let written = smaller.plan().steps[0].commands[0].shown();
+        assert!(written.contains("password=(hidden)") && !written.contains("kept-line-secret"), "{written}");
+    }
+
     #[test]
     fn logging_in_writes_the_whole_profile_owner_only_and_never_shows_the_password() {
         let secret = "s3cretZq;pa\\wqrd";
