@@ -549,7 +549,7 @@ pub fn changed_fields(before: &[Field], after: &[Field]) -> Vec<Changed> {
     let mut changed = Vec::new();
     for new in after {
         let Some(old) = before.iter().find(|f| f.key == new.key) else { continue };
-        if old.value == new.value || new.is_secret() {
+        if old.value == new.value || new.is_secret() || (new.empty_keeps && new.value.is_empty()) {
             continue;
         }
         let words = |field: &Field| match &field.kind {
@@ -1148,6 +1148,16 @@ mod tests {
         assert_eq!(changed[1].before, "lines taken out: a");
         assert_eq!(changed[1].after, "lines added: c");
         assert!(changed_fields(&[choice("36")], &[choice("36")]).is_empty());
+    }
+
+    /// K-37: a field whose help says "leave it empty to keep" what the
+    /// machine has is not shown as changed to "(empty)" when it is emptied:
+    /// nothing the person sees changes.
+    #[test]
+    fn an_emptied_field_that_keeps_what_is_there_is_no_change() {
+        let name = |value: &str| Field::new("hostname", "The router's name", "", "", FieldKind::Text { max_len: 63 }, value);
+        assert!(changed_fields(&[name("wick-board").empty_keeps()], &[name("").empty_keeps()]).is_empty());
+        assert_eq!(changed_fields(&[name("wick-board")], &[name("")])[0].after, "(empty)");
     }
 
     #[test]

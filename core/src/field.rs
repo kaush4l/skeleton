@@ -72,6 +72,10 @@ pub struct Field {
     /// an agent reads.
     #[serde(skip)]
     pub autofocus: bool,
+    /// Left empty, this field keeps what the machine has ("Leave it empty
+    /// to keep the name the router has"), so emptying it is no change a
+    /// person sees (K-37).
+    pub empty_keeps: bool,
     /// The page this form is on has a guide chapter with a heading for
     /// this field ("More in the guide" links to it).
     pub in_guide: bool,
@@ -198,6 +202,7 @@ impl Field {
             beside: None,
             asks_current: false,
             autofocus: false,
+            empty_keeps: false,
             in_guide: true,
             columns: Vec::new(),
         }
@@ -220,6 +225,13 @@ impl Field {
     /// The page opens with the focus in this field (at most one a page).
     pub fn autofocus(mut self) -> Field {
         self.autofocus = true;
+        self
+    }
+
+    /// Left empty, this field keeps what the machine has: emptying it is
+    /// not shown as a change.
+    pub fn empty_keeps(mut self) -> Field {
+        self.empty_keeps = true;
         self
     }
 
