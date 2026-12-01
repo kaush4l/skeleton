@@ -97,12 +97,13 @@ pub const ABOUT: wick_core::About = wick_core::About {
     guide: include_str!("../../../../../docs/manual/blocklist.md"),
     source: file!(),
     // The exemptions are a firewall table, which the kernel forgets at a
-    // restart. wickd's boot does not load it again yet (server/src/boot.rs
-    // keeps the blocklist out of what boot puts back; asked of the server
-    // in docs/judging/swarm-shield.md): after a restart the exempt devices
-    // get the lists again (the safe side) until the next Apply, and the
-    // page says the rules are not loaded.
-    wickd: wick_core::FromWickd::NOTHING,
+    // restart: wickd loads it again from its kept file before the network
+    // comes up (round-4 S-2). Only the table file is loaded; the requests
+    // (fetch_now, use_downloaded) are never stored, so boot repeats none.
+    wickd: wick_core::FromWickd {
+        at_restart: wick_core::AtRestart::FirewallTable { table_file: dnsmasq_hosts::EXEMPT_TABLE.file },
+        ..wick_core::FromWickd::NOTHING
+    },
 };
 
 pub const LARGEST_DOWNLOAD: Parameter = Parameter {
@@ -960,7 +961,7 @@ fn exempt_card(s: &Settings, seen: &Seen) -> Node<Action> {
         card.push(Node::muted(if seen.exemptions_running {
             "The rules that send them on are loaded (table inet wick_blocklist)."
         } else {
-            "The rules that send them on are not loaded: Apply loads them. After a restart they wait for the next Apply, so until then these devices get the lists like everyone else."
+            "The rules that send them on are not loaded: Apply loads them, and wickd loads them again after a restart. Until then these devices get the lists like everyone else."
         }));
     }
     card.push(Node::muted(match s.exempt_server_ipv6 {

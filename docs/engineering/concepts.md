@@ -531,7 +531,7 @@ chapter says what each option does in full.
 - **Expert term:** DNS sinkhole (dnsmasq hosts files answering 0.0.0.0 and ::), fetched lists, allowlist, per-device exemptions
 - **Issue it solves:** Names on a list get "no such place", so ads, trackers and dangerous sites don't load.
 - **Code:** `packages/router/src/jobs/blocklist/mod.rs`; **chapter:** [blocklist.md](../manual/blocklist.md)
-- **From wickd:** at restart: kept by the machine across a restart
+- **From wickd:** at restart: firewall table `/etc/wick/nftables/wick_blocklist.nft` loaded again at boot
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
