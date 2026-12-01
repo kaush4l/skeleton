@@ -54,7 +54,7 @@ pub mod link_counters;
 pub mod nft_counters;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use wick_core::{Answer, Answers, Look, Step};
 
@@ -270,6 +270,57 @@ impl Job for Usage {
     fn check_file(&self, s: &Settings) -> Vec<Problem> {
         s.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers usage measures now: bytes in and out through the uplinks,
+/// the devices counted and the most one used, and how full the kernel's
+/// conversation table is. Counters nobody could read are not known.
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let no_links = || Reading::Unknown("the link counters could not be read".into());
+    let uplinks: Vec<&LinkUse> = seen.links.iter().filter(|l| seen.uplinks_now.contains(&l.name)).collect();
+    let through_uplinks = |bytes: fn(&LinkUse) -> u64| {
+        if seen.links.is_empty() {
+            no_links()
+        } else if uplinks.is_empty() {
+            Reading::Unknown("no road to the internet was found, so no link is the uplink".into())
+        } else {
+            Reading::Bytes(uplinks.iter().map(|l| bytes(l)).sum())
+        }
+    };
+    let devices = if seen.counting {
+        Reading::Count(u64::try_from(seen.devices.len()).unwrap_or(u64::MAX))
+    } else {
+        Reading::State { words: "not counting: the per-device table is not loaded".into(), good: None }
+    };
+    let most = match seen.devices.iter().map(|d| d.sent.saturating_add(d.received)).max() {
+        Some(bytes) if seen.counting => Reading::Bytes(bytes),
+        _ => Reading::State { words: "no device counted".into(), good: None },
+    };
+    let no_table = || Reading::Unknown("the kernel's conversation table could not be read".into());
+    let (tracked, full) = match seen.tracked {
+        Some((now, limit)) if limit > 0 => {
+            (Reading::Count(now), Reading::PerMille(u16::try_from((now.saturating_mul(1000) / limit).min(1000)).unwrap_or(1000)))
+        }
+        Some((now, _)) => (Reading::Count(now), Reading::Unknown("the table's limit was not read".into())),
+        None => (no_table(), no_table()),
+    };
+    vec![
+        Metric::new(
+            "uplink_received",
+            "Received through the uplink",
+            "WAN rx bytes (since the link came up)",
+            through_uplinks(|l| l.received),
+        ),
+        Metric::new("uplink_sent", "Sent through the uplink", "WAN tx bytes (since the link came up)", through_uplinks(|l| l.sent)),
+        Metric::new("devices_counted", "Devices counted", "hosts in the per-device counter table", devices),
+        Metric::new("most_by_one_device", "Most used by one device", "largest per-host byte count (in and out)", most),
+        Metric::new("conversations", "Conversations now", "conntrack entries", tracked),
+        Metric::new("conversation_table_full", "How full the conversation table is", "conntrack entries over nf_conntrack_max", full),
+    ]
 }
 
 /// What both ways ask besides their own: the connection table's fill and
@@ -528,6 +579,21 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("uplink_received"), Some(Reading::Bytes(n)) if n > 0), "{:?}", on_board("uplink_received"));
+        assert!(matches!(on_board("uplink_sent"), Some(Reading::Bytes(n)) if n > 0));
+    }
+
+    #[test]
+    fn counters_nobody_could_read_are_not_known_never_zero() {
+        let metrics = metrics(&Seen::default());
+        for id in ["uplink_received", "uplink_sent", "conversations", "conversation_table_full"] {
+            assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
+        }
+    }
     use crate::programs::{fixture, ip};
 
     #[test]

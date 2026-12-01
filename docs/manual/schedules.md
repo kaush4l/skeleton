@@ -156,6 +156,12 @@ Monday, and the time) and runs the lines that are due.
 - The settings form, what the active way may read and change on the machine,
   and what was read just now.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these times as facts: the router's local day and time, and when each timetable line next starts and ends.
+
 ## Settings
 
 ### Timetable

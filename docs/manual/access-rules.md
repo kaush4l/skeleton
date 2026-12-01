@@ -115,6 +115,12 @@ tell whether a rule names your own device.
 - **What a rule cannot stop**: a new hardware address, mobile data, a
   device's own encrypted DNS, keywords inside pages.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: the router's offset from UTC that the time windows were written for, and the offset now (after a daylight-saving change).
+
 ## Settings
 
 ### Devices off the internet
@@ -226,4 +232,4 @@ the device you are using right now.
   https://openwrt.org/docs/guide-user/firewall/firewall_configuration
 - dnsmasq(8), 2.90, `--nftset` (the addresses answered for a domain go into
   a set; `4#` and `6#` choose the family): https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html
-- nft(8), sets with `flags timeout` and a default `timeout`.
+- nft(8), SETS: sets with `flags timeout` and a default `timeout`.

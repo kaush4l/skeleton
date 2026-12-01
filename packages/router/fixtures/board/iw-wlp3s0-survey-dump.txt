@@ -1,0 +1,495 @@
+Survey data from wlp3s0
+	frequency:			2412 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		8 ms
+Survey data from wlp3s0
+	frequency:			2417 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		6 ms
+Survey data from wlp3s0
+	frequency:			2422 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		4 ms
+Survey data from wlp3s0
+	frequency:			2427 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		5 ms
+Survey data from wlp3s0
+	frequency:			2432 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		5 ms
+Survey data from wlp3s0
+	frequency:			2437 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		9 ms
+Survey data from wlp3s0
+	frequency:			2442 MHz
+	noise:				-109 dBm
+	channel active time:		21 ms
+	channel busy time:		2 ms
+Survey data from wlp3s0
+	frequency:			2447 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		3 ms
+Survey data from wlp3s0
+	frequency:			2452 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		6 ms
+Survey data from wlp3s0
+	frequency:			2457 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		3 ms
+Survey data from wlp3s0
+	frequency:			2462 MHz
+	noise:				-109 dBm
+	channel active time:		50 ms
+	channel busy time:		16 ms
+Survey data from wlp3s0
+	frequency:			5180 MHz
+	noise:				-112 dBm
+	channel active time:		54 ms
+	channel busy time:		3 ms
+Survey data from wlp3s0
+	frequency:			5200 MHz
+	noise:				-112 dBm
+	channel active time:		50 ms
+	channel busy time:		2 ms
+Survey data from wlp3s0
+	frequency:			5220 MHz
+	noise:				-112 dBm
+	channel active time:		51 ms
+	channel busy time:		1 ms
+Survey data from wlp3s0
+	frequency:			5240 MHz
+	noise:				-112 dBm
+	channel active time:		50 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5260 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5280 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5300 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5320 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5500 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5520 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5540 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5560 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5580 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5600 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5620 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5640 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5660 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5680 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5700 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5720 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5745 MHz [in use]
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		4 ms
+Survey data from wlp3s0
+	frequency:			5765 MHz
+	noise:				-111 dBm
+	channel active time:		150 ms
+	channel busy time:		4 ms
+Survey data from wlp3s0
+	frequency:			5785 MHz
+	noise:				-111 dBm
+	channel active time:		15 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5805 MHz
+	noise:				-111 dBm
+	channel active time:		46 ms
+	channel busy time:		1 ms
+Survey data from wlp3s0
+	frequency:			5825 MHz
+	noise:				-110 dBm
+	channel active time:		47 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5845 MHz
+	noise:				-110 dBm
+	channel active time:		47 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5865 MHz
+	noise:				-110 dBm
+	channel active time:		46 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5885 MHz
+	noise:				-110 dBm
+	channel active time:		47 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5955 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5975 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5995 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		6 ms
+Survey data from wlp3s0
+	frequency:			6015 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6035 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6055 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6075 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6095 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6115 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6135 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6155 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6175 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6195 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6215 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6235 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6255 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6275 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6295 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6315 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6335 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6355 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6375 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6395 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6415 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6435 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6455 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6475 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6495 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6515 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6535 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6555 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6575 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6595 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6615 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6635 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6655 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6675 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6695 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6715 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6735 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6755 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6775 MHz
+	noise:				-110 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6795 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6815 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6835 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6855 MHz
+	noise:				-108 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6875 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6895 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6915 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6935 MHz
+	noise:				-108 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6955 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6975 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			6995 MHz
+	noise:				-108 dBm
+	channel active time:		30 ms
+	channel busy time:		3 ms
+Survey data from wlp3s0
+	frequency:			7015 MHz
+	noise:				-108 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			7035 MHz
+	noise:				-109 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			7055 MHz
+	noise:				-109 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			7075 MHz
+	noise:				-109 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			7095 MHz
+	noise:				-109 dBm
+	channel active time:		40 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			7115 MHz
+	noise:				-109 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms
+Survey data from wlp3s0
+	frequency:			5935 MHz
+	noise:				-110 dBm
+	channel active time:		30 ms
+	channel busy time:		0 ms

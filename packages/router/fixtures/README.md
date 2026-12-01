@@ -52,6 +52,8 @@ other recordings give it):
 | `iw-dev.txt` | `iw dev`: which radio serves which interface (`wlp3s0` is on phy0), recorded with `iw phy`; the access point on channel 149, as `hostapd-wlp3s0.conf` says |
 | `hostapd-v.txt` | `hostapd -v` (2>&1): hostapd 2.10; its copyright line, which names its author's e-mail address, is cut (the private-values test refuses e-mail addresses) |
 | `dnsmasq-version.txt` | `dnsmasq --version`: dnsmasq 2.90, built with IPv6, DHCP, DHCPv6, conntrack, ipset, nftset, DNSSEC, TFTP and IDN2 (recorded read-only on 2026-12-01; nothing private in it) |
+| `iw-wlp3s0-survey-dump.txt` | `iw dev wlp3s0 survey dump` (recorded read-only at about 10:10 UTC; nothing private in it): how busy each of 99 channels (2.4, 5 and 6 GHz) was when the access point's radio last listened there, with its noise floor; channel 149 (5745 MHz) is `[in use]`; no receive or transmit times |
+| `iw-a9000-survey-dump.txt` | `iw dev wlx020000000a90 survey dump`, the uplink's USB radio, recorded with the one above and cleaned with the script (its interface name holds its MAC): 98 channels, no noise, 0 ms everywhere but 6 GHz channel 1, where it reports being busy longer than it listened (a count wick does not use) |
 
 Not recorded (they need root on the board): the nftables ruleset and the DHCP lease
 file. Files for those, when present, are marked **synthetic** in their first lines.
@@ -100,6 +102,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `iw-wlp3s0-scan-dump.txt` | `iw dev wlp3s0 scan dump` after a survey (`iw dev wlp3s0 scan ap-force` needs root and makes the access point leave its channel, so it was not run on the board): six networks, among them the hotel's from `nmcli-wifi-list.txt`, one hidden (a name of zero bytes), one on 2.4 GHz and one on a radar channel |
 | `systemctl-list-timers.txt` | `systemctl list-units --all --type=timer --plain --no-legend` (schedules): a stock Ubuntu 24.04 timer list, parser test only (not answered by the simulated board, which keeps no unit state) |
 | `proc-net-nf-conntrack.txt` | `/proc/net/nf_conntrack` (usage, the connection list; root only): four entries in the kernel's own format (`ct_seq_show`), documentation addresses (RFC 5737, RFC 3849) and the board's home and uplink addresses; accounting (`packets=`, `bytes=`) on the first only |
+| `journalctl-dnsmasq-today.txt` | `journalctl -t dnsmasq --since today -o cat --no-pager -n <lines>` (blocklist, counting what it turned away): dnsmasq 2.90's `log-queries` lines for a few questions, two answered from the blocklist's hosts file, three from its wildcard names, one local name and one forwarded (documentation address, RFC 5737); counting is off on the board, so nothing was recorded |
 
 Recorded, not synthetic: `ip-link-stats.json` (`ip -j -s link`), `timedatectl.txt`
 (`timedatectl show`), `proc-uptime.txt`, `proc-loadavg.txt` and `proc-meminfo.txt`

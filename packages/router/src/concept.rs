@@ -51,9 +51,10 @@ use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use wick_core::screen::metrics_card;
 use wick_core::{
-    About, Action, Answer, Answers, Changes, Choice, Field, FieldKind, Job, Level, Look, Need, Node, Parameter, Plan, Problem, Proposal,
-    Status, Step, Thing, Way, WayAbout, WayStatus, LOOK_ROUNDS,
+    About, Action, Answer, Answers, Changes, Choice, Field, FieldKind, Job, Level, Look, Metric, Need, Node, Parameter, Plan, Problem,
+    Proposal, Reading, Status, Step, Thing, Way, WayAbout, WayStatus, LOOK_ROUNDS,
 };
 
 /// This file, for the lifecycle view.
@@ -102,6 +103,7 @@ impl Concept {
             standing: Standing::Unknown,
             settings: J::Settings::default(),
             seen: J::Seen::default(),
+            looked: false,
         };
         Building { holding }
     }
@@ -125,6 +127,23 @@ impl Concept {
     /// [`Concept::fields`], under "Advanced details".
     pub fn way_parameters(&self) -> &'static [Parameter] {
         self.held.way_parameters()
+    }
+
+    /// The numbers every way of this job is tuned by, way by way, in the
+    /// order the ways are listed (most ways: none). The active way's are
+    /// also in [`Concept::fields`]; the others' are used only once the job
+    /// moves to that way.
+    pub fn every_way_parameters(&self) -> Vec<(WayAbout, &'static [Parameter])> {
+        self.held.every_way_parameters()
+    }
+
+    /// The numbers this job measures now ([`Job::metrics`]), from its
+    /// latest look: the same look its page is drawn from, so reading them
+    /// never asks the machine again. Before the first look, or when no way
+    /// can run here, every number is [`Reading::Unknown`] with the reason,
+    /// never the zero an empty look would give (BD-05).
+    pub fn metrics(&self) -> Vec<Metric> {
+        self.held.metrics()
     }
 
     /// A plain sentence when something about the way needs the owner: the
@@ -151,7 +170,9 @@ impl Concept {
         self.held.look(answer)
     }
 
-    /// The facts part of the page, after the way's note, if there is one.
+    /// The facts part of the page, after the way's note, if there is one,
+    /// and the numbers the job measures ([`Concept::metrics`]), if it
+    /// measures any.
     pub fn page(&self) -> Node<Action> {
         self.held.page()
     }
@@ -207,6 +228,8 @@ trait Held: Send + Sync {
     fn about(&self) -> About;
     fn ways(&self) -> Vec<WayStatus>;
     fn way_parameters(&self) -> &'static [Parameter];
+    fn every_way_parameters(&self) -> Vec<(WayAbout, &'static [Parameter])>;
+    fn metrics(&self) -> Vec<Metric>;
     fn way_note(&self) -> Option<String>;
     fn probe(&mut self, has: &dyn Fn(&Thing) -> bool);
     fn look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers;
@@ -509,6 +532,9 @@ struct Holding<J: Job> {
     standing: Standing,
     settings: J::Settings,
     seen: J::Seen,
+    /// The active way has looked at the machine at least once, so `seen`
+    /// holds what it read, not the empty facts the concept started with.
+    looked: bool,
 }
 
 /// The settings file: which way does the job, the job's settings, and the
@@ -531,6 +557,12 @@ const NO_SWITCH: &str = "Moving this job to another way needs a handover plan (t
 
 /// The label of the way choice on the form (and its guide heading, `### Way`).
 const WAY_LABEL: &str = "Way";
+
+/// Why a job's numbers are not known when no way of doing it can run here.
+const NO_WAY_TO_MEASURE: &str = "no way of doing this job can run here";
+
+/// Why a job's numbers are not known before its first look.
+const NOT_LOOKED_YET: &str = "not read since wickd started; open this job's page to read it";
 
 // What follows names no job's types, so it is built once for every job.
 
@@ -767,6 +799,22 @@ impl<J: Job> Held for Holding<J> {
         self.active_way().map(|w| w.parameters()).unwrap_or_default()
     }
 
+    fn every_way_parameters(&self) -> Vec<(WayAbout, &'static [Parameter])> {
+        self.ways.iter().map(|w| (w.about(), w.parameters())).collect()
+    }
+
+    fn metrics(&self) -> Vec<Metric> {
+        let metrics = self.job.metrics(&self.settings, &self.seen);
+        let why = if !self.available(self.active) {
+            NO_WAY_TO_MEASURE
+        } else if !self.looked {
+            NOT_LOOKED_YET
+        } else {
+            return metrics;
+        };
+        metrics.into_iter().map(|m| Metric { reading: Reading::Unknown(why.to_string()), ..m }).collect()
+    }
+
     fn way_note(&self) -> Option<String> {
         let named = self.id_of(self.active);
         if let Standing::RunsElsewhere(running) = &self.standing {
@@ -808,6 +856,7 @@ impl<J: Job> Held for Holding<J> {
         let (mut answers, seen) = way.look(&self.settings, answer);
         let running = way.in_use(&seen);
         self.seen = seen;
+        self.looked = true;
         if self.standing == Standing::Unchecked {
             self.check_standing(running, answer, &mut answers);
         }
@@ -821,6 +870,10 @@ impl<J: Job> Held for Holding<J> {
             parts.push(Node::card(vec![Node::row(vec![Node::badge("way", Status::Warning), Node::body(note)])]));
         }
         parts.push(self.job.page(&self.settings, &self.seen));
+        let metrics = self.metrics();
+        if !metrics.is_empty() {
+            parts.push(metrics_card(metrics));
+        }
         let not_offered = self.not_offered_notes();
         if !not_offered.is_empty() {
             let mut card = vec![Node::heading("Ways not offered here")];
@@ -1052,6 +1105,10 @@ mod tests {
             } else {
                 Vec::new()
             }
+        }
+        fn metrics(&self, _: &Words, seen: &Heard) -> Vec<Metric> {
+            let words = if seen.running { "running" } else { "stopped" };
+            vec![Metric::new("greeter", "Greeter", "greeting daemon", Reading::State { words: words.into(), good: Some(seen.running) })]
         }
     }
 
@@ -1728,5 +1785,33 @@ mod tests {
         assert!(fresh.load(&text).is_ok());
         assert_eq!(fresh.way().map(|w| w.id), Some("second"));
         assert!(fresh.load(&text.replace("\"second\"", "\"third\"")).is_err_and(|e| e.contains("does not have")));
+    }
+    #[test]
+    fn metrics_come_from_the_latest_look_and_are_unknown_before_it() {
+        let mut c = concept();
+        let before = c.metrics();
+        assert_eq!(before.len(), 1, "the job's metric is listed before any look");
+        assert_eq!(before[0].reading, Reading::Unknown(NOT_LOOKED_YET.into()), "never the empty look's \"stopped\"");
+        c.look(&mut board("first"));
+        assert_eq!(c.metrics()[0].reading, Reading::State { words: "running".into(), good: Some(true) });
+        let page = c.page();
+        assert!(page.anchors().contains(&wick_core::screen::METRICS_ANCHOR), "the page has the metrics card");
+        assert!(page.labels().contains(&"Greeter"));
+    }
+
+    #[test]
+    fn a_job_no_way_can_do_here_measures_nothing_it_could_not_read() {
+        let mut c = concept();
+        c.probe(&|_| false);
+        c.look(&mut board("first"));
+        assert_eq!(c.metrics()[0].reading, Reading::Unknown(NO_WAY_TO_MEASURE.into()));
+    }
+
+    #[test]
+    fn every_ways_parameters_are_listed_way_by_way() {
+        let c = concept();
+        let listed: Vec<&str> = c.every_way_parameters().iter().map(|(way, _)| way.id).collect();
+        assert_eq!(listed, ["first", "second"]);
+        assert!(c.every_way_parameters().iter().all(|(_, p)| p.is_empty()), "the test ways have none");
     }
 }

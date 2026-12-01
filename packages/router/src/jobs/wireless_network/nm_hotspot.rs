@@ -33,7 +33,10 @@ use std::collections::BTreeMap;
 
 use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{interface, notice, radio_rules, Band, OnAir, Security, Seen, Settings, Ssid, WirelessNetwork, WIDTHS_MHZ};
+use super::{
+    air_looks, channel_check_step, check_alone, interface, notice, radio_rules, see_air, Band, OnAir, Security, Seen, Settings, Ssid,
+    WirelessNetwork, WIDTHS_MHZ,
+};
 use crate::programs::{iw, nmcli};
 
 /// What a NetworkManager hotspot cannot do (one WPA-Personal network per
@@ -82,6 +85,8 @@ pub const WAY: WayAbout = WayAbout {
         iw::READ_DEVICES,
         iw::READ_STATIONS,
         iw::READ_RADIOS,
+        iw::READ_SURVEY,
+        iw::READ_CHANNEL_LOAD,
         Allow::Program { program: "nmcli", args: &["-t", "-f", FIELDS, "connection", "show", "wick-ap-*"] },
     ],
     changes: &[
@@ -118,6 +123,7 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "nmcli", args: &["connection", "down", "wick-ap-*"] },
             "switches the Wi-Fi off: every Wi-Fi device drops until it is switched on again",
         ),
+        iw::READ_CHANNEL_LOAD_AGAIN,
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager", install: "apt install network-manager" },
@@ -168,7 +174,7 @@ impl Way<WirelessNetwork> for NmHotspot {
         let mut looks = vec![iw::devices(), iw::radios()];
         if let Some(interface) = interface(settings, seen) {
             looks.push(show(&interface));
-            looks.push(iw::stations(&interface));
+            looks.extend(air_looks(&interface));
         }
         looks
     }
@@ -187,6 +193,7 @@ impl Way<WirelessNetwork> for NmHotspot {
             width_mhz: r.width_mhz,
         });
         seen.devices = answers.text(&iw::stations(&interface)).map(|t| iw::parse_stations(t).len());
+        see_air(&mut seen, &interface, answers);
         let found = answers.text(&show(&interface)).map(|text| profile(&profile_name(&interface), &nmcli::parse_fields(text)));
         if found.is_none() {
             seen.notes.push(format!("There is no NetworkManager profile called {}.", profile_name(&interface)));
@@ -239,11 +246,16 @@ impl Way<WirelessNetwork> for NmHotspot {
                 .push(Problem::about("name", "With this way the network name cannot start with \"-\" (nmcli would read it as an option)."));
         }
         problems.extend(cannot_do(old, new));
+        problems.extend(check_alone(old, new));
         problems
     }
 
     fn plan(&self, old: &Settings, new: &Settings, _own: &(), seen: &Seen, profile: &Option<Profile>) -> Plan {
         let Some(current) = profile else { return Plan::empty() };
+        if new.channel_check {
+            // A request of its own (`check_alone`): nothing else changes.
+            return Plan::new(vec![channel_check_step(&new.interface)]);
+        }
         let name = profile_name(&new.interface);
         let up = Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]);
         let down = Command::program_with("nmcli", vec!["connection".into(), "down".into(), name.clone()]);

@@ -51,8 +51,16 @@
 //! is one (`Device supports AP scan.`).
 //!
 //! `iw dev <if> scan dump` lists the networks the radio heard in its last
-//! scan (the kernel keeps them a while); `iw dev <if> scan ap-force` makes
-//! an access point scan, leaving its channel for a moment. `iw dev <if> set
+//! scan (the kernel keeps them about 30 s: cfg80211 drops older results
+//! when they are listed, `IEEE80211_SCAN_RESULT_EXPIRE`), each with the
+//! channels it spans (its HT and VHT operation elements: the primary
+//! channel, the second channel of a 40 MHz pair, the centre of an 80 or
+//! 160 MHz block); `iw dev <if> scan ap-force` makes
+//! an access point scan, leaving its channel for a moment. `iw dev <if>
+//! survey dump` says how busy each channel was when the radio last listened
+//! there (noise, and the milliseconds it listened, found the air busy,
+//! received and sent: nl80211's channel survey); reading it disturbs
+//! nothing. `iw dev <if> set
 //! txpower limit <mBm>` caps how loud the radio sends (mBm: hundredths of a
 //! dBm; the radio's own legal limit per channel still applies), `auto`
 //! lifts the cap.
@@ -118,6 +126,29 @@ pub fn parse_link(text: &str) -> Option<Link> {
         }
     }
     Some(link)
+}
+
+/// The two link rates of a joined Wi-Fi client, in bit/s, from the
+/// `rx bitrate:` and `tx bitrate:` lines of `iw dev <if> link` ("270.0
+/// MBit/s VHT-MCS 7 ..."): the speeds the two radios agreed to receive and
+/// send at, not the traffic. `None` for a line that is not there.
+pub fn parse_link_rates(text: &str) -> (Option<u64>, Option<u64>) {
+    let rate = |key: &str| {
+        let line = text.lines().map(str::trim).find_map(|l| l.strip_prefix(key))?;
+        let mut words = line.split_whitespace();
+        let number = words.next()?;
+        let scale: u64 = match words.next()? {
+            "MBit/s" => 1_000_000,
+            "kBit/s" => 1_000,
+            "GBit/s" => 1_000_000_000,
+            _ => return None,
+        };
+        let (whole, tenths) = number.split_once('.').unwrap_or((number, "0"));
+        let whole: u64 = whole.parse().ok()?;
+        let tenth: u64 = tenths.chars().next().and_then(|c| c.to_digit(10)).map_or(0, u64::from);
+        Some(whole.saturating_mul(scale).saturating_add(tenth * scale / 10))
+    };
+    (rate("rx bitrate:"), rate("tx bitrate:"))
 }
 
 /// One Wi-Fi interface from `iw dev`.
@@ -521,27 +552,118 @@ pub struct Neighbour {
     pub bssid: String,
     /// Its name, cleaned for showing; `None` when it hides its name.
     pub ssid: Option<String>,
+    /// Its main (primary) 20 MHz channel's frequency.
     pub frequency_mhz: Option<u32>,
     pub signal_dbm: Option<i32>,
     /// How long ago it was last heard, in milliseconds.
     pub heard_ms_ago: Option<u64>,
+    /// How wide it sends (20, 40, 80 or 160 MHz) and the centre of that
+    /// block, from its HT and VHT operation elements; `None` when it
+    /// announced neither (then it is 20 MHz wide on its main channel).
+    pub block: Option<Bonded>,
+}
+
+/// The block of channels a network sends on: its width and the centre
+/// frequency of the whole block (for 20 MHz, its main channel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bonded {
+    pub width_mhz: u32,
+    pub centre_mhz: u32,
+}
+
+impl Neighbour {
+    /// The lowest and highest frequency it sends on, in MHz: its block, or
+    /// 20 MHz around its main channel. `None` without a frequency.
+    pub fn span_mhz(&self) -> Option<(u32, u32)> {
+        let primary = self.frequency_mhz?;
+        let Bonded { width_mhz, centre_mhz } = self.block.unwrap_or(Bonded { width_mhz: CHANNEL_MHZ, centre_mhz: primary });
+        Some((centre_mhz.checked_sub(width_mhz / 2)?, centre_mhz + width_mhz / 2))
+    }
+}
+
+/// One Wi-Fi channel is 20 MHz wide; wider blocks join two, four or eight.
+pub const CHANNEL_MHZ: u32 = 20;
+
+/// The centre frequency of a 20 MHz channel number, on the band of another
+/// frequency (`band_of`): 2.4 GHz channels 1 to 13 are 2407 + 5 x n MHz and
+/// 14 is 2484; 5 GHz channels are 5000 + 5 x n; 6 GHz channels 5950 + 5 x
+/// n, and 2 is 5935 (IEEE 802.11-2020, the channel numbering of the DSSS,
+/// OFDM and HE PHYs, and Annex E's operating classes). `None` for a number
+/// the band does not have.
+pub fn channel_frequency(channel: u32, band_of: u32) -> Option<u32> {
+    match band_of {
+        2400..=2500 => match channel {
+            1..=13 => Some(2407 + 5 * channel),
+            14 => Some(2484),
+            _ => None,
+        },
+        BAND_5_LOWEST_MHZ..BAND_6_LOWEST_MHZ => (1..=196).contains(&channel).then(|| 5000 + 5 * channel),
+        BAND_6_LOWEST_MHZ..=7125 => match channel {
+            2 => Some(5935),
+            1..=233 => Some(5950 + 5 * channel),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The most characters of a heard network name that are kept (an SSID is
 /// at most 32 bytes; `iw` writes bytes it cannot print as `\xNN`).
 const HEARD_NAME_MOST: usize = 64;
 
+/// Which part of a heard network's block the lines are in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// `HT operation:` (802.11n): the main channel, and where the second
+    /// channel of a 40 MHz pair is.
+    Ht,
+    /// `VHT operation:` (802.11ac): the width code and the centre channels.
+    Vht,
+    Other,
+}
+
+/// What a heard network's HT and VHT operation elements say, as read.
+#[derive(Clone, Copy, Default)]
+struct Operation {
+    /// The second channel of a 40 MHz pair: above (+1) or below (-1).
+    second: Option<i8>,
+    /// The VHT channel width code: 0 is 20 or 40 MHz (then HT says), 1 is
+    /// 80 MHz (160 when the second centre is one 80 MHz block away), 2 is
+    /// 160 MHz, 3 is 80+80 MHz.
+    vht_width: Option<u32>,
+    /// The VHT centre channels ("center freq segment 1" and "2").
+    centre: Option<u32>,
+    centre_two: Option<u32>,
+}
+
 /// Read `iw dev <if> scan dump`: one `BSS <mac>(on <if>)` block per network,
-/// with its `freq:`, `signal:`, `last seen:` and `SSID:` lines.
+/// with its `freq:`, `signal:`, `last seen:` and `SSID:` lines, and the
+/// `* secondary channel offset:` line of its `HT operation:` and the `*
+/// channel width:` and `* center freq segment` lines of its `VHT
+/// operation:` (iw's scan.c prints them so).
 pub fn parse_survey(text: &str) -> Vec<Neighbour> {
     let mut heard: Vec<Neighbour> = Vec::new();
+    let mut operation = Operation::default();
+    let mut part = Part::Other;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("BSS ") {
+            finish_block(heard.last_mut(), operation);
             let bssid: String = rest.chars().take_while(|c| c.is_ascii_hexdigit() || *c == ':').collect();
             heard.push(Neighbour { bssid: bssid.to_lowercase(), ..Neighbour::default() });
+            (operation, part) = (Operation::default(), Part::Other);
             continue;
         }
-        let (Some(network), Some((key, value))) = (heard.last_mut(), line.trim().split_once(':')) else { continue };
+        let trimmed = line.trim();
+        if let Some(item) = trimmed.strip_prefix("* ") {
+            read_operation(&mut operation, part, item);
+            continue;
+        }
+        part = match trimmed {
+            "HT operation:" => Part::Ht,
+            "VHT operation:" => Part::Vht,
+            _ => Part::Other,
+        };
+        let (Some(network), Some((key, value))) = (heard.last_mut(), trimmed.split_once(':')) else { continue };
         let value = value.trim();
         match key {
             "freq" => network.frequency_mhz = value.split('.').next().and_then(|f| f.parse().ok()),
@@ -551,7 +673,140 @@ pub fn parse_survey(text: &str) -> Vec<Neighbour> {
             _ => {}
         }
     }
+    finish_block(heard.last_mut(), operation);
     heard
+}
+
+/// One `* key: value` line inside an HT or VHT operation element.
+fn read_operation(operation: &mut Operation, part: Part, item: &str) {
+    let Some((key, value)) = item.split_once(':') else { return };
+    let value = value.trim();
+    match (part, key.trim()) {
+        (Part::Ht, "secondary channel offset") => {
+            operation.second = match value {
+                "above" => Some(1),
+                "below" => Some(-1),
+                _ => None,
+            }
+        }
+        (Part::Vht, "channel width") => operation.vht_width = first_number(value),
+        (Part::Vht, "center freq segment 1") => operation.centre = first_number(value).filter(|c| *c > 0),
+        (Part::Vht, "center freq segment 2") => operation.centre_two = first_number(value).filter(|c| *c > 0),
+        _ => {}
+    }
+}
+
+/// Work out a heard network's block from its main channel and what its
+/// operation elements said (IEEE 802.11-2020, the HT Operation and VHT
+/// Operation elements: a VHT width code of 1 with a second centre one 80
+/// MHz block away from the first is 160 MHz, centred on the second; 80+80
+/// is counted as the 80 MHz block that holds the main channel).
+fn finish_block(network: Option<&mut Neighbour>, operation: Operation) {
+    let Some(network) = network else { return };
+    let Some(primary) = network.frequency_mhz else { return };
+    let centre = |channel: Option<u32>| channel.and_then(|c| channel_frequency(c, primary));
+    let eighty = |at: Option<u32>| at.map(|centre_mhz| Bonded { width_mhz: 80, centre_mhz });
+    let five_ghz = (BAND_5_LOWEST_MHZ..BAND_6_LOWEST_MHZ).contains(&primary);
+    let vht = match (five_ghz, operation.vht_width) {
+        (true, Some(1)) => match (centre(operation.centre), centre(operation.centre_two)) {
+            (Some(one), Some(two)) if one.abs_diff(two) == 40 => Some(Bonded { width_mhz: 160, centre_mhz: two }),
+            (one, _) => eighty(one),
+        },
+        (true, Some(2)) => centre(operation.centre).map(|centre_mhz| Bonded { width_mhz: 160, centre_mhz }),
+        (true, Some(3)) => eighty(centre(operation.centre)),
+        _ => None,
+    };
+    let ht = operation.second.map(|side| Bonded { width_mhz: 40, centre_mhz: primary.saturating_add_signed(i32::from(side) * 10) });
+    network.block = vht.or(ht);
+}
+
+/// `iw dev <interface> survey dump`: how busy each channel was when the
+/// radio last listened there (nl80211's channel survey, `NL80211_CMD_GET_SURVEY`).
+/// Like `scan dump` it only reads what the kernel already counted: the
+/// radio does not leave its channel, nobody's Wi-Fi pauses.
+pub const READ_CHANNEL_LOAD: Allow = Allow::Program { program: "iw", args: &["dev", "*", "survey", "dump"] };
+
+pub fn channel_load(interface: &str) -> Look {
+    Look::command("iw", &["dev", interface, "survey", "dump"])
+}
+
+/// The same reading as a step of a plan, for a schedule that checks the
+/// channel ("is a better one there?"): a schedule can only run a plan with
+/// something in it. It reads and changes nothing, so it is low impact.
+pub const READ_CHANNEL_LOAD_AGAIN: Change = Change::low(
+    Allow::Program { program: "iw", args: &["dev", "*", "survey", "dump"] },
+    "reads again how busy each channel is; changes nothing and disturbs nobody",
+);
+
+/// `iw dev <interface> survey dump`, as a command.
+pub fn channel_load_now(interface: &str) -> Command {
+    Command::program_with("iw", vec!["dev".into(), interface.into(), "survey".into(), "dump".into()])
+}
+
+/// One channel's load, from `iw dev <if> survey dump`. Times are what the
+/// driver counted, in milliseconds: how long the radio listened on the
+/// channel (`channel active time`), how long of that the air was busy
+/// (`channel busy time`: someone sent, its own sending included), and how
+/// long it received and sent itself. A driver may leave any of them out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChannelLoad {
+    pub frequency_mhz: u32,
+    /// The channel the radio is on now (`[in use]`).
+    pub in_use: bool,
+    /// The noise floor, in dBm.
+    pub noise_dbm: Option<i32>,
+    pub active_ms: Option<u64>,
+    pub busy_ms: Option<u64>,
+    pub receive_ms: Option<u64>,
+    pub transmit_ms: Option<u64>,
+}
+
+impl ChannelLoad {
+    /// How much of the time the radio listened the air was busy with
+    /// others, in tenths of a percent: busy time less its own sending (when
+    /// the driver counts it), over the time it listened. `None` when it did
+    /// not listen there, or when the counts do not add up (busy longer
+    /// than listened: one board's USB radio reports that, so its numbers
+    /// mean something else and are not used).
+    pub fn busy_per_mille(&self) -> Option<u16> {
+        let active = self.active_ms.filter(|a| *a > 0)?;
+        let busy = self.busy_ms?;
+        if busy > active {
+            return None;
+        }
+        let others = busy.saturating_sub(self.transmit_ms.unwrap_or(0));
+        u16::try_from(others * 1000 / active).ok()
+    }
+}
+
+/// Read `iw dev <if> survey dump`: one `Survey data from <if>` block per
+/// channel, with its `frequency:` (and `[in use]`), `noise:` and `channel
+/// ... time:` lines.
+pub fn parse_channel_load(text: &str) -> Vec<ChannelLoad> {
+    let mut loads: Vec<ChannelLoad> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("Survey data from ") {
+            loads.push(ChannelLoad::default());
+            continue;
+        }
+        let (Some(load), Some((key, value))) = (loads.last_mut(), line.trim().split_once(':')) else { continue };
+        let value = value.trim();
+        let ms = || value.strip_suffix(" ms").and_then(|n| n.trim().parse().ok());
+        match key {
+            "frequency" => {
+                load.frequency_mhz = first_number(value).unwrap_or(0);
+                load.in_use = value.contains("[in use]");
+            }
+            "noise" => load.noise_dbm = value.strip_suffix(" dBm").and_then(|n| n.trim().parse().ok()),
+            "channel active time" => load.active_ms = ms(),
+            "channel busy time" => load.busy_ms = ms(),
+            "channel receive time" => load.receive_ms = ms(),
+            "channel transmit time" => load.transmit_ms = ms(),
+            _ => {}
+        }
+    }
+    loads.retain(|l| l.frequency_mhz > 0);
+    loads
 }
 
 /// A heard name, safe to show: control characters become spaces, it is cut
@@ -621,6 +876,9 @@ mod tests {
         };
         assert_eq!(link, Some(expected));
         assert_eq!(parse_link("Not connected.\n"), None);
+        assert_eq!(parse_link_rates(&fixture("iw-a9000-link.txt")), (Some(270_000_000), Some(108_000_000)));
+        assert_eq!(parse_link_rates("rx bitrate: 6.5 MBit/s\n"), (Some(6_500_000), None));
+        assert_eq!(parse_link_rates("Not connected.\n"), (None, None));
     }
 
     #[test]
@@ -682,10 +940,96 @@ mod tests {
             frequency_mhz: Some(5200),
             signal_dbm: Some(-63),
             heard_ms_ago: Some(410),
+            block: Some(Bonded { width_mhz: 40, centre_mhz: 5190 }),
         };
-        assert_eq!(heard[0], hotel);
+        assert_eq!(heard[0], hotel, "its HT operation says the second channel is below 40: the pair 36 and 40");
+        assert_eq!(hotel.span_mhz(), Some((5170, 5210)));
+        assert_eq!(heard[1].block, None, "Hotel-Staff announced no operation element: 20 MHz");
+        assert_eq!(heard[1].span_mhz(), Some((5190, 5210)));
         assert_eq!(heard[3].ssid, None, "a name of zero bytes is a hidden network");
         assert_eq!(parse_survey("BSS 02:00:00:00:00:01(on wlp3s0)\n\tSSID: bad\u{1b}[31mname\n")[0].ssid.as_deref(), Some("bad [31mname"));
+    }
+
+    /// As iw's scan.c prints the HT and VHT operation elements (synthetic:
+    /// the board's own scan dump was never recorded, see the fixtures README).
+    fn heard_with(primary: &str, operation: &str) -> Neighbour {
+        let text = format!("BSS 02:00:00:00:00:21(on wlp3s0)\n\tfreq: {primary}\n\tsignal: -55.00 dBm\n{operation}\tRSN:\t * Version: 1\n");
+        parse_survey(&text).into_iter().next().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_heard_networks_block_comes_from_its_ht_and_vht_operation() {
+        let ht = |offset: &str| {
+            format!(
+                "\tHT operation:\n\t\t * primary channel: 0\n\t\t * secondary channel offset: {offset}\n\t\t * STA channel width: any\n"
+            )
+        };
+        let vht = |width: &str, one: u32, two: u32| {
+            format!("\tVHT operation:\n\t\t * channel width: {width}\n\t\t * center freq segment 1: {one}\n\t\t * center freq segment 2: {two}\n\t\t * VHT basic MCS set: 0xfffc\n")
+        };
+        let block = |n: &Neighbour| n.block.map(|b| (b.width_mhz, b.centre_mhz));
+        let eighty = heard_with("5180.0", &(ht("above") + &vht("1 (80 MHz)", 42, 0)));
+        assert_eq!(block(&eighty), Some((80, 5210)), "36 to 48, centred on channel 42");
+        assert_eq!(eighty.span_mhz(), Some((5170, 5250)));
+        let one_sixty = heard_with("5500.0", &(ht("above") + &vht("1 (80 MHz)", 106, 114)));
+        assert_eq!(block(&one_sixty), Some((160, 5570)), "160 MHz the new way: the second centre is the whole block's");
+        let old_way = heard_with("5180.0", &vht("2 (160 MHz)", 50, 0));
+        assert_eq!(block(&old_way), Some((160, 5250)));
+        let split = heard_with("5745.0", &vht("3 (80+80 MHz)", 155, 42));
+        assert_eq!(block(&split), Some((80, 5775)), "80+80 counts as the 80 MHz block that holds its main channel");
+        let forty = heard_with("5200.0", &(ht("below") + &vht("0 (20 or 40 MHz)", 0, 0)));
+        assert_eq!(block(&forty), Some((40, 5190)), "VHT width 0 leaves it to HT: 36 and 40");
+        let two_four = heard_with("2412.0", &ht("above"));
+        assert_eq!(two_four.span_mhz(), Some((2402, 2442)), "channel 1 with its pair 5 above");
+        let plain = heard_with("2437.0", &ht("no secondary"));
+        assert_eq!(plain.block, None);
+        assert_eq!(heard_with("2437.0", &vht("1 (80 MHz)", 42, 0)).block, None, "a VHT element on 2.4 GHz is not a 5 GHz block");
+    }
+
+    #[test]
+    fn channel_numbers_become_frequencies_on_each_band() {
+        assert_eq!(channel_frequency(1, 2412), Some(2412));
+        assert_eq!(channel_frequency(14, 2412), Some(2484));
+        assert_eq!(channel_frequency(42, 5180), Some(5210));
+        assert_eq!(channel_frequency(165, 5180), Some(5825));
+        assert_eq!(channel_frequency(1, 5955), Some(5955), "6 GHz channel 1, not 2.4 GHz channel 1");
+        assert_eq!(channel_frequency(2, 5955), Some(5935));
+        assert_eq!(channel_frequency(36, 2412), None);
+    }
+
+    #[test]
+    fn the_board_counted_how_busy_each_of_99_channels_was() {
+        let loads = parse_channel_load(&fixture("iw-wlp3s0-survey-dump.txt"));
+        assert_eq!(loads.len(), 99, "2.4, 5 and 6 GHz, as the board printed them");
+        let in_use: Vec<&ChannelLoad> = loads.iter().filter(|l| l.in_use).collect();
+        let expected = ChannelLoad {
+            frequency_mhz: 5745,
+            in_use: true,
+            noise_dbm: Some(-111),
+            active_ms: Some(150),
+            busy_ms: Some(4),
+            receive_ms: None,
+            transmit_ms: None,
+        };
+        assert_eq!(in_use, [&expected], "channel 149, as iw dev says");
+        assert_eq!(expected.busy_per_mille(), Some(26), "4 of 150 ms: 2.6 %");
+        let eleven = loads.iter().find(|l| l.frequency_mhz == 2462).and_then(ChannelLoad::busy_per_mille);
+        assert_eq!(eleven, Some(320), "2.4 GHz channel 11: 16 of 50 ms");
+        assert!(loads.iter().all(|l| l.noise_dbm.is_some_and(|n| (-112..=-108).contains(&n))), "a quiet floor everywhere");
+    }
+
+    #[test]
+    fn a_count_that_does_not_add_up_is_not_used() {
+        let loads = parse_channel_load(&fixture("iw-a9000-survey-dump.txt"));
+        assert_eq!(loads.len(), 98);
+        assert!(loads.iter().all(|l| l.noise_dbm.is_none() && !l.in_use), "the USB radio reports no noise and no channel in use");
+        let odd = loads.iter().find(|l| l.frequency_mhz == 5955).copied().unwrap_or_default();
+        assert_eq!((odd.active_ms, odd.busy_ms, odd.transmit_ms), (Some(40_133_252), Some(1_619_198_288), Some(2012)));
+        assert_eq!(odd.busy_per_mille(), None, "busy for longer than it listened");
+        assert!(loads.iter().all(|l| l.busy_per_mille().is_none()), "it listened nowhere else (0 ms)");
+        let ours = ChannelLoad { active_ms: Some(1000), busy_ms: Some(600), transmit_ms: Some(400), ..ChannelLoad::default() };
+        assert_eq!(ours.busy_per_mille(), Some(200), "its own sending is not someone else's load");
+        assert_eq!(channel_load_now("wlp3s0").shown(), "iw dev wlp3s0 survey dump");
     }
 
     #[test]

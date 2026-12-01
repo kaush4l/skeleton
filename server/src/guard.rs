@@ -1057,7 +1057,10 @@ fn harden_for(tls: bool, headers: &mut HeaderMap) {
     let set = [
         ("content-security-policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"),
         ("x-content-type-options", "nosniff"),
-        ("referrer-policy", "no-referrer"),
+        // Not "no-referrer": under it a browser sends `Origin: null` even on a
+        // form post to this site, which the Origin check refuses (see the test
+        // the_referrer_policy_lets_our_own_forms_say_where_they_come_from).
+        ("referrer-policy", "same-origin"),
         ("x-frame-options", "DENY"),
         ("cache-control", "no-store"),
         ("cross-origin-opener-policy", "same-origin"),
@@ -1210,6 +1213,20 @@ mod tests {
         }
         let own = headers(&[("host", "127.0.0.1:8088"), ("origin", "http://127.0.0.1:8088")]);
         assert_eq!(status(decide(&g, &Method::POST, "/keep", "", &own, None)), 200);
+    }
+
+    /// Under `Referrer-Policy: no-referrer` a browser sends `Origin: null` on
+    /// a form post even to the page's own site (Fetch standard, "serializing
+    /// a request origin"; seen in Chromium: `Origin: null` with
+    /// `Sec-Fetch-Site: same-origin`), and the null origin is refused above,
+    /// so no form would work. `same-origin` still sends nothing to other
+    /// sites, and our own forms carry our own origin.
+    #[test]
+    fn the_referrer_policy_lets_our_own_forms_say_where_they_come_from() {
+        let mut headers = HeaderMap::new();
+        harden_for(false, &mut headers);
+        let policy = headers.get("referrer-policy").and_then(|v| v.to_str().ok());
+        assert_eq!(policy, Some("same-origin"));
     }
 
     #[test]

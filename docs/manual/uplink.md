@@ -248,13 +248,19 @@ put that back. Until a modem can be tested on the board, it stays out.
 - The settings form, what this way may read and change, what was read just
   now, and this guide.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: the Wi-Fi signal in dBm, how long the address is lent, and the largest packet in bytes.
+
 ## Settings
 
 ### How the uplink gets its address
 
 Automatic (DHCP) suits almost every provider and every hotel. Fixed is for a
-line where the provider gave you an address to type in. Expert note: IPv4
-method, `auto` or `manual`.
+line where the provider gave you an address to type in. Default: Automatic
+(DHCP). Expert note: IPv4 method, `auto` or `manual`.
 
 ### Fixed address
 
@@ -277,7 +283,7 @@ by spaces, like `9.9.9.9 1.1.1.1`. Expert note: DNS servers.
 
 ### Check the internet
 
-Off unless you turn it on. When on, each time this page is looked at, the
+Default: off. When on, each time this page is looked at, the
 router asks the check address once through the uplink, and says whether the
 internet works or a sign-in page is in the way. That address learns the
 router's public address, which is why it is your choice. Expert note:
@@ -293,14 +299,15 @@ needed and a plain path, nothing else. Expert note: probe URL.
 
 ### Longest the internet check waits
 
-How long the check waits for an answer, in seconds (1 to 15, 5 unless you
-change it). Expert note: parameter `check_seconds`, curl `--max-time`.
+How long the check waits for an answer before it says there is none. Unit:
+seconds. Default 5, range 1 to 15. Expert note: parameter `check_seconds`,
+curl `--max-time`.
 
 ### Longest the uplink may take to come up
 
 After a change, NetworkManager must have the uplink up (joined, with an
-address) within this many seconds (5 to 90, 15 unless you change it), or the
-change counts as failed and is undone at once. Keep it below wickd's own
+address) within this time, or the change counts as failed and is undone at
+once. Unit: seconds. Default 15, range 5 to 90. Keep it below wickd's own
 limit for one command, 20 s unless `wickd.json` says otherwise. Expert note:
 parameter `join_seconds`, `nmcli --wait`.
 
@@ -338,8 +345,10 @@ and `vlan.id`.
 Which way runs the uplink: a cable, a login on the cable (PPPoE), or
 someone else's Wi-Fi. Choosing another makes one handover plan (see "The
 ways"). Always high impact. In the DD-WRT layout this is the closest to
-"WAN Connection Type". Expert note: a handover plan between two ways of one
-job (architecture A67).
+"WAN Connection Type". Default: the way found running when wickd first
+started; on a machine where none runs yet, the first that can run here,
+`cable` (Cable, a NetworkManager Ethernet profile). Expert note: a handover
+plan between two ways of one job (architecture A67).
 
 ### Cable port of the line
 
@@ -370,8 +379,8 @@ and punctuation, without `\` and `;`), at most 32. Expert note: SSID.
 ### Its security
 
 Someone else's Wi-Fi only: WPA2 with a password (most networks), WPA3 with a
-password, or open (no password; usually a sign-in page follows). Expert
-note: `key-mgmt` `wpa-psk`, `sae` or none.
+password, or open (no password; usually a sign-in page follows). Default:
+WPA2 (password). Expert note: `key-mgmt` `wpa-psk`, `sae` or none.
 
 ### Its password
 
@@ -461,15 +470,22 @@ on the machine.
 
 ## Sources
 
-- RFC 2131, Dynamic Host Configuration Protocol: https://www.rfc-editor.org/rfc/rfc2131.html
-- RFC 3442, classless static route option: https://www.rfc-editor.org/rfc/rfc3442.html
-- RFC 8952, captive portal architecture: https://www.rfc-editor.org/rfc/rfc8952.html
-- RFC 8910, captive-portal identification in DHCP and RAs: https://www.rfc-editor.org/rfc/rfc8910.html
-- RFC 8908, captive portal API: https://www.rfc-editor.org/rfc/rfc8908.html
-- RFC 1918 (private addresses) and RFC 6598 (shared address space).
+- RFC 2131, Dynamic Host Configuration Protocol, section 3.1 (DISCOVER,
+  OFFER, REQUEST, ACK) and section 4.4.5 (T1, the renewal time, defaults to
+  half the lease): https://www.rfc-editor.org/rfc/rfc2131.html
+- RFC 3442, classless static route option, "Classless Route Option Format"
+  (option code 121): https://www.rfc-editor.org/rfc/rfc3442.html
+- RFC 8952, captive portal architecture, section 2 (the parts of a captive
+  portal): https://www.rfc-editor.org/rfc/rfc8952.html
+- RFC 8910, captive-portal identification in DHCP and RAs, section 2.1 (the
+  IPv4 DHCP option, code 114): https://www.rfc-editor.org/rfc/rfc8910.html
+- RFC 8908, captive portal API, section 5 (the API's JSON state
+  structure): https://www.rfc-editor.org/rfc/rfc8908.html
+- RFC 1918, section 3 (private addresses), and RFC 6598, section 4 (shared
+  address space for carrier-grade NAT) and section 7 (`100.64.0.0/10`).
 - RFC 2516, PPP over Ethernet, section 7 (MRU at most 1492):
-  https://www.rfc-editor.org/rfc/rfc2516.html; RFC 4638 (larger PPPoE
-  packets, not offered).
+  https://www.rfc-editor.org/rfc/rfc2516.html; RFC 4638, sections 3 and 4
+  (larger PPPoE packets with the PPP-Max-Payload tag, not offered).
 - RFC 8200, IPv6, section 5 (1280-byte least MTU):
   https://www.rfc-editor.org/rfc/rfc8200.html
 - RFC 7084, IPv6 CE router requirements, section 4.2 (W-1, WAA-3, WPD-1):
@@ -483,5 +499,8 @@ on the machine.
 - The Linux kernel's USB network drivers, `drivers/net/usb/` (`rndis_host`,
   `ipheth`, `cdc_ncm`).
 - CVE-2024-3661 (TunnelVision): https://nvd.nist.gov/vuln/detail/CVE-2024-3661
-- NetworkManager keyfile format: `man nm-settings-keyfile`; nmcli: `man nmcli`.
+- NetworkManager 1.46 keyfile format: `man nm-settings-keyfile`,
+  "Description" (profiles in `/etc/NetworkManager/system-connections/`,
+  ignored when anyone but root may read them) and "File Format"; nmcli:
+  `man nmcli`, `connection reload` and `--wait`.
 - The research notes behind this chapter: `docs/research/networking-sources.md`, section 4.

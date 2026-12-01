@@ -46,7 +46,7 @@ pub mod iproute2_rules;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::address_plan::Prefix;
 use crate::firewall::{RoadMark, ROAD_MARK_MASK, WICK_MARK_MASK};
@@ -387,6 +387,45 @@ impl Job for RoadRules {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers road rules measure now: the rules on the machine and the
+/// owner's, the road maps that hold roads, the roads the gatekeeper marks,
+/// and how strictly the kernel checks where packets come from. Each is not
+/// known when its source could not be read.
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let rules = if seen.rules_read { count(seen.rules.len()) } else { Reading::Unknown("the rule lists could not be read".into()) };
+    let maps = if seen.routes_read {
+        let mut tables: Vec<&str> = seen.tables_with_roads.iter().map(|(_, t)| t.as_str()).collect();
+        tables.sort_unstable();
+        tables.dedup();
+        count(tables.len())
+    } else {
+        Reading::Unknown("the roads could not be read".into())
+    };
+    let marked = match &seen.marked {
+        Some(marked) => count(marked.len()),
+        None => Reading::Unknown("the gatekeeper's running rules could not be read".into()),
+    };
+    let check = match seen.reverse_path_filter {
+        Some(0) => Reading::State { words: "off".into(), good: None },
+        Some(1) => Reading::State { words: "strict".into(), good: None },
+        Some(2) => Reading::State { words: "loose".into(), good: None },
+        Some(other) => Reading::State { words: other.to_string(), good: None },
+        None => Reading::Unknown("net.ipv4.conf.all.rp_filter could not be read".into()),
+    };
+    vec![
+        Metric::new("rules_on_machine", "Rules on the machine", "policy routing rules (ip rule, both families)", rules),
+        Metric::new("rules_owned", "Your rules", "road rules in this job's settings", count(s.rules.len())),
+        Metric::new("road_maps_with_roads", "Road maps with roads", "routing tables holding routes", maps),
+        Metric::new("roads_marked", "Roads the gatekeeper marks", "fwmark rules in table inet wick_gatekeeper", marked),
+        Metric::new("source_check", "Where-from check", "reverse path filter (rp_filter, all)", check),
+    ]
 }
 
 /// A kill switch by a device's IPv4 address leaks its IPv6 traffic while
@@ -622,6 +661,21 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("rules_on_machine"), Some(Reading::Count(n)) if n >= 3), "{:?}", on_board("rules_on_machine"));
+        assert_eq!(on_board("rules_owned"), Some(Reading::Count(0)));
+    }
+
+    #[test]
+    fn rules_nobody_could_read_are_not_known() {
+        let metrics = metrics(&Settings::default(), &Seen::default());
+        for id in ["rules_on_machine", "road_maps_with_roads", "roads_marked", "source_check"] {
+            assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
+        }
+    }
     use crate::programs::{fixture, ip};
 
     fn seen() -> Seen {

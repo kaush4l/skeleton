@@ -3,6 +3,7 @@
   "title": "Tabs (DD-WRT order)",
   "frame": "tabs",
   "follows": "DD-WRT",
+  "skin": "blue-tabs",
   "words": {
     "uplink.way": "WAN Connection Type (cable, PPPoE, wireless client)",
     "uplink.addressing": "Automatic Configuration - DHCP / Static IP",

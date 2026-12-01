@@ -372,7 +372,13 @@ fn static_files_are_cached_by_their_version_gzipped_and_pages_never_cached() {
     let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
     assert!(text.contains("cache-control: no-store"), "a page is never kept");
     assert!(text.contains(&format!("href=\"/style.css?v={version}\"")), "pages link the versioned stylesheet");
-    assert!(text.contains("how fast wickd answers"), "the system page shows wickd's own answer times");
+    let status = body_of(running.address, &get("/", "Connection: close\r\n"));
+    let status = String::from_utf8_lossy(&status).to_ascii_lowercase();
+    assert!(status.contains("how fast wickd answers"), "the status page shows wickd's own answer times");
+    assert!(
+        status.contains("section-picture-wickd-answers\"></span><figure class=\"history\"><svg"),
+        "drawn with the monitor's picture of a history"
+    );
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }

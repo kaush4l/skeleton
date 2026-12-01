@@ -94,6 +94,12 @@ the guest network itself and its Wi-Fi name come from other jobs.
 - **Not here**: a sign-in page for guests (not planned now), a speed limit
   for guests (traffic shaping, later).
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these as facts: the five parts a guest network takes, each there or missing.
+
 ## Settings
 
 ### Guest wall on
@@ -101,11 +107,13 @@ the guest network itself and its Wi-Fi name come from other jobs.
 On loads `table inet wick_guest`; off removes it. It may go on before the
 guest network exists. Off is refused while a guest Wi-Fi is in the guest
 bridge: switch the Guest Wi-Fi off on the Wireless network page first.
+Default: off.
 
 ### Guest network connection
 
-The name of the guest bridge: `br-guest` unless you name another. It must
-not be the uplink. Expert: the guest zone's interface.
+The name of the guest bridge, the one the Home network page makes for the
+network called `guest`. It must not be the uplink. Default: `br-guest`.
+Expert: the guest zone's interface.
 
 ### Guest addresses
 
@@ -115,7 +123,7 @@ gives guests 10.78.0.2 to 10.78.0.254. It must be a private address
 address, and it must not overlap any other network of the router (the home
 network, the hotel's network, Docker's). When the bridge already exists with
 another address, the page asks you to make them the same: the wall drops
-guests whose source is outside this range.
+guests whose source is outside this range. Default: `10.78.0.1/24`.
 
 ## Exactly what Apply does on the board
 
@@ -168,10 +176,16 @@ devices notice nothing.
 ## Sources
 
 - `docs/standard.md` A-06 (guest networks), from BSI TR-03148 section 3.1.2.
-- RFC 6890, special-purpose address registries:
+- RFC 6890, special-purpose address registries: section 2.2.2 (the IPv4
+  blocks: loopback, link-local, shared, reserved) and section 2.2.3 (the
+  IPv6 blocks: unique local, link-local):
   https://www.rfc-editor.org/rfc/rfc6890.html
-- RFC 2827 (BCP 38), ingress filtering:
+- RFC 2827 (BCP 38), ingress filtering: section 3 (only source addresses
+  from the network's own range may pass):
   https://www.rfc-editor.org/rfc/rfc2827.html
-- RFC 4890, ICMPv6 filtering: https://www.rfc-editor.org/rfc/rfc4890.html
-- OpenWrt guest Wi-Fi guide (a separate zone with DHCP and DNS input only):
+- RFC 4890, ICMPv6 filtering: section 4.4.1 (the messages to the router
+  itself that must not be dropped: errors, echo, neighbour discovery,
+  multicast listener reports): https://www.rfc-editor.org/rfc/rfc4890.html
+- OpenWrt guest Wi-Fi guide, its article "Guest Wi-Fi basics", step
+  "4. Firewall" (a separate zone with DHCP and DNS input only):
   https://openwrt.org/docs/guide-user/network/wifi/guestwifi/start

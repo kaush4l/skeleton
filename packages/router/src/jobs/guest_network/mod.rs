@@ -46,7 +46,7 @@ pub mod nftables;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Field, FieldKind, Job, Node, Problem, Status};
+use wick_core::{Action, Changes, Field, FieldKind, Job, Metric, Node, Problem, Reading, Status};
 
 use crate::address_plan::{self, Claim, Prefix};
 use crate::net::Cidr;
@@ -182,6 +182,9 @@ pub struct Seen {
     /// guest bridge.
     pub gatekeeper_knows: Option<bool>,
     pub running: bool,
+    /// The running firewall rules were read (they need root): without
+    /// them, whether the wall runs is not known.
+    pub ruleset_read: bool,
     pub drift: Option<String>,
     pub at_boot: bool,
     pub source: String,
@@ -288,6 +291,44 @@ impl Job for GuestNetwork {
         }
         problems
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers the guest network measures now: does its wall run (and is
+/// that what the owner asked), is its bridge there with room for how many
+/// guests, does it hand out addresses, and how many guest Wi-Fi networks
+/// it has. Without the running firewall rules, the wall is not known.
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let wall = if !seen.ruleset_read {
+        Reading::Unknown("the running firewall rules could not be read (it needs root)".into())
+    } else {
+        let words = match (seen.running, s.on) {
+            (true, _) => "up",
+            (false, true) => "down, but it should be up",
+            (false, false) => "off",
+        };
+        Reading::State { words: words.into(), good: Some(seen.running == s.on) }
+    };
+    let room = match seen.bridge_addresses.as_ref().and_then(|a| a.iter().find(|c| c.address.is_ipv4())) {
+        Some(cidr) if cidr.prefix <= 30 => Reading::Count((1u64 << (32 - u32::from(cidr.prefix))).saturating_sub(2)),
+        Some(_) => Reading::Count(0),
+        None => Reading::State { words: format!("no {} with an address", s.bridge()), good: if s.on { Some(false) } else { None } },
+    };
+    let pool = Reading::State { words: if seen.pool { "yes" } else { "no" }.into(), good: s.on.then_some(seen.pool) };
+    vec![
+        Metric::new("guest_wall", "The wall", "nftables table inet wick_guest", wall),
+        Metric::new("guest_room", "Room for guests", "usable IPv4 host addresses on the guest bridge", room),
+        Metric::new("guest_pool", "Hands out addresses", "DHCP on the guest bridge", pool),
+        Metric::new(
+            "guest_wifi",
+            "Guest Wi-Fi networks",
+            "access points in the guest bridge",
+            Reading::Count(u64::try_from(seen.access_points.len()).unwrap_or(u64::MAX)),
+        ),
+    ]
 }
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -396,6 +437,26 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert_eq!(on_board("guest_wall"), Some(Reading::State { words: "off".into(), good: Some(true) }));
+        assert_eq!(on_board("guest_wifi"), Some(Reading::Count(0)));
+    }
+
+    #[test]
+    fn a_wall_nobody_could_read_is_not_known() {
+        let on = Settings { on: true, ..Settings::default() };
+        let metrics = metrics(&on, &Seen::default());
+        assert!(matches!(&metrics[0].reading, Reading::Unknown(why) if why.contains("root")));
+        let read = Seen { ruleset_read: true, ..Seen::default() };
+        assert_eq!(metrics_of(&on, &read), Reading::State { words: "down, but it should be up".into(), good: Some(false) });
+    }
+
+    fn metrics_of(s: &Settings, seen: &Seen) -> Reading {
+        metrics(s, seen).remove(0).reading
+    }
 
     fn net(text: &str) -> Cidr {
         Cidr::parse(text).unwrap_or_else(|| panic!("{text}"))

@@ -26,8 +26,11 @@
 //! | `GET /old/{layout}` | every old menu item wick-router does not do, with the reason |
 //! | `GET /old/{layout}/{n}` | an old menu item: a page that held several jobs (each part in order), or why it is not planned |
 //! | `GET /guide`, `GET /guide/glossary` | how to read the guide, and the glossary |
+//! | `GET /guide/{job}` | one job's chapter of the manual on a page of its own (the concepts page links here) |
+//! | `GET /concepts` | every job with its ways, options and numbers (`concepts.rs`) |
 //! | `GET /lifecycle` | how a change happens, and which code does each stage |
 //! | `GET/POST /login`, `POST /logout`, `POST /prefs` | login, and the layout and theme picker |
+//! | `GET /skins/{name}.css` | a layout's skin, after `/style.css` (`look.rs`) |
 //! | `POST /admin/...` | the owner's password, tokens and logins (`account.rs`) |
 //!
 //! Three job pages get a card of facts only wickd knows, drawn by the job
@@ -66,7 +69,6 @@ use wick_core::screen::{
 use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
 use wick_router::layout::{self, Layout, Offers, Page, Shows};
-use wick_router::machine::bytes_from_kib;
 use wick_router::{journal, registry};
 
 use crate::guard::{clear_cookie, cookie, set_cookie, Guard, Login, Visitor, LOGIN_COOKIE, SESSION_COOKIE};
@@ -120,6 +122,7 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/logout", web::post().to(logout))
         .route("/prefs", web::post().to(prefs))
         .route("/style.css", web::get().to(style))
+        .route("/skins/{name}", web::get().to(crate::look::stylesheet))
         .route("/keep.js", web::get().to(script));
 }
 
@@ -201,7 +204,15 @@ pub async fn show(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, curren
 /// Draw on a blocking thread (the banners read the lifecycle), then answer.
 async fn render(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, here: Here, body: Node<Action>) -> HttpResponse {
     let (shared, asked, title) = (wick.clone(), Asked::of(req), title.to_string());
-    match blocking(move || draw(&shared, &asked, &title, &here, body)).await.flatten() {
+    // The monitor's pictures, and wickd's own answer times (`steady.rs`),
+    // go in once `draw` has let go of the lifecycle.
+    let drawn = blocking(move || {
+        draw(&shared, &asked, &title, &here, body).map(|drawn| Drawn {
+            html: crate::steady::with_pictures(&shared.steady, crate::monitor::with_pictures(&shared, drawn.html)),
+            ..drawn
+        })
+    });
+    match drawn.await.flatten() {
         Some(drawn) => {
             let mut response = HttpResponse::Ok();
             response.content_type("text/html; charset=utf-8");
@@ -270,6 +281,10 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         }
     }
     let (machine, mode) = (life.machine_name(), life.mode());
+    // A skinned frame shows the router at a glance (`look.rs`); only an
+    // owner sees it. Its ways are taken now, its reads made after the
+    // lifecycle is let go.
+    let glance_ways = (logged_in && crate::look::Skin::of(layout).is_some()).then(|| crate::look::glance_ways(&life));
     drop(life);
     let mut told_undo = None;
     if logged_in {
@@ -290,6 +305,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     let mut body = body;
     with_old_words(&mut body, layout);
     let path = asked.path.as_str();
+    let glance = glance_ways.map(|ways| crate::look::glance_with(&ways, wick.machine.as_ref()));
     let frame = Frame {
         layout,
         layouts,
@@ -302,6 +318,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         banners,
         countdown: flight.is_some() && logged_in,
         path,
+        glance,
     };
     Some(Drawn { html: html::page(title, &frame, &body), told_undo })
 }
@@ -467,6 +484,10 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let layout = chosen_layout(&wick, &req).cloned();
     let Some(layout) = layout else { return HttpResponse::InternalServerError().body("No layout is available.") };
     let body = blocking(move || {
+        // The monitor's cards first, from its own lock, before the lifecycle's;
+        // then how fast wickd itself answers (`steady.rs`, A147).
+        let mut monitor = crate::monitor::status_cards(&shared);
+        monitor.push(crate::steady::card(&shared.steady));
         let now = shared.now();
         let mut life = shared.life();
         let mut states = Vec::new();
@@ -483,6 +504,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let mut recent: Vec<String> = life.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
         let screen = overview_screen(states, &waiting_lines(&life, now), &every_page(&life, &layout), &recent);
+        let screen = crate::monitor::after_waiting(screen, monitor);
         match layout_mistakes(&shared, &mut life) {
             Some(card) => under_title(screen, card),
             None => screen,
@@ -683,8 +705,7 @@ fn suggested(mut body: Node<Action>, job: &str, key: &str, line: &str) -> Node<A
 /// owner reads it now, so a schedule note it shows is cleared (false when
 /// the card is drawn only to check a layout's links). `chain`: the journal
 /// chain's facts, checked before the lifecycle was taken
-/// ([`chain_facts_for`]). The System page's card also shows how fast wickd
-/// answers (`steady.rs`, A147).
+/// ([`chain_facts_for`]).
 fn wickds_own_card(
     wick: &Wick,
     life: &mut Lifecycle,
@@ -695,7 +716,7 @@ fn wickds_own_card(
 ) -> Option<Node<Action>> {
     match life.concept(job)?.about().wickd.card? {
         WickdCard::Logins => Some(account::cards(wick, session, &life.recent(JOURNAL_LINES_SEARCHED))),
-        WickdCard::JournalChain => Some(Node::column(vec![system::chain_card(chain), crate::steady::card(&wick.steady)])),
+        WickdCard::JournalChain => Some(system::chain_card(chain)),
         WickdCard::TimetableApprovals => {
             let recent: Vec<String> = life
                 .recent(JOURNAL_LINES_SEARCHED)
@@ -751,8 +772,7 @@ fn chain_facts_for<'a>(wick: &Wick, mut jobs: impl Iterator<Item = &'a str>) -> 
             return Some(facts.clone());
         }
     }
-    let limit = u64::try_from(bytes_from_kib(wick.parameter(&journal::JOURNAL_MOST))).unwrap_or(u64::MAX);
-    let facts = wick.journal.check(limit).map(|(found, files)| ChainFacts {
+    let facts = wick.journal.check().map(|(found, files)| ChainFacts {
         checked: found.checked,
         unchained: found.unchained,
         broken: found.broken,
@@ -1378,6 +1398,19 @@ fn built_now(pages: &[About], not_here: &[(String, String)]) -> String {
 
 async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
     let name = page.into_inner();
+    // A job's chapter on a page of its own (`/guide/<job>`), the same text
+    // as the end of its job's page, for the concepts page to link to.
+    if let Some(about) = wick.pages.iter().find(|a| a.id == name && !a.guide.is_empty()) {
+        let title = format!("{}: the guide", about.title);
+        let body = Node::column(vec![
+            Node::title(title.clone()),
+            Node::card(vec![
+                Node::row(vec![Node::muted(about.expert), Node::link(format!("Open the {} page", about.title), Action::open(about.id))]),
+                Node::Markdown { text: about.guide.to_string() },
+            ]),
+        ]);
+        return render(&wick, &req, &title, Here::Nowhere, body).await;
+    }
     let Some((_, text)) = GUIDE_PAGES.iter().find(|(n, _)| *n == name) else {
         return message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", "There is no such page in the guide.").await;
     };
@@ -1632,6 +1665,7 @@ mod tests {
                     banners: Vec::new(),
                     countdown: false,
                     path: "/",
+                    glance: None,
                 };
                 let mut drawn = html::page("x", &frame, &Node::column(Vec::new()));
                 if page.is_place() {
@@ -1868,6 +1902,7 @@ mod tests {
                     banners: vec![wick_core::screen::keep_banner(60, "Gatekeeper", "gatekeeper")],
                     countdown: false,
                     path: "/",
+                    glance: None,
                 };
                 let mut own = |life: &mut Lifecycle, job: &str| {
                     life.concept(job)?.about().wickd.card.map(|_| {

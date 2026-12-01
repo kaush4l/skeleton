@@ -54,7 +54,7 @@
 //! is being applied, without waiting for the change to finish.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -274,19 +274,39 @@ impl Journal {
         lines.into_iter().skip(skip).collect()
     }
 
-    /// Check the chain over every file kept, with the journal's own chain
-    /// function (docs/standard.md E-10): what was found and how many files
-    /// were read. `None` for a journal in memory or with no chain. Each file
-    /// is read up to `limit` bytes.
-    pub fn check(&self, limit: u64) -> Option<(Verified, usize)> {
+    /// Check the chain over every file kept, oldest first, with the
+    /// journal's own chain function (docs/standard.md E-10): what was found
+    /// and how many files were read. `None` for a journal in memory or with
+    /// no chain.
+    ///
+    /// Each file is read a line at a time, so a file of any size is checked
+    /// whole with little memory. A file that is there but cannot be read is a
+    /// break, never skipped: the lines after it cannot be shown to follow
+    /// (docs/judging/research-quality.md RQ-H1, where a file grown past its
+    /// size was skipped and the journal still said every line followed). A
+    /// file that is not there (put aside and removed meanwhile) is not read.
+    pub fn check(&self) -> Option<(Verified, usize)> {
         let chain = self.inner().chain.clone()?;
         let files = self.files();
         if files.is_empty() {
             return None;
         }
-        let texts: Vec<String> = files.iter().filter_map(|f| crate::files::read_own(f, limit).ok().flatten()).collect();
-        let lines: Vec<&str> = texts.iter().flat_map(|t| t.lines()).collect();
-        Some((verify(&lines, chain.as_ref()), texts.len()))
+        let mut walk = ChainWalk::new(chain.as_ref());
+        let mut read = 0;
+        for file in &files {
+            match walk_file(file, &mut walk) {
+                Ok(true) => read += 1,
+                Ok(false) => {}
+                Err(why) => {
+                    walk.stop(format!("{} could not be checked, so the lines after it cannot be shown to follow: {why}", file.display()));
+                    read += 1;
+                }
+            }
+            if walk.found.broken.is_some() {
+                break;
+            }
+        }
+        Some((walk.found, read))
     }
 }
 
@@ -348,32 +368,93 @@ pub struct Verified {
 /// later one must follow from the one before it. An unchained line after a
 /// chained one is a break too: someone wrote it without the hash.
 pub fn verify(lines: &[&str], chain: &dyn Fn(&str, &str) -> String) -> Verified {
-    let mut found = Verified { head: GENESIS.to_string(), ..Verified::default() };
-    let mut started = false;
-    for (index, line) in lines.iter().enumerate() {
-        let (text, hash) = split_hash(line);
-        match (hash, started) {
-            (None, false) => found.unchained += 1,
-            (None, true) => {
-                found.broken = Some((index + 1, "this line has no hash, but the lines before it do".into()));
-                return found;
-            }
-            (Some(hash), false) => {
-                started = true;
-                found.checked += 1;
-                found.head = hash.to_string();
-            }
-            (Some(hash), true) => {
-                if chain(&found.head, text) != hash {
-                    found.broken = Some((index + 1, "its hash does not follow from the line before it".into()));
-                    return found;
-                }
-                found.checked += 1;
-                found.head = hash.to_string();
-            }
+    let mut walk = ChainWalk::new(chain);
+    for line in lines {
+        if !walk.line(line) {
+            break;
         }
     }
-    found
+    walk.found
+}
+
+/// A walk along chained lines, oldest first, one line at a time: [`verify`]
+/// gives it lines in hand, [`Journal::check`] lines read from the files.
+struct ChainWalk<'a> {
+    chain: &'a dyn Fn(&str, &str) -> String,
+    found: Verified,
+    started: bool,
+    /// Lines walked so far (the next line's number is one more).
+    seen: usize,
+}
+
+impl<'a> ChainWalk<'a> {
+    fn new(chain: &'a dyn Fn(&str, &str) -> String) -> ChainWalk<'a> {
+        ChainWalk { chain, found: Verified { head: GENESIS.to_string(), ..Verified::default() }, started: false, seen: 0 }
+    }
+
+    /// Check one more line; `false` once the chain is broken.
+    fn line(&mut self, line: &str) -> bool {
+        self.seen += 1;
+        let (text, hash) = split_hash(line);
+        match (hash, self.started) {
+            (None, false) => self.found.unchained += 1,
+            (None, true) => {
+                self.found.broken = Some((self.seen, "this line has no hash, but the lines before it do".into()));
+                return false;
+            }
+            (Some(hash), false) => {
+                self.started = true;
+                self.found.checked += 1;
+                self.found.head = hash.to_string();
+            }
+            (Some(hash), true) => {
+                if (self.chain)(&self.found.head, text) != hash {
+                    self.found.broken = Some((self.seen, "its hash does not follow from the line before it".into()));
+                    return false;
+                }
+                self.found.checked += 1;
+                self.found.head = hash.to_string();
+            }
+        }
+        true
+    }
+
+    /// The chain cannot be followed past this point, and why.
+    fn stop(&mut self, why: String) {
+        self.found.broken = Some((self.seen + 1, why));
+    }
+}
+
+/// The most bytes one journal line can take: [`LONGEST_LINE`] characters of
+/// up to four bytes each. A longer line was not written by the journal.
+const MOST_LINE_BYTES: u64 = 4 * LONGEST_LINE as u64;
+
+/// Give every line of one file to the walk, a line at a time, without
+/// following a link someone else made. `Ok(false)`: the file is not there.
+fn walk_file(file: &Path, walk: &mut ChainWalk<'_>) -> Result<bool, String> {
+    let opened = match crate::no_links::open_without_links(file) {
+        Ok(opened) => opened,
+        Err(crate::no_links::Read::Answer(wick_core::Answer::NoSuchFile)) => return Ok(false),
+        Err(crate::no_links::Read::Answer(wick_core::Answer::Failed(why)) | crate::no_links::Read::NotAllowed(why)) => return Err(why),
+        Err(crate::no_links::Read::Answer(wick_core::Answer::Text(_))) => return Err("it could not be opened".into()),
+    };
+    let mut reader = BufReader::new(opened);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let got = (&mut reader).take(MOST_LINE_BYTES + 1).read_until(b'\n', &mut line).map_err(|e| format!("reading it failed: {e}"))?;
+        if got == 0 {
+            return Ok(true);
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        } else if u64::try_from(got).unwrap_or(u64::MAX) > MOST_LINE_BYTES {
+            return Err("it has a line longer than any line the journal writes".into());
+        }
+        if !walk.line(&String::from_utf8_lossy(&line)) {
+            return Ok(true);
+        }
+    }
 }
 
 /// `journal.log.<n>`.
@@ -629,6 +710,47 @@ mod tests {
         let size = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let total: u64 = fs::read_dir(&folder).map(|d| d.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0);
         assert!(total < 4 * 4096, "the flood itself filled nothing: {total} bytes");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_file_grown_past_its_size_is_still_checked_whole() {
+        // RQ-H1: rotation is refused while the oldest kept file is young, so
+        // change lines grow the current file past `most`. The check must read
+        // all of it, and find an edit anywhere in it.
+        let folder = std::env::temp_dir().join(format!("wick-journal-grown-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let journal = Journal::in_file(path.clone(), 2048, 1).keeping_files_for(30).with_clock(board_time).with_chain(chain_of(toy_chain));
+        for n in 0..200 {
+            assert!(journal.note(&format!("p-{n}"), "proposed a change to the wireless network").is_ok());
+        }
+        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        assert!(size > 4 * 2048, "the current file grew past its size: {size} bytes");
+        let Some((found, files)) = journal.check() else { panic!("a chained file journal is checked") };
+        assert_eq!((found.checked, found.broken.clone(), files), (200, None, 2));
+        assert_eq!(Some(found.head), journal.head(), "the head is the newest line's");
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        assert!(fs::write(&path, text.replacen("p-150 proposed", "p-150 PROPOSED", 1)).is_ok());
+        let Some((found, _)) = journal.check() else { panic!("checked again") };
+        assert!(found.broken.is_some(), "an edit deep in a grown file is found");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_a_break_not_a_skip() {
+        let folder = std::env::temp_dir().join(format!("wick-journal-unread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let journal = Journal::in_file(path.clone(), 1 << 20, 1).with_clock(board_time).with_chain(chain_of(toy_chain));
+        assert!(journal.note("p-1", "apply").is_ok());
+        let long = format!("{}\n", "x".repeat(usize::try_from(MOST_LINE_BYTES).unwrap_or(0) + 10));
+        let old = numbered(&path, 1);
+        assert!(fs::write(&old, long).is_ok());
+        let Some((found, files)) = journal.check() else { panic!("checked") };
+        let why = found.broken.map(|(_, why)| why).unwrap_or_default();
+        assert!(why.contains("could not be checked") && why.contains("longer than any line"), "{why}");
+        assert_eq!(files, 1, "it stops at the file it could not check");
         let _ = fs::remove_dir_all(&folder);
     }
 

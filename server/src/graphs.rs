@@ -194,7 +194,7 @@ fn read_counters(wick: &Wick) -> Result<Reading, String> {
 pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>) -> String {
     let refresh = pace.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
     let mut out = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{refresh}<title>Live speed · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>"
+        "<!doctype html><html lang=\"en\" data-layout=\"simple\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{refresh}<title>Live speed · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Live speed of each connection</h1>"
     );
     match pace {
         Some(seconds) => {
@@ -211,11 +211,13 @@ pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Opti
     if drawn.is_empty() {
         out.push_str("<p>The first points appear after the next reload.</p>");
     }
+    out.push_str("</section>");
+    // One card per connection, busiest first.
     for (name, points) in drawn {
         let (rx, tx) = points.last().copied().unwrap_or_default();
         let _ = write!(
             out,
-            "<h2>{}</h2><p>now {} received, {} sent; peak {}</p>{}",
+            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now {} received, {} sent; peak {}</p>{}</section>",
             escape(name),
             rate(rx),
             rate(tx),
@@ -223,14 +225,14 @@ pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Opti
             svg(name, points)
         );
     }
-    out.push_str("<p><a href=\"/c/usage\">Back to Usage</a></p></section></main></div></body></html>");
+    out.push_str("<p><a href=\"/c/usage\">Back to Usage</a></p></main></div></body></html>");
     out
 }
 
 /// The links that change the pace: each offered pace, and pause (or, when
 /// paused, read once more). The pace in use is marked as the current one.
 fn paces(pace: Option<i64>, out: &mut String) {
-    out.push_str("<nav aria-label=\"Reload pace\" class=\"row gap-sm\"><span class=\"muted\">Reload every:</span>");
+    out.push_str("<nav aria-label=\"Reload pace\" class=\"pace\"><span class=\"muted\">Reload every:</span>");
     for seconds in PACES.iter().filter(|s| RELOAD.allows(**s)) {
         let current = if pace == Some(*seconds) { " aria-current=\"true\"" } else { "" };
         let _ = write!(out, "<a href=\"/graphs?every={seconds}\"{current}>{seconds} s</a>");
@@ -242,23 +244,40 @@ fn paces(pace: Option<i64>, out: &mut String) {
     out.push_str("</nav>");
 }
 
-/// One connection's picture: two lines, scaled to the window's peak.
+/// One connection's picture: two lines, scaled to the window's peak, over
+/// faint lines at a quarter, half and three quarters of it; the received
+/// line has a soft fill under it. Every
+/// colour comes from `/style.css`, by class. The lines keep their width
+/// however wide the picture is drawn (`non-scaling-stroke`).
 fn svg(name: &str, points: &[(f64, f64)]) -> String {
     let top = peak(points).max(1.0);
     let step = WIDTH / (READINGS_KEPT.saturating_sub(1).max(1)) as f64;
+    let start = WIDTH - step * (points.len().saturating_sub(1)) as f64;
+    let xy = |i: usize, value: f64| (start + step * i as f64, HEIGHT - value / top * (HEIGHT - 4.0));
     let line = |pick: fn(&(f64, f64)) -> f64| -> String {
-        let start = WIDTH - step * (points.len().saturating_sub(1)) as f64;
         points
             .iter()
             .enumerate()
-            .map(|(i, p)| format!("{:.1},{:.1}", start + step * i as f64, HEIGHT - pick(p) / top * (HEIGHT - 4.0)))
+            .map(|(i, p)| {
+                let (x, y) = xy(i, pick(p));
+                format!("{x:.1},{y:.1}")
+            })
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let received = line(|p| p.0);
+    let area = format!("{start:.1},{HEIGHT:.1} {received} {WIDTH:.1},{HEIGHT:.1}");
+    let grid: String = [0.25, 0.5, 0.75]
+        .iter()
+        .map(|part| {
+            let y = HEIGHT * part;
+            format!("<line class=\"grid\" x1=\"0\" y1=\"{y:.1}\" x2=\"{WIDTH}\" y2=\"{y:.1}\" vector-effect=\"non-scaling-stroke\"/>")
+        })
+        .collect();
+    let id = format!("area-{}", name.chars().filter(char::is_ascii_alphanumeric).take(32).collect::<String>());
     format!(
-        "<svg class=\"graph\" role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\"/><polyline class=\"received\" fill=\"none\" stroke-width=\"2\" points=\"{}\"/><polyline class=\"sent\" fill=\"none\" stroke-width=\"2\" stroke-dasharray=\"6 3\" points=\"{}\"/></svg>",
+        "<svg class=\"graph\" role=\"img\" aria-label=\"{} speed over the last minutes\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><defs><linearGradient id=\"{id}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" class=\"area-top\"/><stop offset=\"1\" class=\"area-bottom\"/></linearGradient></defs><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\" vector-effect=\"non-scaling-stroke\"/>{grid}<polygon fill=\"url(#{id})\" points=\"{area}\"/><polyline class=\"received\" fill=\"none\" stroke-width=\"2\" vector-effect=\"non-scaling-stroke\" points=\"{received}\"/><polyline class=\"sent\" fill=\"none\" stroke-width=\"2\" stroke-dasharray=\"6 3\" vector-effect=\"non-scaling-stroke\" points=\"{}\"/></svg>",
         escape(name),
-        line(|p| p.0),
         line(|p| p.1)
     )
 }

@@ -1,0 +1,126 @@
+//! The auto check inside wickd: who starts it, where its reports are kept,
+//! and its journal line (architecture A148). The fixed list itself, the
+//! same for every caller, is `wick_router::monitoring` ([`monitoring::run`]).
+//!
+//! Who starts it:
+//!
+//! - the built-in monitor, when it sees a drop start (an outage, a
+//!   slowdown, a speed drop), at most once per "Auto check at most once
+//!   per" (`health.rs`);
+//! - the owner, with the button on the Status page (`POST
+//!   /admin/auto-check`, `monitor.rs`);
+//! - an agent, with the MCP tool `check` (read scope, `mcp.rs`);
+//! - `wickd check` on the command line (`main.rs`), for a script or a
+//!   timer: it prints and exits 0, 1 or 2, and writes no journal line (the
+//!   running wickd stays the journal's one writer).
+//!
+//! It changes nothing: every question is a look. Inside wickd, one run at a
+//! time; the newest [`REPORTS_KEPT`] reports stay in memory for the Status
+//! page, and each one's summary goes to the journal through the journal's
+//! one way in ([`crate::Wick::note`]). No lock is held while the machine
+//! answers: the machine is taken from the lifecycle, each job's numbers
+//! come from a look made outside it ([`crate::Wick::look_first`]), and the
+//! monitor's usual values are copied out of its own lock first.
+//!
+//! Expert terms: runbook, read-only diagnostics, bounded report ring.
+
+use std::collections::VecDeque;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use wick_core::metric::Reading;
+use wick_router::monitoring::{self, drops, Inputs, Itself, Report};
+
+use crate::Wick;
+
+/// How many reports wickd keeps in memory for the Status page (the journal
+/// keeps every one's summary).
+pub const REPORTS_KEPT: usize = 5;
+
+/// The newest reports, oldest first, and whether one is running now.
+#[derive(Debug, Default)]
+pub struct Reports {
+    kept: VecDeque<Report>,
+    running: bool,
+}
+
+impl Reports {
+    /// Mark one as running; `false` when one already runs (one at a time).
+    pub fn begin(&mut self) -> bool {
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    /// Keep a finished report (the oldest is forgotten beyond [`REPORTS_KEPT`]).
+    pub fn finish(&mut self, report: Option<Report>) {
+        self.running = false;
+        if let Some(report) = report {
+            if self.kept.len() >= REPORTS_KEPT {
+                self.kept.pop_front();
+            }
+            self.kept.push_back(report);
+        }
+    }
+
+    /// The reports kept, newest first.
+    pub fn newest_first(&self) -> impl Iterator<Item = &Report> {
+        self.kept.iter().rev()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+}
+
+/// Seconds since 1970, now.
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// wickd's own resident memory in kB, from `/proc/self/status` (Linux).
+/// This reads wickd's own process, not the machine: no declaration needed.
+pub fn own_memory_kb() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Run inside wickd: kept in memory and written to the journal. `None`
+/// when another run is going on (one at a time). Blocking: call it off the
+/// web server's thread.
+pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
+    if !wick.checks.lock().unwrap_or_else(|p| p.into_inner()).begin() {
+        return None;
+    }
+    let machine = wick.life().machine();
+    let numbers = |job: &str| {
+        wick.look_first(job);
+        wick.life().concept(job).map(|c| c.metrics()).unwrap_or_default()
+    };
+    let usual: Vec<(&str, &str, Reading)> = {
+        let monitor = wick.health.lock().unwrap_or_else(|p| p.into_inner());
+        drops::WATCHED.iter().filter_map(|w| monitor.usual(w.job, w.metric).map(|r| (w.job, w.metric, r))).collect()
+    };
+    let usual = |job: &str, id: &str| usual.iter().find(|(j, i, _)| *j == job && *i == id).map(|(_, _, r)| r.clone());
+    let itself = Itself::Inside { rss_kb: own_memory_kb(), up: wick.now() };
+    let inputs = Inputs { machine: machine.as_ref(), numbers: &numbers, usual: &usual, itself, unix: unix_now() };
+    let report = monitoring::report(&inputs, why);
+    wick.note(&report.journal_line());
+    wick.checks.lock().unwrap_or_else(|p| p.into_inner()).finish(Some(report.clone()));
+    Some(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_run_at_a_time_and_only_the_newest_reports_are_kept() {
+        let report = Report { at: "x".into(), why: "test".into(), findings: Vec::new(), took: std::time::Duration::ZERO };
+        let mut reports = Reports::default();
+        assert!(reports.begin() && !reports.begin(), "one run at a time");
+        for _ in 0..(REPORTS_KEPT + 2) {
+            reports.finish(Some(report.clone()));
+        }
+        assert_eq!(reports.newest_first().count(), REPORTS_KEPT);
+        assert!(!reports.is_running());
+    }
+}

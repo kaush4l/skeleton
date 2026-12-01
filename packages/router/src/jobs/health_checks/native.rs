@@ -133,6 +133,9 @@ impl Way<HealthChecks> for Native {
         for (parameter, value) in pairs {
             settings.tuning.set(parameter, i64::try_from(value).unwrap_or(i64::MAX));
         }
+        for parameter in &super::drops::MONITOR_PARAMETERS {
+            settings.tuning.set(parameter, armed.monitor.get(parameter));
+        }
         (settings, ())
     }
 

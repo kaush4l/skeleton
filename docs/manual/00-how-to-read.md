@@ -19,12 +19,16 @@ Every chapter follows the same order, so you always know where to look.
 3. **The ways**: the programs that can do the job, what each needs, what
    each reads and changes, and what each cannot do.
 4. **What this page shows**: every part of the page, explained.
-5. **Settings**: one heading for every setting on the page, with what it
-   does, its expert name, and (for numbers) its unit, default and range.
-6. **Exactly what Apply does on the board**: the commands that run, how they
+5. **What this job measures**: the numbers the job measures now (its
+   metrics), each with its unit and where it is read from. A job that
+   measures nothing yet says so, and names the numbers its page shows.
+6. **Settings**: one heading for every setting on the page (and on every
+   way's form, not only the way in use), with what it does, its expert name,
+   its default, and (for numbers) its unit and range.
+7. **Exactly what Apply does on the board**: the commands that run, how they
    are undone, and what you will notice.
-7. **Safety notes**: what can go wrong, and what protects you.
-8. **Sources**: the standards, manuals and source code behind the chapter's
+8. **Safety notes**: what can go wrong, and what protects you.
+9. **Sources**: the standards, manuals and source code behind the chapter's
    claims, with the section, so an expert can check each one.
 
 ## The words
@@ -47,6 +51,10 @@ Every chapter follows the same order, so you always know where to look.
   page prints under "What this page may read and change on the machine").
   So where a chapter says a read "needs root", the helper does it.
 - A **setting** is something you choose: a network name, a channel.
+- A **metric** is a number a job measures right now: how many devices
+  joined, how many bytes went out, how loud the radio next door is. Each has
+  a plain name, an expert term and a unit. A number the job could not read
+  says "not known" and why, never a zero.
 - A **parameter** is a number that tunes how a job behaves: how many devices
   may join at once, where a "strong" Wi-Fi signal starts. Parameters live
   under **Advanced details** on each page (the server's own are on "How a

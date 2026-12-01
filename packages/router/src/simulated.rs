@@ -48,6 +48,7 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["iw", "reg", "get"], include_str!("../fixtures/board/iw-reg.txt")),
     (&["iw", "phy"], include_str!("../fixtures/board/iw-phy.txt")),
     (&["iw", "dev", "wlp3s0", "scan", "dump"], include_str!("../fixtures/board/iw-wlp3s0-scan-dump.txt")),
+    (&["iw", "dev", "wlp3s0", "survey", "dump"], include_str!("../fixtures/board/iw-wlp3s0-survey-dump.txt")),
     (
         &["nmcli", "-t", "-f", "connection.interface-name,ipv4.method,ipv4.addresses", "connection", "show", "wick-lan"],
         include_str!("../fixtures/board/nmcli-wick-lan.txt"),
@@ -347,6 +348,27 @@ impl Machine for Simulated {
 /// data is still whole, so carry on with it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A job as wickd first meets it on the recorded board: its ways probed,
+/// the way that runs adopted (with the settings it runs with), then one
+/// look, as the job's page would make. For tests of what a job measures
+/// and shows from the board's own answers.
+#[cfg(test)]
+pub fn looked_at(mut concept: crate::concept::Concept) -> crate::concept::Concept {
+    let board = Simulated::new();
+    concept.probe(&|thing| board.has(thing));
+    concept.adopt(&mut |way, look| board.look(way, look));
+    concept.look(&mut |way, look| board.look(way, look));
+    concept
+}
+
+/// The numbers a job measures on the recorded board ([`looked_at`]), to
+/// ask by key: `let on_board = on_the_board(concept()); on_board("internet")`.
+#[cfg(test)]
+pub fn on_the_board(concept: crate::concept::Concept) -> impl Fn(&str) -> Option<wick_core::Reading> {
+    let metrics = looked_at(concept).metrics();
+    move |id| metrics.iter().find(|m| m.id == id).map(|m| m.reading.clone())
 }
 
 #[cfg(test)]

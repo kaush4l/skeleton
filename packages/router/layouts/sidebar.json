@@ -3,6 +3,7 @@
   "title": "Side menu (OpenWrt LuCI order)",
   "frame": "sidebar",
   "follows": "OpenWrt",
+  "skin": "dark-bar",
   "words": {
     "uplink.way": "Protocol (DHCP or static on the cable, PPPoE, client Wi-Fi)",
     "uplink.addressing": "Protocol: DHCP client / Static address",
@@ -395,6 +396,16 @@
         {
           "label": "Adblock",
           "job": "blocklist"
+        },
+        {
+          "label": "Adblock › Shield (what is on, what it costs)",
+          "job": "blocklist",
+          "section": "shield"
+        },
+        {
+          "label": "Adblock › Devices that skip it",
+          "job": "blocklist",
+          "section": "exempt"
         },
         {
           "label": "Adblock › Overview",
@@ -831,6 +842,16 @@
           "label": "Firewall › IP Sets",
           "job": "gatekeeper",
           "section": "ip-sets"
+        },
+        {
+          "label": "Firewall › Hardening presets",
+          "job": "gatekeeper",
+          "section": "presets"
+        },
+        {
+          "label": "Firewall › Known bad address lists (Spamhaus DROP)",
+          "job": "gatekeeper",
+          "section": "known-lists"
         },
         {
           "label": "Firewall › BCP38",

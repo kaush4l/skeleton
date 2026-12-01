@@ -73,6 +73,12 @@ plans them again from the settings you kept and applies that plan
 - "Read from", anything that could not be read, and a note that the road
   rules choose which table a packet uses.
 
+## What this job measures
+
+Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+
+Until then, its page shows these numbers as facts: each road's cost (metric), and how many roads a very large table left out.
+
 ## Settings
 
 ### Roads you added

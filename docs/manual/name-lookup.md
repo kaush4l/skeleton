@@ -212,6 +212,20 @@ where port 853 is blocked.
 - "Not here": DNS over HTTPS (designed above), other records, a query log.
 - The settings form, what this way may read and change, and what was read.
 
+## What this job measures
+
+Numbers (`Job::metrics`), all read by the same look as the page; one that
+could not be read is "not known" with the reason, never a zero.
+
+| Key | Plain name | Expert term | Unit | Read from |
+|---|---|---|---|---|
+| `forced_dns` | Devices kept from skipping the router | forced DNS (dstnat redirect of port 53) | a state: on (good), written but not loaded, off | the forced-DNS table in the running rules (root) and its file; not known when the rules cannot be read |
+| `encrypted_upstream` | Questions leave the router encrypted | DNS over TLS to the upstream resolvers | a state | `resolvectl status` |
+| `dnssec` | Answers checked for forgery | DNSSEC validation | a state | wick's drop-in; not known before wick wrote one |
+| `networks_answered` | Networks it answers | shared networks whose dnsmasq reads wick's files | count | the home profile and NetworkManager's list |
+| `servers_asked` | Name servers chosen | upstream resolvers set (0: the uplink's own) | count | the settings |
+| `local_names` | Local names | local A/AAAA records | count | the settings |
+
 ## Settings
 
 ### Name servers to ask
@@ -287,6 +301,8 @@ a wrong setting breaks every name at home. Expert note: DNSSEC validation
 (RFC 4033 to 4035) with the root's trust anchors 20326 and 38696; dnsmasq
 `dnssec` and `trust-anchor=`, or resolved `DNSSEC=yes`.
 
+Default: off.
+
 ### Send every name question to the router
 
 On: a device's name question (port 53) to any other server is answered by
@@ -306,6 +322,8 @@ forced DNS, an nftables `redirect to :53` (IPv4) in `table inet wick_names`,
 `prerouting` at priority `dstnat`, and `reject` for IPv6 port 53 in its
 `forward` chain.
 
+Default: off.
+
 ### Refuse encrypted DNS on port 853
 
 On: home devices' DNS over TLS (TCP 853) and DNS over QUIC (UDP 853) to any
@@ -314,6 +332,8 @@ DNS then answers. DNS over HTTPS uses port 443 like every web page and cannot
 be refused this way. Expert note: `reject` for TCP and UDP port 853 in the
 `forward` chain of `table inet wick_names`.
 
+Default: off.
+
 ### Way
 
 Which program does this job: NetworkManager's dnsmasq asking plain servers,
@@ -321,6 +341,8 @@ or systemd-resolved asking over TLS. Choosing the other makes one handover
 plan (see "The ways"): the old way's work comes off, the new way's goes on,
 and without Keep it all goes back. Always high impact. Expert note: a
 handover plan between two ways of one job (architecture O6).
+
+Default: `upstream` (NetworkManager's dnsmasq, plain DNS upstream), the way the board runs.
 
 ### Local domain
 

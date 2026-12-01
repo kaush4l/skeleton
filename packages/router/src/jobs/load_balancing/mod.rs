@@ -40,7 +40,7 @@ pub mod roads_back;
 pub mod route_metric;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning, Verdict};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning, Verdict};
 
 use crate::net::IfName;
 use crate::programs::curl::{self, Internet, ProbeUrl};
@@ -381,6 +381,56 @@ impl Job for LoadBalancing {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(seen)
+    }
+}
+
+/// The numbers load balancing measures now: the possible uplinks, how many
+/// are connected, how many have a road out, and which road the internet
+/// traffic takes (one uplink, or shared over several). A list that could
+/// not be read makes its numbers not known (BD-05).
+fn metrics(seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let devices = |n: usize| {
+        if seen.devices_read {
+            count(n)
+        } else {
+            Reading::Unknown("NetworkManager's device list could not be read".into())
+        }
+    };
+    let no_routes = || Reading::Unknown("the roads could not be read".into());
+    let with_road: Vec<&UplinkNow> = seen.uplinks.iter().filter(|u| u.gateway.is_some()).collect();
+    let in_use = match (&seen.shared, seen.routes_read) {
+        (_, false) => no_routes(),
+        (Some(shared), true) => Reading::State { words: format!("shared over {}", shared.hops.len()), good: Some(true) },
+        (None, true) => match with_road.iter().min_by_key(|u| u.metric.unwrap_or(u32::MAX)) {
+            Some(uplink) => Reading::State { words: uplink.interface.clone(), good: Some(true) },
+            None => Reading::State { words: "none".into(), good: Some(false) },
+        },
+    };
+    vec![
+        Metric::new(
+            "possible_uplinks",
+            "Possible uplinks",
+            "WAN-capable interfaces (cable ports, Wi-Fi clients)",
+            devices(seen.uplinks.len()),
+        ),
+        Metric::new(
+            "uplinks_connected",
+            "Uplinks connected",
+            "WAN interfaces NetworkManager calls connected",
+            devices(seen.uplinks.iter().filter(|u| u.state == "connected").count()),
+        ),
+        Metric::new(
+            "uplinks_with_road",
+            "Uplinks with a road out",
+            "interfaces with a default route",
+            if seen.routes_read { count(with_road.len()) } else { no_routes() },
+        ),
+        Metric::new("road_in_use", "Road in use", "lowest-cost default route, or the multipath route", in_use),
+    ]
 }
 
 /// The routing table of the uplink at this place in the list (its road
@@ -553,6 +603,19 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("possible_uplinks"), Some(Reading::Count(n)) if n >= 1));
+        assert_eq!(on_board("uplinks_with_road"), Some(Reading::Count(1)));
+        assert!(matches!(on_board("road_in_use"), Some(Reading::State { good: Some(true), .. })));
+    }
+
+    #[test]
+    fn lists_nobody_could_read_are_not_known() {
+        assert!(metrics(&Seen::default()).iter().all(|m| matches!(m.reading, Reading::Unknown(_))));
+    }
 
     fn seen() -> Seen {
         let uplink = |interface: &str, kind: &str, gateway: Option<&str>| UplinkNow {

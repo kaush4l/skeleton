@@ -54,7 +54,7 @@
 pub mod nftables;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::clock::{week_spans, DaySpan, Days, TimeOfDay, UtcOffset, MINUTES_PER_DAY};
 use crate::firewall::Label;
@@ -374,6 +374,50 @@ impl Job for AccessRules {
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
     }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
+    }
+}
+
+/// The numbers access rules measure now: does the rules table run as the
+/// rules ask, how many rules and kept sites there are, how many devices
+/// were heard from, how many talk to an admin door now, and whether the
+/// clock the times depend on was set from a time server. What could not
+/// be read is not known (BD-05).
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let count = |n: usize| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX));
+    let wanted = !s.rules.is_empty() || !s.sites.is_empty();
+    let table = match seen.ruleset {
+        None => Reading::Unknown("the running firewall rules could not be read (it needs root)".into()),
+        Some(_) => Reading::State {
+            words: match (seen.running, wanted) {
+                (true, _) => "running",
+                (false, true) => "not running, but rules are set",
+                (false, false) => "not needed: no rules",
+            }
+            .into(),
+            good: Some(seen.running || !wanted),
+        },
+    };
+    let heard =
+        if seen.neighbours_read { count(seen.online.len()) } else { Reading::Unknown("the neighbour table could not be read".into()) };
+    let admins = if seen.sockets_read { count(seen.admins.len()) } else { Reading::Unknown("the socket list could not be read".into()) };
+    let clock = match &seen.clock {
+        Some(clock) => Reading::State {
+            words: if clock.synchronized { "set from a time server" } else { "not set from a time server" }.into(),
+            good: Some(clock.synchronized),
+        },
+        None => Reading::Unknown("timedatectl could not be read".into()),
+    };
+    vec![
+        Metric::new("rules_table", "Rules table", "nftables table inet wick_access", table),
+        Metric::new("access_rules", "Rules", "per-device access schedules", count(s.rules.len())),
+        Metric::new("sites_kept", "Sites kept from a device", "per-device domain blocks", count(s.sites.len())),
+        Metric::new("devices_heard", "Devices heard from", "neighbour entries (ip neigh)", heard),
+        Metric::new("at_an_admin_door", "Devices at an admin door now", "established sockets to admin ports", admins),
+        Metric::new("clock_for_rules", "The clock the times use", "system clock synchronised (NTP)", clock),
+    ]
 }
 
 /// `bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00`, or `console 02:00:00:00:00:0f always`.
@@ -532,6 +576,22 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_numbers_come_from_the_recorded_board() {
+        let on_board = crate::simulated::on_the_board(concept());
+        assert!(matches!(on_board("devices_heard"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("devices_heard"));
+        assert_eq!(on_board("access_rules"), Some(Reading::Count(0)));
+        assert!(matches!(on_board("clock_for_rules"), Some(Reading::State { .. })));
+    }
+
+    #[test]
+    fn what_nobody_could_read_is_not_known() {
+        let metrics = metrics(&Settings::default(), &Seen::default());
+        for id in ["rules_table", "devices_heard", "at_an_admin_door", "clock_for_rules"] {
+            assert!(metrics.iter().any(|m| m.id == id && matches!(m.reading, Reading::Unknown(_))), "{id}");
+        }
+    }
 
     fn rule(line: &str) -> Rule {
         parse_rule(line).unwrap_or_else(|e| panic!("{line}: {e}"))

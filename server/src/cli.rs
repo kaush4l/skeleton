@@ -12,6 +12,9 @@
 //! wickd helper [--socket PATH] [--group NAME] [--state DIR] [--set KEY=VALUE]...
 //!                                     the root helper: runs what the ways declared,
 //!                                     for wickd, over a Unix socket (helper.rs)
+//! wickd check [--settings DIR] [--machine linux|simulated] [--helper SOCKET]
+//!                                     run the auto check once: read-only tests,
+//!                                     exit 0 fine, 1 a problem, 2 could not run
 //! wickd wake MAC BROADCAST            send one Wake-on-LAN packet (a plan's step)
 //! wickd usage-snapshot MONTHS         add the link counters to their history
 //!                                     (a plan's step, usually a timetable line's)
@@ -49,6 +52,9 @@ pub enum Command {
     /// Put back what the owner kept, once at boot, then exit (`boot.rs`):
     /// one stage, as its unit file says, or both when run by hand.
     ApplyKept(Serve, Stage),
+    /// Run the auto check once and print what it found (`auto_check.rs`);
+    /// always in observe mode: it only looks.
+    Check(Serve),
     /// Serve as the root helper (`helper.rs`).
     Helper(crate::helper::Options),
     /// Erase wick's own stores, after the owner types the word
@@ -144,6 +150,15 @@ wickd: router software you can read.
       Defaults: /etc/wick and the state folder wickd.json names, else
       /var/lib/wick.
 
+  wickd check [--settings DIR] [--machine linux|simulated] [--helper SOCKET]
+      Run the auto check once: the road out and the next router, names, the
+      internet, the uplink's signal and link rate, addresses handed out, the
+      Wi-Fi, and wickd itself. One line per check, a word first (fine, look,
+      problem, unknown). It only reads and changes nothing. Exit status: 0
+      nothing wrong found, 1 a problem found, 2 the check could not run. For
+      a script or a timer; the running wickd's monitor also starts it when
+      it sees a drop, and writes what it found in the journal.
+
   wickd wake MAC BROADCAST
       Send one Wake-on-LAN packet for the device MAC to the home network's
       broadcast address BROADCAST, UDP port 9. The Devices page's plan runs
@@ -162,7 +177,7 @@ wickd: router software you can read.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut words = args.iter().peekable();
     let sub = match words.peek().map(|w| w.as_str()) {
-        Some("password") | Some("token") | Some("apply-kept") => words.next().cloned(),
+        Some("password") | Some("token") | Some("apply-kept") | Some("check") => words.next().cloned(),
         Some("helper") => {
             words.next();
             return helper(words.cloned().collect());
@@ -183,7 +198,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         match word.as_str() {
             "--settings" => serve.settings = Some(PathBuf::from(value("--settings")?)),
             "--listen" if sub.is_none() => serve.listen.push(value("--listen")?),
-            "--machine" if sub.is_none() || sub.as_deref() == Some("apply-kept") => {
+            "--machine" if sub.is_none() || matches!(sub.as_deref(), Some("apply-kept" | "check")) => {
                 serve.machine = match value("--machine")?.as_str() {
                     "linux" => MachineKind::Linux,
                     "simulated" => MachineKind::Simulated,
@@ -197,7 +212,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 }
                 serve.mode = Some(mode);
             }
-            "--helper" if sub.is_none() || sub.as_deref() == Some("apply-kept") => serve.helper = Some(PathBuf::from(value("--helper")?)),
+            "--helper" if sub.is_none() || matches!(sub.as_deref(), Some("apply-kept" | "check")) => {
+                serve.helper = Some(PathBuf::from(value("--helper")?))
+            }
             "--stage" if sub.as_deref() == Some("apply-kept") => {
                 let word = value("--stage")?;
                 stage = Stage::from_word(&word).ok_or_else(|| format!("--stage is before-network or after-network, not \"{word}\"."))?;
@@ -220,6 +237,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("password") => Command::Password { settings: serve.settings },
         Some("token") => Command::Token { settings: serve.settings, scope, name },
         Some("apply-kept") => Command::ApplyKept(serve, stage),
+        Some("check") => Command::Check(Serve { mode: Some("observe".into()), ..serve }),
         _ => Command::Serve(serve),
     })
 }
@@ -347,6 +365,17 @@ mod tests {
         assert_eq!(parse(&words("usage-snapshot 12")), Ok(Command::UsageSnapshot { months: 12 }));
         assert!(parse(&words("usage-snapshot 0")).is_err());
         assert!(parse(&words("usage-snapshot 12 13")).is_err());
+    }
+
+    #[test]
+    fn check_takes_the_settings_machine_and_helper_and_only_looks() {
+        let parsed = parse(&words("check --settings /etc/wick --machine simulated --helper /run/wick/helper.sock"));
+        let Ok(Command::Check(check)) = parsed else { panic!("{parsed:?}") };
+        assert_eq!((check.machine, check.mode.as_deref()), (MachineKind::Simulated, Some("observe")));
+        assert_eq!(check.settings, Some(PathBuf::from("/etc/wick")));
+        assert!(parse(&words("check --mode apply")).is_err(), "the auto check never changes anything");
+        assert!(parse(&words("check --listen 127.0.0.1:1")).is_err(), "it serves nothing");
+        assert!(parse(&words("check --dev")).is_err());
     }
 
     #[test]

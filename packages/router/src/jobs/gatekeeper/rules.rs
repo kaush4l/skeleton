@@ -36,8 +36,9 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Node, Problem, Status};
+use wick_core::{Action, ColumnName, Node, Problem, Status};
 
+use super::known::{KnownChoice, KnownList, KNOWN};
 use super::{zone_members, FeedSeen, Seen, Settings, Zone, MOST_LIST_ADDRESSES};
 use crate::firewall::{Label, Ports, Protocol, RoadMark, ROAD_MARK_MASK};
 use crate::net::{Cidr, DomainName, IfName};
@@ -525,12 +526,14 @@ impl From<Feed> for String {
 }
 
 /// A download as read: its networks, or why it was refused. Strict: every
-/// line is a comment (`#`), empty, or one address or network with no host
-/// bits; one other line refuses the whole list, never a guess.
+/// line is a comment (`#`, or `;` as Spamhaus writes them), empty, or one
+/// address or network with no host bits (a comment may follow it:
+/// `1.10.16.0/20 ; SBL256894`); one other line refuses the whole list,
+/// never a guess.
 pub fn read_download(text: &str) -> Result<Vec<Cidr>, String> {
     let mut list: Vec<Cidr> = Vec::new();
     for (number, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or_default().trim();
+        let line = line.split(['#', ';']).next().unwrap_or_default().trim();
         if line.is_empty() {
             continue;
         }
@@ -557,7 +560,7 @@ pub fn set_name(list: &Label, ipv6: bool) -> String {
 /// each downloaded one that was read and checked (others hold nothing).
 pub fn lists(s: &Settings, seen: &Seen) -> Vec<(Label, Vec<Cidr>)> {
     let typed = s.address_lists.iter().map(|l| (l.name.clone(), l.addresses.iter().map(|a| a.0).collect()));
-    let downloaded = s.feeds.iter().map(|f| match seen.feed(&f.name) {
+    let downloaded = s.all_feeds().into_iter().map(|f| match seen.feed(&f.name) {
         FeedSeen::Read(list) => (f.name.clone(), list),
         _ => (f.name.clone(), Vec::new()),
     });
@@ -575,7 +578,17 @@ fn overlap(a: &Cidr, b: &Cidr) -> bool {
 /// networks or someone talking to it now (that would shut them out).
 pub fn check_lists(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let mut problems = Vec::new();
-    let names: Vec<&Label> = s.address_lists.iter().map(|l| &l.name).chain(s.feeds.iter().map(|f| &f.name)).collect();
+    let feeds = s.all_feeds();
+    let known: Vec<Label> = KNOWN.iter().filter_map(KnownList::label).collect();
+    for name in s.address_lists.iter().map(|l| &l.name).chain(s.feeds.iter().map(|f| &f.name)) {
+        if known.iter().any(|k| set_name(k, false) == set_name(name, false)) {
+            problems.push(Problem::about(
+                "address_lists",
+                format!("{name} is the name of a known list (its switch is below); give your list another name."),
+            ));
+        }
+    }
+    let names: Vec<&Label> = s.address_lists.iter().map(|l| &l.name).chain(feeds.iter().map(|f| &f.name)).collect();
     for (index, name) in names.iter().enumerate() {
         if names[..index].iter().any(|other| set_name(other, false) == set_name(name, false)) {
             problems.push(Problem::about(
@@ -623,7 +636,7 @@ pub fn check_lists(s: &Settings, seen: &Seen) -> Vec<Problem> {
     }
     // A refused or unreadable download stops planning, unless this plan
     // downloads it again (otherwise the owner could never fix it).
-    for feed in s.feeds.iter().filter(|_| !s.fetch_lists) {
+    for feed in feeds.iter().filter(|_| !s.fetch_lists) {
         match seen.feed(&feed.name) {
             FeedSeen::Refused(why) => problems.push(Problem::about(
                 "feeds",
@@ -636,8 +649,24 @@ pub fn check_lists(s: &Settings, seen: &Seen) -> Vec<Problem> {
             FeedSeen::Missing | FeedSeen::Read(_) => {}
         }
     }
-    if s.fetch_lists && s.feeds.is_empty() {
+    if s.fetch_lists && feeds.is_empty() {
         problems.push(Problem::about("fetch_lists", "No downloaded list is named, so there is nothing to download."));
+    }
+    // A known list's keeper asks that it is not fetched too often; the
+    // router never is the one that gets the home's address blocked.
+    for list in s.known_on().into_iter().filter(|_| s.fetch_lists) {
+        let Some(label) = list.label() else { continue };
+        if let Some(age) = seen.feed_age(&label).filter(|age| *age < list.hours_apart * 3600) {
+            problems.push(Problem::about(
+                list.key,
+                format!(
+                    "{} was downloaded {} ago; its keeper asks for at least {} hour(s) between downloads (and at most one a day). The copy in use stays.",
+                    list.title,
+                    crate::programs::stat::age_words(age),
+                    list.hours_apart
+                ),
+            ));
+        }
     }
     let all = lists(s, seen);
     let count: usize = all.iter().map(|(_, l)| l.len()).sum();
@@ -649,7 +678,8 @@ pub fn check_lists(s: &Settings, seen: &Seen) -> Vec<Problem> {
         ));
     }
     let protected = protected(seen);
-    for (name, list) in all.iter().filter(|(n, _)| s.blocked_lists.contains(n)) {
+    let turned_away = s.turned_away_lists();
+    for (name, list) in all.iter().filter(|(n, _)| turned_away.contains(n)) {
         if let Some((range, what)) = list.iter().find_map(|r| protected.iter().find(|(p, _)| overlap(r, p)).map(|(p, w)| (p, w))) {
             problems.push(Problem::about("blocked_lists", format!("{name} holds {range}, {what}; turning it away could cut the router off or shut someone out. Take it out of the list first.")));
         }
@@ -695,11 +725,45 @@ pub fn lists_card(s: &Settings, seen: &Seen) -> Node<Action> {
         };
         card.push(Node::row(vec![Node::body(format!("{}, from {}", feed.name, feed.url.host())), Node::badge(badge, status)]));
     }
-    let blocked: Vec<&str> = s.blocked_lists.iter().map(Label::as_str).collect();
+    let blocked: Vec<String> = s.turned_away_lists().iter().map(Label::to_string).collect();
     card.push(Node::body(format!(
         "Turned away through the uplink, both ways: {}.",
         if blocked.is_empty() { "none".to_string() } else { blocked.join(", ") }
     )));
+    card.push(Node::anchor("known-lists"));
+    card.push(Node::heading("Known address lists"));
+    let rows = KNOWN
+        .iter()
+        .map(|list| {
+            let on = s.known_lists.contains(&KnownChoice::of(list));
+            let now = match (on, list.label().map(|l| (seen.feed(&l), seen.feed_age(&l)))) {
+                (false, _) => "-".to_string(),
+                (true, Some((FeedSeen::Read(networks), age))) => {
+                    let age = age.map(|a| format!(", fetched {} ago", crate::programs::stat::age_words(a))).unwrap_or_default();
+                    format!("{} networks{age}", networks.len())
+                }
+                (true, Some((FeedSeen::Missing, _)) | None) => "not downloaded yet: Apply downloads it".to_string(),
+                (true, Some((FeedSeen::Refused(why), _))) => format!("refused: {why}"),
+                (true, Some((FeedSeen::Unreadable(why), _))) => format!("not known: {why}"),
+            };
+            vec![
+                Node::body(list.title),
+                if on { Node::badge("on", Status::Ok) } else { Node::muted("off") },
+                Node::body(now),
+                Node::muted(format!("about {} networks, {} KiB", list.typical_entries, list.typical_kib)),
+                Node::muted(format!("{}. Kept by {}.", list.licence, list.maintainer)),
+            ]
+        })
+        .collect();
+    let columns = vec![
+        ColumnName::new("list", "IP reputation feed"),
+        ColumnName::new("on", "enabled"),
+        ColumnName::new("now", "set elements"),
+        ColumnName::new("usual size", "typical entries (2026-12-01)"),
+        ColumnName::new("licence", "terms, maintainer"),
+    ];
+    card.push(Node::Table { columns, rows });
+    card.push(Node::muted("A known list is one switch below: downloaded over HTTPS like your own lists, checked line by line, kept as the last good copy, and turned away through the uplink both ways. Refresh it with \"Download the address lists again now\" (a schedule may do it once a day)."));
     card.push(Node::muted("A downloaded list is only as good as its source: the router never makes one up, and a country's list says where an address was handed out, not who uses it. Every line is checked before use; a list that changes is used only from the next Apply."));
     Node::card(card)
 }

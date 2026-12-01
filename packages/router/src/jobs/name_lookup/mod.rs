@@ -68,7 +68,7 @@ pub mod upstream;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::net::{DomainName, HostName};
 use crate::programs::dnsmasq;
@@ -157,6 +157,54 @@ pub const HOSTS_FILE: &str = dnsmasq::NAME_LOOKUP_HOSTS;
 pub const DROP_IN: &str = dnsmasq::NAME_LOOKUP_DROP_IN;
 /// Where the drop-in is checked (`dnsmasq --test`) before it goes live.
 pub const CHECK_COPY: &str = "/var/lib/wick-name-lookup/check.conf";
+
+/// The numbers name lookup measures, for its page, the concepts list and
+/// MCP: whether forced DNS keeps devices from skipping the router (the
+/// shield's other half), whether questions leave encrypted and answers are
+/// checked, and how many networks, servers and local names it serves. A
+/// value it could not read is not known, with why, never a zero.
+pub fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let state = |words: &str, good: Option<bool>| Reading::State { words: words.to_string(), good };
+    let wanted = seen.written.as_ref().is_some_and(|w| w.forced_dns);
+    let forced = match (wanted, seen.forced_running, seen.rules_read) {
+        (_, _, false) => Reading::Unknown("the running firewall rules could not be read (they need root)".into()),
+        (true, true, true) => state("on: devices that ask another server are answered by the router", Some(true)),
+        (true, false, true) => state("written but not loaded", Some(false)),
+        (false, true, true) => state("loaded, though the settings say off", Some(false)),
+        (false, false, true) => state("off: a device may ask any name server and skip the blocklist", None),
+    };
+    let networks = match &seen.answers_on {
+        Some(_) => Reading::Count(1 + seen.other_networks.len() as u64),
+        None => Reading::Unknown("where the home network's name server answers could not be read".into()),
+    };
+    vec![
+        Metric::new("forced_dns", "Devices kept from skipping the router", "forced DNS (dstnat redirect of port 53)", forced),
+        Metric::new(
+            "encrypted_upstream",
+            "Questions leave the router encrypted",
+            "DNS over TLS to the upstream resolvers",
+            if seen.encrypted { state("yes", Some(true)) } else { state("no: readable on the way", None) },
+        ),
+        Metric::new(
+            "dnssec",
+            "Answers checked for forgery",
+            "DNSSEC validation",
+            match seen.written.as_ref().map(|w| w.dnssec) {
+                Some(true) => state("on", Some(true)),
+                Some(false) => state("off", None),
+                None => Reading::Unknown("wick has written no name lookup file yet".into()),
+            },
+        ),
+        Metric::new("networks_answered", "Networks it answers", "shared networks whose dnsmasq reads wick's files", networks),
+        Metric::new(
+            "servers_asked",
+            "Name servers chosen",
+            "upstream resolvers set (0: the uplink's own)",
+            Reading::Count(s.servers.len() as u64),
+        ),
+        Metric::new("local_names", "Local names", "local A/AAAA records", Reading::Count(s.local_names.len() as u64)),
+    ]
+}
 
 /// The longest line of the servers list: an IPv6 address and a name.
 const SERVER_LINE_MOST: usize = 45 + 1 + crate::net::NAME_MOST;
@@ -286,6 +334,9 @@ pub struct Seen {
     pub admin_names: Vec<String>,
     /// The forced-DNS table is loaded now.
     pub forced_running: bool,
+    /// The running firewall rules could be read (they need root): only then
+    /// does "not loaded" mean anything (round-2 board, BD-05).
+    pub rules_read: bool,
     /// The forced-DNS table runs differently from its file, in a sentence.
     pub forced_drift: Option<String>,
     /// The bridges of the other networks NetworkManager shares (the
@@ -434,6 +485,10 @@ impl Job for NameLookup {
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
+    }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
     }
 }
 
@@ -775,6 +830,8 @@ fn checks_card(s: &Settings) -> Node<Action> {
         Node::anchor("forced-dns"),
         Node::heading("Every question to the router (forced DNS)"),
         Node::body(forced),
+        Node::muted("Forced DNS is half of the shield: it keeps devices from skipping the blocklist. The Blocklist page's Shield card shows both halves, and the gatekeeper's preset \"Devices ask only the router for names\" refuses what forced DNS cannot turn around."),
+        Node::link("Blocklist: the Shield", Action::open("blocklist")),
     ])
 }
 
@@ -927,5 +984,25 @@ mod tests {
         let text = hosts_text(&settings("", "printer 10.77.0.50\nnas fd00::5"));
         assert!(text.ends_with("10.77.0.50 printer.home.arpa printer\nfd00::5 nas.home.arpa nas\n"), "{text}");
         assert_eq!(read_hosts(&text).len(), 2);
+    }
+
+    #[test]
+    fn the_metrics_say_forced_dns_is_not_known_without_the_rules_and_never_off_by_guess() {
+        let unread = metrics(&Settings::default(), &Seen::default());
+        let forced = unread.iter().find(|m| m.id == "forced_dns").map(|m| m.reading.clone());
+        assert!(matches!(&forced, Some(Reading::Unknown(why)) if why.contains("root")), "{forced:?}");
+        let off = Seen {
+            rules_read: true,
+            answers_on: Some("10.77.0.1 on br-wick".into()),
+            other_networks: vec!["br-guest".into()],
+            ..Seen::default()
+        };
+        let all = metrics(&Settings::default(), &off);
+        let forced = all.iter().find(|m| m.id == "forced_dns").map(|m| m.reading.text()).unwrap_or_default();
+        assert!(forced.starts_with("off"), "{forced}");
+        assert_eq!(all.iter().find(|m| m.id == "networks_answered").map(|m| m.reading.clone()), Some(Reading::Count(2)));
+        let on = Seen { forced_running: true, written: Some(Settings { forced_dns: true, ..Settings::default() }), ..off };
+        let forced = metrics(&Settings::default(), &on).into_iter().find(|m| m.id == "forced_dns").map(|m| m.reading);
+        assert!(matches!(forced, Some(Reading::State { good: Some(true), .. })));
     }
 }

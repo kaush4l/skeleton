@@ -323,7 +323,7 @@ pub const BLOCKING_THREADS: Parameter = Parameter {
 pub const ANSWER_TIMES_KEPT: Parameter = Parameter {
     key: "answer_times_kept",
     label: "Answer times kept per kind",
-    help: "How many of the newest answer times wickd keeps for each kind of answer (pages, API, MCP, files, logging in), to show the usual and the slowest on the System page. Each costs 24 bytes: 1000 is 24 KB per kind.",
+    help: "How many of the newest answer times wickd keeps for each kind of answer (pages, API, MCP, files, logging in), to show the usual and the slowest on the Status page. Each costs 24 bytes: 1000 is 24 KB per kind.",
     unit: "answers",
     default: 1_000,
     min: 100,

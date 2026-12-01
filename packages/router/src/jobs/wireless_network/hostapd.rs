@@ -85,8 +85,8 @@ use wick_core::{
 };
 
 use super::{
-    interface, is_radar, mobility_domain, notice, radio_rules, Band, Guest, GuestSecurity, OnAir, Radius, RadiusSecret, Security, Seen,
-    Settings, Ssid, WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
+    air_looks, channel_check_step, check_alone, interface, is_radar, mobility_domain, notice, radio_rules, see_air, Band, Guest,
+    GuestSecurity, OnAir, Radius, RadiusSecret, Security, Seen, Settings, Ssid, WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
 };
 use crate::net::{is_interface_name, parse_mac};
 use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_BRIDGE, GUEST_SUFFIX};
@@ -107,6 +107,7 @@ pub const WAY: WayAbout = WayAbout {
         iw::READ_STATIONS,
         iw::READ_RADIOS,
         iw::READ_SURVEY,
+        iw::READ_CHANNEL_LOAD,
         ip::READ_ADDRESSES,
         nft::READ_RULESET,
         Allow::File { path: "/etc/hostapd/*.conf" },
@@ -122,6 +123,7 @@ pub const WAY: WayAbout = WayAbout {
         iw::SET_RADIO_POWER_LIMIT,
         iw::SET_RADIO_POWER_AUTO,
         iw::SURVEY,
+        iw::READ_CHANNEL_LOAD_AGAIN,
     ],
     needs: &[
         Need { thing: Thing::Program("hostapd"), why: "runs the access point", install: "apt install hostapd" },
@@ -318,8 +320,7 @@ impl Way<WirelessNetwork> for Hostapd {
         if let Some(interface) = interface(settings, seen) {
             looks.push(cli::status(&interface));
             looks.push(cli::stations(&interface));
-            looks.push(iw::stations(&interface));
-            looks.push(iw::survey(&interface));
+            looks.extend(air_looks(&interface));
             looks.push(Look::file(&file_path(&interface)));
         }
         if let Some(radio) = &seen.radio {
@@ -354,7 +355,7 @@ impl Way<WirelessNetwork> for Hostapd {
             .filter(|r| r.is_access_point() && r.interface != interface && Some(&r.phy) == mine.map(|m| &m.phy))
             .map(|r| OnAir { interface: r.interface.clone(), name: r.ssid.clone(), ..OnAir::default() })
             .collect();
-        seen.survey = answers.text(&iw::survey(&interface)).map(iw::parse_survey);
+        see_air(&mut seen, &interface, answers);
         let from_iw = mine.filter(|r| r.is_access_point()).map(|r| OnAir {
             interface: r.interface.clone(),
             name: r.ssid.clone(),
@@ -449,7 +450,8 @@ impl Way<WirelessNetwork> for Hostapd {
                 "The radio's hardware address could not be read (iw dev); 802.11r names this access point by it (nas_identifier).",
             ));
         }
-        let others_changed = (Settings { survey: false, ..new.clone() }) != *old;
+        let others_changed = (Settings { survey: false, channel_check: false, ..new.clone() }) != *old;
+        problems.extend(check_alone(old, new));
         if new.survey && others_changed {
             problems.push(Problem::about(
                 "survey",
@@ -512,6 +514,9 @@ impl Way<WirelessNetwork> for Hostapd {
             );
         }
         steps.extend(power_step(old, new, seen, facts, !steps.is_empty()));
+        if new.channel_check {
+            steps.push(channel_check_step(&new.interface));
+        }
         if new.survey {
             steps.push(Step::new(format!("Survey the air around the router ({})", new.interface)).run(iw::survey_now(&new.interface)).notice(
                 "The radio leaves its channel for a moment on each channel it listens to: devices on the Wi-Fi may pause, and a few drivers drop them. A survey has nothing to undo.",
@@ -1295,7 +1300,11 @@ mod tests {
     fn the_radios_numbers_are_the_hostapd_ways_own_not_the_jobs() {
         let concept = adopted();
         assert_eq!(concept.way_parameters(), PARAMETERS);
-        assert!(super::super::ABOUT.parameters.is_empty(), "the job has no numbers of its own");
+        assert_eq!(
+            super::super::ABOUT.parameters,
+            super::super::channel_plan::PARAMETERS,
+            "the job's own numbers are the channel planner's weights, never the radio's"
+        );
         let proposal = propose(&concept, &[("beacon_interval", "200")]);
         assert_eq!(proposal.advanced_changes(), ["Time between name announcements"], "high impact, as for a job's parameter");
         let file: serde_json::Value = serde_json::from_str(proposal.settings()).unwrap_or_default();
@@ -1642,12 +1651,104 @@ mod tests {
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot listen to other networks while it is the access point")));
     }
 
+    /// Every form on a page with its submit words.
+    fn forms(page: &wick_core::Node<wick_core::Action>) -> Vec<(String, Vec<Field>)> {
+        use wick_core::Node;
+        match page {
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+                children.iter().flat_map(forms).collect()
+            }
+            Node::Form { fields, submit, .. } => vec![(submit.clone(), fields.clone())],
+            _ => Vec::new(),
+        }
+    }
+
+    fn with_goal(goal: &str) -> Concept {
+        let mut concept = adopted();
+        let chosen = concept.settings().replace("\"goal\": \"balanced\"", &format!("\"goal\": \"{goal}\""));
+        assert!(concept.load(&chosen).is_ok());
+        concept
+    }
+
     #[test]
-    fn the_survey_shows_each_channels_networks_and_the_quietest_channel() {
+    fn the_page_ranks_the_channels_and_keeps_the_boards_own() {
+        let page = adopted().page();
+        let text = page.labels().join("\n");
+        assert!(text.contains("Best channel") && text.contains("this channel is fine"), "{text}");
+        assert!(text.contains("Stay on channel 149 at 80 MHz: it is the best this radio may use for a balance of speed and stability."));
+        assert!(text.contains("is number 1 of the") && text.contains("149 (this network)"));
+        assert!(text.contains("Wider than wick sets today: the radio and the rules allow 160 MHz"));
+        assert!(text.contains("iw survey dump, read without disturbing anyone"));
+        assert!(forms(&page).iter().all(|(submit, _)| !submit.starts_with("Plan the move")), "no move is offered");
+    }
+
+    #[test]
+    fn forty_mhz_on_2_4_ghz_is_warned_about_on_the_page_and_in_the_plan() {
+        let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "6"), ("width", "40")]);
+        assert!(proposal.is_ready(), "a warning, not a refusal: {:?}", proposal.problems());
+        let notice = proposal.plan().steps[0].notice.clone().unwrap_or_default();
+        assert!(notice.contains("Check this: 40 MHz on 2.4 GHz covers two of the three channels that never overlap"), "{notice}");
+        let mut concept = adopted();
+        let wide = concept
+            .settings()
+            .replace("\"band\": \"5\"", "\"band\": \"2.4\"")
+            .replace("\"channel\": 149", "\"channel\": 6")
+            .replace("\"width\": 80", "\"width\": 40");
+        assert!(concept.load(&wide).is_ok());
+        let text = concept.page().labels().join("\n");
+        assert!(text.contains("slows the neighbours") && text.contains("Best channel would use channel"), "{text}");
+    }
+
+    #[test]
+    fn the_recommended_move_is_a_normal_plan_with_keep_and_undo() {
+        let concept = with_goal("stability");
+        let page = concept.page();
+        let text = page.labels().join("\n");
+        assert!(text.contains("a better channel exists") && text.contains("channel 157 at 20 MHz is 11 points better"), "{text}");
+        let found = forms(&page).into_iter().find(|(submit, _)| submit == "Plan the move to channel 157 at 20 MHz");
+        let Some((_, fields)) = found else { panic!("the move's form: {text}") };
+        let typed: Vec<(&str, &str)> = fields.iter().map(|f| (f.key.as_str(), f.value.as_str())).collect();
+        assert_eq!(typed, [("band", "5"), ("channel", "157"), ("width", "20")]);
+        let proposal = propose(&concept, &typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.impact(), wick_core::Impact::High, "devices join again");
+        let step = &proposal.plan().steps[0];
+        let file = written_file(&proposal);
+        assert!(file.contains("channel=157\n") && file.contains("vht_oper_chwidth=0\n"), "{file}");
+        assert_eq!(step.undo.iter().map(Command::shown).collect::<Vec<_>>(), ["systemctl restart hostapd@wlp3s0.service"]);
+        let notice = step.notice.clone().unwrap_or_default();
+        assert!(notice.contains("Every device joins again on channel 157 at 20 MHz"), "{notice}");
+        assert!(notice.contains("Without Keep, or with Undo, channel 149 at 80 MHz comes back."), "{notice}");
+    }
+
+    #[test]
+    fn a_schedules_check_reads_and_changes_nothing_and_stops_with_a_note_when_a_better_channel_exists() {
+        let proposal = propose(&adopted(), &[("channel_check", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = &proposal.plan().steps;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].commands.iter().map(Command::shown).collect::<Vec<_>>(), ["iw dev wlp3s0 survey dump"]);
+        assert!(steps[0].undo.is_empty());
+        assert_eq!(proposal.impact(), wick_core::Impact::Low, "a reading disturbs nobody");
+        assert!(!proposal.settings().contains("channel_check"), "never stored");
+        let better = propose(&with_goal("stability"), &[("channel_check", "on")]);
+        let says: Vec<&str> = better.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(!better.is_ready());
+        assert!(
+            says.iter().any(|s| s.starts_with("A better channel exists for stability: channel 157 at 20 MHz")
+                && s.ends_with("Nothing was changed: open Wireless network, Best channel, to plan the move.")),
+            "{says:?}"
+        );
+        let mixed = propose(&adopted(), &[("channel_check", "on"), ("channel", "36")]);
+        assert!(mixed.problems().iter().any(|p| p.says.contains("as a change of its own")));
+    }
+
+    #[test]
+    fn the_survey_shows_each_network_heard_and_the_block_it_uses() {
         let text = adopted().page().labels().join("\n");
         assert!(text.contains("Hotel-Guest") && text.contains("(hidden)"), "{text}");
-        assert!(text.contains("149 (this network's channel)"));
-        assert!(text.contains("Quietest channel this radio may use at 80 MHz: 100 (radar check"), "{text}");
+        assert!(text.contains("36 to 40 (40 MHz)"), "the hotel's pair, from its HT operation: {text}");
+        assert!(text.contains("5170 to 5210 MHz"));
     }
 
     /// NW3-22: the RADIUS client names the router (NAS-IP-Address and

@@ -112,11 +112,29 @@ pub fn untrusted_link_on_the_way(path: &Path) -> Result<Followed, Walk> {
 /// Read a file, refusing links someone else could have made (see the file
 /// header). At most `limit` bytes.
 pub fn read_without_links(path: &Path, limit: usize) -> Read {
+    let file = match open_without_links(path) {
+        Ok(file) => file,
+        Err(refused) => return refused,
+    };
+    let mut bytes = Vec::new();
+    let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    Read::Answer(match file.take(most).read_to_end(&mut bytes) {
+        Ok(read) if read > limit => Answer::Failed(format!("{} is larger than wickd reads.", path.display())),
+        Ok(_) => Answer::Text(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) => Answer::Failed(format!("Could not read {}: {e}.", path.display())),
+    })
+}
+
+/// Open a file to read, with the same refusals as [`read_without_links`],
+/// for a reader that goes through a file a line at a time instead of
+/// holding all of it (the journal's chain check). The error is what
+/// [`read_without_links`] would have answered.
+pub fn open_without_links(path: &Path) -> Result<fs::File, Read> {
     let followed = match untrusted_link_on_the_way(path) {
         Ok(followed) => followed,
-        Err(Walk::Missing) => return Read::Answer(Answer::NoSuchFile),
-        Err(Walk::NotAllowed(why)) => return Read::NotAllowed(why),
-        Err(Walk::Refused(why)) => return Read::Answer(Answer::Failed(why)),
+        Err(Walk::Missing) => return Err(Read::Answer(Answer::NoSuchFile)),
+        Err(Walk::NotAllowed(why)) => return Err(Read::NotAllowed(why)),
+        Err(Walk::Refused(why)) => return Err(Read::Answer(Answer::Failed(why))),
     };
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -127,30 +145,26 @@ pub fn read_without_links(path: &Path, limit: usize) -> Read {
     options.custom_flags(flags);
     let file = match options.open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Read::Answer(Answer::NoSuchFile),
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Read::NotAllowed(format!("Could not read {}: {e}.", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(Read::Answer(Answer::NoSuchFile)),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            return Err(Read::NotAllowed(format!("Could not read {}: {e}.", path.display())))
+        }
         Err(e) => {
-            return Read::Answer(Answer::Failed(format!(
+            return Err(Read::Answer(Answer::Failed(format!(
                 "Refused: {} could not be opened without following a link ({e}).",
                 path.display()
-            )));
+            ))));
         }
     };
     if let Err(refused) = plain_file_with_one_name(&file, path) {
-        return Read::Answer(Answer::Failed(refused));
+        return Err(Read::Answer(Answer::Failed(refused)));
     }
     if !followed.any {
         if let Err(refused) = opened_what_was_asked(&file, path) {
-            return Read::Answer(Answer::Failed(refused));
+            return Err(Read::Answer(Answer::Failed(refused)));
         }
     }
-    let mut bytes = Vec::new();
-    let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    Read::Answer(match file.take(most).read_to_end(&mut bytes) {
-        Ok(read) if read > limit => Answer::Failed(format!("{} is larger than wickd reads.", path.display())),
-        Ok(_) => Answer::Text(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(e) => Answer::Failed(format!("Could not read {}: {e}.", path.display())),
-    })
+    Ok(file)
 }
 
 /// Write `content` to `path` with this mode, whole or not at all, never

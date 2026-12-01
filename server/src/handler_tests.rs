@@ -101,6 +101,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         settings: folder.join("settings"),
         listening: Vec::new(),
         health: health::new_monitor(),
+        checks: Mutex::new(Default::default()),
         clock: Mutex::new(schedule::Runner::default()),
         journal,
         looking: Mutex::new(Default::default()),
@@ -180,6 +181,7 @@ fn every_form_that_changes_something_is_refused_without_its_csrf_token() {
             ("/admin/token", "name=sneaky&scope=apply&password=x"),
             ("/admin/revoke", "name=reader"),
             ("/admin/sign-out-everywhere", ""),
+            ("/admin/auto-check", ""),
         ];
         for (path, body) in forms {
             for form in [body.to_string(), format!("{body}&csrf=0000")] {
@@ -194,6 +196,7 @@ fn every_form_that_changes_something_is_refused_without_its_csrf_token() {
         }
         let journal = shared.journal.recent(100).join("\n");
         assert!(!journal.contains("proposed a change"), "nothing was proposed: {journal}");
+        assert!(!journal.contains("auto check"), "the auto check did not run: {journal}");
         assert!(shared.guard.tokens().iter().any(|t| t.name == "reader"), "no token was revoked");
         assert!(shared.guard.csrf_of(cookie.trim_start_matches("wick_session=")).is_some(), "nobody was logged out");
         let with_token = post("/c/wireless-network")
@@ -245,7 +248,7 @@ fn an_agent_gets_only_the_tools_its_scope_allows_and_never_the_owners_forms() {
         let body: Value = serde_json::from_slice(&read_body(answer).await).unwrap_or_default();
         let names: Vec<&str> =
             body["result"]["tools"].as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
-        assert_eq!(names, ["look"], "a read token sees look only");
+        assert_eq!(names, ["look", "check"], "a read token sees the tools that only look");
         let form = post("/admin/token")
             .insert_header(("authorization", bearer.as_str()))
             .insert_header(("content-type", "application/x-www-form-urlencoded"))
@@ -370,6 +373,54 @@ fn a_backup_file_comes_back_only_with_the_owners_token_and_only_as_a_plan() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// DD-WRT's settings come across only as plans the owner reads (A146):
+/// owner-only, with the CSRF token; the Wi-Fi password is in the plan but
+/// never on a page; the admin password is listed as left out, never read;
+/// nothing runs. The settings are made up here (no real backup).
+#[test]
+fn dd_wrt_settings_come_across_only_as_plans_with_the_password_hidden_on_every_page() {
+    let (wick, folder) = wick("dd-wrt");
+    let (cookie, csrf) = owner(&wick);
+    let shared = wick.clone();
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let nvram = "router_name=attic\nntp_enable=1\nwlan0_ssid=Upstairs\nwlan0_channel=5180\nwlan0_channelbw=80\nwlan0_akm=psk2 psk3\nwlan0_wpa_psk=made-up-pass-phrase\nhttp_passwd=$1$abcdefgh$notarealhash000000000\nsize: 300 bytes (100 left)\n";
+        let body = |csrf: &str| {
+            format!(
+                "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"pasted\"\r\n\r\n{nvram}\r\n--b--\r\n"
+            )
+        };
+        let send = |csrf: &str| {
+            post("/import/dd-wrt")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "multipart/form-data; boundary=b"))
+                .set_payload(body(csrf))
+                .to_request()
+        };
+        assert_eq!(call_service(&app, send("0000")).await.status(), StatusCode::FORBIDDEN, "without its CSRF token");
+        let nobody = call_service(&app, post("/import/dd-wrt").set_payload(body(&csrf)).to_request()).await;
+        assert!(nobody.status().is_client_error(), "nobody without a login: {}", nobody.status());
+        let answer = call_service(&app, send(&csrf)).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+        assert!(page.contains("/plans/p-"), "a plan to open");
+        assert!(page.contains("(hidden)") && !page.contains("made-up-pass-phrase"), "the Wi-Fi password is never shown");
+        assert!(page.contains("http_passwd") && !page.contains("notarealhash"), "the admin login is listed, never read");
+        let plans: Vec<String> = page.split("/plans/").skip(1).filter_map(|rest| rest.split('"').next()).map(str::to_string).collect();
+        assert_eq!(plans.len(), 2, "the system's plan and the wireless network's: {plans:?}");
+        for plan in plans {
+            let shown = call_service(&app, get(&format!("/plans/{plan}")).insert_header(("cookie", cookie.as_str())).to_request()).await;
+            assert_eq!(shown.status(), StatusCode::OK);
+            let shown = String::from_utf8_lossy(&read_body(shown).await).into_owned();
+            assert!(!shown.contains("made-up-pass-phrase"), "nor on a plan page");
+        }
+        let form = call_service(&app, get("/import/dd-wrt").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(form.status(), StatusCode::OK);
+    });
+    assert!(shared.life().concept("system").is_some_and(|c| !c.settings().contains("attic")), "nothing was applied or saved");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_new_tunnel_ends_config_is_shown_once_to_the_owner_with_its_qr_code_and_then_removed() {
     use wick_router::jobs::tunnel::{new_end, wireguard_nm};
@@ -426,6 +477,48 @@ fn the_live_graphs_are_the_owners_and_reload_themselves() {
         assert!(body.contains("http-equiv=\"refresh\"") && body.contains("wlx020000000a90"), "the uplink graph: {body}");
         let nobody = call_service(&app, get("/graphs").to_request()).await;
         assert_eq!(nobody.status(), StatusCode::SEE_OTHER, "to the login page");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A145: each layout draws its own skin (a class, its stylesheet) and the
+/// frame pieces that look needs; the Simple layout keeps wick's own look.
+#[test]
+fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
+    let (wick, folder) = wick("skins");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let mut pages = Vec::new();
+        for layout in ["tabs", "sidebar", "simple"] {
+            let request = get("/c/wireless-network").insert_header(("cookie", format!("{cookie}; wick_layout={layout}"))).to_request();
+            let answer = call_service(&app, request).await;
+            assert_eq!(answer.status(), StatusCode::OK, "{layout}");
+            pages.push(String::from_utf8_lossy(&read_body(answer).await).to_string());
+        }
+        let (tabs, side, simple) = (&pages[0], &pages[1], &pages[2]);
+        assert!(tabs.starts_with("<!doctype html><html lang=\"en\" class=\"skin-blue-tabs\""), "{tabs}");
+        assert!(tabs.contains("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css\">"));
+        assert!(tabs.contains("<dl class=\"glance\" aria-label=\"This router now\">") && tabs.contains("<dt>Router name</dt>"));
+        assert!(!tabs.contains("<dd>unknown</dd>"), "the simulated board answers every line of the glance");
+        assert!(tabs.contains("<aside class=\"help-column\" aria-label=\"Help\">"), "the help column beside the form");
+        assert!(tabs.contains("<div class=\"actions\"><button class=\"primary\" type=\"submit\">"), "the button bar");
+        assert!(side.starts_with("<!doctype html><html lang=\"en\" class=\"skin-dark-bar\""), "{side}");
+        let (menu, header_end) = (side.find("<nav class=\"menu sidebar\"").unwrap_or(usize::MAX), side.find("</header>").unwrap_or(0));
+        assert!(menu < header_end, "the menu is drawn in the top bar");
+        assert!(!side.contains("<details open><summary>"), "no section starts open over the page");
+        assert!(!side.contains("help-column"));
+        for drawn in [tabs, side, simple] {
+            assert_eq!(drawn.matches("<nav class=\"menu").count(), 1, "one menu");
+        }
+        assert!(!simple.contains("skin-") && !simple.contains("class=\"glance\"") && !simple.contains("/skins/"), "{simple}");
+        let css = call_service(&app, get("/skins/dark-bar.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(css.status(), StatusCode::OK);
+        assert_eq!(css.headers().get("content-type").and_then(|v| v.to_str().ok()), Some("text/css; charset=utf-8"));
+        let none = call_service(&app, get("/skins/../style.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_ne!(none.status(), StatusCode::OK);
+        let unknown = call_service(&app, get("/skins/glitter.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     });
     let _ = std::fs::remove_dir_all(folder);
 }

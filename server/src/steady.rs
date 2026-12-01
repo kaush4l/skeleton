@@ -3,7 +3,7 @@
 //! In plain words: wickd's pages and its agents' door (MCP) must keep
 //! answering when many ask at once, when someone asks very slowly or sends
 //! far too much, and when a page has a bug. This file is the outermost layer
-//! around every request ([`steady`]), and it does four things:
+//! around every request ([`steady`]), and it does five things:
 //!
 //! 1. **Too big a head.** A request with more header lines than
 //!    `most_headers`, or whose first line and headers together are longer
@@ -28,9 +28,13 @@
 //!    this layer to the moment its answer was ready, is kept by kind (pages,
 //!    API, MCP, files, logging in) in a bounded [`History`] of the newest
 //!    `answer_times_kept`, with counts of refused (4xx) and failed (5xx)
-//!    answers and of connections closed as they opened. The System page
-//!    shows the usual and the slow ones ([`card`]); `GET /api/wickd` gives
-//!    the same numbers as [`Metric`]s.
+//!    answers and of connections closed as they opened. The Status page
+//!    shows the usual and the slow ones beside the monitor's cards
+//!    ([`card`], drawn with the monitor's picture of a history);
+//!    `GET /api/wickd` gives the same numbers as [`Metric`]s.
+//! 5. **Static files** (the stylesheet, the skins, the countdown script)
+//!    are cached by their version and gzipped when the browser accepts it
+//!    ([`asset_url`], `cached`); pages stay `no-store`.
 //!
 //! The other limits (connections at once and per address, keep-alive, the
 //! time to send a request's head and body, the largest body, agent calls
@@ -241,6 +245,11 @@ impl Steady {
     /// How this kind's kept answers went, in microseconds.
     pub fn summary(&self, kind: Kind) -> Summary {
         lock(&self.times).get(kind.index()).map(|h| h.summary(0)).unwrap_or_default()
+    }
+
+    /// A copy of one kind's kept answer times (microseconds), for its picture.
+    pub fn history(&self, kind: Kind) -> History {
+        lock(&self.times).get(kind.index()).cloned().unwrap_or_else(|| History::new(1))
     }
 
     /// (answered, refused 4xx, failed 5xx) for one kind since start.
@@ -476,7 +485,8 @@ pub async fn steady(
 const KEPT_FOR_A_YEAR: &str = "public, max-age=31536000, immutable";
 
 /// The static files' version: a hash of everything they hold (the
-/// stylesheet, the countdown script) and of the program's version, worked
+/// stylesheet, the layouts' skins, the countdown script) and of the
+/// program's version, worked
 /// out once. It goes in their addresses ([`asset_url`]), so a browser may
 /// keep them for a year: a wickd whose files differ gives them another
 /// address. A new static file (a skin) adds its bytes here.
@@ -487,6 +497,9 @@ pub fn asset_version() -> &'static str {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         crate::html::stylesheet().hash(&mut hasher);
         crate::html::KEEP_SCRIPT.hash(&mut hasher);
+        for skin in crate::look::SKINS {
+            skin.css().hash(&mut hasher);
+        }
         wick_router::programs::wickd::version().hash(&mut hasher);
         format!("{:016x}", hasher.finish())
     })
@@ -670,10 +683,34 @@ pub fn ms(micros: Option<u64>) -> String {
     }
 }
 
-/// wickd's own answers, for the System page: each kind's usual and slow
-/// answer times, and what went wrong. Numbers as text for now; a graph of
-/// each kind's [`History`] (`Steady::times`) comes with the monitor's
-/// drawing of a history (swarm member s9).
+/// Where the card asks for its pictures (`html.rs` draws an anchor `x` as
+/// `<span id="section-x"></span>`; [`with_pictures`] draws after it).
+const PICTURES: &str = "picture-wickd-answers";
+
+/// Each kind's kept answer times drawn after the card's picture anchor,
+/// with the monitor's drawing of a history (`pictures::history_svg`: the
+/// times, and p50/p95/p99 written beside them). Called once the page is
+/// drawn and the lifecycle let go; a page without the card is unchanged.
+pub fn with_pictures(steady: &Steady, mut html: String) -> String {
+    let mark = format!("<span id=\"section-{PICTURES}\"></span>");
+    let Some(at) = html.find(&mark) else { return html };
+    let now = unix_seconds();
+    let svg: String = KINDS
+        .iter()
+        .filter_map(|kind| {
+            let history = steady.history(*kind);
+            let from = history.samples().next()?.at;
+            let title = format!("{}, the newest answer times", kind.plain());
+            Some(crate::pictures::history_svg(&history, from, now, &title, &|micros| Reading::Milliseconds(micros.div_ceil(1000))))
+        })
+        .collect();
+    html.insert_str(at + mark.len(), &svg);
+    html
+}
+
+/// wickd's own answers, for the Status page beside the monitor's cards:
+/// each kind's usual and slow answer times, and what went wrong, as
+/// numbers and, after the anchor, as pictures ([`with_pictures`]).
 pub fn card(steady: &Steady) -> Node<Action> {
     let columns = vec![
         ColumnName::new("Kind", "route group"),
@@ -713,6 +750,7 @@ pub fn card(steady: &Steady) -> Node<Action> {
             steady.kept
         )),
         Node::Table { columns, rows },
+        Node::anchor(PICTURES),
         Node::row(vec![
             verdict,
             Node::body(format!(
