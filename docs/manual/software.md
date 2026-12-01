@@ -70,11 +70,15 @@ upgrade cannot be undone by wickd, and a program being replaced may restart.
     from this page still runs;
   - `stat --format=%Y /var/lib/apt/lists`: when the lists last changed;
   - `/etc/apt/sources.list.d/ubuntu.sources`: the package servers and their
-    keys.
+    keys;
+  - every other package source: `ls -1 -- /etc/apt/sources.list.d`, then
+    each `*.sources` and `*.list` file apt reads there, and
+    `/etc/apt/sources.list`, only to find a source that turns the signature
+    check off.
 - Changes: it starts `apt-get update` or `apt-get install --only-upgrade` in
-  the background (see below). It changes no file itself.
-- Cannot: undo an upgrade; read package servers listed in other files of
-  `/etc/apt/sources.list.d`; update wickd itself (wickd is not an Ubuntu
+  the background (see below), each saying on its command line that nothing
+  unsigned may be fetched or installed. It changes no file itself.
+- Cannot: undo an upgrade; update wickd itself (wickd is not an Ubuntu
   package).
 
 wickd stops any program that runs longer than its time limit (20 seconds by
@@ -103,9 +107,11 @@ done.
   from the ways' declarations, not tested on this machine: each job's own
   page says what is missing here, because wickd checks every need when it
   starts.
-- **Where programs come from, and who signs them**: each package server, its
-  suites and parts, and the key file that signs it. A server marked
-  `Trusted: yes` (signatures not checked) is shown in red.
+- **Where programs come from, and who signs them**: each of Ubuntu's package
+  servers, its suites and parts, and the key file that signs it. A server
+  marked `Trusted: yes` (signatures not checked) is shown in red. Below,
+  whether every package source in every file keeps the signature check on,
+  or which ones (file and server) turn it off, in red.
 - **Choosing what to upgrade**: a reminder that nothing happens by itself,
   and that an upgrade cannot be undone.
 - The settings form, what this way may read and change on the machine, and
@@ -165,8 +171,12 @@ One step, "Check Ubuntu's servers for newer versions, in the background
 (apt-get update)":
 
 ```
-systemd-run --unit=wick-software-refresh --collect --no-block apt-get update
+systemd-run --unit=wick-software-refresh --collect --no-block apt-get -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false update
 ```
+
+The three `-o` options say that unsigned lists and packages are refused.
+An option on the command line wins over any file in `/etc/apt/apt.conf.d`,
+so a file there that allows unsigned ones cannot turn the check off.
 
 Low impact: it downloads lists and installs nothing. There is nothing to
 undo. Reload the page after a minute to see what is waiting.
@@ -176,8 +186,11 @@ undo. Reload the page after a minute to see what is waiting.
 One step, "Upgrade n package(s) in the background: ...":
 
 ```
-systemd-run --unit=wick-software-upgrade --collect --no-block --setenv=DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade -y openssl libssl3t64
+systemd-run --unit=wick-software-upgrade --collect --no-block --setenv=DEBIAN_FRONTEND=noninteractive apt-get -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade -y openssl libssl3t64
 ```
+
+- The first three `-o` options: only signed packages, whatever
+  `/etc/apt/apt.conf.d` says (see "Check for new versions").
 
 - `--only-upgrade` never installs a package that is not installed yet.
 - `-y` and `DEBIAN_FRONTEND=noninteractive`: nobody is there to answer
@@ -219,8 +232,15 @@ If nothing is asked, nothing runs.
   updates, when they are on, are Ubuntu's, set in
   `/etc/apt/apt.conf.d/20auto-upgrades`; this page only shows them.
 - **Only signed updates.** apt refuses lists whose signature does not match
-  the server's key. An upgrade is refused while a package server is marked
-  `Trusted: yes`, because apt would not check that server's signatures.
+  the server's key, and installs only packages whose checksums the signed
+  list vouches for. Every apt-get this page starts says so again on its
+  command line (`AllowUnauthenticated=false`, `AllowInsecureRepositories=false`,
+  `AllowDowngradeToInsecureRepositories=false`), which wins over any
+  configuration file. An upgrade is refused while any package source in any
+  file is marked as needing no signature (`Trusted: yes`, or
+  `[trusted=yes]` in a one-line source), because apt would believe that
+  server without a check, and while a source file cannot be read, because
+  then nobody can tell.
 - **No undo.** Upgrades replace programs. Read the plan, upgrade a few
   packages at a time, and keep a way to reach the router other than the Wi-Fi
   (a cable, or Tailscale) when upgrading the programs that run the networks.

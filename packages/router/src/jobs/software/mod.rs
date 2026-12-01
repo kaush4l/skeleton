@@ -24,9 +24,10 @@
 //! upgrade is high impact, so an agent's waits for the owner).
 //!
 //! What is read: `apt list --upgradable`, Ubuntu's automatic-update switch
-//! file and its list of package servers, whether the automatic updates and
-//! wick's own background upgrade are running, and when the lists were last
-//! refreshed (see the way's file for the exact commands). The "what each
+//! file and its list of package servers, every other package source (only
+//! to find one that turns signature checks off), whether the automatic
+//! updates and wick's own background upgrade are running, and when the
+//! lists were last refreshed (see the way's file for the exact commands). The "what each
 //! way needs" part lists the needs every built job's ways declare, from the
 //! registry; it does not probe them (the server does, at start, and each
 //! job's own page shows what is missing).
@@ -35,7 +36,10 @@
 //! the background (low impact: it downloads lists and installs nothing).
 //! "Packages to upgrade" or "Upgrade everything listed" runs
 //! `apt-get install --only-upgrade` for exactly those packages, in the
-//! background (high impact: programs are replaced and may restart). There
+//! background (high impact: programs are replaced and may restart). Both
+//! say on the command line that nothing unsigned may be fetched or
+//! installed, and an upgrade is refused while any package source turns the
+//! signature check off or cannot be read (standard M-06). There
 //! is no undo for an upgrade: Undo and the end of the keep window do
 //! nothing to it, and the page and the guide say so before Apply. The
 //! requests are never stored: the settings file holds only the parameters.
@@ -160,6 +164,10 @@ pub struct Seen {
     pub lists_changed: Option<u64>,
     /// The package servers and the keys that sign them.
     pub sources: Vec<Source>,
+    /// Every enabled package source, in any source file, that turns apt's
+    /// signature check off ("file: server"); `None` when not every source
+    /// file could be read, so nobody can tell.
+    pub unchecked: Option<Vec<String>>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -494,8 +502,23 @@ fn keys_card(seen: &Seen) -> Node<Action> {
             .collect();
         card.push(Node::Table { columns, rows });
     }
+    match &seen.unchecked {
+        None => card.push(Node::row(vec![
+            Node::badge("could not read", Status::Warning),
+            Node::body("Not every package source could be read, so upgrades from this page are refused until they can."),
+        ])),
+        Some(unchecked) if !unchecked.is_empty() => {
+            card.push(Node::row(vec![
+                Node::badge("signatures NOT checked", Status::Problem),
+                Node::body("apt would install from these without checking a signature, so upgrades from this page are refused:"),
+            ]));
+            card.push(Node::code(unchecked.join("\n")));
+        }
+        Some(_) => card
+            .push(Node::muted("Every package source in /etc/apt/sources.list.d and /etc/apt/sources.list keeps apt's signature check on.")),
+    }
     card.push(Node::muted(
-        "apt checks every downloaded list against the server's key before it trusts any version in it, and refuses lists whose signature does not match. Other files in /etc/apt/sources.list.d are not read here.",
+        "apt checks every downloaded list against the server's key before it trusts any version in it, and refuses lists whose signature does not match; each apt-get this page starts also says so on its command line, whatever a file in /etc/apt/apt.conf.d says. The table lists Ubuntu's own servers.",
     ));
     Node::card(card)
 }

@@ -3,7 +3,13 @@
 //! apt fetches lists of versions from Ubuntu's package servers, checks each
 //! list's signature against the server's key (`Signed-By`), and installs
 //! packages whose checksums match the signed list. That is the whole update
-//! channel: this way adds no other source and no other check.
+//! channel: this way adds no other source. It makes sure those checks are
+//! on twice: every apt-get it starts says on its command line that nothing
+//! unsigned may be fetched or installed (an option on the command line wins
+//! over any file in `/etc/apt/apt.conf.d`), and it refuses an upgrade while
+//! any package source is marked as needing no signature (`Trusted: yes`, or
+//! `[trusted=yes]` in a one-line source), because apt would believe such a
+//! server without a check (docs/standard.md M-06).
 //!
 //! What it reads (none of it needs root):
 //!
@@ -16,17 +22,22 @@
 //!   `wick-software-refresh.service`: whether an upgrade or a check started
 //!   from this page is still running;
 //! - `stat --format=%Y /var/lib/apt/lists`: when the lists last changed;
-//! - `/etc/apt/sources.list.d/ubuntu.sources`: the servers and their keys.
+//! - `/etc/apt/sources.list.d/ubuntu.sources`: the servers and their keys;
+//! - every other package source: `ls -1 -- /etc/apt/sources.list.d`, then
+//!   each `*.sources` and `*.list` file there, and `/etc/apt/sources.list`,
+//!   only to find a source that turns the signature check off.
 //!
 //! What Apply does. Both changes run **in the background**, as a transient
 //! systemd unit (`systemd-run --no-block`), because wickd stops any program
 //! that runs longer than its time limit (20 s by default), and stopping dpkg
 //! half way through an upgrade would leave packages half installed:
 //!
-//! - a check: `systemd-run --unit=wick-software-refresh ... apt-get update`
-//!   (low impact: it downloads lists and installs nothing);
+//! - a check: `systemd-run --unit=wick-software-refresh ... apt-get
+//!   <signatures required> update` (low impact: it downloads lists and
+//!   installs nothing);
 //! - an upgrade: `systemd-run --unit=wick-software-upgrade ... apt-get
-//!   install --only-upgrade -y <package>...` with dpkg told to keep the
+//!   <signatures required> install --only-upgrade -y <package>...` with
+//!   dpkg told to keep the
 //!   router's own edited configuration files (`--force-confold`) and to
 //!   ask nothing (`DEBIAN_FRONTEND=noninteractive`). `--only-upgrade` never
 //!   installs a package that is not there yet. High impact: programs are
@@ -40,6 +51,8 @@
 
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
+use crate::programs::apt::Source;
+
 use super::{to_upgrade, Seen, Settings, Software};
 use crate::programs::{apt, systemctl};
 
@@ -52,6 +65,12 @@ const REFRESH_UNIT: &str = "wick-software-refresh";
 /// The folder apt keeps its downloaded lists in.
 const LISTS: &str = "/var/lib/apt/lists";
 
+/// The folder of package sources, one file each (`*.sources`, `*.list`).
+const SOURCES_FOLDER: &str = "/etc/apt/sources.list.d";
+
+/// The old single file of package sources (empty on Ubuntu 24.04).
+const MAIN_SOURCES: &str = "/etc/apt/sources.list";
+
 /// Fixed words before the package names of an upgrade (see the file header).
 const UPGRADE_WORDS: &[&str] = &[
     "--unit=wick-software-upgrade",
@@ -59,6 +78,12 @@ const UPGRADE_WORDS: &[&str] = &[
     "--no-block",
     "--setenv=DEBIAN_FRONTEND=noninteractive",
     "apt-get",
+    "-o",
+    "APT::Get::AllowUnauthenticated=false",
+    "-o",
+    "Acquire::AllowInsecureRepositories=false",
+    "-o",
+    "Acquire::AllowDowngradeToInsecureRepositories=false",
     "-o",
     "Dpkg::Options::=--force-confdef",
     "-o",
@@ -68,8 +93,22 @@ const UPGRADE_WORDS: &[&str] = &[
     "-y",
 ];
 
-/// The whole check for new versions.
-const REFRESH_WORDS: &[&str] = &["--unit=wick-software-refresh", "--collect", "--no-block", "apt-get", "update"];
+/// The whole check for new versions. The three `-o` options say on the
+/// command line that unsigned lists and packages are refused, whatever a
+/// file in `/etc/apt/apt.conf.d` says.
+const REFRESH_WORDS: &[&str] = &[
+    "--unit=wick-software-refresh",
+    "--collect",
+    "--no-block",
+    "apt-get",
+    "-o",
+    "APT::Get::AllowUnauthenticated=false",
+    "-o",
+    "Acquire::AllowInsecureRepositories=false",
+    "-o",
+    "Acquire::AllowDowngradeToInsecureRepositories=false",
+    "update",
+];
 
 /// Packages whose upgrade restarts something people notice: Debian
 /// maintainer scripts usually restart a package's own service when it is
@@ -99,6 +138,10 @@ pub const WAY: WayAbout = WayAbout {
         Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "unattended-upgrades.service"] },
         Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "wick-software-*.service"] },
         Allow::Program { program: "stat", args: &["--format=%Y", LISTS] },
+        Allow::Program { program: "ls", args: &["-1", "--", SOURCES_FOLDER] },
+        Allow::File { path: "/etc/apt/sources.list.d/*.sources" },
+        Allow::File { path: "/etc/apt/sources.list.d/*.list" },
+        Allow::File { path: MAIN_SOURCES },
     ],
     changes: &[
         Change::high(
@@ -109,6 +152,12 @@ pub const WAY: WayAbout = WayAbout {
                 "--setenv=DEBIAN_FRONTEND=noninteractive",
                 "apt-get",
                 "-o",
+                "APT::Get::AllowUnauthenticated=false",
+                "-o",
+                "Acquire::AllowInsecureRepositories=false",
+                "-o",
+                "Acquire::AllowDowngradeToInsecureRepositories=false",
+                "-o",
                 "Dpkg::Options::=--force-confdef",
                 "-o",
                 "Dpkg::Options::=--force-confold",
@@ -117,11 +166,11 @@ pub const WAY: WayAbout = WayAbout {
                 "-y",
                 "…",
             ] },
-            "replaces programs with newer versions in the background; a program being replaced may restart, and wickd cannot put the old version back",
+            "replaces programs with newer versions, checked against the servers' signatures, in the background; a program being replaced may restart, and wickd cannot put the old version back",
         ),
         Change::low(
             Allow::Program { program: "systemd-run", args: REFRESH_WORDS },
-            "downloads the newest lists of versions from Ubuntu's servers in the background; installs nothing",
+            "downloads the newest signed lists of versions from the package servers in the background; installs nothing",
         ),
     ],
     needs: &[
@@ -142,16 +191,27 @@ fn lists_changed() -> Look {
     Look::command("stat", &["--format=%Y", LISTS])
 }
 
+fn list_sources() -> Look {
+    Look::command("ls", &["-1", "--", SOURCES_FOLDER])
+}
+
+/// What only this way needs between its two rounds of looks: the source
+/// files found in the folder, to read each in the second round.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub source_files: Vec<String>,
+}
+
 impl Way<Software> for Apt {
     type Own = ();
-    type Facts = ();
+    type Facts = Facts;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        vec![
+    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Look> {
+        let mut looks = vec![
             apt::upgradable(),
             Look::file(apt::AUTO_UPGRADES),
             unit_state("unattended-upgrades"),
@@ -159,10 +219,14 @@ impl Way<Software> for Apt {
             unit_state(REFRESH_UNIT),
             lists_changed(),
             Look::file(apt::UBUNTU_SOURCES),
-        ]
+            list_sources(),
+            Look::file(MAIN_SOURCES),
+        ];
+        looks.extend(facts.source_files.iter().map(|path| Look::file(path)));
+        looks
     }
 
-    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
+    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
         let mut seen = Seen {
             source: "apt list --upgradable, Ubuntu's automatic-update settings and its list of package servers".into(),
             ..Seen::default()
@@ -200,29 +264,37 @@ impl Way<Software> for Apt {
             Some(Answer::Failed(why)) => seen.notes.push(format!("The list of package servers could not be read: {why}")),
             _ => {}
         }
-        (seen, ())
+        let facts = Facts { source_files: source_files(answers) };
+        seen.unchecked = unchecked_sources(answers, &facts.source_files);
+        (seen, facts)
     }
 
-    fn in_use(&self, seen: &Seen, _facts: &()) -> bool {
+    fn in_use(&self, seen: &Seen, _facts: &Facts) -> bool {
         seen.upgradable.is_some()
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Problem> {
         // apt installs only what its signed lists vouch for, unless a
-        // source turns that check off (`Trusted: yes`): then an upgrade
-        // could install anything that server sends (standard M-06).
+        // source turns that check off: then an upgrade could install
+        // anything that server sends (standard M-06). A check for new
+        // versions installs nothing, so it may still run.
         let upgrading = new.upgrade_all || !new.upgrade.is_empty();
-        match seen.sources.iter().find(|s| s.trusted && s.enabled) {
-            Some(unchecked) if upgrading => vec![Problem::general(format!(
-                "The package server {} is marked \"Trusted: yes\" in {}, so apt would not check its signatures. Remove that line before upgrading from this page.",
-                unchecked.uris,
-                apt::UBUNTU_SOURCES
+        if !upgrading {
+            return Vec::new();
+        }
+        match &seen.unchecked {
+            None => vec![Problem::general(format!(
+                "Not every package source in {SOURCES_FOLDER} and {MAIN_SOURCES} could be read, so this page cannot tell whether apt checks every server's signature. Nothing is upgraded until it can."
             ))],
-            _ => Vec::new(),
+            Some(unchecked) if !unchecked.is_empty() => vec![Problem::general(format!(
+                "apt would not check the signatures of: {}. Remove \"Trusted: yes\" or \"trusted=yes\" there before upgrading from this page.",
+                unchecked.join("; ")
+            ))],
+            Some(_) => Vec::new(),
         }
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Plan {
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Plan {
         let mut steps = Vec::new();
         if new.refresh {
             steps.push(
@@ -248,6 +320,63 @@ impl Way<Software> for Apt {
         }
         Plan::new(steps)
     }
+}
+
+/// The source files in the folder, by path, from its listing: only names
+/// apt itself reads (`*.sources`, `*.list`).
+fn source_files(answers: &Answers) -> Vec<String> {
+    let Some(listing) = answers.text(&list_sources()) else { return Vec::new() };
+    listing.lines().map(str::trim).filter(|name| apt_reads(name)).map(|name| format!("{SOURCES_FOLDER}/{name}")).collect()
+}
+
+/// Does apt read a file of this name in the sources folder? Only `*.list`
+/// and `*.sources` names of letters, digits, `_`, `-` and `.`; apt ignores
+/// any other file there, with a notice (sources.list(5)).
+fn apt_reads(name: &str) -> bool {
+    let shaped = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+    shaped && (name.ends_with(".sources") || name.ends_with(".list"))
+}
+
+/// Every enabled source that turns the signature check off, as "file:
+/// server"; `None` when a source file could not be read (then nobody can
+/// tell).
+fn unchecked_sources(answers: &Answers, files: &[String]) -> Option<Vec<String>> {
+    let listed = matches!(answers.get(&list_sources()), Some(Answer::Text(_)))
+        || matches!(answers.get(&list_sources()), Some(Answer::Failed(why)) if why.contains("No such file"));
+    if !listed {
+        return None;
+    }
+    let mut unchecked = Vec::new();
+    let paths = files.iter().map(String::as_str).chain([MAIN_SOURCES]);
+    for path in paths {
+        let text = match answers.get(&Look::file(path)) {
+            Some(Answer::Text(text)) => text,
+            Some(Answer::NoSuchFile) => continue,
+            _ => return None,
+        };
+        let servers: Vec<String> = if path.ends_with(".sources") {
+            apt::parse_sources(text).into_iter().filter(|s: &Source| s.trusted && s.enabled).map(|s| s.uris).collect()
+        } else {
+            one_line_sources_without_checks(text)
+        };
+        unchecked.extend(servers.into_iter().map(|server| format!("{path}: {server}")));
+    }
+    Some(unchecked)
+}
+
+/// One-line sources (`deb [trusted=yes] http://server/ suite part`) whose
+/// options turn the signature check off, by their server. Comment lines
+/// are skipped. (sources.list(5), "THE ONE-LINE-STYLE FORMAT".)
+fn one_line_sources_without_checks(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("deb ") || line.starts_with("deb-src "))
+        .filter_map(|line| {
+            let (options, rest) = line.split_once('[')?.1.split_once(']')?;
+            let trusted = options.split_whitespace().any(|option| option.eq_ignore_ascii_case("trusted=yes"));
+            trusted.then(|| rest.split_whitespace().next().unwrap_or("a server").to_string())
+        })
+        .collect()
 }
 
 /// What people may notice when this package is upgraded, if anything.
@@ -339,7 +468,7 @@ mod tests {
         let step = &proposal.plan().steps[0];
         assert_eq!(
             step.commands.iter().map(Command::shown).collect::<Vec<_>>(),
-            ["systemd-run --unit=wick-software-upgrade --collect --no-block --setenv=DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade -y openssl libssl3t64"]
+            ["systemd-run --unit=wick-software-upgrade --collect --no-block --setenv=DEBIAN_FRONTEND=noninteractive apt-get -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade -y openssl libssl3t64"]
         );
         assert!(step.undo.is_empty(), "an upgrade has no undo");
         assert!(step.notice.as_deref().is_some_and(|n| n.contains("cannot be undone")));
@@ -359,7 +488,7 @@ mod tests {
         let step = &proposal.plan().steps[0];
         assert_eq!(
             step.commands.iter().map(Command::shown).collect::<Vec<_>>(),
-            ["systemd-run --unit=wick-software-refresh --collect --no-block apt-get update"]
+            ["systemd-run --unit=wick-software-refresh --collect --no-block apt-get -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false update"]
         );
         assert_eq!(step.impact(), Impact::Low);
         assert_eq!(proposal.impact(), Impact::Low);
@@ -416,6 +545,53 @@ mod tests {
         let concept = with(vec![(Look::file(apt::UBUNTU_SOURCES), Answer::Text(unchecked.into()))]);
         assert!(says(&propose(&concept, &[("upgrade", "openssl")])).contains("Trusted: yes"));
         assert!(propose(&concept, &[("refresh", "on")]).is_ready(), "a check installs nothing, so it may still run");
+    }
+
+    #[test]
+    fn a_one_line_source_without_signature_checks_in_any_file_stops_an_upgrade() {
+        let third_party = "# a comment\ndeb [arch=arm64 trusted=yes] http://packages.example/ noble main\n";
+        let concept = with(vec![
+            (list_sources(), Answer::Text("ubuntu.sources\nexample.list\nnotes.txt\n".into())),
+            (Look::file("/etc/apt/sources.list.d/example.list"), Answer::Text(third_party.into())),
+        ]);
+        let refused = says(&propose(&concept, &[("upgrade", "openssl")]));
+        assert!(refused.contains("/etc/apt/sources.list.d/example.list: http://packages.example/"), "{refused}");
+        assert!(concept.page().labels().join("\n").contains("http://packages.example/"));
+    }
+
+    #[test]
+    fn a_source_file_that_cannot_be_read_stops_an_upgrade() {
+        let concept = with(vec![
+            (list_sources(), Answer::Text("ubuntu.sources\nexample.list\n".into())),
+            (Look::file("/etc/apt/sources.list.d/example.list"), Answer::Failed("Permission denied".into())),
+        ]);
+        assert!(says(&propose(&concept, &[("upgrade", "openssl")])).contains("cannot tell whether apt checks"));
+    }
+
+    #[test]
+    fn signed_one_line_sources_and_files_apt_ignores_do_not_stop_an_upgrade() {
+        let signed =
+            "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main\n";
+        let concept = with(vec![
+            (list_sources(), Answer::Text("ubuntu.sources\ntailscale.list\nold list.list\n".into())),
+            (Look::file("/etc/apt/sources.list.d/tailscale.list"), Answer::Text(signed.into())),
+        ]);
+        assert!(propose(&concept, &[("upgrade", "openssl")]).is_ready());
+        assert!(!apt_reads("old list.list") && !apt_reads("notes.txt") && apt_reads("tailscale.list"));
+    }
+
+    #[test]
+    fn every_apt_get_says_on_its_command_line_that_signatures_are_required() {
+        for words in [UPGRADE_WORDS, REFRESH_WORDS] {
+            let line = words.join(" ");
+            for option in [
+                "-o APT::Get::AllowUnauthenticated=false",
+                "-o Acquire::AllowInsecureRepositories=false",
+                "-o Acquire::AllowDowngradeToInsecureRepositories=false",
+            ] {
+                assert!(line.contains(option), "{line}");
+            }
+        }
     }
 
     #[test]
