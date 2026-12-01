@@ -84,6 +84,7 @@ use wick_router::journal::{Journal, NO_PLAN};
 use wick_router::machine::bytes_from_kib;
 
 use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
+use crate::guard::Asker;
 use crate::Wick;
 
 /// How long an answer may wait to be taken by its client (A147, BB-1). It
@@ -423,20 +424,27 @@ enum Refused {
     Bug,
 }
 
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl Refused {
+    fn says(self) -> &'static str {
+        match self {
             Refused::AddressTooLong => "This request's address is longer than wickd reads (header_limit_kib). Nothing was done.",
             Refused::HeadTooBig => "This request has too many header lines, or they are too long, for wickd (most_headers, header_limit_kib). Nothing was done.",
             Refused::BodyTooBig => "This request says it is larger than wickd reads (request_limit_kib). Nothing was done.",
             Refused::TooSlow => "wickd did not finish this answer in time (answer_time_seconds). Work it had started, such as a change being applied, goes on; the journal and the page say how it ended. Try again in a moment.",
             Refused::Bug => "wickd hit a bug while answering this. The journal says where; other pages keep working.",
-        })
+        }
     }
-}
 
-impl ResponseError for Refused {
-    fn status_code(&self) -> StatusCode {
+    /// The title a person's page has.
+    fn title(self) -> &'static str {
+        match self {
+            Refused::TooSlow => "Try again in a moment",
+            Refused::Bug => "A bug in wickd",
+            _ => "Refused",
+        }
+    }
+
+    fn status(self) -> StatusCode {
         match self {
             Refused::AddressTooLong => StatusCode::URI_TOO_LONG,
             Refused::HeadTooBig => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
@@ -446,17 +454,43 @@ impl ResponseError for Refused {
         }
     }
 
-    /// Plain text, with every hardening header (`guard::harden`), as every
-    /// other answer has.
-    fn error_response(&self) -> HttpResponse {
-        let mut response = HttpResponse::build(self.status_code());
-        response.content_type("text/plain; charset=utf-8");
-        if *self == Refused::TooSlow {
-            response.insert_header((header::RETRY_AFTER, HeaderValue::from_static(TRY_AGAIN_SECONDS)));
+    /// The answer in the asker's shape (A174): a page for a person, `{"error"}`
+    /// under `/api/`, JSON-RPC at `/mcp`; with every hardening header
+    /// (`guard::harden`), as every other answer has.
+    fn answer_to(self, asker: Asker) -> HttpResponse {
+        let mut response = match asker {
+            Asker::Person => crate::pages::bare_message(self.status(), self.title(), self.says()),
+            other => crate::guard::plain_for(other, self.status(), self.says()),
+        };
+        if self == Refused::TooSlow {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static(TRY_AGAIN_SECONDS));
         }
-        let mut response = response.body(self.to_string());
         crate::guard::harden(response.headers_mut());
         response
+    }
+}
+
+/// A refusal made after the request went on to its page (too slow, a bug):
+/// the server sends it as an error's answer, so it carries who asked.
+#[derive(Debug)]
+struct RefusedTo {
+    refused: Refused,
+    asker: Asker,
+}
+
+impl std::fmt::Display for RefusedTo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.refused.says())
+    }
+}
+
+impl ResponseError for RefusedTo {
+    fn status_code(&self) -> StatusCode {
+        self.refused.status()
+    }
+
+    fn error_response(&self) -> HttpResponse {
+        self.refused.answer_to(self.asker)
     }
 }
 
@@ -546,26 +580,27 @@ pub async fn steady(
         req.set_payload(actix_web::dev::Payload::None);
     }
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
+    let asker = Asker::of(req.path());
     let answer = match wick.steady.head_problem(&req) {
         // Refused before anything else ran: an ordinary answer.
-        Some(refused) => Ok(req.into_response(refused.error_response()).map_into_right_body()),
+        Some(refused) => Ok(req.into_response(refused.answer_to(asker)).map_into_right_body()),
         None => {
             let asked = format!("{method} {}", path_shown(req.path()));
             // The request is the rest of the chain's now: what this layer
             // answers after it is an error, which the server sends as the
-            // error's own response (`Refused::error_response`).
+            // error's own response (`RefusedTo::error_response`).
             match answer_within(wick.steady.answer_time, next.call(req)).await {
                 Ended::Answered(answer) => answer.map(ServiceResponse::map_into_left_body),
                 Ended::TooSlow => {
                     wick.steady.cut.fetch_add(1, Ordering::Relaxed);
-                    Err(Refused::TooSlow.into())
+                    Err(RefusedTo { refused: Refused::TooSlow, asker }.into())
                 }
                 Ended::Panicked(place) => {
                     wick.steady.panics.fetch_add(1, Ordering::Relaxed);
                     let line = format!("a bug: answering {asked} ({}) panicked at {place}; it was answered 500 and wickd went on (more there this minute are only counted)", kind.key());
                     let shared = wick.clone();
                     let _ = web::block(move || shared.steady.journal_once(&shared.journal, &place, &line)).await;
-                    Err(Refused::Bug.into())
+                    Err(RefusedTo { refused: Refused::Bug, asker }.into())
                 }
             }
         }
@@ -1098,14 +1133,17 @@ pub mod tests {
     pub const SECRET: &str = "copper-secret-in-a-panic";
 
     /// Routes only the tests have: a page that panics, a body that panics
-    /// while it is being sent, and a page that takes `?ms=` to answer.
+    /// while it is being sent, and a page that takes `?ms=` to answer; the
+    /// last and the first also under `/api/`, where a program asks.
     pub fn routes(config: &mut web::ServiceConfig) {
         config
             .route("/test/panic", web::get().to(panics))
             .route("/test/panic-in-body", web::get().to(panics_in_body))
             .route("/test/slow", web::get().to(slow))
             .route("/test/big", web::get().to(big))
-            .route("/test/busy", web::get().to(busy));
+            .route("/test/busy", web::get().to(busy))
+            .route("/api/test/slow", web::get().to(slow))
+            .route("/api/test/panic", web::get().to(panics));
     }
 
     /// Holds the worker itself for `?ms=` (a page that wrongly blocks it,
@@ -1150,6 +1188,20 @@ pub mod tests {
 
     fn steady() -> Steady {
         Steady::new(&Tuning::default())
+    }
+
+    /// BB-L4 (A174): the two refusals made after a page began (503, 500)
+    /// are JSON-RPC at `/mcp`; the web tests ask the other shapes through
+    /// the server, but `/mcp` has no slow or panicking route.
+    #[test]
+    fn the_refusals_made_after_a_page_began_are_json_rpc_for_an_agent() {
+        for refused in [Refused::TooSlow, Refused::Bug] {
+            let answer = RefusedTo { refused, asker: Asker::of("/mcp") }.error_response();
+            assert_eq!(answer.status(), refused.status());
+            let shape = answer.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            assert_eq!(shape, "application/json", "{refused:?}");
+            assert!(answer.headers().get("x-content-type-options").is_some(), "hardened");
+        }
     }
 
     #[test]

@@ -516,3 +516,89 @@ fn a_form_post_from_our_own_page_passes_and_origin_null_stays_refused() {
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// What the web layer itself answers at `slow` (a route that takes `?ms=`)
+/// and `panics`: the five refusals it makes before or around a page (413,
+/// 414, 431, 503, 500), each with its status, Content-Type and body. `/mcp`
+/// has no slow or panicking route, so there only the three refused at the
+/// head are asked; `steady.rs`'s own test shapes the other two (BB-L4, A174).
+fn web_layers_own_refusals(name: &str, slow: &str, panics: Option<&str>) -> Vec<(u16, String, String)> {
+    steady::watch_panics(None);
+    let mut layer = Steady::new(&wick_core::Tuning::default());
+    layer.answer_time = Duration::from_millis(200);
+    let (wick, folder) = wick_with(name, layer);
+    let (cookie, _) = owner(&wick);
+    let long = "a".repeat(20_000);
+    let mut asks = vec![
+        TestRequest::post().uri(slow).insert_header(("content-length", "999999999")),
+        TestRequest::get().uri(&format!("{slow}?v={long}")),
+        TestRequest::get().uri(slow).insert_header(("x-long", long.as_str())),
+    ];
+    if let Some(panics) = panics {
+        asks.push(TestRequest::get().uri(&format!("{slow}?ms=3000")));
+        asks.push(TestRequest::get().uri(panics));
+    }
+    let answers = actix_web::rt::System::new().block_on(async move {
+        let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+        let mut answers = Vec::new();
+        for ask in asks {
+            let asked = ask
+                .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50000)))
+                .insert_header(("host", HOST))
+                .insert_header(("cookie", cookie.as_str()))
+                .to_request();
+            let answer = match try_call_service(&app, asked).await {
+                Ok(response) => response.into_parts().1.map_into_boxed_body(),
+                Err(error) => error.error_response(),
+            };
+            let status = answer.status().as_u16();
+            let shape = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            assert!(answer.headers().get("x-content-type-options").is_some(), "{status} at {slow} is hardened");
+            if status == 503 {
+                assert!(answer.headers().get("retry-after").is_some(), "503 says when to try again");
+            }
+            let body = actix_web::body::to_bytes(answer.into_body()).await.map(|b| String::from_utf8_lossy(b.as_ref()).into_owned());
+            let body = body.unwrap_or_default();
+            answers.push((status, shape, body));
+        }
+        answers
+    });
+    let _ = std::fs::remove_dir_all(folder);
+    answers
+}
+
+#[test]
+fn the_web_layers_own_refusals_are_a_page_for_a_person() {
+    let answers = web_layers_own_refusals("web-refusals-person", "/test/slow", Some("/test/panic"));
+    let statuses: Vec<u16> = answers.iter().map(|(s, _, _)| *s).collect();
+    assert_eq!(statuses, [413, 414, 431, 503, 500]);
+    for (status, shape, body) in answers {
+        assert!(shape.starts_with("text/html"), "{status}: {shape}");
+        assert!(body.contains("<h1>") && body.contains("wickd") && body.contains("href=\"/\""), "{status}: {body}");
+    }
+}
+
+#[test]
+fn the_web_layers_own_refusals_are_json_under_api() {
+    let answers = web_layers_own_refusals("web-refusals-api", "/api/test/slow", Some("/api/test/panic"));
+    let statuses: Vec<u16> = answers.iter().map(|(s, _, _)| *s).collect();
+    assert_eq!(statuses, [413, 414, 431, 503, 500]);
+    for (status, shape, body) in answers {
+        assert_eq!(shape, "application/json", "{status}");
+        let said: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        assert!(said["error"].as_str().is_some_and(|e| e.contains("wickd")), "{status}: {body}");
+    }
+}
+
+#[test]
+fn the_web_layers_own_refusals_are_json_rpc_at_mcp() {
+    let answers = web_layers_own_refusals("web-refusals-mcp", "/mcp", None);
+    let statuses: Vec<u16> = answers.iter().map(|(s, _, _)| *s).collect();
+    assert_eq!(statuses, [413, 414, 431]);
+    for (status, shape, body) in answers {
+        assert_eq!(shape, "application/json", "{status}");
+        let said: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        assert_eq!(said["jsonrpc"], "2.0", "{status}: {body}");
+        assert!(said["error"]["message"].as_str().is_some_and(|m| m.contains("wickd")), "{status}: {body}");
+    }
+}

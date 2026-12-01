@@ -262,19 +262,51 @@ impl Refusal {
     /// when to try again (`Retry-After`, the rate window's minute), as the
     /// black-box research found missing.
     pub fn response_to(&self, path: &str) -> HttpResponse {
-        let api = path == "/api" || path.starts_with("/api/");
-        let mut response = match (self, path) {
-            (Refusal::Plain(status, says), "/mcp") => HttpResponse::build(*status)
-                .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}})),
-            (Refusal::Plain(status, says), _) if api => HttpResponse::build(*status).json(serde_json::json!({ "error": says })),
-            (Refusal::Plain(status, says), _) => crate::pages::bare_refusal(*status, says),
-            (Refusal::ToLogin, asked) => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(asked))).finish(),
-            _ => self.response(),
+        let mut response = match self {
+            Refusal::Plain(status, says) => plain_for(Asker::of(path), *status, says),
+            Refusal::ToLogin => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(path))).finish(),
+            Refusal::Unauthorised(_) => self.response(),
         };
         if self.status() == StatusCode::TOO_MANY_REQUESTS {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         }
         response
+    }
+}
+
+/// Who asks, told by the path alone, so every refusal can be answered in
+/// the shape its asker reads (A174).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// An agent at `/mcp`: a JSON-RPC error.
+    Agent,
+    /// A program under `/api/`: `{"error": …}`.
+    Program,
+    /// A person in a browser: a page.
+    Person,
+}
+
+impl Asker {
+    pub fn of(path: &str) -> Asker {
+        match path {
+            "/mcp" => Asker::Agent,
+            "/api" => Asker::Program,
+            _ if path.starts_with("/api/") => Asker::Program,
+            _ => Asker::Person,
+        }
+    }
+}
+
+/// A refusal in plain words, in the asker's shape (A174): what the guard
+/// refuses, and what the web layer refuses for its own reasons
+/// (`steady.rs`).
+pub fn plain_for(asker: Asker, status: StatusCode, says: &str) -> HttpResponse {
+    match asker {
+        Asker::Agent => {
+            HttpResponse::build(status).json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}}))
+        }
+        Asker::Program => HttpResponse::build(status).json(serde_json::json!({ "error": says })),
+        Asker::Person => crate::pages::bare_refusal(status, says),
     }
 }
 

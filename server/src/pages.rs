@@ -448,9 +448,16 @@ pub(crate) async fn nothing_here(req: HttpRequest, wick: web::Data<Wick>) -> Htt
 /// A refusal for a person before anyone is known (the guard's, BB-L4): a
 /// page without the frame, since the asker may not be logged in.
 pub(crate) fn bare_refusal(code: StatusCode, says: &str) -> HttpResponse {
-    let head = html::bare_page_start("Refused", None, "");
-    let says = escape(says);
-    let body = format!("{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Refused</h1><p>{says}</p><p><a href=\"/\">Go to the start</a></p></section></main></div></body></html>");
+    bare_message(code, "Refused", says)
+}
+
+/// A page with only a title and a sentence, for an answer made before
+/// anyone is known (the guard's refusals, the web layer's own): the title
+/// on the air, the words in a card, as every simple page has them (UX-24).
+pub(crate) fn bare_message(code: StatusCode, title: &str, says: &str) -> HttpResponse {
+    let head = html::bare_page_start(title, None, "");
+    let (title, says) = (escape(title), escape(says));
+    let body = format!("{head}<div class=\"frame simple\"><main id=\"main\"><div class=\"column\"><h1>{title}</h1></div><section class=\"card\"><p>{says}</p><p><a href=\"/\">Go to the start</a></p></section></main></div></body></html>");
     HttpResponse::build(code).content_type("text/html; charset=utf-8").body(body)
 }
 
