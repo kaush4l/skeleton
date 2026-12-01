@@ -40,13 +40,27 @@
 //! edit a copy of the file but never saw the key cannot make new hashes
 //! that fit. This package takes the function, not a hashing crate.
 //!
-//! **A flood cannot push out what changed** (docs/standard.md E-10). A
-//! put-aside file is removed only once it is at least `journal_keep_days`
-//! old. While the oldest file is younger than that, the journal is "full":
-//! lines that record a change (they carry a plan id) are still written,
-//! and lines that record no change (logins, wrong passwords, agent calls)
-//! are counted and dropped, with one line saying so. A stranger sending
-//! wrong passwords can then fill nothing and erase nothing.
+//! **When the journal is full** (docs/standard.md E-10; the board's RUN-1,
+//! BB-M5, RQ-L4). A put-aside file is removed only once it is at least
+//! `journal_keep_days` old. While the oldest file is younger than that, the
+//! journal is "full", and each line is weighed by its [`Kind`]:
+//!
+//! - a line about **talk** (an agent looked, a plan was proposed, a check
+//!   ran) is counted, not written;
+//! - a line about **the door** (wrong passwords, pauses, logins, tokens) is
+//!   still written into a reserve: the newest file may grow by half its size
+//!   for these lines;
+//! - a line about **a change** (apply, step, keep, undo) is written into the
+//!   whole reserve: the newest file may grow to twice its size
+//!   ([`RESERVE_FACTOR`]). Past that, the oldest file goes early to make
+//!   room, and a line says so. A change is never left out of the journal.
+//!
+//! Whatever is not written is counted, and the count is written with the
+//! next line that is. So the journal never grows past
+//! `(journal_files_kept + 1) x 2 x journal_most_kib`; a reading agent cannot
+//! stop wrong passwords from being written; and a stranger's wrong
+//! passwords (written once a minute per address) can push out nothing: they
+//! stop at half the reserve, and only changes fill the rest.
 //!
 //! **One journal, many writers.** A [`Journal`] is a handle: cloning it
 //! gives another handle to the same file, and each line is written under
@@ -97,7 +111,7 @@ pub const JOURNAL_KEPT: Parameter = Parameter {
 pub const JOURNAL_KEEP_DAYS: Parameter = Parameter {
     key: "journal_keep_days",
     label: "Keep journal files at least",
-    help: "An old journal file is removed only once it is at least this old. Until then, lines that record no change (logins, wrong passwords, agent calls) are not written when the journal is full, so a flood can never push out what changed.",
+    help: "An old journal file is removed only once it is at least this old. Until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks) are counted, not written; lines about logins and tokens may use half a file more, and changes a whole file more. So a flood can never push out what changed, and the journal never grows past twice its files.",
     unit: "days",
     default: 30,
     min: 0,
@@ -106,6 +120,25 @@ pub const JOURNAL_KEEP_DAYS: Parameter = Parameter {
 
 /// The plan id of a line that records no change.
 pub const NO_PLAN: &str = "-";
+
+/// While every put-aside file is too young to remove, the newest file may
+/// grow to this many times `journal_most_kib` with change lines, and door
+/// lines may use half of that extra part (see the file header).
+pub const RESERVE_FACTOR: u64 = 2;
+
+/// What a journal line records, which decides what is written when the
+/// journal is full (see the file header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Something on the router changed, or was decided: apply, a step, a
+    /// command run, keep, undo, an approval.
+    Change,
+    /// Who tried to get in, and with what: logins, wrong passwords and
+    /// tokens, pauses, a password or token made or revoked, a refused scope.
+    Door,
+    /// Everything else: an agent looked, a plan was proposed, a check ran.
+    Talk,
+}
 
 /// Seconds in a day, for [`JOURNAL_KEEP_DAYS`].
 const DAY: Duration = Duration::from_secs(86_400);
@@ -140,9 +173,48 @@ struct Inner {
     chain: Option<Chain>,
     /// The newest line's hash.
     head: String,
-    /// Lines that recorded no change and were not written because the
-    /// journal was full, since the last line saying so.
-    dropped: u64,
+    /// Lines not written because the journal was full, since the last line
+    /// saying so.
+    dropped: Dropped,
+}
+
+/// Lines not written while the journal was full, by kind.
+#[derive(Clone, Copy, Default)]
+struct Dropped {
+    talk: u64,
+    door: u64,
+}
+
+impl Dropped {
+    fn any(&self) -> bool {
+        self.talk > 0 || self.door > 0
+    }
+}
+
+/// Whether a line is written after putting the current file aside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rotation {
+    /// When the file is at its size and the oldest file is old enough.
+    IfOldestMayGo,
+    /// Never: the line goes into the reserve.
+    No,
+    /// Now, whatever the oldest file's age.
+    Now,
+}
+
+/// What [`Journal::note_as`] does with one line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    /// Write it, putting the file aside first if it is at its size and the
+    /// oldest file may go.
+    Write,
+    /// Write it into the reserve: the file grows past its size.
+    Reserve,
+    /// Put the file aside first even though the oldest file is young: the
+    /// reserve is spent and this line records a change.
+    RemoveOldestEarly,
+    /// Count it; do not write it.
+    Drop,
 }
 
 enum Target {
@@ -171,7 +243,7 @@ impl Journal {
     }
 
     fn new(target: Target) -> Journal {
-        let inner = Inner { target, clock: SystemTime::now, chain: None, head: GENESIS.to_string(), dropped: 0 };
+        let inner = Inner { target, clock: SystemTime::now, chain: None, head: GENESIS.to_string(), dropped: Dropped::default() };
         Journal { shared: Arc::new(Mutex::new(inner)) }
     }
 
@@ -229,28 +301,47 @@ impl Journal {
     }
 
     /// Write one line: the time, the plan, what happened (and, when
-    /// chained, the hash). A line with no plan ([`NO_PLAN`]) is dropped,
-    /// and counted, while the journal is full (see the file header).
+    /// chained, the hash). A line with no plan ([`NO_PLAN`]) is a door line,
+    /// any other a change line; [`Journal::note_as`] names the kind.
     pub fn note(&self, plan: &str, what: &str) -> Result<(), String> {
+        let kind = if plan == NO_PLAN { Kind::Door } else { Kind::Change };
+        self.note_as(kind, plan, what)
+    }
+
+    /// Write one line of this kind. While the journal is full some kinds
+    /// are counted instead of written (see the file header); a line that
+    /// is counted is `Ok`.
+    pub fn note_as(&self, kind: Kind, plan: &str, what: &str) -> Result<(), String> {
         let mut inner = self.inner();
-        let full = match &inner.target {
-            Target::File { path, most, kept, keep_for } => !room_for_one_more(path, *most, *kept, *keep_for, LONGEST_LINE),
-            Target::Memory(_) => false,
+        let room = match &inner.target {
+            Target::File { path, most, kept, keep_for } => room_for(kind, path, *most, *kept, *keep_for),
+            Target::Memory(_) => Room::Write,
         };
-        if full && plan == NO_PLAN {
-            inner.dropped = inner.dropped.saturating_add(1);
-            if inner.dropped == 1 {
-                return inner.write(NO_PLAN, "the journal is full of recent lines; lines that record no change are not written until its oldest file may be removed (journal_keep_days)");
+        if room == Room::Drop {
+            let first = !inner.dropped.any();
+            match kind {
+                Kind::Door => inner.dropped.door = inner.dropped.door.saturating_add(1),
+                Kind::Talk | Kind::Change => inner.dropped.talk = inner.dropped.talk.saturating_add(1),
+            }
+            if first {
+                // Said once, past the limit by this one line.
+                return inner.write(Rotation::No, NO_PLAN, "the journal is full of recent lines; lines about looking and asking are not written until its oldest file may be removed (journal_keep_days), and once its reserve is spent, lines about logins are only counted");
             }
             return Ok(());
         }
-        if inner.dropped > 1 {
-            let dropped = inner.dropped - 1;
-            inner.dropped = 0;
-            inner.write(NO_PLAN, &format!("{dropped} line(s) that recorded no change were not written while the journal was full"))?;
+        if inner.dropped.any() {
+            let Dropped { talk, door } = std::mem::take(&mut inner.dropped);
+            inner.write(Rotation::No, NO_PLAN, &format!("{talk} line(s) about looking and asking and {door} about logins and tokens were not written while the journal was full"))?;
         }
-        inner.dropped = 0;
-        inner.write(plan, what)
+        if room == Room::RemoveOldestEarly {
+            inner.write(
+                Rotation::Now,
+                NO_PLAN,
+                "the journal's reserve is spent: its oldest file is removed before journal_keep_days, so this change can be written",
+            )?;
+        }
+        let rotation = if room == Room::Reserve { Rotation::No } else { Rotation::IfOldestMayGo };
+        inner.write(rotation, plan, what)
     }
 
     /// The newest `count` lines, oldest first. A file's tail is read after
@@ -311,8 +402,8 @@ impl Journal {
 }
 
 impl Inner {
-    /// Write one line now (rotating first if the file is full).
-    fn write(&mut self, plan: &str, what: &str) -> Result<(), String> {
+    /// Write one line now, putting the file aside first as `rotation` says.
+    fn write(&mut self, rotation: Rotation, plan: &str, what: &str) -> Result<(), String> {
         let text = format!("{} {} {}", utc_timestamp((self.clock)()), one_line(plan), one_line(what));
         let room = if self.chain.is_some() { LONGEST_LINE - HASH_HEX - 2 } else { LONGEST_LINE };
         let text: String = text.chars().take(room).collect();
@@ -331,7 +422,11 @@ impl Inner {
                 Ok(())
             }
             Target::File { path, most, kept, keep_for } => {
-                rotate_if_full(path, *most, *kept, *keep_for, line.len())?;
+                match rotation {
+                    Rotation::IfOldestMayGo => rotate_if_full(path, *most, *kept, *keep_for, line.len())?,
+                    Rotation::Now => put_aside(path, *kept)?,
+                    Rotation::No => {}
+                }
                 append(path, &line)
             }
         }
@@ -464,11 +559,23 @@ fn numbered(path: &Path, n: u32) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Is there room for one more line of `adding` bytes: either the file has
-/// room, or it may be put aside (the oldest put-aside file, which rotating
-/// would remove, is old enough to go)?
-fn room_for_one_more(path: &Path, most: u64, kept: u32, keep_for: Duration, adding: usize) -> bool {
-    !needs_rotating(path, most, adding) || old_enough_to_remove(&numbered(path, kept), keep_for)
+/// What to do with one more line of this kind (see the file header).
+fn room_for(kind: Kind, path: &Path, most: u64, kept: u32, keep_for: Duration) -> Room {
+    let adding = LONGEST_LINE;
+    if !needs_rotating(path, most, adding) || old_enough_to_remove(&numbered(path, kept), keep_for) {
+        return Room::Write;
+    }
+    let reserve = most.saturating_mul(RESERVE_FACTOR.saturating_sub(1));
+    let ceiling = match kind {
+        Kind::Change => most.saturating_add(reserve),
+        Kind::Door => most.saturating_add(reserve / 2),
+        Kind::Talk => most,
+    };
+    match (kind, needs_rotating(path, ceiling, adding)) {
+        (_, false) => Room::Reserve,
+        (Kind::Change, true) => Room::RemoveOldestEarly,
+        (Kind::Door | Kind::Talk, true) => Room::Drop,
+    }
 }
 
 fn needs_rotating(path: &Path, most: u64, adding: usize) -> bool {
@@ -486,18 +593,20 @@ fn old_enough_to_remove(file: &Path, keep_for: Duration) -> bool {
 }
 
 /// When one more line would take the file past `most` bytes, put it aside
-/// as `<name>.1` (moving `.1` to `.2` and so on, dropping the oldest), but
-/// only when the oldest is old enough to go; otherwise the file grows past
-/// `most` by this line (only change lines are written then, see
-/// [`Journal::note`]).
+/// ([`put_aside`]), but only when the oldest is old enough to go;
+/// otherwise the file grows past `most` by this line (only door and change
+/// lines are written then, see [`Journal::note_as`]).
 fn rotate_if_full(path: &Path, most: u64, kept: u32, keep_for: Duration, adding: usize) -> Result<(), String> {
-    if !needs_rotating(path, most, adding) {
+    if !needs_rotating(path, most, adding) || !old_enough_to_remove(&numbered(path, kept), keep_for) {
         return Ok(());
     }
+    put_aside(path, kept)
+}
+
+/// Put the file aside as `<name>.1`, moving `.1` to `.2` and so on, and
+/// dropping the oldest beyond `kept`.
+fn put_aside(path: &Path, kept: u32) -> Result<(), String> {
     let old = |n: u32| numbered(path, n);
-    if !old_enough_to_remove(&old(kept), keep_for) {
-        return Ok(());
-    }
     let _ = fs::remove_file(old(kept));
     for n in (1..kept).rev() {
         let _ = fs::rename(old(n), old(n + 1));
@@ -705,11 +814,59 @@ mod tests {
         let everything: String = journal.files().iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
         assert!(everything.contains("p-1 apply wireless-network"), "the first change is still there");
         assert!(everything.contains("the journal is full of recent lines"), "the drop is said once");
-        assert!(everything.contains("line(s) that recorded no change were not written"), "and counted");
+        assert!(everything.contains("about logins and tokens were not written while the journal was full"), "and counted");
         assert!(journal.recent(1)[0].ends_with("p-2 kept by the owner"), "a change is always written");
-        let size = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        let total: u64 = fs::read_dir(&folder).map(|d| d.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0);
-        assert!(total < 4 * 4096, "the flood itself filled nothing: {total} bytes");
+        let total = folder_bytes(&folder);
+        assert!(total < 3 * 4096 + 4096 / 2 + MOST_LINE_BYTES, "the flood stopped at half the reserve: {total} bytes");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// Black-box M5 and research RQ-L4: a reading agent's calls filled the
+    /// journal, and then wrong passwords were no longer written at all.
+    #[test]
+    fn with_the_journal_full_of_talk_wrong_passwords_are_still_written() {
+        let folder = std::env::temp_dir().join(format!("wick-journal-talk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let (most, kept) = (4096, 1);
+        let journal = Journal::in_file(path.clone(), most, kept).keeping_files_for(30).with_clock(board_time);
+        for _ in 0..10_000 {
+            assert!(journal.note_as(Kind::Talk, NO_PLAN, "the agent \"desk\" called look (system): fine").is_ok());
+        }
+        for n in 0..10_000 {
+            assert!(journal.note_as(Kind::Talk, &format!("p-{n:08x}"), "the agent \"desk\" proposed a change to time-server").is_ok());
+        }
+        let after_talk = folder_bytes(&folder);
+        assert!(after_talk <= (u64::from(kept) + 1) * most + MOST_LINE_BYTES, "talk stops at the limit: {after_talk} bytes");
+        assert!(journal.note(NO_PLAN, "wrong password from 10.77.0.66").is_ok());
+        let everything: String = journal.files().iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
+        assert!(everything.contains("wrong password from 10.77.0.66"), "the door line is written");
+        assert!(everything.contains("line(s) about looking and asking and 0 about logins"), "the talk is counted");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// The bytes of every file in `folder`.
+    fn folder_bytes(folder: &Path) -> u64 {
+        fs::read_dir(folder).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+    }
+
+    /// The stability department's RUN-1: with every put-aside file young, a
+    /// line that carries a plan id was always written, so a soak that made
+    /// plans grew the journal to 6.67 MB against a 1 MB limit.
+    #[test]
+    fn a_flood_of_plan_lines_into_a_full_journal_stays_bounded() {
+        let folder = std::env::temp_dir().join(format!("wick-journal-plans-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let (most, kept) = (4096, 2);
+        let journal =
+            Journal::in_file(path.clone(), most, kept).keeping_files_for(30).with_clock(board_time).with_chain(chain_of(toy_chain));
+        for n in 0..10_000 {
+            assert!(journal.note(&format!("p-{n:08x}"), "the owner applied a change to time-server: 1 step(s), low impact").is_ok());
+        }
+        let total = folder_bytes(&folder);
+        assert!(total <= (u64::from(kept) + 1) * 2 * most + MOST_LINE_BYTES, "{total} bytes");
+        assert!(journal.recent(1)[0].contains("p-0000270f"), "the newest change is written");
         let _ = fs::remove_dir_all(&folder);
     }
 
@@ -722,16 +879,16 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
         let path = folder.join("journal.log");
         let journal = Journal::in_file(path.clone(), 2048, 1).keeping_files_for(30).with_clock(board_time).with_chain(chain_of(toy_chain));
-        for n in 0..200 {
-            assert!(journal.note(&format!("p-{n}"), "proposed a change to the wireless network").is_ok());
+        for n in 0..36 {
+            assert!(journal.note(&format!("p-{n}"), "applied a change to the wireless network").is_ok());
         }
         let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        assert!(size > 4 * 2048, "the current file grew past its size: {size} bytes");
+        assert!(size > 2048, "the current file grew past its size into its reserve: {size} bytes");
         let Some((found, files)) = journal.check() else { panic!("a chained file journal is checked") };
-        assert_eq!((found.checked, found.broken.clone(), files), (200, None, 2));
+        assert_eq!((found.checked, found.broken.clone(), files), (36, None, 2));
         assert_eq!(Some(found.head), journal.head(), "the head is the newest line's");
         let text = fs::read_to_string(&path).unwrap_or_default();
-        assert!(fs::write(&path, text.replacen("p-150 proposed", "p-150 PROPOSED", 1)).is_ok());
+        assert!(fs::write(&path, text.replacen("p-25 applied", "p-25 APPLIED", 1)).is_ok());
         let Some((found, _)) = journal.check() else { panic!("checked again") };
         assert!(found.broken.is_some(), "an edit deep in a grown file is found");
         let _ = fs::remove_dir_all(&folder);

@@ -16,8 +16,8 @@
 //!
 //! It changes nothing: every question is a look. Inside wickd, one run at a
 //! time; the newest [`REPORTS_KEPT`] reports stay in memory for the Status
-//! page, and each one's summary goes to the journal through the journal's
-//! one way in ([`crate::Wick::note`]). No lock is held while the machine
+//! page, and each one's summary goes to the journal as talk (counted, not
+//! written, when the journal is full). No lock is held while the machine
 //! answers: the machine is taken from the lifecycle, each job's numbers
 //! come from a look made outside it ([`crate::Wick::look_first`]), and the
 //! monitor's usual values are copied out of its own lock first.
@@ -28,6 +28,7 @@ use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use wick_core::metric::Reading;
+use wick_router::journal::{Kind, NO_PLAN};
 use wick_router::monitoring::{self, drops, Inputs, Itself, Report};
 
 use crate::Wick;
@@ -103,7 +104,8 @@ pub fn run_in_server(wick: &Wick, why: &str) -> Option<Report> {
     let itself = Itself::Inside { rss_kb: own_memory_kb(), up: wick.now() };
     let inputs = Inputs { machine: machine.as_ref(), numbers: &numbers, usual: &usual, itself, unix: unix_now() };
     let report = monitoring::report(&inputs, why);
-    wick.note(&report.journal_line());
+    // Talk: when the journal is full a report is counted, not written.
+    let _ = wick.journal.note_as(Kind::Talk, NO_PLAN, &report.journal_line());
     wick.checks.lock().unwrap_or_else(|p| p.into_inner()).finish(Some(report.clone()));
     Some(report)
 }

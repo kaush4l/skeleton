@@ -492,9 +492,11 @@ never pass secrets; commands print `(hidden)` through `Command::short`), adds th
 (UTC), the plan id, and the chain hash: BLAKE2b-256 keyed with the journal's key, over the
 previous line's hash and this line (`secrets::keyed_chain`). `rotate_if_full` puts the file
 aside as `journal.log.1` at `journal_most_kib`, keeps `journal_files_kept` old files, and
-never removes one younger than `journal_keep_days`; while the journal is full, lines that
-record no change (logins, agent calls) are counted and dropped, so a flood can never push
-out what changed. `Journal::check` (`verify`) walks the chain over every kept file for the
+never removes one younger than `journal_keep_days`. While the journal is full each line is
+weighed by its `Kind`: talk (agent calls, proposals, checks) is counted and dropped; door
+lines (logins, wrong passwords, tokens) may grow the newest file by half its size; changes
+by a whole size, and past that the oldest file goes early with a line saying so. So a flood
+can never push out what changed, and the journal never grows past twice its files. `Journal::check` (`verify`) walks the chain over every kept file for the
 System page.
 
 Lines are written by `applier::apply` (each step and command), `Lifecycle` (proposals,

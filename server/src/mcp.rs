@@ -44,6 +44,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use wick_core::screen::{changed_fields, Changed, FileChange, MOST_CHANGED_LINES};
 use wick_core::{Answer, Reading};
+use wick_router::journal::{Kind, NO_PLAN};
 
 use crate::config::Scope;
 use crate::guard::Visitor;
@@ -406,11 +407,11 @@ async fn call(
     let named = what_it_names(params);
     let note = |outcome: &str| format!("agent (token {token}, {source}) called {name} ({named}): {outcome}");
     let Some(needed) = scope_needed(&name) else {
-        crate::note_off(wick, note("refused: there is no such tool")).await;
+        journal_call(wick, Kind::Talk, note("refused: there is no such tool")).await;
         return Err((-32602, format!("There is no tool called \"{name}\".")));
     };
     if scope < needed {
-        crate::note_off(wick, note("refused: the token's scope does not allow it")).await;
+        journal_call(wick, Kind::Door, note("refused: the token's scope does not allow it")).await;
         return Ok(refused("This MCP token's scope does not allow that tool (the owner sets it on the Admin access page)."));
     }
     let agent = Actor::Agent(scope, TokenName::new(token));
@@ -446,7 +447,7 @@ async fn call(
     let value = match result {
         Ok(value) => value,
         Err((code, says, detail)) => {
-            crate::note_off(wick, note(&format!("refused: {detail}"))).await;
+            journal_call(wick, Kind::Talk, note(&format!("refused: {detail}"))).await;
             return Err((code, says));
         }
     };
@@ -455,8 +456,17 @@ async fn call(
     } else {
         "done".to_string()
     };
-    crate::note_off(wick, note(&outcome)).await;
+    journal_call(wick, Kind::Talk, note(&outcome)).await;
     Ok(value)
+}
+
+/// Write the line about one agent call, on a blocking thread (research
+/// RQ-M4). A call is talk: when the journal is full it is counted, not
+/// written, so a reading agent cannot crowd out the lines about logins
+/// (black-box M5). A call beyond the token's scope is a door line.
+async fn journal_call(wick: &web::Data<Wick>, kind: Kind, what: String) {
+    let shared = wick.clone();
+    let _ = web::block(move || shared.journal.note_as(kind, NO_PLAN, &what)).await;
 }
 
 /// The auto check, for an agent with read scope: it only looks
