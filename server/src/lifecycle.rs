@@ -2365,6 +2365,24 @@ mod tests {
     /// Black-box M1: a field drawn for a way the job may be handed to is
     /// checked for shape even when the change hands nothing over, so the
     /// same wrong value gets the same answer whichever way is in use.
+    /// BB-16 (the rest of BB-M1): a value of the right kind but the wrong
+    /// shape for a way not in use (a borrowed MAC, a tunnel address, a
+    /// peer line) is refused by that way's own check, naming its setting.
+    #[test]
+    fn a_way_not_in_use_checks_its_own_shapes() {
+        let mut t = start("beside-own-shapes", Mode::Observe, Simulated::showcase());
+        for (job, key, wrong) in
+            [("uplink", "cable_mac", "zz"), ("tunnel", "wg_address", "not an address"), ("tunnel", "wg_peers", "garbage line")]
+        {
+            let _ = t.life.look(job, secs(1));
+            let drawn = t.life.concept(job).is_some_and(|c| c.fields().iter().any(|f| f.key == key && f.help.starts_with("Only for")));
+            assert!(drawn, "{job}: {key} is a field of a way not in use here");
+            let plan = t.life.propose(job, &typed(&[(key, wrong)]), Actor::Owner, secs(2)).unwrap_or_default();
+            let problems = t.life.plan(&plan).map(|p| p.proposal.problems().to_vec()).unwrap_or_default();
+            assert!(problems.iter().any(|p| p.setting.as_deref() == Some(key)), "{job}: {key} = {wrong:?} was taken: {problems:?}");
+        }
+    }
+
     #[test]
     fn a_badly_shaped_value_for_a_way_not_in_use_is_refused_not_dropped() {
         let mut t = start("beside-shapes", Mode::Observe, Simulated::new());

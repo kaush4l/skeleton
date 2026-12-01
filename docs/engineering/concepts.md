@@ -180,7 +180,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | backups as files | download a kept backup, upload one to restore | `/backups`, `backups::download`, `backups::upload` | `server/src/backups.rs` |
 | a new tunnel end | a new tunnel end's config and QR code, shown once after the password | `/tunnel/new-end` | `server/src/new_end.rs` |
 | the owner's forms | password, agent tokens, signing out everywhere | `/admin/password`, `/admin/token`, `/admin/revoke` | `server/src/account.rs` |
-| schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::approvals`, `Runner`, `Approval` | `server/src/schedule.rs` |
+| schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::lines`, `Runner` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
 | live graphs | the speed page, read only while someone watches | `/graphs`, `Readings` | `server/src/graphs.rs` |
 | steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
