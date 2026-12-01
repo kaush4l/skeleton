@@ -1007,3 +1007,47 @@ fn soak_mixed_clients_break_nothing_and_memory_settles() {
         assert!(after.saturating_sub(settled) < SOAK_GROWTH_KB, "memory settles: {settled} kB, then {after} kB");
     }
 }
+
+/// What wickd holds just after start, before any table fills (the
+/// architect's ledger, `swarm-architect-2.md` 2.7: 8 MB measured).
+const LEDGER_AT_START: usize = 8 * 1024 * 1024;
+
+/// One password check: Argon2id's memory (`argon2::Params::DEFAULT_M_COST`,
+/// 19 MiB), held while a login or a token's first use is checked.
+const LEDGER_PASSWORD_CHECK: usize = argon2::Params::DEFAULT_M_COST as usize * 1024;
+
+/// The most today's caps may add up to (MS-7, P-28): the ledger with every
+/// memory table at its cap. The owner's budgets (Q2: 48 MB for a small
+/// router at worst, 320 MB for a roomy one) wait for the profile (MS-1);
+/// until then this holds today's caps where they are, so none grows by
+/// accident. Today's sum is in the record (`docs/judging/b4-steady.md`).
+const LEDGER_TODAY_MOST: usize = 72 * 1024 * 1024;
+
+/// MS-7, the ledger (P-28): every memory table's bytes at its cap (each
+/// part's own count, ST-4), plus the answers ready and not taken
+/// (`answers_held_most_mib`), plus one password check, plus wickd at start,
+/// stay under today's sum; and every table either names its bytes at the
+/// cap or is listed as bounded by its rows or its time.
+#[test]
+fn the_ledger_of_wickds_memory_at_its_caps_holds() {
+    let (wick, folder) = test_wick("web-ledger");
+    let tables = crate::state::memory(&wick, 0);
+    let _ = std::fs::remove_dir_all(folder);
+    let mut rows = Vec::new();
+    let mut not_in_bytes = Vec::new();
+    for (counted, _) in &tables {
+        match counted.fullest {
+            Some(bytes) => rows.push((counted.table.id, bytes)),
+            None => not_in_bytes.push(counted.table.id),
+        }
+    }
+    rows.push(("answers not taken (answers_held_most_mib)", wick.steady.held_most));
+    rows.push(("one password check (Argon2id)", LEDGER_PASSWORD_CHECK));
+    rows.push(("wickd at start", LEDGER_AT_START));
+    let sum: usize = rows.iter().map(|(_, bytes)| bytes).sum();
+    let ledger: Vec<String> = rows.iter().map(|(what, bytes)| format!("{what}: {} KiB", bytes / 1024)).collect();
+    eprintln!("ledger: {}; sum {} KiB; bounded by rows or time, not bytes: {not_in_bytes:?}", ledger.join(", "), sum / 1024);
+    let bounded_otherwise = ["plans", "auto-check-reports", "graph-readings", "wrong-passwords"];
+    assert!(not_in_bytes.iter().all(|id| bounded_otherwise.contains(id)), "a table without its bytes at the cap: {not_in_bytes:?}");
+    assert!(sum < LEDGER_TODAY_MOST, "the ledger at today's caps: {} KiB", sum / 1024);
+}
