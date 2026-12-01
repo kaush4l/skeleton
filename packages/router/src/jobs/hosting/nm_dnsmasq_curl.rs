@@ -26,7 +26,7 @@
 //! =https`, so nothing but HTTPS with its certificate checked. An option in
 //! the file beats the command line (an `output` line would send the answer
 //! anywhere root may write), so the root helper writes only the lines this
-//! way writes ([`curl_file_problem`]), and the file lives in root's own
+//! way writes (`programs::curl::ddns_file_problem`), and the file lives in root's own
 //! folder, `/etc/wick-hosting`, never inside `/etc/wick`, which wickd's
 //! user owns and could swap (round-5 SEC-9). The helper runs curl with an
 //! empty environment (no proxy, `CURL_HOME` or certificate variables). The answer
@@ -47,6 +47,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::provider::{read_answer, Family, Next, Provider};
 use super::{duckdns_label, parse_service, Answered, Hosting, Seen, Service, Settings, UPDATE_SECONDS, WAIT_AFTER_TROUBLE};
 use crate::net::DomainName;
+use crate::programs::curl::{CONFIG_HEADER, USER_AGENT};
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::{date, hostapd, hostname, ip, iw, nft, nmcli, stat};
 
@@ -56,11 +57,9 @@ const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/hosting";
 /// `programs/dnsmasq.rs`.
 const NAME_LOOKUP_HOSTS: &str = dnsmasq::NAME_LOOKUP_HOSTS;
 const NAME_LOOKUP_DROP_IN: &str = dnsmasq::NAME_LOOKUP_DROP_IN;
-/// root's folder for the curl files: made by `wickd install` (0700, root's)
-/// and by the helper's unit, outside every folder wickd's user owns.
-pub const CURL_FOLDER: &str = "/etc/wick-hosting";
 /// The curl configuration that holds the provider's address and token,
-/// for the request over IPv4 (the A record). In [`CURL_FOLDER`].
+/// for the request over IPv4 (the A record). In root's own folder,
+/// [`curl::DDNS_FOLDER`](crate::programs::curl::DDNS_FOLDER).
 const CONFIG: &str = "/etc/wick-hosting/ddns.curl";
 /// The same for the request over IPv6 (the AAAA record).
 const CONFIG6: &str = "/etc/wick-hosting/ddns6.curl";
@@ -74,9 +73,6 @@ const ANSWER6: &str = "/var/lib/wick-hosting/ddns6-answer.txt";
 /// read, as before.
 const STATUS: &str = "/var/lib/wick-hosting/ddns-status.txt";
 const STATUS6: &str = "/var/lib/wick-hosting/ddns6-status.txt";
-/// What curl says it is (No-IP asks every client to name itself). Fixed,
-/// so a new wickd never changes the request a schedule approved.
-const USER_AGENT: &str = "wick-router-hosting/1";
 
 /// One update, word by word (`?` is the time limit): only the curl file,
 /// HTTPS with TLS 1.2 or newer, one address family, the body of an error
@@ -521,54 +517,6 @@ fn config_text(s: &Settings, family: Family) -> Option<String> {
     Some(format!("{CONFIG_HEADER}\nurl = \"{url}\"\n{user}user-agent = \"{USER_AGENT}\"\n"))
 }
 
-/// The first line of every curl file this way writes.
-const CONFIG_HEADER: &str = "# Written by wick-router (hosting). Holds the provider's token: owner-only, never shown.";
-
-/// Why root's curl may not read this file, if it may not: it must hold
-/// exactly the lines [`config_text`] writes (its header, one `url` over
-/// HTTPS, at most one `user`, the one `user-agent`) and nothing else.
-/// curl(1), `--config`: an option may be written with or without dashes,
-/// short (`-o`), separated by a space, `:` or `=`, quoted or not, and a
-/// quoted value takes escapes such as `\n`. So no line is read for its
-/// meaning: each must be one of these lines exactly, a value is plain
-/// visible characters without quotes, backslashes or curl's URL patterns
-/// (`{}`, `[]`), and the file holds no control character but the new line.
-/// The root helper asks this before it writes the file (round-5 SEC-9).
-pub fn curl_file_problem(content: &str) -> Option<String> {
-    if content.chars().any(|c| c.is_control() && c != '\n') {
-        return Some("a curl file holds no control character but the new line.".into());
-    }
-    let agent = format!("user-agent = \"{USER_AGENT}\"");
-    let (mut urls, mut users, mut agents) = (0, 0, 0);
-    for line in content.split('\n').filter(|l| !l.is_empty() && *l != CONFIG_HEADER) {
-        if line == agent {
-            agents += 1;
-        } else if let Some(url) = quoted_value(line, "url") {
-            if !url.starts_with("https://") {
-                return Some("its address is https:// only.".into());
-            }
-            urls += 1;
-        } else if quoted_value(line, "user").is_some_and(|u| u.contains(':')) {
-            users += 1;
-        } else {
-            return Some(format!("curl would read \"{}\", which wick never writes there.", wick_core::plan::shown(line, 40)));
-        }
-    }
-    if (urls, agents) != (1, 1) || users > 1 {
-        return Some("a curl file names one address, one user-agent and at most one user.".into());
-    }
-    None
-}
-
-/// The value of a `key = "value"` line as [`config_text`] writes it, when
-/// the value is plain: visible characters only, none that curl reads as an
-/// escape, a quote or a URL pattern.
-fn quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let value = line.strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"')?;
-    let plain = !value.is_empty() && value.chars().all(|c| c.is_ascii_graphic() && !"\"\\{}[]".contains(c));
-    plain.then_some(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,15 +774,16 @@ mod tests {
             for command in proposal.plan().steps.iter().flat_map(|s| s.commands.iter()) {
                 if let Command::WriteFile { path, content, .. } = command {
                     if path.ends_with(".curl") {
-                        assert!(path.starts_with(&format!("{CURL_FOLDER}/")), "{path}");
-                        assert_eq!(curl_file_problem(content), None, "{typed:?}");
+                        assert!(path.starts_with(&format!("{}/", crate::programs::curl::DDNS_FOLDER)), "{path}");
+                        assert_eq!(crate::programs::curl::ddns_file_problem(content), None, "{typed:?}");
                         files += 1;
                     }
                 }
             }
         }
         assert_eq!(files, 5, "duckdns, deSEC's two, dyndns2 and an own address");
-        assert!(!CURL_FOLDER.starts_with("/etc/wick/"), "never inside the folder wickd's user owns");
+        assert!(!crate::programs::curl::DDNS_FOLDER.starts_with("/etc/wick/"), "never inside the folder wickd's user owns");
+        assert!(CONFIG.starts_with(crate::programs::curl::DDNS_FOLDER) && CONFIG6.starts_with(crate::programs::curl::DDNS_FOLDER));
     }
 
     /// F-20: after "badauth" the same request is never sent again; a

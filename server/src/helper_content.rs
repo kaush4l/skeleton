@@ -34,8 +34,8 @@
 //! `ExecStart`), privilege-escalation hardening of a privileged helper.
 
 use wick_core::{Command, WayAbout};
-use wick_router::jobs::hosting::nm_dnsmasq_curl;
 use wick_router::machine::admit_command;
+use wick_router::programs::curl;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -101,8 +101,8 @@ pub fn content_problem(about: &WayAbout, path: &str, content: &str, accounts: &A
         nft_problem(content)
     } else if path.starts_with("/etc/apt/") {
         apt_problem(content)
-    } else if path.starts_with(&format!("{}/", nm_dnsmasq_curl::CURL_FOLDER)) {
-        nm_dnsmasq_curl::curl_file_problem(content)
+    } else if path.starts_with(&format!("{}/", curl::DDNS_FOLDER)) {
+        curl::ddns_file_problem(content)
     } else {
         None
     };

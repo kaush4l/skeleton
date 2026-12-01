@@ -231,6 +231,70 @@ fn shorten(text: &str) -> String {
     wick_core::plan::shown(text, URL_MOST)
 }
 
+// ------------------------------------------------- the public name's files
+
+// The hosting job's update is one curl run as root, reading its options
+// from a file (`--config`): its address and token. Root's helper checks
+// that file before it writes it (`server/src/helper_content.rs`), and
+// `wickd install` makes its folder, so the folder, the lines and the check
+// live here, below the job and the server alike (round-5 SEC-9).
+
+/// root's folder for the curl files: made by `wickd install` (0700, root's)
+/// and by the helper's unit, outside every folder wickd's user owns.
+pub const DDNS_FOLDER: &str = "/etc/wick-hosting";
+/// What curl says it is (No-IP asks every client to name itself). Fixed,
+/// so a new wickd never changes the request a schedule approved.
+pub const USER_AGENT: &str = "wick-router-hosting/1";
+
+/// The first line of every curl file the hosting way writes.
+pub const CONFIG_HEADER: &str = "# Written by wick-router (hosting). Holds the provider's token: owner-only, never shown.";
+
+/// Why root's curl may not read this file, if it may not: it must hold
+/// exactly the lines the hosting way's `config_text` writes (its header,
+/// one `url` over HTTPS, at most one `user`, the one `user-agent`) and
+/// nothing else.
+/// curl(1), `--config`: an option may be written with or without dashes,
+/// short (`-o`), separated by a space, `:` or `=`, quoted or not, and a
+/// quoted value takes escapes such as `\n`. So no line is read for its
+/// meaning: each must be one of these lines exactly, a value is plain
+/// visible characters without quotes, backslashes or curl's URL patterns
+/// (`{}`, `[]`), and the file holds no control character but the new line.
+/// The root helper asks this before it writes the file (round-5 SEC-9).
+pub fn ddns_file_problem(content: &str) -> Option<String> {
+    if content.chars().any(|c| c.is_control() && c != '\n') {
+        return Some("a curl file holds no control character but the new line.".into());
+    }
+    let agent = format!("user-agent = \"{USER_AGENT}\"");
+    let (mut urls, mut users, mut agents) = (0, 0, 0);
+    for line in content.split('\n').filter(|l| !l.is_empty() && *l != CONFIG_HEADER) {
+        if line == agent {
+            agents += 1;
+        } else if let Some(url) = quoted_value(line, "url") {
+            if !url.starts_with("https://") {
+                return Some("its address is https:// only.".into());
+            }
+            urls += 1;
+        } else if quoted_value(line, "user").is_some_and(|u| u.contains(':')) {
+            users += 1;
+        } else {
+            return Some(format!("curl would read \"{}\", which wick never writes there.", wick_core::plan::shown(line, 40)));
+        }
+    }
+    if (urls, agents) != (1, 1) || users > 1 {
+        return Some("a curl file names one address, one user-agent and at most one user.".into());
+    }
+    None
+}
+
+/// The value of a `key = "value"` line as the hosting way writes it, when
+/// the value is plain: visible characters only, none that curl reads as an
+/// escape, a quote or a URL pattern.
+fn quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let value = line.strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"')?;
+    let plain = !value.is_empty() && value.chars().all(|c| c.is_ascii_graphic() && !"\"\\{}[]".contains(c));
+    plain.then_some(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -53,7 +53,7 @@ const OWN_FOLDERS: [&str; 2] = ["/etc/wick", "/var/lib/wick"];
 /// root's folder for the public name's curl files, which hold the token and
 /// which root's curl reads (round-5 SEC-9): outside `/etc/wick`, which the
 /// user `wick` owns and could swap. Only root may read it.
-const CURL_FOLDER: &str = wick_router::jobs::hosting::nm_dnsmasq_curl::CURL_FOLDER;
+const CURL_FOLDER: &str = wick_router::programs::curl::DDNS_FOLDER;
 const CURL_FOLDER_MODE: u32 = 0o700;
 /// Where the curl files were before round 5. An upgrade removes them: they
 /// hold the token, and the hosting way writes them anew in [`CURL_FOLDER`]
