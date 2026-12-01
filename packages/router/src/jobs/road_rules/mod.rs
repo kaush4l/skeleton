@@ -23,10 +23,23 @@
 //! I-05). IPv4 and IPv6 have separate rule lists. A rule whose table has no
 //! road falls through to the next rule, unless it says "else block".
 //!
+//! **Road marks** (architecture O17). The gatekeeper's "Roads by port or
+//! protocol" put a road number 1 to 7 on traffic by its kind (games on
+//! line 2, the TV through the tunnel), in the bits wick keeps for it
+//! ([`crate::firewall::ROAD_MARK_MASK`]). A rule here matches one with
+//! `mark road 2`, written to the kernel as `fwmark 0x02000000/0x07000000`
+//! ([`crate::firewall::RoadMark::with_mask`]). The page names each road and
+//! what the gatekeeper marks with it now. Other marks may not use wick's
+//! bits, nor another program's (Tailscale's `0x00ff0000`).
+//!
 //! What is read: both rule lists, both families' routes (which tables have
-//! roads), `ip -j addr` (interface names) and the reverse-path filter
-//! setting. What Apply does: one `ip [-6] rule add` or `del` per rule that
-//! changes; undo puts back exactly what was there. Always high impact.
+//! roads), `ip -j addr` (interface names), the reverse-path filter setting
+//! and the running firewall rules (which roads the gatekeeper marks). What
+//! Apply does: one `ip [-6] rule add` or `del` per rule that changes; undo
+//! puts back exactly what was there. Always high impact. With a rule list
+//! that could not be read, nothing is planned and the page says "not
+//! known" (a plan from an unread list could add a rule twice; round-2
+//! board, BD-05).
 
 pub mod iproute2_rules;
 
@@ -36,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
 
 use crate::address_plan::Prefix;
+use crate::firewall::{RoadMark, ROAD_MARK_MASK, WICK_MARK_MASK};
 use crate::net::IfName;
 use crate::programs::ip::Rule;
 
@@ -100,8 +114,23 @@ pub struct Mark {
 }
 
 impl Mark {
-    /// Read `0x100/0xff00` or `0x100` (all bits count).
+    /// The mark of a road the gatekeeper sets (`mark road 2`).
+    pub fn road(road: RoadMark) -> Mark {
+        Mark { value: road.value(), mask: ROAD_MARK_MASK }
+    }
+
+    /// The road this mark is, if it is exactly one.
+    pub fn as_road(&self) -> Option<RoadMark> {
+        let number = u8::try_from(self.value >> ROAD_MARK_MASK.trailing_zeros()).ok()?;
+        RoadMark::try_from(number).ok().filter(|road| Mark::road(*road) == *self)
+    }
+
+    /// Read `road 2` (two words), `0x100/0xff00` or `0x100` (all bits count).
     pub fn parse(text: &str) -> Result<Mark, String> {
+        if let Some(number) = text.strip_prefix("road ") {
+            let number: u8 = number.trim().parse().map_err(|_| format!("\"{}\" is not a road number from 1 to 7.", shorten(text)))?;
+            return RoadMark::try_from(number).map(Mark::road);
+        }
         let hex = |t: &str| t.strip_prefix("0x").filter(|h| !h.is_empty() && h.len() <= 8).and_then(|h| u32::from_str_radix(h, 16).ok());
         let (value, mask) = match text.split_once('/') {
             Some((v, m)) => (hex(v), hex(m)),
@@ -117,8 +146,13 @@ impl Mark {
 }
 
 impl fmt::Display for Mark {
+    /// As `ip rule` takes it: a road's mark as [`RoadMark::with_mask`]
+    /// writes it, any other as `0x100/0xff00`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:#x}/{:#x}", self.value, self.mask)
+        match self.as_road() {
+            Some(road) => f.write_str(&road.with_mask()),
+            None => write!(f, "{:#x}/{:#x}", self.value, self.mask),
+        }
     }
 }
 
@@ -158,8 +192,10 @@ impl RoadRule {
         if let Some(arriving) = &self.arriving {
             words.extend(["in".into(), arriving.to_string()]);
         }
-        if let Some(mark) = &self.mark {
-            words.extend(["mark".into(), mark.to_string()]);
+        match self.mark.as_ref().map(|m| (m, m.as_road())) {
+            Some((_, Some(road))) => words.extend(["mark".into(), "road".into(), u8::from(road).to_string()]),
+            Some((mark, None)) => words.extend(["mark".into(), mark.to_string()]),
+            None => {}
         }
         words.extend(["use".into(), self.table.clone()]);
         if self.else_block {
@@ -192,6 +228,10 @@ pub fn parse_rule(line: &str) -> Result<RoadRule, String> {
             "from" => rule.from = Some(Prefix::parse(value)?),
             "to" => rule.to = Some(Prefix::parse(value)?),
             "in" | "iif" => rule.arriving = Some(IfName::parse(value)?),
+            "mark" | "fwmark" if *value == "road" => {
+                let number = rest.next().ok_or("\"mark road\" needs a road number from 1 to 7 after it.")?;
+                rule.mark = Some(Mark::parse(&format!("road {number}"))?);
+            }
             "mark" | "fwmark" => rule.mark = Some(Mark::parse(value)?),
             "use" | "lookup" | "table" => rule.table = parse_table(value)?,
             "else" if *value == "block" => rule.else_block = true,
@@ -250,6 +290,13 @@ pub struct Seen {
     pub interfaces: Vec<String>,
     /// `net.ipv4.conf.all.rp_filter`: 1 is strict, 2 loose.
     pub reverse_path_filter: Option<u8>,
+    /// Both rule lists could be read: only then is a missing rule a fact.
+    pub rules_read: bool,
+    /// Both families' routes could be read: only then is an empty table a fact.
+    pub routes_read: bool,
+    /// The roads the gatekeeper marks now, from its running rules' reasons
+    /// (`road 2 for games: udp 3074-3076`); `None` when they could not be read.
+    pub marked: Option<Vec<String>>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -377,6 +424,12 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
             }
         }
         if let Some(mark) = &rule.mark {
+            if mark.as_road().is_none() && mark.mask & WICK_MARK_MASK != 0 {
+                problems.push(problem(format!(
+                    "its mask {:#x} uses the bits wick keeps for its own marks ({WICK_MARK_MASK:#010x}); for a road the gatekeeper marks, write mark road 1 to 7.",
+                    mark.mask
+                )));
+            }
             if mark.mask & foreign_masks != 0 {
                 problems.push(problem(format!(
                     "its mask {:#x} shares bits with marks another program uses ({foreign_masks:#x}, Tailscale's on the board); choose bits nobody else uses, like 0xff00.",
@@ -415,12 +468,26 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
                 matches.push(format!("arriving on {iif}"));
             }
             if let Some(mark) = &r.fwmark {
-                matches.push(format!("mark {mark}/{}", r.fwmask.clone().unwrap_or_else(|| "0xffffffff".into())));
+                let mask = r.fwmask.clone().unwrap_or_else(|| "0xffffffff".into());
+                let road = hex(mark).zip(hex(&mask)).and_then(|(value, mask)| Mark { value, mask }.as_road());
+                matches.push(match road {
+                    Some(road) => format!("mark road {} ({})", u8::from(road), road.with_mask()),
+                    None => format!("mark {mark}/{mask}"),
+                });
             }
             let then = match (&r.table, &r.action) {
                 (Some(table), _) => {
-                    let empty = table != "local" && table != "main" && table != "default" && !seen.has_roads(r.ipv6, table);
-                    format!("use road map {table}{}", if empty { " (it has no roads: falls through to the next rule)" } else { "" })
+                    let special = table == "local" || table == "main" || table == "default";
+                    let empty = !special && seen.routes_read && !seen.has_roads(r.ipv6, table);
+                    let unknown = !special && !seen.routes_read;
+                    let note = if empty {
+                        " (it has no roads: falls through to the next rule)"
+                    } else if unknown {
+                        " (whether it has roads is not known: the routes could not be read)"
+                    } else {
+                        ""
+                    };
+                    format!("use road map {table}{note}")
                 }
                 (None, Some(action)) => format!("stop ({action})"),
                 _ => "?".to_string(),
@@ -449,10 +516,27 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::muted(format!("wick's rules use numbers {} to {}; every other rule is shown and never changed.", wick.start(), wick.end())),
         Node::muted(format!("Read from: {}.", seen.source)),
     ];
+    if !seen.rules_read {
+        now.push(Node::row(vec![
+            Node::badge("not known", Status::Neutral),
+            Node::body("The rule lists could not be read, so the table above may miss rules; nothing can be planned until they can."),
+        ]));
+    }
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    let mut more = vec![Node::heading("Worth knowing")];
+    let mut more = vec![Node::anchor("marks"), Node::heading("Roads by mark")];
+    more.push(Node::body(format!(
+        "The gatekeeper's \"Roads by port or protocol\" put road 1 to 7 on traffic by its kind, in the bits {ROAD_MARK_MASK:#010x}. A rule here with mark road 2 (fwmark {}) picks that road's map; with else block, that traffic never leaves another way.",
+        RoadMark::try_from(2).map(RoadMark::with_mask).unwrap_or_default()
+    )));
+    match &seen.marked {
+        Some(roads) if roads.is_empty() => more.push(Node::muted("The gatekeeper marks no road now.")),
+        Some(roads) => more.push(Node::body(format!("The gatekeeper marks now: {}.", roads.join("; ")))),
+        None => more.push(Node::muted("Which roads the gatekeeper marks now is not known: the running firewall rules could not be read.")),
+    }
+    more.push(Node::link("The gatekeeper's roads by port or protocol", Action::open("gatekeeper")));
+    more.push(Node::heading("Worth knowing"));
     if seen.reverse_path_filter == Some(1) && s.rules.iter().any(|r| r.from.is_some()) {
         more.push(Node::row(vec![
             Node::badge("strict check", Status::Warning),
@@ -486,6 +570,8 @@ mod tests {
             rules,
             tables_with_roads: vec![(false, "52".into()), (false, "main".into())],
             interfaces: vec!["br-wick".into(), "wlx020000000a90".into(), "tailscale0".into()],
+            rules_read: true,
+            routes_read: true,
             ..Seen::default()
         }
     }
@@ -538,6 +624,19 @@ mod tests {
     fn a_mark_may_not_share_bits_with_tailscales() {
         assert!(says("10010 mark 0x10000/0xff0000 use 100").contains("shares bits with marks another program uses (0xff0000"));
         assert_eq!(says("10010 mark 0x100/0xff00 use 100"), "");
+    }
+
+    #[test]
+    fn a_road_mark_reads_as_mark_road_and_goes_to_the_kernel_with_wicks_mask() {
+        let rule = parse_rule("10030 mark road 2 use 202 else block").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rule.mark, Some(Mark { value: 0x0200_0000, mask: 0x0700_0000 }));
+        assert_eq!(rule.line(), "10030 mark road 2 use 202 else block");
+        assert_eq!(rule.mark.map(|m| m.to_string()), RoadMark::try_from(2).map(|r| r.with_mask()).ok());
+        assert_eq!(parse_rule("10030 fwmark 0x2000000/0x7000000 use 202").map(|r| r.line()), Ok("10030 mark road 2 use 202".into()));
+        assert!(parse_rule("10030 mark road 9 use 202").is_err());
+        assert!(parse_rule("10030 mark road").is_err());
+        assert_eq!(says("10030 mark road 2 use 100"), "");
+        assert!(says("10030 mark 0x1000000/0xf000000 use 100").contains("the bits wick keeps for its own marks"));
     }
 
     #[test]

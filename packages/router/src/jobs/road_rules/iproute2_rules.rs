@@ -2,8 +2,10 @@
 //!
 //! What it reads: `ip -j rule` and `ip -j -6 rule` (the two rule lists),
 //! `ip -j -4 route show table all` and `ip -j -6 route show table all`
-//! (which road maps have roads), `ip -j addr` (interface names) and
-//! `/proc/sys/net/ipv4/conf/all/rp_filter` (the reverse-path check).
+//! (which road maps have roads), `ip -j addr` (interface names),
+//! `/proc/sys/net/ipv4/conf/all/rp_filter` (the reverse-path check) and
+//! `nft -j list ruleset` (which roads the gatekeeper marks now, by its
+//! rules' reasons; it needs root, and without it the page says not known).
 //!
 //! Which rules are wick's: those whose number is in wick's range (the job's
 //! two parameters, 10000 to 19999 unless changed). A rule there that uses a
@@ -27,6 +29,7 @@ use super::{hex, range, Mark, RoadRule, RoadRules, Seen, Settings};
 use crate::address_plan::Prefix;
 use crate::net::IfName;
 use crate::programs::ip::{self, Rule};
+use crate::programs::nft;
 
 /// The kernel's reverse-path check for every interface.
 const RP_FILTER: &str = "/proc/sys/net/ipv4/conf/all/rp_filter";
@@ -54,7 +57,15 @@ pub const WAY: WayAbout = WayAbout {
     id: "iproute2-rules",
     title: "iproute2 (ip rule)",
     trade_off: "Takes effect at once with nothing extra installed, and matches by sender, destination, arriving interface or firewall mark; the kernel forgets the rules when the router restarts.",
-    reads: &[ip::READ_RULES_V4, ip::READ_RULES_V6, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6, ip::READ_ADDRESSES, Allow::File { path: RP_FILTER }],
+    reads: &[
+        ip::READ_RULES_V4,
+        ip::READ_RULES_V6,
+        ip::READ_ROUTES_V4,
+        ip::READ_ROUTES_V6,
+        ip::READ_ADDRESSES,
+        Allow::File { path: RP_FILTER },
+        nft::READ_RULESET,
+    ],
     changes: &[
         Change::high(Allow::Program { program: "ip", args: &["rule", "add", "priority", "*", "…"] }, "sends matching traffic to another road map, or stops it"),
         Change::high(Allow::Program { program: "ip", args: &["rule", "del", "priority", "*", "…"] }, "removes a road rule: its traffic goes back to the main road map"),
@@ -210,24 +221,37 @@ impl Way<RoadRules> for Iproute2Rules {
     }
 
     fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        vec![ip::rules_v4(), ip::rules_v6(), ip::routes_v4(), ip::routes_v6(), ip::addresses(), Look::file(RP_FILTER)]
+        vec![ip::rules_v4(), ip::rules_v6(), ip::routes_v4(), ip::routes_v6(), ip::addresses(), Look::file(RP_FILTER), nft::ruleset()]
     }
 
     fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
-        let mut seen =
-            Seen { source: "ip -j rule, ip -j -6 rule, both families' routes, ip -j addr and rp_filter".into(), ..Seen::default() };
+        let mut seen = Seen {
+            source: "ip -j rule, ip -j -6 rule, both families' routes, ip -j addr, rp_filter and the gatekeeper's marks".into(),
+            rules_read: true,
+            routes_read: true,
+            ..Seen::default()
+        };
         for (look, ipv6) in [(ip::rules_v4(), false), (ip::rules_v6(), true)] {
             match answers.get(&look) {
                 Some(Answer::Text(text)) => match ip::parse_rules(text, ipv6) {
                     Ok(rules) => seen.rules.extend(rules),
-                    Err(why) => seen.notes.push(why),
+                    Err(why) => {
+                        seen.rules_read = false;
+                        seen.notes.push(why);
+                    }
                 },
-                Some(Answer::Failed(why)) => seen.notes.push(why.clone()),
-                _ => {}
+                Some(Answer::Failed(why)) => {
+                    seen.rules_read = false;
+                    seen.notes.push(why.clone());
+                }
+                _ => seen.rules_read = false,
             }
         }
         for (look, ipv6) in [(ip::routes_v4(), false), (ip::routes_v6(), true)] {
-            let routes = answers.text(&look).and_then(|t| ip::parse_routes(t, ipv6).ok()).unwrap_or_default();
+            let Some(Ok(routes)) = answers.text(&look).map(|t| ip::parse_routes(t, ipv6)) else {
+                seen.routes_read = false;
+                continue;
+            };
             for route in routes {
                 let entry = (ipv6, route.table().to_string());
                 if !seen.tables_with_roads.contains(&entry) {
@@ -243,6 +267,12 @@ impl Way<RoadRules> for Iproute2Rules {
             .map(|i| i.ifname)
             .collect();
         seen.reverse_path_filter = answers.text(&Look::file(RP_FILTER)).and_then(|t| t.trim().parse().ok());
+        seen.marked = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok()).map(|ruleset| {
+            let marks = ruleset.rules_of(nft::FAMILY, crate::firewall::GUARD_TABLE).filter(|r| r.chain == "marks");
+            let mut roads: Vec<String> = marks.filter_map(|r| r.comment.clone()).collect();
+            roads.dedup();
+            roads
+        });
         (seen, ())
     }
 
@@ -257,6 +287,11 @@ impl Way<RoadRules> for Iproute2Rules {
     }
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Problem> {
+        if !seen.rules_read {
+            return vec![Problem::general(
+                "The road rules on the machine could not be read (ip -j rule, ip -j -6 rule), so a plan could add a rule twice or miss one to remove. Nothing can be planned until they can.",
+            )];
+        }
         // A lone `unreachable` rule in wick's range cannot be written as a
         // road rule, so a plan would remove it: refuse instead.
         let mine = owned(new, seen);
@@ -380,6 +415,39 @@ mod tests {
         assert_eq!(steps.len(), 1);
         assert_eq!(shown(&steps[0].commands), ["ip rule del priority 10011 from 10.77.0.50/32 unreachable"]);
         assert_eq!(shown(&steps[0].undo), ["ip rule add priority 10011 from 10.77.0.50/32 unreachable"]);
+    }
+
+    #[test]
+    fn a_road_rule_by_mark_is_one_kernel_rule_with_wicks_mask() {
+        let proposal = propose(&adopted(), "10030 mark road 2 use 202 else block");
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(shown(&proposal.plan().steps[0].commands), ["ip rule add priority 10030 fwmark 0x02000000/0x07000000 lookup 202"]);
+        assert_eq!(shown(&proposal.plan().steps[1].commands), ["ip rule add priority 10031 fwmark 0x02000000/0x07000000 unreachable"]);
+        let page = adopted().page().labels().join("\n");
+        assert!(page.contains("The gatekeeper marks no road now."), "{page}");
+    }
+
+    #[test]
+    fn with_the_rule_lists_unreadable_the_page_says_not_known_and_nothing_is_planned() {
+        let answer = |way: &WayAbout, look: &Look| {
+            if look == &ip::rules_v4() || look == &nft::ruleset() {
+                Answer::Failed("`ip -j rule` failed: Operation not permitted".into())
+            } else {
+                Simulated::new().look(way, look)
+            }
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        let proposal = propose(&concept, "10010 from 10.77.0.50/32 use 100");
+        assert!(
+            proposal.problems().iter().any(|p| p.says.contains("could not be read (ip -j rule, ip -j -6 rule)")),
+            "{:?}",
+            proposal.problems()
+        );
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("not known") && page.contains("Which roads the gatekeeper marks now is not known"), "{page}");
     }
 
     #[test]
