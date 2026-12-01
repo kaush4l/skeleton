@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::field::Changes;
 use crate::field::{Field, FieldKind, Level};
-use crate::job::Changes;
 use crate::plan::Problem;
 
 /// A number that tunes behaviour.

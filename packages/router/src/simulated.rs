@@ -112,6 +112,9 @@ const RECORDED: &[(&[&str], &str)] = &[
     // Synthetic: the board's clock when the recordings were made (the time
     // in timedatectl.txt), as `date -u` prints it.
     (&["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"], "2026-12-01T00:35:58Z\n"),
+    // Synthetic: the blocklist's summary on a board with no list
+    // downloaded and nothing built (`wickd blocklist-summary`, round-4 S-1).
+    (&["/usr/local/bin/wickd", "blocklist-summary"], "built exact none\nbuilt exact6 none\nbuilt wildcard none\nkept 0\n"),
     (&["apt", "list", "--upgradable"], include_str!("../fixtures/board/apt-list-upgradable.txt")),
     (
         &["systemctl", "show", "-p", "ActiveState", "--value", "unattended-upgrades.service"],
@@ -293,6 +296,11 @@ impl Simulated {
             )),
             ("resolvectl", ["query", "--legend=no", "--", name]) => {
                 Some(format!("{name}: {SHOWCASE_ANSWER}                      -- link: wlx020000000a90\n"))
+            }
+            // The blocklist's summary when lists of the owner's own are
+            // named: none downloaded on the showcase board (round-4 F-31).
+            ("/usr/local/bin/wickd", ["blocklist-summary", ..]) => {
+                Some("built exact none\nbuilt exact6 none\nbuilt wildcard none\nkept 0\n".into())
             }
             _ => None,
         }

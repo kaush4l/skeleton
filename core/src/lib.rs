@@ -32,6 +32,7 @@
 //! plain values.
 
 pub mod action;
+pub mod declare;
 pub mod field;
 pub mod health;
 pub mod history;

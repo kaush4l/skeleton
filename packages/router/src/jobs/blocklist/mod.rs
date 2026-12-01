@@ -71,6 +71,7 @@
 //! this job's metrics ([`Job::metrics`]), so the page, the concepts list
 //! and MCP say the same.
 
+pub mod build;
 pub mod catalogue;
 pub mod dnsmasq_hosts;
 
@@ -93,7 +94,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Blocklist",
     expert: "DNS sinkhole (dnsmasq hosts files answering 0.0.0.0 and ::), fetched lists, allowlist, per-device exemptions",
     summary: "Names on a list get \"no such place\", so ads, trackers and dangerous sites don't load.",
-    parameters: &[LARGEST_DOWNLOAD, MOST_LIST_TEXT, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, QUERY_LINES],
+    parameters: &[LARGEST_DOWNLOAD, MOST_LIST_TEXT, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, MOST_OWN_LISTS, QUERY_LINES],
     guide: include_str!("../../../../../docs/manual/blocklist.md"),
     source: file!(),
     // The exemptions are a firewall table, which the kernel forgets at a
@@ -109,7 +110,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const LARGEST_DOWNLOAD: Parameter = Parameter {
     key: "largest_download_kib",
     label: "Largest list download",
-    help: "A list bigger than this is not downloaded (curl stops at this size). wickd also reads at most answer_limit_kib (4096 KiB unless changed) of a download back.",
+    help: "A list bigger than this is not downloaded (curl stops at this size).",
     unit: "KiB",
     default: 4096,
     min: 64,
@@ -119,7 +120,7 @@ pub const LARGEST_DOWNLOAD: Parameter = Parameter {
 pub const MOST_LIST_TEXT: Parameter = Parameter {
     key: "most_list_text_kib",
     label: "Most list text held",
-    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory and StevenBlack about 14 MB, while wickd's whole budget is 20 MB. Raise it for several big lists only knowing that cost. A list you turn off has its download removed.",
+    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd itself never holds the lists: a short summary and the build read them, each in a process of its own that ends when it is done, and this limit bounds what those read at once. A list you turn off has its download removed.",
     unit: "KiB",
     default: 4096,
     min: 256,
@@ -139,7 +140,7 @@ pub const FETCH_TIME: Parameter = Parameter {
 pub const MOST_NAMES: Parameter = Parameter {
     key: "most_blocked_names",
     label: "Most blocked names",
-    help: "The most names the blocked list may hold. Each name costs about 24 bytes in each of the two files dnsmasq reads (one answers IPv4 questions, one IPv6), and wickd writes at most answer_limit_kib (4096 KiB unless changed) per file, so about 150,000 names fit: every list this page offers, on its own. Raise both together.",
+    help: "The most names the blocklist may hold. dnsmasq keeps every name in its own memory (each about 24 bytes in each of the two files it reads, one for IPv4 answers and one for IPv6); about 150,000 names fit every list this page offers on its own.",
     unit: "names",
     default: 150_000,
     min: 1_000,
@@ -156,6 +157,24 @@ pub const MOST_OWN_NAMES: Parameter = Parameter {
     min: 1,
     max: 2_000,
 };
+
+pub const MOST_OWN_LISTS: Parameter = Parameter {
+    key: "most_own_lists",
+    label: "Most lists of your own",
+    help: "How many lists you may add by their address. Each is fetched from its site like the others, and adds its names to the blocked list.",
+    unit: "lists",
+    default: 4,
+    min: 1,
+    max: 16,
+};
+
+/// The longest address of a list of your own, in bytes.
+pub const OWN_ADDRESS_MOST: usize = 300;
+
+/// Name endings that stand for the home network or this machine: a list
+/// is never fetched from inside the home (the router would be asked to
+/// reach its own network for whoever typed the address).
+const INSIDE_NAMES: &[&str] = &["home.arpa", "local", "localhost", "internal", "lan", "ts.net"];
 
 pub const QUERY_LINES: Parameter = Parameter {
     key: "query_lines_read",
@@ -199,6 +218,9 @@ pub struct Blocklist;
 pub struct Settings {
     /// The chosen lists, by catalogue id.
     pub lists: Vec<ListChoice>,
+    /// Lists the owner added by their address (round-4 F-31).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_lists: Vec<OwnList>,
     /// Names never blocked, with everything under them.
     pub allow: Vec<DomainName>,
     /// Names blocked whatever the lists say (each exactly).
@@ -279,6 +301,75 @@ impl From<ListChoice> for String {
     }
 }
 
+/// A list the owner added by its address (round-4 F-31): an HTTPS
+/// address whose host is a name (never a bare address, never a name inside
+/// the home), with a plain path. Its names are blocked exactly, read with
+/// the same strict rules as the catalogue's hosts and plain lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OwnList(String);
+
+impl OwnList {
+    /// Read one address, or say why it is not one this page fetches.
+    pub fn parse(text: &str) -> Result<OwnList, String> {
+        let shown = wick_core::plan::shown(text, wick_core::plan::ECHO_MOST);
+        if text.len() > OWN_ADDRESS_MOST {
+            return Err(format!("\"{shown}\" is longer than {OWN_ADDRESS_MOST} characters."));
+        }
+        let rest = text
+            .strip_prefix("https://")
+            .ok_or_else(|| format!("\"{shown}\" does not start with https:// (lists come over HTTPS only)."))?;
+        let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
+        let named = DomainName::parse(host).is_ok_and(|n| n.labels() >= 2 && n.as_str() == host);
+        if !named {
+            return Err(format!(
+                "\"{shown}\": the site must be a name in small letters, like lists.example.org (no address, port or user)."
+            ));
+        }
+        if INSIDE_NAMES.iter().any(|inside| within(host, inside)) {
+            return Err(format!("\"{shown}\" is a name inside the home; lists are fetched from the internet only."));
+        }
+        if !path.chars().all(|c| c.is_ascii_alphanumeric() || "-._~/%?=&+:,".contains(c)) {
+            return Err(format!("\"{shown}\" holds characters an address of a list does not need."));
+        }
+        Ok(OwnList(text.to_string()))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.0
+    }
+
+    /// The site it comes from, which is never blocked (it must stay
+    /// fetchable).
+    pub fn host(&self) -> &str {
+        let rest = self.0.strip_prefix("https://").unwrap_or(&self.0);
+        rest.split('/').next().unwrap_or(rest)
+    }
+
+    /// Its id: `own-` and the address's fingerprint, so the download's
+    /// name never comes from the address itself.
+    pub fn id(&self) -> String {
+        format!("own-{:016x}", build::fingerprint(&self.0).1)
+    }
+
+    pub fn download(&self) -> String {
+        format!("{}/{}.download", build::DOWNLOADS, self.id())
+    }
+}
+
+impl TryFrom<String> for OwnList {
+    type Error = String;
+    fn try_from(text: String) -> Result<OwnList, String> {
+        OwnList::parse(&text)
+    }
+}
+
+impl From<OwnList> for String {
+    fn from(list: OwnList) -> String {
+        list.0
+    }
+}
+
 impl Settings {
     pub fn chose(&self, list: &List) -> bool {
         self.lists.iter().any(|c| c.0 == list.id)
@@ -290,12 +381,24 @@ impl Settings {
     }
 }
 
-/// One list's download, as read and checked.
+/// One list's download, as the summary describes it (never its text:
+/// round-4 S-1).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fetched {
-    /// The names it blocks, sorted, each once, one per line (kept as one
-    /// text rather than many small strings: a list of 80,000 names then
-    /// costs about 2 MB, not 5).
+    pub count: usize,
+    /// Lines that were neither a comment nor a name, and were refused.
+    pub refused: usize,
+    pub bytes: usize,
+    /// Its fingerprint, which the plan's recipe carries so the build uses
+    /// exactly what was shown ([`build::fingerprint`]).
+    pub hash: u64,
+}
+
+/// One list's text as read, in the build or the summary's own process
+/// ([`build`]): never in wickd.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListText {
+    /// The names it blocks, sorted, each once, one per line.
     pub names: String,
     pub count: usize,
     /// Lines that were neither a comment nor a name, and were refused.
@@ -328,6 +431,8 @@ pub struct Seen {
     /// The bytes of the files dnsmasq reads for the blocklist now (the
     /// hosts file and the wildcard drop-in), when both could be read.
     pub file_bytes: Option<usize>,
+    /// The downloads of your own lists, by id (`None`: not fetched).
+    pub own_fetched: Vec<(String, Option<Fetched>)>,
     /// The questions turned away today, or why that is not known; `None`
     /// while counting is off.
     pub turned_away: Option<Result<TurnedAway, String>>,
@@ -349,7 +454,8 @@ pub struct Seen {
 
 impl Seen {
     pub fn fetched(&self, id: &str) -> Option<&Fetched> {
-        self.fetched.iter().find(|(list, _)| *list == id).and_then(|(_, f)| f.as_ref())
+        let own = self.own_fetched.iter().map(|(list, f)| (list.as_str(), f));
+        self.fetched.iter().map(|(list, f)| (*list, f)).chain(own).find(|(list, _)| *list == id).and_then(|(_, f)| f.as_ref())
     }
 
     /// How long ago this list was downloaded, in seconds, when both its
@@ -379,9 +485,7 @@ impl Job for Blocklist {
             .iter()
             .map(|list| {
                 let too_big = if i64::from(list.typical_names) > most_names {
-                    format!(
-                        " That is more than Most blocked names allows now ({most_names}): raise it, and wickd's answer_limit_kib, first."
-                    )
+                    format!(" That is more than Most blocked names allows now ({most_names}): raise it first.")
                 } else {
                     String::new()
                 };
@@ -404,6 +508,20 @@ impl Job for Blocklist {
             })
             .collect();
         fields.extend([
+            Field::new(
+                "own_lists",
+                "Lists of your own (by address)",
+                "custom adlists: HTTPS addresses of hosts-format or plain-domain lists, names blocked exactly",
+                "One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address.",
+                FieldKind::Lines {
+                    example: "https://lists.example.org/ads.txt".into(),
+                    max_lines: usize::try_from(s.tuning.get(&MOST_OWN_LISTS)).unwrap_or(0),
+                },
+                s.own_lists.iter().map(OwnList::url).collect::<Vec<_>>().join("\n"),
+            )
+            // An agent adding an address would have the router fetch from a
+            // site of its choosing: the owner's word (round-4 F-31).
+            .advanced(),
             Field::new(
                 "allow",
                 "Names to allow",
@@ -517,6 +635,11 @@ impl Job for Blocklist {
                 None => {}
             }
         }
+        match changes.lines("own_lists", |line| OwnList::parse(line.trim())) {
+            Some(Ok(lists)) => s.own_lists = lists,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
         match changes.lines("exempt", |line| Mac::parse(line.trim())) {
             Some(Ok(devices)) => s.exempt = devices,
             Some(Err(bad)) => problems.extend(bad),
@@ -595,6 +718,15 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
             format!("The router itself needs {name} (its time, updates, lists or admin path); it cannot be blocked."),
         ));
     }
+    let most_lists = s.tuning.get(&MOST_OWN_LISTS);
+    if s.own_lists.len() as i64 > most_lists {
+        problems.push(Problem::about("own_lists", format!("At most {most_lists} lists of your own (Most lists of your own).")));
+    }
+    for (index, list) in s.own_lists.iter().enumerate() {
+        if s.own_lists[..index].contains(list) {
+            problems.push(Problem::about("own_lists", format!("{} is listed twice.", list.url())));
+        }
+    }
     for (index, device) in s.exempt.iter().enumerate() {
         if s.exempt[..index].contains(device) {
             problems.push(Problem::about("exempt", format!("{device} is listed twice.")));
@@ -647,7 +779,7 @@ fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
         // Said at the limit's own field, which opens Advanced details
         // (round-4 UI-1).
         return vec![Problem::about(MOST_LIST_TEXT.key, format!(
-            "The chosen lists come to about {kib} KiB of text, more than wickd may hold while it builds the blocklist ({most} KiB, Most list text held): its whole memory budget is 20 MB. Choose fewer or smaller lists, or raise that limit knowing the cost."
+            "The chosen lists come to about {kib} KiB of text, more than the summary and the build may read at once ({most} KiB, Most list text held). Choose fewer or smaller lists, or raise that limit."
         ))];
     }
     Vec::new()
@@ -706,7 +838,7 @@ pub fn within(name: &str, parent: &str) -> bool {
 /// plain name. A name counts only if it is a [`DomainName`] with at least
 /// two labels; `localhost`, `*.example.com`, `example.com/path` and every
 /// other shape are refused and counted.
-pub fn read_list(text: &str) -> Fetched {
+pub fn read_list(text: &str) -> ListText {
     // Each name is checked through DomainName, but kept as a slice of the
     // download when it is already written the way DomainName writes it (the
     // usual case): no small string is kept per name (round-4 research
@@ -758,7 +890,7 @@ pub fn read_list(text: &str) -> Fetched {
         }
         joined.push_str(name);
     }
-    Fetched { count: names.len(), names: joined, refused, bytes: text.len() }
+    ListText { count: names.len(), names: joined, refused, bytes: text.len() }
 }
 
 /// Is this a hosts file header's address rather than a list entry's?
@@ -808,7 +940,7 @@ pub fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
     };
     let mut out = vec![
         Metric::new("names_blocked", "Names answered with nothing", "sinkholed domains (hosts entries and local= domains)", blocking),
-        Metric::new("lists_in_use", "Lists chosen", "enabled blocklist feeds", Reading::Count(s.lists.len() as u64)),
+        Metric::new("lists_in_use", "Lists chosen", "enabled blocklist feeds", Reading::Count((s.lists.len() + s.own_lists.len()) as u64)),
         Metric::new(
             "turned_away_today",
             "Questions turned away today",
@@ -891,6 +1023,26 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             ]
         })
         .collect();
+    let own_rows: Vec<Vec<Node<Action>>> = s
+        .own_lists
+        .iter()
+        .map(|list| {
+            let fetched = match seen.fetched(&list.id()) {
+                Some(f) => format!("{} names, {} lines refused, {} KiB", f.count, f.refused, f.bytes / 1024),
+                None => "not fetched yet: Apply fetches it".into(),
+            };
+            vec![
+                Node::code(list.url().to_string()),
+                Node::body("your own list (exact names)"),
+                Node::badge("chosen", Status::Ok),
+                Node::body(fetched),
+                Node::muted("not known before it is fetched"),
+                Node::muted(format!("Its terms are its site's ({}).", list.host())),
+            ]
+        })
+        .collect();
+    let rows: Vec<Vec<Node<Action>>> = rows;
+    let rows: Vec<Vec<Node<Action>>> = rows.into_iter().chain(own_rows).collect();
     let columns = vec![
         ColumnName::new("list", "source"),
         ColumnName::new("blocks", "category"),

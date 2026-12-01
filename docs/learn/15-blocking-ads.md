@@ -109,8 +109,9 @@ Then you write that name on your own **allow** list, and the allow list always w
    type `ads.example.com`. Check
    the plan. Step 1 (once only) turns on wick's dnsmasq folders and restarts the home
    network: "Every device drops for a few seconds". Step 2, low impact: "Answer 1
-   blocked names with nothing (0.0.0.0 and ::)", writing the lines
-   `0.0.0.0 ads.example.com` and `:: ads.example.com`.
+   blocked names with nothing (0.0.0.0 and ::)": it writes a small recipe and runs
+   `wickd blocklist-build exact`, which writes the lines `0.0.0.0 ads.example.com`
+   and `:: ads.example.com`.
 4. Now try to block `ntp.ubuntu.com`. Refused: "The router itself needs
    ntp.ubuntu.com (its time, updates, lists or admin path); it cannot be blocked."
 5. Try to block `com`. Refused: it is "a whole top-level domain or a single name".
@@ -168,10 +169,12 @@ How each line of a downloaded list is read, in `read_list` in the same file:
   refused (`refused += 1`) and skipped (`continue`), never guessed at.
 
 And how the file dnsmasq reads is written, in
-[`packages/router/src/jobs/blocklist/dnsmasq_hosts.rs`](../../packages/router/src/jobs/blocklist/dnsmasq_hosts.rs):
+[`packages/router/src/jobs/blocklist/build.rs`](../../packages/router/src/jobs/blocklist/build.rs)
+(a small program of its own, `wickd blocklist-build`, so the big lists never sit in
+wickd's memory):
 
 ```rust
-const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
+pub const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
     for chunk in names.chunks(NAMES_PER_LINE) {
         text.push_str(address);
 ```

@@ -24,18 +24,9 @@
 //! high impact in every job that may run it: two jobs cannot disagree, and
 //! a way cannot call a restart "low" to get past the owner.
 //!
-//! An allowance is a pattern, written the way the command reads:
-//!
-//! - `iw dev * station dump`: every word is fixed, except `*`, which stands
-//!   for exactly one **name** (letters, digits, `.`, `_`, `-`, `@`, like an
-//!   interface name, never starting with `-`). A `*` may sit inside a word:
-//!   `hostapd@*.service`.
-//! - `?` stands for one **value**: any text (even empty) that does not start
-//!   with `-`, like an address range `10.77.0.100,10.77.0.200`.
-//! - `…` (the one Unicode character, not three dots) as the last word stands
-//!   for any further values, none starting with `-`: `ip route replace …`.
-//! - A file allowance is a path, with the same `*`: `/etc/hostapd/*.conf`
-//!   allows `/etc/hostapd/wlp3s0.conf` and nothing in any other folder.
+//! The types a way declares ([`Allow`], [`Change`], [`Need`]) and the
+//! patterns an allowance is written in live in `declare.rs`, below this
+//! file; this file checks looks and plans against them.
 //!
 //! No free word may start with `-`, so a value (a name, an address) can
 //! never turn into an option of the program it is passed to.
@@ -43,127 +34,12 @@
 //! A file a way may change it may also read, so the applier can keep a
 //! copy of it before writing over it.
 
-use serde::Serialize;
-
-use crate::job::{Look, ProbeKind, WayAbout};
+pub use crate::declare::{Allow, Change, Need, Thing};
+use crate::declare::{Look, WayAbout};
 use crate::plan::{Command, Impact, Plan, Problem};
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
-
-/// One thing a way may read, or (inside a [`Change`]) change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub enum Allow {
-    /// Run `program` with arguments matching `args` (see the file header).
-    Program { program: &'static str, args: &'static [&'static str] },
-    /// The file at `path` (a `*` stands for one name).
-    File { path: &'static str },
-    /// Send this kind of small network test ([`crate::Probe`]) to any target
-    /// the job's checked settings name. Only for reading: a probe changes
-    /// nothing, so it is never a [`Change`].
-    Probe(ProbeKind),
-}
-
-impl Allow {
-    /// As a person reads it: `iw dev * station dump`, `/etc/hostapd/*.conf`.
-    pub fn shown(&self) -> String {
-        match self {
-            Allow::Program { program, args } => std::iter::once(*program).chain(args.iter().copied()).collect::<Vec<_>>().join(" "),
-            Allow::File { path } => path.to_string(),
-            Allow::Probe(kind) => format!("probe {}", probe_word(*kind)),
-        }
-    }
-
-    fn allows_program(&self, program: &str, given: &[String]) -> bool {
-        match self {
-            Allow::Program { program: allowed, args } => *allowed == program && args_match(args, given),
-            Allow::File { .. } | Allow::Probe(_) => false,
-        }
-    }
-
-    fn allows_file(&self, path: &str) -> bool {
-        match self {
-            Allow::File { path: pattern } => path_matches(pattern, path),
-            Allow::Program { .. } | Allow::Probe(_) => false,
-        }
-    }
-}
-
-/// `tcp`, `http`, `dns`: how a probe kind is written in a declaration.
-fn probe_word(kind: ProbeKind) -> &'static str {
-    match kind {
-        ProbeKind::Tcp => "tcp",
-        ProbeKind::Http => "http",
-        ProbeKind::Dns => "dns",
-    }
-}
-
-/// One thing a way may change, with how much harm it could do.
-///
-/// Rules of thumb for the impact (docs/writing-a-job.md, section 10):
-/// restarting or bringing up an interface, a profile or an access point,
-/// and changing the firewall, the uplink, the radio, routes or admin
-/// settings are **high**. Low is only for a change that cannot cut anyone
-/// off or open the router up even if its value is wrong (dnsmasq re-reading
-/// its fixed-address list, say).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Change {
-    pub allow: Allow,
-    pub impact: Impact,
-    /// What it does to people, finishing "it ...": "restarts the home
-    /// network: every device drops for a few seconds".
-    pub does: &'static str,
-}
-
-impl Change {
-    /// A change that could cut someone off or open the router up.
-    pub const fn high(allow: Allow, does: &'static str) -> Change {
-        Change { allow, impact: Impact::High, does }
-    }
-
-    /// A change that cannot cut anyone off or open the router up, whatever
-    /// value it carries.
-    pub const fn low(allow: Allow, does: &'static str) -> Change {
-        Change { allow, impact: Impact::Low, does }
-    }
-
-    /// As a person reads it: `systemctl restart hostapd@*.service (high
-    /// impact: restarts the access point)`.
-    pub fn shown(&self) -> String {
-        let impact = match self.impact {
-            Impact::Low => "low impact",
-            Impact::High => "high impact",
-        };
-        format!("{}  ({impact}: {})", self.allow.shown(), self.does)
-    }
-}
-
-/// Something that must be on the machine for a way to work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Need {
-    pub thing: Thing,
-    /// Why the way needs it: "runs the access point".
-    pub why: &'static str,
-    /// How to get it: "apt install hostapd".
-    pub install: &'static str,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub enum Thing {
-    /// A program, found by name in the system folders.
-    Program(&'static str),
-    /// A file at this exact path.
-    File(&'static str),
-}
-
-impl Thing {
-    pub fn shown(&self) -> String {
-        match self {
-            Thing::Program(name) => format!("the {name} program"),
-            Thing::File(path) => format!("the file {path}"),
-        }
-    }
-}
 
 /// May this way ask this question?
 pub fn check_look(about: &WayAbout, look: &Look) -> Result<(), String> {
@@ -226,56 +102,15 @@ pub fn refused_commands(way: &WayAbout, plan: &Plan) -> Vec<Problem> {
     problems
 }
 
-/// Do the given arguments fit the pattern, word by word?
-fn args_match(pattern: &[&str], given: &[String]) -> bool {
-    match pattern.split_last() {
-        Some((&"…", fixed)) => {
-            given.len() >= fixed.len()
-                && fixed.iter().zip(given).all(|(p, g)| word_matches(p, g))
-                && given[fixed.len()..].iter().all(|free| is_value(free))
-        }
-        _ => pattern.len() == given.len() && pattern.iter().zip(given).all(|(p, g)| word_matches(p, g)),
-    }
-}
-
-fn word_matches(pattern: &str, word: &str) -> bool {
-    match pattern {
-        "?" => is_value(word),
-        _ => path_matches(pattern, word),
-    }
-}
-
-/// One value: any text that does not start with `-` and has no control
-/// characters.
-fn is_value(word: &str) -> bool {
-    !word.starts_with('-') && !word.chars().any(char::is_control)
-}
-
 /// Absolute, no `..`, no NUL: the only paths wickd touches.
 fn plain_path(path: &str) -> bool {
     path.starts_with('/') && !path.contains('\0') && !path.split('/').any(|part| part == ".." || part == ".")
 }
 
-fn path_matches(pattern: &str, path: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == path,
-        Some((before, after)) => path.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(is_one_name),
-    }
-}
-
-/// One name: an interface or service name, never a path or an option.
-fn is_one_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('-')
-        && name != "."
-        && name != ".."
-        && name.len() <= 64
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::declare::ProbeKind;
 
     const ABOUT: WayAbout = WayAbout {
         job: "test",

@@ -70,6 +70,8 @@ mod reset;
 mod schedule;
 mod secrets;
 mod steady;
+#[cfg(test)]
+mod structure;
 mod text;
 mod tls;
 #[cfg(test)]
@@ -314,6 +316,7 @@ fn main() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             wickd_program::take_snapshot(months, now).map(|said| print!("{said}"))
         }
+        Ok(Command::ForAJob(words)) => wick_router::registry::run_job_command(&words).map(|said| print!("{said}")),
         Err(why) => Err(why),
     };
     if let Err(why) = outcome {

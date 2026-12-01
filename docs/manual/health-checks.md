@@ -27,7 +27,12 @@ stop using an uplink that is down.
   TCP check opens a connection (SYN, SYN/ACK) and closes it: the port is
   open, which does not prove the program behind it is healthy. A web check
   sends `GET <path> HTTP/1.1` and reads only the status line (RFC 9110); it
-  passes below 400. A name check sends one DNS question for an A record
+  passes on a success (2xx), or on exactly the status its line expects
+  (`expect 204`). A redirect (3xx) is "go elsewhere", not success (RFC
+  9110 section 15.4), and it is what a captive portal answers to every
+  plain web request (RFC 8952 section 2), so it is down unless named. The
+  uplink job's own internet test is the same rule at its strictest: only
+  204 counts. A name check sends one DNS question for an A record
   over UDP (RFC 1035), with a random id, and passes when the reply code is
   NOERROR. A service check asks systemd whether a unit is `active`.
 - **Up and down with hysteresis.** The verdict changes only after a run of
@@ -83,7 +88,10 @@ TLS library). Ping and service checks start a small program each time.
 - **How it has been**: for every check with answer times, the last hour's
   usual answer (p50), the time 1 in 20 answers take or more (p95), the time
   1 in 100 take or more (p99), the slowest, and how many tests got no good
-  answer; and the last day as each minute's p99. In plain words first:
+  answer; the share of tests lost lately (over the last "A drop lasts at
+  least" minutes); the jitter (how much one answer time differs from the
+  one before, on average, over the last hour); and the last day as the p99
+  of each minute's answers. In plain words first:
   "usually 12 ms; 1 in 100 takes 380 ms or more". Under it wickd draws
   each check's history (every answer, and each minute's p99 for the day,
   with the p50 and p99 as flat lines) and the uplink's signal and link
@@ -102,27 +110,52 @@ A number on its own says little: "the internet answered in 12 ms" is good
 news until you learn that one answer in a hundred takes two seconds. So
 wickd's health tick keeps, in memory, every answer time of every check for
 the last hour ("Full detail kept for"), and for the last day ("Day history
-covers") one number a minute ("Day history step"): that minute's p99. The
-p50, p95 and p99 are read from those with nearest rank (`core::history`,
-the one percentile reader in wick). A test with no good answer is counted
-as missed, never as zero.
+covers") one number a minute ("Day history step"): the p99 of that
+minute's answers, or a miss when no test in it got one. The p50, p95 and
+p99 are read from those with nearest rank (`core::history`, the one
+percentile reader in wick). A test with no good answer is counted as
+missed, never as zero, and lost tests are judged on their own: a link
+that loses one test in four and answers the rest slowly is both lossy and
+slow, and neither may hide the other.
 
 From them it notices three kinds of trouble, each with a start and an end:
 
 | Drop | When | Starts | Ends |
 |---|---|---|---|
 | outage | a check turns down (the up/down rule above) | at the first failed test of the run | at the first passed test of the run that brought it up |
-| slowdown | for most of the last "A drop lasts at least" minutes, each minute's p99 is "Slow when answers take" of its usual value or more, and longer by "Slow only if longer by" | at the first slow minute | when most of those minutes are not slow |
+| slowdown (slow or lossy) | for most of the last "A drop lasts at least" minutes, the p99 of each minute's answers is "Slow when answers take" of its usual value or more, and longer by "Slow only if longer by"; or, while the check is up, "Lossy when tests lost" of its tests or more (and at least 2) got no answer in those minutes | at the first slow minute or the first lost test, whichever is earlier | when most of those minutes are not slow and the share lost is under the limit |
 | speed drop | for most of those minutes, the uplink's Wi-Fi signal is "Signal drop" weaker than usual, or its link rate is "Link rate drop" of usual or below | at the first such reading | when most readings are back |
 
 "Usual" is the middle (p50) of what was read before those last minutes,
-over the day; nothing is judged before "Learn what is usual for" minutes
-have been read, and a restart of wickd learns again. The link rate is the
-speed the two radios agreed (`rx bitrate` of `iw dev <uplink> link`), never
-the traffic: a quiet evening is not a drop. The signal and the rate are the
-uplink job's own numbers, read every "Read the watched numbers every" by
-the same look its page uses, even when no check is armed; with a cable
-uplink there is no signal and nothing is judged.
+over the day; nothing is judged slow before "Learn what is usual for"
+minutes have been read, and a restart of wickd learns again. The link rate
+is the speed the two radios agreed (`rx bitrate` of `iw dev <uplink>
+link`), never the traffic: a quiet evening is not a drop. The signal and
+the rate are the uplink job's own numbers, read every "Read the watched
+numbers every" by the same look its page uses, even when no check is
+armed; with a cable uplink there is no signal and nothing is judged.
+
+Loss needs no learning: it is measured against your limit, not against
+usual, because a healthy link's usual loss is none. It is counted on the
+tests the checks send anyway (round-trip loss, RFC 2681 and RFC 7680),
+over the full detail kept (all of it, when "Full detail kept for" is
+shorter than "A drop lasts at least"), and only on tests after the last
+outage ended: a check that is down is an outage, and its failed tests are
+not called loss as well. The words of a slowdown say which it is: "25 % of
+the tests got no answer (8 of 30, limit 10 %)", "most of the last 5 min, 1
+in 100 answers took 400 ms or more; usually 20 ms", or both.
+
+Jitter is read from the answer times already kept, so it costs no test
+and no memory (one pass over the hour's readings each time the results
+are written):
+the mean of how much each answer time differs from the one before, over
+neighbouring tests that both got an answer (IP packet delay variation, RFC
+3393; RFC 5481 explains why neighbours suit a round trip). A call or a
+game feels it more than a slow but steady answer. Delay under load (how
+much longer answers take while the uplink is busy, which is what the
+shaper is there to keep low) is not measured yet: it needs the uplink's
+traffic beside each answer, and it is designed for the monitor's own
+module.
 
 Every drop is written in the journal when it starts and when it ends
 (`health monitor: slowdown of internet started at ...`). Nothing acts on
@@ -188,7 +221,10 @@ read it with a look of their own (load balancing does). Its shape:
 ```
 
 `verdict` is `up`, `down` or `unknown`; `via` names the interface a ping is
-bound to (null otherwise). Times are UTC, as the router's clock says them.
+bound to (null otherwise). A check with answer times also carries `hour`
+and `day` (their p50, p95, p99 and missed), `slow` (a slowdown is going
+on), `lost_lately` (tests lost over the drop window, per mille) and
+`jitter_ms` (the mean change between neighbouring answers, last hour). Times are UTC, as the router's clock says them.
 Both sides use one typed word (`Verdict` in `core/src/health.rs`): this job
 writes it, and a reader such as load balancing refuses a file holding any
 other word, so a misspelt verdict can never count as `up`.
@@ -209,6 +245,8 @@ recorded board.
 | `checks_down` | Checks down | probes with verdict down | not known on the recorded board: the health tick has written no results yet |
 | `checks_undecided` | Checks not decided yet | probes with too few results | not known on the recorded board: the health tick has written no results yet |
 | `slowest_last_answer` | Slowest last answer | highest latency of the newest results | not known on the recorded board: the health tick has written no results yet |
+| `most_lost_lately` | Most tests lost lately | highest round-trip packet loss ratio over the drop window (RFC 7680, RFC 2681) | not known on the recorded board: the health tick has written no results yet |
+| `most_jitter` | Most jitter | highest mean delay variation between neighbouring answers (RFC 3393) | not known on the recorded board: the health tick has written no results yet |
 | `results_written` | Results written at | state file timestamp (UTC) | not known on the recorded board: the health tick has written no results yet |
 <!-- end of the numbers -->
 
@@ -226,6 +264,7 @@ internet ping 1.1.1.1
 uplink-router ping 192.168.8.1 via wlx020000000a90
 ssh tcp 10.77.0.1:22
 web http 93.184.215.14:80 example.com /
+portal http 172.217.0.0:80 connectivitycheck.gstatic.com /generate_204 expect 204
 dns-home dns 10.77.0.1 example.com
 wifi service hostapd@wlp3s0
 ```
@@ -234,8 +273,13 @@ wifi service hostapd@wlp3s0
   would need a lookup that could itself fail), and optionally the interface
   the test leaves through.
 - `tcp <address>:<port>`: IPv6 as `[fd00::1]:22`.
-- `http <address>:<port> <host> [<path>]`: the `Host` the request names and
-  the path (`/` when left out). Plain HTTP only.
+- `http <address>:<port> <host> [<path>] [expect <status>]`: the `Host`
+  the request names and the path (`/` when left out). Plain HTTP only. It
+  is up on any 2xx status; with `expect 204` (three digits, 100 to 599)
+  only on that one. A page made to answer "no content", such as
+  `/generate_204`, should say `expect 204`: a portal that answers it with
+  its own page (200) is then caught too. A site that always redirects
+  (`http` to `https`) needs `expect 301` to count as up.
 - `dns <server>[:<port>] <name>`: port 53 when left out.
 - `service <unit>`: a systemd unit; `.service` is added when left out.
 
@@ -293,9 +337,10 @@ range 1 to 48.
 
 ### Day history step
 
-The day history keeps one number per step: the step's p99 (the answer time
-99 in 100 answers beat), or a miss when any test in it got no good answer.
-Unit: seconds. Default 60, range 60 to 900.
+The day history keeps one number per step: the p99 of the step's answers
+(the answer time 99 in 100 answers beat), or a miss when no test in it got
+a good answer. Tests lost in a step are judged on their own ("Lossy when
+tests lost"). Unit: seconds. Default 60, range 60 to 900.
 
 ### A drop lasts at least
 
@@ -320,6 +365,17 @@ range 150 to 2000.
 And it must be longer than usual by at least this much, so a 1 ms answer
 that becomes 3 ms on the home network is not called slow. Unit: ms.
 Default 50, range 5 to 5000.
+
+### Lossy when tests lost
+
+A check that is up counts as slow too when, over the last "A drop lasts
+at least" minutes, this share of its tests or more got no good answer. 10 %
+is 3 tests in 30 (a test every 10 s for 5 minutes): a healthy link almost
+never loses that many by chance, a bad one does. At least 2 tests must be
+lost, whatever the share: one lost test is chance. Unit: % of tests.
+Default 10, range 1 to 90. Why 10: a link that loses 1 % of its packets
+(already poor for a call) loses 3 or more of 30 tests about once in 300
+windows, while the usual complaint, "the internet is bad", is 10 to 30 %.
 
 ### Signal drop
 
@@ -382,6 +438,10 @@ The tick then, every round: reads the armed list, asks the machine the tests
 that are due, counts each result with the up/down rule, writes the results
 file (`write /var/lib/wick/health/state.json`, low impact), and writes a
 journal line when a verdict changes ("health check uplink-router: down, ...").
+These lines, and the monitor's lines about drops, are talk, not changes:
+while the journal is full they are counted, not written, so a link that
+goes up and down all night cannot use the room the journal keeps for
+logins and changes.
 
 ### Impact and what you will notice
 
@@ -423,8 +483,12 @@ shared road from these results.
   they will be capped (a few per hour, backing off), and the router will
   never reboot because the internet upstream is down: that is the classic
   watchdog loop.
-- **A captive portal can pass a web check.** Hotel Wi-Fi may answer every
-  web request with its own login page. Check a path whose status you know.
+- **A captive portal fails a web check.** Hotel Wi-Fi may answer every
+  web request with a redirect to its login page, or with the page itself.
+  A redirect never passes unless the line names it, and a check of a
+  "no content" path with `expect 204` also catches a portal that answers
+  with its page. A check written before this rule that relied on a
+  redirect passing now says down: add `expect 301` (or 302) to it.
 - **Bounded.** Each test has a time limit and reads at most a kilobyte; the
   list, the interval and the history are capped by parameters.
 - **Names from the network are data.** What a failed test said is cleaned of
@@ -439,6 +503,16 @@ shared road from these results.
   https://www.rfc-editor.org/rfc/rfc4443.html
 - RFC 9110, HTTP semantics: §15 (status codes; 204 is §15.3.5):
   https://www.rfc-editor.org/rfc/rfc9110.html
+- RFC 2681, a round-trip delay metric, and RFC 7680, a one-way loss
+  metric (what "lost" means: no answer within the time limit):
+  https://www.rfc-editor.org/rfc/rfc2681.html,
+  https://www.rfc-editor.org/rfc/rfc7680.html
+- RFC 3393, IP packet delay variation, and RFC 5481, which variation to
+  report (the difference between neighbouring packets):
+  https://www.rfc-editor.org/rfc/rfc3393.html,
+  https://www.rfc-editor.org/rfc/rfc5481.html
+- RFC 8952, captive portal architecture: section 2 (a portal intercepts
+  traffic until the user signs in): https://www.rfc-editor.org/rfc/rfc8952.html
 - RFC 1035, domain names: §4.1 (the message format a DNS check sends and
   reads): https://www.rfc-editor.org/rfc/rfc1035.html
 - ping(8), iputils (`-I`, `-c`, `-W`, `-w`):

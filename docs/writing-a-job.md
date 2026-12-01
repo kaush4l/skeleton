@@ -88,6 +88,47 @@ The order of a job's `mod.rs`: header; `pub mod` for each way; `use`; `ABOUT`; i
 named constants (with their source, like the US channel lists); the job struct; `Settings`;
 `Seen`; `impl Job`; the form and reading it back; checks; the page; `pub fn concept()`; tests.
 
+### 3.1 The rule: the concept follows the lifecycle
+
+**In one sentence.** A job's code is laid out in the order of the lifecycle (declare, look,
+choose, check, plan, show), one function does one step, and each layer calls only the layer
+below it; only the machine touches the computer and only the applier runs a plan.
+
+As you write it:
+
+- **The order.** `mod.rs` as above, with `impl Job` in the trait's order: `about`, `page`,
+  `fields`, `take`, `check`, `check_file`, `metrics`. A way's `impl Way` in the order of core's
+  `trait Way` (`core/src/job.rs`), which is the lifecycle's: `about`, `looks`, `see`, `tuning`,
+  `in_use`, `runs_here`, `adopt`, `fields`, `take`, `make`, `check`, `plan`, `stop`, `start`.
+  Leave out what you do not need; keep the rest in that order.
+- **The names.** The function that does a step is named for it: `looks`, `see`, `fields`,
+  `take`, `check`, `plan`, `page`. When `Job::page` or `Job::check` hands the work on, it hands
+  it to a function called `page` or `check`. A helper starts with its step's word
+  (`see_country`, `check_channel`) or ends in what it draws (`survey_card`). A function in
+  `programs/` that builds a command is named for the command (`hostapd::restart`), never for a
+  step.
+- **One function, one step.** A function's lines hold the words of one step only: a look
+  (`Look::`, `answers.get`), a choice (`Field::new`, `changes.get`), a check (`Problem::`), a
+  plan (`Command::`, `Step::new`, `Plan::new`) or a page (`Node::`). Reading the form may
+  say a problem (`take`, section 9.2). A form's fields and its drawing are two functions.
+- **The layers.** Your job names core, `programs/`, the shared facts (`net`, `address_plan`,
+  `firewall`, `board/`) and its own folder; never another job, the machine, the applier, the
+  journal, the registry or a clock (the table is in
+  [`docs/lifecycle.md`](lifecycle.md), "The layers"). A program's file names core and the
+  checked value types (`net`, `clock`) only.
+- **The sizes.** A function at most 100 lines, a file at most 1,500 lines outside its tests,
+  nesting at most 6 levels. Split by step first, then by section of the form or card of the
+  page. Nothing of 8 lines or more is written twice: move it below both copies.
+
+`server/src/structure.rs` holds this in the gate, as nine numbers with named limits (`LIMITS`).
+What is over a limit today is a row of its list `KNOWN`, each with the ticket that removes
+it. It fails when something new is over a limit (`NEW`), when a known row grew (`GREW`), or
+when a known row is no longer over its limit (`DONE`): your fix then deletes its row, so the
+list only shrinks. Each failure names the file and line, the rule, and what to do.
+`WICK_PRINT_STRUCTURE=1 cargo test -p wickd structure -- --nocapture` prints every number
+over its limit. [`docs/lifecycle.md`](lifecycle.md), "Each job, step by step", shows for
+every job which function does each step, made from the code by a test.
+
 ## 4. The job's declaration: `About`
 
 ```rust
