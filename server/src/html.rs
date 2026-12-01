@@ -64,7 +64,9 @@ pub fn escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            c if c.is_control() && c != '\n' && c != '\t' => out.push('\u{FFFD}'),
+            // A control or invisible format character (BB-L1) is shown as
+            // a mark: it can neither break nor hide nor reorder the words.
+            c if (c.is_control() && c != '\n' && c != '\t') || wick_core::field::is_invisible(c) => out.push('\u{FFFD}'),
             c => out.push(c),
         }
     }
@@ -1452,6 +1454,15 @@ mod tests {
         let out = draw(&Node::column(vec![Node::body(hostile), Node::badge(hostile, Status::Ok), Node::code(hostile)]));
         assert!(!out.contains("<svg"));
         assert!(out.contains("&lt;svg onload=alert(1)&gt;&quot;&#39;&amp;"));
+    }
+
+    /// BB-L1: an invisible character from the machine (a device's name)
+    /// is shown as a mark, as a control character is, so it can neither
+    /// hide nor reorder the words around it.
+    #[test]
+    fn an_invisible_character_is_shown_not_obeyed() {
+        assert_eq!(escape("a\u{202E}b\u{200B}c\u{FEFF}"), "a\u{FFFD}b\u{FFFD}c\u{FFFD}");
+        assert_eq!(escape("Café 家"), "Café 家");
     }
 
     #[test]

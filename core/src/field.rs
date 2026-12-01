@@ -41,6 +41,35 @@ pub const SOURCE: &str = file!();
 /// own: a whole form post or MCP request is at most `request_limit_kib`.
 pub const LONGEST_LIST_LINE: usize = 4096;
 
+/// Unicode "format" characters (general category Cf) that can hide or
+/// reorder text: the soft hyphen, Arabic and Syriac marks, the Mongolian
+/// vowel separator, zero-width spaces and joiners, left-to-right and
+/// right-to-left marks, embeddings, overrides and isolates, invisible
+/// operators, the byte-order mark, interlinear annotation, and tags.
+pub const FORMAT_CHARACTERS: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{0600}', '\u{0605}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{06DD}', '\u{06DD}'),
+    ('\u{070F}', '\u{070F}'),
+    ('\u{180E}', '\u{180E}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{E0001}', '\u{E0001}'),
+    ('\u{E0020}', '\u{E007F}'),
+];
+
+/// Is this one of the [`FORMAT_CHARACTERS`]: invisible, and able to hide
+/// or reorder the text around it? A field refuses it (BB-L1); the page and
+/// the agent's text show none of it.
+pub fn is_invisible(c: char) -> bool {
+    FORMAT_CHARACTERS.iter().any(|(first, last)| (*first..=*last).contains(&c))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Field {
     /// The name the form sends back: `channel`.
@@ -261,6 +290,13 @@ impl Field {
         if typed.contains(char::REPLACEMENT_CHARACTER) {
             return Err(problem(format!("{} holds bytes that are not readable text (not UTF-8).", self.label)));
         }
+        if let Some(hidden) = typed.chars().find(|c| is_invisible(*c)) {
+            return Err(problem(format!(
+                "{} holds an invisible character (U+{:04X}) that hides or reorders text. Type it again without it.",
+                self.label,
+                u32::from(hidden)
+            )));
+        }
         match &self.kind {
             FieldKind::Text { max_len } | FieldKind::Secret { max_len } => {
                 if typed.len() > *max_len {
@@ -411,6 +447,21 @@ mod tests {
 
     fn field(kind: FieldKind) -> Field {
         Field::new("k", "Thing", "thing", "", kind, "")
+    }
+
+    /// BB-L1: an invisible character that hides or reorders text is
+    /// refused with a sentence that names it, the same for a page and an
+    /// agent, never stripped and written without a word.
+    #[test]
+    fn an_invisible_character_is_refused_by_name() {
+        let text = field(FieldKind::Text { max_len: 32 });
+        let refused = text.accept("abc\u{202E}").err().map(|p| p.says);
+        assert_eq!(refused.as_deref(), Some("Thing holds an invisible character (U+202E) that hides or reorders text. Type it again without it."));
+        assert!(text.accept("a\u{200B}b").is_err() && text.accept("\u{FEFF}abc").is_err());
+        let lines = field(FieldKind::Lines { example: String::new(), max_lines: 3 });
+        assert!(lines.accept("ok\nab\u{2066}c").is_err_and(|p| p.says.contains("U+2066")));
+        assert!(text.accept("Café ☕ 家").is_ok(), "letters of every language are welcome");
+        assert!(is_invisible('\u{202E}') && !is_invisible('é'));
     }
 
     #[test]
