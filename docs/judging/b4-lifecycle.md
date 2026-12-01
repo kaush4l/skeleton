@@ -108,3 +108,102 @@ step `remember`, and `lifecycle.rs` under 1,500 lines by moving the look order i
 (cargo-deny and cargo-audit not installed). Tests: 2,043 passed in all (wickd 435, wick-router
 1,463, core 125, the concept index 17, the rest). Board binary: 8,307,416 bytes before (built at
 `5f07eb1`), 8,324,128 after (+16,712; budget 12,000,000, aim 10,000,000).
+
+## Part 2
+
+Merged `dev/firmware` at `ee02c86`, `5a93cf5` and `ac55108`.
+
+| id | state | the test | commit | what changed |
+|---|---|---|---|---|
+| ARCH-3, RQ-M3's rest (P-1) | fixed | `keep::tests::the_keeper_holds_the_change_while_it_waits_and_hands_it_back_once`; `a_panic_during_undo_leaves_the_keeper_and_the_change_in_flight_agreeing` (now: the keeper is not left undoing) | `64d2de9` | `Keeper<T>` holds the change in flight in its Waiting state; Keep and Undo hand it back in the order; `Lifecycle::in_flight` and `undo_now`'s "nothing to undo" branch are gone |
+| ARCH-3, one road for wickd's own changes | fixed | the boot and schedule tests, unchanged, pass through it | `4d6f766` | `Lifecycle::apply_and_keep` (plan, the actor's own check, apply, keep) answers `ByItself`; boot's `put_back` and the clock's `run` use it; `differs_from_kept` for the watched jobs |
+| RQ-M5's last place | fixed | `a_settings_file_that_cannot_be_used_leaves_only_that_job_out_at_boot`, `one_table_that_will_not_load_does_not_stop_the_others` (values added) | `4d6f766` | `boot::apply_kept` returns `KeptBack` (a `JobBack { job, came, says }` per job; `Came`: back, nothing kept, left out, failed); `apply_kept_once` counts from it |
+| ARCH-3, one door outside a plan (P-2) | fixed, four of five places | the structure test's rule 9 (four KNOWN rows deleted) | `410a885` | `lifecycle::outside_a_plan(machine, OutsideAPlan, way, command)`: health results, admin names, a shown tunnel end, a due note; each may only write or only remove. The fifth (`boot.rs` `run`, line 282) is under `put_back_guard`, the install lane's now: its row stays |
+| ARCH-3, room | done | | `54ed0ae` | the secret-hiding helpers moved to `lifecycle/hidden.rs` as they are |
+| ARCH-12 | fixed | `standing::tests::the_lifecycle_knows_no_timetable` | `8298938` | `lifecycle/standing.rs` holds the standing approvals (`Standing`, `Approval`, `Shape`, `fits`); the runner hands in how its settings say the orders (`schedule::lines`); lifecycle.rs no longer uses schedule.rs, which ends that circle |
+| BB-16 | fixed | `a_way_not_in_use_checks_its_own_shapes` (failed before: `cable_mac = "zz"` taken) | `f8e9a45` | each way beside the active one runs its own take and check on the values typed for it; only problems about those values count |
+| K-52 | fixed | `the_server_keeps_no_list_of_job_ids_of_its_own` (mended; it failed on structure.rs, a test-only file, once it read past the first `#[cfg(test)]`) | `876559d` | reads each file up to its tests module, so main.rs is read; skips test-only files; its job-module half goes (the structure test's rule 8 holds it) |
+| W-4 | fixed in the runner and the schedules page; the Wi-Fi's word and the banner are needs | `schedule::tests::a_checks_news_reads_as_news_not_as_a_failure` | `b88b1ee` | core `Problem::news`; `ByItself::Told`; "checked, and its job tells you: …", kept as news (`Standing::tell_news`), badged "news" |
+| K-71, UI-28 | fixed | `a_new_warning_that_is_no_step_is_not_called_one` (failed before: "Gatekeeper says now: could not read…"); `keep_says_the_jobs_next_step_when_one_is_left` | `6de283f` | core `Job::next_step` (None by default), answered by the blocklist from its one shield state; Keep says "has one more step" only for it; a new warning is "Its page now says: …" with `How::Kept { next: None }` |
+| UI-25 (steady's need 3), BB-15's skin (need 6) | fixed | `an_agent_must_pause_between_its_changes` (the advice), `look::tests::an_unknown_skin_is_a_page_not_plain_text` | `ececf97` | the pause refusal names `"tuning": {"agent_apply_pause_seconds": 300}`; `/skins/<unknown>.css` is the bare refusal page |
+| K-72 | not done | | | left out: see "K-72, for the security department" |
+
+What ARCH-3 does not do: the keep and undo tests still run through `Lifecycle` (the keeper's own
+tests hold the held change; the glue around it, saving settings and the undo record, is still
+`Lifecycle`'s). A module that holds the keeper, the applied record and the pending file with four
+verbs needs `save` and the endings moved with it; that is the next cut.
+
+### K-72, for the security department (not built)
+
+Today an approval binds each file a standing order writes by its path and a hash of its whole
+content (`standing::shape_of`: `write <path> (content <blake2b-128>)`); a run whose file differs by
+one byte is not run. K-72 asks for a file bound by its shape: some values in it named as places that
+may differ (an address dynamic DNS writes into its request). The clean form: the way marks each
+such value on the command (`Command::WriteFile` gains `places`, as it has `secrets`), and the
+approval hashes the content with each marked value replaced by its place's name. What an approval
+would bind after: the path, the content outside the marked places, and how many places and which
+names; not the values in them. What that loosens: whoever controls the value written there (the
+machine's own address, read at run time) chooses it, unchecked by the owner's approval. It changes
+`Command` (core), every match on `WriteFile` in the router and server, the hosting job (security's
+folder) and the approval's hash; it was not clean beside the rest, so it is left for a lane after
+security's view.
+
+## Lines changed in other lanes' files in part 2 (rule 3)
+
+- `server/src/main.rs` `apply_kept_once`: the two lines that print the said lines and count
+  failures now read `said.lines()` and `said.not_back()`; `keep_approvals_in(…,
+  crate::schedule::lines)`.
+- `server/src/health.rs:105`, `listen.rs:79`, `new_end.rs:159`: the one call each became
+  `crate::lifecycle::outside_a_plan(…, OutsideAPlan::…, …)` (rustfmt wraps each over a few lines).
+- `server/src/pages.rs`: `life.standing().note()` (the banner), `schedule::status(life.standing(),
+  &recent)` and `life.standing_mut().clear_note()` (the schedules page).
+- `server/src/places.rs` 244 and 273: `schedule::lines` and `schedule::run` in place of
+  `schedule::approvals` and `schedule::fits`; `docs/lifecycle.md` made again.
+- `server/src/structure.rs`: KNOWN rows deleted, none added: RunsACommand for health, listen,
+  new_end, schedule; DrivesTheLifecycle for boot `put_back`, boot `put_back_watched`, schedule
+  `run`; FunctionLength for the blocklist's `shield_card`.
+- `docs/engineering/concepts.md`, section 4: rows for `lifecycle/hidden.rs` and
+  `lifecycle/standing.rs`; the runner's row names `schedule::lines`.
+- `packages/router/src/jobs/blocklist/mod.rs` (free now): `shield_state` and `next_step`.
+
+## boot.rs, for the install lane's merge
+
+Changed: the `use crate::lifecycle` line (88); new `Came`, `JobBack`, `KeptBack` (158 to 200);
+`apply_kept` (202 to 256) and the new `guard_came` (259); `put_back_table` (293); `put_back_watched`'s
+loop (406 to 420); `put_back` (425); the tests' import line and two tests' value lines; K-52's test
+(1065 on). Not touched: `put_back_guard`, `run`, `table_way`, `load`, `take_the_first_guard_down`,
+`guard_on_machine`.
+
+## Needs from others (part 2)
+
+1. **ARCH-1 lane, `packages/router/src/jobs/wireless_network/mod.rs`** `check_for_better_channel`:
+   `vec![Problem::about("channel_check", says)]` becomes `vec![Problem::news("channel_check", says)]`
+   for the "better channel" sentence only (the iw phy failure stays `about`), so a schedule's check
+   reads as news (W-4).
+2. **steady, `server/src/pages.rs:313`** (the banner): `Node::badge("a schedule did not run",
+   Status::Warning)` becomes, when `life.standing().note_is_news()`, `Node::badge("news from a
+   schedule", Status::Neutral)` (W-4).
+3. **ARCH-1 lane, the Wi-Fi job** (W-3's age): when the survey shown is older than the look, a row
+   "Heard N min ago (the kernel forgot it; wickd keeps the last survey 5 minutes)". It needs the
+   answer's age at the job: core `Answers` would carry `when` beside each answer (this lane's
+   `job.rs`, a follow-up), and the job's page row reads it.
+4. **steady, ST-4**: lifecycle.rs stands at its limit (1,500 counted lines). The function ST-4 adds
+   needs room: the next cut of ARCH-3 (the keep glue into its module) gives it; until then ST-4's
+   function can live in `lifecycle/said.rs` beside `Said` (it reads only the store).
+- `server/src/install.rs` (the helper lane's test, 1379): `apply_kept(…).lines()`.
+
+## The code rule's nine numbers after part 2
+
+Rows over a limit (after the merges of `dev/firmware`, which moved some by themselves): functions
+over 100 lines 10, files over 1,500 lines 3, nesting 8, circles 1 (still 26 modules: the
+lifecycle-schedule pair is gone, the circle through `main.rs` stays), two steps 1, lines written
+twice 356, ways out of order 8, lines across a layer 20, commands run outside the applier 1 (the
+boot row under the install lane's function), functions driving the lifecycle from outside 3
+(`pages::act`, `mcp::propose`, `mcp::keep_or_undo`: other lanes' files). This part deleted eight
+rows and added none.
+
+## The gate, part 2
+
+`scripts/check.sh` exits 0 on `a88dc46` (dev/firmware `ac55108` merged); supply chain NOT CHECKED.
+Tests: 2,106 passed. Board binary: 8,324,128 bytes at the end of part 1, 8,418,704 now (+94,576,
+with three merges of `dev/firmware` in between; budget 12,000,000, aim 10,000,000).
