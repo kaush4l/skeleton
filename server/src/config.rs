@@ -178,7 +178,7 @@ pub const CONNECTIONS_PER_ADDRESS: Parameter = Parameter {
 pub const CONNECTIONS_KEPT_FREE: Parameter = Parameter {
     key: "connections_kept_free",
     label: "Connections kept for newcomers",
-    help: "The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages.",
+    help: "The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages. It must leave at least two places under Most connections at once; wickd does not start otherwise.",
     unit: "connections",
     default: 4,
     min: 1,
@@ -321,6 +321,30 @@ pub const ANSWER_SEND: Parameter = Parameter {
     max: 600,
 };
 
+/// How long an answer may wait to be taken while wickd is nearly full
+/// (RUN-12), read by the web layer (`steady.rs`).
+pub const ANSWER_SEND_CROWDED: Parameter = Parameter {
+    key: "answer_send_crowded_seconds",
+    label: "Longest time to send one answer when nearly full",
+    help: "While all but Connections kept for newcomers of Most connections at once are open, an answer its client has not taken this long after it was ready has its connection closed, so clients that never read cannot keep a reading one waiting for Longest time to send one answer.",
+    unit: "seconds",
+    default: 2,
+    min: 1,
+    max: 30,
+};
+
+/// The most bytes of answers ready and not yet taken by their clients
+/// (RUN-12), read by the web layer (`steady.rs`).
+pub const ANSWERS_HELD_MOST: Parameter = Parameter {
+    key: "answers_held_most_mib",
+    label: "Most answers waiting to be taken",
+    help: "While answers that their clients have not taken yet hold more than this, a new request for a page, the API or MCP is answered 503 (try again in a moment) before its page is made, so clients that never read cannot fill wickd's memory.",
+    unit: "MiB",
+    default: 32,
+    min: 4,
+    max: 512,
+};
+
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
 /// The web server's own hard ceilings (actix-http: 96 header lines, a
@@ -441,6 +465,8 @@ pub const PARAMETERS: &[Parameter] = &[
     ANSWER_TIMES_KEPT,
     AUTO_CHECK_SPACING,
     ANSWER_SEND,
+    ANSWER_SEND_CROWDED,
+    ANSWERS_HELD_MOST,
 ];
 
 /// Where a tuning value is set, as a page tells the owner: the key under
@@ -664,6 +690,9 @@ impl Config {
         }
         let mut file: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}.", path.display()))?;
         let misplaced = move_misplaced_tuning(&mut file);
+        if let Some(problem) = tuning_type_problem(&file) {
+            return Err(format!("{}: {problem}", path.display()));
+        }
         let mut config: Config = serde_json::from_value(file).map_err(|e| format!("{}: {e}.", path.display()))?;
         config.misplaced = misplaced;
         if !config.privilege.is_empty() {
@@ -674,6 +703,9 @@ impl Config {
         }
         if let Some(problem) = config.tuning.check(PARAMETERS).first() {
             return Err(format!("{}: {}", path.display(), problem.says));
+        }
+        if let Some(problem) = places_problem(&config.tuning) {
+            return Err(format!("{}: {problem}", path.display()));
         }
         for (index, token) in config.mcp_tokens.iter().enumerate() {
             if let Some(problem) = token_name_problem(&token.name) {
@@ -691,6 +723,42 @@ impl Config {
     }
 }
 
+/// Why a value under "tuning" is not a whole number, if one is not (BB-22),
+/// in the words an out-of-range value gets: the setting's label and key,
+/// and what it takes. A key wickd does not know is left for the range
+/// check, which names it.
+fn tuning_type_problem(file: &serde_json::Value) -> Option<String> {
+    let tuning = file.get("tuning")?.as_object()?;
+    tuning.iter().find_map(|(key, value)| {
+        let parameter = PARAMETERS.iter().find(|p| p.key == key)?;
+        if value.as_i64().is_some() {
+            return None;
+        }
+        let shown = match value {
+            serde_json::Value::String(text) => format!("the text {}", serde_json::Value::String(text.clone())),
+            other => other.to_string(),
+        };
+        let range = wick_core::field::range_words(parameter.min, parameter.max, parameter.unit);
+        Some(format!("{} ({key}) must be a whole number {range}; it is {shown}.", parameter.label))
+    })
+}
+
+/// Why two connection settings cannot go together, if they cannot (BB-20):
+/// the places kept for newcomers must leave at least two for an address
+/// that already holds a connection (a browser opens one for the page and
+/// one for its stylesheet).
+fn places_problem(tuning: &Tuning) -> Option<String> {
+    let (most, free) = (tuning.get(&MOST_CONNECTIONS), tuning.get(&CONNECTIONS_KEPT_FREE));
+    (free > most - 2).then(|| {
+        format!(
+            "{} (connections_kept_free) is {free} and {} (most_connections) is {most}: at least two places must be left for an address that already holds a connection. Make connections_kept_free at most {}.",
+            CONNECTIONS_KEPT_FREE.label,
+            MOST_CONNECTIONS.label,
+            most - 2
+        )
+    })
+}
+
 /// Move each known tuning key found at the top of `wickd.json` under
 /// "tuning", where it belongs, unless "tuning" sets it too (then that one is
 /// used): an old page's words put such keys there, and a refused start on
@@ -699,20 +767,21 @@ impl Config {
 /// What was moved, one sentence each, for the journal and every page.
 fn move_misplaced_tuning(file: &mut serde_json::Value) -> Vec<String> {
     let Some(top) = file.as_object_mut() else { return Vec::new() };
-    let found: Vec<&str> = PARAMETERS.iter().map(|p| p.key).filter(|key| top.contains_key(*key)).collect();
+    let found: Vec<&Parameter> = PARAMETERS.iter().filter(|p| top.contains_key(p.key)).collect();
     let mut said = Vec::new();
-    for key in found {
+    for parameter in found {
+        let (key, label) = (parameter.key, parameter.label);
         let Some(value) = top.remove(key) else { continue };
         let tuning = top.entry("tuning").or_insert_with(|| serde_json::json!({}));
         let Some(tuning) = tuning.as_object_mut() else { continue };
         let advice = format!("move it to \"tuning\": {{\"{key}\": {value}}}");
         said.push(match tuning.get(key) {
             Some(kept) => format!(
-                "wickd.json sets {key} at the top ({value}) and under \"tuning\" ({kept}): {kept} is used. Remove the one at the top."
+                "{label} ({key}) is set at the top of wickd.json ({value}) and under \"tuning\" ({kept}): {kept} is used. Remove the one at the top."
             ),
             None => {
                 tuning.insert(key.to_string(), value.clone());
-                format!("wickd.json sets {key} at the top: it is used, but {advice}.")
+                format!("{label} ({key}) is set at the top of wickd.json: it is used, but {advice}.")
             }
         });
     }
@@ -772,6 +841,43 @@ mod tests {
         assert!(write_private(&dir.join("wickd.json"), &format!("{{{advice}}}")).is_ok());
         let loaded = Config::load(&dir);
         assert!(loaded.as_ref().is_ok_and(|c| c.get(&MOST_TOKENS) == 12), "{says}: {:?}", loaded.err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BB-20: places kept for newcomers must leave at least one more for an
+    /// address that holds a connection: the pair is refused, naming both.
+    #[test]
+    fn places_kept_free_at_or_above_most_connections_less_one_are_refused_naming_both() {
+        let dir = folder("kept-free");
+        for (most, free, ok) in [(8, 8, false), (8, 7, false), (8, 64, false), (8, 6, true), (256, 4, true)] {
+            assert!(set_key(&dir, "tuning", serde_json::json!({ "most_connections": most, "connections_kept_free": free })).is_ok());
+            match Config::load(&dir) {
+                Ok(_) => assert!(ok, "{most} and {free} were taken"),
+                Err(said) => {
+                    assert!(!ok, "{most} and {free}: {said}");
+                    assert!(said.contains("connections_kept_free") && said.contains("most_connections"), "{said}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BB-22: a tuning value of the wrong type names its setting and what it
+    /// takes, as an out-of-range value does.
+    #[test]
+    fn a_tuning_value_of_the_wrong_type_names_its_setting() {
+        let dir = folder("wrong-type");
+        for (value, shown) in [
+            (serde_json::json!("5"), "the text \"5\""),
+            (serde_json::json!(4.5), "4.5"),
+            (serde_json::Value::Null, "null"),
+            (serde_json::json!(true), "true"),
+        ] {
+            assert!(set_key(&dir, "tuning", serde_json::json!({ "survey_kept_minutes": value })).is_ok());
+            let said = Config::load(&dir).err().unwrap_or_default();
+            assert!(said.contains("Show the last survey for (survey_kept_minutes) must be a whole number from 0 to 30 minutes"), "{said}");
+            assert!(said.contains(shown), "{said}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

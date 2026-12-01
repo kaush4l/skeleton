@@ -22,7 +22,7 @@ is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
 **Coverage, made from the code:** 29 jobs, 41 ways, 314 options on the job pages (122 of them
-numbers; 33 belong to a way, not to the job), 45 shared parameters. Every one has a row
+numbers; 33 belong to a way, not to the job), 47 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
 <!-- end of the coverage -->
@@ -298,7 +298,7 @@ command line. The job pages' parameters are in section 8, with their job.
 | `agent_apply_pause_seconds` | Pause between an agent's changes | seconds | 300 | 0 to 86400 | After an agent's change ends (kept or undone), how long before the agent may apply another. One change at a time, and never a quick loop of them. | `server/src/config.rs` |
 | `most_connections` | Most connections at once | connections | 256 | 8 to 4096 | How many browser or agent connections wickd serves at the same time (per worker). | `server/src/config.rs` |
 | `connections_per_address` | Most connections from one address | connections | 8 | 1 to 256 | How many connections one address may hold open at once. More are closed as soon as they open, so one device cannot use up every connection. | `server/src/config.rs` |
-| `connections_kept_free` | Connections kept for newcomers | connections | 4 | 1 to 64 | The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages. | `server/src/config.rs` |
+| `connections_kept_free` | Connections kept for newcomers | connections | 4 | 1 to 64 | The last places under Most connections at once, kept for addresses that hold no connection yet. One device that keeps reopening connections it never reads then cannot keep every other device off the pages. It must leave at least two places under Most connections at once; wickd does not start otherwise. | `server/src/config.rs` |
 | `request_timeout_seconds` | Time to send a request | seconds | 3 | 1 to 60 | A connection that has not sent a whole request (its first line and headers) this long after it opened is closed. | `server/src/config.rs` |
 | `disconnect_timeout_seconds` | Time to say goodbye | seconds | 2 | 1 to 60 | How long a closing connection may take to finish before it is cut. | `server/src/config.rs` |
 | `keep_alive_seconds` | Idle connection kept for | seconds | 5 | 1 to 300 | How long an idle connection is kept open for the next request. | `server/src/config.rs` |
@@ -312,6 +312,8 @@ command line. The job pages' parameters are in section 8, with their job.
 | `survey_kept_minutes` | Show the last survey for | minutes | 5 | 0 to 30 | How long a page still shows the networks a radio's last survey heard, after the kernel has forgotten them. 0 shows only what the kernel still knows. | `server/src/config.rs` |
 | `graphs_reload_seconds` | Live graphs reload every | seconds | 10 | 2 to 20 | How often the live speed page (/graphs) reads the counters and draws again. Faster shows more detail; slower is calmer for screen readers. The page can also be paused. | `server/src/config.rs` |
 | `answer_send_seconds` | Longest time to send one answer | seconds | 30 | 5 to 600 | An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds. | `server/src/config.rs` |
+| `answer_send_crowded_seconds` | Longest time to send one answer when nearly full | seconds | 2 | 1 to 30 | While all but Connections kept for newcomers of Most connections at once are open, an answer its client has not taken this long after it was ready has its connection closed, so clients that never read cannot keep a reading one waiting for Longest time to send one answer. | `server/src/config.rs` |
+| `answers_held_most_mib` | Most answers waiting to be taken | MiB | 32 | 4 to 512 | While answers that their clients have not taken yet hold more than this, a new request for a page, the API or MCP is answered 503 (try again in a moment) before its page is made, so clients that never read cannot fill wickd's memory. | `server/src/config.rs` |
 | `most_headers` | Most header lines in a request | lines | 48 | 16 to 96 | A request with more header lines than this is refused (431) before any page runs. A browser sends about 10 to 20. | `server/src/config.rs` |
 | `header_limit_kib` | Largest request head | KiB | 16 | 4 to 64 | The most a request's first line and headers may be together (cookies count); a larger one is refused (431) before any page runs. | `server/src/config.rs` |
 | `answer_time_seconds` | Longest time for one answer | seconds | 120 | 30 to 900 | An answer not ready this long after its request arrived is cut with 503 (try again). Work already started, such as a change being applied, goes on, and the journal says how it ended. Keep it above 4 times the longest a program may run, so a look at a job is never cut. | `server/src/config.rs` |
