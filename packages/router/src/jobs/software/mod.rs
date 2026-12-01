@@ -254,7 +254,7 @@ impl Job for Software {
                 "Security fixes install by themselves",
                 "unattended-upgrades (APT::Periodic::Unattended-Upgrade in 20auto-upgrades)",
                 "Once a day, Ubuntu fetches the lists and installs security fixes by itself, without asking. A program being replaced may restart then. Off: only what you upgrade here is installed.",
-                FieldKind::Choice { options: SWITCH.iter().map(|(value, label)| Choice::new(*value, *label)).collect() },
+                FieldKind::Choice { options: SWITCH.iter().map(|(value, label)| Choice::new(value, label)).collect() },
                 switch_word(s.security_by_itself),
             ),
             Field::new(
