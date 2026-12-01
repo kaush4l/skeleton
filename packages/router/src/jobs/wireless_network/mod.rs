@@ -1192,16 +1192,19 @@ fn check_planner(s: &Settings) -> Vec<Problem> {
 }
 
 /// A schedule's check: stop with a note when a better channel exists, so
-/// the owner hears of it; change nothing either way.
+/// the owner hears of it; change nothing either way. The better channel is
+/// news (W-4: nothing is wrong); a radio that could not be read is not.
 fn check_for_better_channel(s: &Settings, seen: &Seen) -> Vec<Problem> {
-    let says = match channel_plan::rank_seen(s, seen) {
-        None => "The radio's rules (iw phy) could not be read, so no channel can be compared.".to_string(),
+    match channel_plan::rank_seen(s, seen) {
+        None => vec![Problem::about("channel_check", "The radio's rules (iw phy) could not be read, so no channel can be compared.")],
         Some(ranking) => match ranking.better_channel() {
-            Some(better) => format!("{better} Nothing was changed: open Wireless network, Best channel, to plan the move."),
-            None => return Vec::new(),
+            Some(better) => vec![Problem::news(
+                "channel_check",
+                format!("{better} Nothing was changed: open Wireless network, Best channel, to plan the move."),
+            )],
+            None => Vec::new(),
         },
-    };
-    vec![Problem::about("channel_check", says)]
+    }
 }
 
 /// The guest network needs its own name, a password unless it is open,
@@ -1891,7 +1894,7 @@ fn ranking_table(ranking: &Ranking, list: &[channel_plan::Candidate], with_curre
 /// What the ranking was made from, in a sentence.
 fn planner_sources(ranking: &Ranking) -> String {
     let heard = match ranking.heard {
-        0 => "no networks heard (no survey in the last 30 s)".to_string(),
+        0 => "no networks heard (no survey the router still knows of)".to_string(),
         1 => "1 network heard in the last survey".to_string(),
         n => format!("{n} networks heard in the last survey"),
     };
@@ -1930,7 +1933,7 @@ fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
     let heard = seen.survey.as_deref().unwrap_or_default();
     let on_our_channel = match (&ranking, heard.is_empty()) {
         (Some(r), false) => Reading::Count(u64::try_from(r.current.sharing.len()).unwrap_or(u64::MAX)),
-        _ => unknown("no survey in the last 30 s (the kernel forgets what it heard); survey the air to count"),
+        _ => unknown("no survey the router still knows of; survey the air to count"),
     };
     let better = match ranking.as_ref().map(|r| (r, r.advice())) {
         Some((r, Advice::Move { to, gain })) => Reading::State {
@@ -2124,7 +2127,10 @@ mod tests {
         seen.survey = Some(Vec::new());
         let quiet = WirelessNetwork.metrics(&s, &seen);
         let count = quiet.iter().find(|m| m.id == "networks_on_our_channel").map(|m| m.reading.text()).unwrap_or_default();
-        assert!(count.starts_with("not known: no survey in the last 30 s"), "an empty survey is not proof of an empty sky: {count}");
+        assert!(
+            count.starts_with("not known: no survey the router still knows of"),
+            "an empty survey is not proof of an empty sky: {count}"
+        );
     }
 
     #[test]

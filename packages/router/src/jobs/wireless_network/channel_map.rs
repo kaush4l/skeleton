@@ -150,7 +150,7 @@ impl Map {
             Band::Five => "5 GHz",
         };
         let heard = match self.bars.len() {
-            0 => "No networks heard on this band (no survey in the last 30 s).".to_string(),
+            0 => "No networks heard on this band (no survey the router still knows of).".to_string(),
             1 => "1 network heard.".to_string(),
             n => format!("{n} networks heard."),
         };

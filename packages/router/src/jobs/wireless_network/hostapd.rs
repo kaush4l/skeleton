@@ -1874,6 +1874,9 @@ mod tests {
                 && s.ends_with("Nothing was changed: open Wireless network, Best channel, to plan the move.")),
             "{says:?}"
         );
+        assert!(better.problems().iter().all(|p| p.news), "a better channel is news, not a failure (W-4)");
+        let unread = propose(&adopted_answering(&[(iw::radios(), wick_core::Answer::Failed("no phy".into()))]), &[("channel_check", "on")]);
+        assert!(unread.problems().iter().all(|p| !p.news), "a radio that could not be read is a failure: {:?}", unread.problems());
         let mixed = propose(&adopted(), &[("channel_check", "on"), ("channel", "36")]);
         assert!(mixed.problems().iter().any(|p| p.says.contains("as a change of its own")));
     }

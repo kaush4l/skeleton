@@ -507,8 +507,10 @@ is the mean of the speed and stability weights.
 For a schedule. It reads again how busy each channel is (`iw dev <radio>
 survey dump`, nobody's Wi-Fi pauses) and compares the channels for the
 channel goal. When a better channel exists it stops with a note saying
-which and why: the schedule's line "did not run", and every page shows the
-note until you open the Schedules page. When none is better it only reads,
+which and why, told as news, not as a failure: the Schedules page shows
+the line as "news" (not "did not run"), and every page shows the note
+until you open the Schedules page. When the radio's rules cannot be read
+(`iw phy`), that is a failure: the line "did not run". When none is better it only reads,
 and nothing changes. It never moves the channel. Make the line while this
 channel is the best (apply the recommendation first), for example
 `channel-watch daily 06:00 wireless-network channel_check=on`. It is a
