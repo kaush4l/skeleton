@@ -679,7 +679,7 @@ chapter says what each option does in full.
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| Route costs through NetworkManager | `route-metric` | Simple and built from what is there: failover happens in the kernel the moment a link goes down, with nothing to install; an uplink whose link stays up while its internet is dead is taken out by the next plan its health checks lead to, not by the kernel, and a shared road must be planned again when an uplink's next router changes. | no | `packages/router/src/jobs/load_balancing/route_metric.rs` |
+| Route costs through NetworkManager | `route-metric` | Simple and built from what is there: failover happens in the kernel the moment a link goes down, and a shared road skips that uplink at once (sharing turns on the kernel's ignore_routes_with_linkdown), with nothing to install; an uplink whose link stays up while its internet is dead is taken out by the next plan its health checks lead to, not by the kernel, and a shared road must be planned again when an uplink's next router changes. | no | `packages/router/src/jobs/load_balancing/route_metric.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
