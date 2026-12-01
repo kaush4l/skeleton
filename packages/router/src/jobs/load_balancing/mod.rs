@@ -243,13 +243,6 @@ impl UplinkNow {
         self.upstream.as_ref().is_some_and(Upstream::is_dead)
     }
 
-    /// Its link is down, by NetworkManager's word: "unavailable" is a
-    /// device with no carrier (a cable out), and a Wi-Fi client that is
-    /// "disconnected" has no network to carry it. The kernel then flags a
-    /// shared road's next hop through it `linkdown`.
-    pub fn link_down(&self) -> bool {
-        self.state == "unavailable" || (self.kind == "Wi-Fi" && self.state == "disconnected")
-    }
 }
 
 /// The uplinks in the order the plan uses: the owner's order, with every
@@ -295,6 +288,10 @@ pub struct Seen {
     pub health_read: bool,
     /// The shared road this page made, if it is there: its next routers.
     pub shared: Option<SharedRoad>,
+    /// The connections of the shared road's next routers whose link the
+    /// kernel flags `linkdown` (K-88): the kernel's word, not
+    /// NetworkManager's, since it is the kernel that skips them or not.
+    pub links_down: Vec<String>,
     /// `net.ipv4.fib_multipath_hash_policy`: 0 by addresses, 1 also by ports.
     pub hash_policy: Option<u8>,
     /// `net.ipv4.conf.all.ignore_routes_with_linkdown`: 1 when new
@@ -605,14 +602,14 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
 fn shared_road(road: &SharedRoad, seen: &Seen) -> Vec<Node<Action>> {
     let parts: Vec<String> = road.hops.iter().map(|h| format!("{} via {} (weight {})", h.interface, h.gateway, h.weight)).collect();
     let mut lines = vec![Node::body(format!("Shared, conversation by conversation: {}.", parts.join(", ")))];
-    let down = seen.uplinks.iter().filter(|u| u.link_down() && road.hops.iter().any(|h| h.interface == u.interface));
-    for u in down {
+    let down = road.hops.iter().filter(|h| seen.links_down.contains(&h.interface));
+    for hop in down {
         let says = if seen.ignore_linkdown == Some(1) {
-            format!("{}'s link is down: new conversations skip it until it comes back.", u.interface)
+            format!("{}'s link is down: new conversations skip it until it comes back.", hop.interface)
         } else {
             format!(
                 "{}'s link is down, but new conversations still go to it: the kernel's setting that skips it (ignore_routes_with_linkdown) is off. Apply sharing again to turn it on.",
-                u.interface
+                hop.interface
             )
         };
         lines.push(Node::row(vec![Node::badge("link down", Status::Warning), Node::body(says)]));

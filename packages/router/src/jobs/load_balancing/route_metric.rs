@@ -297,6 +297,7 @@ impl Way<LoadBalancing> for RouteMetric {
             Some(SharedRoad { cost: r.metric.unwrap_or(0), hops: r.nexthops.iter().map(hop).collect::<Option<Vec<_>>>()? })
         });
         seen.shared = facts.shared.clone();
+        seen.links_down = shared.map(|r| r.nexthops.iter().filter(|h| h.link_down()).filter_map(|h| h.dev.clone()).collect()).unwrap_or_default();
         read_kernel_settings(&mut seen, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
         for uplink in &seen.uplinks {
@@ -713,6 +714,13 @@ mod tests {
         /// kernel flags the shared road's next hop through end0 `linkdown`
         /// (its own road through end0 is gone).
         LinkDown,
+        /// The kernel flags the next hop `linkdown` while NetworkManager
+        /// still says "connected" (it has not caught up yet).
+        DownByTheKernelOnly,
+        /// NetworkManager says "unavailable" while the kernel's next hop
+        /// carries no `linkdown` flag (the cable is back, NetworkManager
+        /// has not caught up yet).
+        DownByNetworkManagerOnly,
     }
 
     /// Two uplinks (synthetic), with end0's link up or down, and the
@@ -720,7 +728,7 @@ mod tests {
     /// none is given).
     fn two_uplinks_seen(shared: bool, health: Option<String>, hash_readable: bool, end0: End0, linkdown: Option<Answer>) -> Concept {
         let down = end0 == End0::LinkDown;
-        let devices = if down {
+        let devices = if down || end0 == End0::DownByNetworkManagerOnly {
             "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:unavailable:wired-uplink\nwlp3s0:wifi:unmanaged:\n"
         } else {
             "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:connected:wired-uplink\nwlp3s0:wifi:unmanaged:\n"
@@ -731,7 +739,7 @@ mod tests {
             routes.push_str(r#",{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":101,"flags":[]}"#);
         }
         if shared {
-            let end0_flags = if down { r#"["linkdown"]"# } else { "[]" };
+            let end0_flags = if down || end0 == End0::DownByTheKernelOnly { r#"["linkdown"]"# } else { "[]" };
             routes.push_str(&format!(r#",{{"dst":"default","protocol":"static","metric":50,"flags":[],"nexthops":[{{"gateway":"192.168.8.1","dev":"wlx020000000a90","weight":1,"flags":[]}},{{"gateway":"198.51.100.1","dev":"end0","weight":2,"flags":{end0_flags}}}]}}"#));
         }
         routes.push(']');
@@ -955,5 +963,17 @@ mod tests {
         let off = two_uplinks_seen(true, None, true, End0::LinkDown, Some(Answer::Text("0\n".into())));
         let page = off.page().labels().join("\n");
         assert!(page.contains("end0's link is down, but new conversations still go to it"), "{page}");
+    }
+
+    /// K-88: the kernel's flag on the next hop says the link is down, not
+    /// NetworkManager's device state.
+    #[test]
+    fn the_page_takes_the_kernels_word_for_a_link_that_is_down() {
+        let flagged = two_uplinks_seen(true, None, true, End0::DownByTheKernelOnly, Some(Answer::Text("1\n".into())));
+        let page = flagged.page().labels().join("\n");
+        assert!(page.contains("end0's link is down: new conversations skip it"), "{page}");
+        let not_flagged = two_uplinks_seen(true, None, true, End0::DownByNetworkManagerOnly, Some(Answer::Text("1\n".into())));
+        let page = not_flagged.page().labels().join("\n");
+        assert!(!page.contains("link is down"), "{page}");
     }
 }
