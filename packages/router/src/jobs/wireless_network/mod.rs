@@ -292,7 +292,10 @@ impl GuestSecurity {
 
 /// The RADIUS server that checks each login with WPA2/WPA3-Enterprise
 /// (hostapd's RADIUS client: `auth_server_addr`, `auth_server_port`,
-/// `auth_server_shared_secret`).
+/// `auth_server_shared_secret`), a second one asked when the first does
+/// not answer, and whether the servers are told who was joined and for how
+/// long (accounting, RFC 2866: `acct_server_addr`, port 1813). Both use the
+/// same port for logins and the same secret (round-3 judging NW3-22).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Radius {
@@ -301,13 +304,21 @@ pub struct Radius {
     pub port: u16,
     /// The secret the router and the server share. Never shown.
     pub secret: RadiusSecret,
+    /// A second server, asked when the first does not answer.
+    pub backup: Option<IpAddr>,
+    /// Tell the servers who joined and for how long (RADIUS accounting).
+    pub accounting: bool,
 }
 
 impl Default for Radius {
     fn default() -> Self {
-        Radius { server: None, port: RADIUS_PORT, secret: RadiusSecret::default() }
+        Radius { server: None, port: RADIUS_PORT, secret: RadiusSecret::default(), backup: None, accounting: false }
     }
 }
+
+/// The RADIUS accounting port (RFC 2866, section 3), the same on every
+/// server wick knows of; not a choice.
+pub const RADIUS_ACCOUNTING_PORT: u16 = 1813;
 
 /// A RADIUS shared secret: empty while unknown, otherwise
 /// [`RADIUS_SECRET_CHARS`] printable ASCII characters, not starting or
@@ -722,6 +733,24 @@ fn radius_fields(r: &Radius) -> Vec<Field> {
             r.port.to_string(),
         )
         .advanced(),
+        Field::new(
+            "radius_backup_server",
+            "Second RADIUS server",
+            "a second auth_server_addr (failover)",
+            "With Enterprise security: a second server, asked when the first does not answer. Same port and secret. Leave empty for none.",
+            FieldKind::Text { max_len: RADIUS_ADDRESS_MOST },
+            r.backup.map_or(String::new(), |a| a.to_string()),
+        )
+        .advanced(),
+        Field::new(
+            "radius_accounting",
+            "Tell the RADIUS servers who joined",
+            "RADIUS accounting (acct_server_addr, port 1813, RFC 2866)",
+            "With Enterprise security: the servers are told when each person joins and leaves, and how much they sent, on port 1813 with the same secret.",
+            FieldKind::Toggle,
+            if r.accounting { "on" } else { "off" },
+        )
+        .advanced(),
     ]
 }
 
@@ -881,6 +910,19 @@ fn take_radius(r: &mut Radius, changes: &Changes) -> Vec<Problem> {
     if let Some(port) = changes.get("radius_port").and_then(|p| p.parse().ok()) {
         r.port = port;
     }
+    if let Some(backup) = changes.get("radius_backup_server").map(str::trim) {
+        match backup {
+            "" => r.backup = None,
+            text => match text.parse::<IpAddr>() {
+                Ok(address) => r.backup = Some(address),
+                Err(_) => problems
+                    .push(Problem::about("radius_backup_server", format!("\"{text}\" is not an address like 192.168.1.11 or fd00::11."))),
+            },
+        }
+    }
+    if let Some(value) = changes.get("radius_accounting") {
+        r.accounting = value == "on";
+    }
     problems
 }
 
@@ -967,6 +1009,13 @@ fn check_enterprise(s: &Settings) -> Vec<Problem> {
     }
     if s.radius.secret.is_empty() {
         problems.push(Problem::about("radius_secret", "Enterprise security needs the secret the router shares with the RADIUS server."));
+    }
+    match s.radius.backup {
+        Some(address) if address.is_unspecified() || address.is_multicast() => problems
+            .push(Problem::about("radius_backup_server", format!("{address} cannot be a RADIUS server: give the server's own address."))),
+        Some(address) if Some(address) == s.radius.server => problems
+            .push(Problem::about("radius_backup_server", "The second RADIUS server is the first one; leave it empty or give another.")),
+        _ => {}
     }
     problems
 }
@@ -1264,6 +1313,12 @@ fn settings_card(s: &Settings) -> Vec<Node<Action>> {
     if s.security == Security::Enterprise {
         let server = s.radius.server.map_or("not set".into(), |a| format!("{a}, port {}", s.radius.port));
         rows.push(("RADIUS server", "auth_server_addr", server));
+        rows.push(("Second RADIUS server", "failover", s.radius.backup.map_or("none".into(), |a| a.to_string())));
+        rows.push((
+            "Who joined, told to the servers",
+            "accounting",
+            if s.radius.accounting { format!("on, port {RADIUS_ACCOUNTING_PORT}") } else { "off".into() },
+        ));
         rows.push((
             "RADIUS secret",
             "auth_server_shared_secret",

@@ -391,6 +391,21 @@ Under "Advanced details". The server's port for logins. Unit: port. Default
 1812 (RFC 2865 section 3), range 1 to 65535. Expert note: hostapd
 `auth_server_port`.
 
+### Second RADIUS server
+
+Under "Advanced details". With Enterprise security: a second server, asked
+when the first does not answer, with the same port and secret. Empty: none.
+It may not be the first server again. Expert note: a second
+`auth_server_addr` block in hostapd's file (hostapd tries them in order).
+
+### Tell the RADIUS servers who joined
+
+Under "Advanced details". With Enterprise security: the servers are told
+when each person joins and leaves and how much they sent (RADIUS
+accounting, RFC 2866), on port 1813 with the same secret. Off by default.
+Expert note: hostapd `acct_server_addr`, `acct_server_port`,
+`acct_server_shared_secret`.
+
 ### Transmit power
 
 Under "Advanced details". How loud the radio may send: as the radio decides
@@ -483,10 +498,24 @@ With Enterprise security the password line is replaced by:
 
 ```
 ieee8021x=1
+own_ip_addr=10.77.0.1
+nas_identifier=020000000004
 auth_server_addr=<server>
 auth_server_port=1812
 auth_server_shared_secret=(hidden)
 ```
+
+`own_ip_addr` is the router's own address on the home bridge, of the
+server's family: the server sees it as the NAS-IP-Address (hostapd's own
+default, 127.0.0.1, names nobody). `nas_identifier` is the radio's address
+(with 802.11r it is already among the fast-roaming lines). With a second
+server, its `auth_server_addr`, `auth_server_port` and
+`auth_server_shared_secret` follow; with accounting on, each server again
+as `acct_server_addr`, `acct_server_port=1813` and
+`acct_server_shared_secret`. Still not built: a different secret or port
+for the second server or for accounting, RADIUS over TLS (RadSec, RFC
+6614), and the server's own certificates (they live on the RADIUS server,
+not the router).
 
 Undo: put back the old `/etc/hostapd/wlp3s0.conf`, then
 `systemctl restart hostapd@wlp3s0.service`.

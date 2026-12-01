@@ -76,6 +76,8 @@
 //! or security change can cut off every Wi-Fi device, the owner's too. The
 //! password reaches hostapd only through the file, never a command line.
 
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
 use wick_core::{
     Allow, Answer, Answers, Change, Changes, Command, Field, FieldKind, Look, Need, Parameter, Plan, Problem, Step, Thing, Tuning, Way,
@@ -248,6 +250,9 @@ pub struct Facts {
     /// How loud the other access points on the same radio send now (the
     /// guest network's), in mBm.
     pub others_power_mbm: Vec<i32>,
+    /// The router's own addresses on the home bridge (`ip -j addr`),
+    /// link-local ones left out.
+    pub bridge_addresses: Vec<IpAddr>,
 }
 
 /// What the hostapd file needs to know about the radio.
@@ -258,12 +263,22 @@ pub struct RadioFacts {
     pub abilities: Option<BandAbilities>,
     pub address: Option<[u8; 6]>,
     pub address_mask: Option<[u8; 6]>,
+    /// The router's own addresses on the home bridge the radio is in: the
+    /// one of the RADIUS server's family names the router to it
+    /// (`own_ip_addr`, the NAS-IP-Address; hostapd's default 127.0.0.1
+    /// names nobody).
+    pub bridge_addresses: Vec<IpAddr>,
 }
 
 impl RadioFacts {
     pub fn of(settings: &Settings, seen: &Seen, facts: &Facts) -> RadioFacts {
         let abilities = seen.radio.as_ref().and_then(|r| r.abilities(settings.band == Band::Five)).cloned();
-        RadioFacts { abilities, address: facts.radio_address, address_mask: facts.address_mask }
+        RadioFacts {
+            abilities,
+            address: facts.radio_address,
+            address_mask: facts.address_mask,
+            bridge_addresses: facts.bridge_addresses.clone(),
+        }
     }
 }
 
@@ -440,10 +455,14 @@ impl Way<WirelessNetwork> for Hostapd {
             ));
         }
         // The plan page hides each secret wherever it appears in the file;
-        // anywhere but its own line, that would hide a setting too.
+        // anywhere but its own lines (one per RADIUS server and accounting
+        // server), that would hide a setting too.
         let file = hostapd_file(new, own, &RadioFacts::of(new, seen, facts));
         for (key, secret) in secrets(new) {
-            if file.matches(secret).count() > 1 {
+            let own_line = |line: &str| SECRET_KEYS.iter().any(|k| line.strip_prefix(k).and_then(|l| l.strip_prefix('=')) == Some(secret));
+            let elsewhere = file.lines().filter(|line| line.contains(secret) && !own_line(line)).count();
+            let lines = file.lines().filter(|line| own_line(line)).count();
+            if elsewhere > 0 || (lines > 1 && key != "radius_secret") {
                 let says = "This password must not appear anywhere else in the Wi-Fi settings (inside a network name or another password, say), or the plan could not show that part.";
                 problems.push(Problem::about(key, says));
             }
@@ -502,6 +521,10 @@ impl Way<WirelessNetwork> for Hostapd {
         Plan::new(steps)
     }
 }
+
+/// The keys whose whole value is a secret in hostapd's file: the
+/// passwords, and the RADIUS secret on each login and accounting server.
+const SECRET_KEYS: &[&str] = &["wpa_passphrase", "sae_password", "auth_server_shared_secret", "acct_server_shared_secret"];
 
 /// The secrets the hostapd file holds, each with the form key it comes
 /// from: the home password (not with Enterprise), the guest password (when
@@ -629,11 +652,19 @@ fn see_version(answers: &Answers, seen: &mut Seen) -> Option<Version> {
 fn see_guest_parts(own: &Own, answers: &Answers) -> Facts {
     let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok());
     let ruleset = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok());
+    let home = interfaces.iter().flatten().filter(|i| i.ifname == own.bridge).flat_map(|i| &i.addr_info);
+    let bridge_addresses = home.filter_map(|a| a.local.parse::<IpAddr>().ok()).filter(|a| !is_link_local(*a)).collect();
     Facts {
         guest_bridge_up: interfaces.map(|list| list.iter().any(|i| i.ifname == own.guest_bridge)),
         guest_wall_up: ruleset.map(|rules| rules.has_table(nft::FAMILY, nft::GUEST.name)),
+        bridge_addresses,
         ..Facts::default()
     }
+}
+
+/// An IPv6 link-local address (fe80::/10), which names nobody beyond the link.
+fn is_link_local(address: IpAddr) -> bool {
+    matches!(address, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80)
 }
 
 /// What `hostapd_cli status` says the radio is sending.
@@ -687,7 +718,7 @@ pub fn hostapd_file(s: &Settings, own: &Own, radio: &RadioFacts) -> String {
         lines.push("wpa_disable_eapol_key_retries=1".into());
     }
     match s.security {
-        Security::Enterprise => lines.extend(radius_lines(&s.radius)),
+        Security::Enterprise => lines.extend(radius_lines(&s.radius, radio, !s.fast_roaming)),
         _ => lines.push(format!("wpa_passphrase={}", s.password.expose())),
     }
     if s.guest.on {
@@ -830,15 +861,41 @@ fn fast_roaming_lines(name: &Ssid, address: Option<[u8; 6]>) -> Vec<String> {
 }
 
 /// The RADIUS client lines for Enterprise security (hostapd.conf, "RADIUS
-/// client configuration"): IEEE 802.1X on, the server, its port, the
-/// shared secret.
-fn radius_lines(radius: &Radius) -> Vec<String> {
-    vec![
-        "ieee8021x=1".into(),
-        format!("auth_server_addr={}", radius.server.map_or(String::new(), |a| a.to_string())),
-        format!("auth_server_port={}", radius.port),
-        format!("auth_server_shared_secret={}", radius.secret.expose()),
-    ]
+/// client configuration"; round-3 judging NW3-22): IEEE 802.1X on; the
+/// router's own name for the servers (`own_ip_addr`, the NAS-IP-Address,
+/// its home address of the server's family; `nas_identifier`, the radio's
+/// address, unless 802.11r's lines already give it); then each server with
+/// its port and the shared secret, the second one asked when the first
+/// does not answer (hostapd takes repeated `auth_server_addr` blocks in
+/// order); and with accounting, the same servers on port 1813.
+fn radius_lines(radius: &Radius, radio: &RadioFacts, with_nas_identifier: bool) -> Vec<String> {
+    let mut lines = vec!["ieee8021x=1".to_string()];
+    let family = |a: &IpAddr| radius.server.is_some_and(|s| s.is_ipv4() == a.is_ipv4());
+    if let Some(own) = radio.bridge_addresses.iter().find(|a| family(a)) {
+        lines.push(format!("own_ip_addr={own}"));
+    }
+    if let (true, Some(address)) = (with_nas_identifier, radio.address) {
+        lines.push(format!("nas_identifier={}", address.iter().map(|byte| format!("{byte:02x}")).collect::<String>()));
+    }
+    // Until the owner gives a server, the line stays empty (the check
+    // refuses Enterprise without one).
+    let servers: Vec<String> = match radius.server {
+        None => vec![String::new()],
+        Some(first) => std::iter::once(first).chain(radius.backup).map(|a| a.to_string()).collect(),
+    };
+    for server in &servers {
+        lines.push(format!("auth_server_addr={server}"));
+        lines.push(format!("auth_server_port={}", radius.port));
+        lines.push(format!("auth_server_shared_secret={}", radius.secret.expose()));
+    }
+    if radius.accounting && radius.server.is_some() {
+        for server in &servers {
+            lines.push(format!("acct_server_addr={server}"));
+            lines.push(format!("acct_server_port={}", super::RADIUS_ACCOUNTING_PORT));
+            lines.push(format!("acct_server_shared_secret={}", radius.secret.expose()));
+        }
+    }
+    lines
 }
 
 /// The guest network's block: a second BSS on the same radio (hostapd.conf,
@@ -986,10 +1043,13 @@ fn from_file(text: &str, interface: &str) -> (Settings, Own) {
     s.fast_roaming = key_management.contains(&"FT-PSK");
     s.neighbour_report = get("rrm_neighbor_report") == Some("1");
     s.transition_help = get("bss_transition") == Some("1");
+    let servers: Vec<IpAddr> = main.iter().filter(|(k, _)| k == "auth_server_addr").filter_map(|(_, v)| v.parse().ok()).collect();
     s.radius = Radius {
-        server: get("auth_server_addr").and_then(|a| a.parse().ok()),
+        server: servers.first().copied(),
         port: get("auth_server_port").and_then(|p| p.parse().ok()).unwrap_or(super::RADIUS_PORT),
         secret: RadiusSecret::parse(get("auth_server_shared_secret").unwrap_or_default()).unwrap_or_default(),
+        backup: servers.get(1).copied(),
+        accounting: get("acct_server_addr").is_some(),
     };
     s.hidden = matches!(get("ignore_broadcast_ssid"), Some("1") | Some("2"));
     s.isolation = get("ap_isolate") == Some("1");
@@ -1543,6 +1603,37 @@ mod tests {
         assert!(text.contains("Hotel-Guest") && text.contains("(hidden)"), "{text}");
         assert!(text.contains("149 (this network's channel)"));
         assert!(text.contains("Quietest channel this radio may use at 80 MHz: 100 (radar check"), "{text}");
+    }
+
+    /// NW3-22: the RADIUS client names the router (NAS-IP-Address and
+    /// identifier), may ask a second server, may send accounting, and the
+    /// file reads back into the same settings.
+    #[test]
+    fn enterprise_security_names_the_router_and_can_ask_a_second_server_and_send_accounting() {
+        let typed = [
+            ("security", "enterprise"),
+            ("radius_server", "192.168.1.10"),
+            ("radius_secret", "a-long-shared-secret-0123"),
+            ("radius_backup_server", "192.168.1.11"),
+            ("radius_accounting", "on"),
+        ];
+        let proposal = propose(&adopted(), &typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let file = written_file(&proposal);
+        let at = file.find("ieee8021x=1\n").unwrap_or_else(|| panic!("{file}"));
+        let expected = "ieee8021x=1\nown_ip_addr=10.77.0.1\nnas_identifier=020000000004\n\
+            auth_server_addr=192.168.1.10\nauth_server_port=1812\nauth_server_shared_secret=a-long-shared-secret-0123\n\
+            auth_server_addr=192.168.1.11\nauth_server_port=1812\nauth_server_shared_secret=a-long-shared-secret-0123\n\
+            acct_server_addr=192.168.1.10\nacct_server_port=1813\nacct_server_shared_secret=a-long-shared-secret-0123\n\
+            acct_server_addr=192.168.1.11\nacct_server_port=1813\nacct_server_shared_secret=a-long-shared-secret-0123\n";
+        assert!(file[at..].starts_with(expected), "{}", &file[at..]);
+        let shown: String = proposal.plan().steps[0].commands.iter().map(Command::shown).collect();
+        assert!(!shown.contains("a-long-shared-secret-0123") && shown.contains("acct_server_shared_secret=(hidden)"));
+        let (back, _) = from_file(&file, "wlp3s0");
+        assert_eq!(back.radius.backup.map(|a| a.to_string()).as_deref(), Some("192.168.1.11"));
+        assert!(back.radius.accounting && back.radius.server.is_some_and(|a| a.to_string() == "192.168.1.10"));
+        let same = propose(&adopted(), &[typed[0], typed[1], typed[2], ("radius_backup_server", "192.168.1.10")]);
+        assert!(same.problems().iter().any(|p| p.says.contains("is the first one")));
     }
 
     #[test]
