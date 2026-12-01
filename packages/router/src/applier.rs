@@ -183,8 +183,8 @@ pub const RECORD_ANSWERS: u64 = 4;
 pub enum Recovery {
     /// No change was waiting for Keep.
     Nothing,
-    /// A change nobody kept was undone; how that went.
-    Undone { plan: String, report: UndoReport },
+    /// A change nobody kept was undone; which job's, and how that went.
+    Undone { plan: String, job: String, report: UndoReport },
     /// A record was there but could not be used. It was moved to `kept_at`
     /// (never overwritten), and nothing was undone.
     Unrecoverable { why: String, kept_at: PathBuf },
@@ -198,6 +198,17 @@ struct Record {
     job: String,
     way: String,
     done: Vec<DoneStep>,
+}
+
+/// The same record, written from the [`Applied`] it describes without
+/// copying it: it is written before every command, and its steps hold the
+/// old content of every file changed so far (research RQ-H4).
+#[derive(Serialize)]
+struct RecordToWrite<'a> {
+    plan: &'a str,
+    job: &'a str,
+    way: &'a str,
+    done: &'a [DoneStep],
 }
 
 impl Pending {
@@ -220,12 +231,7 @@ impl Pending {
 
     fn save(&self, applied: &Applied) -> Result<(), String> {
         let Some(path) = &self.path else { return Ok(()) };
-        let record = Record {
-            plan: applied.plan.clone(),
-            job: applied.about.job.to_string(),
-            way: applied.about.id.to_string(),
-            done: applied.done.clone(),
-        };
+        let record = RecordToWrite { plan: &applied.plan, job: applied.about.job, way: applied.about.id, done: &applied.done };
         let text = serde_json::to_string(&record).map_err(|e| format!("Could not write the pending record: {e}."))?;
         if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limit {
             return Err(format!(
@@ -344,7 +350,7 @@ pub fn recover(
         Ok((record, about, others)) => {
             let applied = Applied { plan: record.plan.clone(), about, others, done: record.done };
             let report = undo(machine, journal, pending, applied, why);
-            Recovery::Undone { plan: record.plan, report }
+            Recovery::Undone { plan: record.plan, job: record.job, report }
         }
         Err(problem) => {
             let kept_at = pending.unrecovered_path().unwrap_or_else(|| path.clone());
@@ -567,7 +573,7 @@ mod tests {
         let find = |job: &str, way: &str| (job == "test" && way == "test").then_some(TEST);
         let recovered =
             recover(&board, &journal, &Pending::in_file(record.clone(), LIMIT), &find, "wickd stopped before anyone pressed Keep");
-        assert!(matches!(recovered, Recovery::Undone { ref plan, ref report } if plan == "p-1" && report.complete()));
+        assert!(matches!(recovered, Recovery::Undone { ref plan, ref report, .. } if plan == "p-1" && report.complete()));
         assert_eq!(board.file(CONF), before, "the old file is back");
         assert!(!record.exists(), "the record is gone once undone");
         assert!(journal.recent(100).join("\n").contains("wickd stopped before anyone pressed Keep"));
