@@ -147,6 +147,8 @@ kept somewhere safe (backups).
    and "Security fixes installed daily: yes": Ubuntu's
    **unattended-upgrades** installs security fixes every day by itself. And
    "wickd, this program": "self-update refused: releases are not signed yet".
+   So a newer wickd is put on by hand: the owner copies it to the router and runs
+   `sudo ./wickd install --apply`, which replaces the program and starts it again.
 6. In **Packages to upgrade** type `openssl` and, on the next line, `libssl3t64`, and
    check the plan. Step 1: "Upgrade 2 package(s) in the background: openssl,
    libssl3t64", high impact. You will notice: "This cannot be undone by wickd". The

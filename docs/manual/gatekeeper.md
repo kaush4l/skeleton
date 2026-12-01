@@ -366,6 +366,13 @@ back at every boot instead. Turning the gatekeeper off removes whichever
 table runs, until the next boot, when the first guard goes up again (unless
 `without_wicks_firewall`).
 
+**A first guard turned on later.** `wickd install` holds the first guard on
+a machine with no `br-wick`. When you turn it on later (`sudo wickd install
+--apply`, once `br-wick` exists), install starts it at once, and it loads
+over this table's kept rules: the same table, replaced in one step. Your
+rules come back at the next boot, when step 3 loads them over the first
+guard, or sooner if you apply and keep this page's plan again.
+
 **Apply mode waits for this table.** In apply mode, a high-impact plan of
 any other job (and of an agent, a schedule or the boot stage alike) waits
 while `table inet wick_gatekeeper` is not running with its drop policy for
