@@ -35,8 +35,9 @@
 //! **What is read**: the armed list and the state file. **What Apply does**:
 //! writes the armed list (high impact: it decides what the router tests,
 //! and where it sends tests, every few seconds); undo puts the old list back.
-//! Recovery actions (restart the uplink, reboot) are not built: these checks
-//! only watch.
+//! Recovery actions (restart the uplink, reboot) are designed, not built:
+//! acting without the owner needs the owner's standing approval (O19), so
+//! these checks only watch (docs/manual/health-checks.md, "A watchdog").
 
 pub mod native;
 
@@ -722,7 +723,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             s.tuning.get(&TEST_EVERY),
             s.tuning.get(&WAIT_FOR_ANSWER)
         )),
-        Node::muted("These checks only watch. Doing something when a check is down (restarting the uplink, at most a few times an hour) is not built yet, and a reboot is never done because the internet is down. Sending a notice is later too."),
+        Node::muted("These checks only watch. Doing something by itself when a check is down (a watchdog: restart the uplink, at most a few times an hour, backing off) is designed but waits for your decision to let wick act without you (architecture O19); a reboot is never done because the internet upstream is down. Until then: when a check is down, open the page it names and apply the change yourself. Sending a notice is later too."),
         Node::link("Load balancing reads these results to stop using a failing uplink", Action::open("load-balancing")),
     ];
     Node::column(vec![Node::card(now), Node::card(rule)])
