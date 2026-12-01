@@ -932,6 +932,32 @@ fn current_pages() -> Vec<(String, String)> {
     found
 }
 
+/// Current pages outside the documents lane that still call `wickd install`
+/// proposed; each is named, with the exact line to write, in
+/// `docs/judging/b4-docs.md`. This list can only shrink.
+const INSTALL_PROPOSED_BY_OTHERS_NOW: &[&str] = &["docs/parity.md"];
+
+/// `wickd install` is built (F-55, `server/src/install.rs`): no current page
+/// calls it, or a one-command installer, proposed or not built (DOC-24).
+#[test]
+fn no_current_page_calls_wickd_install_unbuilt() {
+    assert!(read("server/src/install.rs").contains("pub fn main(wish: Wish)"), "install is built; if it is gone, this test goes too");
+    let mut stale = Vec::new();
+    for (name, text) in current_pages() {
+        if INSTALL_PROPOSED_BY_OTHERS_NOW.contains(&name.as_str()) {
+            continue;
+        }
+        for (number, line) in text.lines().enumerate() {
+            let lower = line.to_lowercase();
+            let names_install = lower.contains("wickd install") || lower.contains("one-command installer");
+            if names_install && (lower.contains("proposed") || lower.contains("not built")) {
+                stale.push(format!("{name}:{}: {line}", number + 1));
+            }
+        }
+    }
+    assert!(stale.is_empty(), "`wickd install` is built; these lines say otherwise:\n{}", stale.join("\n"));
+}
+
 /// Lines of current pages that report a measurement with the count of its
 /// day, and say so.
 const COUNTED_THEN: &[&str] = &[
