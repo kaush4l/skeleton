@@ -668,3 +668,103 @@ New rows in this pass: 7 `ARCH` (13 to 19), 9 `ST`, 6 `MS`, 2 `CR`, 34 `K` (41 t
 - The board was rebuilt from the lead's own copy of the page by scratch scripts
   (`scratchpad/board/plan/tools/pass4_*.py`), so every row the lead wrote is carried by its
   id, never typed again.
+
+---
+
+# After the third pass: the joins lane, the cut for the next lanes, round 5's first five files
+
+At `dev/firmware` `2fe3ce8` for the code and `2a67115` for the departments' files. The lead
+asked for two things: the joins lane's states on the board, and one file to brief the next
+builders (`scratchpad/board/plan/next-lanes.md`; the board's "The lanes that start now" is its
+short form). While that was written, five departments filed round 5, one after another:
+security, networking, documents, use, black box. Their tickets had to get rows at once:
+`scripts/board-count.py` reads every file in `docs/board/issues/`, and on `dev/firmware` it
+named each ticket that had no row.
+
+## 32. What changed
+
+- **The joins lane**: K-58, K-27, K-63, K-64, K-59, K-70 and K-68 to Testing. One place of
+  RQ-M5 is left, found by the joins builder: `main.rs` counts failures by the words of
+  `boot::apply_kept`. One new row from its record: K-75.
+- **Found mended, by reading the code**: K-25. Every simple page starts with
+  `html::bare_page_start`, which links the stylesheet by its version; the saved pages of
+  `16ff8a0` agree. To Testing.
+- **Round 5, 50 rows**: SEC-9 to SEC-17 (7.6), NET-18 to NET-30 (7.8), DOC-22 to DOC-32
+  (7.5), UI-21 to UI-30 (7.2), BB-13 to BB-19 (7.4). Four are High: SEC-9, BB-13, DOC-22,
+  DOC-23. The lead mended DOC-27 to DOC-29 the same day: those three are in Testing.
+- **To Done, 102**: what the five departments saw fixed. Thirteen were fixed in part, and
+  each rest has an id now, so the thirteen closed; BB-L3 keeps its own row.
+- **K-51 is SEC-15**: the planner's row for the same finding went.
+- **The catalogue**: seventeen rows read "seen in round 5". One state changed: trying wick
+  on a laptop (14.25) is partly, not built (UI-21). Feature 5.18 (a public name) keeps "in
+  Testing" and names SEC-11: by the code, the update should fail on the board.
+- **The hosting study and the architect's third record landed** (`88cfc0a`) while this was
+  written. OW-26 and the hosting section say so. The study's fifteen choices (H1 to H15) and
+  the record's seven tickets and stories have no rows yet: that is the next pass.
+
+## 33. The cut for the lanes that start now
+
+Nine lanes, no file with two owners. The reasons a reader may not guess:
+
+- **helper, shield and docs are new.** SEC-9 is a High in the root helper's checks and the
+  hosting job; five of round 5's tickets are in `jobs/blocklist/`, three of them Medium;
+  DOC-22 and DOC-23 are Highs in the documents.
+- **BB-13, a High, goes first in steady's round**, before its small mends and before ARCH-13.
+- **`pages.rs` is steady's**, not the pages lane's: ARCH-13 splits it, and K-47 is in it. So
+  K-37's layout part moved to steady, and with it everything in `monitor.rs`, `backups.rs`
+  and `dropin.rs` (the ux builder's needs 2, 3 and 5).
+- **`look.rs` is lifecycle's**: ARCH-17 changes how the glance reads. The pages lane adds
+  one method there (K-13).
+- **K-11 moved to lifecycle**: the "(hidden)" rows are made in `lifecycle.rs`.
+- **ARCH-1 owns fourteen job folders**, not ten: the architect's check ("no job's production
+  code names the main bridge") reaches the gatekeeper, the Wi-Fi, the guest network and admin
+  access too. Counted by a scratch script over production code only.
+- **A moved name** is changed by the lane that moves it, in the other lanes' files, as its
+  last commit. Without that rule `Wick` leaving `main.rs` is 17 hand-overs.
+- **The ux builder's seventh need fits no lane that starts now** (the jobs' own paragraphs
+  and tile values). It stays K-74, in the jobs' sweep.
+- **ARCH-18's four pairs were measured again**: the lines moved since the architect's count.
+  The brief has them as they stand at `2fe3ce8`.
+
+## 34. Choices of mine the lead may want to undo
+
+1. **Tickets moved to Done on a department's word**, 102 of them. The rule I used: Done when
+   a round 5 department says "fixed" by the ticket's steps. A ticket with another
+   department's prefix waited for that department (BB-H1 and BB-2 closed when BB filed).
+2. **A ticket fixed in part closes when its rest has an id.** Thirteen did.
+3. **SEC-10 is mended inside the blocklist**, not by the field kind in core that SEC-1's row
+   asked for: one lane instead of three. The shield builder's P-1 reads "not taken".
+4. **NET-23 is in the helper lane**, a networking ticket in a security lane: same file as
+   SEC-9.
+5. **K-38 moved from door's second round to steady's**: the file is `auto_check.rs`, and it
+   is on security's list to 9.5.
+6. **Tickets in ARCH-1's folders are Ready with "ARCH-1" in "Waits for"**, since it is about
+   to run. NET-24, NET-27 and NET-30 are Backlog: each also waits for a wave 2 lane.
+7. **UI-25 goes with ARCH-1**: the wrong sentence is in `jobs/admin_access/`, its folder.
+8. **UI-21 is a lane of its own** (the lab, `simulated.rs` as a whole), not one of the nine.
+9. **Feature 14.25 went from built to partly** on the use department's walk.
+10. **The name proposed for K-73 is "Lifecycle"**: nine letters, and the page's address.
+11. **Nine lanes against the rule of six.** If six, the two small ones wait and docs stops
+    after its two Highs.
+
+## 35. What I could not place, or did not check
+
+- **Round 5's last two departments**, stability and the critic, have not filed. Each file
+  needs rows before the count passes again.
+- **The hosting study's choices and the third record's tickets**: no rows yet (above).
+- **F-55** (installing in one step) stays in Testing though security read it and filed three
+  Lows against it: nobody has run it on Linux.
+- **Feature 5.18's state.** NET saw the public name work in its lab; SEC reads that on the
+  board the update fails (SEC-11). It reads "built, in Testing" with both said.
+- **BB-16's home**: `concept.rs` or the two jobs. The row says the builder decides.
+- **The sizes of the 50 new tickets are mine**, from each ticket's "Smallest fix".
+- Round 5's tickets quote lines of `16ff8a0`; one was checked and corrected (UI-25).
+- Nothing was run for this part: no server, no build, no test. The code was read at
+  `2fe3ce8`.
+
+## 36. Counts at `2fe3ce8`, with five of round 5's seven files
+
+Owner 44. Doing 9 (High 1), all merged in part. Testing 65. Ready 103. Backlog 150. Done
+122. Won't do 3. Open 306: High 6 (SEC-9, BB-13, DOC-22, DOC-23; UX-1 in part; UI-3), Medium
+39, Low 106, tiered 111, Owner 44. Features: 179 built, 32 partly, 103 missing of 352.
+`python3 -I scripts/board-count.py` ends with "No problems".

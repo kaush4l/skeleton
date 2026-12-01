@@ -133,9 +133,10 @@ wickd: router software you can read.
   wickd token [--settings DIR] [--name NAME] [--scope read|plan|apply] [--people]
       Make a new named MCP token, show it once, and store only its hash
       (mcp_tokens in wickd.json). The name defaults to \"agent\"; the scope
-      is read (look only) unless you say plan or apply. With --people it
-      may also see who is at home (the Devices and Usage pages;
-      people_tokens). The Admin access page lists, makes and revokes tokens too.
+      is read (look and run the auto check) unless you say plan or
+      apply. With --people it may also see who is at home (the Devices
+      and Usage pages; people_tokens). The Admin access page lists,
+      makes and revokes tokens too.
 
   wickd apply-kept [--stage before-network|after-network] [--settings DIR]
         [--machine linux|simulated] [--mode observe|apply] [--helper SOCKET]

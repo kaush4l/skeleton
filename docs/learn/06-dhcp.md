@@ -44,10 +44,13 @@ name (hardware address) always gets number 150". That is a fixed address.
   and the router's own address.
 - A **fixed address** (expert: **static lease**, DHCP reservation) ties one hardware
   address to one IP address, for ever.
-- A **DHCP option** is something extra the pool tells a device with its address:
-  the gateway (option 3, the router to send far-away letters to), the name servers
-  (option 6), the domain name (15), time servers (42), and two that let a computer
-  start over the network (66 and 67).
+- A **DHCP option** is something extra the pool tells a device with its address.
+  Each has a number:
+  - option 3, the gateway: the router to send far-away letters to;
+  - option 6, the name servers;
+  - option 15, the domain name;
+  - option 42, the time servers;
+  - options 66 and 67, which let a computer start over the network.
 - A **suggested line** is a line another page writes into this page's form for you,
   like **Fixed address** on the Devices page. Nothing changes until you check the
   plan and apply it.
@@ -78,8 +81,8 @@ own, and the home street's pool never hears guests.
 ## The router asks too
 
 The router plays the other part as well. On its uplink it is a **DHCP client**: it
-asked the hotel's DHCP server for an address, and got `192.168.10.212` for 3600 s,
-together with the next router (option 3, `192.168.8.1`) and a name server (option 6,
+asked the hotel's DHCP server for an address, and got `192.168.10.212` for 3600 s.
+With it came the next router (option 3, `192.168.8.1`) and a name server (option 6,
 `192.168.8.1`). The **Uplink** page shows it: "Address got: automatic (DHCP), lent
 for 3600 s". Some internet companies instead give you a fixed address to type in.
 

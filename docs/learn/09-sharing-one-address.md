@@ -89,7 +89,7 @@ is one program that can do a job. Lesson 10 says more about all of them.
   the uplink's address at that moment, so a new address from the provider needs no
   change. A rewriting rule (`snat to`) would always write one fixed address instead.
 - **How long the notebook remembers.** RFC 5382 asks that a quiet TCP conversation
-  be remembered for at least 2 hours 4 minutes (7440 s); RFC 4787 asks for at least 2
+  be remembered for at least 2 hours 4 minutes (7440 s). RFC 4787 asks for at least 2
   minutes for UDP, and recommends 5. Linux's own numbers (TCP established: 5 days;
   UDP with answers: 120 s; UDP one way only: 30 s) live in
   `/proc/sys/net/netfilter/`. wick reads them and never sets them.
@@ -135,11 +135,12 @@ is one program that can do a job. Lesson 10 says more about all of them.
 6. Now type `printer tcp 8080 10.77.0.150:80` (the printer has a fixed address) and
    check. Refused again, for another reason: `table ip nm-shared-br-wick` "turns away
    every new connection into br-wick that did not start there", so no door could
-   ever open. Its link opens the **Home network** page, which leads you through the
-   three plans that take the home network out of NetworkManager's shared mode, in
-   this order: the **address pool** moves to a dnsmasq of its own, **address
-   sharing** moves to wick's own table, then the **home network** moves to its
-   routed way.
+   ever open. Its link opens the **Home network** page. That page leads you through
+   three plans that take the home network out of NetworkManager's shared mode. In
+   order:
+   1. the **address pool** moves to a dnsmasq of its own;
+   2. **address sharing** moves to wick's own table;
+   3. the **home network** moves to its routed way.
 7. Open **Usage** and find **Conversations through the router now**: "4 of at most
    262144 (the kernel's connection tracking table). When it is full, new
    conversations are refused." That is the caretaker's notebook, counted.

@@ -270,8 +270,11 @@ share a name.
 
 ### What it may do
 
-The token's scope. `read`: look only. `plan`: look and propose. `apply`:
-also apply low-impact plans it proposed, and keep or undo its own change.
+The token's scope. `read`: `look` at the jobs, and `check` (run the auto
+check, which sends one ping and one name lookup and changes nothing).
+`plan`: also `propose`, and `import_dd_wrt` (a DD-WRT router's settings
+made into plans). `apply`: also `apply` low-impact plans it proposed, and
+`keep` or `undo` its own change.
 High-impact plans always wait for you, whatever the scope (D-07).
 
 ### May see who is at home

@@ -477,9 +477,11 @@ packages/router/      wick-router: the router package
                         cleaned of private values by scripts/sanitize-fixtures.py
   examples/             using the package without the server
 server/               wickd: the program (guard, pages, JSON API, MCP, lifecycle, places, renderers)
-  systemd/              wick-helper.service (root helper), wickd.service (unprivileged),
+  systemd/              wick-first-guard.service (the firewall every boot starts with),
+                        wick-helper.service (root helper), wickd.service (unprivileged),
                         wick-apply-kept.service (firewall, before the network),
-                        wick-apply-kept-network.service (the rest, after it)
+                        wick-apply-kept-network.service (the rest, after it);
+                        the first guard's two .nft files and NetworkManager's drop-in
 scripts/              check.sh: every gate in one script (also run by .github/workflows/check.yml);
                       sanitize-fixtures.py: cleans new board recordings of private values
 docs/

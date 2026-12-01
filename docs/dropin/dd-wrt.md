@@ -72,8 +72,9 @@ binary and service. It should work out of the box on raspberry as well."*
 | An account and folders | user and group `wick`; `/etc/wick` and `/var/lib/wick`, mode 0700 | README |
 | First start | `wickd password` (the owner's admin password), the listen address in `/etc/wick/wickd.json`; then wickd adopts what each job's way sees running and saves it; **observe mode** is the default: it looks and plans, changes nothing until `"mode": "apply"` | README; architecture A28 |
 
-So wick is already "a binary and a service". What is missing for **one-step install** is
-everything README lists as about a dozen commands. Three ways to make it one step, compared:
+So wick is already "a binary and a service". **One-step install** took about a dozen
+commands from the README by hand. Three ways to make it one step were compared; (a) is
+built:
 
 | | (a) `wickd install` | (b) a `.deb` package | (c) an image recipe |
 |---|---|---|---|
