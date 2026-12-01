@@ -16,8 +16,10 @@
 //!
 //! What Apply does (the steps are built in the job's
 //! [`super::dnsmasq_steps`], shared with the DNS-over-TLS way): local names
-//! alone are one low-impact file write in wick's hosts folder, which dnsmasq
-//! re-reads by itself. Anything else (servers, rebinding protection, the
+//! alone are one file write in wick's hosts folder, which dnsmasq re-reads
+//! by itself; it is rated high, because a name pointed elsewhere sends
+//! everyone at home there, so an agent's change waits for the owner
+//! (round-2 judging, WB2-13). Anything else (servers, rebinding protection, the
 //! cache, the local domain) changes this job's drop-in, which dnsmasq reads
 //! only when it starts: the new file is checked with `dnsmasq --test`, then
 //! written, then the home network is brought up again and hostapd
@@ -46,11 +48,12 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_DROP_IN,
         resolvectl::READ_STATUS,
         Allow::File { path: "/etc/hostname" },
+        Allow::File { path: crate::net::ADMIN_NAMES_FILE },
     ],
     changes: &[
-        Change::low(
+        Change::high(
             Allow::File { path: super::HOSTS_FILE },
-            "writes the local names; dnsmasq re-reads them by itself and nobody drops (names are checked, and never public ones)",
+            "writes the local names: a name pointed somewhere else sends everyone at home there, so an agent's change waits for the owner (dnsmasq re-reads them by itself and nobody drops)",
         ),
         Change::low(Allow::File { path: super::CHECK_COPY }, "writes a copy of the new settings to check; nothing uses it"),
         Change::low(
@@ -213,13 +216,13 @@ mod tests {
     }
 
     #[test]
-    fn once_written_a_new_local_name_is_one_low_impact_write() {
+    fn once_written_a_new_local_name_is_one_write_that_waits_for_the_owner_when_an_agent_asks() {
         let concept = written(DEFAULT_DROP_IN.into(), NO_NAMES);
         let proposal = propose(&concept, &[("local_names", "printer 10.77.0.50")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(short(&proposal), ["write /etc/wick/dnsmasq/hosts.d/name-lookup (2 lines)"]);
         assert!(proposal.plan().steps[0].commands[0].shown().ends_with("10.77.0.50 printer.home.arpa printer\n"));
-        assert_eq!(proposal.impact(), Impact::Low, "an agent may add a local name itself");
+        assert_eq!(proposal.impact(), Impact::High, "a local name can send everyone elsewhere, so an agent cannot do it alone (WB2-13)");
     }
 
     #[test]

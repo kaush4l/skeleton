@@ -103,6 +103,16 @@ keep them.
   checked before).
 - Refuses to plan without servers, without a name for each, without a set
   clock, or when `/etc/resolv.conf` does not point at resolved's stub.
+- Gives the clock a way out. After a long power-off the board's clock
+  starts from the last time it saved, which can be before a server's
+  certificate began; then TLS fails, every name fails, and the clock service
+  cannot look up its own time servers either. So this way also writes
+  `/etc/systemd/timesyncd.conf.d/wick-dns-over-tls.conf` with time servers
+  by address (`NTP=216.239.35.0 216.239.35.4 162.159.200.1 162.159.200.123`:
+  the anycast addresses Google and Cloudflare publish for time.google.com and
+  time.cloudflare.com) and restarts `systemd-timesyncd` (low impact: the
+  clock keeps running). The clock can then always be set, and TLS works
+  again.
 - Not run on the board yet; tested with hand-written answers.
 
 ## What this page shows
@@ -194,7 +204,7 @@ Default 32, range 1 to 1024.
 
 ## Exactly what Apply does on the board
 
-Local names alone are one low-impact step: write
+Local names alone are one step, high impact (see below), that nobody notices: write
 `/etc/wick/dnsmasq/hosts.d/name-lookup`:
 
 ```
@@ -250,8 +260,13 @@ If nothing differs from what the machine has, nothing runs.
 
 ### Impact and what you will notice
 
-- A local name is **low impact**: dnsmasq re-reads its file and nobody
-  drops. An AI agent may add one itself.
+- A local name is **high impact** although nobody drops (dnsmasq re-reads
+  its file by itself): a name pointed somewhere else sends everyone at home
+  there, so an AI agent's change waits for you to approve it on the page.
+  A name you use for the router's own pages (the `hostnames` in
+  `wickd.json`, which wickd publishes in `/run/wick/admin-names`) is refused
+  outright, with or without the local domain: a look-alike page there could
+  collect your password.
 - Every other change is **high impact**: a wrong server breaks every lookup
   at home, and the home network restarts. Every device drops for a few
   seconds, and Wi-Fi devices too, because the access point is restarted to

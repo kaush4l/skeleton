@@ -32,7 +32,10 @@
 //!
 //! - local names: one file in wick's shared hosts folder,
 //!   `/etc/wick/dnsmasq/hosts.d/name-lookup`, which dnsmasq re-reads by
-//!   itself (low impact, nobody drops);
+//!   itself (nobody drops, but rated high: a name pointed elsewhere sends
+//!   everyone at home there, so an agent's change waits for the owner); a
+//!   name the owner uses for the router's own pages (wickd's published
+//!   `hostnames`, [`crate::net::ADMIN_NAMES_FILE`]) is refused;
 //! - everything else (servers, rebinding protection, cache size, the local
 //!   domain): `/etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf`,
 //!   read only when dnsmasq starts, so changing it restarts the home network
@@ -204,6 +207,9 @@ pub struct Seen {
     pub routed_domains: Vec<String>,
     /// The router's own names (`/etc/hostname`).
     pub router_names: Vec<String>,
+    /// The names browsers use for wickd's pages, as wickd published them
+    /// ([`crate::net::ADMIN_NAMES_FILE`]); none when it wrote no file.
+    pub admin_names: Vec<String>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -398,6 +404,16 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         if seen.router_names.iter().any(|own| own.eq_ignore_ascii_case(local.name.as_str())) {
             problems.push(Problem::about("local_names", format!("{} is the router's own name.", local.name)));
         }
+        let with_domain = format!("{}.{domain}", local.name).to_ascii_lowercase();
+        if seen.admin_names.iter().any(|admin| admin.eq_ignore_ascii_case(local.name.as_str()) || *admin == with_domain) {
+            problems.push(Problem::about(
+                "local_names",
+                format!(
+                    "{} is a name you use for the router's own pages (hostnames in wickd.json); pointing it anywhere else could send your password to a look-alike page.",
+                    local.name
+                ),
+            ));
+        }
     }
     if count(s.rebinding_exceptions.len(), &MOST_EXCEPTIONS) {
         problems.push(Problem::about(
@@ -523,7 +539,13 @@ pub struct DnsmasqFacts {
 /// files, the router's resolver and its own names.
 pub fn dnsmasq_looks(profile: &str) -> Vec<Look> {
     let mut looks = dnsmasq::shared_home_looks(profile);
-    looks.extend([Look::file(DROP_IN), Look::file(HOSTS_FILE), resolvectl::status(), Look::file("/etc/hostname")]);
+    looks.extend([
+        Look::file(DROP_IN),
+        Look::file(HOSTS_FILE),
+        resolvectl::status(),
+        Look::file("/etc/hostname"),
+        Look::file(crate::net::ADMIN_NAMES_FILE),
+    ]);
     looks
 }
 
@@ -574,11 +596,13 @@ pub fn see_dnsmasq(answers: &Answers, profile: &str) -> (Seen, DnsmasqFacts) {
         _ => {}
     }
     seen.router_names = crate::jobs::address_pool::router_names(answers.text(&Look::file("/etc/hostname")));
+    seen.admin_names = crate::net::admin_names(answers.text(&Look::file(crate::net::ADMIN_NAMES_FILE)));
     (seen, facts)
 }
 
-/// The dnsmasq part of a plan, for either way: the local names file (low
-/// impact: dnsmasq re-reads it by itself), then, when the drop-in changes or
+/// The dnsmasq part of a plan, for either way: the local names file
+/// (dnsmasq re-reads it by itself; rated high in the declaration, WB2-13),
+/// then, when the drop-in changes or
 /// the shared folders are not on yet, one high-impact step that checks the
 /// new drop-in, writes it, and restarts the home network once.
 pub fn dnsmasq_steps(new: &Settings, forward: Forward, facts: &DnsmasqFacts) -> Vec<Step> {
@@ -734,6 +758,16 @@ mod tests {
         assert!(parse_local_name("printer.home 10.77.0.9").is_err());
         let all = says(&check_settings(&settings("", "printer 10.77.0.50\nprinter 10.77.0.51\nVentunoQ 10.77.0.52\ntv 0.0.0.0"), &seen()));
         assert!(all.contains("printer is listed twice") && all.contains("router's own name") && all.contains("0.0.0.0 is not one device"));
+    }
+
+    #[test]
+    fn a_local_name_may_not_take_a_name_the_owner_uses_for_the_routers_pages() {
+        let seen = Seen { admin_names: vec!["router.home.arpa".into(), "wick".into()], ..seen() };
+        for line in ["router 10.77.0.66", "Wick 10.77.0.66"] {
+            let all = says(&check_settings(&settings("", line), &seen));
+            assert!(all.contains("a name you use for the router's own pages"), "{line}: {all}");
+        }
+        assert!(check_settings(&settings("", "printer 10.77.0.50"), &seen).is_empty());
     }
 
     #[test]

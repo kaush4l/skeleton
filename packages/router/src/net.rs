@@ -233,6 +233,24 @@ pub const LABEL_MOST: usize = 63;
 pub const RESERVED_NAMES: &[&str] =
     &["wpad", "isatap", "localhost", "localdomain", "broadcasthost", "local", "ip6-localhost", "ip6-loopback"];
 
+/// Where wickd writes, at start, the names a browser may use for its own
+/// pages (`hostnames` in `wickd.json`), one per line. Not a secret. Jobs
+/// that give out names at home (name lookup, hosting) read it, a machine
+/// fact (architecture A23), and refuse to point one of them anywhere else:
+/// a look-alike page there would collect the owner's password (round-2
+/// judging, WB2-13).
+pub const ADMIN_NAMES_FILE: &str = "/run/wick/admin-names";
+
+/// The names in [`ADMIN_NAMES_FILE`], lower case; lines that are not a
+/// plain name are left out. No file: no names.
+pub fn admin_names(text: Option<&str>) -> Vec<String> {
+    text.into_iter()
+        .flat_map(str::lines)
+        .map(|l| l.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && DomainName::parse(l).is_ok())
+        .collect()
+}
+
 /// A hardware address that may be given a fixed address. Written lower case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -406,6 +424,12 @@ impl From<DomainName> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_admin_names_file_gives_plain_names_in_lower_case() {
+        assert_eq!(admin_names(Some("Router.home.arpa\n# a note\n\nbad name\nwick.\n")), ["router.home.arpa", "wick"]);
+        assert!(admin_names(None).is_empty());
+    }
 
     #[test]
     fn a_door_number_has_one_spelling_from_1_to_65535() {
