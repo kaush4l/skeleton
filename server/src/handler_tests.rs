@@ -366,6 +366,54 @@ fn a_backup_file_comes_back_only_with_the_owners_token_and_only_as_a_plan() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// DD-WRT's settings come across only as plans the owner reads (A146):
+/// owner-only, with the CSRF token; the Wi-Fi password is in the plan but
+/// never on a page; the admin password is listed as left out, never read;
+/// nothing runs. The settings are made up here (no real backup).
+#[test]
+fn dd_wrt_settings_come_across_only_as_plans_with_the_password_hidden_on_every_page() {
+    let (wick, folder) = wick("dd-wrt");
+    let (cookie, csrf) = owner(&wick);
+    let shared = wick.clone();
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let nvram = "router_name=attic\nntp_enable=1\nwlan0_ssid=Upstairs\nwlan0_channel=5180\nwlan0_channelbw=80\nwlan0_akm=psk2 psk3\nwlan0_wpa_psk=made-up-pass-phrase\nhttp_passwd=$1$abcdefgh$notarealhash000000000\nsize: 300 bytes (100 left)\n";
+        let body = |csrf: &str| {
+            format!(
+                "--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"pasted\"\r\n\r\n{nvram}\r\n--b--\r\n"
+            )
+        };
+        let send = |csrf: &str| {
+            post("/import/dd-wrt")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "multipart/form-data; boundary=b"))
+                .set_payload(body(csrf))
+                .to_request()
+        };
+        assert_eq!(call_service(&app, send("0000")).await.status(), StatusCode::FORBIDDEN, "without its CSRF token");
+        let nobody = call_service(&app, post("/import/dd-wrt").set_payload(body(&csrf)).to_request()).await;
+        assert!(nobody.status().is_client_error(), "nobody without a login: {}", nobody.status());
+        let answer = call_service(&app, send(&csrf)).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+        assert!(page.contains("/plans/p-"), "a plan to open");
+        assert!(page.contains("(hidden)") && !page.contains("made-up-pass-phrase"), "the Wi-Fi password is never shown");
+        assert!(page.contains("http_passwd") && !page.contains("notarealhash"), "the admin login is listed, never read");
+        let plans: Vec<String> = page.split("/plans/").skip(1).filter_map(|rest| rest.split('"').next()).map(str::to_string).collect();
+        assert_eq!(plans.len(), 2, "the system's plan and the wireless network's: {plans:?}");
+        for plan in plans {
+            let shown = call_service(&app, get(&format!("/plans/{plan}")).insert_header(("cookie", cookie.as_str())).to_request()).await;
+            assert_eq!(shown.status(), StatusCode::OK);
+            let shown = String::from_utf8_lossy(&read_body(shown).await).into_owned();
+            assert!(!shown.contains("made-up-pass-phrase"), "nor on a plan page");
+        }
+        let form = call_service(&app, get("/import/dd-wrt").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        assert_eq!(form.status(), StatusCode::OK);
+    });
+    assert!(shared.life().concept("system").is_some_and(|c| !c.settings().contains("attic")), "nothing was applied or saved");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_new_tunnel_ends_config_is_shown_once_to_the_owner_with_its_qr_code_and_then_removed() {
     use wick_router::jobs::tunnel::{new_end, wireguard_nm};
