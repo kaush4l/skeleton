@@ -340,7 +340,8 @@ mod tests {
     fn read_text_keeps_its_buffer_and_mends_only_bad_bytes() {
         let bytes = b"Interface wlp3s0\n".to_vec();
         let buffer = bytes.as_ptr();
-        assert_eq!(text_from(bytes).as_ptr(), buffer);
+        let text = text_from(bytes);
+        assert_eq!(text.as_ptr(), buffer);
         assert_eq!(text_from(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
     }
 
