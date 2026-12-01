@@ -41,6 +41,13 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
         Some(guard) => admitted(guard, &req, source).await,
         None => Err(Refusal::Plain(StatusCode::INTERNAL_SERVER_ERROR, "wickd is not set up.")),
     };
+    if let (Err(Refusal::Elsewhere { made_from, first: true }), Some(guard)) = (&verdict, req.app_data::<web::Data<Guard>>().cloned()) {
+        // One line a session (ARCH-23), off the web server's thread.
+        let line = format!(
+            "a login made from {made_from} was sent from {source}: refused, as a login is good only from the address it was made from"
+        );
+        let _ = web::block(move || guard.tell(&line)).await;
+    }
     let verdict = match (verdict, req.app_data::<web::Data<Guard>>().map(|guard| guard.body_limits())) {
         (Ok(visitor), Some((time, most))) => {
             let allowed = body_most_for(&visitor, req.method(), req.path(), most);

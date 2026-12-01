@@ -25,7 +25,9 @@
 //!    (simulated machine only) the login and the token are skipped, and
 //!    every page says so.
 //!
-//! **Logins** remember where they came from and when the password was last
+//! **Logins** remember where they came from and are good only from there
+//! ([`place`]: a browser hands its cookie to every port of the router's
+//! name, ARCH-23), and when the password was last
 //! given ([`Guard::fresh`]): applying a high-impact change from a page asks
 //! for it again after the `reauth_window_minutes` parameter
 //! (docs/standard.md C-12). The password and the tokens can change while
@@ -230,6 +232,10 @@ pub enum Refusal {
     ToLogin,
     /// No or wrong MCP token: 401 with a JSON-RPC error body.
     Unauthorised(&'static str),
+    /// A session cookie sent from another place than the login's (ARCH-23):
+    /// a page that says why, with the way to log in again. `first` is true
+    /// the first time for this session, when the journal gets its line.
+    Elsewhere { made_from: IpAddr, first: bool },
 }
 
 impl Refusal {
@@ -238,6 +244,7 @@ impl Refusal {
             Refusal::Plain(status, _) => *status,
             Refusal::ToLogin => StatusCode::SEE_OTHER,
             Refusal::Unauthorised(_) => StatusCode::UNAUTHORIZED,
+            Refusal::Elsewhere { .. } => StatusCode::FORBIDDEN,
         }
     }
 
@@ -250,6 +257,7 @@ impl Refusal {
                 let body = serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32001, "message": says}});
                 response.insert_header((header::WWW_AUTHENTICATE, "Bearer")).json(body)
             }
+            Refusal::Elsewhere { .. } => response.content_type("text/plain; charset=utf-8").body(ELSEWHERE_SAYS),
         }
     }
 }
@@ -316,10 +324,53 @@ struct Session {
     csrf: String,
     created: Instant,
     last: Instant,
-    /// Where the login came from.
+    /// Where the login came from, as the Admin access page lists it; the
+    /// session is good only from the same [`place`] (ARCH-23).
     source: IpAddr,
     /// When the password was last given (the login, or a confirmation).
     confirmed: Instant,
+    /// Whether a use from another place was journaled: one line a session,
+    /// however often it is tried.
+    told_elsewhere: bool,
+}
+
+/// What a request's session cookie comes to.
+enum Cookie {
+    /// No cookie, or no live session by that id.
+    Absent,
+    Owner(Visitor),
+    /// A live session, sent from another place than its login's.
+    Elsewhere {
+        id: String,
+        made_from: IpAddr,
+    },
+}
+
+/// What a session refused for its place is told (ARCH-23).
+pub const ELSEWHERE_SAYS: &str =
+    "This login was made from another address, and a login is good only from the address it was made from. Log in again from here.";
+
+/// The place a session is tied to (ARCH-23, P-42). A cookie is no proof of
+/// where it is sent from: a browser hands it to every door of the router's
+/// name, so a service answering there could replay it. Tying the session
+/// to where its login came from stops that. The same place is:
+/// - an IPv4 address, itself (an IPv4 address carried in IPv6 counts as
+///   that address);
+/// - an IPv6 address, by its /64: a phone makes new privacy addresses
+///   inside its /64 through the day, and must not be logged out for that;
+/// - every loopback address, one place: 127.0.0.1 and ::1 are one machine.
+///
+/// Many devices behind one address (a relay, a mesh node that translates)
+/// are one place; there the cookie alone tells them apart, as before. A
+/// browser that moves between IPv4 and IPv6, or to another network, logs
+/// in again, and its first session lives on until it ends.
+fn place(address: IpAddr) -> IpAddr {
+    let key = source_key(address);
+    if address.is_loopback() || key.is_loopback() {
+        IpAddr::from([127, 0, 0, 1])
+    } else {
+        key
+    }
 }
 
 /// Wrong guesses from one source, and whether its pause was journaled.
@@ -636,8 +687,11 @@ impl Guard {
         if cross_site && method != Method::GET {
             return Err(FOREIGN_SITE);
         }
+        let cookie = self.owner_from_cookie(headers, source);
         if matches!(path, "/login" | "/style.css" | "/keep.js") {
-            return Ok(Admit::Visitor(self.owner_from_cookie(headers).unwrap_or(Visitor::Public)));
+            // A session from another place gets the login form here, so
+            // its refusal never sends the browser round in a loop.
+            return Ok(Admit::Visitor(if let Cookie::Owner(owner) = cookie { owner } else { Visitor::Public }));
         }
         if path == "/mcp" {
             if query.contains("token") || query.contains("access") {
@@ -648,11 +702,16 @@ impl Guard {
             }
             return self.agent(headers, source);
         }
-        if let Some(owner) = self.owner_from_cookie(headers) {
-            return Ok(Admit::Visitor(owner));
-        }
         if path.starts_with("/api/") {
+            if let Cookie::Owner(owner) = cookie {
+                return Ok(Admit::Visitor(owner));
+            }
             return self.agent(headers, source);
+        }
+        match cookie {
+            Cookie::Owner(owner) => return Ok(Admit::Visitor(owner)),
+            Cookie::Elsewhere { id, made_from } => return Err(self.refuse_elsewhere(&id, made_from)),
+            Cookie::Absent => {}
         }
         if method == Method::GET {
             return Err(Refusal::ToLogin);
@@ -660,20 +719,31 @@ impl Guard {
         Err(Refusal::Plain(StatusCode::UNAUTHORIZED, "Log in first."))
     }
 
-    fn owner_from_cookie(&self, headers: &HeaderMap) -> Option<Visitor> {
+    fn owner_from_cookie(&self, headers: &HeaderMap, source: IpAddr) -> Cookie {
         if self.dev {
-            return Some(Visitor::Owner { session: "dev".into(), csrf: self.dev_csrf.clone() });
+            return Cookie::Owner(Visitor::Owner { session: "dev".into(), csrf: self.dev_csrf.clone() });
         }
-        let id = cookie_for(self.tls, headers, SESSION_COOKIE)?;
+        let Some(id) = cookie_for(self.tls, headers, SESSION_COOKIE) else { return Cookie::Absent };
         let mut sessions = lock(&self.sessions);
-        let session = sessions.get_mut(&id)?;
+        let Some(session) = sessions.get_mut(&id) else { return Cookie::Absent };
         let now = Instant::now();
         if now.duration_since(session.last) > self.limits.idle || now.duration_since(session.created) > self.limits.longest {
             sessions.remove(&id);
-            return None;
+            return Cookie::Absent;
+        }
+        if place(session.source) != place(source) {
+            // Not a use: the session's idle time is not renewed from here.
+            return Cookie::Elsewhere { id, made_from: session.source };
         }
         session.last = now;
-        Some(Visitor::Owner { session: id, csrf: session.csrf.clone() })
+        Cookie::Owner(Visitor::Owner { session: id, csrf: session.csrf.clone() })
+    }
+
+    /// The refusal for session `id` used from another place, journaled the
+    /// first time only (the line is written off the web server's thread).
+    fn refuse_elsewhere(&self, id: &str, made_from: IpAddr) -> Refusal {
+        let first = lock(&self.sessions).get_mut(id).is_some_and(|s| !std::mem::replace(&mut s.told_elsewhere, true));
+        Refusal::Elsewhere { made_from, first }
     }
 
     /// The quick part of an agent's check: its address's budget, its
@@ -872,7 +942,7 @@ impl Guard {
             let Some(oldest) = sessions.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| k.clone()) else { break };
             sessions.remove(&oldest);
         }
-        sessions.insert(id.clone(), Session { csrf, created: now, last: now, source, confirmed: now });
+        sessions.insert(id.clone(), Session { csrf, created: now, last: now, source, confirmed: now, told_elsewhere: false });
         Ok(id)
     }
 
@@ -1417,6 +1487,42 @@ mod tests {
         assert_eq!(g.end_other_sessions(&one), 1);
         assert_eq!(g.end_all_sessions(), 1);
         assert!(g.logins(&one).is_empty());
+    }
+
+    /// ARCH-23 (P-42): a session is good only from the place it was made:
+    /// the same IPv4 address, the same IPv6 /64 (a phone's privacy address
+    /// changes inside it), and every loopback address as one.
+    #[test]
+    fn a_login_is_good_only_from_the_place_it_was_made() {
+        let g = guard(false);
+        let phone: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap_or(HERE);
+        let id = g.start_session(phone).unwrap_or_default();
+        let h = headers(&[("host", "127.0.0.1:8088"), ("cookie", &format!("wick_session={id}"))]);
+        let from = |method: &Method, path: &str, source: &str| {
+            let source: IpAddr = source.parse().unwrap_or(HERE);
+            match g.admit(method, path, "", &h, None, source) {
+                Ok(Admit::Visitor(visitor)) => Ok(visitor),
+                Ok(Admit::Token(_)) => Err(Refusal::Plain(StatusCode::IM_A_TEAPOT, "a token")),
+                Err(refusal) => Err(refusal),
+            }
+        };
+        assert!(
+            matches!(from(&Method::GET, "/c/devices", "2001:db8:1:2:bbbb::9"), Ok(Visitor::Owner { .. })),
+            "a new privacy address of the same /64"
+        );
+        assert_eq!(status(from(&Method::GET, "/c/devices", "10.0.0.9")), 403, "the same cookie from another address");
+        assert_eq!(status(from(&Method::POST, "/keep", "2001:db8:9:9::1")), 403, "another /64");
+        assert_eq!(from(&Method::GET, "/login", "10.0.0.9"), Ok(Visitor::Public), "the login form, never a loop back to the page");
+        assert!(
+            matches!(from(&Method::GET, "/c/devices", "2001:db8:1:2:aaaa::1"), Ok(Visitor::Owner { .. })),
+            "the owner's own session is unharmed"
+        );
+        assert!(g.logins(&id).first().is_some_and(|l| l.from == phone), "the list still shows where it came from");
+
+        let here = g.start_session(HERE).unwrap_or_default();
+        let h = headers(&[("host", "127.0.0.1:8088"), ("cookie", &format!("wick_session={here}"))]);
+        let looped = g.admit(&Method::GET, "/", "", &h, None, "::1".parse().unwrap_or(HERE));
+        assert!(matches!(looped, Ok(Admit::Visitor(Visitor::Owner { .. }))), "127.0.0.1 and ::1 are one machine");
     }
 
     #[test]

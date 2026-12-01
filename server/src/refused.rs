@@ -15,7 +15,7 @@ use actix_web::http::header::{self, HeaderValue};
 use actix_web::http::StatusCode;
 use actix_web::HttpResponse;
 
-use crate::guard::{login_then, Refusal};
+use crate::guard::{login_then, Refusal, ELSEWHERE_SAYS};
 use crate::html::{self, escape};
 
 /// The answer to a refusal of a request to `path`, in the asker's shape (BB-L4):
@@ -28,11 +28,24 @@ pub fn answer(refusal: &Refusal, path: &str) -> HttpResponse {
         Refusal::Plain(status, says) => plain_for(Asker::of(path), *status, says),
         Refusal::ToLogin => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(path))).finish(),
         Refusal::Unauthorised(_) => refusal.response(),
+        Refusal::Elsewhere { .. } => match Asker::of(path) {
+            Asker::Person => elsewhere_page(path),
+            asker => plain_for(asker, StatusCode::FORBIDDEN, ELSEWHERE_SAYS),
+        },
     };
     if refusal.status() == StatusCode::TOO_MANY_REQUESTS {
         response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
     }
     response
+}
+
+/// The page a person sees when the session is refused for its place: why,
+/// and the login form one click away, coming back to the page asked for.
+fn elsewhere_page(path: &str) -> HttpResponse {
+    let head = html::bare_page_start("Log in again", None, "");
+    let login = login_then(path);
+    let body = format!("{head}<div class=\"frame simple login\"><main id=\"main\"><section class=\"card\"><h1>Log in again</h1><p role=\"alert\">{ELSEWHERE_SAYS}</p><p><a class=\"button primary\" href=\"{login}\">Log in</a></p></section></main></div></body></html>");
+    HttpResponse::Forbidden().content_type("text/html; charset=utf-8").body(body)
 }
 
 /// Who asks, told by the path alone, so every refusal can be answered in

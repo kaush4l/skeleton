@@ -46,7 +46,13 @@
 //! journal is "full", and each line is weighed by its [`Kind`]:
 //!
 //! - a line about **talk** (an agent looked, a plan was proposed, a check
-//!   ran) is counted, not written;
+//!   ran, the monitor saw a drop) goes to a share of its own (RUN-13): the
+//!   file `<journal>.talk`, put aside as `<journal>.talk.1` at half of
+//!   `journal_most_kib`, the older one removed at once. So a flood of
+//!   proposals pushes out only older talk, never silences the monitor for
+//!   the days its files are young, and takes no room from the lines below.
+//!   These lines are not chained (talk changes nothing to prove), and
+//!   [`Journal::recent`] shows them among the others by their time;
 //! - a line about **the door** (wrong passwords, pauses, logins, tokens) is
 //!   still written into a reserve: the newest file may grow by half its size
 //!   for these lines;
@@ -55,10 +61,11 @@
 //!   ([`RESERVE_FACTOR`]). Past that, the oldest file goes early to make
 //!   room, and a line says so. A change is never left out of the journal.
 //!
-//! Whatever is not written is counted, and the count is written with the
-//! next line that is. So the journal never grows past
-//! `(journal_files_kept + 1) x 2 x journal_most_kib`; a reading agent cannot
-//! stop wrong passwords from being written; and a stranger's wrong
+//! A door line that is not written is counted, and the count is written
+//! with the next line that is. So the journal never grows past
+//! `(journal_files_kept + 1) x 2 x journal_most_kib`, and its talk share past
+//! one `journal_most_kib` more; an agent's talk cannot stop wrong passwords
+//! or changes from being written; and a stranger's wrong
 //! passwords (written once a minute per address) can push out nothing: they
 //! stop at half the reserve, and only changes fill the rest.
 //!
@@ -111,7 +118,7 @@ pub const JOURNAL_KEPT: Parameter = Parameter {
 pub const JOURNAL_KEEP_DAYS: Parameter = Parameter {
     key: "journal_keep_days",
     label: "Keep journal files at least",
-    help: "An old journal file is removed only once it is at least this old. Until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks) are counted, not written; lines about logins and tokens may use half a file more, and changes a whole file more. So a flood can never push out what changed, and the journal never grows past twice its files.",
+    help: "An old journal file is removed only once it is at least this old. Until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks, the monitor's drops) go to a share of their own, where the newest push out the oldest; lines about logins and tokens may use half a file more, and changes a whole file more. So a flood can never push out what changed, and the journal never grows past twice its files and one file of talk.",
     unit: "days",
     default: 30,
     min: 0,
@@ -205,22 +212,11 @@ struct Inner {
     chain: Option<Chain>,
     /// The newest line's hash.
     head: String,
-    /// Lines not written because the journal was full, since the last line
-    /// saying so.
-    dropped: Dropped,
-}
-
-/// Lines not written while the journal was full, by kind.
-#[derive(Clone, Copy, Default)]
-struct Dropped {
-    talk: u64,
-    door: u64,
-}
-
-impl Dropped {
-    fn any(&self) -> bool {
-        self.talk > 0 || self.door > 0
-    }
+    /// Door lines not written because the reserve was spent, since the
+    /// last line saying so.
+    dropped_door: u64,
+    /// Whether talk is going to its share now, and the journal said so.
+    talk_aside: bool,
 }
 
 /// Whether a line is written after putting the current file aside.
@@ -275,7 +271,7 @@ impl Journal {
     }
 
     fn new(target: Target) -> Journal {
-        let inner = Inner { target, clock: SystemTime::now, chain: None, head: GENESIS.to_string(), dropped: Dropped::default() };
+        let inner = Inner { target, clock: SystemTime::now, chain: None, head: GENESIS.to_string(), dropped_door: 0, talk_aside: false };
         let checked = Checked { full_every: FULL_CHECK_EVERY, resume: None };
         Journal { shared: Arc::new(Mutex::new(inner)), checked: Arc::new(Mutex::new(checked)) }
     }
@@ -295,7 +291,7 @@ impl Journal {
     /// Chain every line from now on with `chain`, carrying on from the
     /// newest chained line already written (or from [`GENESIS`]).
     pub fn with_chain(self, chain: Chain) -> Journal {
-        let newest = self.recent(1).first().and_then(|line| split_hash(line).1.map(str::to_string));
+        let newest = self.recent_written(TalkShare::Left).last().and_then(|line| split_hash(line).1.map(str::to_string));
         {
             let mut inner = self.inner();
             inner.chain = Some(chain);
@@ -350,21 +346,31 @@ impl Journal {
             Target::File { path, most, kept, keep_for } => room_for(kind, path, *most, *kept, *keep_for),
             Target::Memory(_) => Room::Write,
         };
-        if room == Room::Drop {
-            let first = !inner.dropped.any();
-            match kind {
-                Kind::Door => inner.dropped.door = inner.dropped.door.saturating_add(1),
-                Kind::Talk | Kind::Change => inner.dropped.talk = inner.dropped.talk.saturating_add(1),
-            }
-            if first {
+        if room == Room::Drop && kind == Kind::Talk {
+            if !std::mem::replace(&mut inner.talk_aside, true) {
                 // Said once, past the limit by this one line.
-                return inner.write(Rotation::No, NO_PLAN, "the journal is full of recent lines; lines about looking and asking are not written until its oldest file may be removed (journal_keep_days), and once its reserve is spent, lines about logins are only counted");
+                inner.write(Rotation::No, NO_PLAN, "the journal is full of recent lines; lines about looking and asking go to a share of their own (journal.log.talk) until its oldest file may be removed (journal_keep_days)")?;
+            }
+            return inner.write_talk(plan, what);
+        }
+        if kind == Kind::Talk {
+            inner.talk_aside = false;
+        }
+        if room == Room::Drop {
+            inner.dropped_door = inner.dropped_door.saturating_add(1);
+            if inner.dropped_door == 1 {
+                // Said once, past the limit by this one line.
+                return inner.write(Rotation::No, NO_PLAN, "the journal is full of recent lines and its reserve for logins is spent; lines about logins and tokens are only counted until its oldest file may be removed (journal_keep_days)");
             }
             return Ok(());
         }
-        if inner.dropped.any() {
-            let Dropped { talk, door } = std::mem::take(&mut inner.dropped);
-            inner.write(Rotation::No, NO_PLAN, &format!("{talk} line(s) about looking and asking and {door} about logins and tokens were not written while the journal was full"))?;
+        if inner.dropped_door > 0 {
+            let door = std::mem::take(&mut inner.dropped_door);
+            inner.write(
+                Rotation::No,
+                NO_PLAN,
+                &format!("{door} line(s) about logins and tokens were not written while the journal was full"),
+            )?;
         }
         if room == Room::RemoveOldestEarly {
             inner.write(
@@ -377,25 +383,28 @@ impl Journal {
         inner.write(rotation, plan, what)
     }
 
-    /// The newest `count` lines, oldest first. A file's tail is read after
-    /// the journal's lock is let go, so a reader never makes a writer wait
-    /// for its 64 KiB (research RQ-M4); a line being written at that moment
-    /// (no newline yet) is left out.
+    /// The newest `count` lines, oldest first, the talk share's among them
+    /// by their time (in one second, the journal's own come first). A
+    /// file's tail is read after the journal's lock is let go, so a reader
+    /// never makes a writer wait for its 64 KiB (research RQ-M4); a line
+    /// being written at that moment (no newline yet) is left out.
     pub fn recent(&self, count: usize) -> Vec<String> {
-        let place = match &self.inner().target {
-            Target::Memory(lines) => Err(lines.clone()),
-            Target::File { path, .. } => Ok(path.clone()),
-        };
-        let lines: Vec<String> = match place {
-            Err(lines) => lines,
-            Ok(path) => {
-                let tail = read_tail(&path);
-                let whole = tail.rfind('\n').map_or("", |end| &tail[..end]);
-                whole.lines().map(str::to_string).collect()
-            }
-        };
+        let lines = self.recent_written(TalkShare::Among);
         let skip = lines.len().saturating_sub(count);
         lines.into_iter().skip(skip).collect()
+    }
+
+    /// The tail of the journal, with or without its talk share.
+    fn recent_written(&self, talk: TalkShare) -> Vec<String> {
+        let path = match &self.inner().target {
+            Target::Memory(lines) => return lines.clone(),
+            Target::File { path, .. } => path.clone(),
+        };
+        let own = whole_lines(&read_tail(&path));
+        match talk {
+            TalkShare::Left => own,
+            TalkShare::Among => by_time(own, whole_lines(&read_tail(&talk_path(&path)))),
+        }
     }
 
     /// Check the chain over every file kept, oldest first, with the
@@ -477,12 +486,64 @@ fn walk_one(file: &Path, from: u64, walk: &mut ChainWalk<'_>, read: &mut usize) 
     }
 }
 
+/// Whether [`Journal::recent_written`] reads the talk share too.
+#[derive(Clone, Copy)]
+enum TalkShare {
+    Among,
+    Left,
+}
+
+/// The whole lines of a tail (a line still being written has no newline).
+fn whole_lines(tail: &str) -> Vec<String> {
+    tail.rfind('\n').map_or("", |end| &tail[..end]).lines().map(str::to_string).collect()
+}
+
+/// Two runs of lines, each oldest first, as one run by the time each line
+/// starts with; `first`'s line goes first when the two are of one second.
+fn by_time(first: Vec<String>, second: Vec<String>) -> Vec<String> {
+    let time = |line: &String| line.split(' ').next().unwrap_or_default().to_string();
+    let mut merged = Vec::with_capacity(first.len() + second.len());
+    let (mut first, mut second) = (first.into_iter().peekable(), second.into_iter().peekable());
+    while let (Some(a), Some(b)) = (first.peek(), second.peek()) {
+        let next = if time(b) < time(a) { second.next() } else { first.next() };
+        merged.extend(next);
+    }
+    merged.extend(first);
+    merged.extend(second);
+    merged
+}
+
+/// The talk share's file beside the journal at `path` (RUN-13).
+fn talk_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".talk");
+    PathBuf::from(name)
+}
+
 impl Inner {
+    /// One line's text: the time, the plan, what happened, cut to leave
+    /// `room` characters.
+    fn text(&self, plan: &str, what: &str, room: usize) -> String {
+        let text = format!("{} {} {}", utc_timestamp((self.clock)()), one_line(plan), one_line(what));
+        text.chars().take(room).collect()
+    }
+
+    /// Write one talk line into the talk share: its file is put aside at
+    /// half of `journal_most_kib`, the older one removed whatever its age.
+    fn write_talk(&mut self, plan: &str, what: &str) -> Result<(), String> {
+        let line = self.text(plan, what, LONGEST_LINE);
+        let Target::File { path, most, .. } = &self.target else { return Ok(()) };
+        let talk = talk_path(path);
+        if needs_rotating(&talk, *most / 2, line.len()) {
+            put_aside(&talk, 1)?;
+        }
+        append(&talk, &line)
+    }
+
     /// Write one line now, putting the file aside first as `rotation` says.
     fn write(&mut self, rotation: Rotation, plan: &str, what: &str) -> Result<(), String> {
-        let text = format!("{} {} {}", utc_timestamp((self.clock)()), one_line(plan), one_line(what));
         let room = if self.chain.is_some() { LONGEST_LINE - HASH_HEX - 2 } else { LONGEST_LINE };
-        let text: String = text.chars().take(room).collect();
+        let text = self.text(plan, what, room);
         let line = match &self.chain {
             Some(chain) => {
                 let hash = chain(&self.head, &text);
@@ -943,12 +1004,53 @@ mod tests {
             assert!(journal.note_as(Kind::Talk, &format!("p-{n:08x}"), "the agent \"desk\" proposed a change to time-server").is_ok());
         }
         let after_talk = folder_bytes(&folder);
-        assert!(after_talk <= (u64::from(kept) + 1) * most + MOST_LINE_BYTES, "talk stops at the limit: {after_talk} bytes");
+        assert!(after_talk <= (u64::from(kept) + 2) * most + 2 * MOST_LINE_BYTES, "the files and the talk share: {after_talk} bytes");
         assert!(journal.note(NO_PLAN, "wrong password from 10.77.0.66").is_ok());
         let everything: String = journal.files().iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
         assert!(everything.contains("wrong password from 10.77.0.66"), "the door line is written");
-        assert!(everything.contains("line(s) about looking and asking and 0 about logins"), "the talk is counted");
+        assert!(everything.contains("go to a share of their own"), "the talk went aside, and the journal says so");
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// The stability department's RUN-13: four minutes of an agent's
+    /// proposals filled every file, and for the 30 days after the monitor's
+    /// outage and drop lines were only counted. Talk now has a share of its
+    /// own, so the newest talk is always written, and nothing else is moved.
+    #[test]
+    fn with_the_journal_full_of_an_agents_proposals_an_outage_line_is_still_written() {
+        let folder = std::env::temp_dir().join(format!("wick-journal-share-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let (most, kept) = (4096, 2);
+        let journal =
+            Journal::in_file(path.clone(), most, kept).keeping_files_for(30).with_clock(board_time).with_chain(chain_of(toy_chain));
+        assert!(journal.note(NO_PLAN, "the owner logged in from 10.77.0.2").is_ok());
+        let proposal = "the agent \"desk\" proposed a change to time-server: 1 step(s), low impact";
+        for n in 0..30_000 {
+            assert!(journal.note_as(Kind::Talk, &format!("p-{n:08x}"), proposal).is_ok());
+        }
+        assert!(journal.note_as(Kind::Talk, NO_PLAN, "health check internet: down (no answer)").is_ok());
+        assert!(journal.recent(5).iter().any(|l| l.contains("health check internet: down")), "{:?}", journal.recent(5));
+        for n in 30_000..31_000 {
+            assert!(journal.note_as(Kind::Talk, &format!("p-{n:08x}"), proposal).is_ok());
+        }
+        assert!(journal.note(NO_PLAN, "wrong password from 10.77.0.66").is_ok());
+        let everything: String = journal.files().iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
+        assert!(everything.contains("wrong password from 10.77.0.66"), "a door line still goes into the chained journal");
+        assert!(everything.contains("the owner logged in from 10.77.0.2"), "the flood pushed out no door line");
+        assert_eq!(journal.check().map(|(found, _)| found.broken), Some(None), "the chain is whole");
+        let total = folder_bytes(&folder);
+        assert!(total <= (u64::from(kept) + 1) * 2 * most + most + 2 * MOST_LINE_BYTES, "bounded: {total} bytes");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_talk_share_is_shown_among_the_journals_lines_by_their_time() {
+        let lines = |list: &[&str]| list.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let own = lines(&["2026-12-01T00:00:01Z - a", "2026-12-01T00:00:03Z p-1 c", "2026-12-01T00:00:04Z - d"]);
+        let talk = lines(&["2026-12-01T00:00:02Z - b", "2026-12-01T00:00:03Z - c2", "2026-12-01T00:00:05Z - e"]);
+        let merged: Vec<String> = by_time(own, talk).iter().map(|l| l.rsplit(' ').next().unwrap_or_default().to_string()).collect();
+        assert_eq!(merged, ["a", "b", "c", "c2", "d", "e"]);
     }
 
     /// The bytes of every file in `folder`.

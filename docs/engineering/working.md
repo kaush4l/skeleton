@@ -525,10 +525,12 @@ never pass secrets; commands print `(hidden)` through `Command::short`), adds th
 previous line's hash and this line (`secrets::keyed_chain`). `rotate_if_full` puts the file
 aside as `journal.log.1` at `journal_most_kib`, keeps `journal_files_kept` old files, and
 never removes one younger than `journal_keep_days`. While the journal is full each line is
-weighed by its `Kind`: talk (agent calls, proposals, checks) is counted and dropped; door
+weighed by its `Kind`: talk (agent calls, proposals, checks, the monitor's drops) goes to a
+share of its own, `journal.log.talk`, put aside at half `journal_most_kib` with the older one
+removed at once, unchained, and shown among the other lines by its time (RUN-13); door
 lines (logins, wrong passwords, tokens) may grow the newest file by half its size; changes
 by a whole size, and past that the oldest file goes early with a line saying so. So a flood
-can never push out what changed, and the journal never grows past twice its files. `Journal::check` (`verify`) walks the chain over every kept file for the
+can never push out what changed, and the journal never grows past twice its files and one file of talk. `Journal::check` (`verify`) walks the chain over every kept file for the
 System page; a later check goes on from where the last one ended (only new lines are
 hashed), and walks every file again when one changed shape and at least once a minute
 (`FULL_CHECK_EVERY`, A159).
