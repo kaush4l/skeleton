@@ -566,6 +566,70 @@ impl Theme {
         all
     }
 
+    /// One palette's colours as CSS custom properties. Each colour once as
+    /// `#rrggbb` (`--text`), and the ones drawn at many strengths also as
+    /// channels (`--text-rgb: 14 17 22`), for `rgb(var(--text-rgb) / 12%)`.
+    pub fn css(&self) -> String {
+        let mut css = String::new();
+        for (name, colour) in [
+            ("background", self.background),
+            ("surface", self.surface),
+            ("text", self.text),
+            ("muted", self.muted),
+            ("accent", self.accent),
+            ("primary", self.primary),
+            ("primary-top", self.primary_top),
+            ("on-accent", self.on_accent),
+            ("border", self.border),
+            ("control", self.control),
+            ("on", self.on),
+            ("ok", self.ok),
+            ("warning", self.warning),
+            ("problem", self.problem),
+            ("received", self.received),
+            ("sent", self.sent),
+        ] {
+            css.push_str(&format!("--{name}:{};", colour.hex()));
+        }
+        for (name, colour) in [
+            ("surface", self.surface),
+            ("text", self.text),
+            ("muted", self.muted),
+            ("accent", self.accent),
+            ("ok", self.ok),
+            ("warning", self.warning),
+            ("problem", self.problem),
+            ("rim", self.rim),
+            ("shadow", self.shadow),
+            ("glow-1", self.glows[0]),
+            ("glow-2", self.glows[1]),
+            ("glow-3", self.glows[2]),
+            ("warning-tint", self.warning_tint),
+        ] {
+            let name = if name == "shadow" { "shadow".to_string() } else { format!("{name}-rgb") };
+            css.push_str(&format!("--{name}:{};", colour.channels()));
+        }
+        for (name, m) in [("card", self.card), ("well", self.well), ("bar", self.bar), ("lens", self.lens)] {
+            css.push_str(&format!(
+                "--{name}-tint:rgb({} / {});--{name}-blur:{}px;--{name}-saturate:{}%;",
+                m.tint.channels(),
+                m.alpha,
+                m.blur,
+                (m.saturate * 100.0).round()
+            ));
+        }
+        css.push_str(&format!(
+            "--glow:{};--banner-tint:{};--scrim:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
+            self.glow,
+            self.banner_tint,
+            self.scrim,
+            (BADGE_TINT * 100.0).round(),
+            self.rim_alpha,
+            self.hairline_alpha
+        ));
+        css
+    }
+
     /// Every colour a control sits on: a card, a well, a bar, the surface.
     pub fn control_grounds(&self) -> Vec<Rgb> {
         let air = self.air();
@@ -578,6 +642,68 @@ impl Theme {
 }
 
 impl Sizes {
+    /// Sizes, type, shadows and motion as CSS custom properties: the same in
+    /// both palettes.
+    pub fn css(&self) -> String {
+        let mut css = format!(
+            "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;--radius-sheet:{}px;\
+    --gap-xs:{}px;--gap-sm:{}px;--gap-md:{}px;--gap-lg:{}px;--padding:{};--card:{}px;--content:{}px;--measure:{}ch;--touch:{}px;--sidebar:{}px;\
+    --font:{};--font-rounded:{};--font-mono:{};",
+            self.radius.card,
+            self.radius.control,
+            self.radius.card,
+            self.radius.bar,
+            self.radius.sheet,
+            self.gap_xs,
+            self.gap_sm,
+            self.gap_md,
+            self.gap_lg,
+            self.padding.clamp(),
+            self.card_width,
+            self.content_width,
+            self.measure,
+            self.touch,
+            self.sidebar,
+            FONT,
+            FONT_ROUNDED,
+            FONT_MONO,
+        );
+        css.push_str(&format!("--sheet-alpha:{};", SHEET_ALPHA));
+        let text = &self.text;
+        for (name, step) in [
+            ("title", text.large_title),
+            ("heading-lg", text.title),
+            ("heading", text.headline),
+            ("body", text.body),
+            ("small", text.footnote),
+            ("caption", text.caption),
+        ] {
+            css.push_str(&format!(
+                "--{name}:{};--{name}-leading:{};--{name}-tracking:{}em;--{name}-weight:{};",
+                step.size.clamp(),
+                step.leading,
+                step.tracking,
+                step.weight
+            ));
+        }
+        let shadows = |list: &[Shadow; 2]| list.iter().map(Shadow::css).collect::<Vec<_>>().join(",");
+        let e = &ELEVATION;
+        css.push_str(&format!("--shadow-card:{};--shadow-bar:{};--shadow-float:{};", shadows(&e.card), shadows(&e.bar), shadows(&e.float)));
+        let d = &DURATIONS;
+        css.push_str(&format!(
+            "--spring:{};--spring-ms:{}ms;--spring-bounce:{};--spring-bounce-ms:{}ms;--ease-out:{};--press-ms:{}ms;--hover-ms:{}ms;--exit-ms:{}ms;",
+            SPRING.css_linear(SPRING_POINTS),
+            SPRING.settle_ms(),
+            SPRING_BOUNCE.css_linear(SPRING_POINTS),
+            SPRING_BOUNCE.settle_ms(),
+            EASE_OUT,
+            d.press,
+            d.hover,
+            d.exit
+        ));
+        css
+    }
+
     /// The pixel value of a view-tree gap.
     pub fn gap(&self, gap: crate::node::Gap) -> f32 {
         match gap {
@@ -586,6 +712,10 @@ impl Sizes {
         }
     }
 }
+
+/// How many points a spring's CSS curve has: enough that the eye cannot
+/// see the corners, few enough to stay small.
+pub const SPRING_POINTS: usize = 28;
 
 #[cfg(test)]
 mod tests {

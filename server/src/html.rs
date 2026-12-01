@@ -45,8 +45,7 @@
 
 use std::collections::BTreeSet;
 
-use wick_core::theme::{self, Sizes};
-use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, Theme, ThemeName};
+use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, ThemeName};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
@@ -1350,10 +1349,10 @@ pub fn stylesheet() -> String {
         ":root{{{}{}color-scheme:light}}\n\
 @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
 :root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
-        shared_tokens(&light.size),
-        colour_tokens(light),
-        colour_tokens(dark),
-        colour_tokens(dark),
+        light.size.css(),
+        light.css(),
+        dark.css(),
+        dark.css(),
         scoped(&minify(BASE), SKINNED),
         scoped(&minify(STYLE), UNSKINNED)
     )
@@ -1454,135 +1453,6 @@ fn scope_selector(selector: &str, root: &str) -> String {
     }
 }
 
-/// One palette's colours. Each colour once as `#rrggbb` (`--text`), and the
-/// ones drawn at many strengths also as channels (`--text-rgb: 14 17 22`),
-/// for `rgb(var(--text-rgb) / 12%)`.
-fn colour_tokens(t: &Theme) -> String {
-    let mut css = String::new();
-    for (name, colour) in [
-        ("background", t.background),
-        ("surface", t.surface),
-        ("text", t.text),
-        ("muted", t.muted),
-        ("accent", t.accent),
-        ("primary", t.primary),
-        ("primary-top", t.primary_top),
-        ("on-accent", t.on_accent),
-        ("border", t.border),
-        ("control", t.control),
-        ("on", t.on),
-        ("ok", t.ok),
-        ("warning", t.warning),
-        ("problem", t.problem),
-        ("received", t.received),
-        ("sent", t.sent),
-    ] {
-        css.push_str(&format!("--{name}:{};", colour.hex()));
-    }
-    for (name, colour) in [
-        ("surface", t.surface),
-        ("text", t.text),
-        ("muted", t.muted),
-        ("accent", t.accent),
-        ("ok", t.ok),
-        ("warning", t.warning),
-        ("problem", t.problem),
-        ("rim", t.rim),
-        ("shadow", t.shadow),
-        ("glow-1", t.glows[0]),
-        ("glow-2", t.glows[1]),
-        ("glow-3", t.glows[2]),
-        ("warning-tint", t.warning_tint),
-    ] {
-        let name = if name == "shadow" { "shadow".to_string() } else { format!("{name}-rgb") };
-        css.push_str(&format!("--{name}:{};", colour.channels()));
-    }
-    for (name, m) in [("card", t.card), ("well", t.well), ("bar", t.bar), ("lens", t.lens)] {
-        css.push_str(&format!(
-            "--{name}-tint:rgb({} / {});--{name}-blur:{}px;--{name}-saturate:{}%;",
-            m.tint.channels(),
-            m.alpha,
-            m.blur,
-            (m.saturate * 100.0).round()
-        ));
-    }
-    css.push_str(&format!(
-        "--glow:{};--banner-tint:{};--scrim:{};--badge-tint:{}%;--rim-alpha:{};--hairline-alpha:{};",
-        t.glow,
-        t.banner_tint,
-        t.scrim,
-        (theme::BADGE_TINT * 100.0).round(),
-        t.rim_alpha,
-        t.hairline_alpha
-    ));
-    css
-}
-
-/// Sizes, type, shadows and motion: the same in both palettes.
-fn shared_tokens(s: &Sizes) -> String {
-    let mut css = format!(
-        "--radius:{}px;--radius-control:{}px;--radius-card:{}px;--radius-bar:{}px;--radius-sheet:{}px;\
---gap-xs:{}px;--gap-sm:{}px;--gap-md:{}px;--gap-lg:{}px;--padding:{};--card:{}px;--content:{}px;--measure:{}ch;--touch:{}px;--sidebar:{}px;\
---font:{};--font-rounded:{};--font-mono:{};",
-        s.radius.card,
-        s.radius.control,
-        s.radius.card,
-        s.radius.bar,
-        s.radius.sheet,
-        s.gap_xs,
-        s.gap_sm,
-        s.gap_md,
-        s.gap_lg,
-        s.padding.clamp(),
-        s.card_width,
-        s.content_width,
-        s.measure,
-        s.touch,
-        s.sidebar,
-        theme::FONT,
-        theme::FONT_ROUNDED,
-        theme::FONT_MONO,
-    );
-    css.push_str(&format!("--sheet-alpha:{};", theme::SHEET_ALPHA));
-    let text = &s.text;
-    for (name, step) in [
-        ("title", text.large_title),
-        ("heading-lg", text.title),
-        ("heading", text.headline),
-        ("body", text.body),
-        ("small", text.footnote),
-        ("caption", text.caption),
-    ] {
-        css.push_str(&format!(
-            "--{name}:{};--{name}-leading:{};--{name}-tracking:{}em;--{name}-weight:{};",
-            step.size.clamp(),
-            step.leading,
-            step.tracking,
-            step.weight
-        ));
-    }
-    let shadows = |list: &[theme::Shadow; 2]| list.iter().map(theme::Shadow::css).collect::<Vec<_>>().join(",");
-    let e = &theme::ELEVATION;
-    css.push_str(&format!("--shadow-card:{};--shadow-bar:{};--shadow-float:{};", shadows(&e.card), shadows(&e.bar), shadows(&e.float)));
-    let d = &theme::DURATIONS;
-    css.push_str(&format!(
-        "--spring:{};--spring-ms:{}ms;--spring-bounce:{};--spring-bounce-ms:{}ms;--ease-out:{};--press-ms:{}ms;--hover-ms:{}ms;--exit-ms:{}ms;",
-        theme::SPRING.css_linear(SPRING_POINTS),
-        theme::SPRING.settle_ms(),
-        theme::SPRING_BOUNCE.css_linear(SPRING_POINTS),
-        theme::SPRING_BOUNCE.settle_ms(),
-        theme::EASE_OUT,
-        d.press,
-        d.hover,
-        d.exit
-    ));
-    css
-}
-
-/// How many points a spring's CSS curve has: enough that the eye cannot
-/// see the corners, few enough to stay small.
-const SPRING_POINTS: usize = 28;
-
 /// Take out comments and runs of white space. Strings in the stylesheet
 /// hold no `/*` and no run of spaces that matters.
 fn minify(css: &str) -> String {
@@ -1623,6 +1493,7 @@ setInterval(function(){n=Math.max(0,n-1);p.textContent=p.textContent.replace(/\\
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wick_core::theme;
 
     fn draw(n: &Node<Action>) -> String {
         let mut out = String::new();
@@ -1929,7 +1800,7 @@ mod tests {
             assert!(css.contains(asked), "{asked}");
         }
         assert!(css.contains("@view-transition{navigation: auto}"), "pages change smoothly");
-        assert!(css.contains(&format!("--spring:{}", theme::SPRING.css_linear(SPRING_POINTS))), "springs come from the tokens");
+        assert!(css.contains(&format!("--spring:{}", theme::SPRING.css_linear(theme::SPRING_POINTS))), "springs come from the tokens");
     }
 
     #[test]
@@ -2218,7 +2089,7 @@ mod tests {
         }
         let handle = rules_for("form.prefs[popover]::after").replace(' ', "");
         assert!(handle.contains("width:36px") && handle.contains("height:5px"), "{handle}");
-        assert!(colour_tokens(&theme::LIGHT).contains("--scrim:0.32;") && colour_tokens(&theme::DARK).contains("--scrim:0.5;"));
+        assert!(theme::LIGHT.css().contains("--scrim:0.32;") && theme::DARK.css().contains("--scrim:0.5;"));
         assert!(rules_for(":root").replace(' ', "").contains("--sheet-fill:rgb(var(--surface-rgb)/var(--sheet-alpha))"));
         assert!(rules_for("nav.menu.simple[popover]").contains("var(--sheet-fill)"), "the menu's sheet is the same sheet");
     }
