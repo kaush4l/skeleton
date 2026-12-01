@@ -604,6 +604,7 @@ fn profile_file(profile: &str, uuid: Option<&str>, interface: &str, own: &Own) -
         .group("ipv6")
         .set("method", "auto")
         .set("addr-gen-mode", "stable-privacy")
+        .set(super::SEND_NO_HOSTNAME.0, super::SEND_NO_HOSTNAME.1)
         .render()
 }
 
@@ -614,6 +615,14 @@ mod tests {
     use crate::machine::Machine;
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
+
+    /// WB3-18: the login's profile asks the provider for an IPv6 prefix
+    /// without the router's name (IPv4 comes over PPP, with no DHCP).
+    #[test]
+    fn the_logins_profile_never_sends_the_routers_name_to_the_provider() {
+        let file = profile_file("wick-uplink-pppoe", None, PPP_INTERFACE, &Own::default()).unwrap_or_default();
+        assert!(file.contains("[ipv6]\nmethod=auto\naddr-gen-mode=stable-privacy\ndhcp-send-hostname=false\n"), "{file}");
+    }
 
     const DSL_FILE: &str = "/etc/NetworkManager/system-connections/dsl.nmconnection";
 

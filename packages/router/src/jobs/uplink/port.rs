@@ -139,7 +139,11 @@ pub fn vlan_file(port: &str, id: u16, uuid: Option<&str>, ipv4: Option<&Settings
         file = file.set("cloned-mac-address", mac.as_str());
     }
     match ipv4 {
-        Some(settings) => super::ipv4_group(file, settings)?.group("ipv6").set("method", "auto").set("addr-gen-mode", "stable-privacy"),
+        Some(settings) => super::ipv4_group(file, settings)?
+            .group("ipv6")
+            .set("method", "auto")
+            .set("addr-gen-mode", "stable-privacy")
+            .set(super::SEND_NO_HOSTNAME.0, super::SEND_NO_HOSTNAME.1),
         None => file.group("ipv4").set("method", "disabled").group("ipv6").set("method", "disabled"),
     }
     .render()
@@ -190,7 +194,8 @@ mod tests {
             "interface-name=end0.7",
             "[vlan]\nparent=end0\nid=7\n",
             "[ethernet]\nmtu=1492\ncloned-mac-address=02:00:00:00:00:1a\n",
-            "[ipv4]\nmethod=auto\n",
+            "[ipv4]\nmethod=auto\ndhcp-send-hostname=false\n",
+            "[ipv6]\nmethod=auto\naddr-gen-mode=stable-privacy\ndhcp-send-hostname=false\n",
         ] {
             assert!(file.contains(line), "{line} in {file}");
         }

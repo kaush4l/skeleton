@@ -495,7 +495,8 @@ fn profile_file(profile: &str, uuid: Option<&str>, interface: &str, s: &Settings
     if let Some(key_mgmt) = own.security.key_mgmt() {
         file = file.group("wifi-security").set("key-mgmt", key_mgmt).set("psk", own.password.expose());
     }
-    ipv4_group(file, s)?.group("ipv6").set("method", "auto").set("addr-gen-mode", "stable-privacy").render()
+    let no_name = super::SEND_NO_HOSTNAME;
+    ipv4_group(file, s)?.group("ipv6").set("method", "auto").set("addr-gen-mode", "stable-privacy").set(no_name.0, no_name.1).render()
 }
 
 #[cfg(test)]

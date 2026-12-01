@@ -70,7 +70,7 @@ fn on_the_board_the_hotel_wifi_hands_the_uplink_to_a_new_login_in_one_plan() {
         [
             (Some("wifi-client"), "nmcli connection modify guest-a9000 connection.autoconnect no".to_string()),
             (Some("wifi-client"), "nmcli connection down guest-a9000".to_string()),
-            (None, "write /etc/NetworkManager/system-connections/wick-uplink-pppoe.nmconnection (25 lines)".to_string()),
+            (None, "write /etc/NetworkManager/system-connections/wick-uplink-pppoe.nmconnection (26 lines)".to_string()),
             (None, "nmcli connection reload".to_string()),
             (None, "nmcli --wait 15 connection up wick-uplink-pppoe".to_string()),
         ]

@@ -548,13 +548,19 @@ pub(crate) fn is_uuid(text: &str) -> bool {
     text.len() == 36 && text.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
+/// NetworkManager's keyfile value that keeps the router's name out of its
+/// DHCP and DHCPv6 requests to the provider: the provider learns no more
+/// than it must (round-3 judging WB3-18; docs/standard.md K-03).
+pub(crate) const SEND_NO_HOSTNAME: (&str, &str) = ("dhcp-send-hostname", "false");
+
 /// The `[ipv4]` group of a profile file, from checked settings: shared by
 /// the ways that write a whole profile (`None` only for a fixed setup
-/// without its address or next router, which the job's checks refuse).
+/// without its address or next router, which the job's checks refuse). An
+/// automatic address is asked for without the router's name.
 pub(crate) fn ipv4_group(file: crate::programs::keyfile::Keyfile, s: &Settings) -> Option<crate::programs::keyfile::Keyfile> {
     let file = file.group("ipv4");
     if !s.fixed {
-        return Some(file.set("method", "auto"));
+        return Some(file.set("method", "auto").set(SEND_NO_HOSTNAME.0, SEND_NO_HOSTNAME.1));
     }
     let servers: String = s.name_servers.iter().map(|n| format!("{n};")).collect();
     Some(file.set("method", "manual").set("address1", &s.address?.to_string()).set("gateway", &s.gateway?.to_string()).set("dns", &servers))
