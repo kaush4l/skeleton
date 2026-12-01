@@ -32,7 +32,8 @@ use wick_router::jobs::admin_access::{self, Account, SessionRow, TokenRow};
 
 use crate::config::{self, token_name_problem, Scope, LOGINS_SHOWN, MOST_TOKENS, REAUTH_WINDOW};
 use crate::guard::{clear_cookie, Guard, Login, Token, Visitor, SESSION_COOKIE, TOKEN_ID_LENGTH};
-use crate::{secrets, Wick};
+use crate::secrets;
+use crate::wick::Wick;
 
 /// Words that mark a journal line as a login line.
 const LOGIN_WORDS: &[&str] = &["logged in", "wrong password", "logins from", "login attempts", "password", "MCP token", "signed out"];
@@ -240,7 +241,7 @@ async fn sign_out_everywhere(req: HttpRequest, wick: web::Data<Wick>, form: Form
         return refused(&wick, &req).await;
     }
     let ended = wick.guard.end_all_sessions();
-    crate::note_off(&wick, format!("the owner signed out everywhere from {} ({ended} login(s) ended)", source(&req))).await;
+    crate::wick::note_off(&wick, format!("the owner signed out everywhere from {} ({ended} login(s) ended)", source(&req))).await;
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, "/login"))
         .append_header((header::SET_COOKIE, clear_cookie(SESSION_COOKIE, "/")))

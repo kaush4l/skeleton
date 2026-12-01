@@ -93,17 +93,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use actix_web::body::{EitherBody, MessageBody};
-use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
+use actix_web::dev::Extensions;
 use actix_web::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use actix_web::http::{Method, StatusCode};
-use actix_web::middleware::Next;
-use actix_web::{web, Error, HttpMessage, HttpResponse};
+use actix_web::HttpResponse;
 use wick_router::journal::{Journal, NO_PLAN};
 
 use crate::config::{Scope, TokenEntry};
 use crate::secrets;
-use crate::Wick;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -255,59 +252,6 @@ impl Refusal {
             }
         }
     }
-
-    /// The response for a request to `path`, in the asker's shape (BB-L4):
-    /// an agent at `/mcp` gets every refusal as a JSON-RPC error (its client
-    /// reads JSON), the API `{"error"}`, a person a page; and a 429 says
-    /// when to try again (`Retry-After`, the rate window's minute), as the
-    /// black-box research found missing.
-    pub fn response_to(&self, path: &str) -> HttpResponse {
-        let mut response = match self {
-            Refusal::Plain(status, says) => plain_for(Asker::of(path), *status, says),
-            Refusal::ToLogin => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(path))).finish(),
-            Refusal::Unauthorised(_) => self.response(),
-        };
-        if self.status() == StatusCode::TOO_MANY_REQUESTS {
-            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
-        }
-        response
-    }
-}
-
-/// Who asks, told by the path alone, so every refusal can be answered in
-/// the shape its asker reads (A174).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Asker {
-    /// An agent at `/mcp`: a JSON-RPC error.
-    Agent,
-    /// A program under `/api/`: `{"error": …}`.
-    Program,
-    /// A person in a browser: a page.
-    Person,
-}
-
-impl Asker {
-    pub fn of(path: &str) -> Asker {
-        match path {
-            "/mcp" => Asker::Agent,
-            "/api" => Asker::Program,
-            _ if path.starts_with("/api/") => Asker::Program,
-            _ => Asker::Person,
-        }
-    }
-}
-
-/// A refusal in plain words, in the asker's shape (A174): what the guard
-/// refuses, and what the web layer refuses for its own reasons
-/// (`steady.rs`).
-pub fn plain_for(asker: Asker, status: StatusCode, says: &str) -> HttpResponse {
-    match asker {
-        Asker::Agent => {
-            HttpResponse::build(status).json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}}))
-        }
-        Asker::Program => HttpResponse::build(status).json(serde_json::json!({ "error": says })),
-        Asker::Person => crate::pages::bare_refusal(status, says),
-    }
 }
 
 /// The query word that carries the page asked for to the login page
@@ -348,15 +292,6 @@ const TOO_MANY_FOR_TOKEN: Refusal =
     Refusal::Plain(StatusCode::TOO_MANY_REQUESTS, "Too many requests with this token this minute; wait and try again.");
 const WRONG_TOKENS: Refusal =
     Refusal::Plain(StatusCode::TOO_MANY_REQUESTS, "Too many wrong tokens from this address; it pauses before trying again.");
-const BODY_TOO_SLOW: Refusal =
-    Refusal::Plain(StatusCode::REQUEST_TIMEOUT, "The request's body did not arrive in time (body_timeout_seconds).");
-const BODY_TOO_BIG: Refusal = Refusal::Plain(StatusCode::PAYLOAD_TOO_LARGE, "The request is larger than wickd reads (request_limit_kib).");
-/// What a DD-WRT import over its limit is told: the importer's own limit,
-/// which is not `request_limit_kib` (BB-15).
-pub const IMPORT_TOO_BIG_SAYS: &str =
-    "A DD-WRT settings file is read up to 1 MiB, with room for the form around it; this one is larger. Nothing was done.";
-const IMPORT_TOO_BIG: Refusal = Refusal::Plain(StatusCode::PAYLOAD_TOO_LARGE, IMPORT_TOO_BIG_SAYS);
-const BODY_BROKEN: Refusal = Refusal::Plain(StatusCode::BAD_REQUEST, "The request's body could not be read.");
 
 /// The guard's limits, from the server parameters.
 #[derive(Clone, Debug)]
@@ -610,7 +545,7 @@ impl Guard {
     }
 
     /// Write one line about a pause or a flood.
-    fn tell(&self, what: &str) {
+    pub fn tell(&self, what: &str) {
         if let Some(journal) = &self.journal {
             let _ = journal.note(NO_PLAN, what);
         }
@@ -1124,130 +1059,6 @@ fn close_now(stream: &impl std::os::fd::AsFd) {
     }
 }
 
-/// The middleware: admit or refuse, then harden every response.
-pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Result<ServiceResponse<EitherBody<impl MessageBody>>, Error> {
-    let source = req.peer_addr().map_or(IpAddr::from([0, 0, 0, 0]), |a| a.ip());
-    let verdict = match req.app_data::<web::Data<Wick>>().cloned() {
-        Some(wick) => {
-            let first = wick.guard.admit(
-                req.method(),
-                req.path(),
-                req.query_string(),
-                req.headers(),
-                req.uri().authority().map(|a| a.as_str()),
-                source,
-            );
-            match first {
-                Ok(Admit::Visitor(visitor)) => Ok(visitor),
-                Ok(Admit::Token(token)) => {
-                    // The token's hash and the journal line, if any, on a
-                    // blocking thread (the line too: research RQ-M4).
-                    let checking = wick.clone();
-                    let checked = web::block(move || {
-                        let (result, began) = checking.guard.check_token(source, &token);
-                        if began {
-                            checking.note(&format!("wrong MCP tokens from {source}: it pauses before trying again"));
-                        }
-                        result
-                    })
-                    .await;
-                    match checked {
-                        Ok(result) => result,
-                        Err(_) => Err(Refusal::Plain(StatusCode::INTERNAL_SERVER_ERROR, "wickd could not check the token.")),
-                    }
-                }
-                Err(refusal) => Err(refusal),
-            }
-        }
-        None => Err(Refusal::Plain(StatusCode::INTERNAL_SERVER_ERROR, "wickd is not set up.")),
-    };
-    let verdict = match (verdict, req.app_data::<web::Data<Wick>>().map(|w| w.guard.body_limits())) {
-        (Ok(visitor), Some((time, most))) => {
-            let allowed = body_most_for(&visitor, req.method(), req.path(), most);
-            let importing = allowed > most;
-            let read = whole_body_in_time(&mut req, time, allowed).await;
-            read.map(|()| visitor).map_err(|refusal| if importing && refusal == BODY_TOO_BIG { IMPORT_TOO_BIG } else { refusal })
-        }
-        (verdict, _) => verdict,
-    };
-    match verdict {
-        Ok(visitor) => {
-            req.extensions_mut().insert(visitor);
-            let kept_for_back = kept_for_back(req.method(), req.path());
-            let mut response = next.call(req).await?;
-            harden(response.headers_mut());
-            if kept_for_back {
-                response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-            }
-            Ok(response.map_into_left_body())
-        }
-        Err(refusal) => {
-            let answer = refusal.response_to(req.path());
-            let mut response = req.into_response(answer);
-            harden(response.headers_mut());
-            Ok(response.map_into_right_body())
-        }
-    }
-}
-
-/// Room for the form around an imported settings file: the multipart
-/// boundaries, headers, the CSRF token and an empty text box.
-const IMPORT_FORM_ROOM: usize = 64 * 1024;
-
-/// The most a DD-WRT import posted by the owner may be (K-27): the
-/// importer's own limit on the settings ([`LARGEST_INPUT`], 1 MiB), with
-/// room for the form around them. A full `nvram show` or `nvrambak.bin`
-/// can pass `request_limit_kib` (64 KiB by default).
-///
-/// [`LARGEST_INPUT`]: wick_router::dropin::nvram::LARGEST_INPUT
-pub const IMPORT_MOST: usize = wick_router::dropin::nvram::LARGEST_INPUT + IMPORT_FORM_ROOM;
-
-/// How large this request's body may be: `most` (`request_limit_kib`),
-/// except a logged-in owner's DD-WRT import, which may be [`IMPORT_MOST`].
-/// Only after the guard knows who asks, so a stranger never gets more.
-fn body_most_for(visitor: &Visitor, method: &Method, path: &str, most: usize) -> usize {
-    match visitor {
-        Visitor::Owner { .. } if method == Method::POST && path == crate::dropin::PATH => most.max(IMPORT_MOST),
-        _ => most,
-    }
-}
-
-/// May this answer be kept by the browser for Back (`private, no-cache`)
-/// instead of `no-store`? Only the DD-WRT import form's own page (UI-12):
-/// with `no-store`, Back after a refused import loses the pasted settings.
-/// The page holds nothing secret until it is posted (its form token is
-/// tied to the owner's session, which this browser holds anyway); it is
-/// kept by this browser only (`private`) and asked for again each time
-/// (`no-cache`).
-fn kept_for_back(method: &Method, path: &str) -> bool {
-    method == Method::GET && path == crate::dropin::PATH
-}
-
-/// Read the request's whole body before any handler sees it: within
-/// `time` (else 408) and at most `most` bytes (else 413). The handler then
-/// reads it from memory, so a sender that trickles its body one byte a
-/// second holds its connection for `time` at most (docs/judging WB2-08).
-async fn whole_body_in_time(req: &mut ServiceRequest, time: Duration, most: usize) -> Result<(), Refusal> {
-    let stream = actix_web::body::BodyStream::new(req.take_payload());
-    let read = actix_web::rt::time::timeout(time, actix_web::body::to_bytes_limited(stream, most)).await;
-    match read {
-        Err(_) => Err(BODY_TOO_SLOW),
-        Ok(Err(_)) => Err(BODY_TOO_BIG),
-        Ok(Ok(Err(_))) => Err(BODY_BROKEN),
-        Ok(Ok(Ok(body))) => {
-            req.set_payload(actix_web::dev::Payload::from(body));
-            req.extensions_mut().insert(BodyRead);
-            Ok(())
-        }
-    }
-}
-
-/// Marks a request whose body was read to its end (by
-/// [`whole_body_in_time`]): the web layer closes the connection after
-/// answering any other request that sent a body (BB-13).
-#[derive(Clone, Copy, Debug)]
-pub struct BodyRead;
-
 /// The bearer token in the one `Authorization` header, if there is one
 /// (`None` when there is no header or another scheme). The scheme's name is
 /// case-insensitive (RFC 9110, section 11.1).
@@ -1459,41 +1270,6 @@ mod tests {
             "no Origin, no Referer: curl"
         );
         assert_eq!(status(decide(&g, &Method::GET, "/", "", &with("http://evil.example/x"), None)), 200, "a link from elsewhere");
-    }
-
-    /// UI-11: the page asked for while logged out goes along to the login
-    /// page, and only when it is one of wickd's own.
-    #[test]
-    fn the_login_redirect_carries_only_wickds_own_page() {
-        let location = |path: &str| {
-            Refusal::ToLogin.response_to(path).headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string)
-        };
-        assert_eq!(location("/c/wireless-network").as_deref(), Some("/login?next=/c/wireless-network"));
-        for elsewhere in ["/", "//evil.example", "/\\evil", "/c/%2e%2e", "/c/../x", "/login", "https://evil.example", "/c/a?b=c"] {
-            assert_eq!(location(elsewhere).as_deref(), Some("/login"), "{elsewhere}");
-        }
-        assert!(!own_page(&format!("/{}", "a".repeat(200))), "a long path is not carried");
-    }
-
-    /// K-27: a full DD-WRT settings file can pass the 64 KiB request
-    /// limit; the owner's import gets the importer's own limit, nobody else.
-    #[test]
-    fn only_the_owners_import_may_be_larger_than_the_request_limit() {
-        let owner = Visitor::Owner { session: "s".into(), csrf: "c".into() };
-        let agent = Visitor::Agent { token: "t".into(), scope: Scope::Apply };
-        let most = 64 * 1024;
-        assert_eq!(body_most_for(&owner, &Method::POST, crate::dropin::PATH, most), IMPORT_MOST);
-        const { assert!(IMPORT_MOST > 1024 * 1024, "a 1 MiB nvram with its form") };
-        assert_eq!(body_most_for(&Visitor::Public, &Method::POST, crate::dropin::PATH, most), most, "not before a login");
-        assert_eq!(body_most_for(&agent, &Method::POST, crate::dropin::PATH, most), most);
-        assert_eq!(body_most_for(&owner, &Method::POST, "/c/system", most), most);
-    }
-
-    #[test]
-    fn only_the_import_form_is_kept_for_back() {
-        assert!(kept_for_back(&Method::GET, crate::dropin::PATH));
-        assert!(!kept_for_back(&Method::POST, crate::dropin::PATH), "the answer with the plans is not");
-        assert!(!kept_for_back(&Method::GET, "/c/system") && !kept_for_back(&Method::GET, "/login"));
     }
 
     #[test]
