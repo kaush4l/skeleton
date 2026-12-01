@@ -274,7 +274,9 @@ fn to_nm_shared(own: &str, new: &Settings, answers: &Answers) -> Result<Plan, Ve
             "No NetworkManager bridge profile is active on {interface}, so NetworkManager cannot lend its addresses."
         ))]);
     };
-    let home = dnsmasq::see_shared_home(answers, &profile);
+    // This very step stops the pool's own dnsmasq: bringing the bridge up
+    // must never start it again.
+    let home = SharedHome { pool_runs: false, ..dnsmasq::see_shared_home(answers, &profile) };
     if let Some(says) = home.problem() {
         return Err(vec![Problem::general(says)]);
     }

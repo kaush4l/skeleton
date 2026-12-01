@@ -86,6 +86,7 @@ pub const WAY: WayAbout = WayAbout {
     title: "systemd-resolved, DNS over TLS upstream",
     trade_off: "Nobody between the router and the servers can read or change the questions; the servers you choose see them all, the clock must be set before anything resolves, a server without TLS breaks every lookup, and changes restart the resolver.",
     reads: &[
+        dnsmasq::READ_POOL_UNIT,
         nmcli::READ_PROFILE,
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
@@ -122,6 +123,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::WRITE_DROP_IN,
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
         forced::WRITE_CHECK,
         forced::CHECK,
         forced::WRITE_TABLE,

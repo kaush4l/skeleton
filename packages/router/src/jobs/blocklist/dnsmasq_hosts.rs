@@ -84,6 +84,7 @@ pub const WAY: WayAbout = WayAbout {
     title: "NetworkManager's dnsmasq, a hosts file of blocked names",
     trade_off: "Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, a change to a wildcard list restarts the home network, and lists are fetched again only when the owner, or a schedule the owner approved, asks.",
     reads: &[
+        dnsmasq::READ_POOL_UNIT,
         nmcli::READ_PROFILE,
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
@@ -179,6 +180,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::WRITE_DROP_IN,
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
     ],
     needs: &[
         Need { thing: Thing::Program("curl"), why: "downloads the lists you choose", install: "apt install curl" },

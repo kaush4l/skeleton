@@ -72,6 +72,7 @@ pub const WAY: WayAbout = WayAbout {
     title: "nftables: wick's own table",
     trade_off: "The kernel enforces the rules by itself, even while wickd is stopped, for IPv4 and IPv6 alike; a device that changes its hardware address escapes its rule, and times follow the router's clock and time zone.",
     reads: &[
+        dnsmasq::READ_POOL_UNIT,
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
         timedatectl::READ_SHOW,
@@ -101,6 +102,7 @@ pub const WAY: WayAbout = WayAbout {
         ),
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
     ],
     needs: &[Need { thing: Thing::Program("nft"), why: "loads and reads the firewall's tables", install: "apt install nftables" }],
     source: file!(),

@@ -79,9 +79,26 @@ pub const RESTART: Change = Change::high(
     "restarts the access point: every Wi-Fi device drops and must rejoin",
 );
 
-/// `systemctl restart hostapd@<interface>.service`
+/// What the guest Wi-Fi's own interface is called: the radio's name and
+/// this (`wlp3s0-guest`). hostapd makes it from a `bss=` block in the
+/// radio's file, so it has no unit of its own.
+pub const GUEST_SUFFIX: &str = "-guest";
+
+/// The interface whose hostapd unit runs this access point: a guest Wi-Fi
+/// name's second interface (`wlp3s0-guest`) runs inside its radio's hostapd
+/// (`hostapd@wlp3s0`); any other access point runs its own.
+pub fn unit_interface(access_point: &str) -> &str {
+    match access_point.strip_suffix(GUEST_SUFFIX) {
+        Some(radio) if !radio.is_empty() => radio,
+        _ => access_point,
+    }
+}
+
+/// `systemctl restart hostapd@<interface>.service`, for the unit that runs
+/// this access point ([`unit_interface`]).
 pub fn restart(interface: &str) -> Command {
-    Command::program_with("systemctl", vec!["restart".into(), format!("hostapd@{interface}.service")])
+    let unit = unit_interface(interface);
+    Command::program_with("systemctl", vec!["restart".into(), format!("hostapd@{unit}.service")])
 }
 
 /// Switching the access point off: the radio stops sending.
@@ -127,6 +144,15 @@ pub fn count_stations(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_wifi_name_restarts_its_radios_hostapd_never_a_unit_of_its_own() {
+        assert_eq!(restart("wlp3s0-guest").shown(), "systemctl restart hostapd@wlp3s0.service");
+        assert_eq!(restart("wlp3s0").shown(), "systemctl restart hostapd@wlp3s0.service");
+        assert_eq!(unit_interface("-guest"), "-guest", "a name that is only the suffix is its own");
+        let both = crate::programs::nmcli::bring_up_bridge("wick-net-guest", &["wlp3s0-guest".into(), "wlp3s0".into()]);
+        assert_eq!(both.len(), 2, "one restart for the radio's one hostapd");
+    }
 
     // Written by hand in the shape hostapd prints (not recorded: the board's
     // control socket needs root).

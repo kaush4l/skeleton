@@ -49,31 +49,45 @@ const RESERVED: &[&str] = &["home", "uplink", "tunnel", "guest", "containers", "
 /// The longest download address the form takes.
 pub const URL_MOST: usize = 200;
 
-/// A zone the owner adds (a VLAN's bridge, a second guest network): its
-/// name, which built-in zone it behaves like, and its connections.
+/// A zone the owner adds (a VLAN's bridge, a second guest network, a
+/// network for cameras): its name, how it behaves, and its connections.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct NamedZone {
     pub name: Label,
-    /// [`Zone::Home`] or [`Zone::Guest`].
+    /// Like home, like guests, or isolated (which behaves like guests).
     pub like: ZoneKind,
     pub members: Vec<IfName>,
 }
 
 /// How an owner's zone behaves: like home (reaches the router's services,
-/// the internet and the tunnel; never the admin doors) or like guests (an
-/// address and names from the router, then the internet only).
+/// the internet and the tunnel; never the admin doors), like guests (an
+/// address and names from the router, then the internet only), or
+/// **isolated**, for cameras and smart plugs: the same rules as guests (the
+/// internet yes; other home networks no; the router only for an address,
+/// names and the ICMP IP needs), under the word an owner reads for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneKind {
     Home,
     Guest,
+    Isolated,
 }
 
 impl ZoneKind {
+    /// The built-in zone whose rules it follows.
     pub fn zone(self) -> Zone {
         match self {
             ZoneKind::Home => Zone::Home,
-            ZoneKind::Guest => Zone::Guest,
+            ZoneKind::Guest | ZoneKind::Isolated => Zone::Guest,
+        }
+    }
+
+    /// Its word in a zone line.
+    pub fn word(self) -> &'static str {
+        match self {
+            ZoneKind::Home => "home",
+            ZoneKind::Guest => "guest",
+            ZoneKind::Isolated => "isolated",
         }
     }
 }
@@ -81,15 +95,28 @@ impl ZoneKind {
 impl NamedZone {
     pub fn line(&self) -> String {
         let members: Vec<&str> = self.members.iter().map(IfName::as_str).collect();
-        format!("{} {} {}", self.name, self.like.zone().word(), members.join(" "))
+        format!("{} {} {}", self.name, self.like.word(), members.join(" "))
+    }
+
+    /// The zone a home network's own bridge gets when the gatekeeper first
+    /// adopts it (`br-iot` gives `iot isolated br-iot`): isolated, the
+    /// safest kind, until the owner says otherwise. `None` when the bridge's
+    /// name makes no zone name (a reserved word, or too long): it then
+    /// stays in no zone and is turned away (fail closed).
+    pub fn adopted(bridge: &IfName) -> Option<NamedZone> {
+        let name = bridge.as_str().strip_prefix("br-").unwrap_or(bridge.as_str());
+        if RESERVED.contains(&name) {
+            return None;
+        }
+        Some(NamedZone { name: Label::parse(name).ok()?, like: ZoneKind::Isolated, members: vec![bridge.clone()] })
     }
 }
 
-/// Read `iot guest br-iot`.
+/// Read `iot guest br-iot` (or `cameras isolated br-cam`).
 pub fn parse_zone(line: &str) -> Result<NamedZone, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let [name, like, members @ ..] = words.as_slice() else {
-        return Err("write a name, home or guest, then its connections, like: iot guest br-iot".into());
+        return Err("write a name, home, guest or isolated, then its connections, like: iot isolated br-iot".into());
     };
     if RESERVED.contains(name) {
         return Err(format!("{name} is a word the gatekeeper already uses; choose another name."));
@@ -97,7 +124,8 @@ pub fn parse_zone(line: &str) -> Result<NamedZone, String> {
     let like = match *like {
         "home" => ZoneKind::Home,
         "guest" => ZoneKind::Guest,
-        other => return Err(format!("\"{}\" is not home or guest.", shorten(other))),
+        "isolated" => ZoneKind::Isolated,
+        other => return Err(format!("\"{}\" is not home, guest or isolated.", shorten(other))),
     };
     if members.is_empty() {
         return Err("name at least one connection for the zone.".into());
@@ -698,6 +726,7 @@ mod tests {
     #[test]
     fn every_kind_of_line_reads_back_as_written() {
         assert_eq!(parse_zone("iot guest br-iot br-iot2").map(|z| z.line()), Ok("iot guest br-iot br-iot2".into()));
+        assert_eq!(parse_zone("cameras isolated br-cam").map(|z| z.line()), Ok("cameras isolated br-cam".into()));
         for line in ["camera-nvr 10.77.0.20 10.77.0.30 tcp 554 accept", "out @bad uplink any - drop", "lab lab home both 80-81 reject"] {
             assert_eq!(parse_forward_rule(line).map(|r| r.line()), Ok(line.to_string()));
         }
@@ -714,7 +743,7 @@ mod tests {
     #[test]
     fn badly_written_lines_say_what_is_wrong() {
         assert!(parse_zone("home home br-x").is_err_and(|e| e.contains("already uses")));
-        assert!(parse_zone("iot trusted br-iot").is_err_and(|e| e.contains("not home or guest")));
+        assert!(parse_zone("iot trusted br-iot").is_err_and(|e| e.contains("not home, guest or isolated")));
         assert!(parse_forward_rule("x home uplink any 80 accept").is_err_and(|e| e.contains("doors belong to")));
         assert!(parse_forward_rule("x 10.77.0.5 fd00::1 tcp 80 accept").is_err_and(|e| e.contains("both be IPv4 or both IPv6")));
         assert!(parse_forward_rule("x 10.77.0.5/24 uplink any - drop").is_err_and(|e| e.contains("bits set after")));

@@ -87,7 +87,7 @@ use super::{
     Settings, Ssid, WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
 };
 use crate::net::{is_interface_name, parse_mac};
-use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_BRIDGE};
+use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_BRIDGE, GUEST_SUFFIX};
 use crate::programs::iw::{self, BandAbilities};
 use crate::programs::wpa::Passphrase;
 use crate::programs::{ip, nft};
@@ -181,11 +181,9 @@ const BAND_EDGE_MHZ: u32 = 3000;
 /// lets interfaces change (cfg80211's sysfs, all zeros for most drivers).
 const ADDRESS_MASKS: &str = "/sys/class/ieee80211/*/address_mask";
 
-/// What the guest network's interface is called: the radio's name and
-/// this (`wlp3s0-guest`).
-const GUEST_SUFFIX: &str = "-guest";
-
-/// The guest network's interface for a radio, if the name fits (15 bytes).
+/// The guest network's interface for a radio, if the name fits (15 bytes):
+/// the radio's name and [`GUEST_SUFFIX`] (`wlp3s0-guest`), named once
+/// beside the program, where every bridge restart finds its unit.
 pub fn guest_interface(radio: &str) -> Option<String> {
     let name = format!("{radio}{GUEST_SUFFIX}");
     is_interface_name(&name).then_some(name)

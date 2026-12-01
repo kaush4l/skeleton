@@ -312,7 +312,8 @@ starts on a router where it was never on, so the first start changes nothing.
 ### Home connections
 
 The family's networks, by connection (interface) name, separated by spaces:
-`br-wick`. Devices here may reach the router (every door) and go on to the
+`br-wick` (the first start lists `br-wick` only: another bridge
+NetworkManager shares gets an isolated zone, under Other zones). Devices here may reach the router (every door) and go on to the
 uplink, the tunnel and other home networks. Expert: zone home, input accept.
 List a bridge, not its ports: the firewall sees a bridge's traffic as the
 bridge's.
@@ -423,11 +424,32 @@ starts. Unit: connections. Default 50 (firewall4), from 1 to 100000.
 
 ### Other zones
 
-One zone per line: a name, `home` or `guest` (how it behaves), then its
-connections: `iot guest br-iot`. A connection is in one zone at most; a
-bridge's port, loopback and WireGuard tunnels cannot be listed. Rules name
-the zone by its name. A home-like zone of yours never reaches the admin
-doors: only the home connections do. At most 64.
+One zone per line: a name, how it behaves, then its connections:
+`iot isolated br-iot`. How it behaves is one of three words:
+
+- `home`: like the home connections (the router's services, the internet,
+  the tunnel), but never the admin doors: only the home connections reach
+  those;
+- `guest`: like the guest connections (an address and names from the
+  router, then the internet only);
+- `isolated`: for cameras, smart plugs and other things that should never
+  see the family's computers. The same rules as guests: the internet yes,
+  the other networks no, from the router only an address, names and the
+  ICMP messages IP needs. Expert: the guest zone's input and forward
+  chains, under the word an owner reads for it.
+
+A connection is in one zone at most; a bridge's port, loopback and
+WireGuard tunnels cannot be listed. Rules name the zone by its name. At
+most 64.
+
+The first start puts each other home network the Home network page made
+(each a bridge `br-<name>` NetworkManager shares) in an isolated zone of its
+own, named after it (`iot isolated br-iot`): the safest kind, until you say
+otherwise. `br-wick` is the home connection and `br-guest` the guest
+connection; a bridge whose name is one of the gatekeeper's own words
+(`br-home`) is left in no zone and turned away until you name it. A network
+made later is in no zone, so it is turned away until you list it; its row on
+the Home network page has buttons that suggest the line.
 
 ### Rules for traffic passing through
 

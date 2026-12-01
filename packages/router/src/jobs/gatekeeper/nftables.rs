@@ -682,7 +682,7 @@ fn input(s: &Settings, facts: &Machine) -> NewChain {
     if let Some(tunnel) = zone_match(s, facts, Zone::Tunnel) {
         c.rule(&format!("iifname {tunnel} accept"), "tunnel devices may reach the router's services");
     }
-    for zone in s.zones.iter().filter(|z| z.like == rules::ZoneKind::Home) {
+    for zone in s.zones.iter().filter(|z| z.like.zone() == Zone::Home) {
         c.rule(&format!("iifname {} accept", nft_names(&zone.members)), &format!("zone {}: may reach the router's services", zone.name));
     }
     if let Some(uplink) = &uplink {
@@ -691,7 +691,7 @@ fn input(s: &Settings, facts: &Machine) -> NewChain {
     if let Some(guest) = zone_match(s, facts, Zone::Guest) {
         guest_input(&mut c, &guest, "guests");
     }
-    for zone in s.zones.iter().filter(|z| z.like == rules::ZoneKind::Guest) {
+    for zone in s.zones.iter().filter(|z| z.like.zone() == Zone::Guest) {
         guest_input(&mut c, &nft_names(&zone.members), &format!("zone {}", zone.name));
     }
     if let Some(containers) = zone_match(s, facts, Zone::Containers) {
@@ -902,9 +902,9 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
     pass(Zone::Containers, Zone::Containers, "containers may reach each other");
     for zone in &s.zones {
         let members = nft_names(&zone.members);
-        let onward: &[Zone] = match zone.like {
-            rules::ZoneKind::Home => &[Zone::Uplink, Zone::Tunnel],
-            rules::ZoneKind::Guest => &[Zone::Uplink],
+        let onward: &[Zone] = match zone.like.zone() {
+            Zone::Home => &[Zone::Uplink, Zone::Tunnel],
+            _ => &[Zone::Uplink],
         };
         for to in onward {
             if let Some(b) = zone_match(s, facts, *to) {
@@ -1513,6 +1513,34 @@ mod tests {
             "a home-like zone of the owner's never reaches the admin doors"
         );
         assert!(super::super::router_takes(&s, Some("br-iot"), 53, &[22]));
+    }
+
+    #[test]
+    fn an_isolated_zone_for_cameras_follows_the_guests_rules_and_reads_back_as_written() {
+        let board = |way: &WayAbout, look: &Look| {
+            if look == &ip::addresses() {
+                let extra = r#"{"ifindex":99,"ifname":"br-cam","flags":["UP"],"addr_info":[{"family":"inet","local":"10.79.0.1","prefixlen":24}]},"#;
+                return Answer::Text(crate::programs::fixture("ip-addr.json").replacen('[', &format!("[{extra}"), 1));
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board });
+        concept.look(&mut { board });
+        let proposal = propose(&concept, &[("on", "on"), ("zones", "cameras isolated br-cam")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        for expected in [
+            "iifname \"br-cam\" udp dport { 67, 547 } accept comment \"zone cameras may ask for an address (DHCP, DHCPv6)\"",
+            "iifname \"br-cam\" reject with icmpx admin-prohibited",
+            "iifname \"br-cam\" oifname \"wlx020000000a90\" accept comment \"zone cameras may use the uplink\"",
+        ] {
+            assert!(text.contains(expected), "missing {expected}\n{text}");
+        }
+        assert!(!text.contains("iifname \"br-cam\" oifname \"br-wick\""), "an isolated zone never reaches the home network");
+        assert!(!text.contains("iifname \"br-cam\" oifname \"tailscale0\""), "nor the tunnel");
+        assert!(proposal.settings().contains("cameras isolated br-cam"), "the line reads back as written");
     }
 
     #[test]

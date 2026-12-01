@@ -781,11 +781,25 @@ fn networks_card(s: &Settings, seen: &Seen) -> Node<Action> {
         card.push(Node::Table { columns, rows });
     }
     card.push(Node::muted("Each is its own street: devices on it reach the internet through NetworkManager's sharing, and reach the other networks only if the gatekeeper lets them. While the gatekeeper is on, a new network's devices are turned away (even from an address) until it is named in one of the gatekeeper's zones."));
+    card.extend(seen.networks.iter().filter(|n| n.name != "guest").map(zone_buttons));
     card.push(Node::row(vec![
         Node::link("Gatekeeper zones", Action::open("gatekeeper")),
         Node::link("Guest network", Action::open("guest-network")),
     ]));
     Node::card(card)
+}
+
+/// Two suggestions for the gatekeeper's "Other zones" (its own page plans
+/// them): the network isolated (cameras, smart plugs: the internet only,
+/// never the other networks) or like home. The guest network's bridge is
+/// the gatekeeper's own guest zone.
+fn zone_buttons(network: &NetworkSeen) -> Node<Action> {
+    let (name, bridge) = (&network.name, &network.bridge);
+    Node::row(vec![
+        Node::body(format!("Zone {name} in the gatekeeper:")),
+        Node::button("isolated", Action::suggest("gatekeeper", "zones", &format!("{name} isolated {bridge}")), false),
+        Node::button("like home", Action::suggest("gatekeeper", "zones", &format!("{name} home {bridge}")), false),
+    ])
 }
 
 fn vlans_card(seen: &Seen) -> Node<Action> {

@@ -97,6 +97,7 @@ pub const WAY: WayAbout = WayAbout {
     title: "NetworkManager shared mode (dnsmasq)",
     trade_off: "Nothing extra to install and it follows the home network's profile; a new fixed address needs no restart, but changing or removing one restarts the home network for a few seconds, and before NetworkManager 1.52 the range and lease are NetworkManager's own.",
     reads: &[
+        dnsmasq::READ_POOL_UNIT,
         nmcli::READ_VERSION,
         nmcli::READ_PROFILE,
         nmcli::READ_POOL,
@@ -131,6 +132,7 @@ pub const WAY: WayAbout = WayAbout {
         ),
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
         dnsmasq::WRITE_OPTIONS_CHECK_COPY,
         dnsmasq::CHECK_OPTIONS,
         dnsmasq::WRITE_OPTIONS,

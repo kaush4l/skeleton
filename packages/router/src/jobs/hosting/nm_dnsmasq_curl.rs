@@ -69,6 +69,7 @@ pub const WAY: WayAbout = WayAbout {
     title: "NetworkManager's dnsmasq for names, curl for the public name",
     trade_off: "Names work at home with nothing extra running, and the public name needs only curl; the update runs when you apply (not by itself yet), and the provider learns your address.",
     reads: &[
+        dnsmasq::READ_POOL_UNIT,
         nmcli::READ_PROFILE,
         ip::READ_ADDRESSES,
         ip::READ_ROUTES_V4,
@@ -116,6 +117,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::WRITE_DROP_IN,
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the home network's dnsmasq", install: "apt install network-manager" },

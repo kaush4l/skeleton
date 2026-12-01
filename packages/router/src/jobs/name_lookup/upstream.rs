@@ -55,6 +55,7 @@ pub const WAY: WayAbout = WayAbout {
     title: "NetworkManager's dnsmasq, plain DNS upstream",
     trade_off: "Nothing extra to install and the board already runs it; questions to the servers travel unencrypted, so the hotel or the provider can read them, and a change to anything but local names restarts the home network for a few seconds.",
     reads: &[
+        dnsmasq::READ_POOL_UNIT,
         nmcli::READ_PROFILE,
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
@@ -80,6 +81,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::WRITE_DROP_IN,
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
         forced::WRITE_CHECK,
         forced::CHECK,
         forced::WRITE_TABLE,

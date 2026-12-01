@@ -63,7 +63,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{Dhcpv6, Ipv6, LocalPrefix, Seen, Settings, ADDRESS_LIFETIME, ANNOUNCE_EVERY, SITE_PREFIX};
 use crate::address_plan::{self, Prefix};
 use crate::net::Cidr;
-use crate::programs::{hostapd, ip, iw, nft, nmcli, od};
+use crate::programs::{dnsmasq, hostapd, ip, iw, nft, nmcli, od};
 
 /// The profile the board's home network uses, when the settings name none.
 const DEFAULT_PROFILE: &str = "wick-lan";
@@ -89,6 +89,7 @@ pub const WAY: WayAbout = WayAbout {
     title: "NetworkManager address, dnsmasq announcements",
     trade_off: "Uses the dnsmasq NetworkManager already runs for the home network, with nothing to install, and announces exactly what this page shows (a public prefix from the uplink through NetworkManager's own announcements); it needs the home network in shared mode, and every change restarts the home network.",
     reads: &[
+        dnsmasq::READ_POOL_UNIT,
         nmcli::READ_HOME,
         ip::READ_ADDRESSES,
         ip::READ_ROUTES_V4,
@@ -114,6 +115,7 @@ pub const WAY: WayAbout = WayAbout {
         ),
         nmcli::BRING_UP,
         hostapd::RESTART,
+        dnsmasq::RESTART_POOL_UNIT,
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the home network", install: "apt install network-manager" },
@@ -148,6 +150,9 @@ pub struct Facts {
     /// The drop-in as it is now (`None`: there is none).
     pub drop_in: Option<String>,
     pub access_points: Vec<String>,
+    /// The address pool's own dnsmasq runs on the home bridge: restarted
+    /// after the profile is brought up (it was bound to the old bridge).
+    pub pool_runs: bool,
 }
 
 /// The profile's IPv6 fields as read and checked, so undo puts them back
@@ -230,6 +235,7 @@ impl Way<Ipv6> for NmDnsmasq {
         if settings.local_prefix.is_none() {
             looks.push(od::random());
         }
+        looks.extend(dnsmasq::pool_unit_look(own.profile()));
         looks
     }
 
@@ -278,6 +284,7 @@ impl Way<Ipv6> for NmDnsmasq {
             answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok()).map(|r| crate::firewall::guards_inbound(&r));
         let named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
         seen.claims = address_plan::seen_claims(&interfaces, &named);
+        facts.pool_runs = seen.bridge.as_deref() == Some(nmcli::HOME_BRIDGE) && dnsmasq::pool_runs(answers, own.profile());
         (seen, facts)
     }
 
@@ -339,7 +346,10 @@ impl Way<Ipv6> for NmDnsmasq {
             let args = ["connection", "modify", &profile, "ipv6.method", method, "ipv6.addresses", &list.join(",")];
             Command::program_with("nmcli", args.map(String::from).to_vec())
         };
-        let restarts = nmcli::bring_up_bridge(&profile, &facts.access_points);
+        let mut restarts = nmcli::bring_up_bridge(&profile, &facts.access_points);
+        if facts.pool_runs {
+            restarts.push(dnsmasq::restart_pool_unit(bridge));
+        }
         let step = if new.enabled {
             let Some(router) = new.local_prefix.and_then(|p| p.router()) else { return Plan::empty() };
             let text = announcement(bridge, new);

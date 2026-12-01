@@ -372,8 +372,14 @@ pub fn device(interface: &str) -> Look {
 /// can rebuild the bridge without it. Declared as [`BRING_UP`] and
 /// [`hostapd::RESTART`], both high.
 pub fn bring_up_bridge(profile: &str, access_points: &[String]) -> Vec<Command> {
-    let up = Command::program_with("nmcli", vec!["connection".into(), "up".into(), profile.to_string()]);
-    std::iter::once(up).chain(access_points.iter().map(|ap| hostapd::restart(ap))).collect()
+    let mut commands = vec![Command::program_with("nmcli", vec!["connection".into(), "up".into(), profile.to_string()])];
+    for restart in access_points.iter().map(|ap| hostapd::restart(ap)) {
+        // A radio's own access point and its guest name share one unit.
+        if !commands.contains(&restart) {
+            commands.push(restart);
+        }
+    }
+    commands
 }
 
 /// One profile from the list.

@@ -315,6 +315,10 @@ pub struct SharedHome {
     pub home_v6: Vec<std::net::Ipv6Addr>,
     /// The drop-in as it is now (`None`: there is none).
     pub drop_in: Option<String>,
+    /// The address pool's own dnsmasq runs on the bridge (after its
+    /// handover from NetworkManager): bringing the profile up rebuilds the
+    /// bridge and leaves it bound to the old one, so it is restarted too.
+    pub pool_runs: bool,
     /// What could not be read.
     pub notes: Vec<String>,
 }
@@ -327,8 +331,13 @@ impl SharedHome {
 
     /// Bring the profile up again, then restart hostapd for each access
     /// point in the bridge (it puts the radio back into the bridge).
+    /// And the address pool's own dnsmasq, when it runs there.
     pub fn restart_commands(&self) -> Vec<Command> {
-        nmcli::bring_up_bridge(&self.profile, &self.access_points)
+        let mut commands = nmcli::bring_up_bridge(&self.profile, &self.access_points);
+        if let (true, Some(bridge)) = (self.pool_runs, &self.bridge) {
+            commands.push(restart_pool_unit(bridge));
+        }
+        commands
     }
 
     /// Why a plan that needs the shared dnsmasq cannot be made, if it cannot.
@@ -350,12 +359,29 @@ impl SharedHome {
 }
 
 /// The questions behind [`SharedHome`]: the profile, the addresses (to find
-/// the bridge's ports), the radios (to find the access points) and the
-/// drop-in. Every way that uses the shared folders declares their four
-/// allowances: [`nmcli::READ_PROFILE`], [`ip::READ_ADDRESSES`],
-/// [`iw::READ_DEVICES`] and [`READ_DROP_IN`].
+/// the bridge's ports), the radios (to find the access points), the
+/// drop-in, and for the home profile whether the address pool's own
+/// dnsmasq runs on its bridge. Every way that uses the shared folders
+/// declares their five allowances: [`nmcli::READ_PROFILE`],
+/// [`ip::READ_ADDRESSES`], [`iw::READ_DEVICES`], [`READ_DROP_IN`] and
+/// [`READ_POOL_UNIT`] (and [`RESTART_POOL_UNIT`] to restart it).
 pub fn shared_home_looks(profile: &str) -> Vec<Look> {
-    vec![nmcli::profile(profile), ip::addresses(), iw::devices(), Look::file(DROP_IN)]
+    let mut looks = vec![nmcli::profile(profile), ip::addresses(), iw::devices(), Look::file(DROP_IN)];
+    looks.extend(pool_unit_look(profile));
+    looks
+}
+
+/// Does the address pool's own dnsmasq run beside this profile? Asked only
+/// for the home profile wick makes (`wick-lan` on `br-wick`, A33): the
+/// address pool hands its pool over only there, so no other bridge has one.
+pub fn pool_unit_look(profile: &str) -> Option<Look> {
+    (profile == nmcli::HOME_PROFILE).then(|| pool_unit_state(nmcli::HOME_BRIDGE))
+}
+
+/// The answer to [`pool_unit_look`]: it runs (`false` when not asked or
+/// not readable, so nothing is restarted that may not be running).
+pub fn pool_runs(answers: &Answers, profile: &str) -> bool {
+    pool_unit_look(profile).is_some_and(|look| systemctl::running(answers.get(&look)) == Some(true))
 }
 
 /// Read the answers to [`shared_home_looks`].
@@ -389,6 +415,7 @@ pub fn see_shared_home(answers: &Answers, profile: &str) -> SharedHome {
         Some(Answer::Failed(why)) => home.notes.push(format!("{DROP_IN} could not be read: {why}")),
         _ => {}
     }
+    home.pool_runs = home.bridge.as_deref() == Some(nmcli::HOME_BRIDGE) && pool_runs(answers, profile);
     home
 }
 
@@ -574,6 +601,23 @@ mod tests {
             answers.insert(look.clone(), board.look(&WAY, &look));
         }
         see_shared_home(&answers, DEFAULT_PROFILE)
+    }
+
+    #[test]
+    fn after_the_pools_handover_bringing_the_home_profile_up_restarts_the_pools_own_dnsmasq() {
+        let home = board_home();
+        assert!(!home.pool_runs, "on the board NetworkManager lends the addresses");
+        assert!(!home.restart_commands().iter().any(|c| c.shown().contains("wick-dnsmasq@")));
+        let mut answers = Answers::new();
+        answers.insert(pool_unit_state("br-wick"), Answer::Text("active\n".into()));
+        let handed = SharedHome { pool_runs: pool_runs(&answers, DEFAULT_PROFILE), ..home };
+        let shown: Vec<String> = handed.restart_commands().iter().map(Command::shown).collect();
+        assert_eq!(
+            shown,
+            ["nmcli connection up wick-lan", "systemctl restart hostapd@wlp3s0.service", "systemctl restart wick-dnsmasq@br-wick.service"],
+            "the pool's own dnsmasq was bound to the old bridge"
+        );
+        assert!(pool_unit_look("wick-net-iot").is_none(), "no other profile has the pool's own dnsmasq");
     }
 
     #[test]

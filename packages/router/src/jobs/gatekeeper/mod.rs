@@ -640,12 +640,12 @@ impl Job for Gatekeeper {
             Field::new(
                 "zones",
                 "Other zones",
-                "named zones by interface: <name> <home|guest> <interfaces>",
-                "More networks, each a zone of its own (a VLAN's bridge, a second guest network): a name, home or guest (how it behaves), then its connections. Rules below can name it.",
-                FieldKind::Lines { example: "iot guest br-iot".into(), max_lines: MOST_LINES },
+                "named zones by interface: <name> <home|guest|isolated> <interfaces>",
+                "More networks, each a zone of its own (a VLAN's bridge, a second guest network, cameras): a name, how it behaves (home; guest; or isolated, for cameras and smart plugs: the internet only, never the other networks, from the router only an address and names), then its connections. Rules below can name it.",
+                FieldKind::Lines { example: "iot isolated br-iot".into(), max_lines: MOST_LINES },
                 s.zones.iter().map(NamedZone::line).collect::<Vec<_>>().join("\n"),
             )
-            .rows(&["name", "like home or guest", "connections"]),
+            .rows(&["name", "like home, guest or isolated", "connections"]),
             Field::new(
                 "forward_rules",
                 "Rules for traffic passing through",
@@ -926,7 +926,9 @@ fn check_lock_out(s: &Settings, seen: &Seen) -> Vec<Problem> {
 /// the roads to the internet leave; the tunnel is Tailscale's or
 /// WireGuard's connection, and only Tailscale's may reach the admin doors
 /// (its devices are the owner's, authenticated by Tailscale, A25); home is
-/// `br-wick` and the bridges NetworkManager shares; containers are the
+/// `br-wick`; guests are `br-guest`; every other bridge NetworkManager
+/// shares (another home network, `br-<name>`) is an isolated zone of its
+/// own, named after it, until the owner says otherwise; containers are the
 /// connections Docker's own tables name. Tunnel devices reach the router,
 /// not the home, until the owner says so (J-03). The gatekeeper starts off
 /// when nothing of wick's runs: turning it on is the owner's choice, and
@@ -954,10 +956,17 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
             .filter(|n| !seen.uplinks_now.contains(n))
             .collect(),
     );
+    // Home is br-wick only. Another bridge NetworkManager shares (a home
+    // network the home network page made, br-<name>) gets an isolated zone
+    // of its own, the safest kind, until the owner says otherwise; the
+    // guest network's bridge is the guest zone.
     let shared: Vec<String> = ruleset.tables.iter().filter_map(|t| t.name.strip_prefix("nm-shared-")).map(String::from).collect();
-    let home = take(std::iter::once("br-wick".to_string()).chain(shared).filter(|n| n != "br-guest").collect());
+    let home = take(vec!["br-wick".to_string()]);
     let guest = take(vec!["br-guest".to_string()]);
-    let zoned: Vec<&IfName> = home.iter().chain(&uplink).chain(&tunnel).chain(&guest).collect();
+    let others = take(shared.into_iter().filter(|n| n != "br-wick" && n != "br-guest").collect());
+    let zones: Vec<NamedZone> = others.iter().filter_map(NamedZone::adopted).collect();
+    let zoned: Vec<&IfName> =
+        home.iter().chain(&uplink).chain(&tunnel).chain(&guest).chain(zones.iter().flat_map(|z| &z.members)).collect();
     let named: Vec<String> = ruleset
         .foreign()
         .iter()
@@ -980,6 +989,7 @@ pub fn first_settings(seen: &Seen, running: bool) -> Settings {
         tunnel_to_home: false,
         tunnel_to_uplink: false,
         knocks: Knock::Reject,
+        zones,
         ..Settings::default()
     }
 }
@@ -1218,9 +1228,9 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
     ];
     let mut rows: Vec<Vec<Node<Action>>> = rows;
     for zone in &s.zones {
-        let (router, onward) = match zone.like {
-            rules::ZoneKind::Home => ("everything but the admin doors", "uplink, tunnel"),
-            rules::ZoneKind::Guest => ("an address and names (DHCP, DNS)", "uplink only"),
+        let (router, onward) = match zone.like.zone() {
+            Zone::Home => ("everything but the admin doors", "uplink, tunnel"),
+            _ => ("an address and names (DHCP, DNS)", "uplink only"),
         };
         rows.push(vec![Node::body(zone.name.to_string()), Node::code(names_text(&zone.members)), Node::body(router), Node::body(onward)]);
     }
@@ -1448,6 +1458,27 @@ mod tests {
         assert!(!s.tunnel_to_home, "tunnel devices reach the router, not the home, until the owner says so (J-03)");
         assert_eq!(names_text(&s.containers), "docker0 br-a64306831755 br-aee2f3cc9290");
         assert!(s.guest.is_empty(), "there is no br-guest yet");
+    }
+
+    #[test]
+    fn other_home_networks_are_adopted_as_isolated_zones_of_their_own_and_never_as_home() {
+        let mut seen = seen();
+        for (name, master) in [("br-guest", None), ("br-iot", None), ("br-cameras", None), ("br-home", None), ("vlan20", Some("br-iot"))] {
+            seen.interfaces.push(ip::Interface { ifname: name.into(), master: master.map(String::from), ..ip::Interface::default() });
+        }
+        if let Some(ruleset) = seen.ruleset.as_mut() {
+            for bridge in ["br-guest", "br-iot", "br-cameras", "br-home"] {
+                ruleset.tables.push(nft::Table { family: "ip".into(), name: format!("nm-shared-{bridge}") });
+            }
+        }
+        let s = first_settings(&seen, false);
+        assert_eq!(names_text(&s.home), "br-wick", "a shared bridge alone never makes a home connection");
+        assert_eq!(names_text(&s.guest), "br-guest");
+        let lines: Vec<String> = s.zones.iter().map(NamedZone::line).collect();
+        assert_eq!(lines, ["iot isolated br-iot", "cameras isolated br-cameras"], "br-home's name is a reserved word: it stays in no zone");
+        assert_eq!(zone_of(&s, "br-iot"), Some(Zone::Guest), "isolated follows the guests' rules");
+        assert_eq!(zone_of(&s, "br-home"), None, "fail closed: turned away until the owner names it");
+        assert_eq!(says(&check_zones(&Settings { on: true, ..s }, &seen)), "");
     }
 
     #[test]

@@ -275,7 +275,17 @@ window ends.
 - A new network is shared to the internet by NetworkManager, but while the
   gatekeeper is on it turns away the new network's devices (even from an
   address) until the network is named in one of its zones: a new street is
-  closed until you say who may use it.
+  closed until you say who may use it. Each network's row on this page has
+  two buttons that suggest the gatekeeper's line: **isolated** (cameras and
+  smart plugs: the internet only, never the other networks) or **like
+  home**. The gatekeeper's own first start puts networks it finds in an
+  isolated zone each.
+- Rebuilding a network's bridge (moving it to new addresses) restarts what
+  was bound to the old bridge: hostapd for each access point in it (a guest
+  Wi-Fi name restarts its radio's hostapd, which carries it, so the home
+  Wi-Fi drops for a moment too), and the address pool's own dnsmasq on
+  `br-wick` when the pool was handed to it. Every other page that brings
+  the home profile up does the same.
 - A VLAN is a separation only as good as the switch: a switch port that
   sends every VLAN to every device, or a device that tags frames itself,
   reaches the network of any number it uses. Give untrusted devices
