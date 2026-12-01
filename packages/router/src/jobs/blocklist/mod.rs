@@ -859,17 +859,22 @@ pub fn read_list(text: &str) -> ListText {
             refused += 1;
             continue;
         }
-        // A hosts list's own header maps the machine's names to loopback
-        // and group addresses (hosts(5): `127.0.0.1 localhost.localdomain`):
-        // those names are not on the list (round-4 NET-9), so they are
-        // refused and counted like every other line that is not a name.
-        if address && first.parse::<std::net::IpAddr>().is_ok_and(header_address) {
+        // A broadcast or group address is never a sink: such a line is the
+        // header's (`255.255.255.255 broadcasthost`), whatever names it holds.
+        if address && first.parse::<std::net::IpAddr>().is_ok_and(group_address) {
             refused += std::iter::once(second).flatten().chain(words).count();
             continue;
         }
         // A hosts line's names follow its address; a plain line is its name.
         let candidates = std::iter::once(if address { second } else { Some(first) }).flatten().chain(words);
         for word in candidates {
+            // Loopback is a common sink (round-5 NET-19), so it is the
+            // header's own names that are refused, never the address
+            // (round-4 NET-9: `127.0.0.1 localhost.localdomain`).
+            if header_name(word) {
+                refused += 1;
+                continue;
+            }
             if already_plain(word) {
                 names.push(std::borrow::Cow::Borrowed(word));
                 continue;
@@ -893,15 +898,28 @@ pub fn read_list(text: &str) -> ListText {
     ListText { count: names.len(), names: joined, refused, bytes: text.len() }
 }
 
-/// Is this a hosts file header's address rather than a list entry's?
-/// Loopback (`127.0.0.1`, `::1`), broadcast and group addresses: a list
-/// sends its names to `0.0.0.0` (or any other address, which this job
-/// ignores), never to those.
-fn header_address(address: std::net::IpAddr) -> bool {
+/// Is this a broadcast or group address? A hosts file's header puts its
+/// own names there; a list sends its names to `0.0.0.0`, loopback or any
+/// other address (which this job ignores), never to those.
+fn group_address(address: std::net::IpAddr) -> bool {
     match address {
-        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_broadcast() || v4.is_multicast(),
-        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_multicast(),
+        std::net::IpAddr::V4(v4) => v4.is_broadcast() || v4.is_multicast(),
+        std::net::IpAddr::V6(v6) => v6.is_multicast(),
     }
+}
+
+/// The names a hosts file's header gives the machine itself, with a dot
+/// (those without one are refused anyway): no list means to block them.
+const HEADER_NAMES: &[&str] = &["localhost.localdomain", "localhost6.localdomain6"];
+
+/// Is `word` one of the machine's own names: a header name, or
+/// `localhost` and every name under it (RFC 6761 section 6.3)?
+fn header_name(word: &str) -> bool {
+    let name = word.trim_end_matches('.');
+    let under_localhost = name.len().checked_sub(".localhost".len()).and_then(|start| name.get(start..));
+    HEADER_NAMES.iter().any(|header| name.eq_ignore_ascii_case(header))
+        || name.eq_ignore_ascii_case("localhost")
+        || under_localhost.is_some_and(|end| end.eq_ignore_ascii_case(".localhost"))
 }
 
 /// Is this word a name exactly as [`DomainName`] would write it, with at
@@ -1247,7 +1265,22 @@ mod tests {
         let header = "127.0.0.1 localhost\n127.0.0.1 localhost.localdomain\n127.0.0.1 local\n255.255.255.255 broadcasthost\n::1 localhost\n::1 ip6-localhost\n::1 ip6-loopback\nfe80::1%lo0 localhost\nff00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\nff02::3 ip6-allhosts\n0.0.0.0 0.0.0.0\n";
         let fetched = read_list(header);
         assert_eq!((fetched.count, fetched.names.as_str()), (0, ""), "refused: {}", fetched.refused);
-        assert_eq!(read_list("127.0.0.2 ads.example.com\n0.0.0.0 ads.example.net\n").names, "ads.example.net");
+        let header_names = "0.0.0.0 localhost.localdomain\n0.0.0.0 localhost6.localdomain6 a.localhost\n";
+        assert_eq!(read_list(header_names).count, 0, "a header's names are refused whatever their address");
+    }
+
+    /// Round-5 NET-19: a hosts list may sink its names to loopback
+    /// (Peter Lowe's list in hosts form, Dan Pollock's hosts file); it is
+    /// the header's names that are not entries, not its address.
+    #[test]
+    fn a_list_that_sinks_to_loopback_is_read_whole() {
+        let sunk = "127.0.0.1 ads.doubleclick.net\n127.0.0.1 ad.example.com tracker.example.com\n";
+        assert_eq!(read_list(sunk).count, 3);
+        assert_eq!(read_list("::1 ads.example.org\n").names, "ads.example.org");
+        let mixed = "127.0.0.1 localhost\n127.0.0.1 localhost.localdomain\n::1 localhost ip6-localhost\n255.255.255.255 broadcasthost\n127.0.0.1 ads.example.com\n0.0.0.0 ads.example.net\nads.plain.example\n255.255.255.255 broadcast.example.com\nff02::1 group.example.com\n";
+        let fetched = read_list(mixed);
+        assert_eq!(fetched.names, "ads.example.com\nads.example.net\nads.plain.example");
+        assert_eq!(fetched.refused, 7, "the header's five names and the two on a broadcast or group line: {}", fetched.refused);
     }
 
     #[test]

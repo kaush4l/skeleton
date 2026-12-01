@@ -57,7 +57,12 @@ device would reach the tracker over IPv6. `0.0.0.0` rather than
   refused and counted, never guessed at. A hosts list's own header, which
   maps the machine's names to loopback and group addresses
   (`127.0.0.1 localhost.localdomain`, `ff02::1 ip6-allnodes`), is refused
-  too: those names are not on the list.
+  too: those names are not on the list. It is the name that marks a header
+  line, not its address: a list that sends its names to `127.0.0.1` or `::1`
+  (Peter Lowe's and Dan Pollock's hosts files do) is read whole, and only
+  `localhost`, the names under it, `localhost.localdomain` and
+  `localhost6.localdomain6` are refused. Every name on a broadcast or group
+  line (`255.255.255.255`, `ff02::1`) is refused.
 - **The address column of a hosts list is ignored.** A list could map
   `bank.example` to a stranger's address; this page only ever answers
   `0.0.0.0` and `::`.
