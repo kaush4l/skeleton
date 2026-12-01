@@ -73,7 +73,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use wick_core::screen::{file_changes_hiding, job_screen, not_built_screen, proposal_screen, FileChange};
+use wick_core::screen::{changed_fields, file_changes_hiding, job_screen, not_built_screen, proposal_screen, Changed, FileChange};
 use wick_core::{
     Action, AfterKeep, Answer, Answers, AtRestart, Event, Field, Impact, KeepState, Keeper, Look, Node, Offer, Order, Proposal, Stage,
     UndoReason,
@@ -851,6 +851,28 @@ impl Lifecycle {
         file_changes_hiding(planned.proposal.plan(), &|path| answers.text(&Look::file(path)).map(str::to_string), &planned.hidden)
     }
 
+    /// "What changes" in the settings: each setting the plan changes, old
+    /// to new, as the job's form would show it once kept, and each secret
+    /// it changes as one more row with the value hidden on both sides (UI-9:
+    /// a secret's field never holds its value, so the form alone cannot
+    /// tell). The plan page and MCP both show this, never their own.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the door lane's pages.rs and mcp.rs call it in place of their own changed_fields (UI-9); this goes when they do"
+        )
+    )]
+    pub fn setting_changes(&self, plan_id: &str) -> Vec<Changed> {
+        let Some(planned) = self.plan(plan_id) else { return Vec::new() };
+        let Some(concept) = self.concept(&planned.job) else { return Vec::new() };
+        let before = concept.fields();
+        let after = fields_after(&planned.job, planned.proposal.settings()).unwrap_or_else(|| before.clone());
+        let mut changed = changed_fields(&before, &after);
+        changed.extend(secrets_changed(&concept.settings(), planned.proposal.settings(), &after));
+        changed
+    }
+
     /// The page for a plan, with Apply (or the reason it is off, or the
     /// owner's Approve when an agent's plan waits).
     pub fn plan_screen(&self, plan_id: &str, now: Duration) -> Option<Node<Action>> {
@@ -1391,6 +1413,44 @@ fn said(report: &UndoReport) -> String {
     }
 }
 
+/// The form a job would show once these settings (a plan's settings file)
+/// were kept: a fresh copy of the job, loaded with them. Only for showing
+/// what changes; nothing is saved.
+fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
+    let mut fresh = registry::built().into_iter().find(|c| c.about().id == job)?;
+    fresh.load(settings).ok()?;
+    Some(fresh.fields())
+}
+
+/// One row per secret field whose value differs between two settings
+/// files, the value hidden: "(hidden)" to "changed (hidden)", or "(none)"
+/// on the side where it is empty.
+fn secrets_changed(before: &str, after: &str, fields: &[Field]) -> Vec<Changed> {
+    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let (before, after) = (parse(before), parse(after));
+    let shown = |values: &[String], set: &str| if values.iter().all(String::is_empty) { "(none)".to_string() } else { set.to_string() };
+    let mut rows = Vec::new();
+    for field in fields.iter().filter(|f| f.is_secret()) {
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        values_under(&before, &field.key, false, &mut old);
+        values_under(&after, &field.key, false, &mut new);
+        if old != new {
+            rows.push(Changed { label: field.label.clone(), before: shown(&old, "(hidden)"), after: shown(&new, "changed (hidden)") });
+        }
+    }
+    rows
+}
+
+/// Every text under `key`, at any depth of a settings file's JSON.
+fn values_under(json: &serde_json::Value, key: &str, under: bool, found: &mut Vec<String>) {
+    match json {
+        serde_json::Value::String(text) if under => found.push(text.clone()),
+        serde_json::Value::Array(items) => items.iter().for_each(|i| values_under(i, key, under, found)),
+        serde_json::Value::Object(map) => map.iter().for_each(|(k, v)| values_under(v, key, under || k == key, found)),
+        _ => {}
+    }
+}
+
 /// The job's secret values in its settings file before this plan (the
 /// concept's) and after it (the proposal's): every text value under a key
 /// that is one of the job's secret fields (`FieldKind::Secret`) or is named
@@ -1453,7 +1513,7 @@ mod tests {
     /// each step's commands and undo, the plan page, the journal.
     fn everything_shown(life: &mut Lifecycle, id: &str, plan: &str, now: Duration) -> String {
         let answers = life.look(id, now).unwrap_or_default();
-        let mut shown = format!("{:?}", life.file_changes(plan, &answers));
+        let mut shown = format!("{:?}{:?}", life.file_changes(plan, &answers), life.setting_changes(plan));
         if let Some(planned) = life.plan(plan) {
             for step in &planned.proposal.plan().steps {
                 shown.extend(step.commands.iter().chain(&step.undo).map(|c| c.shown()));
@@ -2375,5 +2435,19 @@ mod tests {
             let _ = t.life.propose(id, &[], AGENT, secs(2));
         }
         assert!(t.life.plan(&owners).is_some(), "the owner's plan is still there");
+    }
+
+    /// UI-9: a Wi-Fi password change has its own row in "What changes",
+    /// its value hidden on both sides, as the DD-WRT import shows it.
+    #[test]
+    fn a_password_only_change_has_one_row_in_what_changes_with_the_value_hidden() {
+        let mut t = start("secret-row", Mode::Observe, Simulated::new());
+        let password = "Canary0SecretXyzzy42";
+        let plan = t.life.propose("wireless-network", &typed(&[("password", password)]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready()), "the new password plans");
+        let rows = t.life.setting_changes(&plan);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows.first().map(|r| (r.before.as_str(), r.after.as_str())), Some(("(hidden)", "changed (hidden)")));
+        assert!(!format!("{rows:?}").contains(password), "the value never shows");
     }
 }
