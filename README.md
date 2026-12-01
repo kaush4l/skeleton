@@ -447,6 +447,8 @@ docs/
   writing-a-job.md      the standard every job and way follows
   manual/               the guide: one chapter per job (also shown in the app)
   parity.md             every DD-WRT and OpenWrt menu item, mapped to our jobs
+  comparison/dd-wrt.md  wick against a DD-WRT full build: efficiency, parity, stability,
+                        C libraries (A144), and the plan to measure both head to head
   standard.md           the written standard the work is judged against
   research/             the sources behind the manual and the parity list
 GLOSSARY.md           the words, plain first and expert beside them

@@ -373,17 +373,28 @@ fn run_step(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied
                 done.saved.push(SavedFile { path: path.clone(), old, secret });
             }
         }
+        // The record on disk says the step started before its command runs:
+        // if wickd stops while it runs, or any time before Keep, the next
+        // start must run this step's undo. A step that only runs a program
+        // has no file to put back, so its undo is all there is
+        // (research-blackbox.md C1). Undo commands put back how things were,
+        // so running them for a command that never ran changes nothing.
+        let was_started = applied.done.last().is_some_and(|done| done.started);
+        if let Some(done) = applied.done.last_mut() {
+            done.started = true;
+        }
         if let Err(why) = pending.save(applied) {
-            // This command never runs, so its file has nothing to put back.
-            if matches!(command, Command::WriteFile { .. } | Command::RemoveFile { .. }) {
-                applied.done.last_mut().and_then(|done| done.saved.pop());
+            // This command never runs: its file has nothing to put back, and
+            // the step is only as started as it was before.
+            if let Some(done) = applied.done.last_mut() {
+                if matches!(command, Command::WriteFile { .. } | Command::RemoveFile { .. }) {
+                    done.saved.pop();
+                }
+                done.started = was_started;
             }
             return Err(format!("the undo record could not be saved, so nothing more was run: {why}"));
         }
         let _ = journal.note(&applied.plan, &format!("ran: {}", command.short()));
-        if let Some(done) = applied.done.last_mut() {
-            done.started = true;
-        }
         machine.run(&about, command)?;
     }
     Ok(())
@@ -560,6 +571,35 @@ mod tests {
         assert_eq!(board.file(CONF), before, "the old file is back");
         assert!(!record.exists(), "the record is gone once undone");
         assert!(journal.recent(100).join("\n").contains("wickd stopped before anyone pressed Keep"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A step that only runs a program (sets a name, adds a route) leaves no
+    /// file to put back: its undo commands are all there is. The record on
+    /// disk must say the step started before its program runs, or a stop in
+    /// the keep window leaves the change in place while the journal says
+    /// "undone" (research-blackbox.md C1).
+    #[test]
+    fn a_crash_after_a_step_that_only_ran_a_program_still_runs_its_undo() {
+        let folder = std::env::temp_dir().join(format!("wick-pending-program-test-{}", std::process::id()));
+        let record = folder.join("pending-apply.json");
+        let board = Simulated::new();
+        let journal = Journal::in_memory();
+        let up = Command::program("nmcli", &["connection", "up", "wick-lan"]);
+        let plan = Plan::new(vec![Step::new("Bring the home network up").run(up).undo(restart())]);
+        let done = apply(&board, &journal, &Pending::in_file(record.clone(), LIMIT), "p-3", &TEST, &plan);
+        assert!(done.is_ok(), "the plan applies");
+        drop(done); // wickd stops in the keep window.
+
+        let find = |job: &str, way: &str| (job == "test" && way == "test").then_some(TEST);
+        let recovered = recover(&board, &journal, &Pending::in_file(record.clone(), LIMIT), &find, "wickd stopped");
+        assert!(matches!(recovered, Recovery::Undone { ref report, .. } if report.complete()));
+        assert_eq!(
+            shorts(&board).last().map(String::as_str),
+            Some("systemctl restart hostapd@wlp3s0.service"),
+            "the step's undo ran after the stop"
+        );
+        assert!(journal.recent(100).join("\n").contains("undo ran: systemctl restart hostapd@wlp3s0.service"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
