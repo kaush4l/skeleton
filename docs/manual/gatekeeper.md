@@ -48,8 +48,12 @@ rules (`docs/standard.md` A-05).
   (router and neighbour solicitations and advertisements, only with hop limit
   255, as RFC 4861 requires, so they come from the link itself); multicast
   listener discovery from link-local addresses; pings if you want them; the
-  tunnel's UDP door (Tailscale listens on 41641 by default); and doors you
-  opened. Errors and pings are rate-limited.
+  tunnel's UDP door (Tailscale listens on 41641 by default); the UDP door of
+  every WireGuard tunnel NetworkManager runs (its profile's
+  `wireguard.listen-port`, read with `nmcli`); and doors you opened. Errors
+  and pings are rate-limited. Everything else from the uplink, IPv4 and IPv6
+  alike, is turned away: one `inet` table, so the two families cannot
+  drift apart, and nothing new is forwarded from the uplink (RFC 6092).
 - **Shields.** `ct state invalid drop`; a SYN-flood limit on new TCP
   connections from the uplink (firewall4's 25 per second, burst 50).
 - **Door forwarding.** Forwarded doors are DNAT rules in another table
@@ -149,7 +153,10 @@ start puts here the connections the default routes leave by.
 
 Private roads from far away, such as `tailscale0`. Devices on them may reach
 the router, like home devices (A25: the Tailscale path is already encrypted
-and authenticated). Expert: zone tunnel (VPN).
+and authenticated). Every WireGuard interface (`wg*`, such as the Tunnel
+page's `wg0`) is in this zone too, whatever the list says (one
+`iifname "wg*"` rule), and may not be listed in another zone. Expert: zone
+tunnel (VPN).
 
 ### Guest connections
 

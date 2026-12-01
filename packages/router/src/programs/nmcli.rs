@@ -80,6 +80,14 @@ pub const METRIC_FIELDS: &str = "connection.id,connection.interface-name,ipv4.ro
 
 pub const READ_METRIC: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", METRIC_FIELDS, "connection", "show", "*"] };
 
+/// A WireGuard profile's interface and the UDP port it listens on (`0`:
+/// the kernel picks one). Asked only of profiles whose type is
+/// `wireguard`; it never shows the private key (that needs
+/// `--show-secrets`, which no way asks).
+pub const WIREGUARD_FIELDS: &str = "connection.id,connection.interface-name,wireguard.listen-port";
+
+pub const READ_WIREGUARD: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", WIREGUARD_FIELDS, "connection", "show", "*"] };
+
 pub const READ_LIST: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", LIST_FIELDS, "connection", "show"] };
 pub const READ_DEVICE_LIST: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", DEVICE_LIST_FIELDS, "device"] };
 pub const READ_DEVICE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", DEVICE_FIELDS, "device", "show", "*"] };

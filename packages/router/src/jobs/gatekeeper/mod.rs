@@ -21,8 +21,15 @@
 //!
 //! From the uplink the router still lets in: replies, the error messages
 //! IPv4 and IPv6 need (RFC 4890 for ICMPv6, with neighbour discovery,
-//! RFC 4861), its own DHCP and DHCPv6 replies, and the tunnel's own UDP
-//! door (Tailscale, 41641). The **admin doors** (SSH on 22, and whatever
+//! RFC 4861), its own DHCP and DHCPv6 replies, the tunnel's own UDP door
+//! (Tailscale, 41641), and the UDP door of every WireGuard tunnel
+//! NetworkManager runs (read from its profiles, `wireguard.listen-port`).
+//!
+//! **WireGuard tunnels** (`wg*`) are always in the tunnel zone: the tunnel
+//! job makes `wg0` through NetworkManager, and the gatekeeper meets it on
+//! the machine (architecture A23), by the interface's name and its
+//! profile, never by the tunnel job's settings. Putting a `wg*` name in
+//! another zone is a problem. The **admin doors** (SSH on 22, and whatever
 //! doors sshd and wickd listen on) never open to the uplink: that closes the
 //! board's real exposure, where sshd answers on every address, the hotel's
 //! side included (`docs/standard.md` A-01, architecture O12).
@@ -219,7 +226,8 @@ impl Zone {
 
 /// The zone a connection is in, under these settings.
 pub fn zone_of(s: &Settings, interface: &str) -> Option<Zone> {
-    Zone::ALL.into_iter().find(|zone| zone.members(s).iter().any(|n| n.as_str() == interface))
+    let listed = Zone::ALL.into_iter().find(|zone| zone.members(s).iter().any(|n| n.as_str() == interface));
+    listed.or_else(|| is_wireguard(interface).then_some(Zone::Tunnel))
 }
 
 /// Would the router take a new TCP knock on `port` arriving through a
@@ -237,6 +245,27 @@ pub fn router_takes(s: &Settings, zone: Option<Zone>, port: u16, admin_doors: &[
         Some(Zone::Guest) => port == DNS_PORT,
         Some(Zone::Containers) | None => false,
     }
+}
+
+/// WireGuard interfaces: in the tunnel zone whatever the lists say, as an
+/// nftables interface wildcard (`iifname "wg*"`).
+pub const WIREGUARD_NAMES: &str = "wg*";
+
+/// Is this a WireGuard interface by its name (`wg0`, `wg-office`)?
+pub fn is_wireguard(interface: &str) -> bool {
+    interface.starts_with("wg")
+}
+
+/// A WireGuard profile NetworkManager has, as the gatekeeper meets it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WireGuardDoor {
+    /// The profile (`wick-wg0`).
+    pub profile: String,
+    /// Its interface (`wg0`), if the profile names one.
+    pub interface: Option<String>,
+    /// The UDP port it listens on; `None` when the kernel picks one (`0`)
+    /// or it could not be read.
+    pub port: Option<u16>,
 }
 
 /// Name lookups (DNS, RFC 1035): the one TCP door guests may use.
@@ -261,6 +290,8 @@ pub struct Seen {
     pub drift: Option<String>,
     /// The boot file loads wick's tables.
     pub at_boot: bool,
+    /// The WireGuard profiles NetworkManager has (`nmcli`), with their doors.
+    pub wireguard: Vec<WireGuardDoor>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -470,6 +501,12 @@ fn check_zones(s: &Settings, seen: &Seen) -> Vec<Problem> {
                 problems.push(Problem::about(
                     zone.key(),
                     format!("{name} is in both the {} and the {} zone; a connection belongs to one zone.", other.word(), zone.word()),
+                ));
+            }
+            if is_wireguard(name.as_str()) && *zone != Zone::Tunnel {
+                problems.push(Problem::about(
+                    zone.key(),
+                    format!("{name} is a WireGuard tunnel; WireGuard tunnels (wg*) are always in the tunnel zone."),
                 ));
             }
             if let Some(bridge) = seen.bridge_of(name.as_str()) {
@@ -693,7 +730,10 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
         .map(|zone| {
             let (router, onward) = says(*zone);
             let members = zone.members(s);
-            let shown = if members.is_empty() { "(none)".to_string() } else { names_text(members) };
+            let mut shown = if members.is_empty() { "(none)".to_string() } else { names_text(members) };
+            if *zone == Zone::Tunnel {
+                shown = if members.is_empty() { WIREGUARD_NAMES.to_string() } else { format!("{shown} {WIREGUARD_NAMES}") };
+            }
             vec![Node::body(zone.word()), Node::code(shown), Node::body(router), Node::body(onward)]
         })
         .collect();
@@ -737,6 +777,16 @@ fn doors_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let tunnel = s.tuning.get(&TUNNEL_PORT);
     if tunnel > 0 {
         card.push(Node::body(format!("The tunnel's own door: udp {tunnel} (Tailscale talks to other devices directly through it).")));
+    }
+    for door in &seen.wireguard {
+        let interface = door.interface.clone().unwrap_or_else(|| "no interface named".into());
+        card.push(Node::body(match door.port {
+            Some(port) => format!("A WireGuard tunnel's door: udp {port} ({}, {interface}), so other ends can reach it.", door.profile),
+            None => format!(
+                "The WireGuard tunnel {} ({interface}) has no fixed port, so no door is opened for it: set its port on the Tunnel page.",
+                door.profile
+            ),
+        }));
     }
     let admin: Vec<String> = seen.admin_doors.iter().map(u16::to_string).collect();
     card.push(Node::body(format!(

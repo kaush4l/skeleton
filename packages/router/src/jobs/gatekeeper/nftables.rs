@@ -32,11 +32,13 @@
 
 use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
-use super::{first_settings, Gatekeeper, Knock, Seen, Settings, Zone, ICMP_RATE, SYN_BURST, SYN_RATE, TUNNEL_PORT};
+use super::{
+    first_settings, Gatekeeper, Knock, Seen, Settings, WireGuardDoor, Zone, ICMP_RATE, SYN_BURST, SYN_RATE, TUNNEL_PORT, WIREGUARD_NAMES,
+};
 use crate::firewall::{nft_list, nft_names};
 use crate::net::IfName;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
-use crate::programs::{ip, ss};
+use crate::programs::{ip, nmcli, ss};
 
 pub const TABLE: OwnTable = OwnTable {
     name: "wick_gatekeeper",
@@ -56,6 +58,8 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ROUTES_V4,
         ip::READ_ROUTES_V6,
         ss::READ_SOCKETS,
+        nmcli::READ_LIST,
+        nmcli::READ_WIREGUARD,
     ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new rules to a scratch copy that nothing loads"),
@@ -88,9 +92,11 @@ impl Way<Gatekeeper> for Nftables {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
-        looks.extend([ip::addresses(), ip::routes_v4(), ip::routes_v6(), ss::sockets()]);
+        looks.extend([ip::addresses(), ip::routes_v4(), ip::routes_v6(), ss::sockets(), nmcli::list()]);
+        // Round two: each WireGuard profile's port, once the list names them.
+        looks.extend(seen.wireguard.iter().map(|w| nmcli::show(nmcli::WIREGUARD_FIELDS, &w.profile)));
         looks
     }
 
@@ -129,6 +135,7 @@ impl Way<Gatekeeper> for Nftables {
             }
             _ => seen.admin_doors = ss::admin_doors(&[]),
         }
+        seen.wireguard = wireguard_doors(answers);
         (seen, facts)
     }
 
@@ -149,20 +156,49 @@ impl Way<Gatekeeper> for Nftables {
             let notice = "Only the other programs' tables guard the router now: its own doors (SSH among them) answer the uplink again.";
             return nft::plan_unload(&TABLE, facts, "Remove the gatekeeper's table and its file", notice);
         }
-        let text = nft::table_text(&TABLE, "Gatekeeper", &body(new, &seen.admin_doors));
+        let text = nft::table_text(&TABLE, "Gatekeeper", &body(new, &seen.admin_doors, &seen.wireguard));
         let notice = "New knocks are judged by the new rules at once; conversations already going on keep going. If this shuts you out, do nothing: without Keep, the old rules come back by themselves after the keep window.";
         nft::plan_load(&TABLE, facts, &text, "Load the gatekeeper's rules (one step, IPv4 and IPv6 together)", notice)
     }
 }
 
-/// The inside of `table inet wick_gatekeeper`: the input and forward
-/// chains for these settings. `admin_doors` are dropped from the uplink
-/// first, whatever else is open.
-pub fn body(s: &Settings, admin_doors: &[u16]) -> String {
-    format!("{}{}", input(s, admin_doors).text(), forward(s).text())
+/// The WireGuard profiles in NetworkManager's list, with the port each
+/// listens on when its fields could be read (round two).
+fn wireguard_doors(answers: &Answers) -> Vec<WireGuardDoor> {
+    let profiles = answers.text(&nmcli::list()).map(nmcli::parse_list).unwrap_or_default();
+    profiles
+        .into_iter()
+        .filter(|p| p.kind == "wireguard" && crate::net::is_interface_name(&p.name))
+        .map(|p| {
+            let fields = answers.text(&nmcli::show(nmcli::WIREGUARD_FIELDS, &p.name)).map(nmcli::parse_fields).unwrap_or_default();
+            let interface = fields.get("connection.interface-name").filter(|i| crate::net::is_interface_name(i)).cloned();
+            let port = fields.get("wireguard.listen-port").and_then(|v| crate::net::parse_port(v).ok());
+            WireGuardDoor { profile: p.name, interface: interface.or(p.device), port }
+        })
+        .collect()
 }
 
-fn input(s: &Settings, admin_doors: &[u16]) -> NewChain {
+/// The inside of `table inet wick_gatekeeper`: the input and forward
+/// chains for these settings. `admin_doors` are dropped from the uplink
+/// first, whatever else is open; `wireguard` are the WireGuard tunnels on
+/// the machine, whose doors open on the uplink.
+pub fn body(s: &Settings, admin_doors: &[u16], wireguard: &[WireGuardDoor]) -> String {
+    format!("{}{}", input(s, admin_doors, wireguard).text(), forward(s).text())
+}
+
+/// The nftables words that match a zone's connections: its list (`{
+/// "br-wick", "br-lab" }`), and for the tunnel zone also every WireGuard
+/// interface (`"wg*"`, a wildcard, so its own rule).
+fn zone_matches(s: &Settings, zone: Zone) -> Vec<String> {
+    let names = zone.members(s);
+    let mut words: Vec<String> = if names.is_empty() { Vec::new() } else { vec![nft_names(names)] };
+    if zone == Zone::Tunnel {
+        words.push(format!("\"{WIREGUARD_NAMES}\""));
+    }
+    words
+}
+
+fn input(s: &Settings, admin_doors: &[u16], wireguard: &[WireGuardDoor]) -> NewChain {
     let mut c = NewChain::new("input", "type filter hook input priority filter; policy drop");
     c.rule("iifname \"lo\" accept", "the router talking to itself");
     c.rule("ct state invalid drop", "broken packets that belong to no conversation");
@@ -175,11 +211,11 @@ fn input(s: &Settings, admin_doors: &[u16]) -> NewChain {
     if let Some(home) = zone(&s.home) {
         c.rule(&format!("iifname {home} accept"), "home devices may reach the router");
     }
-    if let Some(tunnel) = zone(&s.tunnel) {
+    for tunnel in zone_matches(s, Zone::Tunnel) {
         c.rule(&format!("iifname {tunnel} accept"), "tunnel devices may reach the router");
     }
     if let Some(uplink) = zone(&s.uplink) {
-        uplink_input(&mut c, s, &uplink);
+        uplink_input(&mut c, s, &uplink, wireguard);
     }
     if let Some(guest) = zone(&s.guest) {
         c.rule(&format!("iifname {guest} udp dport {{ 67, 547 }} accept"), "guests may ask for an address (DHCP, DHCPv6)");
@@ -205,7 +241,7 @@ fn input(s: &Settings, admin_doors: &[u16]) -> NewChain {
 
 /// What the uplink may still bring in: the router's own needs, then the
 /// doors the owner opened, then "closed" or silence.
-fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str) {
+fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str, wireguard: &[WireGuardDoor]) {
     let rate = s.tuning.get(&ICMP_RATE);
     c.rule(
         &format!(
@@ -249,6 +285,11 @@ fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str) {
     if tunnel_port > 0 {
         c.rule(&format!("iifname {uplink} udp dport {tunnel_port} accept"), "the tunnel's own door (Tailscale)");
     }
+    for door in wireguard {
+        if let Some(port) = door.port {
+            c.rule(&format!("iifname {uplink} udp dport {port} accept"), &format!("a WireGuard tunnel's door ({})", door.profile));
+        }
+    }
     for door in &s.open_doors {
         c.rule(&format!("iifname {uplink} {} accept", door.protocol.nft_dport(door.ports)), &format!("a door you opened: {}", door.line()));
     }
@@ -267,9 +308,10 @@ fn forward(s: &Settings) -> NewChain {
     c.rule("ct state { established, related } accept", "replies to conversations already allowed");
     c.rule("ct status dnat accept", "knocks that door forwarding sent to a home device");
     let mut pass = |from: Zone, to: Zone, why: &str| {
-        let (a, b) = (from.members(s), to.members(s));
-        if !a.is_empty() && !b.is_empty() {
-            c.rule(&format!("iifname {} oifname {} accept", nft_names(a), nft_names(b)), why);
+        for a in zone_matches(s, from) {
+            for b in zone_matches(s, to) {
+                c.rule(&format!("iifname {a} oifname {b} accept"), why);
+            }
         }
     };
     pass(Zone::Home, Zone::Uplink, "home devices may use the internet");
@@ -372,6 +414,58 @@ mod tests {
         assert!(admin < doors, "admin doors are closed before any door opens");
         assert!(!text.contains("iifname \"wlx020000000a90\" oifname"), "nothing new passes from the uplink");
         assert!(nft::comments_in(&text).len() == text.matches(" comment \"").count(), "every rule says why");
+    }
+
+    /// Inbound IPv6 from the uplink is denied like IPv4 (RFC 6092): one
+    /// `inet` table, policy drop in both chains, nothing new forwarded from
+    /// the uplink, and the uplink's input ends in "closed" for both
+    /// families; only replies, ICMPv6 errors and neighbour discovery, and
+    /// DHCPv6 replies from link-local addresses come in.
+    #[test]
+    fn inbound_ipv6_from_the_uplink_is_denied_like_ipv4() {
+        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        assert!(text.contains("table inet wick_gatekeeper {"), "one table for both families");
+        assert_eq!(text.matches("policy drop;").count(), 2, "input and forward both drop what no rule takes");
+        let uplink_rules: Vec<&str> = text.lines().filter(|l| l.contains("iifname \"wlx020000000a90\"")).collect();
+        assert!(uplink_rules.iter().all(|l| !l.contains(" oifname ")), "nothing new is forwarded from the uplink");
+        let v6: Vec<&&str> = uplink_rules.iter().filter(|l| l.contains("icmpv6") || l.contains("ip6 ")).collect();
+        assert!(v6.iter().all(|l| l.contains("icmpv6 type") || l.contains("udp sport 547 udp dport 546")), "{v6:?}");
+        assert!(uplink_rules.last().is_some_and(|l| l.contains("reject with icmpx")), "icmpx: the same answer for IPv4 and IPv6");
+    }
+
+    /// The tunnel job's WireGuard profile, as NetworkManager lists it
+    /// (synthetic: the board has no WireGuard profile yet).
+    fn with_wireguard(way: &WayAbout, look: &Look) -> Answer {
+        let list = format!("{}wick-wg0:6f1c9b2e-0000-4000-8000-000000000001:wireguard:wg0:yes:/etc/NetworkManager/system-connections/wick-wg0.nmconnection\n", crate::programs::fixture("nmcli-connections-files.txt"));
+        match look {
+            _ if look == &nmcli::list() => Answer::Text(list),
+            _ if look == &nmcli::show(nmcli::WIREGUARD_FIELDS, "wick-wg0") => {
+                Answer::Text("connection.id:wick-wg0\nconnection.interface-name:wg0\nwireguard.listen-port:51820\n".into())
+            }
+            _ => Simulated::new().look(way, look),
+        }
+    }
+
+    #[test]
+    fn a_wireguard_tunnel_is_in_the_tunnel_zone_and_its_door_opens_on_the_uplink() {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut with_wireguard);
+        concept.look(&mut with_wireguard);
+        let text = file_of(&propose(&concept, &[("on", "on")]));
+        assert!(text.contains("iifname \"wg*\" accept comment \"tunnel devices may reach the router\""), "{text}");
+        assert!(text.contains("iifname \"wlx020000000a90\" udp dport 51820 accept comment \"a WireGuard tunnel's door (wick-wg0)\""));
+        assert!(text.contains("iifname \"wg*\" oifname \"br-wick\" accept"), "tunnel devices reach home, as tailscale0's do");
+        let admin = text.find("tcp dport { 22, 8088 } drop").unwrap_or(usize::MAX);
+        assert!(admin < text.find("udp dport 51820").unwrap_or(0), "admin doors are closed first");
+        assert!(concept.page().labels().join("\n").contains("A WireGuard tunnel's door: udp 51820 (wick-wg0, wg0)"));
+    }
+
+    #[test]
+    fn a_wireguard_interface_in_another_zone_is_a_problem() {
+        let proposal = propose(&adopted(), &[("on", "on"), ("home", "br-wick wg0")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("wg0 is a WireGuard tunnel")), "{:?}", proposal.problems());
     }
 
     #[test]
