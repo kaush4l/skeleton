@@ -1097,7 +1097,10 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
         None => Err(Refusal::Plain(StatusCode::INTERNAL_SERVER_ERROR, "wickd is not set up.")),
     };
     let verdict = match (verdict, req.app_data::<web::Data<Wick>>().map(|w| w.guard.body_limits())) {
-        (Ok(visitor), Some((time, most))) => whole_body_in_time(&mut req, time, most).await.map(|()| visitor),
+        (Ok(visitor), Some((time, most))) => {
+            let most = body_most_for(&visitor, req.method(), req.path(), most);
+            whole_body_in_time(&mut req, time, most).await.map(|()| visitor)
+        }
         (verdict, _) => verdict,
     };
     match verdict {
@@ -1113,6 +1116,28 @@ pub async fn gate(mut req: ServiceRequest, next: Next<impl MessageBody>) -> Resu
             harden(response.headers_mut());
             Ok(response.map_into_right_body())
         }
+    }
+}
+
+/// Room for the form around an imported settings file: the multipart
+/// boundaries, headers, the CSRF token and an empty text box.
+const IMPORT_FORM_ROOM: usize = 64 * 1024;
+
+/// The most a DD-WRT import posted by the owner may be (K-27): the
+/// importer's own limit on the settings ([`LARGEST_INPUT`], 1 MiB), with
+/// room for the form around them. A full `nvram show` or `nvrambak.bin`
+/// can pass `request_limit_kib` (64 KiB by default).
+///
+/// [`LARGEST_INPUT`]: wick_router::dropin::nvram::LARGEST_INPUT
+pub const IMPORT_MOST: usize = wick_router::dropin::nvram::LARGEST_INPUT + IMPORT_FORM_ROOM;
+
+/// How large this request's body may be: `most` (`request_limit_kib`),
+/// except a logged-in owner's DD-WRT import, which may be [`IMPORT_MOST`].
+/// Only after the guard knows who asks, so a stranger never gets more.
+fn body_most_for(visitor: &Visitor, method: &Method, path: &str, most: usize) -> usize {
+    match visitor {
+        Visitor::Owner { .. } if method == Method::POST && path == crate::dropin::PATH => most.max(IMPORT_MOST),
+        _ => most,
     }
 }
 
@@ -1359,6 +1384,20 @@ mod tests {
             assert_eq!(location(elsewhere).as_deref(), Some("/login"), "{elsewhere}");
         }
         assert!(!own_page(&format!("/{}", "a".repeat(200))), "a long path is not carried");
+    }
+
+    /// K-27: a full DD-WRT settings file can pass the 64 KiB request
+    /// limit; the owner's import gets the importer's own limit, nobody else.
+    #[test]
+    fn only_the_owners_import_may_be_larger_than_the_request_limit() {
+        let owner = Visitor::Owner { session: "s".into(), csrf: "c".into() };
+        let agent = Visitor::Agent { token: "t".into(), scope: Scope::Apply };
+        let most = 64 * 1024;
+        assert_eq!(body_most_for(&owner, &Method::POST, crate::dropin::PATH, most), IMPORT_MOST);
+        assert!(IMPORT_MOST > 1024 * 1024, "a 1 MiB nvram with its form");
+        assert_eq!(body_most_for(&Visitor::Public, &Method::POST, crate::dropin::PATH, most), most, "not before a login");
+        assert_eq!(body_most_for(&agent, &Method::POST, crate::dropin::PATH, most), most);
+        assert_eq!(body_most_for(&owner, &Method::POST, "/c/system", most), most);
     }
 
     #[test]

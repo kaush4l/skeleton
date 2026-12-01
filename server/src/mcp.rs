@@ -317,7 +317,7 @@ fn every_tool() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "maxLength": LONGEST_IMPORT, "description": "What nvram show printed: one name=value per line." }
+                    "text": { "type": "string", "maxLength": LONGEST_IMPORT, "description": "What nvram show printed: one name=value per line. The whole request must fit in the router's request_limit_kib (64 KiB unless the owner raised it); a larger file is for the owner's import page." }
                 },
                 "required": ["text"],
                 "additionalProperties": false
