@@ -43,7 +43,10 @@ page offers. `0.0.0.0` rather than
   `!` comments are ignored. Every name must be a whole DNS name (letters,
   digits and `-` in labels joined by dots; at least two labels). Anything
   else (`localhost`, `*.example.com`, a web address, adblock rules) is
-  refused and counted, never guessed at.
+  refused and counted, never guessed at. A hosts list's own header, which
+  maps the machine's names to loopback and group addresses
+  (`127.0.0.1 localhost.localdomain`, `ff02::1 ip6-allnodes`), is refused
+  too: those names are not on the list.
 - **The address column of a hosts list is ignored.** A list could map
   `bank.example` to a stranger's address; this page only ever answers
   `0.0.0.0` and `::`.

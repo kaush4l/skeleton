@@ -680,9 +680,18 @@ pub fn read_list(text: &str) -> Fetched {
         // line: there are tens of thousands).
         let mut words = line.split_whitespace();
         let (Some(first), second) = (words.next(), words.next()) else { continue };
-        let address = second.is_some() && first.parse::<std::net::IpAddr>().is_ok();
+        let parsed = second.and(first.parse::<std::net::IpAddr>().ok());
+        let address = parsed.is_some();
         if second.is_some() && !address {
             refused += 1;
+            continue;
+        }
+        // A hosts list's own header maps the machine's names to loopback
+        // and group addresses (hosts(5): `127.0.0.1 localhost.localdomain`):
+        // those names are not on the list (round-4 NET-9), so they are
+        // refused and counted like every other line that is not a name.
+        if parsed.is_some_and(header_address) {
+            refused += std::iter::once(second).flatten().chain(words).count();
             continue;
         }
         // A hosts line's names follow its address; a plain line is its name.
@@ -709,6 +718,17 @@ pub fn read_list(text: &str) -> Fetched {
         joined.push_str(name);
     }
     Fetched { count: names.len(), names: joined, refused, bytes: text.len() }
+}
+
+/// Is this a hosts file header's address rather than a list entry's?
+/// Loopback (`127.0.0.1`, `::1`), broadcast and group addresses: a list
+/// sends its names to `0.0.0.0` (or any other address, which this job
+/// ignores), never to those.
+fn header_address(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_broadcast() || v4.is_multicast(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_multicast(),
+    }
 }
 
 /// Is this word a name exactly as [`DomainName`] would write it, with at
@@ -1005,6 +1025,16 @@ mod tests {
         let fetched = read_list(text);
         assert_eq!(fetched.names, "ad-assets.futurecdn.net\nads.example.com\nbank.example.com");
         assert_eq!(fetched.refused, 5, "localhost twice, broadcasthost, the scoped address line and 0.0.0.0 as a name");
+    }
+
+    /// Round-4 NET-9: StevenBlack's usual header (synthetic, in its shape)
+    /// gives no name to block: `localhost.localdomain` keeps answering.
+    #[test]
+    fn a_hosts_lists_own_header_blocks_nothing() {
+        let header = "127.0.0.1 localhost\n127.0.0.1 localhost.localdomain\n127.0.0.1 local\n255.255.255.255 broadcasthost\n::1 localhost\n::1 ip6-localhost\n::1 ip6-loopback\nfe80::1%lo0 localhost\nff00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\nff02::3 ip6-allhosts\n0.0.0.0 0.0.0.0\n";
+        let fetched = read_list(header);
+        assert_eq!((fetched.count, fetched.names.as_str()), (0, ""), "refused: {}", fetched.refused);
+        assert_eq!(read_list("127.0.0.2 ads.example.com\n0.0.0.0 ads.example.net\n").names, "ads.example.net");
     }
 
     #[test]
