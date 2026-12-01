@@ -291,14 +291,8 @@ impl Way<LoadBalancing> for RouteMetric {
                 _ => {}
             }
         }
-        let shared = defaults.iter().find(|r| r.protocol.as_deref() == Some("static") && !r.nexthops.is_empty());
-        facts.shared = shared.and_then(|r| {
-            let hop = |h: &ip::Nexthop| Some(Hop { interface: h.dev.clone()?, gateway: h.gateway.clone()?, weight: h.weight.unwrap_or(1) });
-            Some(SharedRoad { cost: r.metric.unwrap_or(0), hops: r.nexthops.iter().map(hop).collect::<Option<Vec<_>>>()? })
-        });
+        (facts.shared, seen.links_down) = read_shared_road(&defaults);
         seen.shared = facts.shared.clone();
-        seen.links_down =
-            shared.map(|r| r.nexthops.iter().filter(|h| h.link_down()).filter_map(|h| h.dev.clone()).collect()).unwrap_or_default();
         read_kernel_settings(&mut seen, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
         for uplink in &seen.uplinks {
@@ -505,6 +499,19 @@ fn upstream_of(checks: &[BoundCheck], interface: &str) -> Option<super::Upstream
         checks: bound.iter().map(|c| c.name.clone()).collect(),
         verdicts: bound.iter().map(|c| c.verdict).collect(),
     })
+}
+
+/// The shared road this page made, if it is among the default roads (the
+/// owner's `proto static` multipath one), and the connections of its next
+/// routers the kernel flags `linkdown` (K-88).
+fn read_shared_road(defaults: &[&ip::Route]) -> (Option<SharedRoad>, Vec<String>) {
+    let Some(road) = defaults.iter().find(|r| r.protocol.as_deref() == Some("static") && !r.nexthops.is_empty()) else {
+        return (None, Vec::new());
+    };
+    let hop = |h: &ip::Nexthop| Some(Hop { interface: h.dev.clone()?, gateway: h.gateway.clone()?, weight: h.weight.unwrap_or(1) });
+    let hops = road.nexthops.iter().map(hop).collect::<Option<Vec<_>>>();
+    let down = road.nexthops.iter().filter(|h| h.link_down()).filter_map(|h| h.dev.clone()).collect();
+    (hops.map(|hops| SharedRoad { cost: road.metric.unwrap_or(0), hops }), down)
 }
 
 /// The two kernel settings sharing changes, as read: the multipath hash and
