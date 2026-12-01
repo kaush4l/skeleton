@@ -2181,7 +2181,7 @@ mod tests {
         );
         assert!(!out.contains("<details class=\"display\">"));
         assert!(rules_for("form.prefs::backdrop").contains("var(--scrim"));
-        let sheet = rules_for("form.prefs:popover-open").replace(' ', "");
+        let sheet = rules_for("form.prefs[popover]").replace(' ', "");
         for part in [
             "position:fixed",
             "inset:auto8pxcalc(8px+env(safe-area-inset-bottom))",
@@ -2191,11 +2191,36 @@ mod tests {
         ] {
             assert!(sheet.contains(part), "{part} in {sheet}");
         }
-        let handle = rules_for("form.prefs:popover-open::after").replace(' ', "");
+        let handle = rules_for("form.prefs[popover]::after").replace(' ', "");
         assert!(handle.contains("width:36px") && handle.contains("height:5px"), "{handle}");
         assert!(colour_tokens(&theme::LIGHT).contains("--scrim:0.32;") && colour_tokens(&theme::DARK).contains("--scrim:0.5;"));
         assert!(rules_for(":root").replace(' ', "").contains("--sheet-fill:rgb(var(--surface-rgb)/var(--sheet-alpha))"));
-        assert!(rules_for("nav.menu.simple:popover-open").contains("var(--sheet-fill)"), "the menu's sheet is the same sheet");
+        assert!(rules_for("nav.menu.simple[popover]").contains("var(--sheet-fill)"), "the menu's sheet is the same sheet");
+    }
+
+    /// UX-13: a sheet leaves by the way it came (150 ms, kept in the top
+    /// layer until it is gone); on a phone it rises from below with the
+    /// bouncy spring; a select's list drops below its button when it fits
+    /// and grows from its centre.
+    #[test]
+    fn sheets_come_and_go_by_the_same_path() {
+        for sheet in ["form.prefs[popover]", "nav.menu.simple[popover]"] {
+            let rules = rules_for(sheet);
+            for part in ["display var(--exit-ms) allow-discrete", "overlay var(--exit-ms) allow-discrete", "opacity: 0"] {
+                assert!(rules.contains(part), "{sheet} has {part}: {rules}");
+            }
+            assert!(rules.contains("translate: 0 24px"), "{sheet} leaves downwards on a phone: {rules}");
+        }
+        for open in ["form.prefs:popover-open", "nav.menu.simple:popover-open"] {
+            assert!(
+                rules_for(open).contains("translate var(--spring-bounce-ms) var(--spring-bounce)"),
+                "{open} rises with the bouncy spring"
+            );
+        }
+        let list = rules_for("::picker(select)");
+        for part in ["position-try-order: normal", "transform-origin: center", "scale: .98"] {
+            assert!(list.contains(part), "{part}: {list}");
+        }
     }
 
     /// UX-5: the bar floats with the same gap all round, its ends on the

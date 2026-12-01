@@ -342,47 +342,67 @@ header.top::before { background: var(--bar-rim) }
   .display-tab { width: var(--btn-height); padding: 0 }
   .display-tab > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
-form.prefs:popover-open {
-  position: fixed;
-  inset: 64px 16px auto auto;
-  margin: 0;
-  width: min(320px, calc(100vw - 32px));
-  height: auto;
-  overflow: visible;
-  display: grid;
-  gap: 14px;
-  padding: 16px;
-  color: var(--text);
-  border: 1px solid var(--bar-edge);
-  border-radius: var(--radius-card);
-  corner-shape: var(--corner);
-  background: var(--bar-sheen), var(--sheet-fill);
-  -webkit-backdrop-filter: var(--bar-filter);
-  backdrop-filter: var(--bar-filter);
-  box-shadow: var(--float-shadow);
-  transform-origin: top right;
-  transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-ms) var(--spring), translate var(--spring-ms) var(--spring);
-}
-@supports (anchor-name: --a) {
-  form.prefs:popover-open { position-anchor: --layout-theme; inset: auto; top: anchor(bottom); right: anchor(right); margin-top: 10px }
-}
-@starting-style {
-  form.prefs:popover-open { opacity: 0; scale: .96; translate: 0 -6px }
+/* The sheet. Its look stays while it leaves (150 ms, kept in the top layer
+   until it is gone), so it goes the way it came. Without popovers the
+   form is drawn in the bar. */
+@supports selector(:popover-open) {
+  form.prefs[popover] {
+    position: fixed;
+    inset: 64px 16px auto auto;
+    margin: 0;
+    width: min(320px, calc(100vw - 32px));
+    height: auto;
+    overflow: visible;
+    gap: 14px;
+    padding: 16px;
+    color: var(--text);
+    border: 1px solid var(--bar-edge);
+    border-radius: var(--radius-card);
+    corner-shape: var(--corner);
+    background: var(--bar-sheen), var(--sheet-fill);
+    -webkit-backdrop-filter: var(--bar-filter);
+    backdrop-filter: var(--bar-filter);
+    box-shadow: var(--float-shadow);
+    transform-origin: top right;
+    opacity: 0;
+    scale: .96;
+    transition: opacity var(--exit-ms) var(--ease-out), scale var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
+  }
+  form.prefs:popover-open {
+    display: grid;
+    opacity: 1;
+    scale: 1;
+    transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-ms) var(--spring), translate var(--spring-ms) var(--spring);
+  }
+  @starting-style {
+    form.prefs:popover-open { opacity: 0; scale: .96; translate: 0 -6px }
+  }
+  @supports (anchor-name: --a) {
+    form.prefs[popover] { position-anchor: --layout-theme; inset: auto; top: anchor(bottom); right: anchor(right); margin-top: 10px }
+  }
+  /* On a phone it rises over the tab bar with a little bounce, and drops
+     back down when it goes. */
+  @media (max-width: 719px) {
+    form.prefs[popover] {
+      inset: auto 8px calc(8px + env(safe-area-inset-bottom));
+      margin: 0 auto;
+      width: auto;
+      max-width: 560px;
+      padding: 26px 16px 16px;
+      border-radius: var(--radius-sheet);
+      transform-origin: bottom center;
+      scale: 1;
+      translate: 0 24px;
+    }
+    form.prefs:popover-open { translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce) }
+    @starting-style {
+      form.prefs:popover-open { opacity: 0; scale: 1; translate: 0 24px }
+    }
+    /* A handle at its top says it is a sheet. */
+    form.prefs[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
+  }
 }
 form.prefs::backdrop, nav.menu.simple::backdrop { background: rgb(0 0 0 / var(--scrim, .32)) }
-@media (max-width: 719px) {
-  form.prefs:popover-open {
-    inset: auto 8px calc(8px + env(safe-area-inset-bottom));
-    margin: 0 auto;
-    width: auto;
-    max-width: 560px;
-    padding: 26px 16px 16px;
-    border-radius: var(--radius-sheet);
-    transform-origin: bottom center;
-  }
-  /* A handle at its top says it is a sheet. */
-  form.prefs:popover-open::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
-}
 form.prefs::before { background: var(--bar-rim) }
 form.prefs label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
 form.prefs select { font-weight: 400; color: var(--text) }
@@ -657,28 +677,40 @@ nav.simple li.current > a::before, nav.simple li.current + li > a::before { disp
 nav.simple li.current > a { background: var(--lens); box-shadow: var(--lens-shadow); color: var(--current); font-weight: 600; view-transition-name: wick-side }
 nav.simple ul.after { border-top: 0; margin: 0; padding: 0 }
 nav.simple ul.after:empty { display: none }
-/* The sheet: over the page from the bottom edge, dimming what it covers. */
-nav.menu.simple:popover-open {
-  position: fixed;
-  inset: auto 8px calc(8px + env(safe-area-inset-bottom));
-  margin: 0 auto;
-  width: auto;
-  max-width: 560px;
-  height: auto;
-  max-height: min(78vh, 680px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 22px 10px 10px;
-  border: 1px solid var(--bar-edge);
-  border-radius: var(--radius-bar);
-  corner-shape: var(--corner);
-  background: var(--bar-sheen), var(--sheet-fill);
-  -webkit-backdrop-filter: var(--bar-filter);
-  backdrop-filter: var(--bar-filter);
-  box-shadow: var(--float-shadow);
+/* The sheet: over the page from the bottom edge, dimming what it covers,
+   rising with a little bounce and dropping back down when it goes. */
+@supports selector(:popover-open) {
+  @media (max-width: 1023px) {
+    nav.menu.simple[popover] {
+      position: fixed;
+      inset: auto 8px calc(8px + env(safe-area-inset-bottom));
+      margin: 0 auto;
+      width: auto;
+      max-width: 560px;
+      height: auto;
+      max-height: min(78vh, 680px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 22px 10px 10px;
+      border: 1px solid var(--bar-edge);
+      border-radius: var(--radius-sheet);
+      corner-shape: var(--corner);
+      background: var(--bar-sheen), var(--sheet-fill);
+      -webkit-backdrop-filter: var(--bar-filter);
+      backdrop-filter: var(--bar-filter);
+      box-shadow: var(--float-shadow);
+      opacity: 0;
+      translate: 0 24px;
+      transition: opacity var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
+    }
+    nav.menu.simple:popover-open { opacity: 1; translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce) }
+    @starting-style {
+      nav.menu.simple:popover-open { opacity: 0; translate: 0 24px }
+    }
+    /* A handle at its top says it is a sheet. */
+    nav.menu.simple[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
+  }
 }
-/* A handle at its top says it is a sheet. */
-nav.menu.simple:popover-open::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px; background: rgb(var(--text-rgb) / .2) }
 
 /* A disclosure's chevron, turning as it opens. */
 nav.sidebar summary::after, nav.simple summary::after, details.advanced > summary::before, details.lines > summary::before, details.fold > summary::before {
@@ -1539,7 +1571,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 /* Corners: continuous where the browser can draw them (a squircle's
    corner looks smaller, so it gets a larger radius). */
 @supports (corner-shape: squircle) {
-  :root { --radius-card: 30px; --radius-bar: 34px; --radius-control: 15px }
+  :root { --radius-card: 30px; --radius-bar: 34px; --radius-sheet: 38px; --radius-control: 15px }
   .card, nav.menu.simple, nav.menu.sidebar, form.prefs, pre { corner-shape: var(--corner) }
 }
 
@@ -1569,13 +1601,15 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     backdrop-filter: var(--bar-filter);
     box-shadow: var(--float-shadow);
     max-block-size: min(62vh, 440px);
+    /* Below its button whenever it fits there; its motion has no side. */
+    position-try-order: normal;
     opacity: 0;
-    scale: .97;
-    transform-origin: top center;
+    scale: .98;
+    transform-origin: center;
     transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-ms) var(--spring), display var(--hover-ms) allow-discrete, overlay var(--hover-ms) allow-discrete;
   }
   select:open::picker(select) { opacity: 1; scale: 1 }
-  @starting-style { select:open::picker(select) { opacity: 0; scale: .97 } }
+  @starting-style { select:open::picker(select) { opacity: 0; scale: .98 } }
   select option {
     min-height: 38px;
     padding: 6px 12px;
