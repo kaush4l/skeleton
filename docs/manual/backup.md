@@ -214,8 +214,17 @@ One action per plan:
   pages answer), the journal, the kept backups, the usage history, the TLS
   certificate, this job's own settings, and Ubuntu with its programs. A
   backup must not be open and nothing may be waiting, since it uses the
-  same waiting room. To give the router away, also stop wickd and remove
-  `/etc/wick` and `/var/lib/wick` by hand.
+  same waiting room. To erase those too (to give the router away), stop
+  wickd and run `sudo wickd reset` on the router (round-3 judging WB3-12):
+  it asks you to type `erase`, then removes `wickd.json` (the admin
+  password's hash, the agents' tokens), every job's settings, the kept
+  firewall tables, settings waiting from a restore, the journal and its
+  key, the backups, the usage history and the TLS key, by name only, so a
+  folder named by mistake loses nothing that is not wick's. It says what
+  it cannot erase: Ubuntu, NetworkManager's profiles (Wi-Fi passwords,
+  WireGuard keys), dnsmasq's leases, hostapd's files, and the root
+  helper's own journal. The next start is a first start; at the next boot
+  only wick's first guard runs.
 
 Expert note: backup action (not stored).
 

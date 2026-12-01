@@ -167,6 +167,12 @@ wick-first-guard`). Another firewall guards the router instead? Say so with
 taken down whenever the gatekeeper has no kept rules (it still goes up first, so a
 `wickd.json` wick cannot read keeps it up).
 
+To give the router away or start over, `sudo systemctl stop wickd` and `sudo wickd
+reset`: after you type `erase`, it removes wick's own stores (`wickd.json` with the
+password and tokens, every job's settings, the kept tables, the journal and its key,
+the backups, the usage history, the TLS key) and says what it cannot erase; the next
+start is a first start (`server/src/reset.rs`).
+
 **The units are a starting point, not yet tried on the board.** The helper's
 `ReadWritePaths=` is worked out from the ways' declarations, and a test keeps the
 unit equal to them. Run `wickd password` and `wickd token` as `wick` (as above): a

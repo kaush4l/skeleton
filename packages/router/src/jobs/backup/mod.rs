@@ -1217,7 +1217,7 @@ fn reset_card(seen: &Seen) -> Node<Action> {
             format!("Jobs whose settings differ from their defaults: {}.", differing.join(", "))
         }),
         Node::muted(
-            "What stays: wickd.json (the admin password, the agents' tokens, where the pages answer), the journal, the backups kept here, the usage history, the TLS certificate, this page's own settings, and Ubuntu with its programs. To give the router away, also stop wickd and remove /etc/wick and /var/lib/wick by hand.",
+            "What stays: wickd.json (the admin password, the agents' tokens, where the pages answer), the journal, the backups kept here, the usage history, the TLS certificate, this page's own settings, and Ubuntu with its programs. To erase those too (to give the router away), stop wickd and run sudo wickd reset on the router: it asks you to type \"erase\", removes all of them, and the next start is a first start.",
         ),
     ])
 }
