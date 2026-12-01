@@ -197,6 +197,11 @@ impl Machine for Linux {
             Thing::File(path) => Path::new(path).exists(),
         }
     }
+
+    fn is_private(&self, asking: &WayAbout, path: &str) -> Option<bool> {
+        admit_look(asking, &Look::file(path)).ok()?;
+        fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o077 == 0)
+    }
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -332,6 +337,20 @@ mod tests {
         let mode = fs::metadata(&path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         assert_eq!(mode, 0o600);
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn it_tells_an_owner_only_file_from_one_everyone_may_read() {
+        const PRIVATE: WayAbout = WayAbout { reads: &[Allow::File { path: "/tmp/wick-linux-private-test/*" }], ..TEST };
+        let folder = Path::new("/tmp/wick-linux-private-test");
+        let _ = fs::remove_dir_all(folder);
+        assert!(write_in_place(&folder.join("key"), b"k", 0o600).is_ok() && write_in_place(&folder.join("list"), b"l", 0o644).is_ok());
+        let board = linux(Duration::from_secs(5));
+        assert_eq!(board.is_private(&PRIVATE, "/tmp/wick-linux-private-test/key"), Some(true));
+        assert_eq!(board.is_private(&PRIVATE, "/tmp/wick-linux-private-test/list"), Some(false));
+        assert_eq!(board.is_private(&PRIVATE, "/tmp/wick-linux-private-test/none"), None, "no such file: cannot tell");
+        assert_eq!(board.is_private(&TEST, "/tmp/wick-linux-private-test/key"), None, "not declared: not even its mode is read");
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]

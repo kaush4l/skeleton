@@ -12,7 +12,9 @@
 //! 3. Run each step's commands in order. Before a command overwrites or
 //!    removes a file, read the old content and keep it, so undo can put it
 //!    back. If the old content cannot be read, the file is not touched and
-//!    the step fails.
+//!    the step fails. A copy of a file that was owner-only (or whose new
+//!    content holds a secret, or that is being removed when the machine
+//!    cannot tell its mode) goes back owner-only.
 //! 4. If any command fails, undo at once: the failing step, then every step
 //!    before it, newest first. The caller gets a [`Failure`] saying what
 //!    broke and whether everything went back.
@@ -86,8 +88,8 @@ struct SavedFile {
     path: String,
     /// The old content; `None` when there was no file.
     old: Option<String>,
-    /// The new content held a secret, so the old one probably did too: put it
-    /// back owner-only, and never show it.
+    /// The file was owner-only, or the new content held a secret (so the
+    /// old one probably did too): put it back owner-only, and never show it.
     secret: bool,
 }
 
@@ -231,7 +233,7 @@ impl Pending {
 /// the rules.
 pub fn apply(
     machine: &dyn Machine,
-    journal: &mut Journal,
+    journal: &Journal,
     pending: &Pending,
     plan_id: &str,
     about: &WayAbout,
@@ -265,7 +267,7 @@ pub fn apply(
 
 /// Undo an applied plan, newest step first. `why` goes in the journal.
 /// The pending record is cleared afterwards.
-pub fn undo(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, applied: Applied, why: &str) -> UndoReport {
+pub fn undo(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied: Applied, why: &str) -> UndoReport {
     let mut report = UndoReport::default();
     let _ = journal.note(&applied.plan, &format!("undo, because {why}"));
     for done in applied.done.iter().rev() {
@@ -294,7 +296,7 @@ pub fn undo(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, app
 /// never left to be overwritten, and journaled.
 pub fn recover(
     machine: &dyn Machine,
-    journal: &mut Journal,
+    journal: &Journal,
     pending: &Pending,
     find_way: &dyn Fn(&str, &str) -> Option<WayAbout>,
     why: &str,
@@ -328,7 +330,7 @@ pub fn recover(
     }
 }
 
-fn run_step(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, applied: &mut Applied, step: &Step) -> Result<(), String> {
+fn run_step(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied: &mut Applied, step: &Step) -> Result<(), String> {
     for command in &step.commands {
         if let Command::WriteFile { path, .. } | Command::RemoveFile { path } = command {
             let old = match machine.look(&applied.about, &Look::file(path)) {
@@ -336,8 +338,9 @@ fn run_step(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, app
                 Answer::NoSuchFile => None,
                 Answer::Failed(why) => return Err(format!("could not keep a copy of {path}, so it was not changed: {why}")),
             };
+            let secret = keep_private(machine, &applied.about, command, path);
             if let Some(done) = applied.done.last_mut() {
-                done.saved.push(SavedFile { path: path.clone(), old, secret: command.holds_a_secret() });
+                done.saved.push(SavedFile { path: path.clone(), old, secret });
             }
         }
         if let Err(why) = pending.save(applied) {
@@ -356,6 +359,17 @@ fn run_step(machine: &dyn Machine, journal: &mut Journal, pending: &Pending, app
     Ok(())
 }
 
+/// Must the copy of this file go back owner-only (mode 0600) on undo?
+/// Yes when the file is owner-only now, or when the new content holds a
+/// secret (the old one probably did too). When the machine cannot tell the
+/// file's mode, a file about to be removed is treated as private: undo must
+/// never put a removed key back where everyone can read it
+/// (docs/judging WB2-06).
+fn keep_private(machine: &dyn Machine, about: &WayAbout, command: &Command, path: &str) -> bool {
+    let removing = matches!(command, Command::RemoveFile { .. });
+    command.holds_a_secret() || machine.is_private(about, path).unwrap_or(removing)
+}
+
 fn put_back(saved: &SavedFile) -> Command {
     match &saved.old {
         Some(old) if saved.secret => Command::write_file(&saved.path, old.clone()).hiding(old),
@@ -364,7 +378,7 @@ fn put_back(saved: &SavedFile) -> Command {
     }
 }
 
-fn carry_out(machine: &dyn Machine, journal: &mut Journal, applied: &Applied, command: &Command, report: &mut UndoReport) {
+fn carry_out(machine: &dyn Machine, journal: &Journal, applied: &Applied, command: &Command, report: &mut UndoReport) {
     let _ = journal.note(&applied.plan, &format!("undo ran: {}", command.short()));
     if let Err(why) = machine.run(&applied.about, command) {
         let _ = journal.note(&applied.plan, &format!("undo failed: {why}"));
@@ -413,7 +427,7 @@ mod tests {
         board.ran().iter().map(Command::short).collect()
     }
 
-    fn applied(board: &Simulated, journal: &mut Journal, pending: &Pending) -> Applied {
+    fn applied(board: &Simulated, journal: &Journal, pending: &Pending) -> Applied {
         match apply(board, journal, pending, "p-1", &TEST, &wifi_plan()) {
             Ok(applied) => applied,
             Err(failure) => panic!("apply failed: {}", failure.says),
@@ -423,7 +437,7 @@ mod tests {
     #[test]
     fn apply_runs_every_command_in_order() {
         let board = Simulated::new();
-        applied(&board, &mut Journal::in_memory(), &Pending::nowhere());
+        applied(&board, &Journal::in_memory(), &Pending::nowhere());
         assert_eq!(shorts(&board), ["write /etc/hostapd/wlp3s0.conf (2 lines)", "systemctl restart hostapd@wlp3s0.service"]);
         assert!(board.file(CONF).is_some_and(|text| text.starts_with("ssid=New")));
     }
@@ -432,9 +446,9 @@ mod tests {
     fn undo_puts_the_old_file_back_before_restarting() {
         let board = Simulated::new();
         let before = board.file(CONF);
-        let mut journal = Journal::in_memory();
-        let done = applied(&board, &mut journal, &Pending::nowhere());
-        assert!(undo(&board, &mut journal, &Pending::nowhere(), done, "nobody pressed Keep").complete());
+        let journal = Journal::in_memory();
+        let done = applied(&board, &journal, &Pending::nowhere());
+        assert!(undo(&board, &journal, &Pending::nowhere(), done, "nobody pressed Keep").complete());
         assert_eq!(board.file(CONF), before);
         assert_eq!(shorts(&board)[2..], ["write /etc/hostapd/wlp3s0.conf (40 lines)", "systemctl restart hostapd@wlp3s0.service"]);
     }
@@ -444,10 +458,10 @@ mod tests {
         let board = Simulated::new();
         let before = board.file(CONF);
         let plan = Plan::new(vec![Step::new("Remove the file").run(Command::remove_file(CONF))]);
-        let mut journal = Journal::in_memory();
-        let Ok(done) = apply(&board, &mut journal, &Pending::nowhere(), "p-1", &TEST, &plan) else { panic!("apply failed") };
+        let journal = Journal::in_memory();
+        let Ok(done) = apply(&board, &journal, &Pending::nowhere(), "p-1", &TEST, &plan) else { panic!("apply failed") };
         assert_eq!(board.file(CONF), None);
-        assert!(undo(&board, &mut journal, &Pending::nowhere(), done, "test").complete());
+        assert!(undo(&board, &journal, &Pending::nowhere(), done, "test").complete());
         assert_eq!(board.file(CONF), before);
     }
 
@@ -459,7 +473,7 @@ mod tests {
             Step::new("Write fixed addresses").run(Command::write_file(SNIPPET, "dhcp-host=x\n")),
             Step::new("Restart the home network").run(Command::program("nmcli", &["connection", "up", "wick-lan"])),
         ]);
-        let failure = apply(&board, &mut Journal::in_memory(), &Pending::nowhere(), "p-2", &TEST, &plan).err();
+        let failure = apply(&board, &Journal::in_memory(), &Pending::nowhere(), "p-2", &TEST, &plan).err();
         let Some(failure) = failure else { panic!("the plan should have failed") };
         assert!(failure.says.contains("Step 2 (Restart the home network) failed"));
         assert!(failure.undo.complete());
@@ -469,10 +483,10 @@ mod tests {
     #[test]
     fn undo_keeps_going_when_an_undo_command_fails_and_reports_it() {
         let board = Simulated::new();
-        let mut journal = Journal::in_memory();
-        let done = applied(&board, &mut journal, &Pending::nowhere());
+        let journal = Journal::in_memory();
+        let done = applied(&board, &journal, &Pending::nowhere());
         board.fail_when("restart");
-        let report = undo(&board, &mut journal, &Pending::nowhere(), done, "the owner asked");
+        let report = undo(&board, &journal, &Pending::nowhere(), done, "the owner asked");
         assert_eq!(report.failures.len(), 1);
         assert!(board.file(CONF).is_some_and(|text| text.contains("ssid=Wick")), "the file still went back");
     }
@@ -480,9 +494,9 @@ mod tests {
     #[test]
     fn the_journal_never_holds_a_password() {
         let board = Simulated::new();
-        let mut journal = Journal::in_memory();
-        let done = applied(&board, &mut journal, &Pending::nowhere());
-        undo(&board, &mut journal, &Pending::nowhere(), done, "test");
+        let journal = Journal::in_memory();
+        let done = applied(&board, &journal, &Pending::nowhere());
+        undo(&board, &journal, &Pending::nowhere(), done, "test");
         let all = journal.recent(100).join("\n");
         assert!(!all.contains("new-secret-pass"));
         assert!(!all.contains("example-passphrase"), "nor the old password from the restored file");
@@ -493,7 +507,7 @@ mod tests {
     fn an_undeclared_file_is_neither_read_nor_written() {
         let board = Simulated::new();
         let plan = Plan::new(vec![Step::new("Write somewhere odd").run(Command::write_file("/etc/hostapd/../passwd", "x"))]);
-        let failure = apply(&board, &mut Journal::in_memory(), &Pending::nowhere(), "p-1", &TEST, &plan).err();
+        let failure = apply(&board, &Journal::in_memory(), &Pending::nowhere(), "p-1", &TEST, &plan).err();
         assert!(failure.is_some_and(|f| f.says.contains("could not keep a copy") && f.says.contains("Refused")));
         assert!(board.ran().is_empty());
     }
@@ -504,14 +518,14 @@ mod tests {
         let record = folder.join("pending-apply.json");
         let board = Simulated::new();
         let before = board.file(CONF);
-        let mut journal = Journal::in_memory();
-        let done = applied(&board, &mut journal, &Pending::in_file(record.clone(), LIMIT));
+        let journal = Journal::in_memory();
+        let done = applied(&board, &journal, &Pending::in_file(record.clone(), LIMIT));
         assert!(record.exists(), "the undo record is on disk while the plan waits for keep");
         drop(done); // wickd stops: the Applied value in memory is lost.
 
         let find = |job: &str, way: &str| (job == "test" && way == "test").then_some(TEST);
         let recovered =
-            recover(&board, &mut journal, &Pending::in_file(record.clone(), LIMIT), &find, "wickd stopped before anyone pressed Keep");
+            recover(&board, &journal, &Pending::in_file(record.clone(), LIMIT), &find, "wickd stopped before anyone pressed Keep");
         assert!(matches!(recovered, Recovery::Undone { ref plan, ref report } if plan == "p-1" && report.complete()));
         assert_eq!(board.file(CONF), before, "the old file is back");
         assert!(!record.exists(), "the record is gone once undone");
@@ -524,7 +538,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let folder = std::env::temp_dir().join(format!("wick-pending-mode-{}", std::process::id()));
         let record = folder.join("pending-apply.json");
-        applied(&Simulated::new(), &mut Journal::in_memory(), &Pending::in_file(record.clone(), LIMIT));
+        applied(&Simulated::new(), &Journal::in_memory(), &Pending::in_file(record.clone(), LIMIT));
         let mode = std::fs::metadata(&record).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         assert_eq!(mode, 0o600);
         let _ = std::fs::remove_dir_all(&folder);
@@ -533,7 +547,7 @@ mod tests {
     #[test]
     fn with_no_record_there_is_nothing_to_recover() {
         let pending = Pending::in_file(std::env::temp_dir().join("wick-no-such-pending.json"), LIMIT);
-        assert_eq!(recover(&Simulated::new(), &mut Journal::in_memory(), &pending, &|_, _| None, "test"), Recovery::Nothing);
+        assert_eq!(recover(&Simulated::new(), &Journal::in_memory(), &pending, &|_, _| None, "test"), Recovery::Nothing);
     }
 
     #[test]
@@ -542,7 +556,7 @@ mod tests {
         let record = folder.join("pending-apply.json");
         let tiny = Pending::in_file(record.clone(), 64);
         let board = Simulated::new();
-        let failure = apply(&board, &mut Journal::in_memory(), &tiny, "p-1", &TEST, &wifi_plan()).err();
+        let failure = apply(&board, &Journal::in_memory(), &tiny, "p-1", &TEST, &wifi_plan()).err();
         assert!(failure.is_some_and(|f| f.says.contains("larger than wickd reads back after a crash")));
         assert!(board.ran().is_empty(), "nothing ran, because a crash could not have been undone");
         let _ = std::fs::remove_dir_all(&folder);
@@ -555,12 +569,23 @@ mod tests {
         let record = folder.join("pending-apply.json");
         assert!(std::fs::write(&record, "{ broken").is_ok());
         let pending = Pending::in_file(record.clone(), LIMIT);
-        let mut journal = Journal::in_memory();
-        let found = recover(&Simulated::new(), &mut journal, &pending, &|_, _| None, "test");
+        let journal = Journal::in_memory();
+        let found = recover(&Simulated::new(), &journal, &pending, &|_, _| None, "test");
         let kept = folder.join("pending-apply.unrecovered.json");
         assert!(matches!(&found, Recovery::Unrecoverable { kept_at, .. } if *kept_at == kept));
         assert!(!record.exists() && std::fs::read_to_string(&kept).is_ok_and(|t| t == "{ broken"));
         assert!(journal.recent(5).join("\n").contains("could not be undone"));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn undoing_a_removal_puts_the_file_back_owner_only_when_its_mode_is_unknown() {
+        let board = Simulated::new();
+        let plan = Plan::new(vec![Step::new("Remove the file").run(Command::remove_file(CONF))]);
+        let journal = Journal::in_memory();
+        let Ok(done) = apply(&board, &journal, &Pending::nowhere(), "p-1", &TEST, &plan) else { panic!("apply failed") };
+        assert!(undo(&board, &journal, &Pending::nowhere(), done, "test").complete());
+        let put_back = board.ran().into_iter().rev().find(|c| matches!(c, Command::WriteFile { .. }));
+        assert!(put_back.is_some_and(|c| c.holds_a_secret()), "written back owner-only, and hidden in the journal");
     }
 }

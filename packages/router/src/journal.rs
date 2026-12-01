@@ -35,14 +35,30 @@
 //! (the newest), or a whole file rewritten by someone who also rewrites
 //! every hash after it; so the page shows the newest hash (the chain's
 //! head), which the owner can write down. The hash itself is computed by the
-//! caller (the server uses BLAKE2b-256): this package depends on serde
-//! alone, so it takes the function, not a hashing crate.
+//! caller: the server hands in BLAKE2b-256 *keyed* with a secret of its own
+//! (`journal.key` in the state folder, owner-only), so a person who can
+//! edit a copy of the file but never saw the key cannot make new hashes
+//! that fit. This package takes the function, not a hashing crate.
+//!
+//! **A flood cannot push out what changed** (docs/standard.md E-10). A
+//! put-aside file is removed only once it is at least `journal_keep_days`
+//! old. While the oldest file is younger than that, the journal is "full":
+//! lines that record a change (they carry a plan id) are still written,
+//! and lines that record no change (logins, wrong passwords, agent calls)
+//! are counted and dropped, with one line saying so. A stranger sending
+//! wrong passwords can then fill nothing and erase nothing.
+//!
+//! **One journal, many writers.** A [`Journal`] is a handle: cloning it
+//! gives another handle to the same file, and each line is written under
+//! the journal's own short lock. So a page can write a line while a change
+//! is being applied, without waiting for the change to finish.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wick_core::Parameter;
 
@@ -77,9 +93,32 @@ pub const JOURNAL_KEPT: Parameter = Parameter {
     max: 32,
 };
 
+/// A put-aside journal file younger than this is never removed.
+pub const JOURNAL_KEEP_DAYS: Parameter = Parameter {
+    key: "journal_keep_days",
+    label: "Keep journal files at least",
+    help: "An old journal file is removed only once it is at least this old. Until then, lines that record no change (logins, wrong passwords, agent calls) are not written when the journal is full, so a flood can never push out what changed.",
+    unit: "days",
+    default: 30,
+    min: 0,
+    max: 3_650,
+};
+
+/// The plan id of a line that records no change.
+pub const NO_PLAN: &str = "-";
+
+/// Seconds in a day, for [`JOURNAL_KEEP_DAYS`].
+const DAY: Duration = Duration::from_secs(86_400);
+
 /// Hashes the chain's previous head and one line's text into the next
-/// head: 64 lower-case hex digits.
-pub type Chain = fn(previous: &str, text: &str) -> String;
+/// head: 64 lower-case hex digits. A shared function, so the server can
+/// hand in one that carries a key.
+pub type Chain = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
+
+/// A plain function as a [`Chain`].
+pub fn chain_of(function: fn(&str, &str) -> String) -> Chain {
+    Arc::new(function)
+}
 
 /// The head the very first chained line starts from.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -87,81 +126,166 @@ pub const GENESIS: &str = "00000000000000000000000000000000000000000000000000000
 /// The length of a chain hash in hex digits.
 const HASH_HEX: usize = 64;
 
-/// Where journal lines go.
+/// Where journal lines go: a handle to one journal. Clones share it.
+#[derive(Clone)]
 pub struct Journal {
+    shared: Arc<Mutex<Inner>>,
+}
+
+/// The journal itself, behind the handle's lock.
+struct Inner {
     target: Target,
     clock: fn() -> SystemTime,
     /// The hash function, when lines are chained.
     chain: Option<Chain>,
     /// The newest line's hash.
     head: String,
+    /// Lines that recorded no change and were not written because the
+    /// journal was full, since the last line saying so.
+    dropped: u64,
 }
 
 enum Target {
-    /// The file, its size limit in bytes, and how many old files to keep.
+    /// The file, its size limit in bytes, how many old files to keep, and
+    /// how old the oldest must be before it may be removed.
     File {
         path: PathBuf,
         most: u64,
         kept: u32,
+        keep_for: Duration,
     },
     Memory(Vec<String>),
 }
 
 impl Journal {
     /// A journal kept in a file, appended to, readable by its owner only,
-    /// rotated at `most` bytes with `kept` old files kept.
+    /// rotated at `most` bytes with `kept` old files kept (each at least
+    /// `keep_for` old before it is removed).
     pub fn in_file(path: PathBuf, most: u64, kept: u32) -> Journal {
-        Journal { target: Target::File { path, most, kept }, clock: SystemTime::now, chain: None, head: GENESIS.to_string() }
+        Journal::new(Target::File { path, most, kept, keep_for: Duration::ZERO })
     }
 
     /// A journal kept in memory.
     pub fn in_memory() -> Journal {
-        Journal { target: Target::Memory(Vec::new()), clock: SystemTime::now, chain: None, head: GENESIS.to_string() }
+        Journal::new(Target::Memory(Vec::new()))
+    }
+
+    fn new(target: Target) -> Journal {
+        let inner = Inner { target, clock: SystemTime::now, chain: None, head: GENESIS.to_string(), dropped: 0 };
+        Journal { shared: Arc::new(Mutex::new(inner)) }
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Keep put-aside files at least this long ([`JOURNAL_KEEP_DAYS`]).
+    pub fn keeping_files_for(self, days: u64) -> Journal {
+        if let Target::File { keep_for, .. } = &mut self.inner().target {
+            *keep_for = DAY.saturating_mul(u32::try_from(days).unwrap_or(u32::MAX));
+        }
+        self
     }
 
     /// Chain every line from now on with `chain`, carrying on from the
     /// newest chained line already written (or from [`GENESIS`]).
-    pub fn with_chain(mut self, chain: Chain) -> Journal {
-        self.chain = Some(chain);
-        self.head = self.recent(1).first().and_then(|line| split_hash(line).1).unwrap_or(GENESIS).to_string();
+    pub fn with_chain(self, chain: Chain) -> Journal {
+        let newest = self.recent(1).first().and_then(|line| split_hash(line).1.map(str::to_string));
+        {
+            let mut inner = self.inner();
+            inner.chain = Some(chain);
+            inner.head = newest.unwrap_or_else(|| GENESIS.to_string());
+        }
         self
     }
 
     /// The newest line's hash (the chain's head), when lines are chained.
-    pub fn head(&self) -> Option<&str> {
-        self.chain.map(|_| self.head.as_str())
+    pub fn head(&self) -> Option<String> {
+        let inner = self.inner();
+        inner.chain.as_ref().map(|_| inner.head.clone())
     }
 
     /// The journal's files, oldest first (the put-aside ones, then the
     /// current one); empty for a journal in memory.
     pub fn files(&self) -> Vec<PathBuf> {
-        match &self.target {
+        match &self.inner().target {
             Target::File { path, kept, .. } => (1..=*kept).rev().map(|n| numbered(path, n)).chain([path.clone()]).collect(),
             Target::Memory(_) => Vec::new(),
         }
     }
 
     /// Use another clock (tests use a fixed one).
-    pub fn with_clock(mut self, clock: fn() -> SystemTime) -> Journal {
-        self.clock = clock;
+    pub fn with_clock(self, clock: fn() -> SystemTime) -> Journal {
+        self.inner().clock = clock;
         self
     }
 
     /// Where the journal is, in words.
     pub fn place(&self) -> String {
-        match &self.target {
+        match &self.inner().target {
             Target::File { path, .. } => path.display().to_string(),
             Target::Memory(_) => "memory (it is lost when wickd stops)".to_string(),
         }
     }
 
     /// Write one line: the time, the plan, what happened (and, when
-    /// chained, the hash).
-    pub fn note(&mut self, plan: &str, what: &str) -> Result<(), String> {
+    /// chained, the hash). A line with no plan ([`NO_PLAN`]) is dropped,
+    /// and counted, while the journal is full (see the file header).
+    pub fn note(&self, plan: &str, what: &str) -> Result<(), String> {
+        let mut inner = self.inner();
+        let full = match &inner.target {
+            Target::File { path, most, kept, keep_for } => !room_for_one_more(path, *most, *kept, *keep_for, LONGEST_LINE),
+            Target::Memory(_) => false,
+        };
+        if full && plan == NO_PLAN {
+            inner.dropped = inner.dropped.saturating_add(1);
+            if inner.dropped == 1 {
+                return inner.write(NO_PLAN, "the journal is full of recent lines; lines that record no change are not written until its oldest file may be removed (journal_keep_days)");
+            }
+            return Ok(());
+        }
+        if inner.dropped > 1 {
+            let dropped = inner.dropped - 1;
+            inner.dropped = 0;
+            inner.write(NO_PLAN, &format!("{dropped} line(s) that recorded no change were not written while the journal was full"))?;
+        }
+        inner.dropped = 0;
+        inner.write(plan, what)
+    }
+
+    /// The newest `count` lines, oldest first.
+    pub fn recent(&self, count: usize) -> Vec<String> {
+        let lines: Vec<String> = match &self.inner().target {
+            Target::Memory(lines) => lines.clone(),
+            Target::File { path, .. } => read_tail(path).lines().map(str::to_string).collect(),
+        };
+        let skip = lines.len().saturating_sub(count);
+        lines.into_iter().skip(skip).collect()
+    }
+
+    /// Check the chain over every file kept, with the journal's own chain
+    /// function (docs/standard.md E-10): what was found and how many files
+    /// were read. `None` for a journal in memory or with no chain. Each file
+    /// is read up to `limit` bytes.
+    pub fn check(&self, limit: u64) -> Option<(Verified, usize)> {
+        let chain = self.inner().chain.clone()?;
+        let files = self.files();
+        if files.is_empty() {
+            return None;
+        }
+        let texts: Vec<String> = files.iter().filter_map(|f| crate::files::read_own(f, limit).ok().flatten()).collect();
+        let lines: Vec<&str> = texts.iter().flat_map(|t| t.lines()).collect();
+        Some((verify(&lines, chain.as_ref()), texts.len()))
+    }
+}
+
+impl Inner {
+    /// Write one line now (rotating first if the file is full).
+    fn write(&mut self, plan: &str, what: &str) -> Result<(), String> {
         let text = format!("{} {} {}", utc_timestamp((self.clock)()), one_line(plan), one_line(what));
         let room = if self.chain.is_some() { LONGEST_LINE - HASH_HEX - 2 } else { LONGEST_LINE };
         let text: String = text.chars().take(room).collect();
-        let line = match self.chain {
+        let line = match &self.chain {
             Some(chain) => {
                 let hash = chain(&self.head, &text);
                 let line = format!("{text} #{hash}");
@@ -175,21 +299,11 @@ impl Journal {
                 lines.push(line);
                 Ok(())
             }
-            Target::File { path, most, kept } => {
-                rotate_if_full(path, *most, *kept, line.len())?;
+            Target::File { path, most, kept, keep_for } => {
+                rotate_if_full(path, *most, *kept, *keep_for, line.len())?;
                 append(path, &line)
             }
         }
-    }
-
-    /// The newest `count` lines, oldest first.
-    pub fn recent(&self, count: usize) -> Vec<String> {
-        let lines: Vec<String> = match &self.target {
-            Target::Memory(lines) => lines.clone(),
-            Target::File { path, .. } => read_tail(path).lines().map(str::to_string).collect(),
-        };
-        let skip = lines.len().saturating_sub(count);
-        lines.into_iter().skip(skip).collect()
     }
 }
 
@@ -222,7 +336,7 @@ pub struct Verified {
 /// taken as it is (the lines before it were put aside and dropped); every
 /// later one must follow from the one before it. An unchained line after a
 /// chained one is a break too: someone wrote it without the hash.
-pub fn verify(lines: &[&str], chain: Chain) -> Verified {
+pub fn verify(lines: &[&str], chain: &dyn Fn(&str, &str) -> String) -> Verified {
     let mut found = Verified { head: GENESIS.to_string(), ..Verified::default() };
     let mut started = false;
     for (index, line) in lines.iter().enumerate() {
@@ -258,14 +372,40 @@ fn numbered(path: &Path, n: u32) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// When one more line would take the file past `most` bytes, put it aside
-/// as `<name>.1` (moving `.1` to `.2` and so on, dropping the oldest).
-fn rotate_if_full(path: &Path, most: u64, kept: u32, adding: usize) -> Result<(), String> {
+/// Is there room for one more line of `adding` bytes: either the file has
+/// room, or it may be put aside (the oldest put-aside file, which rotating
+/// would remove, is old enough to go)?
+fn room_for_one_more(path: &Path, most: u64, kept: u32, keep_for: Duration, adding: usize) -> bool {
+    !needs_rotating(path, most, adding) || old_enough_to_remove(&numbered(path, kept), keep_for)
+}
+
+fn needs_rotating(path: &Path, most: u64, adding: usize) -> bool {
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    if size == 0 || size.saturating_add(u64::try_from(adding).unwrap_or(u64::MAX)) < most {
+    size > 0 && size.saturating_add(u64::try_from(adding).unwrap_or(u64::MAX)) >= most
+}
+
+/// A put-aside file may be removed when it does not exist or was last
+/// written at least `keep_for` ago.
+fn old_enough_to_remove(file: &Path, keep_for: Duration) -> bool {
+    match fs::metadata(file).and_then(|m| m.modified()) {
+        Ok(written) => written.elapsed().unwrap_or(Duration::ZERO) >= keep_for,
+        Err(_) => true,
+    }
+}
+
+/// When one more line would take the file past `most` bytes, put it aside
+/// as `<name>.1` (moving `.1` to `.2` and so on, dropping the oldest), but
+/// only when the oldest is old enough to go; otherwise the file grows past
+/// `most` by this line (only change lines are written then, see
+/// [`Journal::note`]).
+fn rotate_if_full(path: &Path, most: u64, kept: u32, keep_for: Duration, adding: usize) -> Result<(), String> {
+    if !needs_rotating(path, most, adding) {
         return Ok(());
     }
     let old = |n: u32| numbered(path, n);
+    if !old_enough_to_remove(&old(kept), keep_for) {
+        return Ok(());
+    }
     let _ = fs::remove_file(old(kept));
     for n in (1..kept).rev() {
         let _ = fs::rename(old(n), old(n + 1));
@@ -350,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_line_says_when_which_plan_and_what() {
-        let mut journal = Journal::in_memory().with_clock(board_time);
+        let journal = Journal::in_memory().with_clock(board_time);
         assert!(journal.note("p-3", "kept").is_ok());
         assert_eq!(journal.recent(10), ["2026-12-01T00:35:57Z p-3 kept"]);
     }
@@ -367,66 +507,63 @@ mod tests {
 
     #[test]
     fn chained_lines_end_with_a_hash_that_follows_from_the_line_before() {
-        let mut journal = Journal::in_memory().with_clock(board_time).with_chain(toy_chain);
+        let journal = Journal::in_memory().with_clock(board_time).with_chain(chain_of(toy_chain));
         for what in ["apply", "kept", "wickd started"] {
             assert!(journal.note("p-1", what).is_ok());
         }
         let lines = journal.recent(10);
         assert!(lines.iter().all(|l| split_hash(l).1.is_some()));
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let found = verify(&refs, toy_chain);
+        let found = verify(&refs, &toy_chain);
         assert_eq!((found.checked, found.broken.clone()), (3, None));
-        assert_eq!(journal.head(), Some(found.head.as_str()));
+        assert_eq!(journal.head(), Some(found.head.clone()));
     }
 
     #[test]
     fn an_edited_or_removed_line_breaks_the_chain_where_it_happened() {
-        let mut journal = Journal::in_memory().with_clock(board_time).with_chain(toy_chain);
+        let journal = Journal::in_memory().with_clock(board_time).with_chain(chain_of(toy_chain));
         for n in 0..5 {
             assert!(journal.note("p-1", &format!("line {n}")).is_ok());
         }
         let mut lines = journal.recent(10);
         lines[2] = lines[2].replace("line 2", "line 9");
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        assert_eq!(verify(&refs, toy_chain).broken.map(|(n, _)| n), Some(3));
+        assert_eq!(verify(&refs, &toy_chain).broken.map(|(n, _)| n), Some(3));
         let mut lines = journal.recent(10);
         lines.remove(1);
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        assert_eq!(verify(&refs, toy_chain).broken.map(|(n, _)| n), Some(2));
+        assert_eq!(verify(&refs, &toy_chain).broken.map(|(n, _)| n), Some(2));
     }
 
     #[test]
     fn a_restarted_journal_carries_the_chain_on_from_its_newest_line() {
         let path = std::env::temp_dir().join(format!("wick-journal-chain-{}.log", std::process::id()));
         let _ = fs::remove_file(&path);
-        let mut first = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time).with_chain(toy_chain);
+        let first = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time).with_chain(chain_of(toy_chain));
         assert!(first.note("-", "before").is_ok());
-        let mut again = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time).with_chain(toy_chain);
+        let again = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time).with_chain(chain_of(toy_chain));
         assert_eq!(again.head(), first.head());
         assert!(again.note("-", "after").is_ok());
         let lines = again.recent(10);
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        assert_eq!(
-            verify(&refs, toy_chain),
-            Verified { checked: 2, unchained: 0, broken: None, head: again.head().unwrap_or_default().into() }
-        );
+        assert_eq!(verify(&refs, &toy_chain), Verified { checked: 2, unchained: 0, broken: None, head: again.head().unwrap_or_default() });
         let _ = fs::remove_file(&path);
     }
 
     #[test]
     fn a_forged_hash_inside_a_note_is_not_taken_for_the_lines_own() {
-        let mut journal = Journal::in_memory().with_clock(board_time).with_chain(toy_chain);
+        let journal = Journal::in_memory().with_clock(board_time).with_chain(chain_of(toy_chain));
         let forged = format!("wrong password from x #{}", "a".repeat(64));
         assert!(journal.note("-", &forged).is_ok());
         assert!(journal.note("-", "next").is_ok());
         let lines = journal.recent(10);
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        assert_eq!(verify(&refs, toy_chain).broken, None);
+        assert_eq!(verify(&refs, &toy_chain).broken, None);
     }
 
     #[test]
     fn a_line_break_in_a_note_cannot_make_a_second_line() {
-        let mut journal = Journal::in_memory().with_clock(board_time);
+        let journal = Journal::in_memory().with_clock(board_time);
         assert!(journal.note("p-1", "ran: x\n2026-01-01T00:00:00Z p-9 kept").is_ok());
         assert_eq!(journal.recent(10).len(), 1);
     }
@@ -435,7 +572,7 @@ mod tests {
     fn a_file_journal_appends_and_reads_back_the_newest_lines() {
         let path = std::env::temp_dir().join(format!("wick-journal-test-{}.log", std::process::id()));
         let _ = fs::remove_file(&path);
-        let mut journal = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time);
+        let journal = Journal::in_file(path.clone(), 1024 * 1024, 2).with_clock(board_time);
         for n in 0..5 {
             assert!(journal.note("p-1", &format!("line {n}")).is_ok());
         }
@@ -448,7 +585,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("wick-journal-flood-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let path = folder.join("journal.log");
-        let mut journal = Journal::in_file(path.clone(), 4096, 2).with_clock(board_time);
+        let journal = Journal::in_file(path.clone(), 4096, 2).with_clock(board_time);
         for n in 0..2000 {
             assert!(journal.note("-", &format!("wrong password from 10.77.0.{}", n % 250)).is_ok());
         }
@@ -458,5 +595,39 @@ mod tests {
         assert!(!folder.join("journal.log.3").exists());
         assert!(journal.recent(1)[0].ends_with("10.77.0.249"), "the newest line is kept");
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_flood_of_lines_that_change_nothing_cannot_push_out_what_changed() {
+        let folder = std::env::temp_dir().join(format!("wick-journal-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("journal.log");
+        let journal = Journal::in_file(path.clone(), 4096, 2).keeping_files_for(30).with_clock(board_time);
+        assert!(journal.note("p-1", "apply wireless-network (hostapd way): 1 step").is_ok());
+        for n in 0..2000 {
+            assert!(journal.note(NO_PLAN, &format!("wrong password from 10.77.0.{}", n % 250)).is_ok());
+        }
+        assert!(journal.note("p-2", "kept by the owner").is_ok());
+        let everything: String = journal.files().iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
+        assert!(everything.contains("p-1 apply wireless-network"), "the first change is still there");
+        assert!(everything.contains("the journal is full of recent lines"), "the drop is said once");
+        assert!(everything.contains("line(s) that recorded no change were not written"), "and counted");
+        assert!(journal.recent(1)[0].ends_with("p-2 kept by the owner"), "a change is always written");
+        let size = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let total: u64 = fs::read_dir(&folder).map(|d| d.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0);
+        assert!(total < 4 * 4096, "the flood itself filled nothing: {total} bytes");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn two_handles_write_to_one_journal_and_one_chain() {
+        let journal = Journal::in_memory().with_clock(board_time).with_chain(chain_of(toy_chain));
+        let other = journal.clone();
+        assert!(journal.note("p-1", "apply").is_ok());
+        assert!(other.note(NO_PLAN, "the owner logged in").is_ok());
+        let lines = journal.recent(10);
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!((verify(&refs, &toy_chain).checked, lines.len()), (2, 2));
+        assert_eq!(journal.head(), other.head());
     }
 }

@@ -87,13 +87,12 @@ fn confirm(wick: &Wick, session: &str, from: IpAddr, password: &str) -> Result<(
     match wick.guard.confirm(session, from, password) {
         Login::Right => Ok(()),
         Login::Wrong => {
-            wick.life().note(&format!("wrong password from {from} (asked again on Admin access)"));
+            wick.note(&format!("wrong password from {from} (asked again on Admin access)"));
             Err("That password is not right.".into())
         }
         Login::Paused { seconds, tell } => {
             if tell {
-                wick.life()
-                    .note(&format!("logins from {from} pause for {seconds} s after wrong passwords (further refusals are not written)"));
+                wick.note(&format!("logins from {from} pause for {seconds} s after wrong passwords (further refusals are not written)"));
             }
             Err(format!("Too many wrong passwords from this address. Try again in {seconds} s."))
         }
@@ -137,7 +136,7 @@ async fn password(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRe
         config::set_key(&shared.settings, "admin_password_hash", serde_json::Value::String(hash.clone()))?;
         shared.guard.set_password_hash(hash);
         let ended = shared.guard.end_other_sessions(&session);
-        shared.life().note(&format!("the owner changed the admin password from {from}; {ended} other login(s) ended"));
+        shared.note(&format!("the owner changed the admin password from {from}; {ended} other login(s) ended"));
         Ok(format!("The password is changed and in use now. {ended} other login(s) ended."))
     })
     .await
@@ -175,7 +174,7 @@ async fn token(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
             shared.guard.revoke_token(&name);
             return Err(why);
         }
-        shared.life().note(&format!("the owner made MCP token {name} ({id}, scope {}) from {from}", scope.word()));
+        shared.note(&format!("the owner made MCP token {name} ({id}, scope {}) from {from}", scope.word()));
         Ok((name, secret))
     })
     .await
@@ -209,7 +208,7 @@ async fn revoke(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
             return Err(format!("There is no token called {}.", wick_router::jobs::devices::safe_name(&name)));
         }
         save_tokens(&shared)?;
-        shared.life().note(&format!("the owner revoked MCP token {name} from {from}"));
+        shared.note(&format!("the owner revoked MCP token {name} from {from}"));
         Ok(format!("The token {name} is revoked: its next request is refused."))
     })
     .await
@@ -225,7 +224,7 @@ async fn sign_out_everywhere(req: HttpRequest, wick: web::Data<Wick>, form: Form
         return refused(&wick, &req);
     }
     let ended = wick.guard.end_all_sessions();
-    wick.life().note(&format!("the owner signed out everywhere from {} ({ended} login(s) ended)", source(&req)));
+    wick.note(&format!("the owner signed out everywhere from {} ({ended} login(s) ended)", source(&req)));
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, "/login"))
         .append_header((header::SET_COOKIE, clear_cookie(SESSION_COOKIE, "/")))

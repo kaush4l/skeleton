@@ -68,6 +68,15 @@ pub trait Machine: Send + Sync {
     /// Is this thing installed? Used once at start to mark ways whose needs
     /// are missing.
     fn has(&self, thing: &Thing) -> bool;
+
+    /// Can only its owner read this file (mode 0600 or tighter), for the way
+    /// `asking`, if it declared the file? `None` when the machine cannot tell
+    /// (no such file, not declared, or a simulated machine). The applier
+    /// uses it to put a file back as private as it was (WB2-06).
+    fn is_private(&self, asking: &WayAbout, path: &str) -> Option<bool> {
+        let _ = (asking, path);
+        None
+    }
 }
 
 /// The first check every adapter makes before answering a look.

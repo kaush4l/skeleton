@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use wick_core::{Impact, Parameter, Tuning, KEEP_WINDOW};
 use wick_router::files::{read_own, write_private};
-use wick_router::journal::{JOURNAL_KEPT, JOURNAL_MOST};
+use wick_router::journal::{JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST};
 use wick_router::machine::{ANSWER_LIMIT, TIME_LIMIT};
 
 /// The most `wickd.json` may be.
@@ -33,6 +33,16 @@ pub const REQUEST_LIMIT: Parameter = Parameter {
     default: 64,
     min: 4,
     max: 1_024,
+};
+
+pub const BODY_TIMEOUT: Parameter = Parameter {
+    key: "body_timeout_seconds",
+    label: "Time to send a request's body",
+    help: "A form post or an MCP request whose body has not arrived whole this long after its headers did is refused, so a sender that trickles its body cannot hold a connection.",
+    unit: "seconds",
+    default: 5,
+    min: 1,
+    max: 60,
 };
 
 pub const SESSION_IDLE: Parameter = Parameter {
@@ -275,12 +285,14 @@ pub const PARAMETERS: &[Parameter] = &[
     MOST_CONNECTIONS,
     CONNECTIONS_PER_ADDRESS,
     REQUEST_TIMEOUT,
+    BODY_TIMEOUT,
     DISCONNECT_TIMEOUT,
     KEEP_ALIVE,
     WORKERS,
     LOOK_CACHE,
     JOURNAL_MOST,
     JOURNAL_KEPT,
+    JOURNAL_KEEP_DAYS,
     RECENT_SHOWN,
     REAUTH_WINDOW,
     MOST_TOKENS,

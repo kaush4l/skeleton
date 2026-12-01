@@ -16,10 +16,14 @@
 //!    checks what each way needs, and loads (or adopts) every job's
 //!    settings.
 //! 7. The web server starts with one worker by default. Each new connection
-//!    takes one of its address's few slots (the [`guard`]'s `Slots`), every
-//!    request passes the guard; then [`pages`] (HTML, drawn by [`html`]),
-//!    [`api`] (JSON) or [`mcp`] (agents; text drawn by [`text`]) answer,
-//!    always through the lifecycle. [`places`] lists where each stage of a
+//!    must come from an address that may connect at all and takes one of
+//!    its address's few slots (the [`guard`]'s `Peers` and `Slots`); every
+//!    request passes the guard, which also reads its whole body within a
+//!    time limit; then [`pages`] (HTML, drawn by [`html`]), [`api`] (JSON)
+//!    or [`mcp`] (agents; text drawn by [`text`]) answer, always through
+//!    the lifecycle. A job's page, the API and MCP look at the job first,
+//!    without holding the lifecycle ([`Wick::look_first`]), so a slow look
+//!    never stops other pages. [`places`] lists where each stage of a
 //!    change happens in the code, for the lifecycle page.
 //! 8. Two background tasks, each asleep between its ticks: the keep tick,
 //!    once a second ([`tick_forever`]), so a change nobody kept is undone
@@ -46,17 +50,21 @@ mod schedule;
 mod secrets;
 mod text;
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use std::time::{Duration, Instant};
 use wick_router::jobs::health_checks::Monitor;
 
-use actix_web::{middleware, web, App, HttpServer};
-use wick_core::{Parameter, KEEP_WINDOW};
+use actix_web::body::MessageBody;
+use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::middleware::Next;
+use actix_web::{middleware, web, App, Error, HttpMessage, HttpServer};
+use wick_core::{Parameter, KEEP_WINDOW, LOOK_ROUNDS};
 use wick_router::applier::Pending;
-use wick_router::journal::{Journal, JOURNAL_KEPT, JOURNAL_MOST};
+use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST, NO_PLAN};
 use wick_router::layout::{self, Layout};
 use wick_router::linux::Linux;
 use wick_router::machine::{bytes_from_kib, Machine, ANSWER_LIMIT, TIME_LIMIT};
@@ -65,7 +73,7 @@ use wick_router::{files, registry};
 
 use cli::{Command, MachineKind, Serve};
 use config::{Config, Mode, Scope, TokenEntry};
-use guard::{Guard, Limits, Slots, Token, FIRST_TOKEN, TOKEN_ID_LENGTH};
+use guard::{Guard, Limits, Slots, Token, Visitor, FIRST_TOKEN, TOKEN_ID_LENGTH};
 use lifecycle::{Lifecycle, Rules};
 
 /// This file, for the lifecycle view.
@@ -94,6 +102,27 @@ pub struct Wick {
     health: Mutex<Monitor>,
     /// The schedules runner's memory between ticks.
     clock: Mutex<schedule::Runner>,
+    /// A handle to the journal, for lines written without holding the
+    /// lifecycle.
+    journal: Journal,
+    /// The jobs being looked at right now, outside the lifecycle: one look
+    /// per job at a time.
+    looking: Mutex<BTreeSet<String>>,
+    /// Wakes whoever waits for a look of the same job to finish.
+    look_done: Condvar,
+}
+
+/// One job's turn to look; dropping it ends the turn and wakes the waiters.
+struct LookTurn<'a> {
+    wick: &'a Wick,
+    job: String,
+}
+
+impl Drop for LookTurn<'_> {
+    fn drop(&mut self) {
+        lock(&self.wick.looking).remove(&self.job);
+        self.wick.look_done.notify_all();
+    }
 }
 
 impl Wick {
@@ -110,6 +139,61 @@ impl Wick {
     fn parameter(&self, parameter: &Parameter) -> i64 {
         self.tuning.get(parameter)
     }
+
+    /// Write one journal line without holding the lifecycle, so a refusal
+    /// or a login line never waits for a change being applied.
+    fn note(&self, what: &str) {
+        let _ = self.journal.note(NO_PLAN, what);
+    }
+
+    /// Look at a job without holding the lifecycle (docs/judging WB2-07):
+    /// take a copy of the job under the lock, look with the copy while
+    /// nothing is held, and hand the answers back under the lock. The page
+    /// or tool that asks next uses them. Blocking: call it off the web
+    /// server's thread. When another look of the same job is running, wait
+    /// for it and use its answers instead of starting a second one.
+    fn look_first(&self, job: &str) {
+        let Some(_turn) = self.turn_to_look(job) else { return };
+        let order = self.life().order_look(job, self.now());
+        if let Some(order) = order {
+            let looked = order.run();
+            self.life().take_look(looked, self.now());
+        }
+    }
+
+    /// This job's turn to look, or `None` after waiting for another look of
+    /// the same job (at most as long as that look may take).
+    fn turn_to_look(&self, job: &str) -> Option<LookTurn<'_>> {
+        let longest = Duration::from_secs(self.parameter(&TIME_LIMIT).unsigned_abs()).saturating_mul(LOOK_ROUNDS as u32 + 1);
+        let started = Instant::now();
+        let mut looking = lock(&self.looking);
+        if !looking.contains(job) {
+            looking.insert(job.to_string());
+            return Some(LookTurn { wick: self, job: job.to_string() });
+        }
+        while looking.contains(job) && started.elapsed() < longest {
+            looking =
+                self.look_done.wait_timeout(looking, longest.saturating_sub(started.elapsed())).map_or_else(|p| p.into_inner().0, |r| r.0);
+        }
+        None
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Before a job's page (`GET` or `POST /c/<job>`), look at the job without
+/// holding the lifecycle ([`Wick::look_first`]), so the page's own handler
+/// finds a fresh look and runs no command while it holds the lifecycle.
+/// Runs after the guard, so only a logged-in owner's request looks.
+async fn look_before_job_pages(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<ServiceResponse<impl MessageBody>, Error> {
+    let job = req.path().strip_prefix("/c/").filter(|id| !id.is_empty() && !id.contains('/')).map(str::to_string);
+    let owner = req.extensions().get::<Visitor>().is_some_and(|v| matches!(v, Visitor::Owner { .. }));
+    if let (Some(job), true, Some(wick)) = (job, owner, req.app_data::<web::Data<Wick>>().cloned()) {
+        let _ = web::block(move || wick.look_first(&job)).await;
+    }
+    next.call(req).await
 }
 
 fn main() {
@@ -218,13 +302,50 @@ fn start(serve: &Serve) -> Result<Started, String> {
         agent_autonomy: config.mcp_autonomy,
         agent_pause: seconds(&config::AGENT_PAUSE),
     };
-    let journal_most = u64::try_from(bytes_from_kib(get(&JOURNAL_MOST))).unwrap_or(u64::MAX);
-    let journal = Journal::in_file(state.join("journal.log"), journal_most, u32::try_from(get(&JOURNAL_KEPT)).unwrap_or(1))
-        .with_chain(secrets::chain);
+    let journal = open_journal(&state, &get)?;
     let pending = Pending::in_file(state.join("pending-apply.json"), answer_limit);
     let mut life = Lifecycle::start(machine, settings.clone(), journal, pending, layouts, rules)?;
     life.keep_approvals_in(state.join("schedule-approvals.json"));
     Ok(Started { settings, state, mode, config, life })
+}
+
+/// The journal in the state folder, its lines chained with the journal's
+/// key (`secrets::journal_key`). When the key is new, lines written before
+/// it (chained without a key) are put aside as `journal.before-key.log*`
+/// and kept, and a fresh chain starts: the System page checks the keyed
+/// chain only. If the key cannot be kept (a state folder wickd cannot
+/// write, observe mode only), this run uses a key of its own.
+fn open_journal(state: &Path, get: &dyn Fn(&Parameter) -> i64) -> Result<Journal, String> {
+    let path = state.join("journal.log");
+    let key = match secrets::journal_key(state) {
+        Ok((key, made_now)) => {
+            if made_now {
+                put_aside_unkeyed(&path);
+            }
+            key
+        }
+        Err(why) => {
+            eprintln!("wickd: the journal's key cannot be kept ({why}); this run chains its lines with a key of its own.");
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&secrets::random_bytes(32)?);
+            key
+        }
+    };
+    let most = u64::try_from(bytes_from_kib(get(&JOURNAL_MOST))).unwrap_or(u64::MAX);
+    let kept = u32::try_from(get(&JOURNAL_KEPT)).unwrap_or(1);
+    Ok(Journal::in_file(path, most, kept).keeping_files_for(get(&JOURNAL_KEEP_DAYS).unsigned_abs()).with_chain(secrets::keyed_chain(key)))
+}
+
+/// Rename `journal.log` and its put-aside files to `journal.before-key.log*`.
+fn put_aside_unkeyed(path: &Path) {
+    let Some(folder) = path.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix("journal.log") {
+            let _ = std::fs::rename(entry.path(), folder.join(format!("journal.before-key.log{rest}")));
+        }
+    }
 }
 
 /// `wickd apply-kept`: put back what the owner kept, once, then exit
@@ -264,8 +385,13 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         longest_pause: seconds(&config::LOGIN_PAUSE_MOST),
         attempts_per_minute: u32::try_from(get(&config::LOGIN_ATTEMPTS_ALL)).unwrap_or(u32::MAX),
         mcp_per_minute: u32::try_from(get(&config::MCP_CALLS)).unwrap_or(u32::MAX),
+        body_time: seconds(&config::BODY_TIMEOUT),
+        body_most: bytes_from_kib(get(&config::REQUEST_LIMIT)),
     };
-    let guard = Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), tokens(&config), serve.dev, limits)?;
+    let journal = life.journal();
+    let peers = listen::peers(life.machine().as_ref(), &listen);
+    let guard = Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), tokens(&config), serve.dev, limits)?
+        .with_journal(journal.clone());
     let wick = web::Data::new(Wick {
         life: Mutex::new(life),
         guard,
@@ -277,9 +403,12 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
         listening,
         health: health::new_monitor(),
         clock: Mutex::new(schedule::Runner::default()),
+        journal,
+        looking: Mutex::new(BTreeSet::new()),
+        look_done: Condvar::new(),
     });
     let request_limit = bytes_from_kib(get(&config::REQUEST_LIMIT));
-    let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS));
+    let slots = Slots::new(count(&config::CONNECTIONS_PER_ADDRESS), peers);
     let workers = count(&config::WORKERS);
     let most_connections = count(&config::MOST_CONNECTIONS);
     let (request_timeout, disconnect_timeout, keep_alive) =
@@ -293,6 +422,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
                 .app_data(shared.clone())
                 .app_data(web::FormConfig::default().limit(request_limit))
                 .app_data(web::PayloadConfig::new(request_limit))
+                .wrap(middleware::from_fn(look_before_job_pages))
                 .wrap(middleware::from_fn(guard::gate))
                 .configure(pages::routes)
                 .configure(account::routes)
@@ -312,7 +442,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
                 Ok(bound) => bound,
                 Err(e) => {
                     let why = format!("Could not listen on {address}: {e}.");
-                    wick.life().note(&format!("wickd stopped: {why}"));
+                    wick.note(&format!("wickd stopped: {why}"));
                     return Err(why);
                 }
             };

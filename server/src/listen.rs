@@ -32,6 +32,8 @@ use wick_router::jobs::admin_access::{listen_rule, wickd};
 use wick_router::machine::Machine;
 use wick_router::programs::ip;
 
+use crate::guard::{is_tailscale, Peers};
+
 /// What wickd itself reads to apply this rule, declared like any way's
 /// reach (it belongs to the admin-access job, whose page shows the same
 /// rule for every address), so both machines check it.
@@ -73,6 +75,28 @@ pub fn check(text: &str, home: &[String], connections: Option<&Connections>) -> 
         Ok(_) => Ok(address),
         Err(why) => Err(format!("wickd will not listen on {text}: {why}.")),
     }
+}
+
+/// Who may connect at all (docs/judging WB2-02): each home address wickd
+/// listens on gives its network (the address with its prefix length, from
+/// `ip -j addr`); a Tailscale address lets Tailscale's ranges in. Loopback
+/// is always let in. When the addresses cannot be read, only loopback.
+pub fn peers(machine: &dyn Machine, listen: &[SocketAddr]) -> Peers {
+    let Answer::Text(text) = machine.look(&LOOK, &ip::addresses()) else { return Peers::default() };
+    let interfaces = ip::parse_interfaces(&text).unwrap_or_default();
+    let mut home = Vec::new();
+    let mut tailscale = false;
+    for wanted in listen.iter().map(SocketAddr::ip).filter(|ip| !ip.is_loopback()) {
+        if is_tailscale(wanted) {
+            tailscale = true;
+            continue;
+        }
+        let held = interfaces.iter().flat_map(|i| &i.addr_info).find(|a| a.local.parse::<IpAddr>().ok() == Some(wanted));
+        if let Some(address) = held {
+            home.push((wanted, address.prefixlen));
+        }
+    }
+    Peers::new(home, tailscale)
 }
 
 /// Why the rule allowed an address wickd listens on, for the Admin access
@@ -134,6 +158,16 @@ mod tests {
         {
             assert!(check(bad, &home(), board().as_ref()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_home_bridge_lets_its_own_network_connect_and_nothing_else() {
+        let listen: Vec<SocketAddr> = ["127.0.0.1:8088", "10.77.0.1:8088"].iter().filter_map(|a| a.parse().ok()).collect();
+        let peers = peers(&Simulated::new(), &listen);
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap_or(IpAddr::from([0, 0, 0, 0]));
+        assert!(peers.allows(ip("10.77.0.150")) && peers.allows(ip("127.0.0.1")));
+        assert!(!peers.allows(ip("192.168.10.1")), "the board's uplink network");
+        assert!(!peers.allows(ip("100.101.102.103")), "no Tailscale address is listened on");
     }
 
     #[test]

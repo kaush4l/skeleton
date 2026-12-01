@@ -48,6 +48,7 @@ async fn one(wick: web::Data<Wick>, id: web::Path<String>) -> HttpResponse {
     let shared = wick.clone();
     let id = id.into_inner();
     let answer = web::block(move || {
+        shared.look_first(&id);
         let now = shared.now();
         let mut life = shared.life();
         let answers = life.look(&id, now)?;
