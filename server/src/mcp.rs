@@ -50,7 +50,7 @@ use wick_router::journal::{Kind, NO_PLAN};
 use crate::config::{self, Scope};
 use crate::guard::Visitor;
 use crate::lifecycle::{Actor, Outcome, TokenName};
-use crate::text::{clean, render};
+use crate::text::{clean, clean_sentence, render};
 use crate::Wick;
 
 /// This file, for the lifecycle view.
@@ -82,17 +82,35 @@ pub async fn endpoint(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes)
         Ok(message) => message,
         Err(_) => return reply(StatusCode::BAD_REQUEST, error(Value::Null, -32700, "The body is not valid JSON.")),
     };
-    let Value::Object(message) = message else {
-        return reply(
-            StatusCode::BAD_REQUEST,
-            error(Value::Null, -32600, "Send one JSON-RPC object per request; batches are not supported."),
-        );
+    let message = match message {
+        Value::Object(message) => message,
+        Value::Array(_) => {
+            return reply(
+                StatusCode::BAD_REQUEST,
+                error(Value::Null, -32600, "Send one JSON-RPC object per request; batches are not supported."),
+            )
+        }
+        _ => {
+            return reply(
+                StatusCode::BAD_REQUEST,
+                error(Value::Null, -32600, "The body must be one JSON-RPC object: {\"jsonrpc\": \"2.0\", ...}."),
+            )
+        }
     };
     let id = match message.get("id") {
         None => None,
         Some(id @ Value::String(s)) if s.len() <= LONGEST_ID => Some(id.clone()),
         Some(id @ Value::Number(n)) if n.is_i64() || n.is_u64() => Some(id.clone()),
-        Some(_) => return reply(StatusCode::BAD_REQUEST, error(Value::Null, -32600, "The id must be a string or a whole number.")),
+        Some(_) => {
+            return reply(
+                StatusCode::BAD_REQUEST,
+                error(
+                    Value::Null,
+                    -32600,
+                    &format!("The id must be a string of at most {LONGEST_ID} characters, or a whole number that fits in 64 bits."),
+                ),
+            )
+        }
     };
     let (Some(Value::String(method)), Some("2.0")) = (message.get("method"), message.get("jsonrpc").and_then(Value::as_str)) else {
         return reply(StatusCode::BAD_REQUEST, error(id.unwrap_or(Value::Null), -32600, "This is not a JSON-RPC 2.0 request."));
@@ -259,8 +277,9 @@ pub fn tools(scope: Scope) -> Value {
 
 /// All six tools.
 fn every_tool() -> Value {
-    let job = json!({ "type": "string", "maxLength": 64, "pattern": "^[a-z0-9-]+$", "description": "A job's id, like wireless-network." });
-    let plan = json!({ "type": "string", "maxLength": 64, "pattern": "^p-[0-9a-f]+$", "description": "A plan id returned by propose." });
+    let job = json!({ "type": "string", "maxLength": LONGEST_NAME, "pattern": "^[a-z0-9-]+$", "description": "A job's id, like wireless-network." });
+    let plan =
+        json!({ "type": "string", "maxLength": LONGEST_NAME, "pattern": "^p-[0-9a-f]+$", "description": "A plan id returned by propose." });
     json!([
         {
             "name": "look",
@@ -284,7 +303,7 @@ fn every_tool() -> Value {
                 "type": "object",
                 "properties": {
                     "job": job,
-                    "changes": { "type": "object", "maxProperties": 64, "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "Field key to new value." }
+                    "changes": { "type": "object", "maxProperties": MOST_CHANGES, "additionalProperties": { "type": ["string", "integer"] }, "description": "Field key to new value." }
                 },
                 "required": ["job", "changes"],
                 "additionalProperties": false
@@ -298,7 +317,7 @@ fn every_tool() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "maxLength": 1048576, "description": "What nvram show printed: one name=value per line." }
+                    "text": { "type": "string", "maxLength": LONGEST_IMPORT, "description": "What nvram show printed: one name=value per line." }
                 },
                 "required": ["text"],
                 "additionalProperties": false
@@ -369,6 +388,52 @@ fn result(text: String, data: Value, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "structuredContent": data, "isError": is_error })
 }
 
+/// An impact as the tool descriptions say it: `low` or `high` (black-box
+/// L5: not the Rust names `Low` and `High`).
+fn impact_word(impact: wick_core::Impact) -> &'static str {
+    match impact {
+        wick_core::Impact::Low => "low",
+        wick_core::Impact::High => "high",
+    }
+}
+
+/// The most changes one `propose` call may carry (the schema's
+/// `maxProperties`).
+const MOST_CHANGES: usize = 64;
+
+/// The longest job or plan id (the schema's `maxLength`).
+const LONGEST_NAME: usize = 64;
+
+/// The longest text `import_dd_wrt` takes, in characters (the schema's
+/// `maxLength`).
+const LONGEST_IMPORT: usize = 1_048_576;
+
+/// What the tool schemas promise beyond JSON types, checked (black-box L3):
+/// the job and plan ids' shape and length, how many changes, how long the
+/// imported text is. `None` when all hold.
+fn beyond_types(arguments: Option<&Value>) -> Option<String> {
+    let arguments = arguments?;
+    let id_like = |text: &str| !text.is_empty() && text.len() <= LONGEST_NAME;
+    if let Some(job) = arguments.get("job").and_then(Value::as_str) {
+        if !id_like(job) || !job.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+            return Some(format!("job must be a job's id, like wireless-network: a to z, 0 to 9 and -, at most {LONGEST_NAME}."));
+        }
+    }
+    if let Some(plan) = arguments.get("plan").and_then(Value::as_str) {
+        let hex = plan.strip_prefix("p-").unwrap_or_default();
+        if !id_like(plan) || hex.is_empty() || !hex.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) {
+            return Some("plan must be a plan id that propose returned, like p-3fa9c2d1.".into());
+        }
+    }
+    if arguments.get("changes").and_then(Value::as_object).is_some_and(|changes| changes.len() > MOST_CHANGES) {
+        return Some(format!("At most {MOST_CHANGES} changes in one propose call."));
+    }
+    if arguments.get("text").and_then(Value::as_str).is_some_and(|text| text.chars().count() > LONGEST_IMPORT) {
+        return Some(format!("The text is longer than {LONGEST_IMPORT} characters."));
+    }
+    None
+}
+
 /// Does this job's look show who is at home ([`wick_router::registry::SHOWS_PEOPLE`],
 /// decision A99, docs/standard.md D-10)?
 pub fn is_personal(job: &str) -> bool {
@@ -378,7 +443,7 @@ pub fn is_personal(job: &str) -> bool {
 pub const PEOPLE_REFUSED: &str = "That page shows who is at home (each device, and how much it used): personal data. The owner has not let this token see it; the owner can make a token that may (Admin access, \"may see who is at home\").";
 
 fn refused(says: &str) -> Value {
-    result(clean(says), json!({ "refused": clean(says) }), true)
+    result(clean_sentence(says), json!({ "refused": clean_sentence(says) }), true)
 }
 
 /// The tool's arguments, or a plain refusal (the exact reason goes to the
@@ -422,6 +487,10 @@ async fn call(
     if scope < needed {
         journal_call(wick, Kind::Door, note("refused: the token's scope does not allow it")).await;
         return Ok(refused("This MCP token's scope does not allow that tool (the owner sets it on the Admin access page)."));
+    }
+    if let Some(problem) = beyond_types(params.get("arguments")) {
+        journal_call(wick, Kind::Talk, note(&format!("refused: {problem}"))).await;
+        return Err((-32602, problem));
     }
     let agent = Actor::Agent(scope, TokenName::new(token));
     let result = match name.as_str() {
@@ -473,7 +542,21 @@ async fn call(
         }
     };
     let outcome = if value["isError"] == json!(true) {
-        format!("refused: {}", value["structuredContent"]["refused"].as_str().unwrap_or_default())
+        // Every refusal says why (black-box L9): its own sentence, or the
+        // problems a plan could not get past.
+        let data = &value["structuredContent"];
+        let why = match (data["refused"].as_str(), data["problems"].as_array()) {
+            (Some(why), _) if !why.is_empty() => why.to_string(),
+            (_, Some(problems)) if !problems.is_empty() => {
+                format!(
+                    "{} problem(s): {}",
+                    problems.len(),
+                    problems.iter().filter_map(|p| p["says"].as_str()).collect::<Vec<_>>().join(" ")
+                )
+            }
+            _ => value["content"][0]["text"].as_str().unwrap_or("no reason was given").to_string(),
+        };
+        format!("refused: {why}")
     } else {
         "done".to_string()
     };
@@ -567,12 +650,14 @@ fn cleaned(reading: &Reading) -> Reading {
 async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Value {
     let mut typed = Vec::new();
     for (key, value) in args.changes {
+        // Only what the form itself could hold (black-box L2): true no
+        // longer becomes "on" in a host name, nor 2^64 a float.
         let text = match value {
             Value::String(s) => s,
-            Value::Number(n) => n.to_string(),
-            Value::Bool(true) => "on".into(),
-            Value::Bool(false) => "off".into(),
-            _ => return refused("Each change must be a string, a number or true/false."),
+            Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+            Value::Number(_) => return refused(&format!("{}: a number is sent as a whole number like 100, or as text.", clean(&key))),
+            Value::Bool(_) => return refused(&format!("{}: send \"on\" or \"off\" as text, not true or false.", clean(&key))),
+            _ => return refused(&format!("{}: send text or a whole number.", clean(&key))),
         };
         typed.push((key, text));
     }
@@ -588,7 +673,7 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
         let Some(planned) = life.plan(&plan_id) else { return refused("The plan disappeared.") };
         let (planned_job, proposal) = (planned.job.clone(), planned.proposal.clone());
         let proposal = &proposal;
-        let problems: Vec<Value> = proposal.problems().iter().map(|p| json!({ "setting": p.setting, "says": clean(&p.says) })).collect();
+        let problems: Vec<Value> = proposal.problems().iter().map(|p| json!({ "setting": p.setting, "says": clean_sentence(&p.says) })).collect();
         let steps: Vec<Value> = proposal
             .plan()
             .steps
@@ -596,7 +681,7 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
             .map(|s| {
                 json!({
                     "says": clean(&s.says),
-                    "impact": s.impact(),
+                    "impact": impact_word(s.impact()),
                     "notice": s.notice.as_deref().map(clean),
                     "commands": s.commands.iter().map(|c| clean_lines(&c.shown())).collect::<Vec<_>>(),
                     "undo": s.undo.iter().map(|c| clean_lines(&c.shown())).collect::<Vec<_>>(),
@@ -623,17 +708,17 @@ async fn propose(wick: &web::Data<Wick>, args: ProposeArgs, agent: Actor) -> Val
         } else {
             format!(
                 "Problems (nothing can run):\n{}",
-                proposal.problems().iter().map(|p| format!("- {}", clean(&p.says))).collect::<Vec<_>>().join("\n")
+                proposal.problems().iter().map(|p| format!("- {}", clean_sentence(&p.says))).collect::<Vec<_>>().join("\n")
             )
         };
         let cleaned = |lines: &[String]| lines.iter().map(|l| clean(l)).collect::<Vec<_>>();
         let changes = json!({
-            "settings": changed.iter().map(|c| json!({ "setting": clean(&c.label), "before": clean(&c.before), "after": clean(&c.after) })).collect::<Vec<_>>(),
+            "settings": changed.iter().map(|c| json!({ "label": clean(&c.label), "before": clean(&c.before), "after": clean(&c.after) })).collect::<Vec<_>>(),
             "files": files.iter().map(|f| json!({ "path": clean(&f.path), "read_before": f.known, "lines_taken_out": cleaned(&f.gone), "lines_added": cleaned(&f.added) })).collect::<Vec<_>>(),
         });
         result(
             text,
-            json!({ "plan": plan_id, "ready": proposal.is_ready(), "impact": impact, "problems": problems, "what_changes": changes, "steps": steps }),
+            json!({ "plan": plan_id, "ready": proposal.is_ready(), "impact": impact_word(impact), "problems": problems, "what_changes": changes, "steps": steps }),
             !proposal.is_ready(),
         )
     })
@@ -902,6 +987,84 @@ mod tests {
             assert_eq!(check_headers(&headers(&pairs), method, &modern(method, name)).ok(), Some(true), "{method}");
         }
         assert!(readme.contains(&format!("\"_meta\":{{\"{VERSION_KEY}\":\"{CURRENT}\"}}")));
+    }
+
+    /// Black-box L7: "hello", 42 or null as the body was told "batches
+    /// are not supported", and an id of 10^30 that it must be a whole
+    /// number.
+    #[test]
+    fn a_body_that_is_not_one_object_is_told_what_it_is() {
+        let (wick, folder) = crate::handler_tests::wick("reasons");
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let answers = actix_web::rt::System::new().block_on(async move {
+            let app = actix_web::test::init_service(crate::app(wick, 64 * 1024)).await;
+            let mut said = Vec::new();
+            for body in ["\"hello\"", "42", "null", "[]", r#"{"jsonrpc":"2.0","id":1000000000000000000000000000000,"method":"tools/list"}"#]
+            {
+                let request = actix_web::test::TestRequest::post()
+                    .uri("/mcp")
+                    .peer_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)))
+                    .insert_header(("host", "127.0.0.1:8088"))
+                    .insert_header(("content-type", "application/json"))
+                    .insert_header(("authorization", format!("Bearer {token}")))
+                    .set_payload(body)
+                    .to_request();
+                let answer: Value = actix_web::test::call_and_read_body_json(&app, request).await;
+                said.push(answer["error"]["message"].as_str().unwrap_or_default().to_string());
+            }
+            said
+        });
+        for said in &answers[..3] {
+            assert!(said.contains("must be one JSON-RPC object"), "{said}");
+        }
+        assert!(answers[3].contains("batches are not supported"), "{}", answers[3]);
+        assert!(answers[4].contains("fits in 64 bits"), "{}", answers[4]);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// One tool call by a plan-scope agent, as the endpoint makes it.
+    fn call_now(wick: &web::Data<Wick>, tool: &str, arguments: Value) -> Result<Value, (i64, String)> {
+        let mut params = Map::new();
+        params.insert("name".into(), json!(tool));
+        params.insert("arguments".into(), arguments);
+        let wick = wick.clone();
+        actix_web::rt::System::new().block_on(async move { call(&wick, &params, [127, 0, 0, 1].into(), "reader", Scope::Plan).await })
+    }
+
+    /// Black-box L2, L3, L5 and L9: what an agent sends is held to the
+    /// schema, its answers use one word for one thing, and every refusal in
+    /// the journal says why.
+    #[test]
+    fn an_agents_call_is_held_to_its_schema_and_every_refusal_says_why() {
+        let (wick, folder) = crate::handler_tests::wick("schema");
+        let says = |answer: Result<Value, (i64, String)>| {
+            answer.map(|v| v["structuredContent"]["refused"].as_str().unwrap_or_default().to_string())
+        };
+        let host = |value: Value| says(call_now(&wick, "propose", json!({ "job": "system", "changes": { "hostname": value } })));
+        assert!(host(json!(true)).is_ok_and(|s| s.contains("\"on\" or \"off\" as text")), "L2: true is not \"on\"");
+        assert!(host(json!(100.0)).is_ok_and(|s| s.contains("whole number")), "L2: a float is refused");
+        assert!(host(json!(18_446_744_073_709_551_616.0)).is_ok_and(|s| s.contains("whole number")), "L2: 2^64 is not echoed as a float");
+        let job = call_now(&wick, "propose", json!({ "job": "Wireless Network", "changes": {} }));
+        assert!(job.is_err_and(|(code, why)| code == -32602 && why.contains("a to z")), "L3: the pattern is checked");
+        let many: Map<String, Value> = (0..65).map(|n| (format!("k{n}"), json!("x"))).collect();
+        let crowded = call_now(&wick, "propose", json!({ "job": "system", "changes": many }));
+        assert!(crowded.is_err_and(|(code, _)| code == -32602), "L3: maxProperties is checked");
+        assert!(beyond_types(Some(&json!({ "plan": "p-XYZ" }))).is_some(), "L3: the plan pattern is checked");
+        assert!(beyond_types(Some(&json!({ "plan": "p-3fa9c2d1" }))).is_none());
+
+        let ready = call_now(&wick, "propose", json!({ "job": "wireless-network", "changes": { "channel": "36" } })).unwrap_or_default();
+        let data = &ready["structuredContent"];
+        assert!(data["impact"] == json!("low") || data["impact"] == json!("high"), "L5: {}", data["impact"]);
+        assert!(
+            data["what_changes"]["settings"][0]["label"].is_string() && data["what_changes"]["settings"][0].get("setting").is_none(),
+            "L5: {data}"
+        );
+        let wrong = call_now(&wick, "propose", json!({ "job": "wireless-network", "changes": { "channel": "abc" } })).unwrap_or_default();
+        assert_eq!(wrong["structuredContent"]["problems"][0]["setting"], json!("channel"), "problems name the key");
+        let lines = wick.journal.recent(30);
+        assert!(lines.iter().all(|l| !l.trim_end().ends_with("refused:") && !l.contains("refused:  #")), "L9: {lines:?}");
+        assert!(lines.iter().any(|l| l.contains("refused: 1 problem(s): ")), "L9: {lines:?}");
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// K-1 (decision A99, standard D-10): an agent that may only look got
