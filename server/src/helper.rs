@@ -581,4 +581,37 @@ mod tests {
         let declared: Vec<String> = writable_folders();
         assert_eq!(made, declared, "the folders made before the sandbox are the declared ones (ExecStartPre= in the helper's unit)");
     }
+
+    /// The words of a unit line as written, in order.
+    fn written_words<'a>(unit: &'a str, key: &str) -> Vec<&'a str> {
+        let line = unit.lines().find(|l| l.starts_with(&format!("{key}="))).unwrap_or_default();
+        line.split_once('=').map(|(_, v)| v).unwrap_or_default().split_whitespace().collect()
+    }
+
+    #[test]
+    fn the_helpers_unit_is_one_sorted_list_per_line_so_merges_stay_readable() {
+        let unit = include_str!("../systemd/wick-helper.service");
+        let writable: Vec<&str> = written_words(unit, "ReadWritePaths");
+        let made: Vec<&str> =
+            written_words(unit, "ExecStartPre").into_iter().filter(|w| w.starts_with('/') && !w.ends_with("mkdir")).collect();
+        for (name, list) in [("ReadWritePaths", &writable), ("mkdir", &made)] {
+            let mut sorted = list.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(list, &sorted, "{name}: sorted, each folder once");
+        }
+        assert!(writable.iter().all(|w| w.starts_with("-/")), "a missing folder is skipped, never fatal");
+        let bare: Vec<&str> = writable.iter().map(|w| w.trim_start_matches('-')).collect();
+        assert!(made.iter().all(|m| bare.contains(m)), "every folder made is writable");
+        let extra: Vec<&&str> = bare.iter().filter(|w| !made.contains(w)).collect();
+        assert_eq!(extra, [&"/var/lib/wick-helper"], "the helper's own journal is the only folder no way declares");
+        for folder in
+            ["/etc/chrony/conf.d", "/etc/dnssec-trust-anchors.d", "/var/lib/wick-dnsmasq", "/var/lib/wick-gatekeeper", "/run/wick-tunnel"]
+        {
+            assert!(bare.contains(&folder), "batch 5's {folder} is writable");
+        }
+        for never in ["/etc", "/etc/ssh", "/root", "/home", "/usr", "/var/lib"] {
+            assert!(!bare.contains(&never), "{never} as a whole is never writable");
+        }
+    }
 }
