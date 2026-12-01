@@ -18,6 +18,10 @@ x25519-dalek = { workspace = true }
 # A new tunnel end's one-time config as a QR code (SVG), for the phone's
 # WireGuard app to scan; pure Rust, no other crate.
 qrcode = { workspace = true }
+# Only the open flags O_NOFOLLOW, O_NONBLOCK and O_DIRECTORY, whose values
+# differ by processor (no_links.rs); no function of it is called, so no
+# unsafe code. Already in the build through tokio and mio.
+libc = { workspace = true }
 
 [lints]
 workspace = true

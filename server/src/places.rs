@@ -81,7 +81,7 @@ const SERVER_SCHEDULE: &str = crate::schedule::SOURCE;
 const SERVER_BOOT: &str = crate::boot::SOURCE;
 const SERVER_HELPER: &str = crate::helper::SOURCE;
 const SERVER_HELPER_CONTENT: &str = crate::helper_content::SOURCE;
-const SERVER_HELPER_FILES: &str = crate::helper_files::SOURCE;
+const ROUTER_NO_LINKS: &str = wick_router::no_links::SOURCE;
 const SERVER_BACKUPS: &str = crate::backups::SOURCE;
 
 /// Every place, stage by stage, in the order a change goes through them.
@@ -290,10 +290,10 @@ pub const PLACES: &[Spot] = &[
     ),
     spot(
         Stage::Apply,
-        Part::Server,
-        &["read_without_links", "untrusted_link_on_the_way"],
-        "the root helper reads and writes files only through links root made in folders only root can change",
-        SERVER_HELPER_FILES,
+        Part::Router,
+        &["read_without_links", "write_without_links", "remove_without_links", "untrusted_link_on_the_way"],
+        "wickd and the root helper read, write and remove files only through links root made in folders only root can change; a write holds its folder open, so a folder swapped for a link cannot send it elsewhere",
+        ROUTER_NO_LINKS,
     ),
     spot(
         Stage::Apply,

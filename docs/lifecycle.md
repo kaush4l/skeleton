@@ -168,7 +168,7 @@ The steps run through the machine, in order. A copy of every file is kept first;
 | router | `Machine::run`, `machine::admit_command`: the declaration checked again, then the command | `packages/router/src/machine.rs` |
 | server | `helper::answer`: on the board, the root helper (wick-helper.service) runs it: it finds the asking way in its own compiled-in list, checks the command or file against that way's declaration, journals each change first (nothing runs if it cannot), runs argument lists only | `server/src/helper.rs` |
 | server | `content_problem`, `command_problem`: the root helper refuses content that would make root run something, read a file of someone's choosing or let someone in as root, read the way the program reads it, and an upgrade that names a file | `server/src/helper_content.rs` |
-| server | `read_without_links`, `untrusted_link_on_the_way`: the root helper reads and writes files only through links root made in folders only root can change | `server/src/helper_files.rs` |
+| router | `read_without_links`, `write_without_links`, `remove_without_links`, `untrusted_link_on_the_way`: wickd and the root helper read, write and remove files only through links root made in folders only root can change; a write holds its folder open, so a folder swapped for a link cannot send it elsewhere | `packages/router/src/no_links.rs` |
 | router | `Journal::note`: one line per event, secrets hidden, each line chained to the one before by its hash, the file rotated at its size limit | `packages/router/src/journal.rs` |
 
 ### 6. Keep or undo

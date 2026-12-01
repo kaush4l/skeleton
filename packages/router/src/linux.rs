@@ -27,16 +27,23 @@
 //!   does itself. With [`Powers::Own`] (tests, a laptop, the helper itself)
 //!   everything is done here.
 //!
+//! - **No link someone else made** ([`crate::no_links`], round-3 WB3-06).
+//!   Every file read, write and removal looks along its path first and
+//!   follows a link only when root made it in a folder only root can
+//!   change; a write holds its folder open, so a folder swapped for a link
+//!   in the middle cannot send it anywhere else.
+//!
 //! Files are written so a reader never sees half a file: to a new file next
 //! to the old one, then renamed over it. A file holding a secret gets mode
-//! 0600 (owner only), any other 0644.
+//! 0600 (owner only), and so does every file in a folder whose program
+//! reads only owner-only files ([`OWNER_ONLY_FOLDERS`]); any other 0644.
 //!
 //! The helper's wire format is one JSON line each way ([`HelperRequest`],
 //! [`HelperAnswer`]), then the connection closes.
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
@@ -47,6 +54,25 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Answer, Command, Look, Thing, WayAbout};
 
 use crate::machine::{admit_command, admit_look, Machine};
+use crate::no_links::{self, Read as Found};
+
+/// Folders whose program reads a file only when it is its owner's alone:
+/// every file wick writes there gets mode 0600, secret or not.
+/// NetworkManager ignores a keyfile in `system-connections` that others may
+/// read (nm-settings-keyfile(5)), so a keyfile with no secret in it (the
+/// provider's VLAN, an open Wi-Fi uplink) is written owner-only too
+/// (round-3 judging NW3-04, WB3-17).
+pub const OWNER_ONLY_FOLDERS: [&str; 1] = ["/etc/NetworkManager/system-connections/"];
+
+/// The mode a file wick writes gets: owner-only (0600) when it holds a
+/// secret or sits in one of the [`OWNER_ONLY_FOLDERS`], else 0644.
+pub fn mode_for(path: &str, holds_a_secret: bool) -> u32 {
+    if holds_a_secret || OWNER_ONLY_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
+        0o600
+    } else {
+        0o644
+    }
+}
 
 /// How many lines of a failed program's error output a failure sentence
 /// quotes.
@@ -234,32 +260,21 @@ impl Linux {
     /// Read a file here; one wickd's own user may not read goes to the
     /// helper, when there is one.
     fn read_file(&self, asking: &WayAbout, path: &str) -> Answer {
-        match fs::File::open(path) {
-            Ok(file) => match read_bounded(file, self.answer_limit) {
-                Ok((bytes, false)) => Answer::Text(String::from_utf8_lossy(&bytes).into_owned()),
-                Ok((_, true)) => Answer::Failed(format!("{path} is larger than wickd reads.")),
-                Err(e) => Answer::Failed(format!("Could not read {path}: {e}.")),
-            },
-            Err(e) if e.kind() == ErrorKind::NotFound => Answer::NoSuchFile,
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => match &self.powers {
+        match no_links::read_without_links(Path::new(path), self.answer_limit) {
+            Found::Answer(answer) => answer,
+            Found::NotAllowed(why) => match &self.powers {
                 Powers::Helper(socket) => self.ask_helper(socket, asking, HelperAsk::ReadFile { path: path.into() }).into_answer(),
-                Powers::Own => Answer::Failed(format!("Could not read {path}: {e}.")),
+                Powers::Own => Answer::Failed(why),
             },
-            Err(e) => Answer::Failed(format!("Could not read {path}: {e}.")),
         }
     }
 
-    fn write_file(&self, path: &str, content: &str, private: bool) -> Result<String, String> {
-        let mode = if private { 0o600 } else { 0o644 };
-        write_in_place(Path::new(path), content.as_bytes(), mode)
+    fn write_file(&self, path: &str, content: &str, holds_a_secret: bool) -> Result<String, String> {
+        no_links::write_without_links(Path::new(path), content.as_bytes(), mode_for(path, holds_a_secret)).map(|()| String::new())
     }
 
     fn remove_file(&self, path: &str) -> Result<String, String> {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(String::new()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(format!("Could not remove {path}: {e}.")),
-        }
+        no_links::remove_without_links(Path::new(path)).map(|()| String::new())
     }
 }
 
@@ -334,9 +349,9 @@ impl Machine for Linux {
 
     fn is_private(&self, asking: &WayAbout, path: &str) -> Option<bool> {
         admit_look(asking, &Look::file(path)).ok()?;
-        match (fs::metadata(path), &self.powers) {
-            (Ok(meta), _) => Some(meta.permissions().mode() & 0o077 == 0),
-            (Err(e), Powers::Helper(socket)) if e.kind() == ErrorKind::PermissionDenied => {
+        match (no_links::untrusted_link_on_the_way(Path::new(path)), &self.powers) {
+            (Ok(_), _) => no_links::owner_only_now(Path::new(path)),
+            (Err(no_links::Walk::NotAllowed(_)), Powers::Helper(socket)) => {
                 match self.ask_helper(socket, asking, HelperAsk::IsPrivate { path: path.into() }) {
                     HelperAnswer::Private(private) => private,
                     _ => None,
@@ -401,32 +416,6 @@ fn wait_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitS
     }
 }
 
-/// Write to `<path>.wick-new`, then rename it over `path`: readers see the
-/// old file or the new one, never half of one.
-fn write_in_place(path: &Path, content: &[u8], mode: u32) -> Result<String, String> {
-    let folder = path.parent().ok_or_else(|| format!("{} has no folder.", path.display()))?;
-    fs::create_dir_all(folder).map_err(|e| format!("Could not make {}: {e}.", folder.display()))?;
-    let mut fresh = path.as_os_str().to_owned();
-    fresh.push(".wick-new");
-    let fresh = PathBuf::from(fresh);
-    write_new(&fresh, content, mode)?;
-    fs::rename(&fresh, path).map_err(|e| format!("Could not put {} in place: {e}.", path.display()))?;
-    Ok(String::new())
-}
-
-/// Create (or replace) a file with exactly this content and mode.
-fn write_new(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
-    let _ = fs::remove_file(path);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(path)
-        .map_err(|e| format!("Could not create {}: {e}.", path.display()))?;
-    file.write_all(content).and_then(|()| file.sync_all()).map_err(|e| format!("Could not write {}: {e}.", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| format!("Could not set the mode of {}: {e}.", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,10 +477,24 @@ mod tests {
     fn a_secret_file_is_written_owner_only() {
         let folder = std::env::temp_dir().join(format!("wick-linux-test-{}", std::process::id()));
         let path = folder.join("secret.conf");
-        assert!(write_in_place(&path, b"wpa_passphrase=x\n", 0o600).is_ok());
+        let board = Linux::new(Powers::Own, Duration::from_secs(1), 1024);
+        assert!(board.write_file(&path.display().to_string(), "wpa_passphrase=x\n", true).is_ok());
         let mode = fs::metadata(&path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         assert_eq!(mode, 0o600);
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// NW3-04, WB3-17: NetworkManager ignores a keyfile others may read, so
+    /// every keyfile is owner-only, even one with no secret in it (the
+    /// provider's VLAN, an open Wi-Fi uplink); other files only when they
+    /// hold a secret.
+    #[test]
+    fn every_networkmanager_keyfile_is_owner_only_even_without_a_secret() {
+        assert_eq!(mode_for("/etc/NetworkManager/system-connections/wick-uplink-vlan.nmconnection", false), 0o600);
+        assert_eq!(mode_for("/etc/NetworkManager/system-connections/wick-uplink-wifi.nmconnection", true), 0o600);
+        assert_eq!(mode_for("/etc/hostapd/wlp3s0.conf", true), 0o600);
+        assert_eq!(mode_for("/etc/hostapd/wlp3s0.conf", false), 0o644);
+        assert_eq!(mode_for("/etc/NetworkManager/dnsmasq-shared.d/wick.conf", false), 0o644);
     }
 
     #[test]
@@ -499,7 +502,8 @@ mod tests {
         const PRIVATE: WayAbout = WayAbout { reads: &[Allow::File { path: "/tmp/wick-linux-private-test/*" }], ..TEST };
         let folder = Path::new("/tmp/wick-linux-private-test");
         let _ = fs::remove_dir_all(folder);
-        assert!(write_in_place(&folder.join("key"), b"k", 0o600).is_ok() && write_in_place(&folder.join("list"), b"l", 0o644).is_ok());
+        let write = |name: &str, mode| no_links::write_without_links(&folder.join(name), b"k", mode).is_ok();
+        assert!(write("key", 0o600) && write("list", 0o644));
         let board = linux(Duration::from_secs(5));
         assert_eq!(board.is_private(&PRIVATE, "/tmp/wick-linux-private-test/key"), Some(true));
         assert_eq!(board.is_private(&PRIVATE, "/tmp/wick-linux-private-test/list"), Some(false));

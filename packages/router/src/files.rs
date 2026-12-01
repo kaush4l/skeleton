@@ -8,34 +8,24 @@
 //! old file or the new one, never a mix. These files can hold secrets (the
 //! Wi-Fi password is in its settings file), so they are mode 0600.
 //!
+//! Like every file wick touches, these are read and written never through
+//! a link someone else could have made, holding the folder open while the
+//! file is put in place ([`crate::no_links`], round-3 judging WB3-06).
+//!
 //! This is for wickd's own state. Files a plan writes on the machine go
-//! through the machine (`linux.rs`), which uses the same idea.
+//! through the machine (`linux.rs`), which uses the same rules.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs::{self, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use wick_core::Answer;
+
+use crate::no_links::{self, Read};
+
 /// Write `text` to `path` atomically, readable by its owner only.
 pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
-    let folder = path.parent().ok_or_else(|| format!("{} has no folder.", path.display()))?;
-    fs::create_dir_all(folder).map_err(|e| format!("Could not make {}: {e}.", folder.display()))?;
-    let mut fresh = path.as_os_str().to_owned();
-    fresh.push(format!(".new-{}", std::process::id()));
-    let fresh = std::path::PathBuf::from(fresh);
-    let _ = fs::remove_file(&fresh);
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&fresh)
-        .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all()));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&fresh);
-        return Err(format!("Could not write {}: {e}.", path.display()));
-    }
-    fs::rename(&fresh, path).map_err(|e| format!("Could not put {} in place: {e}.", path.display()))?;
-    File::open(folder).and_then(|dir| dir.sync_all()).map_err(|e| format!("Could not flush {}: {e}.", folder.display()))
+    no_links::write_without_links(path, text.as_bytes(), 0o600)
 }
 
 /// Can wickd make and remove files in this folder (making it if needed)?
@@ -57,13 +47,12 @@ pub fn writable_folder(folder: &Path) -> Result<(), String> {
 /// Read a file of wickd's own, at most `limit` bytes. `Ok(None)` when it
 /// does not exist.
 pub fn read_own(path: &Path, limit: u64) -> Result<Option<String>, String> {
-    match fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Could not read {}: {e}.", path.display())),
-        Ok(meta) if meta.len() > limit => return Err(format!("{} is larger than wickd reads ({limit} bytes).", path.display())),
-        Ok(_) => {}
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    match no_links::read_without_links(path, limit) {
+        Read::Answer(Answer::Text(text)) => Ok(Some(text)),
+        Read::Answer(Answer::NoSuchFile) => Ok(None),
+        Read::Answer(Answer::Failed(why)) | Read::NotAllowed(why) => Err(why),
     }
-    fs::read_to_string(path).map(Some).map_err(|e| format!("Could not read {}: {e}.", path.display()))
 }
 
 #[cfg(test)]
