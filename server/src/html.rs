@@ -2332,6 +2332,45 @@ mod tests {
         assert!(rules_for("samp").contains("font-size: .92em"), "mono at .92 of its line");
     }
 
+    /// UI-7: every word a skin draws reads at 4.5:1 on what it sits on, by
+    /// day and by night: the side menu's grey notes, its badges' and its
+    /// buttons' white words, the tabs' names. The skins keep their look.
+    #[test]
+    fn a_skins_words_read() {
+        use theme::Rgb;
+        let hex = |s: &str| u32::from_str_radix(s.get(..6).unwrap_or(""), 16).ok().map(|v| Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
+        // A token's values in a skin's stylesheet, in order: by day, then
+        // by night (the dark block is written twice).
+        let values = |css: &str, name: &str| -> Vec<Rgb> {
+            let key = format!("--{name}: #");
+            css.match_indices(&key).filter_map(|(at, _)| hex(&css[at + key.len()..])).collect()
+        };
+        let read = |words: Rgb, on: Rgb, what: &str| assert!(words.contrast(on) >= 4.5, "{what}: {:.2}", words.contrast(on));
+        let side = Skin::DarkBar.css();
+        let white = Rgb(255, 255, 255);
+        for (night, soft) in values(side, "db-soft").into_iter().enumerate() {
+            for ground in ["db-page", "db-zebra", "db-panel", "db-faint"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(soft, *on, &format!("side menu notes on {ground} ({night})"));
+                }
+            }
+        }
+        for token in ["db-green-low", "db-red-low", "db-button-top", "db-button-low"] {
+            let all = values(side, token);
+            assert_eq!(all.len(), 3, "{token} by day and by night");
+            for on in all {
+                read(white, on, token);
+            }
+        }
+        for badge in [".badge.ok { background: var(--db-green-low)", ".badge.problem { background: var(--db-red-low)"] {
+            assert_eq!(side.matches(badge).count(), 2, "{badge}, in the bar and on the page");
+        }
+        let tabs = Skin::BlueTabs.css();
+        for (ink, tab) in values(tabs, "bt-tab-ink").into_iter().zip(values(tabs, "bt-tab")) {
+            read(ink, tab, "a tab's name");
+        }
+    }
+
     /// UX-5: the bar floats with the same gap all round, its ends on the
     /// cards' edges, and never cuts a tool: where room is short a mode badge
     /// is one word, its sentence kept for screen readers and in its title.

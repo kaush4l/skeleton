@@ -11,7 +11,7 @@
   --db-page: #ffffff;
   --db-ink: #404040;
   --db-strong: #000000;
-  --db-soft: #808080;
+  --db-soft: #6a6a6a;
   --db-edge: #cccccc;
   --db-line: #dddddd;
   --db-faint: #eeeeee;
@@ -21,6 +21,8 @@
   --db-blue: #1976d2;
   --db-blue-mid: #1564c0;
   --db-blue-low: #0d46a1;
+  --db-button-top: #1564c0;
+  --db-button-low: #0d46a1;
   --db-green: #00ac59;
   --db-green-mid: #009a4c;
   --db-green-low: #007936;
@@ -40,7 +42,7 @@
     --db-page: #222222;
     --db-ink: #bfbfbf;
     --db-strong: #ffffff;
-    --db-soft: #7f7f7f;
+    --db-soft: #9e9e9e;
     --db-edge: #555555;
     --db-line: #444444;
     --db-faint: #333333;
@@ -50,6 +52,8 @@
     --db-blue: #4da1c0;
     --db-blue-mid: #448da6;
     --db-blue-low: #3c7a8d;
+  --db-button-top: #3c7a8d;
+  --db-button-low: #336a7a;
     --db-green: #00a66c;
     --db-green-mid: #00945e;
     --db-green-low: #008252;
@@ -68,7 +72,7 @@
   --db-page: #222222;
   --db-ink: #bfbfbf;
   --db-strong: #ffffff;
-  --db-soft: #7f7f7f;
+  --db-soft: #9e9e9e;
   --db-edge: #555555;
   --db-line: #444444;
   --db-faint: #333333;
@@ -78,6 +82,8 @@
   --db-blue: #4da1c0;
   --db-blue-mid: #448da6;
   --db-blue-low: #3c7a8d;
+  --db-button-top: #3c7a8d;
+  --db-button-low: #336a7a;
   --db-green: #00a66c;
   --db-green-mid: #00945e;
   --db-green-low: #008252;
@@ -255,8 +261,8 @@
 }
 .skin-dark-bar header.top > .badge:first-of-type { margin-left: auto; }
 .skin-dark-bar header.top > .badge.warning { background: var(--db-amber); color: #000000; }
-.skin-dark-bar header.top > .badge.problem { background: var(--db-red); color: var(--db-on-color); }
-.skin-dark-bar header.top > .badge.ok { background: var(--db-green); color: var(--db-on-color); }
+.skin-dark-bar header.top > .badge.problem { background: var(--db-red-low); color: var(--db-on-color); }
+.skin-dark-bar header.top > .badge.ok { background: var(--db-green-low); color: var(--db-on-color); }
 
 /* wick's tools: a slim line under the bar. */
 .skin-dark-bar header.top > nav.tools {
@@ -497,8 +503,8 @@
 .skin-dark-bar main .button.primary,
 .skin-dark-bar main form[action$="/apply"] button,
 .skin-dark-bar main form[action$="/approve"] button {
-  background: linear-gradient(var(--db-blue-mid), var(--db-blue-low));
-  border-color: var(--db-blue-low);
+  background: linear-gradient(var(--db-button-top), var(--db-button-low));
+  border-color: var(--db-button-low);
   color: var(--db-on-color);
 }
 .skin-dark-bar main form[action="/keep"] button {
@@ -557,9 +563,9 @@
   color: var(--db-ink);
   box-shadow: none;
 }
-.skin-dark-bar main .badge.ok { background: var(--db-green); color: var(--db-on-color); }
+.skin-dark-bar main .badge.ok { background: var(--db-green-low); color: var(--db-on-color); }
 .skin-dark-bar main .badge.warning { background: var(--db-amber); color: #000000; }
-.skin-dark-bar main .badge.problem { background: var(--db-red); color: var(--db-on-color); }
+.skin-dark-bar main .badge.problem { background: var(--db-red-low); color: var(--db-on-color); }
 .skin-dark-bar main pre {
   padding: 8px;
   border: 1px solid var(--db-line);
