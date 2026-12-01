@@ -123,7 +123,9 @@ this way is not in use there, and its page says so with the port names.
   `/etc/NetworkManager/system-connections/wick-uplink-vlan.nmconnection`.
   It then holds the address settings, the packet size and the borrowed
   address; the port's own profile keeps only the link
-  (`ipv4.method disabled`). Its IPv6 is left as it was.
+  (`ipv4.method disabled` and `ipv6.method disabled`, so NetworkManager
+  brings it up at once instead of waiting for an address that never comes).
+  A port profile with IPv6 addresses typed in is refused: clear them first.
 
 ### Login on the cable (PPPoE, NetworkManager)
 
@@ -377,12 +379,14 @@ Cable with a provider VLAN, one step:
    settings under `[ipv4]`, IPv6 automatic;
 2. `nmcli connection reload`;
 3. `nmcli connection modify <profile> ipv4.method disabled ipv4.addresses ''
-   ipv4.gateway '' ipv4.dns ''` and `nmcli --wait 15 connection up <profile>`
-   (the port keeps only the link);
+   ipv4.gateway '' ipv4.dns ''`, `nmcli connection modify <profile>
+   ipv6.method disabled` and `nmcli --wait 15 connection up <profile>` (the
+   port keeps only the link);
 4. `nmcli --wait 15 connection up wick-uplink-vlan`.
 
-Undo removes the file, reloads, puts the port profile's fields back and
-brings it up. Taking the tag off is the same backwards; changing the tag or
+Undo removes the file, reloads, puts the port profile's fields back
+(IPv6's method as it was read) and brings it up. Taking the tag off is the
+same backwards (the port's IPv6 goes back to `auto`); changing the tag or
 the address rewrites the file and brings `wick-uplink-vlan` up again.
 
 PPPoE, one step: with a VLAN, write the tagged profile first (no address of

@@ -17,7 +17,9 @@
 //! VLAN tag (the [`VLAN_ID`] parameter). A tagged uplink is a second
 //! profile, `wick-uplink-vlan` on `<port>.<id>`, written whole by this way
 //! ([`port`](super::port)); it then holds the address settings, and the
-//! port's own profile keeps only the link (`ipv4.method disabled`).
+//! port's own profile keeps only the link (`ipv4.method disabled`,
+//! `ipv6.method disabled`: with neither, NetworkManager activates it at
+//! once instead of waiting for an address that never comes).
 //!
 //! What it reads: the profile list and device list (and each Ethernet
 //! port's driver, for a phone over USB), the profile's address fields
@@ -36,9 +38,10 @@
 //! field back exactly as it was read and brings the profile up again. There
 //! is no secret here, so `nmcli connection modify` is safe to use. With a
 //! tag: write the tagged profile's file, `nmcli connection reload`, take
-//! the address off the port's profile and bring it up, then bring the
-//! tagged profile up; undo removes the file (the applier), reloads, puts the
-//! port's fields back and brings it up. Every step is high impact.
+//! the addresses off the port's profile (IPv4 and IPv6) and bring it up,
+//! then bring the tagged profile up; undo removes the file (the applier),
+//! reloads, puts the port's fields back and brings it up. Every step is
+//! high impact.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -66,8 +69,13 @@ const ETHERNET: &str = "802-3-ethernet";
 /// back on undo.
 const METHODS: &[&str] = &["auto", "manual", "disabled", "link-local"];
 
-/// The port fields this way reads and sets. Never a secret.
-pub const PORT_FIELDS: &str = "802-3-ethernet.mtu,802-3-ethernet.cloned-mac-address";
+/// The port fields this way reads and sets. Never a secret. IPv6's method
+/// is read so a tag can make the port's own profile link-only, and undo
+/// can put it back.
+pub const PORT_FIELDS: &str = "802-3-ethernet.mtu,802-3-ethernet.cloned-mac-address,ipv6.method";
+
+/// The IPv6 methods NetworkManager has, which undo may put back.
+const IPV6_METHODS: &[&str] = &["auto", "dhcp", "manual", "ignore", "disabled", "link-local", "shared"];
 
 pub const READ_PORT: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", PORT_FIELDS, "connection", "show", "*"] };
 
@@ -115,6 +123,10 @@ pub const WAY: WayAbout = WayAbout {
                 args: &["connection", "modify", "*", "802-3-ethernet.mtu", "*", "802-3-ethernet.cloned-mac-address", "?"],
             },
             "sets the port's packet size and hardware address; a provider that knows another address, or a size the line cannot carry, cuts the internet",
+        ),
+        Change::high(
+            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv6.method", "*"] },
+            "turns IPv6 on the port's own profile off while a tagged profile carries the uplink, or back on",
         ),
         Change::high(
             Allow::File { path: "/etc/NetworkManager/system-connections/wick-uplink-vlan.nmconnection" },
@@ -258,6 +270,12 @@ impl PortNow {
     fn wanted(own: &Own) -> PortNow {
         PortNow { mtu: own.tuning.get(&MTU), mac: own.mac.clone() }
     }
+}
+
+/// The port profile's IPv6 method as read, when it is one NetworkManager
+/// has (so undo can put it back).
+fn ipv6_now(fields: &BTreeMap<String, String>) -> Option<String> {
+    fields.get("ipv6.method").map(|m| m.trim().to_string()).filter(|m| IPV6_METHODS.contains(&m.as_str()))
 }
 
 /// The profile this way drives: the one in its own settings, or the active
@@ -454,7 +472,7 @@ impl Way<Uplink> for Cable {
         if !own.profile.is_empty() && own.profile != profile.name {
             problems.push(Problem::general("The profile in uplink.json was not found."));
         }
-        if Ipv4Now::read(&facts.fields).is_none() || PortNow::read(&facts.port_fields).is_none() {
+        if Ipv4Now::read(&facts.fields).is_none() || PortNow::read(&facts.port_fields).is_none() || ipv6_now(&facts.port_fields).is_none() {
             problems.push(Problem::general(format!(
                 "The address or port fields of {} could not be read (or hold something this way could not put back), so a change could not be undone. Nothing can be planned until they can.",
                 profile.name
@@ -476,13 +494,24 @@ impl Way<Uplink> for Cable {
                 port::vlan_path()
             )));
         }
+        let tagging = facts.vlan_file.is_none() && own.tuning.get(&VLAN_ID) > 0;
+        if let Some(method) = ipv6_now(&facts.port_fields).filter(|m| tagging && (m == "manual" || m == "shared")) {
+            problems.push(Problem::about(
+                "vlan_id",
+                format!("The profile {} has IPv6 set by hand (ipv6.method {method}); with a tag, the port keeps only the link. Clear its IPv6 addresses in NetworkManager first.", profile.name),
+            ));
+        }
         problems
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
-        let (Some(profile), Some(port_name), Some(before), Some(port_before)) =
-            (&facts.profile, &facts.interface, Ipv4Now::read(&facts.fields), PortNow::read(&facts.port_fields))
-        else {
+        let (Some(profile), Some(port_name), Some(before), Some(port_before), Some(ipv6_before)) = (
+            &facts.profile,
+            &facts.interface,
+            Ipv4Now::read(&facts.fields),
+            PortNow::read(&facts.port_fields),
+            ipv6_now(&facts.port_fields),
+        ) else {
             return Plan::empty();
         };
         let name = profile.name.as_str();
@@ -517,10 +546,12 @@ impl Way<Uplink> for Cable {
                 .run(Command::write_file(&path, file))
                 .run(reload.clone())
                 .run(modify(name, &Ipv4Now::off()))
+                .run(modify_ipv6(name, "disabled"))
                 .run(up(name))
                 .run(up(VLAN_PROFILE))
                 .undo(reload)
                 .undo(modify(name, &before))
+                .undo(modify_ipv6(name, &ipv6_before))
                 .undo(up(name))
             }
             (Some(_), 0) => Step::new(format!(
@@ -530,10 +561,12 @@ impl Way<Uplink> for Cable {
             .run(reload.clone())
             .run(modify(name, &Ipv4Now::from_settings(new)))
             .run(modify_port(name, &wanted))
+            .run(modify_ipv6(name, "auto"))
             .run(up(name))
             .undo(reload)
             .undo(modify(name, &before))
             .undo(modify_port(name, &port_before))
+            .undo(modify_ipv6(name, &ipv6_before))
             .undo(up(name))
             .undo(up(VLAN_PROFILE)),
             (Some(_), id) => {
@@ -569,6 +602,11 @@ fn modify_port(profile: &str, port: &PortNow) -> Command {
     Command::program_with("nmcli", args.map(String::from).to_vec())
 }
 
+/// `nmcli connection modify <profile> ipv6.method <method>`.
+fn modify_ipv6(profile: &str, method: &str) -> Command {
+    Command::program_with("nmcli", ["connection", "modify", profile, "ipv6.method", method].map(String::from).to_vec())
+}
+
 /// What an untagged step does, in one sentence.
 fn says(profile: &str, new: &Settings, same_address: bool, same_port: bool) -> String {
     let address = if new.fixed {
@@ -598,7 +636,8 @@ mod tests {
 
     const WIRED_LIST: &str = "# synthetic: a cable in end0, its profile active with the road to the internet\nWired connection 1:00000000-0000-4000-8000-000000000008:802-3-ethernet:end0:yes:\nwick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\n";
     const WIRED_FIELDS: &str = "# synthetic\nconnection.id:wired-uplink\nconnection.type:802-3-ethernet\nconnection.interface-name:end0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n";
-    const WIRED_PORT: &str = "# synthetic: NetworkManager's defaults (nmcli prints an MTU of 0 as auto)\n802-3-ethernet.mtu:auto\n802-3-ethernet.cloned-mac-address:\n";
+    const WIRED_PORT: &str =
+        "# synthetic: NetworkManager's defaults (nmcli prints an MTU of 0 as auto)\n802-3-ethernet.mtu:auto\n802-3-ethernet.cloned-mac-address:\nipv6.method:auto\n";
     const WIRED_DEVICE: &str = "# synthetic\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:wired-uplink\nIP4.ADDRESS[1]:198.51.100.20/24\nIP4.GATEWAY:198.51.100.1\nIP4.DNS[1]:198.51.100.1\nDHCP4.OPTION[1]:dhcp_lease_time = 86400\n";
     const WIRED_ROUTES: &str = r#"[{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":100,"flags":[]},{"dst":"10.77.0.0/24","dev":"br-wick","protocol":"kernel","scope":"link","flags":[]}]"#;
 
@@ -630,6 +669,9 @@ mod tests {
             )),
             _ if look == &nmcli::show(PROFILE_FIELDS, "wired-uplink") => {
                 Answer::Text(WIRED_FIELDS.replace("ipv4.method:auto", "ipv4.method:disabled"))
+            }
+            _ if look == &nmcli::show(PORT_FIELDS, "wired-uplink") => {
+                Answer::Text(WIRED_PORT.replace("ipv6.method:auto", "ipv6.method:disabled"))
             }
             _ if look == &nmcli::show(PROFILE_FIELDS, VLAN_PROFILE) => Answer::Text(
                 WIRED_FIELDS.replace("wired-uplink", VLAN_PROFILE).replace("802-3-ethernet", "vlan").replace(":end0", ":end0.7"),
@@ -745,6 +787,7 @@ mod tests {
             [
                 "nmcli connection reload",
                 "nmcli connection modify wired-uplink ipv4.method disabled ipv4.addresses '' ipv4.gateway '' ipv4.dns ''",
+                "nmcli connection modify wired-uplink ipv6.method disabled",
                 "nmcli --wait 15 connection up wired-uplink",
                 "nmcli --wait 15 connection up wick-uplink-vlan",
             ]
@@ -754,6 +797,7 @@ mod tests {
             [
                 "nmcli connection reload",
                 "nmcli connection modify wired-uplink ipv4.method auto ipv4.addresses '' ipv4.gateway '' ipv4.dns ''",
+                "nmcli connection modify wired-uplink ipv6.method auto",
                 "nmcli --wait 15 connection up wired-uplink",
             ]
         );
@@ -780,6 +824,7 @@ mod tests {
                 "nmcli connection reload",
                 "nmcli connection modify wired-uplink ipv4.method auto ipv4.addresses '' ipv4.gateway '' ipv4.dns ''",
                 "nmcli connection modify wired-uplink 802-3-ethernet.mtu 1492 802-3-ethernet.cloned-mac-address ''",
+                "nmcli connection modify wired-uplink ipv6.method auto",
                 "nmcli --wait 15 connection up wired-uplink",
             ]
         );
