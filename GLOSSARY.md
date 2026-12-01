@@ -481,3 +481,14 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 |---|---|---|
 | **install** (`wickd install`) | idempotent installer (plan, then apply) | Puts wick on a Linux machine with systemd in one step: the account, the folders, the program, the first guard's files, NetworkManager's drop-in and the five units, enabled and started (`server/src/install.rs`). Alone it shows the plan and changes nothing; `--apply`, as root, takes the steps. Run again, it skips what is already true; with a newer binary it is the **upgrade**. |
 | **held** (an install step) | skipped by policy | A step install leaves out on purpose and says why: the first guard and its drop-in on a machine with no `br-wick` (they would cut off SSH), or with no `nft`. `--first-guard-anyway` turns the first on all the same. |
+
+## Words added by the state view's first story (ST-1, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **the state** | runtime state, persistent state, kernel and daemon state | Everything wick keeps or reads to do its work: what wickd holds in memory, what it keeps on disk, and what the machine holds that wick reads or changes (`wick_core::state::Held`). |
+| **table** (of the state) | a collection; a kernel table; a file of records | One kind of thing wick keeps many of, with one meaning per row, declared once as data by the part that owns it: its plain and expert names, what a row is, its columns, its cap, and the steps that write and read it (`wick_core::state::Table`). |
+| **state view** | introspection endpoint | The page `/state`, `GET /api/state` and the agent tool `state` (being built: stories ST-6 to ST-8), all drawn by one renderer from the tables' declarations (`wick_core::state::list` and `table`). They read and never change; they name no table themselves. |
+| **cap** (of a table) | limit, bound, quota | The named number that bounds a table: a parameter, a named constant, or the machine's own (`wick_core::state::Cap`). |
+| **open, personal, secret** | data classification | How a column's values may be shown, said by each column with no default: to anyone who may read the state; to the owner only, because it says something about a person or a device; to nobody, on any door, where the owner reads "kept secret" (`wick_core::state::Shown`). |
+| **counted** (a table) | cardinality and size report | What the part that owns a table says about it, under its own lock: rows now, bytes now, bytes at its cap; the state view's list is drawn from these numbers alone (`wick_core::state::Counted`). |
