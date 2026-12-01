@@ -380,18 +380,20 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer:
     Node::column(children)
 }
 
-/// The banner on every page while an applied change waits for Keep: which
-/// change, how long is left, and Keep or Undo now. It has no heading, so it
-/// never comes before the page's own title in the heading order.
+/// The banner on every page while an applied change waits for Keep: one
+/// line that floats (UX-26, UX-39): which change and how long is left, the
+/// job's page, Keep and Undo now; then what happens if nobody answers, said
+/// to screen readers (the line has no room for it). It has no heading, so
+/// it never comes before the page's own title in the heading order.
 pub fn keep_banner(seconds_left: u64, title: &str, job: &str) -> Node<Action> {
     Node::card(vec![
         Node::row(vec![
-            Node::badge("changes applied", Status::Warning),
             Node::body(format!("Keep the change to {title}? {seconds_left} s left")),
             Node::link(format!("Open {title}"), Action::open(job)),
+            Node::button("Keep", Action::Keep, true),
+            Node::button("Undo now", Action::Undo, false),
         ]),
-        Node::body("If nobody presses Keep before the time runs out, every step is undone and the machine goes back to how it was."),
-        Node::row(vec![Node::button("Keep", Action::Keep, true), Node::button("Undo now", Action::Undo, false)]),
+        Node::muted("If nobody presses Keep before the time runs out, every step is undone and the machine goes back to how it was."),
     ])
 }
 

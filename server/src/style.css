@@ -1371,9 +1371,9 @@ thead th { text-wrap: balance }
    sight and no word breaks (UX-27). */
 .table-wrap:has(> table.records) { container-type: inline-size }
 @container (max-width: 1099px) {
-  table.records, table.records > tbody { display: block; width: 100% }
-  table.records > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
-  table.records > tbody > tr {
+  .records, .records > tbody { display: block; width: 100% }
+  .records > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+  .records tr {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
     grid-auto-flow: row dense;
@@ -1381,11 +1381,11 @@ thead th { text-wrap: balance }
     padding: 12px 0;
     border-bottom: 1px solid var(--hairline);
   }
-  table.records > tbody > tr:first-child { padding-top: 4px }
-  table.records > tbody > tr:last-child { border-bottom: 0 }
-  table.records > tbody > tr > * { display: block; min-width: 0; padding: 0; border: 0 }
-  table.records > tbody > tr > th { grid-column: 1 / -1; font-size: var(--heading); letter-spacing: var(--heading-tracking) }
-  table.records > tbody > tr > td::before {
+  .records tr:first-child { padding-top: 4px }
+  .records tr:last-child { border-bottom: 0 }
+  .records tr > * { display: block; min-width: 0; padding: 0; border: 0 }
+  .records tr > th { grid-column: 1 / -1; font-size: var(--heading); letter-spacing: var(--heading-tracking) }
+  .records tr > td::before {
     content: attr(data-label) / "";
     display: block;
     margin-bottom: 2px;
@@ -1394,19 +1394,19 @@ thead th { text-wrap: balance }
     font-weight: 500;
     color: var(--muted);
   }
-  table.records .num { text-align: start }
-  table.records > tbody > tr > td:is(:has(> p:not(.nowrap):not(.muted)), :has(> .column > p:not(.nowrap):not(.muted))) { grid-column: span 2 }
-  table.records > tbody > tr > :is(th, td) > .column { gap: 2px }
+  .records .num { text-align: start }
+  .records tr > td:is(:has(> p:not(.nowrap):not(.muted)), :has(> .column > p:not(.nowrap):not(.muted))) { grid-column: span 2 }
+  .records tr > :is(th, td) > .column { gap: 2px }
   /* A record's actions: their own row on a phone; beside its name where
      two columns are free for them. */
   /* (Its quiet buttons reach 8 px past their words; the wrap would clip that.) */
-  table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: 1 / -1; order: 1; padding-inline: 8px }
-  table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline))::before { content: none }
+  .records tr > td:has(> .row > :is(button, .button)) { grid-column: 1 / -1; order: 1; padding-inline: 8px }
+  .records tr > td:has(> .row > :is(button, .button))::before { content: none }
   @container (min-width: 520px) {
-    table.records > tbody > tr:has(> td > .row > :is(button, .button, form.inline)) > th { grid-column: 1 / -3 }
-    table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: -3 / -1; grid-row: 1; order: 0; justify-self: end; align-self: center; width: max-content; max-width: 100%; padding-inline-end: 8px }
+    .records tr:has(> td > .row > :is(button, .button)) > th { grid-column: 1 / -3 }
+    .records tr > td:has(> .row > :is(button, .button)) { grid-column: -3 / -1; grid-row: 1; order: 0; justify-self: end; align-self: center; width: max-content; max-width: 100%; padding-inline-end: 8px }
   }
-  table.records > tbody > tr > th > p { overflow: hidden; text-overflow: ellipsis }
+  .records tr > th > p { overflow: hidden; text-overflow: ellipsis }
 }
 
 /* A table that must scroll sideways fades on the side where it goes on
@@ -1451,6 +1451,46 @@ aside.banners > .card:has(.badge.problem) { --tint: var(--problem-rgb) }
 aside.banners > .card:has(.badge.ok) { --tint: var(--ok-rgb) }
 aside.banners .row > p { flex: 1 1 18em }
 aside.banners .badge { background: var(--lens) }
+
+/* A change waiting for Keep: one line of the bar's glass that floats in
+   sight for the whole window, on every page and at every width (UX-26):
+   the question with its seconds (in figures of one width, so the line
+   does not shimmer as they count), the job's page, Keep, and Undo 16 px
+   away. Nothing else sticks with it. On a phone it floats 8 px over the
+   tab bar; from 720 px it stops 8 px under the bar. What happens if
+   nobody answers is said to screen readers (UX-39). */
+aside.keep { position: fixed; inset: auto 10px calc(84px + env(safe-area-inset-bottom)); z-index: 25 }
+body:has(.keep) { padding-bottom: calc(160px + env(safe-area-inset-bottom)) }
+aside.keep > .card {
+  --card-edge: var(--bar-edge);
+  --card-rim: var(--bar-rim);
+  padding: 8px 8px 8px 18px;
+  border-radius: var(--radius-sheet);
+  background: var(--bar-sheen), var(--bar-fill);
+  -webkit-backdrop-filter: var(--bar-filter);
+  backdrop-filter: var(--bar-filter);
+  box-shadow: var(--float-shadow);
+}
+aside.keep .row { flex-wrap: nowrap; align-items: center; column-gap: 16px }
+aside.keep .row > p { flex: 1 1 auto; min-width: 0; font-size: var(--small); font-weight: 600; font-variant-numeric: tabular-nums; text-wrap: balance }
+aside.keep .row > a:not(.button) { display: none }
+aside.keep .row > form { flex: none }
+aside.keep .row button { padding-inline: 14px }
+aside.keep > .card > p { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+@media (min-width: 720px) {
+  aside.keep { position: sticky; inset: auto; top: calc(var(--bar-bottom) + 8px) }
+  body:has(.keep) { padding-bottom: 0 }
+  aside.keep > .card { padding: 6px 6px 6px 22px; border-radius: 999px; box-shadow: var(--shadow-card) }
+  aside.keep .row > p { font-size: var(--body) }
+  /* The job's page, where the line has room for it beside the seconds. */
+  @media (min-width: 1024px) { aside.keep .row > a:not(.button) { display: inline; flex: none; white-space: nowrap } }
+  aside.keep .row button { padding-inline: 18px }
+  /* It casts the floating shadow only once the page moves under it. */
+  @supports (animation-timeline: scroll()) {
+    aside.keep > .card { animation: keep-lifts linear both; animation-timeline: scroll(root); animation-range: 0 40px }
+  }
+}
+@keyframes keep-lifts { to { box-shadow: var(--float-shadow) } }
 
 /* A row of three or more links (a page's "On this page") is one quiet line
    of chips that scrolls sideways; a fade at its right end says there is
@@ -1624,9 +1664,9 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) .row { justify-content: flex-end }
   /* A sentence in the third column starts on its own line under the
      name, flush left, the whole width (UX-27). */
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3):has(p:not(.nowrap)) { grid-row: 3; grid-column: 1 / -1; margin-top: 4px; text-align: start }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3):has(p:not(.nowrap)) .row { justify-content: flex-start }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr:has(> :nth-child(3) p:not(.nowrap)) > :first-child { grid-column: 1 / -1 }
+  .card table:not(.rows, .diff) > tbody > tr:has(> :nth-child(3):last-child p:not(.nowrap)) > :nth-child(3) { grid-row: 3; grid-column: 1 / -1; margin-top: 4px; text-align: start }
+  .card table:not(.rows, .diff) > tbody > tr:has(> :nth-child(3):last-child p:not(.nowrap)) > :nth-child(3) .row { justify-content: flex-start }
+  .card table:not(.rows, .diff) > tbody > tr:has(> :nth-child(3):last-child p:not(.nowrap)) > :first-child { grid-column: 1 / -1 }
 }
 
 /* ---------- Wider screens ---------- */
@@ -1720,10 +1760,6 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
-  /* What waits for you stays in sight while you read the page: then it
-     floats, so it is glass. */
-  aside.banners:has(form) { position: sticky; top: var(--sticky-top); z-index: 15 }
-  aside.banners:has(form) > .card { --card-shadow: var(--float-shadow) }
 }
 
 /* From 1024 px Simple's menu is a sticky glass rail at the left of the page. */

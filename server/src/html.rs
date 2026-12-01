@@ -937,9 +937,12 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     // The layout's skin (A145, `look.rs`): a class every rule of its
     // stylesheet starts with, and the stylesheet after wick's own.
     // `data-skin` says a skin draws this page, so wick's own look stands
-    // aside (`html::stylesheet`); `data-layout` names the frame's shape.
+    // aside (`html::stylesheet`); a page no skin draws has the class
+    // `wick`, which wick's own look is kept to; `data-layout` names the
+    // frame's shape.
     let skin = Skin::of(frame.layout);
-    let skin_attributes = skin.map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
+    let skin_attributes =
+        skin.map_or_else(|| " class=\"wick\"".to_string(), |s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name()));
     out.push_str(&format!(
         "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
         shape_class(frame.layout.frame),
@@ -971,19 +974,8 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
-    let mut notes = String::new();
-    if !frame.banners.is_empty() {
-        notes.push_str("<aside class=\"banners\" aria-label=\"Waiting for you\">");
-        if frame.countdown {
-            notes.push_str(&format!(
-                "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
-            ));
-        }
-        for banner in &frame.banners {
-            draw(banner, &mut pen, &mut notes);
-        }
-        notes.push_str("</aside>");
-    }
+    let (keep, mut notes) = banners(frame, &mut pen);
+    out.push_str(&keep);
     // The simulated machine says what it remembers and what it answers as recorded.
     if frame.machine == "simulated" {
         notes.push_str(&format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS)));
@@ -997,6 +989,33 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     }
     out.push_str("</main></div></body></html>");
     out
+}
+
+/// The banners, drawn in two places. A change waiting for Keep is one line
+/// of its own, first in the page, so it can float in sight for the whole
+/// page and a keyboard meets Keep early (UX-26); with it, the polite live
+/// region that warns before the time is up. Every other banner (an agent's
+/// plan, a warning) stays in the page under its title and scrolls with it.
+fn banners(frame: &Frame, pen: &mut Pen) -> (String, String) {
+    let (mut keep, mut others) = (String::new(), String::new());
+    for banner in &frame.banners {
+        let mut drawn = String::new();
+        draw(banner, pen, &mut drawn);
+        let into = if drawn.contains("action=\"/keep\"") { &mut keep } else { &mut others };
+        into.push_str(&drawn);
+    }
+    if !keep.is_empty() || frame.countdown {
+        let warning = if frame.countdown {
+            format!("<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>")
+        } else {
+            String::new()
+        };
+        keep = format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{warning}{keep}</aside>");
+    }
+    if !others.is_empty() {
+        others = format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{others}</aside>");
+    }
+    (keep, others)
 }
 
 /// The theme the visitor chose (`wick_theme`: auto, light or dark), for a
@@ -1015,7 +1034,7 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> St
         _ => String::new(),
     };
     format!(
-        "<!doctype html><html lang=\"en\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
+        "<!doctype html><html lang=\"en\" class=\"wick\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
         escape(title),
         crate::assets::asset_url("/style.css")
     )
@@ -1326,9 +1345,11 @@ const STYLE: &str = include_str!("style.css");
 /// The plain base the skins were drawn on: `server/src/base.css`.
 const BASE: &str = include_str!("base.css");
 
-/// A page a skin draws, and a page it does not (`page` writes `data-skin`).
+/// A page a skin draws, and a page it does not (`page` writes `data-skin`,
+/// or the class `wick`). Every rule of wick's look starts with the second,
+/// so it is short: `:root.wick` weighs what `:root:not([data-skin])` did.
 const SKINNED: &str = ":root[data-skin]";
-const UNSKINNED: &str = ":root:not([data-skin])";
+const UNSKINNED: &str = ":root.wick";
 
 /// Every rule of (minified) `css`, kept to pages where `root` holds.
 /// `html` and `:root` become `root` itself, and a view transition's parts
@@ -1759,7 +1780,7 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        let scope = ":where(:root:not([data-skin])) ";
+        let scope = ":where(:root.wick) ";
         let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
             .iter()
             .map(|s| format!("{scope}{s}"))
@@ -1827,7 +1848,8 @@ mod tests {
                 glance: None,
             };
             let out = page("Guide", &frame, &Node::column(vec![Node::title("Guide")]));
-            let skin = Skin::of(layout).map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
+            let skin = Skin::of(layout)
+                .map_or_else(|| " class=\"wick\"".to_string(), |s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name()));
             let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
             assert!(out.contains(&opening), "{opening}\n{out}");
             let marked = if Skin::of(layout).is_some() {
@@ -1870,7 +1892,7 @@ mod tests {
     fn the_skins_base_and_wicks_look_never_reach_each_other() {
         let css = stylesheet();
         assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
-        assert!(css.contains(":where(:root:not([data-skin])) .card{"), "the glass reaches the other pages only");
+        assert!(css.contains(":where(:root.wick) .card{"), "the glass reaches the other pages only");
         let look = scoped(&minify(STYLE), UNSKINNED);
         for kept_out in [".glance", ".help-column", "skin-"] {
             assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
@@ -2059,6 +2081,30 @@ mod tests {
         assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
     }
 
+    /// UX-26, UX-39: a change waiting for Keep is one line of its own,
+    /// first in the page (so it can float in sight for the whole page),
+    /// fixed over the tab bar on a phone and stuck under the bar from
+    /// 720 px; the other banners stay under the title and never stick; the
+    /// line lifts its shadow only once the page moves under it.
+    #[test]
+    fn a_change_waiting_for_keep_stays_in_sight() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/c/wireless-network");
+        frame.banners =
+            vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
+        let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
+        assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
+        assert!(out.contains("</h1><aside class=\"banners\" aria-label=\"Waiting for you\"><section class=\"card\"><p>development mode</p></section></aside>"), "{out}");
+        let line = rules_for("aside.keep");
+        assert!(
+            line.contains("position: fixed") && line.contains("position: sticky") && line.contains("top: calc(var(--bar-bottom) + 8px)"),
+            "{line}"
+        );
+        assert!(!minify(STYLE).contains("aside.banners:has(form){position: sticky"), "no other banner sticks");
+        assert!(rules_for("aside.keep > .card").contains("animation-timeline: scroll(root)"), "the float shadow only while it floats");
+        assert!(rules_for("aside.keep .row > p").contains("font-variant-numeric: tabular-nums"));
+    }
+
     /// UI-30 (WCAG 2.2.1): the countdown is quiet, but once, near its end,
     /// a polite live region says how long is left; at zero the page comes
     /// back at its title, not at the top of the bar.
@@ -2067,12 +2113,12 @@ mod tests {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let mut frame = simple_frame(&layouts, "/");
         frame.countdown = true;
-        frame.banners = vec![Node::card(vec![Node::body("Keep the change to Gatekeeper? 89 s left")])];
+        frame.banners = vec![wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
         let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
         let region = format!(
             "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
         );
-        assert!(out.contains(&format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{region}")), "{out}");
+        assert!(out.contains(&format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{region}")), "{out}");
         frame.countdown = false;
         assert!(!page("Status", &frame, &Node::column(vec![Node::title("Status")])).contains("keep-warning"), "no countdown, no warning");
         for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null, '', '#main')"] {
@@ -2591,12 +2637,9 @@ mod tests {
         let numbers: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
         let figures: Vec<Node<Action>> = (0..names.len()).map(|n| Node::body(&format!("{n} ms"))).collect();
         assert!(!draw(&Node::Table { columns: numbers, rows: vec![figures] }).contains("records"), "numbers keep their columns");
-        assert!(minify(STYLE).contains("@container (max-width: 1099px){table.records,table.records>tbody{display: block"));
+        assert!(minify(STYLE).contains("@container (max-width: 1099px){.records,.records>tbody{display: block"));
         assert!(rules_for(".table-wrap:has(> table.records)").contains("container-type: inline-size"));
-        assert!(
-            minify(STYLE).contains("table.records>tbody>tr>td::before{content: attr(data-label) / \"\";"),
-            "each cell names its column"
-        );
+        assert!(minify(STYLE).contains(".records tr>td::before{content: attr(data-label) / \"\";"), "each cell names its column");
         assert!(rules_for(".table-wrap").contains("animation-timeline: scroll(self inline)"), "a table that scrolls fades on its cut side");
         assert!(rules_for("td .row:has(> .button ~ .button ~ .button)").contains("mask: none"), "a row's actions are not a strip of chips");
         assert!(
