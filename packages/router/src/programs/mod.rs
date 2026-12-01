@@ -25,6 +25,8 @@
 //! - [`nft`]: nftables: every firewall table (JSON), and the steps that put
 //!   one wick table in place atomically.
 //! - [`ss`]: the doors the router listens on and who talks to them. Text.
+//! - [`sshd`]: OpenSSH's server: wick's one drop-in and key file, and the
+//!   checked account names and key lines written into them.
 //! - [`iputils`]: `ping` and `tracepath`, for diagnostics and health checks. Text.
 //! - [`tailscale`]: the mesh VPN's status and preferences. JSON.
 //! - [`curl`]: the internet check through one uplink (the one look that
@@ -59,6 +61,7 @@ pub mod od;
 pub mod proc;
 pub mod resolvectl;
 pub mod ss;
+pub mod sshd;
 pub mod systemctl;
 pub mod tailscale;
 pub mod tc;

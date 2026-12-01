@@ -27,11 +27,19 @@
 //! `tailscale0`, never the uplink), SSH exposure (A-01, A-03).
 //!
 //! **What is read**: the listening sockets (`ss -H -t -u -a -n -p`), the addresses and
-//! default roads (`ip -j addr`, `ip -j -4/-6 route`), and wickd's own
-//! settings file for `listen` and `home_interfaces` only (its password and
-//! token hashes are never shown or kept). **What Apply does**: nothing on the
-//! machine; this job has only parameters. Blocking SSH from the uplink is
-//! the gatekeeper job's work (the firewall); this page shows it.
+//! default roads (`ip -j addr`, `ip -j -4/-6 route`), wickd's own
+//! settings file for `listen`, `home_interfaces` and `tls` only (its
+//! password and token hashes are never shown or kept), and SSH's files
+//! (`sshd_config` to see it is installed, wick's drop-in and key file,
+//! `/etc/passwd` for the account names). **What Apply does**: only SSH's
+//! login rules, when the owner lets wick keep them (row 100): it writes the
+//! owner's public keys to `/etc/ssh/wick-keys/<account>` and a drop-in,
+//! `/etc/ssh/sshd_config.d/01-wick.conf`, that may switch password logins
+//! off; checks them with `sshd -t`; and makes SSH read them again. Undo puts
+//! both files back and makes SSH read them again. It is high impact, and a
+//! plan that turns passwords off with no key in the list is refused (the
+//! lock-out check). Blocking SSH from the uplink is the gatekeeper job's
+//! work (the firewall); this page shows it.
 
 pub mod wickd;
 
@@ -44,11 +52,12 @@ use crate::address_plan;
 use crate::firewall::SSH_PORT;
 use crate::net::Cidr;
 use crate::programs::ss::{self, Socket};
+use crate::programs::sshd::{SshKey, UserName};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "admin-access",
     title: "Admin access",
-    expert: "admin login, listen addresses, re-authentication, SSH exposure, MCP tokens",
+    expert: "admin login, listen addresses, HTTPS, re-authentication, SSH server and keys, MCP tokens",
     summary: "Only the owner may change the router: a strong password, and a page that answers only at home.",
     parameters: &[MOST_LISTENERS],
     guide: include_str!("../../../../../docs/manual/admin-access.md"),
@@ -81,13 +90,51 @@ pub const TOKEN_NAME_MOST: usize = 32;
 
 pub struct AdminAccess;
 
-/// Only a parameter: the changes this page offers are wickd's own (see the
-/// file header), not settings of this job.
+/// SSH's login rules and a parameter. The password, the tokens and the
+/// logins are wickd's own (see the file header), not settings of this job.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(default)]
+    pub ssh: Ssh,
+    #[serde(default)]
     pub tuning: Tuning,
+}
+
+/// SSH's login rules, when wick keeps them (row 100).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ssh {
+    /// wick keeps SSH's drop-in and key file. Off: wick writes nothing for
+    /// SSH, and removes its two files if they are there.
+    pub kept: bool,
+    /// The account the keys log in as.
+    pub user: Option<UserName>,
+    /// Passwords may log in (Ubuntu's own default).
+    pub passwords: bool,
+    /// The public keys that may log in as `user`.
+    pub keys: Vec<SshKey>,
+}
+
+impl Default for Ssh {
+    /// Nothing kept, and passwords on, as Ubuntu ships SSH.
+    fn default() -> Ssh {
+        Ssh { kept: false, user: None, passwords: true, keys: Vec::new() }
+    }
+}
+
+/// SSH on the machine, as wick's files show it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshSeen {
+    /// openssh-server is installed (`/etc/ssh/sshd_config` is there).
+    /// `None`: could not tell.
+    pub installed: Option<bool>,
+    /// wick's drop-in, as it is now (`None`: not there).
+    pub drop_in: Option<String>,
+    /// wick's key file for the drop-in's account, as it is now.
+    pub keys_file: Option<String>,
+    /// The accounts on the machine (`None`: could not read).
+    pub accounts: Option<Vec<String>>,
 }
 
 /// The machine's addresses by interface, and the interfaces that hold a
@@ -109,6 +156,9 @@ pub struct Seen {
     pub home: Vec<String>,
     /// `listen` from wickd.json, as written there.
     pub listen: Vec<String>,
+    /// `tls` from wickd.json: `auto` (or not written), `off`, `on`.
+    pub tls: Option<String>,
+    pub ssh: SshSeen,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -126,23 +176,112 @@ impl Job for AdminAccess {
     }
 
     fn fields(&self, s: &Settings) -> Vec<Field> {
-        s.tuning.fields(ABOUT.parameters)
+        let on_off = |on: bool| if on { "on" } else { "off" };
+        let mut fields = vec![
+            Field::new(
+                "ssh_kept",
+                "Let wick keep SSH's login rules",
+                "sshd_config.d drop-in and AuthorizedKeysFile (sshd_config(5))",
+                "On: wick writes the key list below for SSH and may switch password logins off. Off: wick leaves SSH as Ubuntu set it up (and removes its two files if they are there).",
+                FieldKind::Toggle,
+                on_off(s.ssh.kept),
+            ),
+            Field::new(
+                "ssh_user",
+                "SSH account",
+                "the login name the keys are for (%u)",
+                "The account you log in to the router's shell with, like ubuntu. Not root: log in as yourself and use sudo.",
+                FieldKind::Text { max_len: crate::programs::sshd::USER_NAME_MOST },
+                s.ssh.user.as_ref().map(UserName::to_string).unwrap_or_default(),
+            ),
+            Field::new(
+                "ssh_keys",
+                "SSH keys",
+                "authorized_keys lines, without options (sshd(8))",
+                "One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key.",
+                FieldKind::Lines { example: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... you@laptop".into(), max_lines: MOST_KEYS },
+                s.ssh.keys.iter().map(SshKey::to_string).collect::<Vec<_>>().join("\n"),
+            ),
+            Field::new(
+                "ssh_passwords",
+                "SSH password login",
+                "PasswordAuthentication, KbdInteractiveAuthentication",
+                "Off: only the keys above may log in, so guessing a password is useless. It can only be turned off while a key is in the list.",
+                FieldKind::Toggle,
+                on_off(s.ssh.passwords),
+            )
+            .advanced(),
+        ];
+        fields.extend(s.tuning.fields(ABOUT.parameters));
+        fields
     }
 
     fn take(&self, s: &mut Settings, changes: &Changes) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if let Some(on) = changes.get("ssh_kept") {
+            s.ssh.kept = on == "on";
+        }
+        if let Some(on) = changes.get("ssh_passwords") {
+            s.ssh.passwords = on == "on";
+        }
+        match changes.get("ssh_user").map(str::trim) {
+            None => {}
+            Some("") => s.ssh.user = None,
+            Some(text) => match UserName::parse(text) {
+                Ok(user) => s.ssh.user = Some(user),
+                Err(why) => problems.push(Problem::about("ssh_user", why)),
+            },
+        }
+        match changes.lines("ssh_keys", |line| SshKey::parse(line)) {
+            None => {}
+            Some(Ok(keys)) => s.ssh.keys = keys,
+            Some(Err(mut bad)) => problems.append(&mut bad),
+        }
         s.tuning.apply(changes, ABOUT.parameters);
-        Vec::new()
+        problems
     }
 
-    fn check(&self, _s: &Settings, _seen: &Seen) -> Vec<Problem> {
-        // A parameter in range is all this job has; its range is checked
-        // with its shape.
-        Vec::new()
+    fn check(&self, s: &Settings, seen: &Seen) -> Vec<Problem> {
+        check_ssh(&s.ssh, &seen.ssh)
     }
 
     fn check_file(&self, s: &Settings) -> Vec<Problem> {
         s.tuning.check(ABOUT.parameters)
     }
+}
+
+/// The most keys the list takes.
+pub const MOST_KEYS: usize = 32;
+
+/// Why SSH's rules cannot be kept as asked. The lock-out check: password
+/// logins may be switched off only while the list holds a key, so the owner
+/// keeps a way into the shell (and the keep window puts the old rules back
+/// if that key does not work).
+pub fn check_ssh(ssh: &Ssh, seen: &SshSeen) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if !ssh.kept {
+        return problems;
+    }
+    if seen.installed == Some(false) {
+        problems.push(Problem::about(
+            "ssh_kept",
+            "SSH's server is not installed here (apt install openssh-server), so there are no login rules to keep.",
+        ));
+    }
+    match (&ssh.user, &seen.accounts) {
+        (None, _) => problems.push(Problem::about("ssh_user", "Name the account the keys log in as.")),
+        (Some(user), Some(accounts)) if !accounts.iter().any(|a| a == &user.to_string()) => {
+            problems.push(Problem::about("ssh_user", format!("There is no account called {user} on the router.")))
+        }
+        _ => {}
+    }
+    if !ssh.passwords && ssh.keys.is_empty() {
+        problems.push(Problem::about(
+            "ssh_passwords",
+            "Password login can be switched off only while at least one key is in the list; otherwise nobody could log in over SSH. Add your key first (the line from ~/.ssh/id_ed25519.pub on your computer).",
+        ));
+    }
+    problems
 }
 
 fn in_any(ranges: &[&str], ip: IpAddr) -> bool {
@@ -198,7 +337,7 @@ pub fn listen_rule(ip: IpAddr, home: &[String], connections: Option<&Connections
 }
 
 fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
-    Node::column(vec![listen_card(seen), ssh_card(seen), listeners_card(s, seen), https_card(seen)])
+    Node::column(vec![listen_card(seen), https_card(seen), ssh_card(s, seen), listeners_card(s, seen)])
 }
 
 fn listen_card(seen: &Seen) -> Node<Action> {
@@ -251,8 +390,9 @@ fn listen_card(seen: &Seen) -> Node<Action> {
     Node::card(card)
 }
 
-fn ssh_card(seen: &Seen) -> Node<Action> {
+fn ssh_card(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut card = vec![Node::anchor("ssh"), Node::heading("SSH (the owner's shell)")];
+    card.push(ssh_rules(&s.ssh, &seen.ssh));
     let ssh: Vec<&Socket> = seen.listeners.iter().filter(|l| l.protocol == "tcp" && l.local_port == SSH_PORT).collect();
     if ssh.is_empty() {
         card.push(Node::body("Nothing listens on port 22: SSH is off, or on another port."));
@@ -308,12 +448,50 @@ fn listeners_card(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::card(card)
 }
 
-fn https_card(_seen: &Seen) -> Node<Action> {
+/// SSH's login rules now: who may log in, and how.
+fn ssh_rules(want: &Ssh, seen: &SshSeen) -> Node<Action> {
+    let now = seen.drop_in.as_deref().and_then(crate::programs::sshd::parse_drop_in);
+    let (badge, says) = match (&now, seen.installed) {
+        (_, Some(false)) => (Node::badge("not installed", Status::Neutral), "SSH's server is not installed.".to_string()),
+        (None, _) => (
+            Node::badge("Ubuntu's rules", Status::Neutral),
+            "wick keeps no SSH rules: SSH logs in as Ubuntu set it up (usually passwords and the keys in each home folder).".to_string(),
+        ),
+        (Some(rules), _) => {
+            let keys = seen.keys_file.as_deref().map(crate::programs::sshd::parse_keys).unwrap_or_default();
+            let how = if rules.passwords { "keys or a password" } else { "keys only, no passwords" };
+            let status = if rules.passwords { Status::Neutral } else { Status::Ok };
+            (Node::badge(how, status), format!("wick keeps SSH's rules: {} key(s) may log in as {}.", keys.len(), rules.user))
+        }
+    };
+    let mut rows = vec![Node::row(vec![badge, Node::body(says)])];
+    if want.kept {
+        for key in &want.keys {
+            rows.push(Node::code(key.short()));
+        }
+    }
+    Node::column(rows)
+}
+
+fn https_card(seen: &Seen) -> Node<Action> {
+    let off = seen.tls.as_deref() == Some("off");
+    let state = if off {
+        Node::row(vec![
+            Node::badge("off", Status::Warning),
+            Node::body("\"tls\": \"off\" in wickd.json: the owner's choice. The password crosses the home network in clear on any listener that is not loopback."),
+        ])
+    } else {
+        Node::row(vec![
+            Node::badge("on", Status::Ok),
+            Node::body("Every listener that is not loopback speaks HTTPS only (Tailscale's too, A25), with HTTPS-only (HSTS) and a Secure session cookie."),
+        ])
+    };
     Node::card(vec![
         Node::anchor("https"),
         Node::heading("HTTPS"),
+        state,
         Node::body(
-            "Not built yet (architecture O8). The admin pages are plain HTTP on private addresses only; over Tailscale the path is already encrypted (A25). On the home Wi-Fi, its WPA2/WPA3 encryption protects the radio part.",
+            "The certificate is yours when wickd.json names tls_certificate and tls_key (for example from tailscale cert); otherwise wickd made a P-256 one for itself at its first start, kept in /var/lib/wick/tls/. The browser warns once about a certificate it does not know: compare the SHA-256 fingerprint it shows with the one wickd printed at start and wrote in its journal (the System page lists the journal).",
         ),
     ])
 }
@@ -513,7 +691,9 @@ pub fn account_page(account: &Account) -> Node<Action> {
         logins.push(Node::code(account.logins.join("\n")));
     }
     logins.push(Node::anchor("users"));
-    logins.push(Node::muted("One owner account; read-only users and roles are later."));
+    logins.push(Node::muted(
+        "One owner. Agents get their own named tokens, each with a scope (read, plan, apply). More people with their own login and role (a read-only viewer, say) are designed, not built: see \"More than one admin\" in the guide.",
+    ));
     Node::column(vec![Node::card(password), Node::card(tokens), Node::card(logins)])
 }
 
