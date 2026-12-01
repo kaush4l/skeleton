@@ -160,3 +160,69 @@ Board binary (`aarch64-unknown-linux-musl`, release): **8,356,664 bytes** after.
 here at the branch point; the nearest measured is the lifecycle lane's gate after its merge,
 8,324,128 bytes, so this lane, ST-1 and the security lane's last commits together add about 32 KB.
 Budget 12,000,000, aim 10,000,000.
+
+# Part 2, first stop: P-1, then ARCH-13 with ARCH-9
+
+`dev/firmware` merged in at `5a93cf5` (part 1), then again with the lifecycle lane's part 2
+(`a31cf96`, ARCH-12 among it), roads and the install lane's second round.
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| P-1 (UI-25) | built | `tests::a_known_setting_at_the_top_of_wickd_json_is_taken_journaled_and_shown`, `…_both_at_the_top_and_under_tuning_takes_tunings`, `an_unknown_key_at_the_top_still_stops_the_start` | `6031bd5` | `config::move_misplaced_tuning`: a known tuning key at the top is moved under "tuning" (tuning wins when it sets it too), journaled, and shown on every page ("settings file" badge); an unknown key still stops the start. `Wick::layout_warnings` became `warnings` (badge, words) |
+| ARCH-13 with ARCH-9 | fixed, but for two circles in other lanes' files | the structure test (`known(Circle, "server/src", …, 5)`) and every test before | `46500f5`, `fb4615f`, `6e03ac7` | the server's circle of 26 modules is 5 now: `boot`, `lifecycle` (the lifecycle lane's `lifecycle.rs:966` asks `boot::guard_on_machine`) and `html`, `look`, `refused` (the pages lane's ARCH-10 ends `html.rs:53` with `look.rs:46`) |
+
+## What ARCH-13 moved
+
+- `Wick` (and its look turns, `note_off`, `look_before_job_pages`) into `server/src/wick.rs`;
+  `main.rs` holds no type another module names. Each part that keeps memory has it in a type
+  below `Wick`: the two whose module is a door are in `wick/logins.rs` (the wrong passwords) and
+  `wick/speeds.rs` (the live graphs' readings); the auto check runs as `Wick::run_auto_check`.
+- **ARCH-9's seam**: `Wick::cards` (`wick::Cards`), listed once in `main.rs`'s `cards()`: the
+  Status page's cards, and the card a part draws for a job's page (logins, backup files, a new
+  tunnel end). `pages.rs` names no part; a new part adds its card to that one list.
+- `gate.rs`: the guard's middleware, reaching the guard as `web::Data<Guard>` (`Wick::guard` is
+  an `Arc`), the body read in time, `IMPORT_PATH`, `IMPORT_MOST`, `BodyRead`. `refused.rs`: the
+  refusals' shapes (`Asker`, `plain_for`, `answer`, the bare pages). The web layer reaches its
+  numbers and the journal as the app's own data.
+- `assets.rs`: the static files' version, kept at start from `steady::files_version`, so the
+  page drawing no longer names the web layer.
+- `pictures::on_the_page`: every picture after a page is drawn (the monitor's, the jobs',
+  wickd's answer times).
+- `config.rs` defines `graphs_reload_seconds` and `answer_send_seconds` instead of naming
+  `graphs` and `steady`; the said defaults' build-time check moved to `main.rs`.
+- `/lifecycle` is served by `places.rs`, beside `PLACES`.
+
+Two `KNOWN` rows mended and deleted: `guard.rs` `gate` nesting (the token check is
+`gate::admitted` now), `main.rs`'s layer crossing. The circle row falls from 26 to 5.
+
+## Lines changed in other lanes' files (part 2, rule 3)
+
+- `server/src/html.rs`: four `crate::steady::asset_url` became `crate::assets::asset_url`
+  (`:993`, `:996`, `:999`, `:1064` at the branch point).
+- `server/src/concepts.rs`, `new_end.rs`, `api.rs`, `mcp.rs`: the path of `Wick`; `mcp.rs`'s
+  auto check call became `shared.run_auto_check(&why)`.
+- `server/src/look.rs:113` (the lifecycle lane made my need 6 with `crate::pages::bare_message`):
+  the path became `crate::refused::bare_message`. This puts `refused` in the `html`/`look` circle
+  until ARCH-10 takes `look` off `html`; then it is a chain.
+- `server/src/handler_tests.rs`: the path of `Wick`, `guard: Arc::new(guard)`,
+  `crate::gate::IMPORT_MOST`, `warnings: Vec::new()`, and `cards: crate::cards()`.
+- `server/src/structure.rs`: two rows deleted, the circle row 26 to 5.
+- Documents (names that moved): `docs/lifecycle.md` (made again; `gate::gate`),
+  `docs/engineering/working.md`, `README.md` (the engineering diagram), `concepts.md`'s server
+  table (rows for `wick`, `wick/`, `gate`, `refused`, `assets`); `docs/architecture.md` still
+  says `Wick::look_first` is in `main.rs` (A45, line 177 and the A45 row): the lead's file.
+
+## Needs from others (part 2 so far)
+
+- **The lifecycle lane**: `lifecycle.rs:966` calls `crate::boot::guard_on_machine(self)`; handed
+  the guard's fact instead (the planner's section 3), the last server circle but one ends.
+- **The pages lane (ARCH-10)**: when `escape` and the drawing no longer need `look`, the second
+  circle ends; nothing else is needed from this lane.
+- **The door lane (`guard.rs`, shared this round)**: `gate`, `whole_body_in_time`,
+  `body_most_for`, `kept_for_back`, `plain_for`, `Asker` and `Refusal::response_to` left
+  `guard.rs` for `gate.rs` and `refused.rs`; if a change of yours touched them, it belongs there.
+
+## Not yet (part 2's rest, after this stop)
+
+ST-4 (its function in `lifecycle/said.rs`, as the lifecycle builder asks), MS-7, K-40, RUN-12,
+UI-27, K-86 (the held first guard's banner), W-4's badge.
