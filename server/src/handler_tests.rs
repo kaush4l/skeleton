@@ -658,3 +658,33 @@ fn a_file_that_is_not_a_backup_is_answered_on_the_upload_form() {
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UI-6: every control the Backup page names in quotes is on the page (a
+/// label, a choice, a link or a heading), and the file upload is named.
+/// Quoted examples (with a colon or a number) and words of a file (in small
+/// letters) are not names of controls.
+#[test]
+fn every_control_the_backup_page_names_is_on_it() {
+    let (wick, folder) = wick("backup-names");
+    let (cookie, _) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let page = call_service(&app, get("/c/backup").insert_header(("cookie", cookie.as_str())).to_request()).await;
+        let page = String::from_utf8_lossy(&read_body(page).await).into_owned();
+        let quoted: Vec<&str> = page
+            .split("&quot;")
+            .skip(1)
+            .step_by(2)
+            .filter(|q| q.starts_with(|c: char| c.is_ascii_uppercase()))
+            .filter(|q| q.len() < 60 && !q.contains(['<', ':']) && !q.chars().any(|c| c.is_ascii_digit()))
+            .collect();
+        assert!(!quoted.is_empty());
+        // wickd's own setting (wickd.json), named where the paste box's size is said.
+        let elsewhere = ["Largest request"];
+        for name in quoted.into_iter().filter(|q| !elsewhere.contains(q)) {
+            assert!(page.contains(&format!(">{name}")), "\"{name}\" is named on the Backup page but is no control on it");
+        }
+        assert!(page.contains("href=\"/backups\""), "the file upload is linked");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

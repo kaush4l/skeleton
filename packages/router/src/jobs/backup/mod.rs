@@ -1090,7 +1090,7 @@ fn kept_card(s: &Settings, seen: &Seen) -> Node<Action> {
         card.push(Node::muted(format!("{} other files in {BACKUPS_FOLDER} are not backups this page made.", seen.others)));
     }
     card.push(Node::muted(format!(
-        "They live in {BACKUPS_FOLDER} (readable by wickd's user only). To keep one safe from a broken router, put its name in \"Show this backup as text\" and copy the text into a file of the same name on your own computer. To bring one back, paste its text into \"Paste a backup\"."
+        "They live in {BACKUPS_FOLDER} (readable by wickd's user only). To keep one safe from a broken router, download it from \"Backup files\" below (or put its name in \"Point to this backup\") and keep the file on your own computer. To bring one back, choose its file with \"Bring back a backup from a file on this computer\" under \"Backup files\", or paste its text into \"Paste a backup\"."
     )));
     Node::card(card)
 }
