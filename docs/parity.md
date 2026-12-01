@@ -1,0 +1,1396 @@
+# Parity: jobs, ways, and every old menu item
+
+What wick-router must do to stand beside DD-WRT and OpenWrt, written as **jobs** and **ways**.
+Planning date 2026-11-30, branch `dev/firmware`.
+
+The owner's model: *"features are the jobs, are to solve an issue. And the solution also have
+alternative implementations."* So:
+
+- a **job** is one issue a router solves (in code: one concept, one settings file, one page);
+- a **way** is one alternative implementation of that job, chosen by what the machine has and
+  what the owner picks;
+- a **section** is a part of a job's page. The old-UI tables in part 2 point at `job › section`.
+
+Inputs: [parity-sources](research/parity-sources.md) (DD-WRT and LuCI trees read from source,
+the cross-map, usage tiers), [networking-sources](research/networking-sources.md) (concepts,
+Linux mechanisms, safety rules), [the standard](standard.md) (criterion ids such as `B-01`),
+[GLOSSARY](../GLOSSARY.md), [architecture](architecture.md), `packages/router/src/` and the board
+fixtures in `packages/router/fixtures/board/`. For this file the DD-WRT menu array (`menu.c` at
+the pinned commit) and the LuCI `menu.d` files of 24.10 and 25.12 were read again, so the orders
+in part 2 are exact.
+
+Legend
+
+| Mark | Meaning |
+|---|---|
+| T1 / T2 / T3 | Tier from parity-sources §4.3: nearly everyone / common power user / expert. Mostly judgement there, not measurement. |
+| built | served by `wickd` and tested. |
+| in progress | code exists in `packages/router/src/` but the job is not served yet. |
+| planned | not written yet; in a batch in part 4. "Later" = planned after the first pass. |
+| not planned | with the reason. |
+| impact low | cannot cut anyone's access or widen exposure. |
+| impact high | can. Plans for these jobs run under keep-or-undo and flag lock-out (E-05, E-07). |
+| (proposed) | a default this file proposes; no source sets it. |
+| (unverified) | not confirmed in a source or on the board. |
+
+---
+
+## 0. The board, in facts
+
+"On board" in the ways tables means the board as recorded in the fixtures
+(`packages/router/fixtures/README.md`; Ubuntu 24.04 arm64, NetworkManager 1.46, hostapd 2.10,
+nftables 1.0.9, iproute2 6.1, dnsmasq, tc; no `wireguard-tools`; no `conntrack` tool).
+
+| Fact | Fixture | Matters for |
+|---|---|---|
+| Access point `wlp3s0`, SSID "Wick", 5 GHz channel 153, 80 MHz, bridged into `br-wick`, run by hostapd | `iw-dev.txt`, `hostapd-wlp3s0.conf` | wireless-network |
+| `phy#0` regulatory is self-managed, country US | `iw-reg.txt` | wireless-network › radio |
+| Home network `br-wick` 10.77.0.1/24, NM profile `wick-lan`, `ipv4.method shared` (NM runs dnsmasq: 10.77.0.1:53, 0.0.0.0:67) | `nmcli-wick-lan.txt`, `ss-tulpn.txt` | home-network, address-pool, name-lookup |
+| Uplink = hotel Wi-Fi on a USB adapter `wlx…` (profile `guest-a9000`), 192.168.10.212/22, default via 192.168.8.1; `end0` and `enx…` Ethernet present, no cable | `ip-addr.json`, `ip-route-all.json`, `nmcli-devices.txt` | uplink, door-forwarding (behind NAT), load-balancing |
+| No global IPv6 on the uplink (link-local only) | `ip-addr.json`, `ip6-route-all.json` | ipv6 |
+| Tailscale running: `tailscale0` 100.64.0.10, table 52, rules 5210–5270 | `ip-rule.json`, `ip-route-all.json` | tunnel, road-rules, admin-access |
+| Docker bridges 172.17.0.0/16, 172.18.0.0/16, 172.19.0.0/16 | `ip-addr.json` | overlap checks, gatekeeper (foreign tables) |
+| systemd-resolved stub on 127.0.0.53, no DoT configured | `resolvectl.txt` | name-lookup |
+| NTP synced by systemd; RTC reads 1970 (no battery clock) | `timedatectl.txt` | system › clock, DNSSEC, schedules (L-08) |
+| `sshd` listens on 0.0.0.0:22 and [::]:22 | `ss-tulpn.txt` | gatekeeper, admin-access (A-01, A-03) |
+| Queues: `fq_codel` on `end0`, `noqueue` on the bridge and radios | `tc-qdisc.json` | traffic-shaping |
+| Inactive NM access-point profiles `wick-hotspot-builtin`, `wick-hotspot-a9000` | `nmcli-connections.txt` | wireless-network (second way) |
+
+---
+
+## 1. Job catalogue
+
+### 1.0 Index
+
+27 jobs: the 22 ids the layouts list, plus 5 added from the research (`guest-network`, `ipv6`,
+`software`, `backup`, `admin-access`). The glossary's **system** row ("hostname, time/NTP, logs,
+backup, reboot, admin") is split here: backup, updates and admin access get their own jobs
+because their impact and machinery differ (restore, updates and credentials are high-impact
+changes in the standard's definition; hostname is not). GLOSSARY.md should follow.
+
+Other research concepts were **folded** into these jobs (each fold is in 1.29): dynamic DNS →
+hosting; wake-on-LAN and network map → devices; Wi-Fi MAC filter → wireless-network; UPnP/NAT-PMP
+→ door-forwarding; network doctor and speed test → diagnostics; fixed addresses →
+address-pool; Wi-Fi repeater and captive portals on the uplink → uplink; traffic history →
+usage. Thirteen concepts are **not planned** as jobs (1.28).
+
+| # | Job | Plain title | Expert term | Tier | Status | Impact | Batch |
+|---|---|---|---|---|---|---|---|
+| 1 | [wireless-network](#wireless-network) | Wireless network | Wi-Fi access point (hostapd) | T1 | in progress | high | 0 |
+| 2 | [home-network](#home-network) | Home network | LAN, Linux bridge | T2 | planned | high | 2 |
+| 3 | [uplink](#uplink) | Uplink | WAN | T1 | planned | high | 2 |
+| 4 | [address-pool](#address-pool) | Address pool | DHCP server, static leases | T2 | in progress | high | 0 |
+| 5 | [name-lookup](#name-lookup) | Name lookup | DNS forwarder/cache | T2 | planned | high | 3 |
+| 6 | [blocklist](#blocklist) | Blocklist | DNS sinkhole | T2 | planned | low | 3 |
+| 7 | [road-map](#road-map) | Road map | routing table, static routes | T3 | in progress | high | 0 |
+| 8 | [road-rules](#road-rules) | Road rules | policy routing | T3 | planned | high | 2 |
+| 9 | [gatekeeper](#gatekeeper) | Gatekeeper | zone firewall (nftables) | T3 (T2 "is it on") | planned | high | 1 |
+| 10 | [address-sharing](#address-sharing) | Address sharing | NAT, masquerade | T3 | planned | high | 1 |
+| 11 | [door-forwarding](#door-forwarding) | Door forwarding | port forwarding, DMZ, UPnP/PCP | T1 | planned | high | 1 |
+| 12 | [tunnel](#tunnel) | Tunnel | VPN (WireGuard, Tailscale) | T2 | planned | high | 2 |
+| 13 | [traffic-shaping](#traffic-shaping) | Traffic shaping | SQM (CAKE, fq_codel) | T2 | planned | low | 3 |
+| 14 | [load-balancing](#load-balancing) | Load balancing | multi-WAN (mwan3 model) | T3 | planned | high | 2 |
+| 15 | [health-checks](#health-checks) | Health checks | probes, watchdog | T3 | planned | high | 4 |
+| 16 | [hosting](#hosting) | Hosting | dynamic DNS, ACME, reverse proxy | T2/T3 | planned | high | 3 |
+| 17 | [devices](#devices) | Devices | clients: leases, neighbours, stations | T1 | in progress | low | 0 |
+| 18 | [usage](#usage) | Usage | bandwidth accounting | T2 | planned | low | 1 |
+| 19 | [schedules](#schedules) | Schedules | timed actions | T2/T3 | planned | high | 4 |
+| 20 | [access-rules](#access-rules) | Access rules | parental controls | T2 | planned | high | 1 |
+| 21 | [diagnostics](#diagnostics) | Diagnostics | ping, traceroute, lookup, doctor | T2 | planned | low | 3 |
+| 22 | [system](#system) | System | hostname, time, status, logs, reboot | T1 | planned | high | 4 |
+| 23 | [guest-network](#guest-network) | Guest network | isolated SSID + subnet + zone | T2 | planned | high | 1 |
+| 24 | [ipv6](#ipv6) | Next-generation addresses | IPv6: RA, SLAAC, DHCPv6, PD, ULA | T2 | planned | high | 2 |
+| 25 | [software](#software) | Software and updates | package and self-update | T1 | planned | high | 4 |
+| 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | planned | high | 4 |
+| 27 | [admin-access](#admin-access) | Admin access | login, listen, HTTPS, SSH, MCP tokens | T1 | planned | high | 4 |
+
+Batch 0 = the writer already on these files (part 4).
+
+---
+
+### wireless-network
+
+**Wireless network** · Wi-Fi access point (hostapd, IEEE 802.11, WPA2/WPA3) · T1 · in progress · impact high
+
+- **Issue.** Phones and laptops have no cable. The router sends out a network name by radio and lets in the devices that know the password, scrambling everything so the neighbours can't read it.
+- **DD-WRT today.** Wireless > Basic Settings (radio mode, network mode, channel, width, SSID, virtual interfaces), Wireless Security (WPA2/WPA3/SAE, ciphers, 802.11w), MAC Filter, Roaming (mac80211 builds), Advanced Settings and RADIUS (Broadcom builds only), WDS; hostapd and wpa_supplicant on mac80211 [dd-wlbasic] [dd-wpa] [dd-wlmac] [dd-roaming] [dd-wladv] [dd-wds] [dd-mac80211] [dd-menu].
+- **OpenWrt today.** Network > Wireless: per radio (channel, width, TX power, country), per network General Setup, Wireless Security, MAC-Filter, Advanced Settings, WLAN roaming; Status > Channel Analysis; hostapd/wpad via netifd [l-v-wireless] [l-status-2410].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| hostapd file (written) | write `/etc/hostapd/<if>.conf`, `systemctl restart hostapd@<if>.service` | hostapd, iw | full control of the SAE/PMF/H2E lines; a restart drops every device for a few seconds | yes, running |
+| NetworkManager access point | NM Wi-Fi profile in AP mode; NM drives wpa_supplicant | NM | one owner for uplink, home network and radio; fewer AP options; WPA3 in AP mode depends on the driver (unverified) | profiles exist, inactive |
+| Live changes over the control socket | `hostapd_cli -i <if> reload`, `set` + `update_beacon` | hostapd_cli (ships with hostapd; unverified on board) | no full restart for some changes (which ones: unverified) | likely |
+
+- **Sections.** network (name, password, security, hidden) · radio (band, channel, width, country, power) · networks (extra names on one radio, DD-WRT's "virtual interfaces") · who-may-join (MAC allow/deny list) · advanced (beacon, DTIM, most devices, client isolation, multicast-to-unicast) · scan (neighbour networks, channel use) · roaming (802.11r/k/v; later) · not planned: wps, enterprise (RADIUS/802.1X), mesh (802.11s, batman-adv), wds (4-address bridge; use uplink › wifi, routed).
+- **Settings.** name; password; security (WPA2 + WPA3 recommended / WPA3 only / WPA2 only); hidden; band; channel; width; country; allow or deny list.
+- **Parameters.** `most_devices` 32; `beacon_interval` 100 TU; `dtim_period` 2; `sae_pwe` 2 (all from `concepts/wireless_network.rs`); 40 MHz on 2.4 GHz off (networking §2).
+- **Impact.** High: changing name, security, channel or width disconnects every device on that radio, the admin's too.
+- **Security.** G-01, G-02, G-03, G-04 (no configuration injection into the hostapd file), G-05, G-06 (WPS off), G-08, F-04, F-06 (password file owner-only, shown "(hidden)"), C-07 and D-09 (SSIDs from scans are network-sourced), K-04 (MAC lists are bypassable), E-07. On a self-managed `phy#0`, a `country_code` line may not change what the radio allows (unverified).
+- **Status.** In progress: `packages/router/src/concepts/wireless_network.rs` has settings, check, plan and tests against board fixtures; not served yet (`server/src/main.rs` is `fn main() {}`). Sections networks, who-may-join, scan, advanced, roaming are planned.
+
+### home-network
+
+**Home network** · LAN, Linux bridge · T2 · planned · impact high
+
+- **Issue.** Every home device, wired or Wi-Fi, has to live in one neighbourhood with the router so they can find each other and the router.
+- **DD-WRT today.** Setup > Basic Setup > Router IP [dd-index]; Setup > Networking (bridging, VLAN tagging, port setup, bonding) [dd-networking] [dd-portsetup] [dd-bonding]; Setup > Switch Config [dd-vlan].
+- **OpenWrt today.** Network > Interfaces (`lan`, device `br-lan`; Devices grid: bridge, VLAN, MAC, MTU, bridge VLAN filtering) [l-v-interfaces] [l-tools-network]; Network > Switch on swconfig devices [l-v-switch]; netifd.
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| NM bridge, shared mode (now) | profile `wick-lan`: bridge `br-wick`, `ipv4.method shared` (NM also starts dnsmasq and adds NAT) | NM | one switch gives pool, names and sharing; NM picks dnsmasq flags and NAT rules; re-activating bounces the bridge | yes, running |
+| NM bridge, manual addressing | same bridge, `ipv4.method manual`; pool, names and sharing come from address-pool, name-lookup, address-sharing | NM + those jobs | every part validated and owned by wick; the take-over is one high-impact change | yes |
+| systemd-networkd | `.netdev` / `.network` files | networkd (present, not managing) | a second link owner | not planned while NM owns links (architecture O1) |
+
+- **Sections.** address (router address, subnet size) · members (ports and radios in the bridge) · stp · vlans (later) · not planned: bonding, multicast (→ group-tv).
+- **Settings.** router address; subnet size; members; STP on/off; bridge MAC pinned.
+- **Parameters.** STP off (kernel default, unverified); `forward_delay` 15 s (about 30 s link-up delay when STP is on, networking §3); MTU 1500 (the bridge follows its smallest member).
+- **Impact.** High: a new router address or moving the admin's port cuts the admin off; devices keep old addresses until their leases end.
+- **Security.** N-01, N-02, N-04 (must not overlap the uplink 192.168.8.0/22, Docker 172.17–19.0.0/16, Tailscale 100.64.0.0/10, other networks), B-10, E-07. Never bridge the uplink into the home network (networking §3).
+- **Status.** Planned, batch 2. Readers exist: `programs/nmcli.rs`, `programs/ip.rs`.
+
+### uplink
+
+**Uplink** · WAN: DHCP client, static, PPPoE, Wi-Fi client · T1 · planned · impact high
+
+- **Issue.** The router itself needs a road onto the internet: a cable from the provider's box, a line that needs a login, or someone else's Wi-Fi (a hotel, a phone). If a sign-in page stands in the way, someone has to open it.
+- **DD-WRT today.** Setup > Basic Setup > WAN Connection Type (Static, DHCP, PPPoE, PPTP, L2TP, PPPoA, DSL modem bridge, tethering, mobile broadband …) [dd-index] [dd-ddwrt-c]; Setup > MAC Address Clone [dd-wanmac]; Wireless > Basic Settings radio modes Station/Repeater [dd-wlbasic]; Status > WAN [dd-st-inet].
+- **OpenWrt today.** Network > Interfaces > wan, protocol (static, DHCP, PPP family, 3g/qmi/mbim/ncm/modemmanager) [l-v-interfaces] [l-protocols-2410]; Network > Wireless > Scan/Join; Services > Travelmate for hotel Wi-Fi and portals [a-travelmate]; netifd, udhcpc, pppd.
+- **Ways.** Each is a different road to the internet, picked by what the machine has.
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Cable, automatic | NM Ethernet profile, `ipv4.method auto` | NM, an Ethernet port | simplest | ports present, no cable now |
+| Cable, fixed address | NM `ipv4.method manual` + gateway + DNS | NM | for fixed-address lines; a typo cuts the internet | yes |
+| Cable, login (PPPoE) | NM PPPoE profile → pppd `pppoe.so`; MTU 1492 + MSS clamp | NM, ppp (unverified on board) | DSL/fibre lines with a username | unverified |
+| Someone else's Wi-Fi | NM Wi-Fi client profile on a second radio, routed | NM, a second radio | no cable; often behind a portal and double NAT | yes, running (`guest-a9000`) |
+| Phone over USB | NM sees the phone as Ethernet (USB network drivers, unverified) | NM, USB | quick backup line; metered | unverified |
+| Mobile modem | ModemManager | a modem | — | not planned: no modem on the board |
+
+  Sign-in page detection, two ways: NM's connectivity check (`nmcli networking connectivity check` can report `portal`; needs a check URL configured, unverified on board), or wick's own probe over the uplink with no redirects, a configurable URL, and the RFC 8908 API when DHCP option 114 is present (networking §4).
+- **Sections.** kind (way, address, gateway, DNS from the uplink) · wifi (scan, join) · captive-portal · mac-clone · mtu · status · not planned: modem, dsl, pptp/l2tp/pppoa.
+- **Settings.** way; its fields; use the uplink's DNS; borrowed MAC; MTU; probe URL.
+- **Parameters.** DHCP timeout 45 s (NM default, unverified); MTU 1500, PPPoE 1492 (RFC 2516); probe every 300 s (proposed); route metric per way (NM defaults, unverified).
+- **Impact.** High: switching uplinks drops the internet and any remote admin over a tunnel.
+- **Security.** A-05, A-08, B-07, F-04, F-06, F-07 (Wi-Fi and PPPoE passwords go into a 0600 keyfile, never onto an `nmcli` command line), I-03 (`accept_ra=2` on the uplink only), K-03 (probe URL and DHCP identifiers disclosed), E-07, L-09. Ignore DHCP option 121 routes unless needed (TunnelVision, networking §4). The board's uplink address is private and behind the hotel's NAT, so door-forwarding must say inbound cannot work.
+- **Status.** Planned, batch 2.
+
+### address-pool
+
+**Address pool** · DHCP server, leases, static leases · T2 · in progress · impact high
+
+- **Issue.** Every device that joins needs a free house number for a while. The router lends them out and remembers who has which; some devices (a printer, a console) should always get the same one.
+- **DD-WRT today.** Setup > Basic Setup > DHCP (server or forwarder, start, maximum users, lease) [dd-dhcp-c]; Services > Services > DHCP Server Setup, static leases [dd-mod-dhcpd]; Setup > Networking > Multiple DHCP Servers [dd-mdhcp].
+- **OpenWrt today.** Network > Interfaces > (iface) > DHCP Server (start, limit, lease time) [l-v-interfaces]; Network > DHCP and DNS > Static Leases (24.10), Network > DHCP > Leases (25.12) [l-v-dhcp-2410] [l-v-dhcp-2512]; dnsmasq, odhcpd.
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| NM shared-mode pool (now) | `nmcli connection modify wick-lan ipv4.shared-dhcp-range …`, `ipv4.shared-dhcp-lease-time …` | NM (properties present in the fixture) | no static-lease property; a change re-activates the home network | yes |
+| Fixed addresses as a dnsmasq drop-in | `dhcp-host=` lines in `/etc/NetworkManager/dnsmasq-shared.d/` (NM's shared dnsmasq reading this folder is unverified on 1.46) | NM, dnsmasq | keeps NM; validation is wick's, not `dnsmasq --test` | unverified |
+| wick-run dnsmasq | own config (`dhcp-range`, `dhcp-host`), `dnsmasq --test` before apply, own unit; home network in manual mode | dnsmasq binary (present), a service unit (unverified) | full control and a syntax check; replaces NM's instance | partly |
+| systemd-networkd `DHCPServer=` | — | — | second link owner | not planned |
+
+- **Sections.** pool · fixed · leases (live; also shown on devices) · options (DNS, NTP, domain handed out) · not planned: relay, pxe.
+- **Settings.** first and last address; lease time; fixed addresses (device MAC or client id → address, name).
+- **Parameters.** lease 3600 s (dnsmasq default; NM's `shared-dhcp-lease-time 0` means its own default, unverified); pool range defaults to NM's (unverified).
+- **Impact.** High: a bad pool stops new devices joining; re-activating the network bounces everyone.
+- **Security.** H-07, H-08, A-08, N-01, N-02, N-04, K-04 (warn on randomised MACs), C-07 and D-09 (hostnames are attacker-controlled).
+- **Status.** In progress: readers `programs/nmcli.rs` (pool fields) and `programs/dnsmasq.rs` (lease file) plus fixtures exist; the concept file is not in `concepts/` yet.
+
+### name-lookup
+
+**Name lookup** · DNS forwarder and cache · T2 · planned · impact high
+
+- **Issue.** People type names; computers need numbers. The router asks the internet's phone book for every device, remembers recent answers, answers for home names itself, and refuses tricks that point public names at home devices.
+- **DD-WRT today.** Setup > Basic Setup (Static DNS, Use dnsmasq for DNS, Recursive DNS via Unbound, Forced DNS Redirection incl. DoT) [dd-dhcp-c]; Services > Services > Dnsmasq Infrastructure (cache, DNSSEC, encrypt DNS, rebind protection), SmartDNS [dd-mod-dhcpd].
+- **OpenWrt today.** Network > DHCP and DNS (24.10), Network > DNS (25.12): General, Cache, DNS Records, DNSSEC, Filter, Forwards, Limits, Log, Resolv & Hosts Files, Hostnames, SRV, MX, CNAME [l-v-dhcp-2410] [l-v-dns-2512]; Services > HTTPS DNS Proxy [a-https-dns-proxy]; dnsmasq.
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| NM's dnsmasq + drop-ins (now) | the dnsmasq NM starts on 10.77.0.1:53; extra lines (`domain=home.arpa`, `local=/home.arpa/`, `stop-dns-rebind`, `host-record=`) in `dnsmasq-shared.d` (unverified) | NM, dnsmasq | no new program; structural changes need the home network re-activated | running |
+| Encrypted upstream (DoT) | systemd-resolved drop-in `DNSOverTLS=yes` + `DNS=`; dnsmasq forwards to the stub (that path unverified) | systemd-resolved 255 | hides questions from the hotel or ISP; the chosen resolver sees them all; needs a synced clock; DoT only, no DoH | yes |
+| wick-run dnsmasq | own config + `dnsmasq --test` | as address-pool | full control | partly |
+| Recursive resolver | unbound | `apt install unbound` | no single upstream sees everything; slower first lookups | no (later) |
+
+- **Sections.** upstream (from uplink / chosen / encrypted; per-domain servers = split DNS) · local-names (under `home.arpa`) · cache · rebind (protection and exemptions) · dnssec · forced-dns (catch devices that use their own resolver; later) · records (MX, SRV, CNAME; later) · log (query log, off).
+- **Settings.** upstream; local domain; local names; rebinding protection and exemptions; DNSSEC; query log.
+- **Parameters.** cache 150 names (dnsmasq default); local domain `home.arpa` (RFC 8375); DNSSEC only after NTP sync (networking §6); query-log retention 24 h when on (proposed).
+- **Impact.** High: the standard counts DNS upstreams and rebinding protection as high-impact; a wrong upstream breaks every lookup.
+- **Security.** H-01, H-02, H-03, H-04, H-05, H-09, A-08 (the board already binds 10.77.0.1:53 only), K-02, L-08, L-09, C-09.
+- **Status.** Planned, batch 3.
+
+### blocklist
+
+**Blocklist** · DNS sinkhole ad and tracker blocking · T2 · planned · impact low
+
+- **Issue.** Many ads and trackers come from known names. If the router answers "no such place" for those names, they never load, on every device at once.
+- **DD-WRT today.** Setup > Basic Setup "Block ads using DNS" [dd-dhcp-c]; Services > Ad Blocking, which is the Privoxy filtering proxy [dd-mod-privoxy]; country lists in Security > Firewall [dd-firewall].
+- **OpenWrt today.** Services > Adblock (allowlist, blocklist, feeds, DNS report, log) [a-adblock]; Services > AdBlock Fast [a-adblock-fast]; Services > banIP (IP feeds in nftables sets) [a-banip].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| DNS sinkhole | lists converted to `addn-hosts` files in `/var/lib/wick/blocklists/` (SIGHUP reload, no network bounce); answer 0.0.0.0/:: or NXDOMAIN; allowlist via `server=/name/#` | dnsmasq (name-lookup's way) | every device at once; blind to encrypted DNS that bypasses the router, hard-coded addresses, first-party ads | yes |
+| Address sets in the gatekeeper | nft sets from IP feeds (banIP model), dropped in forward | nftables | catches hard-coded addresses; lists go stale | yes (later) |
+| Filtering proxy | Privoxy | privoxy | blind to HTTPS without interception | not planned |
+
+- **Sections.** lists · allow · block (own names) · pause · report (recent blocks; off) · ip-sets (later) · not planned: proxy.
+- **Settings.** sources (URL, licence shown); allowlist; own blocklist; update time; answer kind; pause for N minutes.
+- **Parameters.** update every 24 h (proposed); answer = null address (networking §7, StevenBlack's reason); largest download 50 MB and 1,000,000 names (proposed; measure memory on the board); fetch timeout 60 s (proposed).
+- **Impact.** Low: the router's own needs (NTP, update source, portal probes, list sources, DoT upstream, local names) are never blocked, and the allowlist wins.
+- **Security.** H-06, D-11 (HTTPS only, no private or loopback targets, size and time caps), K-02, K-03, C-07 and D-09 (list entries are network-sourced). Lists are fetched at runtime, never bundled: StevenBlack mixes non-commercial sources, Hagezi is GPL-3.0, OISD's terms are unclear (networking §7).
+- **Status.** Planned, batch 3.
+
+### road-map
+
+**Road map** · routing table, static routes · T3 · in progress · impact high
+
+- **Issue.** For every packet the router picks a way out. Usually "anywhere else" goes to the internet, but some places (another building, the other end of a tunnel) need their own road.
+- **DD-WRT today.** Setup > Advanced Routing > Routing Tables [dd-routing].
+- **OpenWrt today.** Network > Routing > Static IPv4/IPv6 Routes; Status > Routing [l-v-routes] [l-status-2410].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Routes in NM profiles | `ipv4.routes` / `ipv6.routes` on a profile | NM | survive reboots and link flaps; tied to one profile | yes |
+| Runtime routes | `ip route replace …`, re-applied by wick at boot | iproute2 6.1 | immediate, no profile bounce; wick must restore them | yes |
+
+- **Sections.** table (live, every table including Tailscale's 52 and Docker's bridges; read-only) · routes · test (`ip -j route get`: "which way would this packet go") · not planned: dynamic (OSPF, BGP, RIP, Babel).
+- **Settings.** static routes (family, destination, via, interface, metric, table).
+- **Parameters.** default metric 100 (proposed).
+- **Impact.** High: replacing the default route cuts remote admin.
+- **Security.** I-04, N-01, N-02, N-03, N-04 (gateway on-link; no routes for the router's own addresses; warn when a route is more specific than a connected home route), E-07. IPv4 and IPv6 changed together.
+- **Status.** In progress: `programs/ip.rs` parses v4 and v6 routes; fixtures exist; the concept file is not written.
+
+### road-rules
+
+**Road rules** · policy routing (`ip rule`, tables, fwmark) · T3 · planned · impact high
+
+- **Issue.** Sometimes one device should take a different road, such as only the TV going through a tunnel, while everything else goes the normal way.
+- **DD-WRT today.** Setup > Advanced Routing > Routing Policies; "Source Routing (PBR)" in Setup > Tunnels and the OpenVPN client [dd-routing] [dd-eop] [dd-mod-ovpncl].
+- **OpenWrt today.** Network > Routing > IPv4/IPv6 Rules [l-v-routes]; Services > Policy Routing (pbr) [a-pbr].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Rules in NM profiles | `ipv4.routing-rules` / `ipv6.routing-rules` (unverified on 1.46) | NM | persistent; address selectors only (unverified) | yes |
+| Rules + marks | `ip rule … fwmark/mask lookup <table>` with nft `meta mark set` and `ct mark` in a wick table | iproute2, nftables | any match nft can make (device, port, protocol); two parts kept in step | yes |
+
+- **Sections.** rules · by-device (send a device or port via an uplink or tunnel) · kill-switch (block when the tunnel is down) · dns-policy (names via a tunnel's DNS; later).
+- **Settings.** rules (who, what traffic, which road, priority); kill switch per rule.
+- **Parameters.** wick rule priorities 10000–19999 (proposed: clear of Tailscale's 5210–5270 and the defaults 32766/32767 in `ip-rule.json`); `rp_filter` 2 (loose) while rules exist (networking §8).
+- **Impact.** High.
+- **Security.** I-05, J-05, O-03, E-07. Foreign rules (Tailscale) are shown and never changed. Policy routing with marks is the TunnelVision defence (networking §11).
+- **Status.** Planned, batch 2.
+
+### gatekeeper
+
+**Gatekeeper** · stateful zone firewall (nftables) · T3 (T2 for "is it on") · planned · impact high
+
+- **Issue.** Strangers on the internet knock on the router all day. The gatekeeper lets in replies to conversations the home started, turns everyone else away, and keeps guests and tunnels in their own rooms.
+- **DD-WRT today.** Security > Firewall (SPI, filters, block WAN requests, flood and brute-force limits, log) [dd-firewall]; `firewall.c` builds an `iptables-restore` file [dd-fw-c].
+- **OpenWrt today.** Network > Firewall > General Settings (defaults, zones, offloading), Traffic Rules, IP Sets, Custom Rules; Status > Firewall [l-fw-views] [l-status-2410]; firewall4 → nftables [ow-fw4].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| wick-owned nftables tables | `inet` tables owned by wick; `nft -c -f` to check, one `nft -f` transaction to load; loaded at boot before links come up | nftables 1.0.9; `CAP_NET_ADMIN` to read the live ruleset | one owner, IPv4 and IPv6 alike; foreign tables' drops still apply | yes |
+| NM shared-mode rules only (now) | the rules NM adds for `wick-lan` (exact rules unverified) | NM | nothing to write; no protection for the router itself | running |
+| ufw / firewalld | — | — | a second owner fights wick's tables | not planned |
+
+- **Sections.** zones (home, uplink, guest, tunnel; each interface in exactly one) · policy (default in/out/forward per zone) · rules (traffic rules) · shields (invalid drop, SYN-flood limit, anti-spoofing/BCP38, ICMP and ICMPv6 policy) · ip-sets · log (rate-limited drops) · live (the whole running ruleset, including Docker, Tailscale and NM tables; read-only) · offload (flowtable; later) · not planned: custom (raw rule text, P-03).
+- **Settings.** zones and their interfaces; per-zone policies; rules (from, to, protocol, ports, addresses, action); shields on/off; log drops.
+- **Parameters.** uplink input drop, forward drop; home input accept (firewall4 defaults, networking §9); log at most 10 per minute (proposed); SYN-flood limit on (firewall4 `syn_flood 1`; rate unverified); `nf_conntrack_tcp_timeout_established` 432000 s and `nf_conntrack_max` (kernel; read and watched, not set).
+- **Impact.** High: the main lock-out risk (networking §9).
+- **Security.** A-01, A-03, A-05, A-08, B-01, B-02, B-03, B-07, B-08, B-09, B-10, B-11, E-07. On the board today `sshd` answers on every address, so the hotel side reaches port 22 unless something drops it.
+- **Status.** Planned, batch 1, first.
+
+### address-sharing
+
+**Address sharing** · NAT, masquerade, SNAT · T3 (on by default) · planned · impact high
+
+- **Issue.** The internet gives the home one address. The router lets every device use it by rewriting the sender on the way out and the receiver on the way back.
+- **DD-WRT today.** Implicit; Setup > Advanced Routing > Operating Mode (Gateway or Router); per-interface Masquerade in Setup > Networking > Port Setup; NAT / QoS > IP Forwarding (1:1 NAT); Security > VPN Passthrough [dd-routing] [dd-portsetup] [dd-fwdip] [dd-vpnpass].
+- **OpenWrt today.** Firewall zone "Masquerading" and MSS clamping; Network > Firewall > NAT Rules; zone conntrack helpers [l-fw-views].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| NM shared-mode masquerade (now) | NM's rule for 10.77.0.0/24 | NM | nothing to write; one subnet; NM owns it | running |
+| wick table | `masquerade` (changing uplink address) or `snat to` (fixed) in `srcnat`; MSS clamp `tcp option maxseg size set rt mtu` | nftables | per zone and per uplink (load balancing needs it); visible in the plan | yes |
+
+- **Sections.** masquerade (on/off per zone toward the uplink) · snat (NAT rules) · one-to-one (1:1 NAT; later) · hairpin (reach a forwarded service by the public address from inside) · mss · helpers (VPN passthrough).
+- **Settings.** share per zone; SNAT rules; hairpin on/off; MSS clamp on/off.
+- **Parameters.** hairpin off (proposed; local names preferred, networking §10); MSS clamp on for the uplink (B-07); UDP mappings ≥ 120 s and TCP established ≥ 2 h 4 min (RFC 4787 REQ-5, RFC 5382; checked against kernel values, not set).
+- **Impact.** High: turning sharing off cuts the internet for the whole home.
+- **Security.** B-06, B-07, B-09, O-03 (source NAT matches the uplink traffic leaves by). IPsec ESP/IKE pass by default (RFC 6092 REC-21..24, networking §9); a PPTP helper is not planned (broken crypto).
+- **Status.** Planned, batch 1. Two ways now.
+
+### door-forwarding
+
+**Door forwarding** · port forwarding (DNAT), DMZ, UPnP IGD / NAT-PMP / PCP · T1 · planned · impact high
+
+- **Issue.** Sometimes someone outside must reach one device at home (a game server, a camera). The router puts up a sign: "visitors for door 8080, go to the console". Apps can ask for signs themselves, which is handy and risky.
+- **DD-WRT today.** NAT / QoS > Port Forwarding, Port Range Forwarding, Port Triggering, UPnP, DMZ [dd-fwdspec] [dd-fwd] [dd-trig] [dd-upnp] [dd-dmz]; `upnpd` [dd-upnp-svc].
+- **OpenWrt today.** Network > Firewall > Port Forwards [l-fw-views]; Services > UPnP IGD & PCP (miniupnpd) [a-upnp]; no DMZ or triggering page (parity-sources §5).
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| By hand | nft `dnat to <device>:<port>` in `dstnat`; the gatekeeper accepts `ct status dnat` in forward | nftables | exact and visible; the device needs a fixed address | yes |
+| Everything to one device (DMZ) | catch-all DNAT to one device, never the router's own ports | nftables | one setting; the device faces the whole internet | yes, with a warning |
+| Apps ask | miniupnpd (UPnP IGD, NAT-PMP, PCP) on home interfaces only, `secure_mode`, ports ≥ 1024, leases | `apt install miniupnpd` (nftables build unverified) | consoles and calls just work; malware can open doors too | no |
+| IPv6 doors | firewall allow to a stable IPv6 address (no NAT) | nftables, the ipv6 job | addresses change with the prefix | when IPv6 exists |
+
+- **Sections.** forwards (single ports and ranges) · dmz · auto (UPnP/NAT-PMP/PCP; live mappings; remove all) · pinholes (IPv6) · not planned: triggering (LuCI dropped it; PCP covers apps; it opens doors for whichever home device sent the trigger).
+- **Settings.** forwards (name, protocol, outside port or range, inside device by fixed address, inside port, allowed sources); DMZ device; auto doors on/off and allowed ports.
+- **Parameters.** auto doors off (A-07); allowed ports 1024–65535 (miniupnpd sample, networking §10); mapping lease at most 3600 s (proposed); 16 mappings per device (proposed; RFC 6887 §17.2 asks for a quota).
+- **Impact.** High: every forward widens exposure.
+- **Security.** A-05, A-07, B-04, B-05, E-07. Refuse forwards to the router's admin page, MCP and SSH; warn on 22, 80, 443; require address-pool › fixed. On the board the uplink is behind the hotel's NAT, so the page must say inbound cannot work and point to tunnel or hosting (networking §1, §10).
+- **Status.** Planned, batch 1.
+
+### tunnel
+
+**Tunnel** · VPN: WireGuard, Tailscale, OpenVPN · T2 · planned · impact high
+
+- **Issue.** A private, locked road through the public internet: to reach home from outside, or to send traffic out somewhere else, without anyone on the way reading it.
+- **DD-WRT today.** Setup > Tunnels (WireGuard, EoIP, VXLAN; keys, peers, kill switch, PBR, split DNS, watchdog) [dd-eop]; Services > VPN (PPTP, OpenVPN server and client, SoftEther) [dd-pptp] [dd-mod-ovpn] [dd-mod-ovpncl] [dd-mod-softether]; Status > OpenVPN [dd-st-ovpn].
+- **OpenWrt today.** Network > Interfaces, protocol "WireGuard VPN", and Status > WireGuard [l-wg]; VPN > OpenVPN (24.10, 25.12) [a-openvpn]; VPN > strongSwan, Libreswan, Cloudflare [l-menus-2410].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| WireGuard through NetworkManager | wick makes the keys (Curve25519, CSPRNG), writes a 0600 wg-quick-format file, `nmcli connection import type wireguard file <file>` (unverified on 1.46) | in-kernel WireGuard (since 5.6), NM | no extra package; keys never on a command line | yes; `wireguard-tools` absent and not needed |
+| WireGuard through wg-quick | `wg-quick up` (table 51820, `suppress_prefixlength 0`, fwmark) | `apt install wireguard-tools` | standard tooling, full-tunnel routing built in; `wg show dump` prints private keys | no |
+| Mesh VPN (Tailscale) | `tailscaled`; status, exit node, subnet routes (CLI flags unverified) | tailscale | no open port, NAT traversal; a third-party server decides which keys are trusted | yes, running |
+| OpenVPN client | NM OpenVPN plugin | `openvpn`, `network-manager-openvpn` | works where UDP is blocked; slower | no (later) |
+| IPsec | strongSwan | strongswan | company VPNs | not planned now |
+
+- **Sections.** wireguard (interfaces, peers; a peer's config or QR shown once) · mesh-vpn · openvpn (later) · status (handshakes, bytes) · not planned: ipsec, pptp (broken crypto), softether, other (EoIP, GRE, VXLAN).
+- **Settings.** role (home server for phones, or client to a provider); address; listen port; peers (name, public key, allowed addresses, endpoint, keepalive, pre-shared key); full or split; DNS through the tunnel; zone.
+- **Parameters.** MTU 1420 (wg-quick: route MTU − 80); listen port 51820 (convention; no protocol default); keepalive 25 s behind NAT (proposed).
+- **Impact.** High: a full tunnel on the router can cut remote admin and DNS.
+- **Security.** J-01, J-02, J-03, J-04, J-05, F-04, F-06, F-07, N-04 (allowed addresses and remote subnets must not overlap each other, the home network or 100.64.0.0/10), B-10, A-05, K-03.
+- **Status.** Planned, batch 2. Two ways now.
+
+### traffic-shaping
+
+**Traffic shaping** · QoS, SQM (CAKE, fq_codel, IFB) · T2 · planned · impact low
+
+- **Issue.** When a big download fills the line, a queue builds up in the provider's box and video calls stutter. The router sends just under the line speed and gives every conversation a small, fair turn.
+- **DD-WRT today.** NAT / QoS > QoS (HTB/HFSC with fq_codel, cake, pie; priorities by service, interface, netmask, MAC, port; per-user limits) [dd-qos] [dd-qos-c].
+- **OpenWrt today.** Network > SQM QoS (cake with `piece_of_cake.qos`, link-layer overhead) [a-sqm]; Network > QoS (qos-scripts) [a-qos]; Services > QoS over Nftables (24.10) [l-menus-2410].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| CAKE | `tc qdisc replace dev <uplink> root cake bandwidth <up> nat dual-srchost`; ingress via IFB + `mirred`, `cake … ingress dual-dsthost` | `sch_cake`, `ifb` modules (unverified on the board kernel) | best result, one qdisc | unverified |
+| HTB + fq_codel | sqm-scripts `simple.qos` model: HTB rate limit, fq_codel leaves, IFB for ingress | `sch_htb`, `sch_fq_codel` (fq_codel seen on `end0`), `ifb` (unverified) | widely available; more knobs, a little less fair | likely |
+| No shaping (now) | default `fq_codel` | — | free; the provider's box keeps the queue | running |
+
+- **Sections.** line (download and upload rates, link type) · queue (which way) · per-device (fair share per device) · priorities (DSCP tins; T3) · measure (→ diagnostics › speed).
+- **Settings.** on/off; rates; link type (Ethernet, PPPoE, DOCSIS, DSL ATM/PTM); per-device fairness.
+- **Parameters.** rates: no default (must be below the measured line rate; margin unverified, networking §12); overhead per link type, 0 for plain Ethernet; `wash` on ingress; `ack-filter` off (proposed); CoDel target 5 ms, interval 100 ms (RFC 8289).
+- **Impact.** Low: a too-low rate slows everything but cuts nobody off.
+- **Security.** O-06 (validate rates; refuse rather than apply half when a module is missing), M-08, L-09. Re-apply when the uplink device is re-created (PPPoE). The board's uplink is Wi-Fi with a varying rate.
+- **Status.** Planned, batch 3. Two ways now, picked by which modules the kernel has.
+
+### load-balancing
+
+**Load balancing** · multi-WAN failover and per-flow sharing (mwan3 model) · T3 · planned · impact high
+
+- **Issue.** With two roads to the internet, the router can keep one as a spare or share the work, and stop using a road that has failed.
+- **DD-WRT today.** No multi-WAN page; only PPPoE Dual/MLPPP, bonding, and a VPN "Failover Member" [dd-ddwrt-c] [dd-eop] (parity-sources §5).
+- **OpenWrt today.** Network > MultiWAN Manager (Globals, Interface, Member, Policy, Rule, Notify); Status > MultiWAN Manager [a-mwan3].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Failover by metric | each uplink keeps its own default route and metric; health-checks raise or remove a failed one | NM / iproute2, health-checks | simple; no sharing | yes |
+| Per-flow sharing (mwan3 model) | per-uplink tables, `ip rule fwmark`, nft `ct mark` save/restore, weighted choice per new flow, sticky rules | iproute2, nftables | uses both; each conversation stays on one road | yes |
+| ECMP nexthop groups | `ip nexthop … group … type resilient`, `fib_multipath_hash_policy=1` | iproute2 6.1, kernel 6.8 (resilient groups unverified) | kernel-only; no health check of its own | unverified |
+
+- **Sections.** uplinks (members, weight, metric) · policy (failover or share; last resort) · rules (which traffic uses which policy; sticky) · status.
+- **Settings.** uplinks in the mix; mode; weights; rules; clear NAT state on failover.
+- **Parameters.** sticky timeout 600 s and last resort `unreachable` (mwan3 defaults, networking §13); IPv6 failover only (proposed, networking §13); metered links never shared by default.
+- **Impact.** High.
+- **Security.** O-02, O-03, I-05 (`rp_filter` loose), K-03. The board has four possible uplinks (hotel Wi-Fi up; `end0` and `enx…` without cable; a Tailscale exit node), one up today.
+- **Status.** Planned, batch 2; uses the probe code from health-checks (batch 4).
+
+### health-checks
+
+**Health checks** · connectivity and service monitoring, watchdog (mwan3track, watchcat) · T3 · planned · impact high with recovery, low when only watching
+
+- **Issue.** The router keeps asking "are you OK?" of the internet and of home services, decides calmly when something is really down, and can try a fix (restart the uplink) without falling into a loop.
+- **DD-WRT today.** Administration > Keep Alive (Connection/WDS Watchdog, Proxy Watchdog); the OpenVPN client watchdog; Security > Connection Warning Notifier [dd-alive] [dd-mod-wdswd] [dd-mod-proxywd] [dd-mod-notifier].
+- **OpenWrt today.** Services > Watchcat [a-watchcat]; mwan3 interface tracking [a-mwan3].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Native probes | Rust: ICMP datagram socket, TCP connect, HTTP status and body, DNS query to a chosen server; each bound to its uplink (`SO_BINDTODEVICE` or a mark); verdict from core `UpDownRule` | `CAP_NET_RAW` or `ping_group_range` (unverified on board) | no child processes; exact timing | yes |
+| Program probes | `ping -I <if>`, `curl --interface <if>`, bounded | iputils-ping, curl (unverified on board) | less code; spawns and parses text | likely |
+
+- **Sections.** checks (what, how, how often, from which uplink) · recovery (restart the uplink, reboot; capped) · history (per check: time, result, delay; availability, p50/p95) · notify (later).
+- **Settings.** checks; thresholds; recovery action and its caps.
+- **Parameters.** interval 10 s, timeout 4 s (mwan3track); down after 3 failures, up after 2 successes (`DOWN_AFTER`, `UP_AFTER` in `core/src/health.rs`); at most 2 recovery actions per hour with exponential back-off (proposed); never reboot because the upstream is down (networking §14); ±10 % jitter (proposed).
+- **Impact.** High with recovery actions; low when only watching.
+- **Security.** O-01, L-03, L-04, K-03 (probe targets are third parties and configurable), D-07 (an agent cannot switch on reboot-recovery without a human).
+- **Status.** Planned, batch 4. The up/down rule already exists in core.
+
+### hosting
+
+**Hosting** · dynamic DNS, ACME certificates, reverse proxy, inbound tunnels · T2 (public name) / T3 (rest) · planned · impact high
+
+- **Issue.** A service at home (photos, a game server) needs a name, and maybe a safe way to be reached from outside. The router keeps a public name pointing home, and never puts its own settings page on the internet.
+- **DD-WRT today.** Setup > DDNS (inadyn) [dd-ddns] [dd-ddns-svc]; Services > Services > Lighttpd [dd-mod-lighttpd].
+- **OpenWrt today.** Services > Dynamic DNS (ddns-scripts) [a-ddns]; Services > ACME certificates [a-acme]; Services > uHTTPd [a-uhttpd]; frp, Reverse proxy (xfrpc), NATMap; VPN > Cloudflare Zero Trust Tunnel [l-menus-2410].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Public name over HTTPS (dynamic DNS) | wick calls the provider's HTTPS update API when the uplink address changes | outbound HTTPS | most providers; proprietary APIs | yes |
+| DNS UPDATE with TSIG | RFC 2136 update signed with HMAC-SHA256 (RFC 8945) | a DNS server that accepts it | standard | yes (later) |
+| Through the mesh VPN | Tailscale serve/funnel (vendor feature, unverified) | tailscale | no inbound port; a third party relays | yes |
+| Reverse proxy with certificates | Caddy or nginx; ACME `dns-01` | `apt install caddy` or nginx (unverified) | TLS and many names; one more listener to keep safe | no (later) |
+| Forward + public name | door-forwarding + dynamic DNS | a public address | the classic way | not on this uplink (hotel NAT) |
+
+- **Sections.** local-names (→ name-lookup › local-names) · public-name · certificates · reverse-proxy · reach-from-outside (forward vs tunnel vs mesh VPN, compared) · not planned: web-server (a general web server on the router).
+- **Settings.** services (name, inside device and port, who may reach it); dynamic DNS provider, hostname, token (secret); certificate provider and DNS token (secret).
+- **Parameters.** check the address every 300 s (proposed); update only on change, with back-off (O-07); forced refresh 72 h (ddns-scripts default, unverified).
+- **Impact.** High: publishing a service widens exposure.
+- **Security.** O-07, O-08, A-01 (never publish admin or MCP), F-04, F-06, F-07, K-03. Public certificates publish names to Certificate Transparency logs (networking §15).
+- **Status.** Planned, batch 3.
+
+### devices
+
+**Devices** · connected clients: DHCP leases, neighbour table, Wi-Fi stations · T1 · in progress · impact low
+
+- **Issue.** "Who is here?" The router lists each device, how it is connected and how strong its Wi-Fi is, and lets the owner name it, wake it, or send it off the Wi-Fi.
+- **DD-WRT today.** Status > LAN (Active Clients, DHCP Clients), Status > Wireless (nodes) [dd-st-lan] [dd-st-wl]; Administration > WOL [dd-wol].
+- **OpenWrt today.** Status > Overview (DHCP leases, associated stations) [l-status-include]; Services > Wake on LAN [a-wol]; Station History (master) [l-tree-master].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Leases + neighbours + stations | dnsmasq lease file, `ip -j neigh`, `iw dev <if> station dump` | dnsmasq, iproute2, iw | passive; `iw` output is declared unstable (networking §0.3) | yes (readers written) |
+| hostapd control socket | `hostapd_cli -i <if> all_sta`, `deauthenticate <mac>` | hostapd_cli (unverified on board) | richer station data; kick | likely |
+| nl80211 netlink | `NL80211_CMD_GET_STATION` from Rust | a netlink crate | stable interface, no text parsing | yes (later) |
+
+  Wake has two ways: wick sends the magic packet itself (UDP broadcast on the home bridge; on board), or etherwake/wakeonlan (not on board, unverified).
+- **Sections.** list · details (signal, rates, connected time) · names (owner labels) · kick · wake · map (uplink → router → bridge → radios and ports → devices) · history (later).
+- **Settings.** device names; "known" flag; signal cut-offs.
+- **Parameters.** weak below −70 dBm, poor below −80 dBm (proposed); gone after 300 s inactive (proposed).
+- **Impact.** Low: a kicked device rejoins; blocking lives in wireless-network › who-may-join and access-rules.
+- **Security.** C-07, D-09, D-10 (the device list is personal data in MCP output), K-01, K-04, H-07. No active address sweeps (networking §16).
+- **Status.** In progress: readers in `programs/ip.rs` (neighbours), `programs/dnsmasq.rs` (leases), `programs/iw.rs` (stations) and fixtures exist; the concept file is not written.
+
+### usage
+
+**Usage** · bandwidth accounting per link and per device · T2 · planned · impact low
+
+- **Issue.** "Who used all the internet?" The router counts bytes per link and per device, by day and by month.
+- **DD-WRT today.** Status > Bandwidth (live), Status > WAN > Traffic by Month; Services > WAN Traffic Counter (ttraff), Bandwidth Monitoring (rstats); no per-device page [dd-st-bw] [dd-st-inet] [dd-mod-ttraff] [dd-mod-rstats].
+- **OpenWrt today.** Status > Realtime Graphs; Services > Bandwidth Monitor (nlbwmon); Status > Traffic Monitor (vnstat2); Statistics (collectd) [l-status-2410] [a-nlbwmon] [a-vnstat2] [a-statistics].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Link counters | `ip -j -s link`, `/proc/net/dev` | iproute2 | free; per link only | yes (fixtures) |
+| Per-device counters | wick nft table: a set keyed by device address with counters (or one rule per device) in forward | nftables; `CAP_NET_ADMIN` to read | no new package (architecture O4 leaning); IPv6 privacy addresses joined through neighbours | yes |
+| Connection accounting (nlbwmon model) | `nf_conntrack_acct=1`, conntrack dumps over netlink from Rust | netlink; the `conntrack` tool is absent | per device and per protocol; polling costs CPU | yes (later) |
+
+- **Sections.** now (live rate per link) · per-device · history (per link, per month) · connections (count against the limit; later) · not planned: export (flow export, SNMP).
+- **Settings.** period start day; retention; per-device counting on/off; which networks count.
+- **Parameters.** refresh 30 s; write to disk every 24 h; keep 10 periods; monthly periods (nlbwmon defaults, networking §17).
+- **Impact.** Low.
+- **Security.** K-01, K-02, K-04, K-05, D-10 (consent before MCP returns usage), L-05.
+- **Status.** Planned, batch 1. Two ways now.
+
+### schedules
+
+**Schedules** · timed actions (cron, radio off-hours, scheduled reboot) · T2 (scheduled reboot) / T3 (rest) · planned · impact high
+
+- **Issue.** Some things should happen by the clock: Wi-Fi off at night, a reboot on Sunday at 4, a device off the internet at bedtime.
+- **DD-WRT today.** Administration > Management > Cron; Administration > Keep Alive > Schedule Reboot; Radio Time Restrictions [dd-base] [dd-mod-sched] [dd-wladv].
+- **OpenWrt today.** System > Scheduled Tasks (crontab); Services > wifischedule; Services > Watchcat periodic reboot [l-system-2410] [a-wifischedule] [a-watchcat].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| systemd timers | wick writes `wick-<name>.timer` + `.service` that ask wickd to run a plan approved when the entry was made | systemd 255 | survives wickd restarts; one unit pair per entry | yes |
+| wickd's own clock | in-process timetable | — | simplest; nothing happens while wickd is down | yes |
+| Kernel time match | nft `meta day` / `meta hour` inside a rule (used by access-rules › hours) | nftables (kernel support unverified) | no process at all; firewall rules only | yes |
+
+- **Sections.** timetable · wifi-off · reboot · device-bedtime (→ access-rules › hours).
+- **Settings.** entries: what (Wi-Fi off/on, reboot, rule on/off), days, times; time zone from system.
+- **Parameters.** nothing runs while the clock is unsynced (proposed; the board has no RTC).
+- **Impact.** High: Wi-Fi off and reboot cut access.
+- **Security.** N-08 (daylight-saving and time arithmetic), L-08, O-09, D-07 (a timed high-impact action is approved by a human when made), P-01 (no raw crontab lines).
+- **Status.** Planned, batch 4. Two ways now.
+
+### access-rules
+
+**Access rules** · per-device internet restrictions: block, allowed hours, sites (parental controls) · T2 · planned · impact high
+
+- **Issue.** A family wants a child's tablet off the internet at bedtime, or kept away from some sites, without touching the tablet.
+- **DD-WRT today.** Access Restrictions > WAN Access (policies, clients, days, time, blocked services, URL and keyword blocking, country) [dd-filters].
+- **OpenWrt today.** Network > Firewall > Traffic Rules > Time Restrictions [l-fw-views]; no per-device site page (parity-sources §5).
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Device rules with time windows | wick nft table in forward: device MAC and addresses (IPv4 and IPv6), `meta day` / `meta hour`, drop or reject | nftables (time matching on 6.8: unverified) | enforced by the kernel even if wickd stops; a MAC change escapes it | yes |
+| Sites by name | dnsmasq `nftset=/name/…` fills an nft set with the addresses it resolved; the device's rule drops that set | dnsmasq ≥ 2.87 (2.90 on board; built with nftset: unverified) | follows names without breaking encryption; misses encrypted DNS and shared CDNs | unverified |
+| Keep off the Wi-Fi | hostapd deny list (wireless-network › who-may-join) | hostapd | cannot join at all | yes |
+
+- **Sections.** block-device · hours · sites · services (ports and protocols) · not planned: keyword and URL (HTTPS hides them), country (→ blocklist › ip-sets, later).
+- **Settings.** rules (devices, block or allow, days, hours, sites, services); pause.
+- **Parameters.** time zone from system.
+- **Impact.** High: a rule can cut off the admin's own device (the plan checks the admin's address, E-07).
+- **Security.** O-09, K-04, N-08, A-05, E-07. The page states the bypasses (MAC change, the device's own DNS, another SSID).
+- **Status.** Planned, batch 1.
+
+### diagnostics
+
+**Diagnostics** · ping, traceroute, DNS lookup, speed test, network doctor · T2 · planned · impact low
+
+- **Issue.** When "the internet is broken", find where: the cable, the router, the provider, the phone book, or the far end.
+- **DD-WRT today.** No point-and-click page; Administration > Commands is a shell [dd-diag]; Status > WAN > Speedtest, Services > SpeedChecker [dd-st-inet] [dd-speedchecker].
+- **OpenWrt today.** Network > Diagnostics (ping, traceroute, nslookup, arp-scan) [l-v-diag]; LibreSpeed (master) [l-tree-master]; MultiWAN Manager > Diagnostics [a-mwan3].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Run tools | `ping -c N -W T -- <target>`, `tracepath`, `resolvectl query` (argv, `--` before targets) | iputils (unverified), systemd-resolved | familiar output | likely |
+| Native | Rust ICMP and DNS clients shared with health-checks | — | exact limits, no parsing | yes |
+| Network doctor | a fixed ladder: link up → address → gateway answers → DNS answers → sign-in page → MTU → double NAT/CGNAT → IPv6 → delay under load; explains the first failing rung | facts from uplink, home-network, name-lookup | no old UI has it | yes, after batch 2 |
+| Speed test | against a server the owner picks (LibreSpeed-style) | outbound HTTPS | measures the line for traffic-shaping; the server learns your address | later |
+
+- **Sections.** ping · trace · lookup · doctor · speed · not planned: shell, arp-scan (active sweeps), packet capture.
+- **Settings.** none stored (inputs per run); speed-test server.
+- **Parameters.** at most 10 pings, 30 hops, 30 s per run, one run at a time per session (L-04; values proposed).
+- **Impact.** Low.
+- **Security.** L-04, P-01, P-02 (a target like `-f` never becomes a flag), D-11 (no broadcast or multicast targets), C-07, K-03.
+- **Status.** Planned, batch 3.
+
+### system
+
+**System** · hostname, time and NTP, status, logs, reboot, look · T1 (status, reboot) / T2 (name, clock, logs) · planned · impact high for reboot and clock, low for the rest
+
+- **Issue.** The router's own housekeeping: its name, the time, how it is feeling, what happened, and turning it off and on again.
+- **DD-WRT today.** Setup > Basic Setup (Router Name, Hostname, NTP client); Status > Router, Syslog, Crashlog; Services > System Log, Hardware Monitoring, Chronyd; Administration > Management (language, styles, units) [dd-index] [dd-st-router] [dd-syslog] [dd-crashlog] [dd-mod-syslog] [dd-mod-hwmon] [dd-mod-chrony] [dd-mgmt].
+- **OpenWrt today.** System > System (hostname, time zone, NTP client and server, logging, language and style); Status > Overview, System Log, Kernel Log, Processes, Realtime Graphs > Load; System > Reboot [l-v-system] [l-status-2410] [l-system-2410].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| systemd tools (now) | `hostnamectl`, `timedatectl`, a systemd-timesyncd drop-in, `journalctl -o json`, `systemctl reboot`, `/proc`, `/sys/class/thermal` | systemd 255 | what Ubuntu already runs | yes |
+| Serve time to the home | chrony | `apt install chrony` | devices get time even when the internet is down | no (later) |
+| Send logs elsewhere | rsyslog or systemd-journal-upload | (unverified on board) | a copy off the box | later |
+
+- **Sections.** status (uptime, load, memory, temperature, versions, services per interface) · name · clock · logs (system, kernel, wick's journal of changes) · reboot · processes (read-only; T3) · look (layout, theme, language).
+- **Settings.** hostname; description; time zone; NTP servers; log level; layout; theme.
+- **Parameters.** status refresh 5 s (proposed); 500 log lines per view (proposed).
+- **Impact.** High for reboot and clock changes (a clock jump breaks DNSSEC, TLS and schedules); low for the rest.
+- **Security.** O-04, O-05, A-09 (nothing before login: DD-WRT's "Sys Info" page is not reproduced), L-08, K-01, D-07.
+- **Status.** Planned, batch 4.
+
+### guest-network
+
+**Guest network** · isolated SSID on its own subnet and zone · T2 · planned · impact high
+
+- **Issue.** Visitors need the internet, but should not see the family's computers, printers or the router's settings.
+- **DD-WRT today.** Composed: a virtual interface in Wireless > Basic Settings set Unbridged with Net Isolation, plus Setup > Networking (bridges, multiple DHCP) [dd-wlbasic] [dd-portsetup] [dd-mdhcp]. No single page.
+- **OpenWrt today.** Composed: a new interface, an SSID, a firewall zone, a DHCP pool; "Isolate Clients" [l-v-interfaces] [l-v-wireless]. No single page (parity-sources §5).
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Own network | a second name on the radio (wireless-network › networks, `ap_isolate=1`) on its own bridge `br-guest` (NM shared profile) and subnet; zone "guest": internet only, DHCP and DNS from the router, nothing else | NM, hostapd, nftables; the radio must allow two access points (`iw phy` combinations, unverified) | real separation; one more subnet | unverified (radio) |
+| Isolated ports on the home bridge | `bridge link set dev <if> isolated on` + bridge-family nft rules | iproute2, nftables | no new subnet; weaker (same addresses, same DHCP) | yes (T3) |
+| Guest VLAN for wired guests | a VLAN on a home port | VLAN support | wired guests | later |
+
+- **Sections.** network (name, password, subnet) · isolation · limits (guest bandwidth → traffic-shaping) · not planned now: portal (captive sign-in page).
+- **Settings.** on/off; name; password; security; subnet; guests see each other (off).
+- **Parameters.** subnet 10.78.0.0/24 (proposed, overlap-checked); lease 1 h (proposed; guests come and go, networking §5).
+- **Impact.** High: wrong isolation exposes the home.
+- **Security.** A-06, G-07, A-01, A-08, B-10, K-04; H-10 only if a portal is ever built.
+- **Status.** Planned, batch 1; needs wireless-network › networks (batch 0) and a second network from home-network (batch 2).
+
+### ipv6
+
+**Next-generation addresses** · IPv6: router advertisements, SLAAC, DHCPv6, prefix delegation, ULA · T2 · planned · impact high
+
+- **Issue.** The newer, much longer addresses. The provider hands the router a block; the router announces a piece of it to each home network so devices make their own addresses, and keeps the door shut to strangers exactly as for old addresses.
+- **DD-WRT today.** Setup > IPv6 (type, prefix, DHCPv6 client and server, radvd, tunnel endpoint); Services > Dnsmasq IPv6 [dd-ipv6] [dd-mod-dhcpd].
+- **OpenWrt today.** Network > Interfaces (DHCPv6 client, delegate prefixes, assignment length, IPv6 Settings and RA tabs; ULA prefix in Global network options) [l-v-interfaces]; odhcpd, odhcp6c.
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| NM shared IPv6 | `ipv6.method shared` on the home profile: NM asks the uplink for a prefix and announces a /64 (details unverified) | NM 1.46 | one setting; NM's choices | yes (no upstream IPv6 today) |
+| dnsmasq announcements | `enable-ra`, `dhcp-range=::,constructor:br-wick,ra-stateless` | dnsmasq (NM's or wick's) | DNS inside the announcement; stateless DHCPv6 | unverified (drop-in) |
+| Local IPv6 only (ULA) | a stable random `fd…::/48`, a /64 per network, announcements with router lifetime 0 while there is no upstream | either above | local names and rules work over IPv6 without an upstream | yes |
+| systemd-networkd or radvd | `IPv6SendRA=`, `DHCPPrefixDelegation=`, or radvd | — | a second link owner | not planned while NM owns links |
+
+- **Sections.** uplink-v6 (SLAAC or DHCPv6, prefix size to ask for, persistent DUID) · lan-v6 (announcements, SLAAC or stateless DHCPv6, DNS in announcements) · ula · pinholes (→ door-forwarding › pinholes) · not planned: tunnels (6in4, 6rd, DS-Lite, MAP).
+- **Settings.** on/off; uplink mode; prefix size to ask for; home mode; ULA prefix (made once).
+- **Parameters.** announced preferred lifetime ≤ 2700 s, valid ≤ 5400 s (RFC 9096); ask for a /56 (proposed; RFC 7084 WPD-2 "one /64 per network"); `accept_ra=2` on the uplink only (I-03).
+- **Impact.** High: every home device can get a global address; inbound IPv6 must already be denied (B-08).
+- **Security.** A-05, B-07, B-08, I-01, I-02, I-03, H-09. With no global IPv6 on the board's uplink, announcements must not offer a default router (RFC 7084 G-4, L-4).
+- **Status.** Planned, batch 2.
+
+### software
+
+**Software and updates** · OS package updates, missing programs, wick self-update · T1 (updates) / T2 (add-on software) · planned · impact high
+
+- **Issue.** Programs have holes that get fixed. The router should take the fixes safely, install the programs a chosen way needs, and have a way back if an update goes wrong.
+- **DD-WRT today.** Administration > Firmware Upgrade (keep or reset settings) [dd-upgrade]; no package page [dd-menu].
+- **OpenWrt today.** System > Software (opkg on 24.10, apk on 25.12); System > Attended Sysupgrade; System > Backup / Flash Firmware (flash image); System > Administration > Repo Public Keys [a-package-manager] [a-asu] [l-v-flash] [l-system-2410].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Ubuntu packages | `apt-get update`; security upgrades (unattended-upgrades, unverified on board); `apt-get install -y <pkg>` for a way's needs; apt checks repository signatures | apt | the OS's own signed channel; an upgrade can restart services | yes |
+| wick self-update | download a signed wickd release, verify it, keep the previous binary, restart under the keep timer | a release signing key (M-05) | one-step rollback | later |
+| Flash a whole image | — | — | the board runs Ubuntu; image flashing is the board vendor's tool | not planned |
+
+- **Sections.** updates · missing (each way's needs: installed or not, with its install step) · wickd (version; self-update later) · repo-keys (read-only).
+- **Settings.** automatic security updates on/off; update window (→ schedules); notify only.
+- **Parameters.** check every 24 h (proposed).
+- **Impact.** High: installing updates is a high-impact change in the standard.
+- **Security.** M-01, M-02, M-05, M-06, M-07, M-08, D-07, K-03 (update checks are disclosed outbound traffic), L-07.
+- **Status.** Planned, batch 4.
+
+### backup
+
+**Backup** · save, restore, factory reset · T2 · planned · impact high
+
+- **Issue.** Settings take time to get right. Keep a copy, put it back after a mistake or on a new board, and wipe everything before giving the router away.
+- **DD-WRT today.** Administration > Backup (backup, restore), Factory Defaults [dd-backup] [dd-factory].
+- **OpenWrt today.** System > Backup / Flash Firmware (generate archive, restore, perform reset) [l-v-flash].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| Encrypted archive | the settings folder (`/etc/wick`, one file per job) packed and sealed with a key from the owner's passphrase (authenticated cipher; crate not chosen) | wick | portable; secrets protected | yes |
+| On-board snapshots | last-known-good and earlier copies under `/var/lib/wick`, root-only | wick | instant; lost with the board | yes |
+
+- **Sections.** save · restore (validated, then plan and keep) · snapshots · factory-reset (erase wick settings, secrets, journal and usage; back to first run; does not reinstall Ubuntu).
+- **Settings.** passphrase (per export, never stored); include secrets; snapshots kept.
+- **Parameters.** 10 snapshots (proposed); archive ≤ 10 MB (proposed; L-01 upload cap).
+- **Impact.** High: restore and reset.
+- **Security.** F-08, F-10, E-08, C-14 (no path traversal or links inside archives), L-01, D-07, K-05.
+- **Status.** Planned, batch 4.
+
+### admin-access
+
+**Admin access** · admin login, listen addresses, HTTPS, SSH, MCP tokens · T1 (password) / T2 (SSH, HTTPS) · planned · impact high
+
+- **Issue.** Only the owner may change the router: a strong password, a settings page that answers only at home or through a private tunnel, and a record of who tried to log in.
+- **DD-WRT today.** Administration > Management (Login Credentials, Web Access, Remote Access); Services > Services > Secure Shell [dd-mgmt] [dd-base] [dd-mod-sshd].
+- **OpenWrt today.** System > Administration (Router Password, SSH Access, SSH-Keys, HTTP(S) Access); System > ACL Settings; Services > uHTTPd [l-system-2410] [l-v-dropbear] [l-v-uhttpd-sys] [a-uhttpd].
+- **Ways.**
+
+| Way | Linux mechanism | Needs | Trade-off | On board |
+|---|---|---|---|---|
+| wickd login | Argon2id hash in `wickd.toml`; session cookie (HttpOnly, SameSite); CSRF token; Host allowlist; listens only on loopback, home addresses and Tailscale (architecture A7) | `server/` | one place for UI and MCP authentication | to build |
+| Remote admin through a tunnel | reach the admin page over Tailscale or WireGuard; never a listener on the uplink | tunnel job | no internet-facing admin | yes (Tailscale) |
+| HTTPS for the admin page | per-device certificate made by wickd (pure Rust) | — | a browser warning until trusted | later |
+| SSH | OpenSSH; `ListenAddress` limited by a drop-in in `/etc/ssh/sshd_config.d/` | openssh-server | the owner's shell | yes, on every address today |
+
+- **Sections.** password · listen · https · sessions (login attempts, logout) · ssh · tokens (MCP: create, scope, expiry, revoke) · remote · users (read-only and admin roles; later).
+- **Settings.** admin password; listen addresses; HTTPS; SSH on/off and where; MCP tokens; session lifetimes.
+- **Parameters.** password at least 15 characters, 64 or more allowed (F-02); idle timeout 15 min, absolute 12 h (proposed; C-05 asks for both); login delay doubles per failure (proposed; C-06); tokens ≥ 128 bits (D-03).
+- **Impact.** High.
+- **Security.** C-01 to C-15, D-01 to D-14, F-01, F-02, F-03, F-09, A-01, A-02, A-09, A-10, E-09, E-10. C-11 asks for TLS on any non-LAN admin path; admin over Tailscale counts.
+- **Status.** Planned, batch 4. Touches `server/`, so it is written with the server's writer.
+
+---
+
+### 1.28 Not planned as jobs
+
+Research concepts that are not router jobs for this package. Each still appears in the old-UI
+tables of part 2 with this reason.
+
+| Id | Plain title (expert term) | DD-WRT | OpenWrt | Tier | Reason |
+|---|---|---|---|---|---|
+| file-sharing | USB drive and file sharing (USB storage, SMB, NFS, FTP, rsync) | Services > USB, NAS [dd-mod-usb] [dd-mod-samba4] | System > Mount Points; Services > Network Shares [l-v-mounts] [a-samba4] | T2 | Belongs to a storage package; architecture "Parts" says later packages plug into the same server. |
+| media-and-downloads | Media and downloads (DLNA, Plex, BitTorrent, Aria2) | Services > NAS; NAT / QoS > P2P [dd-mod-minidlna] [dd-p2p] | Services > miniDLNA, Transmission, Aria2 [l-menus-2410] | T3 | Same: a media package. |
+| printer-sharing | Printer sharing (USB print server) | Services > USB [dd-mod-usb] | Services > p910nd [l-menus-2410] | T3 | Same. |
+| spare-router | Spare router (VRRP) | — | Services > VRRP [l-menus-2410] | T3 | One board; nothing to fail over to. |
+| group-tv | Group TV (multicast routing, IGMP proxy, IPTV) | Services > Services > SMCRouted [dd-mod-smcroute] | Services > omcproxy, udpxy [l-menus-2410] | T3 | No IPTV upstream to test against; revisit when one exists. |
+| dial-in-server | Dial-in server (PPPoE server and relay) | Services > PPPoE Server; PPPoE Relay [dd-pppoesrv] [dd-mod-pppoerelay] | Services > RP PPPoE Server/Relay [l-menus-2410] | T3 | An ISP-side function. |
+| anonymity-proxies | Anonymity and proxies (Tor, Privoxy, Squid, Tinyproxy) | Services > Services > Tor; Ad Blocking [dd-mod-tor] [dd-mod-privoxy] | Services > Tor, Squid, Tinyproxy, Privoxy [l-menus-2410] | T3 | Not a router job; HTTP proxies are blind to HTTPS without interception. |
+| lights-and-pins | Lights and pins (LEDs, GPIO) | Status > GPIO I/O [dd-gpio] | System > LED Configuration [l-system-2410] | T3 | Board-specific; revisit per board. |
+| custom-commands | Custom commands (shell, startup and firewall scripts, web terminal) | Administration > Commands [dd-diag] | System > Startup, Custom Commands; Services > Terminal [l-system-2410] [a-commands] [a-ttyd] | T3 | P-01 (no shell), P-02, P-03: every change is a plan of argv commands. |
+| kernel-knobs | Kernel knobs (sysctl editor, overclocking, irqbalance, packet steering, ZRam) | Administration > Sysctl; Management modules [dd-sysctl] [dd-mod-netset] | Global network options; System > ZRam; irqbalance [l-v-interfaces] [l-v-system] | T3 | Free-form knobs skip check and plan; the few that matter are parameters of their jobs. |
+| metrics-export | Long-term monitoring (SNMP, Zabbix, collectd, RFlow) | Services > Services > SNMP, Zabbix, RFlow [dd-mod-snmp] [dd-mod-zabbix] [dd-mod-rflow] | Statistics; Services > SNMPD [a-statistics] [l-menus-2410] | T3 | Another listener (A-03); the JSON API and MCP `look` already serve reads. |
+| extra-servers | Extra servers (IPVS, containers, TR-069, UPS tools, vendor services) | Setup > Networking > IPVS; Status > CWMP; Nintendo, Milkfish, SpeedChecker [dd-ipvs] [dd-menu] | Network UPS Tools; Docker/LXC apps [l-tree-2410] | T3 | Not router jobs; TR-069 hands control to an ISP. |
+| neighbour-discovery | Neighbour discovery (LLDP, LLTD, mDNS/Avahi, MAC Telnet) | Services > Services > LLTD, mDNS, MAC Telnet [dd-mod-lltd] [dd-mod-mactelnet] | Services > LLDP [l-menus-2410] | T3 | Not now; an mDNS reflector between guest and home would break isolation (A-06). |
+
+### 1.29 Where every cross-map concept went
+
+The 84 rows of parity-sources §3, in order (that file's footer says 83; the table has 84).
+
+| # | Concept | Job › section | Status |
+|---|---|---|---|
+| 1 | Wireless network | wireless-network › network | in progress |
+| 2 | Wi-Fi radio tuning | wireless-network › radio, advanced | in progress / planned |
+| 3 | Wi-Fi neighbourhood scan | wireless-network › scan | planned |
+| 4 | Home network | home-network › address | planned |
+| 5 | Uplink | uplink › kind | planned |
+| 6 | Mobile data and DSL uplink | uplink › modem, dsl | not planned (no hardware) |
+| 7 | Borrowed MAC | uplink › mac-clone | planned |
+| 8 | Address pool | address-pool › pool | in progress |
+| 9 | Fixed addresses | address-pool › fixed | in progress |
+| 10 | Name lookup | name-lookup › upstream, local-names | planned |
+| 11 | Private name lookup | name-lookup › upstream (DoT), dnssec | planned |
+| 12 | Blocklist | blocklist › lists | planned |
+| 13 | Bad-address blocklist | blocklist › ip-sets | planned (later) |
+| 14 | Road map | road-map › routes | in progress |
+| 15 | Rules for roads | road-rules › rules | planned |
+| 16 | Road-map sharing | road-map › dynamic | not planned |
+| 17 | Gatekeeper | gatekeeper › zones, policy, rules | planned |
+| 18 | Attack shields | gatekeeper › shields | planned |
+| 19 | Address sharing | address-sharing › masquerade | planned |
+| 20 | Door forwarding | door-forwarding › forwards | planned |
+| 21 | Open-to-all host | door-forwarding › dmz | planned |
+| 22 | One-to-one address | address-sharing › one-to-one | planned (later) |
+| 23 | Knock-to-open | door-forwarding › triggering | not planned |
+| 24 | Automatic door opening | door-forwarding › auto | planned |
+| 25 | VPN pass-through | address-sharing › helpers | planned |
+| 26 | Tunnel (WireGuard) | tunnel › wireguard | planned |
+| 27 | Tunnel (other VPN) | tunnel › mesh-vpn, openvpn; ipsec, pptp, softether not planned | planned / not planned |
+| 28 | Network-in-a-pipe | tunnel › other | not planned |
+| 29 | Traffic shaping | traffic-shaping › line, queue | planned |
+| 30 | Fair share per device | traffic-shaping › per-device | planned |
+| 31 | Load balancing | load-balancing | planned |
+| 32 | Health checks | health-checks › checks, recovery | planned |
+| 33 | Scheduled reboot | schedules › reboot | planned |
+| 34 | Name for my home | hosting › public-name | planned |
+| 35 | Padlock certificate | hosting › certificates | planned (later) |
+| 36 | Hosting | hosting › reverse-proxy, reach-from-outside | planned |
+| 37 | Router web page access | admin-access › listen, https, remote | planned |
+| 38 | Devices | devices › list | in progress |
+| 39 | Usage | usage › per-device | planned |
+| 40 | Traffic history | usage › history | planned |
+| 41 | Long-term monitoring | metrics-export | not planned |
+| 42 | Speed test | diagnostics › speed | planned (later) |
+| 43 | Schedules | schedules › timetable | planned |
+| 44 | Allowed hours | access-rules › hours | planned |
+| 45 | Website blocking | access-rules › sites; keyword and URL not planned | planned |
+| 46 | Wi-Fi off hours | schedules › wifi-off | planned |
+| 47 | Diagnostics | diagnostics › ping, trace, lookup, doctor | planned |
+| 48 | Live system status | system › status | planned |
+| 49 | System name and clock | system › name, clock | planned |
+| 50 | Logs | system › logs | planned |
+| 51 | Save and restore | backup › save, restore, factory-reset | planned |
+| 52 | Firmware upgrade | software › updates | planned |
+| 53 | Reboot | system › reboot | planned |
+| 54 | Admin password | admin-access › password | planned |
+| 55 | More admin users | admin-access › users | planned (later) |
+| 56 | Remote shell | admin-access › ssh | planned |
+| 57 | Custom scripts | custom-commands | not planned |
+| 58 | Add-on software | software › missing | planned |
+| 59 | Wi-Fi allow/deny list | wireless-network › who-may-join | planned |
+| 60 | Guest network | guest-network | planned |
+| 61 | Wireless bridge / repeater | uplink › wifi (routed); wireless-network › wds not planned | planned |
+| 62 | Mesh | wireless-network › mesh | not planned |
+| 63 | Roaming help | wireless-network › roaming | planned (later) |
+| 64 | One-button pairing | wireless-network › wps | not planned (G-06) |
+| 65 | Company-style Wi-Fi login | wireless-network › enterprise | not planned |
+| 66 | Port groups | home-network › vlans | planned (later) |
+| 67 | Joined cables | home-network › members; bonding not planned | planned |
+| 68 | Next-generation addresses | ipv6 | planned |
+| 69 | Wake a computer | devices › wake | planned |
+| 70 | USB drive | file-sharing | not planned |
+| 71 | File sharing | file-sharing | not planned |
+| 72 | Media and downloads | media-and-downloads | not planned |
+| 73 | Printer sharing | printer-sharing | not planned |
+| 74 | Hotspot login page | guest-network › portal | not planned now |
+| 75 | Dial-in server | dial-in-server | not planned |
+| 76 | Lights and pins | lights-and-pins | not planned |
+| 77 | Kernel knobs | kernel-knobs | not planned |
+| 78 | Look and language | system › look (layouts and themes) | planned |
+| 79 | Anonymity and proxies | anonymity-proxies | not planned |
+| 80 | Group TV | group-tv | not planned |
+| 81 | Spare router | spare-router | not planned |
+| 82 | Neighbour discovery | neighbour-discovery | not planned |
+| 83 | Alerts | health-checks › notify | planned (later) |
+| 84 | Extra servers | extra-servers | not planned |
+
+---
+
+## 2. Old-UI navigation (support for old UIs)
+
+The `tabs` layout reproduces 2.1 and the `sidebar` layout reproduces 2.2, in these orders. Each
+item points at `job › section`. An item that spans several jobs lists them in the order its
+page shows them; the layout draws those sections together on one page. "Not planned" items keep
+their place with the reason (a layout may show them greyed or hide them, as DD-WRT hides items
+by build flag).
+
+### 2.1 DD-WRT tab tree (v3.0 trunk, `menu.c` at `4590aab`)
+
+Eight top tabs, from `menu_t` / `menuname_t` in [dd-menu], labels from [dd-en]: **Setup,
+Wireless, Services, Security, Access Restrictions, NAT / QoS, Administration, Status.** Sub-tabs
+are in array order. Target the mac80211 build (parity-sources §5), which is the board's
+hostapd stack: there, Wireless > RADIUS and Wireless > Advanced Settings never show (their
+settings sit in Basic Settings) and Roaming does.
+
+| # | Tab › Sub-tab | Page | Shown when | Job › section |
+|---|---|---|---|---|
+| 1 | Setup › Basic Setup | `index.asp` | always | WAN Connection Type → uplink › kind (PPTP, L2TP, PPPoA, PPPoE Dual/MLPPP, DSL Modem Bridge, Heartbeat, Mobile Broadband: not planned); Optional Settings: Router Name, Hostname, Domain → system › name; MTU → uplink › mtu; STP → home-network › stp; SFE/NSS offload → gatekeeper › offload; Router IP → home-network › address; DHCP: type, start, maximum, lease, authoritative → address-pool › pool; Static DNS, Use dnsmasq, Recursive DNS via Unbound → name-lookup › upstream; Forced DNS Redirection → name-lookup › forced-dns; Block ads using DNS → blocklist › lists; NTP Client → system › clock |
+| 2 | Setup › IPv6 | `IPV6.asp` | `HAVE_IPV6` | ipv6 › uplink-v6, lan-v6 (radvd, DHCPv6 server); tunnel endpoint → ipv6 › tunnels, not planned |
+| 3 | Setup › DDNS | `DDNS.asp` | always | hosting › public-name |
+| 4 | Setup › MAC Address Clone | `WanMAC.asp` | always | uplink › mac-clone (clone of the wireless MAC: not planned) |
+| 5 | Setup › Advanced Routing | `Routing.asp` | always | Operating Mode (Gateway/Router) → address-sharing › masquerade; Routing Tables → road-map › routes; Routing Policies → road-rules › rules; OSPF, BGP, RIP2, Zebra, Dynamic Routing → road-map › dynamic, not planned |
+| 6 | Setup › Switch Config | `Vlan.asp` | configurable switch | home-network › vlans (later); the board has no switch chip, so hidden as in DD-WRT |
+| 7 | Setup › Networking | `Networking.asp` | `HAVE_VLANTAGGING` | VLAN Tagging → home-network › vlans; Bridging → home-network › members; Port Setup: WAN port → uplink › kind, per-interface IP/MTU → home-network, masquerade → address-sharing, Net Isolation → guest-network › isolation, forced DNS → name-lookup › forced-dns, wired 802.1X not planned; Bonding → not planned; Multiple DHCP Servers → address-pool › pool; IP Virtual Server → not planned (extra-servers) |
+| 8 | Setup › Tunnels | `eop-tunnel.asp` | `HAVE_EOP_TUNNEL` | WireGuard → tunnel › wireguard; Source Routing (PBR) → road-rules › by-device; kill switch → road-rules › kill-switch; Split DNS → name-lookup › upstream; Watchdog → health-checks › checks; Failover Member → load-balancing › uplinks; EoIP, VXLAN → tunnel › other, not planned |
+| 9 | Wireless › Basic Settings | `Wireless_Basic.asp` | wireless present | wireless-network › radio, network, networks, advanced; Station/Repeater modes → uplink › wifi; Repeater Bridge, WDS, Ad-Hoc, Mesh → not planned (wireless-network › wds, mesh); Unbridged + isolation → guest-network; Radio Time Restrictions (placement unverified) → schedules › wifi-off |
+| 10 | Wireless › SuperChannel | `SuperChannel.asp` | `HAVE_SUPERCHANNEL` | not planned: unlocks channels outside the country rules (networking §2) |
+| 11 | Wireless › WiMAX | `WiMAX.asp` | `HAVE_WAVESAT` | not planned: no hardware |
+| 12 | Wireless › RADIUS | `Wireless_radauth.asp` | Broadcom only | not planned (wireless-network › enterprise); hidden on mac80211 |
+| 13 | Wireless › Wireless Security | `WL_WPATable.asp` | wireless present | wireless-network › network (security); Enterprise, 802.1X → not planned; WEP → not planned (G-01) |
+| 14 | Wireless › Roaming | `Roaming.asp` | mac80211 + usteer | wireless-network › roaming (later) |
+| 15 | Wireless › MAC Filter | `Wireless_MAC.asp` | wireless present | wireless-network › who-may-join |
+| 16 | Wireless › Advanced Settings | `Wireless_Advanced-wlN.asp` | Broadcom only | wireless-network › advanced; Radio Time Restrictions → schedules › wifi-off; hidden on mac80211 |
+| 17 | Wireless › WDS | `Wireless_WDS-wlanN.asp` | wireless, not client-only | not planned (wireless-network › wds); use uplink › wifi |
+| 18 | Services › Services | `Services.asp` | always | modules, see the table below |
+| 19 | Services › FreeRADIUS | `FreeRadius.asp` | `HAVE_FREERADIUS` | not planned (wireless-network › enterprise) |
+| 20 | Services › PPPoE Server | `PPPoE_Server.asp` | `HAVE_PPPOESERVER` | not planned (dial-in-server) |
+| 21 | Services › VPN | `PPTP.asp` | always | OpenVPN Client → tunnel › openvpn (later); OpenVPN Server → not planned now; PPTP Server and Client → not planned (tunnel › pptp); SoftEther → not planned |
+| 22 | Services › USB | `USB.asp` | `HAVE_USB` | not planned (file-sharing) |
+| 23 | Services › NAS | `NAS.asp` | `HAVE_NAS_SERVER` | not planned (file-sharing, media-and-downloads) |
+| 24 | Services › Hotspot | `Hotspot.asp` | build-dependent | not planned now (guest-network › portal) |
+| 25 | Services › Nintendo | `Nintendo.asp` | `HAVE_SPOTPASS` | not planned (extra-servers) |
+| 26 | Services › Milkfish | `Milkfish.asp` | `HAVE_MILKFISH` | not planned (extra-servers) |
+| 27 | Services › Ad Blocking | `Privoxy.asp` | `HAVE_PRIVOXY` | not planned (blocklist › proxy); DNS blocking is blocklist |
+| 28 | Services › SpeedChecker | `Speedchecker.asp` | `HAVE_SPEEDCHECKER` | diagnostics › speed (the vendor service: not planned) |
+| 29 | Security › Firewall | `Firewall.asp` | always | SPI firewall → gatekeeper › policy; ARP spoofing, invalid packets, Block WAN requests, Impede WAN DoS → gatekeeper › shields, rules; Log → gatekeeper › log; Country lists → blocklist › ip-sets (later); filters for proxy, cookies, Java, ActiveX → not planned (blind to HTTPS); Connection Warning Notifier → health-checks › notify (later) |
+| 30 | Security › VPN Passthrough | `VPN.asp` | always | address-sharing › helpers |
+| 31 | Access Restrictions › WAN Access | `Filters.asp` | always | access-rules: policy and clients → block-device; days, time → hours; blocked services → services; URL → sites; keyword → not planned; country → blocklist › ip-sets (later) |
+| 32 | NAT / QoS › Port Forwarding | `ForwardSpec.asp` | always | door-forwarding › forwards |
+| 33 | NAT / QoS › Port Range Forwarding | `Forward.asp` | always | door-forwarding › forwards |
+| 34 | NAT / QoS › IP Forwarding | `ForwardIP.asp` | always | address-sharing › one-to-one (later) |
+| 35 | NAT / QoS › Port Triggering | `Triggering.asp` | always | not planned (door-forwarding › triggering) |
+| 36 | NAT / QoS › UPnP | `UPnP.asp` | always | door-forwarding › auto |
+| 37 | NAT / QoS › DMZ | `DMZ.asp` | always | door-forwarding › dmz |
+| 38 | NAT / QoS › QoS | `QoS.asp` | always | traffic-shaping › line, queue; service/interface/netmask/MAC/port priority → priorities; Default Bandwidth Level → per-device |
+| 39 | NAT / QoS › P2P | `P2P.asp` | `HAVE_CTORRENT` | not planned (media-and-downloads) |
+| 40 | Administration › Management | `Management.asp` | always | Login Credentials → admin-access › password; Web Access → admin-access › https, sessions (info page without login: not planned, A-09); Remote Access → admin-access › remote; Cron → schedules › timetable; Language, Styles, Units → system › look; Network Stack Tuning → gatekeeper (parameters); POE Switch, Boot Time Recovery, Reset Button, Bootfail, JFFS2, MMC/SD, CIFS automount, Overclocking, Grub, Display New Features → not planned |
+| 41 | Administration › Keep Alive | `Alive.asp` | always | Schedule Reboot → schedules › reboot; WDS/Connection Watchdog → health-checks › recovery; Proxy Watchdog → health-checks › checks |
+| 42 | Administration › Sysctl | `Sysctl.asp` | `HAVE_SYSCTL_EDIT` | not planned (kernel-knobs) |
+| 43 | Administration › Commands | `Diagnostics.asp` | always | not planned (custom-commands, P-01); point-and-click tools are diagnostics |
+| 44 | Administration › WOL | `Wol.asp` | `HAVE_WOL` | devices › wake |
+| 45 | Administration › Factory Defaults | `Factory_Defaults.asp` | always | backup › factory-reset |
+| 46 | Administration › Firmware Upgrade | `Upgrade.asp` | always | software › updates (image flashing not planned) |
+| 47 | Administration › Backup | `config.asp` | always | backup › save, restore |
+| 48 | Status › Router | `Status_Router.asp` | always | system › status |
+| 49 | Status › WAN | `Status_Internet.asp` | always | uplink › status; Speedtest → diagnostics › speed; Total Traffic, Traffic by Month, Data Administration → usage › history |
+| 50 | Status › LAN | `Status_Lan.asp` | always | devices › list; LAN status → home-network › address |
+| 51 | Status › Wireless | `Status_Wireless.asp` | wireless present | devices › details; wireless status → wireless-network › radio; site survey → wireless-network › scan |
+| 52 | Status › Sputnik | `Status_SputnikAPD.asp` | Sputnik on | not planned (extra-servers) |
+| 53 | Status › OpenVPN | `Status_OpenVPN.asp` | OpenVPN on | tunnel › status |
+| 54 | Status › Bandwidth | `Status_Bandwidth.asp` | always | usage › now |
+| 55 | Status › Syslog | `Syslog.asp` | always | system › logs |
+| 56 | Status › Crashlog | `Crashlog.asp` | always | system › logs (previous boot) |
+| 57 | Status › Sys Info | `Info.htm` | always | not planned as a page reachable without login (A-09); its content is system › status |
+| 58 | Status › Activate | `register.asp` | `HAVE_REGISTER` | not planned (licence) |
+| 59 | Status › My Page | `MyPage.asp` | build-dependent | not planned |
+| 60 | Status › GPIO I/O | `Gpio.asp` | build-dependent | not planned (lights-and-pins) |
+| 61 | Status › CWMP | `Status_CWMP.asp` | build-dependent | not planned (extra-servers, TR-069) |
+
+**Services › Services modules** (row 18), in the order parity-sources §1.3 lists them (on-page
+order follows the build's module files, unverified):
+
+| Module | Job › section |
+|---|---|
+| DHCP Client | uplink › kind |
+| DHCP Server Setup (static leases) | address-pool › fixed |
+| SmartDNS Resolver | not planned (another resolver; name-lookup covers the job) |
+| Dnsmasq Infrastructure | name-lookup › cache, rebind, dnssec |
+| Dnsmasq IPv6 | ipv6 › lan-v6 |
+| mDNS / Avahi | not planned (neighbour-discovery) |
+| Secure Shell (SSH) + Key Handling | admin-access › ssh |
+| Telnet | not planned (cleartext admin) |
+| System Log (remote syslog) | system › logs (later) |
+| WAN Traffic Counter (ttraff) | usage › history |
+| Bandwidth Monitoring (rstats) | usage › history |
+| RFlow / MACupd | not planned (metrics-export) |
+| SNMP | not planned (metrics-export) |
+| Zabbix | not planned (metrics-export) |
+| Chronyd NTP Server | system › clock (serve time; later) |
+| The Onion Router (Tor) | not planned (anonymity-proxies) |
+| SMCRouted multicast router | not planned (group-tv) |
+| PPPoE Relay | not planned (dial-in-server) |
+| PPTP client | not planned (broken crypto) |
+| Hardware Monitoring | system › status |
+| Lighttpd Web Server | not planned (hosting › web-server) |
+| irqbalance | not planned (kernel-knobs) |
+| ARPd Caching | not planned (kernel-knobs) |
+| Mikrotik MAC Telnet | not planned (neighbour-discovery) |
+| IP over DNS Tunneling (nstx) | not planned |
+| VNC repeater | not planned (extra-servers) |
+| LLTD | not planned (neighbour-discovery) |
+| SES / AOSS / WPS button | not planned (wireless-network › wps, G-06) |
+
+### 2.2 OpenWrt LuCI menu tree (24.10, with 25.12 changes)
+
+From the `menu.d` JSON of luci-base, luci-mod-status/system/network, luci-app-firewall and each
+app at the pinned 24.10 commit ([l-base], [l-status-2410], [l-system-2410], [l-network-2410],
+[a-firewall], [l-menus-2410]); the three Lua-controller apps (OpenVPN, Privoxy, QoS over
+Nftables) from their controllers. Order is LuCI's own rule: by `order` (missing = 1000), then by
+the path name in natural order ([l-ui-sort]). Top level: Dashboard (optional
+`luci-mod-dashboard`), Status 10, System 20, Services 40, Network 50, VPN 70, Statistics 80
+(add-on), Log out 999. Note: Services comes before Network. "Core" = in the default `luci`
+install ([l-collections]); everything else is an add-on package.
+
+| Menu item | Path | Package | Job › section |
+|---|---|---|---|
+| Dashboard | admin/dashboard | luci-mod-dashboard (add-on) | the `simple` layout's home: system › status, devices › list, uplink › status, wireless-network |
+| **Status** | admin/status | core | |
+| Status › Overview | …/overview | core | system › status; devices › list (leases, stations); uplink › status; wireless-network › radio |
+| Status › Routing | …/routes (25.12 also routesj) | core | road-map › table; neighbours → devices › list |
+| Status › Firewall | …/nftables (…/iptables without nft) | core | gatekeeper › live |
+| Status › System Log | …/logs | core | system › logs |
+| Status › System Log › System Log | …/logs/syslog | core | system › logs |
+| Status › System Log › Kernel Log | …/logs/dmesg | core | system › logs |
+| Status › Babeld | …/babeld | luci-app-babeld | not planned (road-map › dynamic) |
+| Status › Processes | …/processes | core | system › processes (read-only; sending signals not planned) |
+| Status › Channel Analysis | …/channel_analysis | core | wireless-network › scan |
+| Status › xDSL (Stats, Spectrum) | …/dsl | luci-mod-dsl | not planned (no DSL hardware) |
+| Status › Realtime Graphs | …/realtime | core | |
+| Status › Realtime Graphs › Load | …/realtime/load | core | system › status |
+| Status › Realtime Graphs › Bandwidth | …/realtime/bandwidth | core | usage › now |
+| Status › Realtime Graphs › Wireless | …/realtime/wireless | core | devices › details |
+| Status › Realtime Graphs › Connections | …/realtime/connections | core | usage › connections (later) |
+| Status › Realtime Graphs › Rate | …/realtime/rate | luci-app-nft-qos | usage › per-device |
+| Status › VRRP | …/keepalived | luci-app-keepalived | not planned (spare-router) |
+| Status › DAWN (Network Overview, Hearing Map) | …/dawn | luci-app-dawn | wireless-network › roaming; DAWN itself not planned |
+| Status › strongSwan IPsec | …/strongswan | luci-app-strongswan-swanctl | not planned now (tunnel › ipsec) |
+| Status › Traffic Monitor | …/vnstat2 | luci-app-vnstat2 | usage › history |
+| Status › Traffic Monitor › Graphs | …/vnstat2/graphs | luci-app-vnstat2 | usage › history |
+| Status › Traffic Monitor › Configuration | …/vnstat2/config | luci-app-vnstat2 | usage (settings) |
+| Status › WireGuard | …/wireguard | luci-proto-wireguard | tunnel › status |
+| Status › SoftEther Status | …/softether | luci-app-softether | not planned (tunnel › softether) |
+| Status › MultiWAN Manager | …/mwan3 | luci-app-mwan3 | load-balancing › status |
+| Status › MultiWAN Manager › Overview | …/mwan3/overview | luci-app-mwan3 | load-balancing › status |
+| Status › MultiWAN Manager › Status | …/mwan3/detail | luci-app-mwan3 | health-checks › history |
+| Status › MultiWAN Manager › Diagnostics | …/mwan3/diagnostics | luci-app-mwan3 | diagnostics › ping (per uplink) |
+| Status › MultiWAN Manager › Troubleshooting | …/mwan3/troubleshooting | luci-app-mwan3 | diagnostics › doctor |
+| **System** | admin/system | core | |
+| System › System | …/system | core | system › name, clock, logs, look; ZRam → not planned (kernel-knobs) |
+| System › Administration | …/admin | core | |
+| System › Administration › Router Password | …/admin/password | core | admin-access › password |
+| System › Administration › SSH Access | …/admin/dropbear | core | admin-access › ssh |
+| System › Administration › SSH-Keys | …/admin/sshkeys | core | admin-access › ssh |
+| System › Administration › HTTP(S) Access | …/admin/uhttpd | core | admin-access › https |
+| System › Administration › Repo Public Keys | …/admin/repokeys | core | software › repo-keys |
+| System › ACL Settings | …/acl | luci-app-acl | admin-access › users (later) |
+| System › Software | …/package-manager | core (`luci`) | software › missing, updates |
+| System › Startup | …/startup | core | not planned (custom-commands: starting arbitrary services and local scripts); system › status lists the services wick's ways use |
+| System › Scheduled Tasks | …/crontab | core | schedules › timetable (no raw crontab) |
+| System › Mount Points | …/mounts | core | not planned (file-sharing) |
+| System › Attended Sysupgrade | …/attendedsysupgrade | luci-app-attendedsysupgrade | software › updates |
+| System › Attended Sysupgrade › Overview | …/attendedsysupgrade/overview | luci-app-attendedsysupgrade | software › updates |
+| System › Attended Sysupgrade › Configuration | …/attendedsysupgrade/configuration | luci-app-attendedsysupgrade | software (settings) |
+| System › LED Configuration | …/leds | core | not planned (lights-and-pins) |
+| System › Backup / Flash Firmware | …/flash | core | backup › save, restore, factory-reset; flash image and mtdblock save → not planned |
+| System › Custom Commands (Dashboard, Configure) | …/commands | luci-app-commands | not planned (custom-commands) |
+| System › File Browser | …/filebrowser | luci-app-filebrowser | not planned (file-sharing) |
+| System › File Manager | …/filemanager | luci-app-filemanager | not planned (file-sharing) |
+| System › Advanced Reboot | …/advanced_reboot | luci-app-advanced-reboot | not planned (dual-partition boot is board-specific) |
+| System › Reboot | …/reboot | core | system › reboot |
+| **Services** | admin/services | core | |
+| Services › VRRP (Globals, IP Address, Route, URLs, Scripts, Interfaces, Peers, Instance, Servers, Sync Group, Notification) | …/keepalived | luci-app-keepalived | not planned (spare-router) |
+| Services › Aria2 (Configuration, Files, Log) | …/aria2 | luci-app-aria2 | not planned (media-and-downloads) |
+| Services › Chrony | …/chrony | luci-app-chrony | system › clock (serve time; later) |
+| Services › ACME certificates | …/acme | luci-app-acme | hosting › certificates (later) |
+| Services › Dynamic DNS | …/ddns | luci-app-ddns | hosting › public-name |
+| Services › Privoxy WEB proxy | …/privoxy | luci-app-privoxy | not planned (blocklist › proxy) |
+| Services › Adblock | …/adblock | luci-app-adblock | blocklist |
+| Services › Adblock › Overview | …/adblock/overview | luci-app-adblock | blocklist › lists |
+| Services › Adblock › Edit Allowlist | …/adblock/allowlist | luci-app-adblock | blocklist › allow |
+| Services › Adblock › Edit Blocklist | …/adblock/blocklist | luci-app-adblock | blocklist › block |
+| Services › Adblock › Custom Feed Editor | …/adblock/feeds | luci-app-adblock | blocklist › lists |
+| Services › Adblock › DNS Report | …/adblock/dnsreport | luci-app-adblock | blocklist › report |
+| Services › Adblock › Log View | …/adblock/logread | luci-app-adblock | system › logs |
+| Services › banIP (Overview, Edit Allowlist, Edit Blocklist, Custom Feed Editor, Set Reporting, Firewall Log, Processing Log) | …/banip | luci-app-banip | blocklist › ip-sets (later) |
+| Services › HDD Idle | …/hd_idle | luci-app-hd-idle | not planned (file-sharing) |
+| Services › NextDNS (Overview, Logs) | …/nextdns | luci-app-nextdns | name-lookup › upstream (an encrypted upstream; the vendor client is not planned) |
+| Services › QoS over Nftables | …/nft-qos | luci-app-nft-qos | traffic-shaping › per-device |
+| Services › p910nd - Printer server | …/p910nd | luci-app-p910nd | not planned (printer-sharing) |
+| Services › Tor onion router (Tor Onion Services, Tor Onion router) | …/tor | luci-app-tor | not planned (anonymity-proxies) |
+| Services › Travelmate | …/travelmate | luci-app-travelmate | uplink › wifi, captive-portal |
+| Services › Travelmate › Overview | …/travelmate/overview | luci-app-travelmate | uplink › status |
+| Services › Travelmate › Wireless Stations | …/travelmate/stations | luci-app-travelmate | uplink › wifi |
+| Services › Travelmate › Log View | …/travelmate/logread | luci-app-travelmate | system › logs |
+| Services › LLDP (Status, Settings) | …/lldpd | luci-app-lldpd | not planned (neighbour-discovery) |
+| Services › Bandwidth Monitor | …/nlbw | luci-app-nlbwmon | usage |
+| Services › Bandwidth Monitor › Display | …/nlbw/display | luci-app-nlbwmon | usage › per-device |
+| Services › Bandwidth Monitor › Configuration | …/nlbw/config | luci-app-nlbwmon | usage (settings) |
+| Services › Bandwidth Monitor › Backup | …/nlbw/backup | luci-app-nlbwmon | backup › save (usage is in the settings folder's data) |
+| Services › HTTPS DNS Proxy | …/https-dns-proxy | luci-app-https-dns-proxy | name-lookup › upstream (DoT way; DoH not on board) |
+| Services › Policy Routing | …/pbr | luci-app-pbr | road-rules › by-device, dns-policy |
+| Services › Watchcat | …/watchcat | luci-app-watchcat | health-checks › recovery; periodic reboot → schedules › reboot |
+| Services › Wake on LAN | …/wol | luci-app-wol | devices › wake |
+| Services › AdBlock Fast | …/adblock-fast | luci-app-adblock-fast | blocklist › lists |
+| Services › CoovaChilli | …/coovachilli | luci-app-coovachilli | not planned now (guest-network › portal) |
+| Services › frp Client | …/frpc | luci-app-frpc | not planned (hosting › reach-from-outside covers the job) |
+| Services › frp Server | …/frps | luci-app-frps | not planned |
+| Services › Network Shares | …/ksmbd | luci-app-ksmbd | not planned (file-sharing) |
+| Services › miniDLNA | …/minidlna | luci-app-minidlna | not planned (media-and-downloads) |
+| Services › NATMap | …/natmap | luci-app-natmap | not planned (hosting › reach-from-outside covers the job) |
+| Services › Network UPS Tools (NUT Server, NUT Monitor, NUT CGI) | …/nut | luci-app-nut | not planned (extra-servers) |
+| Services › omcproxy | …/omcproxy | luci-app-omcproxy | not planned (group-tv) |
+| Services › RP PPPoE Relay | …/rp-pppoe-relay | luci-app-rp-pppoe-server | not planned (dial-in-server) |
+| Services › RP PPPoE Server | …/rp-pppoe-server | luci-app-rp-pppoe-server | not planned (dial-in-server) |
+| Services › Network Shares | …/samba4 | luci-app-samba4 | not planned (file-sharing) |
+| Services › SmartDNS | …/smartdns | luci-app-smartdns | not planned (name-lookup covers the job) |
+| Services › SNMPD | …/snmpd | luci-app-snmpd | not planned (metrics-export) |
+| Services › Squid | …/squid | luci-app-squid | not planned (anonymity-proxies) |
+| Services › Tinyproxy | …/tinyproxy | luci-app-tinyproxy | not planned (anonymity-proxies) |
+| Services › Transmission | …/transmission | luci-app-transmission | not planned (media-and-downloads) |
+| Services › Terminal (Terminal, Config) | …/ttyd | luci-app-ttyd | not planned (custom-commands) |
+| Services › udpxy | …/udpxy | luci-app-udpxy | not planned (group-tv) |
+| Services › uHTTPd | …/uhttpd | luci-app-uhttpd | admin-access › https, listen |
+| Services › UPnP IGD & PCP | …/upnp | luci-app-upnp | door-forwarding › auto |
+| Services › wifischedule | …/wifischedule | luci-app-wifischedule | schedules › wifi-off |
+| Services › Reverse proxy | …/xfrpc | luci-app-xfrpc | hosting › reverse-proxy (xfrpc itself not planned) |
+| **Network** | admin/network | core | |
+| Network › Interfaces | …/network | core | home-network, uplink, ipv6; per-interface DHCP Server tab → address-pool › pool, ipv6 › lan-v6; Firewall Settings tab → gatekeeper › zones; Devices → home-network › members, vlans; ULA prefix → ipv6 › ula; packet steering → not planned (kernel-knobs) |
+| Network › Wireless | …/wireless | core | wireless-network; Scan/Join → uplink › wifi; MAC-Filter → wireless-network › who-may-join; WLAN roaming → wireless-network › roaming; WPS → not planned |
+| Network › Switch | …/switch | core (swconfig devices only) | home-network › vlans (later; no swconfig on the board) |
+| Network › Routing | …/routes | core | Static IPv4/IPv6 Routes → road-map › routes; IPv4/IPv6 Rules → road-rules › rules |
+| Network › DHCP and DNS (24.10) | …/dhcp | core | Static Leases → address-pool › fixed; General, Cache, DNS Records, DNSSEC, Filter, Forwards, Limits, Log, Resolv & Hosts Files, Hostnames, SRV, MX, CNAME, DNS-RR → name-lookup; IP Sets → access-rules › sites; Relay, PXE/TFTP → not planned |
+| Network › Diagnostics | …/diagnostics | core | diagnostics › ping, trace, lookup; Arp-scan → not planned |
+| Network › SQM QoS | …/sqm | luci-app-sqm | traffic-shaping › line, queue |
+| Network › DAWN | …/dawn | luci-app-dawn | not planned (wireless-network › roaming covers 802.11k/v) |
+| Network › Firewall | …/firewall | core | gatekeeper |
+| Network › Firewall › General Settings | …/firewall/zones | core | gatekeeper › zones, policy, shields; Routing/NAT Offloading → gatekeeper › offload; zone Masquerading, MSS clamping → address-sharing › masquerade, mss; conntrack helpers → address-sharing › helpers |
+| Network › Firewall › Port Forwards | …/firewall/forwards | core | door-forwarding › forwards |
+| Network › Firewall › Traffic Rules | …/firewall/rules | core | gatekeeper › rules; Time Restrictions → access-rules › hours |
+| Network › Firewall › NAT Rules | …/firewall/snats | core | address-sharing › snat |
+| Network › Firewall › IP Sets | …/firewall/ipsets | core | gatekeeper › ip-sets |
+| Network › Firewall › BCP38 | …/firewall/bcp38 | luci-app-bcp38 | gatekeeper › shields |
+| Network › Firewall › Custom Rules | …/firewall/custom | core | not planned (raw rule text, P-03) |
+| Network › Usteer | …/usteer | luci-app-usteer | wireless-network › roaming (band steering; usteer itself not planned) |
+| Network › MultiWAN Manager | …/mwan3 | luci-app-mwan3 | load-balancing |
+| Network › MultiWAN Manager › Globals | …/mwan3/globals | luci-app-mwan3 | load-balancing › policy |
+| Network › MultiWAN Manager › Interface | …/mwan3/interface | luci-app-mwan3 | load-balancing › uplinks; tracking → health-checks › checks |
+| Network › MultiWAN Manager › Member | …/mwan3/member | luci-app-mwan3 | load-balancing › uplinks |
+| Network › MultiWAN Manager › Policy | …/mwan3/policy | luci-app-mwan3 | load-balancing › policy |
+| Network › MultiWAN Manager › Rule | …/mwan3/rule | luci-app-mwan3 | load-balancing › rules |
+| Network › MultiWAN Manager › Notify | …/mwan3/notify | luci-app-mwan3 | health-checks › notify (later; no user scripts) |
+| Network › EoIP tunnel | …/eoip | luci-app-eoip | not planned (tunnel › other) |
+| Network › QoS | …/qos | luci-app-qos | traffic-shaping › priorities |
+| **VPN** | admin/vpn | core | |
+| VPN › Cloudflare Zero Trust Tunnel (Configuration, Tunnels, Log) | …/cloudflared | luci-app-cloudflared | not planned now (hosting › reach-from-outside compares it) |
+| VPN › Libreswan IPSec (Overview, IPSec Globals, IPSec Proposals, IPSec Tunnels) | …/libreswan | luci-app-libreswan | not planned now (tunnel › ipsec) |
+| VPN › strongSwan IPsec | …/strongswan-swanctl | luci-app-strongswan-swanctl | not planned now (tunnel › ipsec) |
+| VPN › OpenVPN | …/openvpn | luci-app-openvpn | tunnel › openvpn (later) |
+| **Statistics** | admin/statistics | luci-app-statistics | |
+| Statistics › Graphs | …/statistics/graphs | luci-app-statistics | usage › history; system › status |
+| Statistics › Setup | …/statistics/collectd | luci-app-statistics | not planned (metrics-export) |
+| Log out | admin/logout | core | admin-access › sessions |
+
+**25.12 changes** (read from the 25.12 `menu.d` files, [l-network-2512] and app menus):
+
+| Change | 24.10 | 25.12 | Job › section |
+|---|---|---|---|
+| DHCP and DNS split | Network › DHCP and DNS (order 40) | Network › DHCP (40), Network › DNS (45) | DHCP → address-pool (pool, fixed, leases); DNS → name-lookup |
+| Software backend | opkg | apk | software (no change for wick) |
+| ACME pages | one page | adds Configure (10), Log View (20) | hosting › certificates; system › logs |
+| Status › Routing | one view | JSON view `routesj` when `ip-full`/`ip-tiny` exists, same title | road-map › table |
+| wifischedule title | "wifischedule" | "WiFi Schedule" | schedules › wifi-off |
+| SNMPD | no order | order 5, children SNMP, Download | not planned |
+| Network UPS Tools | three children | order 1, six children (server/monitor/CGI × main/admin) | not planned |
+| Advanced Reboot path | advanced_reboot | advanced-reboot | not planned |
+
+Later (master, after 25.12; parity-sources §2.1): Network › Switch/VLAN config → home-network ›
+vlans; System › Password Policy → admin-access › password; System › Plugins → not planned;
+OpenVPN moves to an Interfaces protocol → tunnel › openvpn; LibreSpeed → diagnostics › speed;
+Tailscale → tunnel › mesh-vpn; AdGuard Home → blocklist; Station History → devices › history.
+
+**Interface protocols** (Network › Interfaces › Protocol; `luci-proto-*` on 24.10
+[l-protocols-2410], with static, DHCP and none built into luci-base):
+
+| Protocol package | Job › section |
+|---|---|
+| static, DHCP client, none (built in) | uplink › kind; home-network › address |
+| ppp (PPPoE) | uplink › kind |
+| ppp (PPPoA, L2TP, PPTP) | not planned (uplink › pptp/l2tp/pppoa) |
+| ipv6 (DHCPv6 client) | ipv6 › uplink-v6 |
+| ipv6 (6in4, 6rd, 6to4, DS-Lite, MAP) | not planned (ipv6 › tunnels) |
+| wireguard | tunnel › wireguard |
+| 3g, qmi, mbim, ncm, modemmanager | not planned (uplink › modem; no modem) |
+| relay (relayd) | not planned (uplink › wifi routes instead) |
+| batman-adv | not planned (wireless-network › mesh) |
+| gre, ipip, vxlan, vti, xfrm | not planned (tunnel › other) |
+| openconnect, openfortivpn, sstp, vpnc, nebula, yggdrasil, unet, pppossh, hnet, autoip, external | not planned |
+
+---
+
+## 3. Parity summary
+
+### 3.1 Counts
+
+Jobs in the catalogue (27) by tier and status. Nothing is **built** yet: no job is served,
+because `server/src/main.rs` is a stub.
+
+| Tier | Built | In progress | Planned | Total |
+|---|---|---|---|---|
+| T1 | 0 | 2 (wireless-network, devices) | 5 | 7 |
+| T2 | 0 | 1 (address-pool) | 13 | 14 |
+| T3 | 0 | 1 (road-map) | 5 | 6 |
+| **All** | **0** | **4** | **23** | **27** |
+
+Not planned as jobs: 13 (1.28), of which 1 is T2 (file-sharing) and 12 are T3.
+Cross-map concepts (84): 62 land in a job section that is in progress or planned (row 27 only
+partly), 22 are not planned (in 1.28 or as a "not planned" section).
+
+Old-UI coverage (an item counts as mapped when its main content has a job › section, even if
+some of its settings groups are not planned):
+
+| Tree | Items | Mapped to a job › section | Not planned |
+|---|---|---|---|
+| DD-WRT sub-tabs (2.1) | 61 | 39 | 22 |
+| DD-WRT Services › Services modules | 28 | 10 | 18 |
+| LuCI 24.10 items (2.2; the six top-level headers and the two pure containers excluded) | 138 | 94 | 44 |
+
+Ways: the 27 jobs list 89 ways. 50 have what they need on the board today; 6 need a program
+installed first (unbound, miniupnpd, wireguard-tools, openvpn, caddy or nginx, chrony); 8 are not
+planned; 25 are unverified, "likely", later, or waiting on a condition (a cable, IPv6 upstream).
+These counts were taken from the tables in this file; recount after editing them.
+
+### 3.2 The ten most important gaps
+
+Ranked by tier, then by the standard's severity of what is missing.
+
+1. **admin-access** (T1): nothing is served, so no page reaches the owner; login, the listen rule, CSRF and Host checks come first (C-01, C-02, C-09, F-01, F-03).
+2. **gatekeeper** (T2/T3, foundation): no wick-owned firewall. The board relies on NM's shared-mode rules plus Docker and Tailscale tables, and `sshd` answers on every address, including the hotel side (A-01, A-03, B-01, B-08).
+3. **uplink** (T1): no page to pick, join or sign in to an uplink; the board's uplink is a hotel Wi-Fi behind a sign-in page.
+4. **door-forwarding** (T1): no forwards, and no detection that the board sits behind the hotel's NAT where forwards cannot work (B-04, B-05).
+5. **software** (T1): no update path or "missing program" view (M-06, M-08).
+6. **system** (T1): no status page or reboot; the clock has no RTC (L-08, O-05).
+7. **name-lookup** (T2): no rebinding protection or `home.arpa` names under wick's control (H-02, H-04).
+8. **guest-network** (T2): neither DD-WRT nor OpenWrt has a one-page guest network; isolation is a High criterion (A-06, G-07).
+9. **ipv6** (T2): no IPv6 at home; when an upstream appears, inbound IPv6 must already be denied (A-05, B-08, I-01).
+10. **backup** (T2): no encrypted save or validated restore (F-08, F-10).
+
+Next after these: traffic-shaping, tunnel (no `wireguard-tools`; the NM import way avoids it),
+blocklist, usage, access-rules.
+
+Where wick will go past both: one guest-network page, per-device usage (DD-WRT has none),
+multi-WAN (DD-WRT has none), DMZ and per-device site blocking (LuCI has none), the network
+doctor, and a plan that shows every command before it runs.
+
+---
+
+## 4. Build order
+
+Batch 0 is the writer already on these files: **wireless-network, address-pool, devices,
+road-map** (in progress). They stay with that writer. Suggested second ways for them, both on the
+board: wireless-network (hostapd file, NM access-point profile) and address-pool (NM shared
+pool, dnsmasq drop-in for fixed addresses).
+
+The 23 planned jobs split into four batches for four parallel writers. Each batch shares one
+piece of machinery, so its writer builds that piece once. Inside a batch, jobs are in writing
+order: prerequisites first, then T1, T2, T3.
+
+| Batch | Shared machinery | Jobs in order | Two ways now | One way now |
+|---|---|---|---|---|
+| 1 Firewall family | nftables: wick-owned `inet` tables, `nft -c -f` then one `nft -f` transaction, boot restore before links (B-02, B-11); `programs/nft.rs` reader | gatekeeper (T2/T3, first: zones and default policy), door-forwarding (T1), address-sharing (T3), access-rules (T2), usage (T2), guest-network (T2) | **address-sharing**: NM shared masquerade (adopt) / wick table · **usage**: link counters / per-device nft counters | gatekeeper (wick tables), door-forwarding (by hand; DMZ is a setting of it), access-rules (device rules with time windows), guest-network (own network) |
+| 2 Links and roads | NetworkManager profiles through `nmcli` (keyfiles for secrets, F-07) and `ip -j` readers (`programs/nmcli.rs`, `programs/ip.rs` exist); one shared address-plan overlap check (N-04) | uplink (T1), home-network (T2), ipv6 (T2), tunnel (T2), road-rules (T3), load-balancing (T3) | **uplink**: cable / someone else's Wi-Fi · **tunnel**: WireGuard through NM / Tailscale | home-network (NM bridge, shared), ipv6 (NM shared + ULA), road-rules (rules + marks), load-balancing (failover by metric) |
+| 3 Names and queues | dnsmasq configuration (NM's instance and its drop-ins; SIGHUP vs re-activation) and `tc` | name-lookup (T2), blocklist (T2), traffic-shaping (T2), diagnostics (T2), hosting (T2/T3) | **name-lookup**: plain upstream / DoT through systemd-resolved · **traffic-shaping**: CAKE / HTB + fq_codel, picked by the kernel's modules | blocklist (DNS sinkhole), diagnostics (tools; doctor after batch 2), hosting (dynamic DNS over HTTPS) |
+| 4 Housekeeping and watchers | wickd's own files and systemd (`systemctl`, `timedatectl`, `hostnamectl`, `journalctl`, `apt`); native probes; `server/` for login | admin-access (T1), software (T1), system (T1), backup (T2), health-checks (T3), schedules (T2/T3) | **schedules**: systemd timers / wickd's own clock | admin-access (wickd login), software (apt), system (systemd tools), backup (encrypted archive), health-checks (native probes) |
+
+Sizes: 6, 6, 5, 6. Seven jobs get two ways now, enough to prove the job/way seam in every batch.
+
+Cross-batch dependencies, so writers can order their work:
+
+- door-forwarding needs address-pool › fixed (batch 0).
+- guest-network needs wireless-network › networks (batch 0) and a second network from home-network (batch 2); batch 1 writes it last.
+- load-balancing needs health-checks' probes (batch 4); batch 4 writes the probe code before its pages, or load-balancing goes last in batch 2.
+- access-rules › sites needs name-lookup's dnsmasq (batch 3).
+- diagnostics › doctor reads uplink and home-network facts (batch 2).
+- hosting › reach-from-outside compares door-forwarding (batch 1) and tunnel (batch 2).
+- schedules › wifi-off drives wireless-network; backup covers every job's settings file.
+- admin-access shares `server/` with whoever writes the server.
+
+### 4.1 Questions for architecture.md
+
+Decisions this plan leans on but does not make:
+
+1. **One nftables table per job, or one table with a section per job?** Separate tables (each
+   loaded in one shared transaction) keep each job's file its own; it works because a drop in
+   any table wins, provided the gatekeeper accepts `ct status dnat` for door-forwarding.
+2. **Can a job read another job's settings?** guest-network needs the gatekeeper to put
+   `br-guest` in the guest zone (B-10).
+3. **Who runs dnsmasq: NM's shared mode or wick?** The drop-in path keeps NM but is unverified
+   on 1.46; the take-over is one high-impact change that address-pool, name-lookup and blocklist
+   should make together.
+4. **Admin over Tailscale and C-11.** Architecture A7 allows Tailscale listening; the standard
+   asks for TLS on any non-LAN path.
+5. **Sidebar order.** Architecture.md lists the side menu as "Status, System, Network, …"; LuCI's
+   real order is Status, System, Services, Network, VPN, Statistics, Log out.
+
+---
+
+## References
+
+Research files: [parity-sources](research/parity-sources.md),
+[networking-sources](research/networking-sources.md), [standard](standard.md). DD-WRT links are
+pinned to mirror commit `4590aab`; LuCI links to 24.10 `aa4865e`, 25.12 `a3a5e96`, master
+`50e4585`. All below are from parity-sources §6 except [l-ui-sort].
+
+[dd-menu]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/menu.c
+[dd-en]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/lang_pack/english.js
+[dd-index]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/index.asp
+[dd-dhcp-c]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/dhcp.c
+[dd-ddwrt-c]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/dd-wrt.c
+[dd-ipv6]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/ipv6/ipv6.ipv6config
+[dd-ddns]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/DDNS.asp
+[dd-ddns-svc]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/services/services/ddns.c
+[dd-wanmac]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/WanMAC.asp
+[dd-routing]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Routing.asp
+[dd-vlan]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Vlan.asp
+[dd-networking]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Networking.asp
+[dd-portsetup]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/portsetup.c
+[dd-bonding]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/bonding.c
+[dd-mdhcp]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/mdhcp.c
+[dd-ipvs]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/ipvs.c
+[dd-eop]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/eoptunnel.c
+[dd-wlbasic]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Wireless_Basic.asp
+[dd-wpa]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/WL_WPATable.asp
+[dd-roaming]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/httpd/visuals/roaming.c
+[dd-wlmac]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Wireless_MAC.asp
+[dd-wladv]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Wireless_Advanced.asp
+[dd-wds]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Wireless_WDS.asp
+[dd-mac80211]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/services/networking/wifi/mac80211.c
+[dd-mod-dhcpd]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/udhcpd/config/dhcpd.webservices
+[dd-mod-sshd]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/dropbear/config/sshd.webservices
+[dd-mod-syslog]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/syslog/syslog.webservices
+[dd-mod-ttraff]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/ttraff/ttraff.webservices
+[dd-mod-rstats]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/rstats/config/rstats.webservices
+[dd-mod-rflow]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/rflow/config/rflow.webservices
+[dd-mod-snmp]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/snmp/config/snmp.webservices
+[dd-mod-zabbix]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/zabbix/config/zabbix.webservices
+[dd-mod-chrony]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/chrony/config/chronyd.webservices
+[dd-mod-tor]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/tor/config/tor.webservices
+[dd-mod-smcroute]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/smcroute/config/smcrouted.webservices
+[dd-mod-pppoerelay]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/rp-pppoe/config/pppoe-relay.webservices
+[dd-mod-hwmon]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/hwmon/hwmon.webservices
+[dd-mod-lighttpd]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/lighttpd/configs/lighttpd.webservices
+[dd-mod-mactelnet]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/mactelnet/config/mactelnet.webservices
+[dd-mod-lltd]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/lltd/config/lltd.webservices
+[dd-pppoesrv]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/PPPoE_Server.asp
+[dd-pptp]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/PPTP.asp
+[dd-mod-ovpn]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/openvpn/config/openvpn.webvpn
+[dd-mod-ovpncl]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/openvpn/config/openvpncl.webvpn
+[dd-mod-softether]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/softether/config/softether.webvpn
+[dd-mod-usb]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/usb/usb.webusb
+[dd-mod-samba4]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/samba4/config/samba4.webnas
+[dd-mod-minidlna]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/minidlna/config/minidlna.webnas
+[dd-mod-privoxy]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/privoxy/configs/privoxy.webproxy
+[dd-speedchecker]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Speedchecker.asp
+[dd-firewall]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Firewall.asp
+[dd-mod-notifier]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/conntrack/notifier.websecurity
+[dd-vpnpass]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/VPN.asp
+[dd-fw-c]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/services/networking/generic/firewall.c
+[dd-filters]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Filters.asp
+[dd-fwdspec]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/ForwardSpec.asp
+[dd-fwd]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Forward.asp
+[dd-fwdip]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/ForwardIP.asp
+[dd-trig]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Triggering.asp
+[dd-upnp]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/UPnP.asp
+[dd-upnp-svc]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/services/services/upnp.c
+[dd-dmz]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/DMZ.asp
+[dd-qos]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/QoS.asp
+[dd-qos-c]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/services/networking/generic/qos.c
+[dd-p2p]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/P2P.asp
+[dd-mgmt]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Management.asp
+[dd-base]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/opt/etc/config/base.webconfig
+[dd-mod-netset]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/networksettings/networksettings.webconfig
+[dd-alive]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Alive.asp
+[dd-mod-sched]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/scheduler/schedulerb.webalive
+[dd-mod-wdswd]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/wdswatchdog/wdswatchdog.webalive
+[dd-mod-proxywd]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/proxywatchdog/proxywatchdog.webalive
+[dd-sysctl]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Sysctl.asp
+[dd-diag]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Diagnostics.asp
+[dd-wol]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Wol.asp
+[dd-factory]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Factory_Defaults.asp
+[dd-upgrade]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Upgrade.asp
+[dd-backup]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/config.asp
+[dd-st-router]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Status_Router.asp
+[dd-st-inet]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Status_Internet.asp
+[dd-st-lan]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Status_Lan.asp
+[dd-st-wl]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Status_Wireless.asp
+[dd-st-ovpn]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Status_OpenVPN.asp
+[dd-st-bw]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Status_Bandwidth.asp
+[dd-syslog]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Syslog.asp
+[dd-crashlog]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Crashlog.asp
+[dd-gpio]: https://github.com/mirror/dd-wrt/blob/4590aabbd4605bcf98d131efc28621f8d6af46e7/src/router/kromo/dd-wrt/Gpio.asp
+[l-base]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-base/root/usr/share/luci/menu.d/luci-base.json
+[l-ui-sort]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-base/htdocs/luci-static/resources/ui.js
+[l-status-2410]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-status/root/usr/share/luci/menu.d/luci-mod-status.json
+[l-status-include]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include
+[l-system-2410]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-system/root/usr/share/luci/menu.d/luci-mod-system.json
+[l-network-2410]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/root/usr/share/luci/menu.d/luci-mod-network.json
+[l-network-2512]: https://github.com/openwrt/luci/blob/a3a5e96149f527eebdb40e7ef50d7f78ce27e2f2/modules/luci-mod-network/root/usr/share/luci/menu.d/luci-mod-network.json
+[l-v-system]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-system/htdocs/luci-static/resources/view/system/system.js
+[l-v-flash]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js
+[l-v-mounts]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-system/htdocs/luci-static/resources/view/system/mounts.js
+[l-v-dropbear]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-system/htdocs/luci-static/resources/view/system/dropbear.js
+[l-v-uhttpd-sys]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-system/htdocs/luci-static/resources/view/system/uhttpd.js
+[l-v-interfaces]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/htdocs/luci-static/resources/view/network/interfaces.js
+[l-tools-network]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/htdocs/luci-static/resources/tools/network.js
+[l-v-wireless]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+[l-v-switch]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/htdocs/luci-static/resources/view/network/switch.js
+[l-v-routes]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/htdocs/luci-static/resources/view/network/routes.js
+[l-v-dhcp-2410]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/htdocs/luci-static/resources/view/network/dhcp.js
+[l-v-dhcp-2512]: https://github.com/openwrt/luci/blob/a3a5e96149f527eebdb40e7ef50d7f78ce27e2f2/modules/luci-mod-network/htdocs/luci-static/resources/view/network/dhcp.js
+[l-v-dns-2512]: https://github.com/openwrt/luci/blob/a3a5e96149f527eebdb40e7ef50d7f78ce27e2f2/modules/luci-mod-network/htdocs/luci-static/resources/view/network/dns.js
+[l-v-diag]: https://github.com/openwrt/luci/blob/aa4865e8e6472d6ba68e541688065fc2235bbd83/modules/luci-mod-network/htdocs/luci-static/resources/view/network/diagnostics.js
+[l-protocols-2410]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/protocols
+[l-wg]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/protocols/luci-proto-wireguard
+[l-collections]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/collections
+[l-tree-2410]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications
+[l-tree-master]: https://github.com/openwrt/luci/tree/50e4585f1064f27edb054f7469d6751e3b5fef1b/applications
+[l-menus-2410]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications
+[l-fw-views]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall
+[a-firewall]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-firewall
+[a-sqm]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-sqm
+[a-mwan3]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-mwan3
+[a-adblock]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-adblock
+[a-adblock-fast]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-adblock-fast
+[a-banip]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-banip
+[a-openvpn]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-openvpn
+[a-ddns]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-ddns
+[a-upnp]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-upnp
+[a-statistics]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-statistics
+[a-nlbwmon]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-nlbwmon
+[a-acme]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-acme
+[a-uhttpd]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-uhttpd
+[a-asu]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-attendedsysupgrade
+[a-watchcat]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-watchcat
+[a-pbr]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-pbr
+[a-package-manager]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-package-manager
+[a-wol]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-wol
+[a-samba4]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-samba4
+[a-travelmate]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-travelmate
+[a-vnstat2]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-vnstat2
+[a-https-dns-proxy]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-https-dns-proxy
+[a-wifischedule]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-wifischedule
+[a-ttyd]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-ttyd
+[a-qos]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-qos
+[a-commands]: https://github.com/openwrt/luci/tree/aa4865e8e6472d6ba68e541688065fc2235bbd83/applications/luci-app-commands
+[ow-fw4]: https://github.com/openwrt/openwrt/blob/openwrt-24.10/package/network/config/firewall4/Makefile
