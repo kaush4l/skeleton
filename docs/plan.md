@@ -6,7 +6,8 @@ and how far each feature the owner asked for has come. Per-job detail lives in
 [parity.md](parity.md); decisions live in [architecture.md](architecture.md); each member's
 own record lives in [judging/](judging/). Updated by the lead at every merge.
 
-Last update: 2026-12-01, `dev/firmware` after the look merge (`5528b94`) and the C1 fix.
+Last update: 2026-12-01, `dev/firmware` after the shield merge and the C1 fix (1,636 tests,
+board binary 7,320,912 bytes).
 
 ## How work is split
 
@@ -23,7 +24,6 @@ Last update: 2026-12-01, `dev/firmware` after the look merge (`5528b94`) and the
 
 | Lane | Branch | What it delivers | Owner's words it answers |
 |---|---|---|---|
-| shield | `dev/swarm-shield` | network-wide ad block, known threat lists, metrics | "the network-wide ad block, [known] security rules" |
 | ux builder | `dev/swarm-ux` | glass look, fluid motion, metrics grid, phone widths | "a UX focussed group that is never satisfied" |
 | monitor | `dev/swarm-monitor` | p50/p95/p99 and drops on pages, timeline, auto check, `wickd check` (A148) | "the p99, or the drop in speed or service should be visible" |
 | web | `dev/swarm-web` | named limits, panic safety, wickd's own p99, soak test (A147); RQ-H2, RQ-M4, RQ-L5 | "actix web … a stability expectation" |
@@ -32,8 +32,9 @@ Last update: 2026-12-01, `dev/firmware` after the look merge (`5528b94`) and the
 
 Done and merged: learn (kids' course, `docs/learn/`), ui (`/concepts`, every option, metrics),
 engineer (`docs/engineering/`, the concept test), wifi (channel planner, survey), compare
-(`docs/comparison/dd-wrt.md`), look (DD-WRT and LuCI skins, A149, A150), research (standards,
-quality, black-box reports).
+(`docs/comparison/dd-wrt.md`), look (DD-WRT and LuCI skins, A149, A150), shield (ad block
+catalogue, known-bad addresses, hardening presets), research (standards, quality, black-box
+reports).
 
 ## Wave B: merges (sequential, lead)
 
@@ -83,7 +84,7 @@ most files:
 | Concepts, options and metrics on every page | built | `/concepts`, each job page |
 | Kids' networking course; engineer manual | built | [learn/](learn/), [engineering/](engineering/) |
 | Wi-Fi channel planner | built; the channel map picture waits for a way to put pictures on pages (W-1) | Wireless network page |
-| Ad block and known threat lists | Wave A (shield) | — |
+| Ad block and known threat lists | built: eight lists with keeper and licence, per-device exemptions, Spamhaus DROP, six hardening presets; big lists wait on the memory work (S-1, RQ-H4) | Blocklist and Gatekeeper pages |
 | Liquid-glass look; DD-WRT and LuCI look parity | look parity built (9 of 10 page pairs score 8 or more of 10); glass look Wave A (ux) | Tabs and Side menu layouts |
 | p99, drops, auto check | Wave A (monitor) | — |
 | Web server stability promise | Wave A (web) | — |
