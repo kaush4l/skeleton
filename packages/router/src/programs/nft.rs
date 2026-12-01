@@ -97,6 +97,12 @@ impl OwnTable {
 pub const DOORS: OwnTable =
     OwnTable { name: "wick_doors", file: "/etc/wick/nftables/wick_doors.nft", check_file: "/etc/wick/nftables/wick_doors.check" };
 
+/// The guest network's wall. Named here, not in the job, because the
+/// wireless network reads it too: it puts the guest Wi-Fi on the air only
+/// while this table is loaded, so guests are walled in from the first moment.
+pub const GUEST: OwnTable =
+    OwnTable { name: "wick_guest", file: "/etc/wick/nftables/wick_guest.nft", check_file: "/etc/wick/nftables/wick_guest.check" };
+
 /// The whole ruleset, as `nft -j list ruleset` printed it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ruleset {

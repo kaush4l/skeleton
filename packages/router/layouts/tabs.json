@@ -32,6 +32,15 @@
     "wireless-network.most_devices": "Max Associated Clients",
     "wireless-network.beacon_interval": "Beacon Interval",
     "wireless-network.dtim_period": "DTIM Interval",
+    "wireless-network.transmit_power": "TX Power",
+    "wireless-network.guest_on": "Virtual Interfaces: Add",
+    "wireless-network.guest_name": "Virtual Interface SSID",
+    "wireless-network.guest_isolation": "AP Isolation (virtual interface)",
+    "wireless-network.radius_server": "RADIUS Auth Server Address",
+    "wireless-network.radius_port": "RADIUS Auth Server Port",
+    "wireless-network.radius_secret": "RADIUS Auth Shared Secret",
+    "wireless-network.fast_roaming": "802.11r / FT",
+    "wireless-network.survey": "Site Survey",
     "gatekeeper.on": "SPI Firewall",
     "gatekeeper.answer_pings": "Block Anonymous WAN Requests (ping), reversed",
     "door-forwarding.doors": "Port Forwarding / Port Range Forwarding",
@@ -265,6 +274,24 @@
           ]
         },
         {
+          "label": "Virtual Interfaces",
+          "job": "wireless-network",
+          "section": "guest",
+          "fields": [
+            "guest_on",
+            "guest_name",
+            "guest_security",
+            "guest_password",
+            "guest_isolation"
+          ],
+          "also": [
+            {
+              "job": "guest-network",
+              "label": "Net Isolation (the guest network's wall)"
+            }
+          ]
+        },
+        {
           "label": "SuperChannel",
           "not_planned": "It unlocks channels outside the country's rules, which wick never does."
         },
@@ -274,7 +301,14 @@
         },
         {
           "label": "RADIUS",
-          "not_planned": "Enterprise Wi-Fi (802.1X with a RADIUS server) is not planned; DD-WRT hides this page on mac80211 builds too."
+          "job": "wireless-network",
+          "section": "enterprise",
+          "fields": [
+            "security",
+            "radius_server",
+            "radius_port",
+            "radius_secret"
+          ]
         },
         {
           "label": "Wireless Security",
@@ -306,7 +340,12 @@
         },
         {
           "label": "WDS",
-          "not_planned": "WDS bridging is not planned; to use another Wi-Fi as the internet connection, use the Uplink page."
+          "not_planned": "WDS bridging is not planned: the board's radio lists only managed and AP interface kinds (iw phy), so it cannot carry WDS's 4-address frames; to use another Wi-Fi as the internet connection, use the Uplink page."
+        },
+        {
+          "label": "WPS",
+          "job": "wireless-network",
+          "section": "wps"
         }
       ]
     },
@@ -595,6 +634,14 @@
               "job": "wireless-network",
               "label": "Wireless Status",
               "section": "radio"
+            },
+            {
+              "job": "wireless-network",
+              "label": "Site Survey",
+              "section": "scan",
+              "fields": [
+                "survey"
+              ]
             }
           ]
         },
