@@ -67,6 +67,12 @@ const KNOWN: &[(&str, Kind)] = &[
     ("no-resolv", Kind::Switch),
     ("dnssec", Kind::Switch),
     ("trust-anchor", Kind::Many),
+    // Name lookup's other records (F-18): one line a record, names in the
+    // local domain only (`jobs/name_lookup/records.rs` checks that).
+    ("cname", Kind::Many),
+    ("mx-host", Kind::Many),
+    ("srv-host", Kind::Many),
+    ("txt-record", Kind::Many),
     // IPv6 at home.
     ("enable-ra", Kind::Switch),
     ("dhcp-range", Kind::Many),
@@ -248,6 +254,22 @@ mod tests {
         for bad in ["domain-needed=yes", "cache-size", "cache-size=", "conf-dir=/tmp", "cache-size=150 # remember", " server=9.9.9.9"] {
             assert!(read(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_other_records_of_name_lookup_are_known_options() {
+        // What `jobs/name_lookup/records.rs` writes (F-18): one line a record.
+        let file = concat!(
+            "cname=nas.home.arpa,printer.home.arpa\n",
+            "mx-host=home.arpa,mail.home.arpa,10\n",
+            "srv-host=_ipp._tcp.home.arpa,printer.home.arpa,631,0,0\n",
+            "txt-record=home.arpa,\"v=spf1 -all\"\n",
+        );
+        assert!(read(file).is_ok(), "{:?}", read(file).err());
+        // Each may appear many times: a home has more than one other name.
+        assert!(read("cname=a.home.arpa,b.home.arpa\ncname=c.home.arpa,b.home.arpa\n").is_ok());
+        // A record line still cannot carry another option in with it.
+        assert!(read("cname=a.home.arpa,b.home.arpa\nconf-dir=/tmp\n").is_err());
     }
 
     #[test]

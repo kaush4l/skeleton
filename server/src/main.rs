@@ -55,6 +55,7 @@ mod helper;
 mod helper_content;
 mod helper_files;
 mod html;
+mod install;
 mod lifecycle;
 mod listen;
 #[cfg(test)]
@@ -298,12 +299,14 @@ fn main() {
             Ok(())
         }
         Ok(Command::Password { settings }) => set_password(&settings_folder(settings, MachineKind::Linux)),
-        Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name),
+        // `false` until `cli.rs` reads `wickd token --people` (K-1).
+        Ok(Command::Token { settings, scope, name }) => make_token(&settings_folder(settings, MachineKind::Linux), &scope, &name, false),
         Ok(Command::Serve(serve)) => serve_forever(serve),
         Ok(Command::ApplyKept(serve, stage)) => apply_kept_once(serve, stage),
         Ok(Command::Check(serve)) => std::process::exit(check_once(&serve)),
         Ok(Command::Helper(options)) => helper::serve(&options),
         Ok(Command::Reset { settings, state }) => reset_everything(settings, state),
+        Ok(Command::Install(wish)) => install::main(wish),
         Ok(Command::Version) => {
             println!("wickd {}", wickd_program::version());
             Ok(())
@@ -371,8 +374,9 @@ fn reset_everything(settings: Option<PathBuf>, state: Option<PathBuf>) -> Result
 }
 
 /// Add a named token to `wickd.json` (the Admin access page does the same
-/// while wickd runs).
-fn make_token(folder: &Path, scope: &str, name: &str) -> Result<(), String> {
+/// while wickd runs). `people`: the token may see who is at home, the
+/// device list and each device's usage (`people_tokens`; A99, D-10).
+fn make_token(folder: &Path, scope: &str, name: &str, people: bool) -> Result<(), String> {
     if let Some(problem) = config::token_name_problem(name) {
         return Err(problem);
     }
@@ -387,6 +391,13 @@ fn make_token(folder: &Path, scope: &str, name: &str) -> Result<(), String> {
     tokens.push(TokenEntry { name: name.to_string(), id, hash: secrets::hash(&token)?, scope, created });
     let value = serde_json::to_value(&tokens).map_err(|e| format!("Could not write the tokens: {e}."))?;
     let path = config::set_key(folder, "mcp_tokens", value)?;
+    if people {
+        let mut granted = Config::load(folder)?.people_tokens;
+        granted.retain(|n| n != name);
+        granted.push(name.to_string());
+        config::set_key(folder, "people_tokens", serde_json::json!(granted))?;
+        println!("It may see who is at home: the device list and each device's usage.");
+    }
     println!("New MCP token {name} (scope {}; shown only now; only its hash is kept in {}):\n{token}", scope.word(), path.display());
     println!("Agents send it as: Authorization: Bearer <token>. Restart wickd to use it.");
     Ok(())
@@ -449,7 +460,7 @@ fn prepare(serve: &Serve, purpose: For) -> Result<Prepared, String> {
             let powers = serve.helper.clone().or_else(|| config.helper.clone()).map_or(Powers::Own, Powers::Helper);
             Box::new(Linux::new(powers, seconds(&TIME_LIMIT), bytes_from_kib(config.get(&ANSWER_LIMIT))))
         }
-        MachineKind::Simulated => simulated_machine()?,
+        MachineKind::Simulated => simulated_machine(&settings)?,
     };
     Ok(Prepared { settings, state, mode, config, machine })
 }
@@ -501,7 +512,7 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
 
 /// What a write that was cut short (a power cut between writing a file and
 /// renaming it into place, `no_links::write_without_links`) leaves behind.
-const HALF_WRITTEN: &str = ".wick-new";
+use wick_router::no_links::HALF_WRITTEN;
 
 /// Remove the half-written files in `folders` (not their subfolders): the
 /// finished file beside each is what wickd uses, and nothing else would
@@ -569,15 +580,17 @@ fn put_aside_unkeyed(path: &Path) {
 /// WB2-16). The board binary then holds no recorded fixtures and cannot
 /// start without a login (`--dev` needs the simulated machine).
 #[cfg(any(feature = "simulated", not(target_env = "musl")))]
-fn simulated_machine() -> Result<Box<dyn Machine>, String> {
+fn simulated_machine(settings: &Path) -> Result<Box<dyn Machine>, String> {
     // The showcase: the recorded board plus a little synthetic state (a
     // fixed address, answers to the diagnostics tools), each piece saying
     // so, so every page's path to a command shows from outside (BB2-04).
-    Ok(Box::new(wick_router::simulated::Simulated::showcase()))
+    // It reads `/etc/wick` from wickd's own settings folder, so a job that
+    // reads wickd's files (Backup) finds the ones this wickd keeps (UI-4).
+    Ok(Box::new(wick_router::simulated::Simulated::showcase().with_settings(settings)))
 }
 
 #[cfg(not(any(feature = "simulated", not(target_env = "musl"))))]
-fn simulated_machine() -> Result<Box<dyn Machine>, String> {
+fn simulated_machine(_settings: &Path) -> Result<Box<dyn Machine>, String> {
     Err("This wickd was built for the router: it has no simulated machine (and so no --dev). Build with --features simulated for one."
         .into())
 }
@@ -908,6 +921,7 @@ fn app(
         .route("/mcp", web::post().to(mcp::endpoint))
         .route("/mcp", web::get().to(mcp::not_allowed))
         .route("/mcp", web::delete().to(mcp::not_allowed))
+        .default_service(web::to(pages::nothing_here))
 }
 
 /// On a first start, adopt every job that has no settings file yet, one
@@ -1094,6 +1108,18 @@ fn announce(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K-1: `wickd token` lets a token see who is at home only when asked.
+    #[test]
+    fn a_token_made_on_the_command_line_sees_who_is_at_home_only_when_asked() {
+        let folder = std::env::temp_dir().join(format!("wickd-token-people-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(std::fs::create_dir_all(&folder).is_ok());
+        assert_eq!(make_token(&folder, "read", "family-helper", true), Ok(()));
+        assert_eq!(make_token(&folder, "read", "plain-helper", false), Ok(()));
+        assert_eq!(config::people_tokens(&folder), vec!["family-helper".to_string()]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn on_the_router_the_settings_and_state_folders_cannot_move() {

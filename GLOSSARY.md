@@ -452,7 +452,6 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **shared mode** | NetworkManager `ipv4.method shared` | NetworkManager lends addresses on a network and shares the uplink's address with it, with its own firewall table (`nm-shared-<bridge>`). |
 | **flashing** | writing firmware | Replacing the software a router starts from with another, through its upgrade page or its recovery (`docs/learn/flashing.md`). |
 
-<<<<<<< HEAD
 ## Words added by the door builder (wave 1, 2026-12-01)
 
 | Word | Expert term | Meaning |
@@ -461,7 +460,7 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **talk, door, change** (a journal line's kind) | log severity classes | What a journal line records: talk (an agent looked, a plan was proposed, a check ran), the door (logins, wrong passwords, tokens), a change (apply, step, keep, undo). When the journal is full, talk is only counted, the door uses half a file more, changes a whole file more (`journal::Kind`). |
 | **token proof** | keyed hash (BLAKE2b MAC) of a verified secret | What wickd keeps after a token's first right call, so the next one needs no Argon2 run; useless to anyone who reads it, gone when the token is revoked. |
 | **auto check spacing** | rate limit (debounce) | `auto_check_spacing_seconds`: a check asked for this soon after the last one answers with its report; nothing runs again. |
-=======
+
 ## Words added by the wifi builder (wave 1, 2026-12-01)
 
 | Word | Expert term | Meaning |
@@ -473,4 +472,10 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 | **WPA3 on this radio** | SAE in hostapd (`NL80211_FEATURE_SAE`) or in firmware (`SAE_OFFLOAD_AP`) | Whether the radio lets WPA3's handshake run, read from `iw phy`; "not known" when iw does not list the radio's extended features. |
 | **join code** | Wi-Fi QR code (`WIFI:T:WPA;S:...;P:...;;`) | A square code a phone's camera reads to join the Wi-Fi; it holds the password, so wickd draws it only in the logged-in owner's page, never in a plan, the journal or an agent's answer. |
 | **channel map** | spectrum occupancy chart | The networks around drawn over the band's frequencies, each as tall as it is loud, with this network's block and the planner's best marked. |
->>>>>>> dev/firmware
+
+## Words added by the install builder (wave 1, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **install** (`wickd install`) | idempotent installer (plan, then apply) | Puts wick on a Linux machine with systemd in one step: the account, the folders, the program, the first guard's files, NetworkManager's drop-in and the five units, enabled and started (`server/src/install.rs`). Alone it shows the plan and changes nothing; `--apply`, as root, takes the steps. Run again, it skips what is already true; with a newer binary it is the **upgrade**. |
+| **held** (an install step) | skipped by policy | A step install leaves out on purpose and says why: the first guard and its drop-in on a machine with no `br-wick` (they would cut off SSH), or with no `nft`. `--first-guard-anyway` turns the first on all the same. |

@@ -721,7 +721,19 @@ fn add_vlan_step(vlan: &Vlan, main: &str) -> Step {
 /// (docs/standard.md E-07).
 fn notice(before: &Prefix, wanted: &Prefix, seen: &Seen, stp: bool) -> String {
     let mut says = String::from("The home network restarts: every device drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin the bridge.");
-    if before.address() != wanted.address() || before.length() != wanted.length() {
+    if before.address() == wanted.address() && before.length() != wanted.length() {
+        // Only the size changes (round-4 LN-2): the router keeps its
+        // address, so nobody reaching this page through it is cut off.
+        let (from, to) = (before.network(), wanted.network());
+        says.push_str(&if wanted.length() < before.length() {
+            format!(" The home network grows from {from} to {to}; the router stays at {}.", wanted.address())
+        } else {
+            format!(
+                " The home network shrinks from {from} to {to}; the router stays at {}. A device whose address is outside {to} must ask again (reconnect it).",
+                wanted.address()
+            )
+        });
+    } else if before.address() != wanted.address() {
         says.push_str(&format!(
             " The router moves from {} to {}: devices keep their old addresses until they ask again (reconnect them). If you reach this page at {}, you are cut off: it answers only on the addresses wickd.json lists, so add {} there first or come back through Tailscale or the router itself; without Keep in time, everything goes back.",
             before.address(),
@@ -900,6 +912,19 @@ mod tests {
         );
         assert!(step.notice.as_deref().is_some_and(|n| n.contains("you are cut off") && n.contains("wickd.json")));
         assert_eq!((step.impact(), proposal.impact()), (Impact::High, Impact::High));
+    }
+
+    /// LN-2: only the size changes, so the router stays where it is and
+    /// nobody is cut off; the notice says the network grows or shrinks.
+    #[test]
+    fn changing_only_the_size_says_the_network_grows_and_the_router_stays() {
+        let grows = propose(&adopted(), &[("address", "10.77.0.1/23")]);
+        let notice = grows.plan().steps.first().and_then(|s| s.notice.clone()).unwrap_or_default();
+        assert!(!notice.contains("moves from") && !notice.contains("cut off"), "{notice}");
+        assert!(notice.contains("grows from 10.77.0.0/24 to 10.77.0.0/23") && notice.contains("stays at 10.77.0.1"), "{notice}");
+        let shrinks = propose(&adopted(), &[("address", "10.77.0.1/25")]);
+        let notice = shrinks.plan().steps.first().and_then(|s| s.notice.clone()).unwrap_or_default();
+        assert!(notice.contains("shrinks") && notice.contains("reconnect"), "{notice}");
     }
 
     #[test]

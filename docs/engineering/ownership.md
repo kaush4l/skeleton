@@ -71,8 +71,9 @@ serve_forever (stack frame, lives until wickd stops)
       │     │     ├─ seen: J::Seen                   the last look, replaced on each look
       │     │     └─ ways: Vec<Box<dyn HeldWay<J>>>  = Kept<J, W> per way
       │     │        └─ Kept { way: W, own: W::Own, facts: W::Facts, beside: Option<J::Seen> }
-      │     ├─ looked: BTreeMap<String, Cached>      one look's Answers per job (look cache)
-      │     ├─ plans: Vec<Planned>                   shown, not yet applied (most_plans, 32)
+      │     ├─ looked: BTreeMap<String, Cached>      one look per job: Arc<Answers> and its first card
+      │     ├─ plans: Vec<Planned>                   shown, not yet applied: one per job and asker
+      │     ├─ ended, dropped: Vec<Ended>            how the newest 64 plans of each kind ended
       │     ├─ in_flight: Option<InFlight>           the one change applied, not yet kept
       │     │  └─ applied: Applied                   how to undo it (also on disk: Pending)
       │     ├─ keeper: Keeper                        the keep window's state machine
@@ -95,8 +96,10 @@ serve_forever (stack frame, lives until wickd stops)
 | a job's settings | `J::Settings` inside `Holding<J>` | its `Concept` | `Concept::load` of `<job>.json`, or `Concept::adopt` | `Lifecycle::save` on Keep (`Concept::load` of the new text) | only `Lifecycle::save`, under the lifecycle lock |
 | a way's own settings | `W::Own` inside `Kept<J, W>` | its way's `Kept` | with the settings file (`way_settings`) | as above | as above |
 | what was seen | `J::Seen` (`Holding::seen`), `W::Facts` (`Kept::facts`) | the concept | every look (`Kept::look` returns it, `Holding::look` stores it) | the next look overwrites it; the old one is dropped | the look, under the lock (or in the look's copy) |
-| the answers of a look | `Answers`, `core/src/job.rs` | `Lifecycle::looked` (`Cached`) | `Concept::look` | the next look of that job; all of them after any change (`Lifecycle::forget_looks`) | the lifecycle |
-| a proposal | `Proposal`, `core/src/job.rs` | first `Concept::propose`'s caller, then a `Planned` in `plans` | `Lifecycle::propose` | applied (moved out by `Lifecycle::run`), a newer apply (`plans.clear()`), or pushed out by `most_plans` | nobody: a proposal is never changed, only made again |
+| the answers of a look | `Answers`, `core/src/job.rs` | `Lifecycle::looked` (`Cached`), as `Arc<Answers>` shared with every page drawn from it | `Concept::look` | the next look of that job; by the tick once older than `look_cache_seconds` (a handed look after `HANDED_LOOK_WAIT`); all of them after any change (`Lifecycle::forget_looks`) | the lifecycle |
+| a home job's first card | `Node<Action>` in `Cached::first_card` | the look it was drawn from | `Lifecycle::first_card`, once per look, for the Status page | with its look | nobody |
+| a proposal | `Proposal`, `core/src/job.rs` | first `Concept::propose`'s caller, then a `Planned` in `plans` | `Lifecycle::propose` | applied (moved out by `Lifecycle::run`), or let go unrun (`Lifecycle::drop_plans`): a newer plan for the same job and asker, past `most_plans` per asker (that asker's oldest), older than `plan_lifetime_minutes` (the tick), or another change applied | nobody: a proposal is never changed, only made again |
+| how a plan ended | `Ended`, `How`, `server/src/lifecycle.rs` | `Lifecycle::ended` (kept, saved, undone, failed, turned down) or `Lifecycle::dropped` (let go unrun) | `Lifecycle::end` | past the newest `ENDINGS_KEPT` (64) of its list; at a stop | nobody |
 | a plan | `Plan`, `Step`, `Command`, `core/src/plan.rs` | inside its `Proposal` | `Way::plan` | with its proposal | nobody |
 | the change in flight | `InFlight`, `Applied` (`packages/router/src/applier.rs`) | `Lifecycle::in_flight` | `Lifecycle::run` after `applier::apply` | moved out by `Option::take` in `Lifecycle::keep` or `Lifecycle::undo_now` | the lifecycle |
 | the pending record | `pending-apply.json` (file); `Pending` (path and limit) | the disk; `Lifecycle::pending` | `Pending::save` before each command | `Pending::clear` on Keep or full undo | the applier |
@@ -411,13 +414,9 @@ comment, the few matches they compare) as plain `String`s, or parse `expr` into 
 Either keeps the same behaviour and would take this part from megabytes to tens of
 kilobytes.
 
-Two smaller costs found while reading the code, both per request and freed at once (they do
-not show in the idle numbers, but they raise the peak):
-
-- `Lifecycle::look` returns `cached.answers.clone()`: every page view copies all of its job's
-  answers. Keeping `Cached::answers` as `Arc<Answers>` would make it a counter increment.
-- `Lifecycle::order_look` builds every job's concept (`registry::built()`) to keep one.
-  A registry function that builds one job by id would avoid it.
+Two smaller costs found while reading the code, both per request, are fixed: `Cached::answers`
+is an `Arc<Answers>`, so a page view takes a counter increment, not a copy of its job's
+answers; and `Lifecycle::order_look` builds only the one job it looks with (`registry::one`).
 
 **The other memory in the budget:**
 
@@ -430,7 +429,8 @@ not show in the idle numbers, but they raise the peak):
   it.)
 - **Command outputs.** Each answer is at most `answer_limit_kib` (4 MiB); a look asks a few
   questions in at most 3 rounds, and one look per job runs at a time (`Wick::turn_to_look`).
-- **Bounded lists.** Plans: `most_plans` (32). Sessions: `most_sessions` (16). Tokens:
+- **Bounded lists.** Plans: `most_plans` (32) per asker, one per job and asker. How plans
+  ended: 64 of each list (`ENDINGS_KEPT`). Sessions: `most_sessions` (16). Tokens:
   `most_tokens` (8). Live graph readings: a ring (`graphs.rs`, `READINGS_KEPT`), cleared
   after a gap. Health results: `history_kept` per check. Request bodies: `request_limit_kib`
   (64 KiB). Every input has a bound (`core/src/field.rs`, `LONGEST_VALUE`).
