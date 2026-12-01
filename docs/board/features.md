@@ -5,9 +5,9 @@ tailscale, ad block, relay and even monitoring and observability."*
 
 This page is the catalogue. One row is one thing a person would look for on a router, in their
 words, with the name other products give it. It was written by the planner on 2026-12-01 against
-`dev/firmware` at `2ee50c7` (29 jobs, 41 ways), and corrected the same day at `c16fc7f` with what
-round 4's departments found and what the architect designed. The board ([README.md](README.md))
-holds the tickets named here.
+`dev/firmware` at `2ee50c7` (29 jobs, 41 ways), and corrected the same day at `8437f28` with what
+round 4's eight departments found, what the architect designed and what the owner's bar adds.
+The board ([README.md](README.md)) holds the tickets named here.
 
 ## How to read a row
 
@@ -420,7 +420,7 @@ person, or a program, work out why.
 |---|---|---|---|---|---|---|
 | 11.40 | The system's log and the kernel's | syslog, dmesg | **built** `system › logs` | T2 | | the newest lines |
 | 11.41 | Search and filter the log | — | **missing** | T3 | F-54 | |
-| 11.42 | Every change wick made, in a journal nobody can quietly edit | audit log, hash chain | **built** `system › logs` | T2 | | |
+| 11.42 | Every change wick made, in a journal nobody can quietly edit | audit log, hash chain | **built** `system › logs` | T2 |  | its size limit does not hold while plans are made (RUN-1) |
 | 11.43 | = 6.19 What the firewall turned away | firewall log | **built** | T2 | | |
 | 11.44 | Logs sent to another machine | remote syslog | **built** `system › remote-log` (`log_server`) | T3 | | |
 | 11.45 | Numbers a program can read | JSON API, MCP `look` | **built** `/api/jobs`, `/mcp` | T3 | | |
@@ -428,9 +428,10 @@ person, or a program, work out why.
 | 11.47 | SNMP | SNMP | **missing**: decided against earlier, with 11.46; designed as a small job of its own, built last | T3 | F-80 |  |
 | 11.48 | Flow records sent out | NetFlow, IPFIX (RFlow) | **not planned** | T3 | | |
 | 11.49 | Capture packets | tcpdump | **not planned** | T3 | | |
-| 11.50 | wickd's own answer times and memory | — | **built** `/api/wickd` | T3 |  | merged with the web lane (`ee61a38`); also on the Status page; the RUN department is measuring it |
+| 11.50 | wickd's own answer times and memory | — | **partly** `/api/wickd`: its answer times miss the wait before a request is read, so they read better than a client sees | T3 | RUN-6 | merged with the web lane (`ee61a38`); also on the Status page |
 | 11.51 | The router starts its own program again when it hangs | watchdog, heartbeat | **partly**: started again after a crash; not after a hang | T2 | O32 |  |
 | 11.52 | wick's own journal carried off the router | — | **missing** | T3 | O7 | the design: its lines also go to the system log, which the log server carries |
+| 11.53 | See everything wick holds: each table in memory, on disk and read from the machine, what a row means, and which step reads and writes it | state view, introspection | **missing** | T3 | F-83 | the owner's bar, 2026-12-01: for advanced engineers; a page, an API and an MCP read |
 
 ## 12. The router itself
 
@@ -462,6 +463,8 @@ person, or a program, work out why.
 | 12.24 | Kernel switches by hand | sysctl editor | **not planned**: free-form switches skip check and plan | T3 | | |
 | 12.25 | A second router standing by | VRRP (keepalived) | **not planned**: one board | T3 | | |
 | 12.26 | Pages in my language | translations | **missing** `system › look` | T2 | F-62 | |
+| 12.27 | Runs within a small router's memory | memory footprint (the 20 MB budget) | **partly**: 5.5 to 6.6 MB on the board in round 2, read-only; on a Mac 21.3 MB after every page was opened, and far more under a crowd of clients; never measured on the board since | T1 | F-84 | RUN-4, RUN-5, O31; the owner chooses the budgets after the space study (OW-22) |
+| 12.28 | Uses the memory of a bigger machine to be fast (about 1 GB) | a performance profile | **missing**: wick has one way of using memory, the lean one | T3 | F-84 | the owner's second scenario, 2026-12-01 |
 
 ## 13. Storage and extras
 
@@ -501,21 +504,22 @@ person, or a program, work out why.
 | 14.15 | wick's own look: glass, fluid, like a phone's | — | **partly** `system › look`: a real design system under pages that are not composed; the critic gave 5 of 10, then 5.5, with six High tickets | T2 | O5 |  |
 | 14.16 | Works on a phone | responsive pages | **partly** `system › look`: the Simple layout fits a phone; the Tabs and Side menu skins' header controls are 16 to 22 px tall there | T1 | UI-8 | no page is wider than the screen at 375 or 390 px, in the pages measured; closing a help note on a phone breaks its label for a moment (UX-4) |
 | 14.17 | Light and dark | theme | **built** `system › look` | T1 | | |
-| 14.18 | Help beside every option; a chapter per job; a glossary | documentation | **partly** `/guide`: the gatekeeper chapter swaps two defaults; 24 chapters say the job reports no numbers, and every job reports some | T1 | DOC-1 | the second half is K-32 |
+| 14.18 | Help beside every option; a chapter per job; a glossary | documentation | **partly** `/guide`: the gatekeeper chapter swaps two defaults; 24 chapters say the job reports no numbers, and every job reports some | T1 | DOC-1 | the second half is DOC-21 |
 | 14.19 | How a change happens, with the code behind each stage | — | **built** `/lifecycle` | T3 | | |
 | 14.20 | A networking course for children | — | **partly** `docs/learn/`: two lab steps fail as written | T2 | DOC-3 | 18 lessons; not inside the program |
 | 14.21 | An engineer's manual | — | **built** `docs/engineering/` | T3 | | |
 | 14.22 | Buttons that do a thing once: run now, renew, restart | — | **missing**: a job has only settings | T2 | O20 | |
-| 14.23 | The pages keep answering under load; one page's bug never stops the rest | — | **built** `/api/wickd` | T2 |  | merged with the web lane (`ee61a38`): named limits, a caught bug, a 30-minute soak with none broken; the RUN department is measuring it |
+| 14.23 | The pages keep answering under load; one page's bug never stops the rest | — | **partly** `/api/wickd`: it held in 6.6 million answers with none broken; clients that never read stop it answering anyone, and it slows minute by minute while plans are made | T2 | RUN-3 | merged with the web lane (`ee61a38`); BB-1, RUN-1, RUN-2 |
 | 14.24 | Tools on the command line | — | **built** `docs/manual/` | T3 | | `wickd password`, `token`, `check`, `reset`, `apply-kept`, `helper` (`wickd --help`) |
 | 14.25 | Try it on a laptop before trusting it with a router | the simulated board | **partly**: looking and planning work; the gatekeeper, door and backup tasks cannot be finished there | T2 | UI-4 |  |
+| 14.26 | Be told what to do first on a new router | first-start checklist | **missing**: the Status page never says "do these three things first" | T1 | F-86 | UI, round 4; tied to the guided path of 3.10 |
 
 ---
 
 ## Counts
 
-346 rows: 333 features, and 13 rows that repeat a feature of another area (marked "=").
-Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `c16fc7f`.
+350 rows: 337 features, and 13 rows that repeat a feature of another area (marked "=").
+Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `8437f28`.
 
 ### By area (each feature counted once)
 
@@ -531,19 +535,19 @@ Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `c16fc7f`.
 | 8. Ad block and safety | 11 | 5 | 8 | 1 | 0 | 25 |
 | 9. Relays | 2 | 0 | 7 | 6 | 0 | 15 |
 | 10. Speed and fairness | 7 | 0 | 4 | 1 | 0 | 12 |
-| 11. Monitoring and observability | 21 | 5 | 16 | 2 | 0 | 44 |
-| 12. The router itself | 11 | 3 | 5 | 6 | 1 | 26 |
+| 11. Monitoring and observability | 20 | 6 | 17 | 2 | 0 | 45 |
+| 12. The router itself | 11 | 4 | 6 | 6 | 1 | 28 |
 | 13. Storage and extras | 2 | 0 | 2 | 8 | 0 | 12 |
-| 14. The admin pages and agents | 15 | 6 | 4 | 0 | 0 | 25 |
-| **All** | 157 | 46 | 87 | 41 | 2 | 333 |
+| 14. The admin pages and agents | 14 | 7 | 5 | 0 | 0 | 26 |
+| **All** | 155 | 49 | 90 | 41 | 2 | 337 |
 
 ### By tier (each feature counted once)
 
 | Tier | built | partly | missing | not planned | out of reach | All |
 |---|---|---|---|---|---|---|
-| T1 | 39 | 11 | 6 | 2 | 0 | 58 |
-| T2 | 84 | 28 | 41 | 10 | 1 | 164 |
-| T3 | 34 | 7 | 40 | 29 | 1 | 111 |
+| T1 | 39 | 12 | 7 | 2 | 0 | 60 |
+| T2 | 83 | 29 | 41 | 10 | 1 | 164 |
+| T3 | 33 | 8 | 42 | 29 | 1 | 113 |
 
 ### The five named areas (every row of the area, repeats included)
 
@@ -553,18 +557,20 @@ Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `c16fc7f`.
 | Tailscale | 7 | 3 | 10 | 2 | 0 | 22 |
 | Ad block | 10 | 4 | 6 | 1 | 0 | 21 |
 | Relays (every kind) | 5 | 1 | 11 | 6 | 0 | 23 |
-| Monitoring and observability | 22 | 5 | 16 | 2 | 0 | 45 |
+| Monitoring and observability | 21 | 6 | 17 | 2 | 0 | 46 |
 
 Read with care:
 
-- 157 of 333 features are built (47 %), 46 partly (14 %), 87 missing (26 %), 41 not planned
-  (12 %), 2 out of reach. Counting partly as half: 54 % of everything a user can expect, and
-  62 % of what wick has not decided against (180 of 290).
-- **Why "built" fell from 166 to 157 in one day.** Nothing was taken out of the program. Round
+- 155 of 337 features are built (46 %), 49 partly (15 %), 90 missing (27 %), 41 not planned
+  (12 %), 2 out of reach. Counting partly as half: 53 % of everything a user can expect, and
+  61 % of what wick has not decided against (179.5 of 294).
+- **Why "built" fell from 166 to 155 in one day.** Nothing was taken out of the program. Round
   4's departments showed eleven "built" features to be only partly there (4.5, 4.6, 8.2, 8.6,
-  11.20, 11.30, 12.8, 14.11, 14.16, 14.18, 14.20), and the web lane's merge finished two
-  (11.50, 14.23). Twelve features were added: eight the architect's designs name, and four gaps
-  the departments found.
+  11.20, 11.30, 12.8, 14.11, 14.16, 14.18, 14.20). The web lane's merge finished two more
+  (11.50, 14.23), and the stability department then showed both to be partly there as well.
+- **Sixteen features were added**: eight the architect's designs name, four gaps the
+  departments found, three from the owner's bar (the state view, 11.53; the two memory
+  scenarios, 12.27 and 12.28) and a first-start path (14.26).
 - **What the designs changed.** Five features that were decided against are planned now (the
   address relay, the finder, searches by media boxes, the numbers door, SNMP last): they read
   "missing". Three that were missing are decided against by the design (Tailscale's Serve and
@@ -574,9 +580,12 @@ Read with care:
   the number is lower. The two are not the same measure.
 - 8 rows carry †: decided against before the owner's words of 2026-12-01, with a ticket that
   asks to open the decision again (7.10, 9.3, 9.4, 9.5, 9.13, 12.16, 12.19, 13.1).
-- Of the 58 features nearly everyone expects (T1), 39 are built, 11 partly and 6 missing: two
+- Of the 60 features nearly everyone expects (T1), 39 are built, 12 partly and 7 missing: two
   radios at once (4.11), pausing the ad block (8.8), a message when something is wrong
-  (11.35), wick updating itself (12.11), a first-start page (12.13), an image to flash (12.15).
+  (11.35), wick updating itself (12.11), a first-start page (12.13), an image to flash
+  (12.15), being told what to do first (14.26).
+- **The planner's score for this area is 6.0 of 10**, by the scale on the board: a feature
+  nearly everyone expects that is missing or partly there counts as a High, and nineteen are.
 
 ## How the states were checked
 
@@ -597,10 +606,10 @@ Read with care:
 - Not checked: anything on a real board. Whether devices on a second home network show on the
   Devices page (left out of the table for that reason).
 
-### The second pass (round 4, `c16fc7f`)
+### The second pass (round 4, `8437f28`)
 
-- Every ticket in [issues/](issues/) (NET, SEC, BB, DOC, UI, UX, ARCH) was read against this
-  table. A row changed only where a department gave evidence: a request and its answer, a plan,
+- Every ticket in [issues/](issues/) (NET, SEC, BB, RUN, DOC, UI, UX, ARCH) was read against
+  this table. A row changed only where a department gave evidence: a request and its answer, a plan,
   a file and line, or a measurement. The department's ticket is then the row's ticket.
 - The rows the architect's designs add or change follow
   [swarm-architect](../judging/swarm-architect.md) 1 to 4. A feature the design plans reads
