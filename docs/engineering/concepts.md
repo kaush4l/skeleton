@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 306 options on the job pages (119 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 311 options on the job pages (120 of them
 numbers; 33 belong to a way, not to the job), 42 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -596,12 +596,17 @@ chapter says what each option does in full.
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
 | `services` | Services at home | list, up to 64 lines | (empty) | as default | basic | job | One per line: a name, the device's address and the service's door (port). The name works at home only. |
-| `provider` | Public name provider | choice: `none`, `duckdns`, `desec` | `none` | as default | basic | job | Who keeps a public name pointing at your home's internet address. The provider learns your address each time it is updated. |
+| `provider` | Public name provider | choice: `none`, `duckdns`, `desec`, `dyndns2`, `custom` | `none` | as default | basic | job | Who keeps a public name pointing at your home's internet address. The provider learns your address each time it is updated. |
 | `public_name` | Public name | text, up to 253 bytes | (empty) | as default | basic | job | The whole name, like myhome.duckdns.org or myhome.dedyn.io. |
+| `user_name` | Provider user name | text, up to 128 bytes | (empty) | as default | basic | job | The user name the provider gave you (No-IP: your account's e-mail; Hurricane Electric: the name itself). Only for a dyndns2 server or your own update address. |
+| `update_server` | Update server | text, up to 253 bytes | (empty) | as default | basic | job | Only for a dyndns2 server: its name, like dynupdate.no-ip.com, api.dynu.com or dyn.dns.he.net. |
+| `update_address` | Update address | text, up to 200 bytes | (empty) | as default | basic | job | Only for your own update address: https://, then the provider's address with {name} where the public name goes. Never a secret in it: the token is sent as the password. |
+| `ipv6_record` | IPv6 record | on or off | `off` | as default | basic | job | Also point the name at the router's IPv6 address: a second request goes over IPv6, and the provider takes the address it came from. |
 | `token` | Provider token | secret, up to 128 bytes, never shown | (none) | (none) | basic | job | The token the provider gave you. Leave empty to keep the one saved. |
 | `update_now` | Send an update now | on or off | `off` | as default | basic | job | Tells the provider your home's address in this plan. |
 | `most_services` | Most services | number, 1 to 1024 services | `64` | as default | advanced | job | How many named services the list may hold. |
 | `update_seconds` | Longest an update may take | number, 5 to 120 seconds | `15` | as default | advanced | job | A public-name update still running after this long is stopped. wickd's own command time limit (20 s unless changed) also applies. |
+| `wait_after_trouble_seconds` | Wait after the provider's trouble | number, 600 to 86400 seconds | `1800` | as default | advanced | job | After the provider answers that it has trouble of its own (911, dnserr), no update is sent until this long has passed. No-IP asks for 30 minutes, Dynu for 10. |
 
 ### Road map (`road-map`)
 

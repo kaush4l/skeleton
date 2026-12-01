@@ -34,6 +34,7 @@
 //! (A23: jobs meet on the machine, never in each other's settings).
 
 pub mod nm_dnsmasq_curl;
+pub mod provider;
 
 use std::fmt;
 use std::net::IpAddr;
@@ -42,13 +43,14 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::net::{DomainName, HostName};
+use provider::{Family, Provider, Said, UpdateAddress, UserName};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "hosting",
     title: "Hosting",
     expert: "local service names (home.arpa A/AAAA records), dynamic DNS over HTTPS (DuckDNS, deSEC), reach from outside compared",
     summary: "Give a service at home a name and a way to reach it.",
-    parameters: &[MOST_SERVICES, UPDATE_SECONDS],
+    parameters: &[MOST_SERVICES, UPDATE_SECONDS, WAIT_AFTER_TROUBLE],
     guide: include_str!("../../../../../docs/manual/hosting.md"),
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
@@ -75,6 +77,16 @@ pub const UPDATE_SECONDS: Parameter = Parameter {
     max: 120,
 };
 
+pub const WAIT_AFTER_TROUBLE: Parameter = Parameter {
+    key: "wait_after_trouble_seconds",
+    label: "Wait after the provider's trouble",
+    help: "After the provider answers that it has trouble of its own (911, dnserr), no update is sent until this long has passed. No-IP asks for 30 minutes, Dynu for 10.",
+    unit: "seconds",
+    default: 1_800,
+    min: 600,
+    max: 86_400,
+};
+
 /// The shortest and longest token this page takes.
 const TOKEN_LENGTH: std::ops::RangeInclusive<usize> = 8..=128;
 
@@ -89,6 +101,18 @@ pub struct Settings {
     pub provider: Provider,
     /// The public name the provider keeps pointing home.
     pub public_name: Option<DomainName>,
+    /// The user name the update is sent with (dyndns2 and an own address).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<UserName>,
+    /// The dyndns2 server (`dynupdate.no-ip.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_server: Option<DomainName>,
+    /// The owner's own update address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_address: Option<UpdateAddress>,
+    /// Keep an IPv6 record too: a second request, over IPv6.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ipv6_record: bool,
     pub token: Option<Token>,
     /// A request, not a setting: send an update in this plan. Never stored.
     #[serde(skip)]
@@ -104,43 +128,6 @@ pub struct Service {
     pub name: HostName,
     pub address: IpAddr,
     pub port: u16,
-}
-
-/// Who keeps the public name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    /// No public name.
-    #[default]
-    None,
-    /// DuckDNS: `<name>.duckdns.org`, updated with
-    /// `https://www.duckdns.org/update?domains=<name>&token=<token>`; it
-    /// answers `OK` or `KO`.
-    DuckDns,
-    /// deSEC: any name it serves (`<name>.dedyn.io` is free), updated with
-    /// `https://update.dedyn.io/?hostname=<name>` and the token as the
-    /// password; it answers `good`.
-    Desec,
-}
-
-impl Provider {
-    const ALL: [Provider; 3] = [Provider::None, Provider::DuckDns, Provider::Desec];
-
-    pub fn word(self) -> &'static str {
-        match self {
-            Provider::None => "none",
-            Provider::DuckDns => "duckdns",
-            Provider::Desec => "desec",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Provider::None => "No public name",
-            Provider::DuckDns => "DuckDNS (name.duckdns.org)",
-            Provider::Desec => "deSEC (name.dedyn.io, or your own domain there)",
-        }
-    }
 }
 
 /// A provider's update token: 8 to 128 of the characters a web address
@@ -213,10 +200,19 @@ pub struct Seen {
     /// The doors door forwarding opened (its table's file, A23): their
     /// names. `None`: it has written no table.
     pub doors: Option<Vec<String>>,
-    /// The provider's last answer, cleaned and cut short.
-    pub provider_said: Option<String>,
+    /// The provider's last answer to each request, read.
+    pub answers: Vec<Answered>,
     pub source: String,
     pub notes: Vec<String>,
+}
+
+/// The provider's last answer to one request, and how long ago it came
+/// (`None`: the router's clock or the file's time could not be read).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answered {
+    pub family: Family,
+    pub said: Said,
+    pub age_seconds: Option<u64>,
 }
 
 impl Job for Hosting {
@@ -259,6 +255,38 @@ impl Job for Hosting {
                 s.public_name.as_ref().map(DomainName::to_string).unwrap_or_default(),
             ),
             Field::new(
+                "user_name",
+                "Provider user name",
+                "HTTP Basic user name (dyndns2, an own update address)",
+                "The user name the provider gave you (No-IP: your account's e-mail; Hurricane Electric: the name itself). Only for a dyndns2 server or your own update address.",
+                FieldKind::Text { max_len: 128 },
+                s.user_name.as_ref().map(|u| u.as_str().to_string()).unwrap_or_default(),
+            ),
+            Field::new(
+                "update_server",
+                "Update server",
+                "dyndns2 server (https://<server>/nic/update)",
+                "Only for a dyndns2 server: its name, like dynupdate.no-ip.com, api.dynu.com or dyn.dns.he.net.",
+                FieldKind::Text { max_len: crate::net::NAME_MOST },
+                s.update_server.as_ref().map(DomainName::to_string).unwrap_or_default(),
+            ),
+            Field::new(
+                "update_address",
+                "Update address",
+                "custom dynamic DNS update URL (HTTPS, {name} placeholder)",
+                "Only for your own update address: https://, then the provider's address with {name} where the public name goes. Never a secret in it: the token is sent as the password.",
+                FieldKind::Text { max_len: provider::ADDRESS_MOST },
+                s.update_address.as_ref().map(|a| a.as_str().to_string()).unwrap_or_default(),
+            ),
+            Field::new(
+                "ipv6_record",
+                "IPv6 record",
+                "AAAA record, from a second update request over IPv6",
+                "Also point the name at the router's IPv6 address: a second request goes over IPv6, and the provider takes the address it came from.",
+                FieldKind::Toggle,
+                if s.ipv6_record { "on" } else { "off" },
+            ),
+            Field::new(
                 "token",
                 "Provider token",
                 "update token (secret; kept in a 0600 file, never on a command line)",
@@ -297,6 +325,7 @@ impl Job for Hosting {
                 Err(why) => problems.push(Problem::about("public_name", why)),
             },
         }
+        take_provider_details(s, changes, &mut problems);
         if let Some(text) = changes.get("token") {
             match Token::parse(text) {
                 Ok(token) => s.token = Some(token),
@@ -351,6 +380,39 @@ fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
             count(usize::from(seen.mesh_vpn.is_some()) + seen.wireguard.len()),
         ),
     ]
+}
+
+/// The provider's own details: user name, server, address and the IPv6
+/// switch. An empty text clears it.
+fn take_provider_details(s: &mut Settings, changes: &Changes, problems: &mut Vec<Problem>) {
+    let text = |key: &str| changes.get(key).map(str::trim);
+    match text("user_name") {
+        None => {}
+        Some("") => s.user_name = None,
+        Some(name) => match UserName::parse(name) {
+            Ok(name) => s.user_name = Some(name),
+            Err(why) => problems.push(Problem::about("user_name", why)),
+        },
+    }
+    match text("update_server") {
+        None => {}
+        Some("") => s.update_server = None,
+        Some(server) => match DomainName::parse(server) {
+            Ok(server) => s.update_server = Some(server),
+            Err(why) => problems.push(Problem::about("update_server", why)),
+        },
+    }
+    match text("update_address") {
+        None => {}
+        Some("") => s.update_address = None,
+        Some(address) => match UpdateAddress::parse(address) {
+            Ok(address) => s.update_address = Some(address),
+            Err(why) => problems.push(Problem::about("update_address", why)),
+        },
+    }
+    if let Some(on) = changes.get("ipv6_record") {
+        s.ipv6_record = on == "on";
+    }
 }
 
 /// `photos 10.77.0.20 8080`.
@@ -413,6 +475,35 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
     if s.update_now && s.provider == Provider::None {
         problems.push(Problem::about("update_now", "Choose a public name provider first."));
     }
+    problems.extend(check_provider_details(s));
+    problems
+}
+
+/// What each provider kind needs beside the name and token.
+fn check_provider_details(s: &Settings) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if s.provider.needs_user_name() && s.user_name.is_none() {
+        problems.push(Problem::about("user_name", "This provider needs the user name it gave you; the token is sent as its password."));
+    }
+    if s.provider == Provider::Dyndns2 && !s.update_server.as_ref().is_some_and(|server| server.labels() >= 2) {
+        problems.push(Problem::about("update_server", "Say which dyndns2 server keeps the name, like dynupdate.no-ip.com."));
+    }
+    if s.provider == Provider::Custom && s.update_address.is_none() {
+        problems.push(Problem::about("update_address", "Give the provider's update address, starting with https://."));
+    }
+    let leaked = match (&s.update_address, &s.token) {
+        (Some(address), Some(token)) => address.as_str().contains(token.reveal()),
+        _ => false,
+    };
+    if leaked {
+        problems.push(Problem::about(
+            "update_address",
+            "The update address holds the token: the provider's logs would keep it. Take it out; the token is sent as the password.",
+        ));
+    }
+    if let (true, Some(why)) = (s.ipv6_record, s.provider.why_no_ipv6()) {
+        problems.push(Problem::about("ipv6_record", why));
+    }
     problems
 }
 
@@ -453,18 +544,6 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         local.push(Node::muted("Type the address into a browser at home. (Most services speak http; use https:// if yours does.)"));
         local.push(Node::muted(GUESTS_SEE_THE_NAMES));
     }
-    let said = seen.provider_said.clone().unwrap_or_else(|| "nothing yet".into());
-    let public = match (&s.provider, &s.public_name) {
-        (Provider::None, _) | (_, None) => Node::muted("No public name. Choose a provider below if you want one."),
-        (provider, Some(name)) => Node::body(format!("{name}, kept by {} (token hidden). Last answer: {said}.", provider.label())),
-    };
-    let public = vec![
-        Node::anchor("public-name"),
-        Node::heading("Public name"),
-        public,
-        Node::body("To keep the name up to date by itself, give the Schedules page a line like \"ddns daily 06:00 hosting update_now=on\": each run sends one update, the same plan every time."),
-        Node::link("Schedules", Action::open("schedules")),
-    ];
     let address = match (seen.uplink_address, seen.behind_another_router) {
         (Some(a), true) => format!("The uplink's address {a} is private: another router shares one internet address, so a door from outside cannot reach you here (double NAT)."),
         (Some(a), false) => format!("The uplink's address {a} is public: a door from outside could reach a device at home."),
@@ -542,8 +621,42 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             "One front door that passes web requests to services at home by name (a reverse proxy, caddy or nginx): later; neither program is on the board.",
         ),
     ]);
-    Node::column(vec![Node::card(local), Node::card(public), Node::card(outside), Node::card(facts), not_here])
+    Node::column(vec![Node::card(local), Node::card(public_card(s, seen)), Node::card(outside), Node::card(facts), not_here])
 }
+
+/// The public name: who keeps it, each record's last answer in words, what
+/// is kept where, and how to repeat the update.
+fn public_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
+    let mut card = vec![Node::anchor("public-name"), Node::heading("Public name")];
+    match s.public_name.as_ref().filter(|_| s.provider != Provider::None) {
+        None => card.push(Node::muted("No public name. Choose a provider below if you want one.")),
+        Some(name) => {
+            let records = if s.ipv6_record { "an IPv4 and an IPv6 record" } else { "an IPv4 record" };
+            card.push(Node::body(format!("{name}, kept by {}, with {records} (token hidden).", s.provider.label())));
+            card.push(Node::muted(KEPT_WHERE));
+        }
+    }
+    if seen.answers.is_empty() {
+        card.push(Node::muted("Last answer: nothing yet."));
+    }
+    for answered in &seen.answers {
+        let badge = match answered.said.next {
+            provider::Next::Fine => Node::badge("last answer", Status::Neutral),
+            provider::Next::Stop => Node::badge("stopped", Status::Problem),
+            provider::Next::Wait => Node::badge("waiting", Status::Warning),
+        };
+        card.push(Node::row(vec![badge, Node::body(format!("{}: {}", answered.family.record(), answered.said.words))]));
+    }
+    if s.provider == Provider::DuckDns {
+        card.push(Node::muted("DuckDNS takes the token only inside the update address, so DuckDNS's own logs may keep it."));
+    }
+    card.push(Node::body("To keep the name up to date by itself, give the Schedules page a line like \"ddns daily 06:00 hosting update_now=on\": each run sends one update, the same plan every time."));
+    card.push(Node::link("Schedules", Action::open("schedules")));
+    card
+}
+
+/// What is kept where, said plainly on the page (F-20).
+const KEPT_WHERE: &str = "The token is kept in hosting.json (owner-only) and in a curl file of mode 0600 on the router (one a record), and is sent over HTTPS as the password (DuckDNS: inside its update address, the only way it takes it). The name, the user name, the server and the update address are not secret: they are shown here and kept in hosting.json.";
 
 /// Every network NetworkManager shares hands its dnsmasq one folder, so
 /// the names this job writes in `hosts.d` are answered on the guest network

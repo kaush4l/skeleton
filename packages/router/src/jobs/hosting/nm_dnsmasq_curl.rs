@@ -38,10 +38,11 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{duckdns_label, parse_service, Hosting, Provider, Seen, Service, Settings, UPDATE_SECONDS};
+use super::provider::{read_answer, Family, Next, Provider};
+use super::{duckdns_label, parse_service, Answered, Hosting, Seen, Service, Settings, UPDATE_SECONDS, WAIT_AFTER_TROUBLE};
 use crate::net::DomainName;
 use crate::programs::dnsmasq::{self, SharedHome};
-use crate::programs::{hostapd, hostname, ip, iw, nft, nmcli};
+use crate::programs::{date, hostapd, hostname, ip, iw, nft, nmcli, stat};
 
 /// This job's file in wick's shared hosts folder.
 const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/hosting";
@@ -49,10 +50,58 @@ const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/hosting";
 /// `programs/dnsmasq.rs`.
 const NAME_LOOKUP_HOSTS: &str = dnsmasq::NAME_LOOKUP_HOSTS;
 const NAME_LOOKUP_DROP_IN: &str = dnsmasq::NAME_LOOKUP_DROP_IN;
-/// The curl configuration that holds the provider's address and token.
+/// The curl configuration that holds the provider's address and token,
+/// for the request over IPv4 (the A record).
 const CONFIG: &str = "/etc/wick/hosting/ddns.curl";
-/// Where curl writes the provider's answer.
+/// The same for the request over IPv6 (the AAAA record).
+const CONFIG6: &str = "/etc/wick/hosting/ddns6.curl";
+/// Where curl writes the provider's answer to each request.
 const ANSWER: &str = "/var/lib/wick-hosting/ddns-answer.txt";
+const ANSWER6: &str = "/var/lib/wick-hosting/ddns6-answer.txt";
+/// What curl says it is (No-IP asks every client to name itself). Fixed,
+/// so a new wickd never changes the request a schedule approved.
+const USER_AGENT: &str = "wick-router-hosting/1";
+
+/// One update, word by word (`?` is the time limit): only the curl file,
+/// HTTPS with TLS 1.2 or newer, one address family, the body of an error
+/// kept (`--fail-with-body`) so its answer word can be read.
+const CURL_V4: &[&str] = &[
+    "--disable",
+    "--config",
+    CONFIG,
+    "--proto",
+    "=https",
+    "--tlsv1.2",
+    "--ipv4",
+    "--fail-with-body",
+    "--silent",
+    "--show-error",
+    "--max-time",
+    "?",
+    "--create-dirs",
+    "--output",
+    ANSWER,
+];
+const CURL_V6: &[&str] = &[
+    "--disable",
+    "--config",
+    CONFIG6,
+    "--proto",
+    "=https",
+    "--tlsv1.2",
+    "--ipv6",
+    "--fail-with-body",
+    "--silent",
+    "--show-error",
+    "--max-time",
+    "?",
+    "--create-dirs",
+    "--output",
+    ANSWER6,
+];
+
+/// Each record's request: its family, curl file, words and answer file.
+const REQUESTS: [(Family, &str, &[&str], &str); 2] = [(Family::V4, CONFIG, CURL_V4, ANSWER), (Family::V6, CONFIG6, CURL_V6, ANSWER6)];
 /// The most of the provider's answer the page shows.
 const ANSWER_SHOWN: usize = 80;
 /// The mesh VPN interface on the board (Tailscale).
@@ -79,6 +128,10 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: NAME_LOOKUP_DROP_IN },
         Allow::File { path: DOORS_FILE },
         Allow::File { path: ANSWER },
+        Allow::File { path: ANSWER6 },
+        Allow::Program { program: "stat", args: &["--format=%Y", ANSWER] },
+        Allow::Program { program: "stat", args: &["--format=%Y", ANSWER6] },
+        date::READ_UTC_NOW,
         Allow::File { path: crate::net::ADMIN_NAMES_FILE },
         hostname::READ,
     ],
@@ -91,27 +144,17 @@ pub const WAY: WayAbout = WayAbout {
             Allow::File { path: CONFIG },
             "keeps the provider's address and token for the update, readable by its owner only; nothing runs it until an update",
         ),
+        Change::low(
+            Allow::File { path: CONFIG6 },
+            "keeps the provider's address and token for the IPv6 update, readable by its owner only; nothing runs it until an update",
+        ),
         Change::high(
-            Allow::Program {
-                program: "curl",
-                args: &[
-                    "--disable",
-                    "--config",
-                    CONFIG,
-                    "--proto",
-                    "=https",
-                    "--tlsv1.2",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    "--max-time",
-                    "?",
-                    "--create-dirs",
-                    "--output",
-                    ANSWER,
-                ],
-            },
+            Allow::Program { program: "curl", args: CURL_V4 },
             "tells the provider your home's internet address under your public name; anyone can look it up, and undo cannot take it back",
+        ),
+        Change::high(
+            Allow::Program { program: "curl", args: CURL_V6 },
+            "tells the provider the router's IPv6 address under your public name; anyone can look it up, and undo cannot take it back",
         ),
         dnsmasq::MAKE_HOSTS_DIR,
         dnsmasq::MAKE_DHCP_HOSTS_DIR,
@@ -155,7 +198,8 @@ impl Own {
 pub struct Facts {
     pub home: SharedHome,
     pub hosts: Option<String>,
-    pub config: Option<String>,
+    /// The two curl files as they are, the IPv4 request's then the IPv6's.
+    pub configs: [Option<String>; 2],
     pub domain: Option<DomainName>,
 }
 
@@ -170,10 +214,11 @@ impl Way<Hosting> for NmDnsmasqCurl {
     fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
         looks.extend(
-            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, ANSWER, hostname::FILE, DOORS_FILE, crate::net::ADMIN_NAMES_FILE]
+            [HOSTS_FILE, NAME_LOOKUP_HOSTS, NAME_LOOKUP_DROP_IN, CONFIG, CONFIG6, ANSWER, ANSWER6, hostname::FILE, DOORS_FILE]
                 .into_iter()
+                .chain([crate::net::ADMIN_NAMES_FILE])
                 .map(Look::file)
-                .chain([ip::routes_v4()]),
+                .chain([ip::routes_v4(), stat::modified(ANSWER), stat::modified(ANSWER6), date::utc_now()]),
         );
         looks
     }
@@ -193,7 +238,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
             }
             _ => None,
         };
-        let (hosts, config, answer) = (file(HOSTS_FILE), file(CONFIG), file(ANSWER));
+        let (hosts, configs) = (file(HOSTS_FILE), [file(CONFIG), file(CONFIG6)]);
         let (name_lookup_hosts, name_lookup_drop_in) = (file(NAME_LOOKUP_HOSTS), file(NAME_LOOKUP_DROP_IN));
         let domain = name_lookup_drop_in
             .as_deref()
@@ -209,9 +254,9 @@ impl Way<Hosting> for NmDnsmasqCurl {
             .collect();
         seen.router_names = hostname::router_names(answers.text(&hostname::look()));
         seen.admin_names = crate::net::admin_names(answers.text(&Look::file(crate::net::ADMIN_NAMES_FILE)));
-        seen.provider_said = answer.map(|t| wick_core::plan::shown(t.lines().next().unwrap_or_default(), ANSWER_SHOWN));
+        seen.answers = provider_answers(answers);
         uplink(answers, &mut seen);
-        (seen, Facts { home, hosts, config, domain })
+        (seen, Facts { home, hosts, configs, domain })
     }
 
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
@@ -226,11 +271,12 @@ impl Way<Hosting> for NmDnsmasqCurl {
         (Settings { services, ..Settings::default() }, Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Problem> {
-        if new.services.is_empty() {
-            return Vec::new();
+    fn check(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        let mut problems = stop_problems(new, seen, facts);
+        if !new.services.is_empty() {
+            problems.extend(facts.home.problem().map(Problem::general));
         }
-        facts.home.problem().map(Problem::general).into_iter().collect()
+        problems
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Plan {
@@ -243,45 +289,94 @@ impl Way<Hosting> for NmDnsmasqCurl {
             }
             steps.push(Step::new("Write the service names into wick's dnsmasq folder").run(Command::write_file(HOSTS_FILE, hosts)));
         }
-        match (config_text(new), &new.token) {
-            (Some(config), Some(token)) => {
-                let config_changes = facts.config.as_deref() != Some(config.as_str());
-                if config_changes || new.update_now {
-                    let mut step = Step::new("Tell the provider your home's internet address");
-                    if config_changes {
-                        step = step.run(Command::write_file(CONFIG, config).hiding(token.reveal()));
-                    }
-                    let seconds = new.tuning.get(&UPDATE_SECONDS).to_string();
-                    let args = [
-                        "--disable",
-                        "--config",
-                        CONFIG,
-                        "--proto",
-                        "=https",
-                        "--tlsv1.2",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "--max-time",
-                        &seconds,
-                        "--create-dirs",
-                        "--output",
-                        ANSWER,
-                    ];
-                    steps.push(step.run(Command::program("curl", &args)).notice(
-                        "The provider learns your home's internet address and publishes it under your name. Undo cannot take that back: the name keeps pointing here until the next update.",
-                    ));
-                }
-            }
-            _ if facts.config.is_some() => {
-                steps.push(
-                    Step::new("Forget the public name: remove the provider's token from the router").run(Command::remove_file(CONFIG)),
-                );
-            }
-            _ => {}
+        for (index, request) in REQUESTS.iter().enumerate() {
+            let on_machine = facts.configs.get(index).and_then(Option::as_deref);
+            steps.extend(update_step(new, *request, on_machine));
         }
         Plan::new(steps)
     }
+}
+
+/// Would this request be sent with exactly the curl file already on the
+/// machine? Then an answer that said stop (or wait) still holds for it.
+fn sends_the_same(new: &Settings, family: Family, on_machine: Option<&str>) -> bool {
+    let wanted = config_text(new, family);
+    new.update_now && wanted.is_some() && wanted.as_deref() == on_machine
+}
+
+/// No request is sent again after an answer that says stop, until the
+/// owner changes it; and none after the provider's own trouble until
+/// "Wait after the provider's trouble" has passed (No-IP's and Dynu's
+/// rules for clients).
+fn stop_problems(new: &Settings, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    let wait = u64::try_from(new.tuning.get(&WAIT_AFTER_TROUBLE)).unwrap_or(u64::MAX);
+    let mut problems = Vec::new();
+    for (index, (family, ..)) in REQUESTS.iter().enumerate() {
+        let on_machine = facts.configs.get(index).and_then(Option::as_deref);
+        let Some(last) = seen.answers.iter().find(|a| a.family == *family) else { continue };
+        if !sends_the_same(new, *family, on_machine) {
+            continue;
+        }
+        match (last.said.next, last.age_seconds) {
+            (Next::Stop, _) => problems.push(Problem::about(
+                "update_now",
+                format!("The provider's last answer for the {} said stop ({}). Change the provider's settings first: the same request is never sent again.", family.record(), last.said.words),
+            )),
+            (Next::Wait, Some(age)) if age < wait => problems.push(Problem::about(
+                "update_now",
+                format!("The provider had trouble of its own {age} s ago; wick waits {wait} s (Wait after the provider's trouble) before it asks again."),
+            )),
+            (Next::Wait, None) => problems.push(Problem::about(
+                "update_now",
+                "The provider had trouble of its own, and how long ago could not be read, so wick does not ask again yet.",
+            )),
+            _ => {}
+        }
+    }
+    problems
+}
+
+/// One record's update: its curl file written when it changed, and the
+/// request run then, or when the owner asks; the file removed when the
+/// record is no longer kept. Every provider kind shares this step; only
+/// [`config_text`] differs.
+fn update_step(new: &Settings, request: (Family, &str, &[&str], &str), on_machine: Option<&str>) -> Option<Step> {
+    let (family, config_path, words, _) = request;
+    let (Some(config), Some(token)) = (config_text(new, family), &new.token) else {
+        let forget = Step::new(format!("Forget the public name's {}: remove the provider's token from the router", family.record()));
+        return on_machine.map(|_| forget.run(Command::remove_file(config_path)));
+    };
+    let config_changes = on_machine != Some(config.as_str());
+    if !config_changes && !new.update_now {
+        return None;
+    }
+    let mut step = Step::new(match family {
+        Family::V4 => "Tell the provider your home's internet address".to_string(),
+        Family::V6 => "Tell the provider the router's IPv6 address (a request over IPv6)".to_string(),
+    });
+    if config_changes {
+        step = step.run(Command::write_file(config_path, config).hiding(token.reveal()));
+    }
+    let seconds = new.tuning.get(&UPDATE_SECONDS).to_string();
+    let args: Vec<String> = words.iter().map(|w| if *w == "?" { seconds.clone() } else { w.to_string() }).collect();
+    Some(step.run(Command::program_with("curl", args)).notice(
+        "The provider learns your home's internet address and publishes it under your name. Undo cannot take that back: the name keeps pointing here until the next update.",
+    ))
+}
+
+/// The provider's last answer to each request, with its age.
+fn provider_answers(answers: &Answers) -> Vec<Answered> {
+    let now = answers.text(&date::utc_now()).and_then(stat::seconds_since_1970);
+    REQUESTS
+        .iter()
+        .filter_map(|(family, _, _, path)| {
+            let text = answers.text(&Look::file(path))?;
+            let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+            let changed = answers.text(&stat::modified(path)).and_then(stat::parse_modified);
+            let age_seconds = now.zip(changed).map(|(now, at)| now.saturating_sub(at));
+            Some(Answered { family: *family, said: read_answer(first, ANSWER_SHOWN), age_seconds })
+        })
+        .collect()
 }
 
 /// The uplink's own address, whether it is private, and the mesh VPN.
@@ -336,22 +431,35 @@ fn read_services(text: &str) -> Vec<Service> {
     text.lines().filter_map(|l| l.strip_prefix("# ")).filter_map(|l| parse_service(l).ok()).collect()
 }
 
-/// The curl configuration for the chosen provider: `url = "..."` (and
-/// `user = "..."` for deSEC). curl(1), `--config`: one option per line,
-/// a value in double quotes. The name and token are checked types without
-/// quotes, backslashes, spaces or new lines.
-fn config_text(s: &Settings) -> Option<String> {
+/// The curl configuration for one record's request: `url = "..."`, and
+/// for every provider but DuckDNS `user = "<user>:<token>"` (HTTP Basic,
+/// so the token is a password, never in the address). curl(1),
+/// `--config`: one option per line, a value in double quotes. Every value
+/// is a checked type without quotes, backslashes, spaces or new lines.
+/// `None`: no such request (no provider, no token, or no IPv6 record).
+fn config_text(s: &Settings, family: Family) -> Option<String> {
     let name = s.public_name.as_ref()?;
     let token = s.token.as_ref()?.reveal();
-    let header = "# Written by wick-router (hosting). Holds the provider's token: owner-only, never shown.";
-    match s.provider {
-        Provider::None => None,
-        Provider::DuckDns => {
-            let label = duckdns_label(name)?;
-            Some(format!("{header}\nurl = \"https://www.duckdns.org/update?domains={label}&token={token}\"\n"))
-        }
-        Provider::Desec => Some(format!("{header}\nurl = \"https://update.dedyn.io/?hostname={name}\"\nuser = \"{name}:{token}\"\n")),
+    let user = s.user_name.as_ref().map(|u| u.as_str().to_string());
+    if family == Family::V6 && (!s.ipv6_record || s.provider.why_no_ipv6().is_some()) {
+        return None;
     }
+    let (url, user) = match (s.provider, family) {
+        (Provider::None, _) => return None,
+        (Provider::DuckDns, _) => (format!("https://www.duckdns.org/update?domains={}&token={token}", duckdns_label(name)?), None),
+        // deSEC sets a family it is not told about from the connection, or
+        // deletes it; so each request says what to do with the other one.
+        (Provider::Desec, Family::V4) => {
+            let other = if s.ipv6_record { "preserve" } else { "" };
+            (format!("https://update.dedyn.io/?hostname={name}&myipv6={other}"), Some(name.to_string()))
+        }
+        (Provider::Desec, Family::V6) => (format!("https://update6.dedyn.io/?hostname={name}&myipv4=preserve"), Some(name.to_string())),
+        (Provider::Dyndns2, _) => (format!("https://{}/nic/update?hostname={name}", s.update_server.as_ref()?), Some(user?)),
+        (Provider::Custom, _) => (s.update_address.as_ref()?.for_name(name), Some(user?)),
+    };
+    let header = "# Written by wick-router (hosting). Holds the provider's token: owner-only, never shown.";
+    let user = user.map(|u| format!("user = \"{u}:{token}\"\n")).unwrap_or_default();
+    Some(format!("{header}\nurl = \"{url}\"\n{user}user-agent = \"{USER_AGENT}\"\n"))
 }
 
 #[cfg(test)]
@@ -447,7 +555,7 @@ mod tests {
         let curl = step.commands[1].shown();
         assert_eq!(
             curl,
-            "curl --disable --config /etc/wick/hosting/ddns.curl --proto =https --tlsv1.2 --fail --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt"
+            "curl --disable --config /etc/wick/hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt"
         );
         for shown in step.commands.iter().map(|c| format!("{} {c:?} {}", c.shown(), c.short())) {
             assert!(!shown.contains(TOKEN));
@@ -466,8 +574,130 @@ mod tests {
             token: super::super::Token::parse(TOKEN).ok(),
             ..Settings::default()
         };
-        let text = config_text(&s).unwrap_or_default();
-        assert!(text.contains("url = \"https://update.dedyn.io/?hostname=myhome.dedyn.io\"\nuser = \"myhome.dedyn.io:"));
+        let text = config_text(&s, Family::V4).unwrap_or_default();
+        assert!(text.contains("url = \"https://update.dedyn.io/?hostname=myhome.dedyn.io&myipv6=\"\nuser = \"myhome.dedyn.io:"));
+        assert_eq!(config_text(&s, Family::V6), None, "no IPv6 record unless asked");
+    }
+
+    /// The board plus these answers (synthetic), keeping files the plan
+    /// wrote on `board`.
+    fn on(board: &Simulated, extra: &[(Look, Answer)]) -> Concept {
+        let answer = |way: &WayAbout, look: &Look| match extra.iter().find(|(l, _)| l == look) {
+            Some((_, answer)) => answer.clone(),
+            None if look == &Look::file(dnsmasq::DROP_IN) => Answer::Text(dnsmasq::drop_in()),
+            None => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    const DYNDNS2: [(&str, &str); 5] = [
+        ("provider", "dyndns2"),
+        ("update_server", "dynupdate.no-ip.com"),
+        ("user_name", "me@example.net"),
+        ("public_name", "myhome.example.net"),
+        ("token", TOKEN),
+    ];
+
+    fn shown(proposal: &Proposal) -> String {
+        proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// F-20: an IPv6 record is a second request over IPv6, and deSEC is told
+    /// to keep the other family each time.
+    #[test]
+    fn an_ipv6_record_is_a_second_request_over_ipv6() {
+        let typed = [("provider", "desec"), ("public_name", "myhome.dedyn.io"), ("token", TOKEN), ("ipv6_record", "on")];
+        let proposal = propose(&on(&Simulated::new(), &[]), &typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.plan().steps.len(), 2);
+        let all = shown(&proposal);
+        assert!(all.contains("url = \"https://update.dedyn.io/?hostname=myhome.dedyn.io&myipv6=preserve\""), "{all}");
+        assert!(all.contains("url = \"https://update6.dedyn.io/?hostname=myhome.dedyn.io&myipv4=preserve\""), "{all}");
+        assert!(all.contains("curl --disable --config /etc/wick/hosting/ddns6.curl --proto =https --tlsv1.2 --ipv6 "), "{all}");
+        assert!(!all.contains(TOKEN));
+    }
+
+    #[test]
+    fn duckdns_keeps_no_ipv6_record_and_says_why() {
+        let typed = [("provider", "duckdns"), ("public_name", "myhome.duckdns.org"), ("token", TOKEN), ("ipv6_record", "on")];
+        let proposal = propose(&on(&Simulated::new(), &[]), &typed);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("DuckDNS takes an IPv6 address only")));
+    }
+
+    /// F-20: a dyndns2 server, its user name and the token as the password.
+    #[test]
+    fn a_dyndns2_server_is_asked_at_nic_update_with_the_token_as_the_password() {
+        let proposal = propose(&on(&Simulated::new(), &[]), &DYNDNS2);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let all = shown(&proposal);
+        assert!(all.contains("url = \"https://dynupdate.no-ip.com/nic/update?hostname=myhome.example.net\"\nuser = \"me@example.net:(hidden)\"\nuser-agent = \"wick-router-hosting/1\""), "{all}");
+        assert_eq!(proposal.impact(), Impact::High);
+        let missing = propose(&on(&Simulated::new(), &[]), &DYNDNS2[..1]);
+        let says: Vec<&str> = missing.problems().iter().map(|p| p.says.as_str()).collect();
+        assert!(says.iter().any(|s| s.contains("dyndns2 server")) && says.iter().any(|s| s.contains("needs the user name")), "{says:?}");
+    }
+
+    /// F-20: the owner's own address, HTTPS only, the secret never in it.
+    #[test]
+    fn an_own_update_address_carries_the_name_and_never_the_secret() {
+        let typed = [
+            ("provider", "custom"),
+            ("update_address", "https://dyn.example.net/update?host={name}"),
+            ("user_name", "me"),
+            ("public_name", "myhome.example.net"),
+            ("token", TOKEN),
+        ];
+        let proposal = propose(&on(&Simulated::new(), &[]), &typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert!(shown(&proposal).contains("url = \"https://dyn.example.net/update?host=myhome.example.net\"\nuser = \"me:(hidden)\""));
+        let mut leaking = typed;
+        leaking[1] = ("update_address", "https://dyn.example.net/update?host={name}&x=0123abcd-4567-89ef-0123-456789abcdef");
+        let refused = propose(&on(&Simulated::new(), &[]), &leaking);
+        assert!(refused.problems().iter().any(|p| p.says.contains("holds the token")));
+        assert!(refused.problems().iter().all(|p| !p.says.contains(TOKEN)), "a refusal never repeats the secret");
+    }
+
+    /// F-20: after "badauth" the same request is never sent again; a
+    /// changed token sends it.
+    #[test]
+    fn after_an_answer_that_says_stop_the_same_request_is_not_sent_again() {
+        let board = Simulated::new();
+        let first = propose(&on(&board, &[]), &DYNDNS2);
+        let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
+        let applied = crate::applier::apply(&board, &journal, &pending, "p-hosting", &WAY, first.plan());
+        assert!(applied.is_ok(), "the curl file is written on the board");
+        let said = [(Look::file(ANSWER), Answer::Text("badauth\n".into()))];
+        let again = propose(&on(&board, &said), &[&DYNDNS2[..], &[("update_now", "on")]].concat());
+        assert!(again.problems().iter().any(|p| p.says.contains("said stop (badauth")), "{:?}", again.problems());
+        assert!(on(&board, &said).page().labels().join("\n").contains("user name or the token is wrong"));
+        let mut fixed = DYNDNS2;
+        fixed[4] = ("token", "another-token-1234");
+        assert!(propose(&on(&board, &said), &[&fixed[..], &[("update_now", "on")]].concat()).is_ready());
+    }
+
+    /// F-20: after the provider's own trouble, wick waits.
+    #[test]
+    fn after_the_providers_trouble_wick_waits_before_it_asks_again() {
+        let board = Simulated::new();
+        let first = propose(&on(&board, &[]), &DYNDNS2);
+        let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
+        assert!(crate::applier::apply(&board, &journal, &pending, "p-hosting", &WAY, first.plan()).is_ok());
+        let answered_at = |at: &str| {
+            [
+                (Look::file(ANSWER), Answer::Text("911\n".into())),
+                (stat::modified(ANSWER), Answer::Text(format!("{at}\n"))),
+                (date::utc_now(), Answer::Text("2026-12-01T00:35:58Z\n".into())),
+            ]
+        };
+        let asking = [&DYNDNS2[..], &[("update_now", "on")]].concat();
+        let now = stat::seconds_since_1970("2026-12-01T00:35:58Z").unwrap_or_default();
+        let soon = propose(&on(&board, &answered_at(&(now - 60).to_string())), &asking);
+        assert!(soon.problems().iter().any(|p| p.says.contains("wick waits 1800 s")), "{:?}", soon.problems());
+        assert!(propose(&on(&board, &answered_at(&(now - 3_600).to_string())), &asking).is_ready());
     }
 
     #[test]

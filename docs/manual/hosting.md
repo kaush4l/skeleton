@@ -26,7 +26,12 @@ publishes the router's own settings page.
   They work only at home.
 - **Dynamic DNS**: most providers take an update as one HTTPS request
   carrying a secret token; the provider sets the name to the address the
-  request came from. The standard way is DNS UPDATE (RFC 2136) signed with
+  request came from. Many providers speak one shared protocol, **dyndns2**:
+  `https://<server>/nic/update?hostname=<name>`, with a user name and a
+  password (HTTP Basic), answered with one word (`good`, `nochg`,
+  `badauth` ...). A request goes over one address family, so the provider
+  sets the A record (IPv4) from a request over IPv4, and the AAAA record
+  (IPv6) from a request over IPv6. The standard way is DNS UPDATE (RFC 2136) signed with
   TSIG (RFC 8945); it is not offered yet. Behind another router, the provider
   sees that router's address.
 - **Reach from outside**: a door (port forwarding, DNAT) needs a public
@@ -55,20 +60,39 @@ provider learns your address.
 - Its own setting: the home profile's name (`wick-lan`), in `hosting.json`
   under `way_settings`.
 
-Providers:
+Providers (each request also says `user-agent = "wick-router-hosting/1"`,
+because No-IP asks every client to name itself; it is fixed, so a new wickd
+never changes a request a schedule approved):
 
-| Provider | Public name | Update | Answer |
-|---|---|---|---|
-| DuckDNS | `<name>.duckdns.org` | `https://www.duckdns.org/update?domains=<name>&token=<token>` | `OK` or `KO` |
-| deSEC | `<name>.dedyn.io`, or your own domain there | `https://update.dedyn.io/?hostname=<name>`, the token as the password | `good` |
+| Provider | Public name | Update (IPv4 request) | IPv6 record | Answer |
+|---|---|---|---|---|
+| DuckDNS | `<name>.duckdns.org` | `https://www.duckdns.org/update?domains=<name>&token=<token>` | not offered: DuckDNS takes an IPv6 address only written into the request, and a scheduled update must send the same request every time | `OK` or `KO` |
+| deSEC | `<name>.dedyn.io`, or your own domain there | `https://update.dedyn.io/?hostname=<name>&myipv6=` (or `myipv6=preserve` with an IPv6 record), the token as the password | `https://update6.dedyn.io/?hostname=<name>&myipv4=preserve` | `good` |
+| dyndns2 server | any name the server keeps | `https://<update server>/nic/update?hostname=<name>`, the user name and the token as the password | the same request over IPv6 | `good`, `nochg`, `badauth`, `nohost`, `abuse`, `911` ... |
+| your own address | any | your update address with the name in place of `{name}`, the user name and the token as the password | the same request over IPv6 | read when it is a dyndns2 word; shown as it came otherwise |
+
+deSEC sets a family it is not told about from the request's own address, or
+deletes it, so each request names the other family (`preserve` keeps it,
+empty deletes it), as deSEC's page advises. dyndns2 servers known to speak
+it: No-IP (`dynupdate.no-ip.com`), Dynu (`api.dynu.com`) and Hurricane
+Electric (`dyn.dns.he.net`). For an IPv6 record the server must answer over
+IPv6 and take the address from the request: Dynu and Hurricane Electric say
+they do; No-IP says it uses the address the request came from.
+
+Cloudflare is not offered: its API needs the record's id from a first
+request and the address written into the second, so it is not one request
+a schedule can repeat (proposed as its own ticket).
 
 ## What this page shows
 
 - **Services at home**: each service's address to open at home
   (`http://photos.home.arpa:8080/`) and its device and door. (There is no
   outside link here: the address works only at home.)
-- **Public name**: the name, who keeps it (the token is never shown), and
-  the provider's last answer, and how to keep it up to date by itself: a
+- **Public name**: the name, who keeps it (the token is never shown), which
+  records it keeps, what is kept where (the token: `hosting.json` and the
+  0600 curl files; the rest is not secret), the provider's last answer to
+  each request in words (marked **stopped** after an answer that says
+  stop, **waiting** after the provider's own trouble), and how to keep it up to date by itself: a
   Schedules line such as `ddns daily 06:00 hosting update_now=on` (each run
   sends one update; the plan has the same shape every time, so you approve
   it once).
@@ -124,14 +148,51 @@ local A and AAAA records (a hosts file), with the service's port.
 
 ### Public name provider
 
-Who keeps a public name pointing at your home: none, DuckDNS or deSEC. The
-provider learns your home's address every time it is updated. Default: none
+Who keeps a public name pointing at your home: none, DuckDNS, deSEC, a
+dyndns2 server (No-IP, Dynu, Hurricane Electric and others), or your own
+HTTPS update address. The provider learns your home's address every time it is updated. Default: none
 (no public name). Expert note: dynamic DNS service (HTTPS update API).
 
 ### Public name
 
 The whole name, like `myhome.duckdns.org` (DuckDNS: exactly one name under
 `duckdns.org`) or `myhome.dedyn.io`. Expert note: dynamic DNS host name.
+
+### Provider user name
+
+The user name the provider gave you, sent with the token as the password
+(HTTP Basic). Needed for a dyndns2 server and your own update address;
+deSEC uses the public name itself, DuckDNS none. No-IP: your account's
+e-mail; Hurricane Electric: the name itself. 1 to 128 letters, digits, `.`,
+`_`, `@`, `+` or `-`. Not a secret: it is shown and kept in `hosting.json`.
+Expert note: HTTP Basic user name.
+
+### Update server
+
+Only for a dyndns2 server: its name, like `dynupdate.no-ip.com`,
+`api.dynu.com` or `dyn.dns.he.net`. The update goes to
+`https://<server>/nic/update?hostname=<name>`. Expert note: dyndns2 server.
+
+### Update address
+
+Only for your own update address: `https://`, a host name, then a path and
+query of plain characters, with `{name}` where the public name goes:
+`https://dyn.example.net/update?host={name}`. HTTPS only. Refused: a user
+name or password in it (`user:pw@`), a query key that carries a secret
+(`password=`, `token=`, `key=`, `secret=` and the like: the provider's logs
+would keep it), the token itself anywhere in it, and anything curl would
+read as a pattern (`[ ] { }`) or that could break the curl file (quotes,
+backslashes, spaces, `#`). The token is sent as the password instead. At
+most 200 characters. Not a secret: it is shown and kept in `hosting.json`.
+Expert note: custom dynamic DNS update URL.
+
+### IPv6 record
+
+On: the name also gets an IPv6 record. A second request goes over IPv6
+(`curl --ipv6`), and the provider takes the router's IPv6 address from it,
+so the address is never written into the request and a schedule can repeat
+it. Not offered with DuckDNS (see the providers above). Default: off.
+Expert note: AAAA record, from a second update request over IPv6.
 
 ### Provider token
 
@@ -158,6 +219,14 @@ An update still running after this long is stopped. wickd's own command time
 limit (20 seconds unless changed) also applies. Unit: seconds. Default 15,
 range 5 to 120.
 
+### Wait after the provider's trouble
+
+After the provider answers that it has trouble of its own (`911`, `dnserr`,
+`servererror`), no update is sent until this long has passed since that
+answer (the answer file's time, against the router's clock; when either
+cannot be read, none is sent). No-IP asks for 30 minutes, Dynu for 10.
+Unit: seconds. Default 1800, range 600 to 86400.
+
 ## Exactly what Apply does on the board
 
 Service names are one low-impact step, writing
@@ -174,18 +243,31 @@ the folder by itself: nobody drops. Undo puts the old file back. The first
 time, wick's shared folders are turned on first: one high-impact step that
 restarts the home network once (see Name lookup).
 
-A public name is one high-impact step:
+A public name is one high-impact step per record:
 
 ```
 write /etc/wick/hosting/ddns.curl      (mode 0600: it holds the token)
-curl --disable --config /etc/wick/hosting/ddns.curl --proto =https --tlsv1.2 --fail --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt
+curl --disable --config /etc/wick/hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt
 ```
 
-The curl file holds the update address (and for deSEC, `user = "<name>:<token>"`);
+and, with an IPv6 record, the same with `/etc/wick/hosting/ddns6.curl`,
+`--ipv6` and `/var/lib/wick-hosting/ddns6-answer.txt`.
+
+The curl file holds the update address (and for every provider but DuckDNS,
+`user = "<user>:<token>"`, the token as the password) and the user agent;
 the plan page shows it with the token as "(hidden)". `--disable` comes first
 so no other curl configuration is read; `--proto =https` allows HTTPS and
-nothing else, with the certificate checked. The provider's answer goes to a
-file the page reads. The file is written only when the provider, name or
+nothing else, with the certificate checked; `--ipv4` or `--ipv6` picks the
+family the provider reads the address from; `--fail-with-body` fails the
+step on an HTTP error but keeps the provider's answer. The answer goes to a
+file the page reads, word by word: after an answer that says stop
+(`badauth`, `nohost`, `notfqdn`, `numhost`, `badagent`, `!donator`,
+`abuse`, `unknown`, DuckDNS's `KO`), the same request is refused until you
+change the provider's settings (the curl file would then differ); after the
+provider's own trouble, it waits ("Wait after the provider's trouble"). An
+HTTP error without one of those words (deSEC answers a wrong token with
+HTTP 401) fails the step and is said in the journal, but is not read as
+stop yet. The file is written only when the provider, name or
 token changed; the request runs then, or when you ask for an update. With no
 provider, the curl file (and the token in it) is removed.
 
@@ -224,9 +306,24 @@ keeps pointing at your home until the next update.
 - [curl(1) on Ubuntu 24.04](https://manpages.ubuntu.com/manpages/noble/man1/curl.1.html):
   `--config`, `--disable`, `--proto`.
 - [DuckDNS spec](https://www.duckdns.org/spec.jsp), "HTTP API
-  Specification" (the update address; `OK` or `KO`);
+  Specification" (the update address; `ipv6=` only given, never detected;
+  `OK` or `KO`);
   [deSEC dynDNS](https://desec.readthedocs.io/en/latest/dyndns/update-api.html),
-  "Update Request", "IP Update Authentication" (the token as the password)
-  and "Update Response" (`good`).
+  "Update Request" (`update6.dedyn.io`), "IP Update Authentication" (the
+  token as the password; the query string discouraged because the address
+  is logged), "Determine IP addresses" (`myipv4`, `myipv6`, `preserve`, and
+  the advice to name both) and "Update Response" (`good`).
+- [No-IP, "Integrate: request"](https://www.noip.com/integrate/request)
+  (`/nic/update`, `hostname`, HTTP Basic, the user agent) and
+  [No-IP, "Interpret Response"](https://www.noip.com/integrate/response)
+  (each code, which ones stop, 911: wait 30 minutes).
+- [Dynu, "IP Update Protocol"](https://www.dynu.com/DynamicDNS/IP-Update-Protocol)
+  (`api.dynu.com/nic/update`, the source address per family, the codes,
+  911: wait 10 minutes).
+- [Hurricane Electric, dns.he.net docs](https://dns.he.net/docs.html)
+  (`dyn.dns.he.net/nic/update`, the name as the user name and the record's
+  key as the password, one request per family).
+- curl(1): `--ipv4`, `--ipv6`, `--fail-with-body` (curl 7.76 or newer;
+  Ubuntu 24.04 ships 8.5).
 - `docs/research/networking-sources.md`, section 15; docs/standard.md O-07,
   O-08, K-03.

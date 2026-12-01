@@ -229,7 +229,6 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "server/src/html.rs", "field", 128, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/nftables.rs", "forward", 121, "ARCH-15"),
     known(FunctionLength, "server/src/main.rs", "serve_forever", 120, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/hosting/mod.rs", "draw_page", 112, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/load_balancing/route_metric.rs", "see", 111, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/rules.rs", "check_lists", 110, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/name_lookup/mod.rs", "draw_page", 109, "ARCH-15"),
