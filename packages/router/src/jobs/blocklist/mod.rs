@@ -93,7 +93,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Blocklist",
     expert: "DNS sinkhole (dnsmasq hosts files answering 0.0.0.0 and ::), fetched lists, allowlist, per-device exemptions",
     summary: "Names on a list get \"no such place\", so ads, trackers and dangerous sites don't load.",
-    parameters: &[LARGEST_DOWNLOAD, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, QUERY_LINES],
+    parameters: &[LARGEST_DOWNLOAD, MOST_LIST_TEXT, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, QUERY_LINES],
     guide: include_str!("../../../../../docs/manual/blocklist.md"),
     source: file!(),
     // The exemptions are a firewall table, which the kernel forgets at a
@@ -112,6 +112,16 @@ pub const LARGEST_DOWNLOAD: Parameter = Parameter {
     unit: "KiB",
     default: 4096,
     min: 64,
+    max: 65_536,
+};
+
+pub const MOST_LIST_TEXT: Parameter = Parameter {
+    key: "most_list_text_kib",
+    label: "Most list text held",
+    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). wickd reads every chosen list to build the blocklist and keeps what it read while a page is open: measured, a list of 1.6 MB costs about 8 to 10 MB of memory, and wickd's whole budget is 20 MB. So the default fits OISD small or Hagezi Light with the small lists; StevenBlack (2.4 MB) and Phishing Army (3.1 MB) need it raised, knowing the cost. A list you turn off has its download removed.",
+    unit: "KiB",
+    default: 2048,
+    min: 256,
     max: 65_536,
 };
 
@@ -478,8 +488,10 @@ impl Job for Blocklist {
         problems
     }
 
-    fn check(&self, settings: &Settings, _seen: &Seen) -> Vec<Problem> {
-        check_settings(settings)
+    fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
+        let mut problems = check_settings(settings);
+        problems.extend(check_text_held(settings, seen));
+        problems
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
@@ -539,6 +551,22 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
     problems
 }
 
+/// The chosen lists' text, as downloaded (or as the catalogue says it
+/// usually is, before a download), must fit [`MOST_LIST_TEXT`]: wickd
+/// reads all of it to build the blocklist (round-4 research RQ-H4: look
+/// answers are kept whole and copied for every page).
+fn check_text_held(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let kib: u64 =
+        s.chosen().map(|list| seen.fetched(list.id).map_or(u64::from(list.typical_kib), |f| (f.bytes as u64).div_ceil(1024))).sum();
+    let most = s.tuning.get(&MOST_LIST_TEXT);
+    if kib as i64 > most {
+        return vec![Problem::general(format!(
+            "The chosen lists come to about {kib} KiB of text, more than wickd may hold while it builds the blocklist ({most} KiB, Most list text held): its whole memory budget is 20 MB. Choose fewer or smaller lists, or raise that limit knowing the cost."
+        ))];
+    }
+    Vec::new()
+}
+
 /// Can a device be sent to this address for its names? Not the unspecified
 /// address, loopback, a group (multicast, broadcast) or a link-local one.
 fn usable_server(server: Ipv4Addr) -> bool {
@@ -565,38 +593,97 @@ fn needs(also: &[DomainName]) -> impl Iterator<Item = DomainName> + '_ {
     fixed.chain(also.iter().cloned())
 }
 
+/// The names the router needs, read once, as text: for checking tens of
+/// thousands of list names without parsing anything again
+/// ([`within`]).
+pub fn needed_names(also: &[DomainName]) -> Vec<String> {
+    needs(also).map(String::from).collect()
+}
+
+/// Is `name` the name `parent`, or under it? Both are names already read
+/// through [`DomainName`] (lower case, no final dot), so this is a plain
+/// text check: `ads.example.com` is within `example.com`, `badexample.com`
+/// is not. It allocates nothing, which matters for lists of 80,000 names.
+pub fn within(name: &str, parent: &str) -> bool {
+    name == parent || name.strip_suffix(parent).is_some_and(|rest| rest.ends_with('.'))
+}
+
 /// Read a downloaded list strictly. A line is a comment (`#` or `!`), a
 /// hosts line (an address, then names; the address is ignored), or one
 /// plain name. A name counts only if it is a [`DomainName`] with at least
 /// two labels; `localhost`, `*.example.com`, `example.com/path` and every
 /// other shape are refused and counted.
 pub fn read_list(text: &str) -> Fetched {
-    let mut names: Vec<String> = Vec::new();
+    // Each name is checked through DomainName, but kept as a slice of the
+    // download when it is already written the way DomainName writes it (the
+    // usual case): no small string is kept per name (round-4 research
+    // RQ-H4: a list of 80,000 names is read at every look).
+    let mut names: Vec<std::borrow::Cow<'_, str>> = Vec::new();
     let mut refused = 0;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or_default().trim();
         if line.is_empty() || line.starts_with('!') {
             continue;
         }
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let candidates: &[&str] = match words.as_slice() {
-            [first, rest @ ..] if first.parse::<std::net::IpAddr>().is_ok() && !rest.is_empty() => rest,
-            [one] => std::slice::from_ref(one),
-            _ => {
-                refused += 1;
+        // One plain name, or an address and then names (no list is made per
+        // line: there are tens of thousands).
+        let mut words = line.split_whitespace();
+        let (Some(first), second) = (words.next(), words.next()) else { continue };
+        let address = second.is_some() && first.parse::<std::net::IpAddr>().is_ok();
+        if second.is_some() && !address {
+            refused += 1;
+            continue;
+        }
+        // A hosts line's names follow its address; a plain line is its name.
+        let candidates = std::iter::once(if address { second } else { Some(first) }).flatten().chain(words);
+        for word in candidates {
+            if already_plain(word) {
+                names.push(std::borrow::Cow::Borrowed(word));
                 continue;
             }
-        };
-        for word in candidates {
             match DomainName::parse(word) {
-                Ok(name) if name.labels() >= 2 => names.push(name.into()),
+                Ok(name) if name.labels() >= 2 && name.as_str() == word => names.push(std::borrow::Cow::Borrowed(word)),
+                Ok(name) if name.labels() >= 2 => names.push(std::borrow::Cow::Owned(name.into())),
                 _ => refused += 1,
             }
         }
     }
     names.sort_unstable();
     names.dedup();
-    Fetched { count: names.len(), names: names.join("\n"), refused, bytes: text.len() }
+    let mut joined = String::with_capacity(names.iter().map(|n| n.len() + 1).sum());
+    for (index, name) in names.iter().enumerate() {
+        if index > 0 {
+            joined.push('\n');
+        }
+        joined.push_str(name);
+    }
+    Fetched { count: names.len(), names: joined, refused, bytes: text.len() }
+}
+
+/// Is this word a name exactly as [`DomainName`] would write it, with at
+/// least two labels, checked without making anything? A fast path for
+/// list lines (80,000 of them at every look): stricter than DomainName
+/// (lower case only, no final dot), so whatever it takes DomainName takes
+/// unchanged; anything else goes through DomainName itself. A test holds
+/// the two together.
+fn already_plain(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    if bytes.len() > crate::net::NAME_MOST
+        || !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'.')
+    {
+        return false;
+    }
+    let mut labels = 0;
+    let mut last_all_digits = false;
+    for label in word.split('.') {
+        let ok = (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-');
+        if !ok {
+            return false;
+        }
+        labels += 1;
+        last_all_digits = label.bytes().all(|b| b.is_ascii_digit());
+    }
+    labels >= 2 && !last_all_digits
 }
 
 /// The numbers this job measures: what the Shield card shows, the
@@ -864,6 +951,39 @@ mod tests {
     }
 
     #[test]
+    fn the_fast_name_check_never_takes_what_domain_name_would_write_otherwise() {
+        let words = [
+            "ads.example.com",
+            "0-02.net",
+            "a.b",
+            "x--y.example",
+            "ADS.example.com",
+            "ads.example.com.",
+            "-ads.example.com",
+            "ads-.example.com",
+            "ads..example.com",
+            "example",
+            "10.77.0.1",
+            "a.123",
+            "a_b.example",
+            "*.example.com",
+            "xn--bcher-kva.example",
+            ".example.com",
+            "example.com.",
+            "",
+            "a.b.c.d.e.f.g",
+        ];
+        for word in words {
+            if already_plain(word) {
+                assert_eq!(DomainName::parse(word).map(String::from).as_deref(), Ok(word), "{word}");
+            }
+        }
+        let long = format!("{}.example", "a".repeat(64));
+        assert!(!already_plain(&long), "a label of 64 is too long");
+        assert!(already_plain("ads.example.com") && !already_plain("ADS.example.com") && !already_plain("example"));
+    }
+
+    #[test]
     fn the_new_lists_heads_read_as_their_authors_wrote_them() {
         // Synthetic, in the shapes of their headers (checked 2026-12-01).
         let army = read_list("#\n# Title: Phishing Army | Community phishing domain blocklist\n# Entries: 146966\n0-lxk284pre.c3kqmp.cfd\n0002985647.weebly.com\n");
@@ -915,6 +1035,25 @@ mod tests {
         assert!(check_settings(&fine).is_empty());
         let twice = Settings { exempt: vec![device, device], ..fine };
         assert!(check_settings(&twice).iter().any(|p| p.says.contains("listed twice")));
+    }
+
+    #[test]
+    fn the_chosen_lists_text_must_fit_what_wickd_may_hold() {
+        let choose = |ids: &[&str]| Settings { lists: ids.iter().map(|id| ListChoice(id.to_string())).collect(), ..Settings::default() };
+        let seen = Seen::default();
+        assert!(check_text_held(&choose(&["hagezi-light", "hagezi-fake", "hagezi-doh"]), &seen).is_empty(), "about 1,854 KiB fits 2,048");
+        let big = check_text_held(&choose(&["stevenblack"]), &seen);
+        assert!(big.iter().any(|p| p.says.contains("about 2403 KiB")), "{big:?}");
+        let mut raised = choose(&["stevenblack"]);
+        raised.tuning.apply(&changes(&[("most_list_text_kib", "4096")]), ABOUT.parameters);
+        assert!(check_text_held(&raised, &seen).is_empty(), "the owner may raise it, knowing the cost");
+        let fetched = Seen { fetched: vec![("stevenblack", Some(Fetched { bytes: 10 * 1024, ..Fetched::default() }))], ..Seen::default() };
+        assert!(check_text_held(&choose(&["stevenblack", "hagezi-light"]), &fetched).is_empty(), "a download counts at its real size");
+    }
+
+    fn changes(typed: &[(&str, &str)]) -> Changes {
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Changes::check(&typed, &Blocklist.fields(&Settings::default())).unwrap_or_else(|p| panic!("{p:?}"))
     }
 
     #[test]

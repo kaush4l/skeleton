@@ -295,6 +295,7 @@ pub fn see_dnsmasq(answers: &Answers, profile: &str) -> (Seen, DnsmasqFacts) {
         (written.forced_dns, written.refuse_dns_over_tls) = forced::read_table(text);
     }
     seen.forced_running = facts.table.running();
+    seen.rules_read = facts.table.ruleset.is_some();
     seen.forced_drift = facts.table.drift.clone();
     match answers.get(&resolvectl::status()) {
         Some(Answer::Text(text)) => match resolvectl::parse_status(text) {

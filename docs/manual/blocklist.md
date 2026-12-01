@@ -310,6 +310,20 @@ the middle of a download. wickd also reads at most its `answer_limit_kib`
 (4096 KiB unless changed) of a download back. Unit: KiB. Default 4096, range
 64 to 65536.
 
+### Most list text held
+
+The most the chosen lists may come to together, as downloaded (before a
+download, as the catalogue says they usually are). wickd reads every chosen
+list to build the blocklist, and what it read stays in its memory while the
+page is open (every page holds a copy). Measured (2026-12-01, release
+build, synthetic lists of the usual sizes): a list of 1.6 MB costs about 8
+to 10 MB of memory, StevenBlack's 2.4 MB about 13 MB; wickd's whole memory
+budget on the board is 20 MB. So the default fits OISD small or Hagezi
+Light with the small lists (Fake, NSFW small, DoH); StevenBlack and Phishing
+Army need it raised, knowing the cost, and the plan is refused with the sum
+until then. A list you turn off has its download removed (low impact), so
+it is not read again. Unit: KiB. Default 2048, range 256 to 65536.
+
 ### Longest a download may take
 
 A download still running after this long is stopped, and the list in use

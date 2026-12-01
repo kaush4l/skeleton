@@ -63,6 +63,8 @@
 //!   ([`crate::programs::dnsmasq::turn_on_folders`]).
 //! - **exemptions**: the exemption table written, checked and loaded, or
 //!   removed when no device is listed (high impact).
+//! - the download of a list that is no longer chosen is removed (low
+//!   impact), so wickd does not read it at every look.
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
@@ -71,8 +73,8 @@ use super::catalogue::{
     HAGEZI_DOH, HAGEZI_FAKE, HAGEZI_GAMBLING_MINI, HAGEZI_LIGHT, OISD_NSFW_SMALL, OISD_SMALL, PHISHING_ARMY, STEVENBLACK,
 };
 use super::{
-    covers_router_needs, read_list, router_needs, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD,
-    MOST_NAMES, QUERY_LINES, TOP_NAMES,
+    needed_names, read_list, within, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD, MOST_NAMES,
+    QUERY_LINES, TOP_NAMES,
 };
 use crate::net::DomainName;
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
@@ -178,7 +180,7 @@ pub const WAY: WayAbout = WayAbout {
         fetch!(HAGEZI_DOH, "downloads Hagezi's list of encrypted DNS servers into a file nothing reads yet"),
         Change::low(
             Allow::File { path: "/var/lib/wick-blocklist/*.download" },
-            "removes a download nothing uses yet (when a fetch is undone)",
+            "removes a download nothing uses (when a fetch is undone, or its list was turned off)",
         ),
         Change::low(
             Allow::File { path: HOSTS_FILE },
@@ -353,16 +355,11 @@ impl Way<Blocklist> for DnsmasqHosts {
             seen.fetched.push((list.id, fetched));
         }
         let mut kept: Vec<String> = Vec::new();
+        let needed_names = needed_names(&facts.dot_names);
         for (id, fetched) in &seen.fetched {
             let below = CATALOGUE.iter().any(|l| l.id == *id && l.matches == Matches::AndBelow);
             for name in fetched.iter().flat_map(|f| f.names.lines()) {
-                let needed = DomainName::parse(name).is_ok_and(|n| {
-                    if below {
-                        covers_router_needs(&n, &facts.dot_names)
-                    } else {
-                        router_needs(&n, &facts.dot_names)
-                    }
-                });
+                let needed = needed_names.iter().any(|n| within(name, n) || (below && within(n, name)));
                 if needed && !kept.iter().any(|k| k == name) {
                     kept.push(name.to_string());
                 }
@@ -447,15 +444,17 @@ impl Way<Blocklist> for DnsmasqHosts {
                         )),
                 );
             }
+            steps.extend(forget_unchosen(new, seen));
             steps.extend(exempt_steps(new, facts));
             return Plan::new(steps);
         }
         let names = blocked(new, seen, &facts.dot_names);
         let below = blocked_below(new, seen, &facts.dot_names);
-        let exact_changes = if names.is_empty() {
-            facts.live.is_some()
-        } else {
-            new.use_downloaded || facts.live != Some(fingerprint(&hosts_text(&names)))
+        // Built once: the file can be megabytes (round-4 research RQ-H4).
+        let hosts = (!names.is_empty()).then(|| hosts_text(&names));
+        let exact_changes = match &hosts {
+            None => facts.live.is_some(),
+            Some(text) => new.use_downloaded || facts.live != Some(fingerprint(text)),
         };
         // Only a real change restarts the home network: "use the downloaded
         // lists" rewrites the exact names (low impact) every time, but never
@@ -471,20 +470,35 @@ impl Way<Blocklist> for DnsmasqHosts {
             steps.push(wildcard_step(&below, new.count_turned_away, facts, !folders_on && !names.is_empty()));
             folders_on = true;
         }
-        if exact_changes && names.is_empty() {
-            steps.push(Step::new("Stop blocking the exact names: remove them").run(Command::remove_file(HOSTS_FILE)));
-        } else if exact_changes {
-            if !folders_on {
-                steps.push(dnsmasq::turn_on_folders(&facts.home));
+        match (exact_changes, hosts) {
+            (false, _) => {}
+            (true, None) => steps.push(Step::new("Stop blocking the exact names: remove them").run(Command::remove_file(HOSTS_FILE))),
+            (true, Some(text)) => {
+                if !folders_on {
+                    steps.push(dnsmasq::turn_on_folders(&facts.home));
+                }
+                steps.push(
+                    Step::new(format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", names.len()))
+                        .run(Command::write_file(HOSTS_FILE, text)),
+                );
             }
-            steps.push(
-                Step::new(format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", names.len()))
-                    .run(Command::write_file(HOSTS_FILE, hosts_text(&names))),
-            );
         }
+        steps.extend(forget_unchosen(new, seen));
         steps.extend(exempt_steps(new, facts));
         Plan::new(steps)
     }
+}
+
+/// The downloads of lists that are no longer chosen, removed, so wickd
+/// does not read them again at every look (round-4 research RQ-H4: look
+/// answers are kept whole). Low impact: nothing reads a list that is not
+/// chosen.
+fn forget_unchosen(s: &Settings, seen: &Seen) -> Vec<Step> {
+    CATALOGUE
+        .iter()
+        .filter(|l| !s.chose(l) && seen.fetched(l.id).is_some())
+        .map(|l| Step::new(format!("Remove the download of {}, which is no longer chosen", l.title)).run(Command::remove_file(l.download)))
+        .collect()
 }
 
 /// How many of today's dnsmasq lines to read.
@@ -684,12 +698,12 @@ fn blocked_below<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) 
     let mut names: Vec<&str> = wildcard.filter_map(|l| seen.fetched(l.id)).flat_map(|f: &Fetched| f.names.lines()).collect();
     names.sort_unstable();
     names.dedup();
-    names.retain(|name| match DomainName::parse(name) {
-        Ok(name) => {
-            let near_allowed = s.allow.iter().any(|allowed| name.is_within(allowed) || allowed.is_within(&name));
-            !near_allowed && !covers_router_needs(&name, dot_names)
-        }
-        Err(_) => false,
+    // Every name here came through DomainName (read_list), so the checks
+    // are plain text, with the router's needs read once.
+    let needed = needed_names(dot_names);
+    names.retain(|name| {
+        let near = |other: &str| within(name, other) || within(other, name);
+        !s.allow.iter().any(|allowed| near(allowed.as_str())) && !needed.iter().any(|n| near(n))
     });
     names
 }
@@ -728,10 +742,8 @@ fn blocked<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) -> Vec
     let mut names: Vec<&str> = lists.chain(s.block.iter().map(DomainName::as_str)).collect();
     names.sort_unstable();
     names.dedup();
-    names.retain(|name| match DomainName::parse(name) {
-        Ok(name) => !s.allow.iter().any(|allowed| name.is_within(allowed)) && !router_needs(&name, dot_names),
-        Err(_) => false,
-    });
+    let needed = needed_names(dot_names);
+    names.retain(|name| !s.allow.iter().any(|allowed| within(name, allowed.as_str())) && !needed.iter().any(|n| within(name, n)));
     names
 }
 
@@ -839,7 +851,7 @@ mod tests {
 
     #[test]
     fn choosing_a_list_first_fetches_it_with_fixed_options_at_low_impact() {
-        let proposal = propose(&adopted(), &[("list_stevenblack", "on")]);
+        let proposal = propose(&adopted(), &[("list_stevenblack", "on"), ("most_list_text_kib", "4096")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -848,7 +860,9 @@ mod tests {
         );
         assert_eq!(step.undo[0].shown(), "remove /var/lib/wick-blocklist/stevenblack.download");
         assert_eq!(proposal.plan().steps.len(), 1, "the list is used with the next Apply, once it was read and checked");
-        assert_eq!(proposal.impact(), Impact::Low);
+        assert_eq!(step.impact(), Impact::Low, "the fetch itself (raising a parameter is rated high on its own)");
+        let small = propose(&adopted(), &[("list_oisd_small", "on")]);
+        assert!(small.is_ready() && small.impact() == Impact::Low, "a list that fits the default is low impact: {:?}", small.problems());
     }
 
     #[test]
@@ -1015,11 +1029,11 @@ mod tests {
     #[test]
     fn every_catalogue_lists_download_is_declared_word_for_word() {
         for list in CATALOGUE {
-            let proposal = propose(&adopted(), &[(list.key, "on")]);
+            let proposal = propose(&adopted(), &[(list.key, "on"), ("most_list_text_kib", "4096")]);
             assert!(proposal.is_ready(), "{}: {:?}", list.id, proposal.problems());
             let shown = proposal.plan().steps[0].commands[0].shown();
             assert!(shown.ends_with(&format!("--output {} {}", list.download, list.url)), "{shown}");
-            assert_eq!(proposal.impact(), Impact::Low, "{}", list.id);
+            assert_eq!(proposal.plan().steps[0].impact(), Impact::Low, "{}", list.id);
         }
     }
 
@@ -1123,5 +1137,87 @@ mod tests {
         let page = adopted().page().labels().join("\n");
         assert!(page.contains("forced DNS off") && page.contains("none running"), "{page}");
         assert!(page.contains("DNS over HTTPS travels on door 443"), "the DoH limit is said plainly: {page}");
+    }
+
+    #[test]
+    fn turning_a_list_off_removes_its_download_so_it_is_not_read_again() {
+        let live = wildcard_text(&["ads.example.org", "allowed.example", "cdn.allowed.example", "tracker.example"], false);
+        let off = propose(&wildcard(Some(live)), &[("list_oisd_small", "off")]);
+        let shown: Vec<String> = off.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(shown.contains(&"remove /var/lib/wick-blocklist/oisd-small.download".to_string()), "{shown:?}");
+        let step = off.plan().steps.iter().find(|s| s.says.contains("no longer chosen")).unwrap_or_else(|| panic!("{shown:?}"));
+        assert_eq!(step.impact(), Impact::Low);
+    }
+
+    /// Not a gate, a measurement (round-4 research RQ-H4): what the
+    /// blocklist costs in memory with lists of their usual sizes (synthetic
+    /// names), held the way the server holds them: the look's answers kept,
+    /// one copy for a page, the page drawn and a plan made. Pick the lists
+    /// with `WICK_SHIELD_LISTS` (catalogue ids, comma-separated; empty for
+    /// none) and run, one process per case:
+    /// `WICK_SHIELD_LISTS=stevenblack,hagezi-light cargo test --release -p wick-router --lib -- --ignored memory_with --nocapture`.
+    #[test]
+    #[ignore]
+    fn memory_with_lists_of_their_usual_size() {
+        let rss_kib = || {
+            let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output();
+            out.ok().and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0)
+        };
+        let ids: Vec<String> =
+            std::env::var("WICK_SHIELD_LISTS").unwrap_or_default().split(',').filter(|i| !i.is_empty()).map(String::from).collect();
+        let texts: Vec<(&'static str, String)> = CATALOGUE
+            .iter()
+            .filter(|l| ids.iter().any(|i| i == l.id))
+            .map(|l| {
+                let names = (0..l.typical_names)
+                    .map(|i| format!("n{i}.tracker{}.example{}", i % 997, if l.matches == Matches::Exactly { ".com" } else { "" }));
+                let text: String = match l.matches {
+                    Matches::Exactly if l.id == "stevenblack" => names.map(|n| format!("0.0.0.0 {n}\n")).collect(),
+                    _ => names.map(|n| format!("{n}\n")).collect(),
+                };
+                (l.download, text)
+            })
+            .collect();
+        let before = rss_kib();
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } => match texts.iter().find(|(p, _)| p == path) {
+                Some((_, text)) => Answer::Text(text.clone()),
+                None => board.look(way, look),
+            },
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { answer });
+        let typed: Vec<(String, String)> = ids
+            .iter()
+            .filter_map(|id| CATALOGUE.iter().find(|l| l.id == id))
+            .map(|l| (l.key.to_string(), "on".to_string()))
+            .chain([("most_list_text_kib".to_string(), "65536".to_string()), ("most_blocked_names".to_string(), "2000000".to_string())])
+            .collect();
+        let chosen = concept.propose(&typed);
+        let _ = concept.load(chosen.settings());
+        let kept = concept.look(&mut { answer });
+        let after_look = rss_kib();
+        let page_copy = kept.clone();
+        let page = concept.page();
+        let plan = concept.propose(&[]);
+        let after_plan = rss_kib();
+        let bytes: usize = texts.iter().map(|(_, t)| t.len()).sum();
+        println!(
+            "lists {:?}: {} KiB of list text; RSS {} KiB before, {} KiB after the look ({} KiB more), {} KiB after a page copy and a plan ({} KiB more); plan steps {}, page labels {}, copies {}",
+            ids,
+            bytes / 1024,
+            before,
+            after_look,
+            after_look.saturating_sub(before),
+            after_plan,
+            after_plan.saturating_sub(before),
+            plan.plan().steps.len(),
+            page.labels().len(),
+            page_copy.iter().count()
+        );
     }
 }
