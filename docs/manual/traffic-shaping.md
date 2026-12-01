@@ -211,7 +211,10 @@ one job (architecture A67).
 ### Priority classes
 
 CAKE only (the way's own setting): four (bulk, normal, video, voice), three
-(bulk, normal, voice; CAKE's default) or one (no classes).
+(bulk, normal, voice; CAKE's default) or one (no classes). Default: three in a
+fresh settings file. The first start chooses four (`diffserv4`) when no CAKE
+queue of wick's runs yet, and otherwise adopts the classes the running queue
+has.
 
 ### Slowest speed allowed
 

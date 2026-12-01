@@ -347,7 +347,9 @@ someone else's Wi-Fi. Choosing another makes one handover plan (see "The
 ways"). Always high impact. In the DD-WRT layout this is the closest to
 "WAN Connection Type". Default: the way found running when wickd first
 started; on a machine where none runs yet, the first that can run here,
-`cable` (Cable, a NetworkManager Ethernet profile). Expert note: a handover
+`cable` (Cable, a NetworkManager Ethernet profile). First start on the
+recorded board: `wifi-client`, the way found running there (the uplink is
+the hotel's Wi-Fi). Expert note: a handover
 plan between two ways of one job (architecture A67).
 
 ### Cable port of the line

@@ -221,7 +221,9 @@ prefix length.
 Spanning tree: when on, the router switches off one path if cables make a
 loop. It makes every port wait about 30 s before it carries anything, which
 can make devices give up asking for an address. Leave it off unless you plug
-switches into each other. Default: off. Expert note: STP, `bridge.stp`.
+switches into each other. Default: off. At the first start wick adopts what
+the bridge already has: on the recorded board, on (NetworkManager's own
+default for a bridge). Expert note: STP, `bridge.stp`.
 
 ### Other networks
 
